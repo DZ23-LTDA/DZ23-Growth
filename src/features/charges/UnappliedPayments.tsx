@@ -2,6 +2,7 @@ import { Loader2, Search } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -73,12 +74,13 @@ export function UnappliedPayments() {
 }
 
 function PaymentCard({ payment, onResolve }: { payment: UnappliedPayment; onResolve: () => void }) {
+  const companyZone = useCompanyZone();
   const titleId = useId();
   return (
     <article aria-labelledby={titleId} className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0 space-y-1">
         <h3 id={titleId} className="text-base font-semibold">{brl(payment.amountCents)}</h3>
-        <p className="text-sm text-muted-foreground">Recebido em {dayBr(payment.paidOn)}</p>
+        <p className="text-sm text-muted-foreground">Recebido em {dayBr(payment.paidOn, companyZone)}</p>
         <p className="text-sm">{UNAPPLIED_REASON_LABEL[payment.reason] ?? "Motivo não identificado"}</p>
       </div>
       <Button type="button" onClick={onResolve}>Resolver</Button>
@@ -92,6 +94,7 @@ function ResolveDialog({ payment, onClose }: { payment: UnappliedPayment | null;
 }
 
 function ResolveDialogBody({ payment, onClose }: { payment: UnappliedPayment; onClose: () => void }) {
+  const companyZone = useCompanyZone();
   const resolve = useResolveUnapplied();
   const busyRef = useRef(false);
   const [resolution, setResolution] = useState<UnappliedResolution | null>(null);
@@ -125,7 +128,7 @@ function ResolveDialogBody({ payment, onClose }: { payment: UnappliedPayment; on
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Resolver pagamento</DialogTitle>
-          <DialogDescription>{`${brl(payment.amountCents)} recebidos em ${dayBr(payment.paidOn)}. ${UNAPPLIED_REASON_LABEL[payment.reason] ?? ""}.`}</DialogDescription>
+          <DialogDescription>{`${brl(payment.amountCents)} recebidos em ${dayBr(payment.paidOn, companyZone)}. ${UNAPPLIED_REASON_LABEL[payment.reason] ?? ""}.`}</DialogDescription>
         </DialogHeader>
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">{problem}</p> : null}
         <fieldset className="space-y-2">
@@ -155,7 +158,7 @@ function ResolveDialogBody({ payment, onClose }: { payment: UnappliedPayment; on
                   <input type="radio" name="parcela-destino" className="mt-1 size-4 accent-primary" checked={installmentId === item.installmentId} onChange={() => setInstallmentId(item.installmentId)} />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{item.partyName ?? "Sem cliente"} · {item.description}</span>
-                    <span className="block text-muted-foreground">Parcela {item.number}/{item.installments} · vence {dayBr(item.dueDate)} · {brl(item.openCents)}</span>
+                    <span className="block text-muted-foreground">Parcela {item.number}/{item.installments} · vence {dayBr(item.dueDate, companyZone)} · {brl(item.openCents)}</span>
                   </span>
                 </label>
               ))}

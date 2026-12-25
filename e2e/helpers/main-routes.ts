@@ -26,7 +26,7 @@ export interface MainRoute {
   /** Caminho absoluto, sem a consulta ("/dashboard/vendas"). É o que a URL da página tem de ter depois de abrir. */
   path: string;
   /**
-   * F5-J1: endereço para abrir a tela: o `path` e, nas abas de Compras, Estoque e Caixa, a consulta `?aba=`. Igual ao `path` nas
+   * F5-J1: endereço para abrir a tela: o `path` e, nas abas de Compras, Estoque, Caixa e Relatórios, a consulta `?aba=`. Igual ao `path` nas
    * demais. Quem abre a rota usa `url`; quem confere o endereço de chegada compara o `pathname` com `path`.
    */
   url: string;
@@ -43,8 +43,16 @@ export const F5_PURCHASE_TAB_IDS = ["pedidos", "cotacoes", "recebimentos", "nota
 export const F5_INVENTORY_TAB_IDS = ["saldos", "movimentos", "lotes", "transferencias", "reservas", "inventario", "producao", "indicadores"] as const;
 export const F5_POS_TAB_IDS = ["venda", "vendas", "turno", "pendencias", "cartoes", "fiscal", "avancado", "terminais"] as const;
 
+/** F6-J1: as abas de Relatórios e um relatório aberto de cada domínio da Biblioteca (o item do menu continua um só, DEC-63). */
+export const F6_REPORT_TAB_IDS = ["visao-geral", "biblioteca", "meus-relatorios", "visoes-salvas", "exportacoes", "envios"] as const;
+export const F6_OPEN_REPORT_KEYS = ["dre_gerencial", "fluxo_caixa", "vendas", "indicadores", "compras", "estoque", "cmv", "contratos", "resumo_operacional"] as const;
+
 const tabRoutes = (prefix: string, label: string, path: string, tabs: readonly string[]): MainRoute[] =>
   tabs.map((tab) => ({ id: `${prefix}-${tab}`, label: `${label} › ${tab}`, path, url: `${path}?aba=${tab}`, origin: "extra" as const }));
+
+const openReportRoutes = (keys: readonly string[]): MainRoute[] => keys.map((key) => ({
+  id: `relatorio-${key}`, label: `Relatórios › ${key}`, path: "/dashboard/relatorios", url: `/dashboard/relatorios?aba=biblioteca&relatorio=${key}`, origin: "extra" as const,
+}));
 
 const extra = (route: Omit<MainRoute, "url" | "origin">): MainRoute => ({ ...route, url: route.path, origin: "extra" });
 
@@ -74,6 +82,9 @@ const EXTRA_ROUTES: readonly MainRoute[] = [
   extra({ id: "config-estoque", label: "Configurações › Estoque", path: "/dashboard/configuracoes/estoque" }),
   extra({ id: "config-caixa", label: "Configurações › Caixa", path: "/dashboard/configuracoes/caixa" }),
   extra({ id: "config-agenda", label: "Configurações › Agenda", path: "/dashboard/configuracoes/agenda" }),
+  // F6-J1: cada aba de Relatórios e um relatório aberto de cada domínio, com o seed de `f6-fixtures.ts`.
+  ...tabRoutes("relatorios", "Relatórios", "/dashboard/relatorios", F6_REPORT_TAB_IDS),
+  ...openReportRoutes(F6_OPEN_REPORT_KEYS),
 ];
 
 /** Todas as rotas principais, sem repetição de endereço (`url`), na ordem do menu e depois as extras. */

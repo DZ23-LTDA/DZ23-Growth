@@ -7,10 +7,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays, type BusinessDay } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { fiscalErrorInfo } from "../api";
+import { dayForSave } from "../day";
 import { dateBr } from "../format";
 
 import { TAX_REGIMES, TAX_REGIME_LABELS, type FiscalProfileVersion, type TaxRegime } from "./api";
@@ -38,12 +40,14 @@ function versionLine(version: FiscalProfileVersion): string {
 export function RegimeSection({ establishment }: { establishment: SectionEstablishment }) {
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
-  const [today] = useState(() => hojeLocal());
-  const profile = useFiscalProfile(establishment.id, today);
+  // FUSO-TELAS: o dia é o do ESTABELECIMENTO. Sem o fuso dele a tela avisa e não consulta nem sugere dia nenhum.
+  const day = useBusinessDay({ timeZone: establishment.timeZone });
+  const profile = useFiscalProfile(establishment.id, day.today);
 
   return (
     <SettingsSection id="regime" title="Regime tributário" description={`Regime de ${establishment.name}. Muda a partir de uma data: as versões anteriores ficam no histórico e as notas já emitidas não mudam.`}>
-      {profile.isPending ? <SectionLoading title="Carregando o regime…" /> : null}
+      <BusinessDayNotice day={day} />
+      {day.state === "ready" && profile.isPending ? <SectionLoading title="Carregando o regime…" /> : null}
       {profile.isError ? <SectionProblem error={profile.error} onRetry={() => void profile.refetch()} /> : null}
       {profile.data ? (
         <>
@@ -62,20 +66,21 @@ export function RegimeSection({ establishment }: { establishment: SectionEstabli
               ))}
             </ol>
           ) : null}
-          {canEdit ? <RegimeForm establishmentId={establishment.id} initialRegime={profile.data.profile?.regime ?? "simples_nacional"} today={today} /> : null}
+          {canEdit ? <RegimeForm establishmentId={establishment.id} initialRegime={profile.data.profile?.regime ?? "simples_nacional"} day={day} /> : null}
         </>
       ) : null}
     </SettingsSection>
   );
 }
 
-function RegimeForm({ establishmentId, initialRegime, today }: { establishmentId: string; initialRegime: TaxRegime; today: string }) {
+function RegimeForm({ establishmentId, initialRegime, day }: { establishmentId: string; initialRegime: TaxRegime; day: BusinessDay }) {
   const change = useChangeRegime(establishmentId);
   const busyRef = useRef(false);
   const nonceRef = useRef(0);
   const [keeper] = useState(() => createIdempotencyKeeper("regime"));
   const [regime, setRegime] = useState<TaxRegime>(initialRegime);
-  const [validFrom, setValidFrom] = useState(today);
+  const [fields, setFields] = useState({ validFrom: day.today });
+  useSeedDays(day, setFields, ["validFrom"]);
   const [reason, setReason] = useState("");
   const [errors, setErrors] = useState<{ validFrom?: string; reason?: string }>({});
   const [problem, setProblem] = useState<{ message: string; nonce: number } | null>(null);
@@ -84,6 +89,8 @@ function RegimeForm({ establishmentId, initialRegime, today }: { establishmentId
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busyRef.current) return;
+    // Tela aberta desde ontem: o dia que não foi mexido vale o de agora, não o da abertura.
+    const validFrom = dayForSave(fields.validFrom, day);
     const next: { validFrom?: string; reason?: string } = {};
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(validFrom)) next.validFrom = "Informe a data em que o regime passa a valer.";
     if (reason.trim() === "") next.reason = "Informe o motivo da mudança.";
@@ -116,7 +123,7 @@ function RegimeForm({ establishmentId, initialRegime, today }: { establishmentId
         </Field>
         <div className="space-y-1">
           <Field label="A partir de">
-            <Input type="date" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} aria-invalid={errors.validFrom ? true : undefined} aria-describedby={errors.validFrom ? "regime-data-erro" : undefined} />
+            <Input type="date" value={fields.validFrom} onChange={(event) => setFields({ validFrom: event.target.value })} aria-invalid={errors.validFrom ? true : undefined} aria-describedby={errors.validFrom ? "regime-data-erro" : undefined} />
           </Field>
           {errors.validFrom ? <p id="regime-data-erro" className={FIELD_ERROR}>{errors.validFrom}</p> : null}
         </div>

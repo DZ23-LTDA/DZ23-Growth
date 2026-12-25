@@ -2,6 +2,8 @@ import { FileDown, Loader2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { useTenant } from "@/hooks/useTenant";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +33,8 @@ function errorMessage(error: unknown): string {
  */
 export function QuotePdfButton({ documentId, label = "PDF", variant = "outline", size = "sm", className }: QuotePdfButtonProps) {
   const { tenant } = useTenant();
+  const { can } = useAccess();
+  const canSeeParty = can("customers") || can("suppliers");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>({ kind: "idle" });
   const running = useRef(false);
@@ -44,6 +48,7 @@ export function QuotePdfButton({ documentId, label = "PDF", variant = "outline",
       const { document, company } = await loadQuotePdfData(documentId, {
         companyId: tenant.company.id,
         companyName: tenant.company.name,
+        canSeeParty,
         ...(tenant.company.branding?.logoUrl ? { logoUrl: tenant.company.branding.logoUrl } : {}),
       });
       const { buildQuotePdf, downloadPdfBytes, quotePdfFileName } = await import("./quote-pdf");
@@ -72,6 +77,7 @@ export function QuotePdfButton({ documentId, label = "PDF", variant = "outline",
         {busy ? <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <FileDown aria-hidden="true" />}
         {busy ? "Gerando PDF…" : label}
       </Button>
+      {canSeeParty ? null : <RestrictedNote what="você não vê os clientes, então o PDF sai sem o nome do cliente" />}
       <span role="status" className="sr-only">{feedback.kind === "done" ? feedback.message : ""}</span>
       {feedback.kind === "error" ? <span role="alert" className="text-xs text-destructive">{feedback.message}</span> : null}
     </span>

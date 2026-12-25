@@ -2,6 +2,7 @@ import { ShieldAlert } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -35,6 +36,7 @@ export interface AnonymizeDialogProps {
  * aberto, contrato recorrente ativo com os números — F2-FIX12 —, pedido errado) aparece aqui, sem fechar.
  */
 export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: AnonymizeDialogProps) {
+  const companyZone = useCompanyZone();
   const inputId = useId();
   const helpId = `${inputId}-ajuda`;
   const erasedId = `${inputId}-apagado`;
@@ -93,7 +95,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
           <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
             <p className="font-medium">Pronto. O cadastro agora aparece como “{result.party.name}”.</p>
             {result.party.retentionUntil ? (
-              <p>O mínimo que a lei manda guardar fica nas vendas e títulos até {formatDateBR(result.party.retentionUntil)}.</p>
+              <p>O mínimo que a lei manda guardar fica nas vendas e títulos até {formatDateBR(result.party.retentionUntil, companyZone)}.</p>
             ) : (
               <p>Não havia vendas nem títulos: nada precisou ser guardado.</p>
             )}

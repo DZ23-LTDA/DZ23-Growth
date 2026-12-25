@@ -137,7 +137,9 @@ function channelItems(whatsapp: WhatsAppRuntimeStatus | undefined): IntegrationH
 }
 
 function sofiaItems(sofia: SofiaObservabilitySnapshot | null | undefined): IntegrationHealthItem[] {
-  if (!sofia) {
+  // Este cartão fica na tela inicial: resposta incompleta é "não deu para verificar", nunca a página fora do ar.
+  const runtime = sofia?.runtime;
+  if (!runtime?.brain?.llm || !runtime.brain.rag) {
     return [{
       key: "sofia",
       name: "Sofia",
@@ -148,7 +150,6 @@ function sofiaItems(sofia: SofiaObservabilitySnapshot | null | undefined): Integ
     }];
   }
 
-  const { runtime } = sofia;
   const parts: Array<{ key: string; name: string; probe: { configured: boolean; healthy: boolean | null; latencyMs: number | null; verified?: boolean }; ok: string; off: string }> = [
     { key: "sofia-llm", name: "Cérebro da Sofia", probe: runtime.brain.llm, ok: "Respondendo normalmente.", off: "Fora do ar. A Sofia não vai conseguir responder." },
     { key: "sofia-rag", name: "Memória da Sofia", probe: runtime.brain.rag, ok: "Consultando a base de conhecimento.", off: "Indisponível. A Sofia responde sem consultar seus documentos." },

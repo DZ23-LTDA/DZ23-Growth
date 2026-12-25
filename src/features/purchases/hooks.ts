@@ -123,12 +123,12 @@ export function useQuotationComparison(id: string, version: number, enabled: boo
   return useQuery({ queryKey: purchasesKeys.comparison(companyId, id, version), queryFn: () => getQuotationComparison(id), enabled, retry: false });
 }
 
-export function useReceipts(status: ReceiptStatus | undefined, options: { enabled?: boolean; offset?: number } = {}) {
+export function useReceipts(status: ReceiptStatus | undefined, options: { enabled?: boolean; offset?: number; withoutNote?: boolean } = {}) {
   const companyId = usePurchasesCompanyId();
   const offset = options.offset ?? 0;
   return useQuery({
-    queryKey: purchasesKeys.receipts(companyId, status, offset),
-    queryFn: () => listReceipts({ ...(status ? { status } : {}), offset }),
+    queryKey: purchasesKeys.receipts(companyId, options.withoutNote ? "sem_nota" : status, offset),
+    queryFn: () => listReceipts({ ...(status ? { status } : {}), ...(options.withoutNote ? { withoutNote: true } : {}), offset }),
     placeholderData: keepWithinCompany(companyId),
     retry: false,
     enabled: options.enabled ?? true,
@@ -238,8 +238,8 @@ export const useCancelQuotation = () => usePurchaseAction((input: { id: string; 
 
 export const useStartReceipt = () => usePurchaseAction(startReceipt);
 export const useSaveReceiptLines = () => usePurchaseAction((input: { id: string; body: ReceiptLinesBody }) => saveReceiptLines(input.id, input.body));
-export const useConfirmReceipt = () => usePurchaseAction((input: { id: string; previewHash: string; idempotencyKey: string; acceptedDivergenceIds: string[] }) => (
-  confirmReceipt(input.id, { previewHash: input.previewHash, idempotencyKey: input.idempotencyKey, acceptedDivergenceIds: input.acceptedDivergenceIds })
+export const useConfirmReceipt = () => usePurchaseAction(({ id, ...body }: { id: string; previewHash: string; idempotencyKey: string; acceptedDivergenceIds: string[]; chargedCents?: number }) => (
+  confirmReceipt(id, body)
 ));
 export const useCancelReceipt = () => usePurchaseAction((input: { id: string; reason: string }) => cancelReceipt(input.id, input.reason));
 

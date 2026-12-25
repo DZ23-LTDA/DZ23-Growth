@@ -78,6 +78,28 @@ Regras:
   fluxo de caixa (vencido/previsto), recorrências, lotes de pagamento (data mínima, dia da baixa), Pix Automático,
   DDA, conexões bancárias (dia do saldo, abertura da conta), conciliação (evento de desfazer), PDV no razão, recebíveis
   da venda, worker (hora mínima, "hoje" e rotina diária).
+- **Caixa, estoque e Vendas (FUSO-EMPRESA, R-F6-31 e P-O16-01, 22/12/2026):** o relatório do caixa, as vendas por canal, os
+  indicadores e o construtor contam a venda do PDV pelo dia da empresa; FEFO, vencimento, reserva por lote (expira à meia-noite
+  da empresa), lista e aviso de lotes, ficha técnica e produção, peças, mão de obra e faturamento da OS usam o "hoje" dela; em
+  Vendas, a emissão sem data informada, o espelho da venda do PDV, a validade do orçamento (tela, PDV e link) e o preço
+  unitário sem data também. A leitura é `readCompanyTimeZone` na transação aberta, sem travar nada (no razão, antes das travas). Dia já
+  gravado como `date` (emissão, espelho) e expiração de reserva já gravada não são recalculados. O vigia
+  `backend/tests/fuso-empresa.test.ts` lista os usos de fuso fixo que ficaram, com o motivo; uso novo reprova.
+- **Telas (FUSO-TELAS, 22/12/2026):** o "hoje" das telas é o da empresa ativa (`useBusinessDay`, `src/hooks/useBusinessDay.ts`), e o
+  do estabelecimento nas telas fiscais que o têm em escopo. Fuso carregando ou com erro: a tela não sugere nem grava dia nenhum e
+  a pessoa escolhe. A tela aberta desde ontem vira o dia na meia-noite da empresa e lê o relógio de novo ao salvar. Em Vendas, sem
+  escolha da pessoa, a emissão não vai e o servidor decide. O vigia `src/lib/fuso-empresa-telas.test.ts` reprova dia fixo novo; a
+  lista de exceções tem o motivo de cada uma.
+- **O que faltava (FUSO-3, 22/12/2026):** no servidor passaram ao dia da empresa os contratos recorrentes (gerar, retomar e encerrar),
+  o saldo da conciliação sem extrato, o filtro e a exportação da trilha, o ano do protocolo e o Pix Automático da LGPD e o fuso de
+  fila nova do atendimento. A competência sugerida de nota recebida sem emissão e a nota na LGPD usam o **estabelecimento** (regra
+  fiscal). Nas telas, todo instante é escrito por um formatador só, `formatInstant(instante, fuso)` (`src/lib/instante.ts`), com o
+  fuso da empresa (`useCompanyZone`) ou, no documento fiscal, o do estabelecimento (`useEstablishmentZone`); fuso não lido escreve a
+  hora de Brasília e diz isso. Campo de data e hora digitado também é a hora da empresa. Exceção do leiaute: a data do encerramento do
+  MDF-e é a de Brasília.
+- **Agenda (FUSO-3):** o compromisso é um instante (`timestamptz`) e nunca foi alterado. A tela, que escrevia Brasília, escreve a hora da
+  empresa; fora de Brasília mostra também a hora antiga, "em Brasília", e um aviso. Corrigir compromisso marcado pela hora antiga é
+  decisão da dona (evidencias/F06/FUSO-3/README.md, §2).
 - **Fora do alcance (continua em `America/Sao_Paulo`; registrado em evidencias/F03/FUSO/README.md):** dia do extrato
   OFX e do Open Finance quando o arquivo/provedor manda instante com hora (`ofx.ts`, `open-finance/http.ts`); fontes de
   automação, painel, importações, saúde de integrações, dados de demonstração e referência fiscal (fora da trava); o
@@ -126,4 +148,6 @@ Regras:
 `backend/tests/ofx-parser.test.ts`, `backend/tests/cash-flow-service.test.ts`, `backend/tests/dre-service.test.ts`,
 `backend/tests/dunning-service.test.ts`, `backend/tests/finance-worker-runtime.test.ts`; F3-FUSO:
 `backend/tests/f3-fuso-business-date.test.ts`, `f3-fuso-titulos.test.ts`, `f3-fuso-cobranca.test.ts`, `f3-fuso-regua.test.ts`,
-`f3-fuso-worker.test.ts`, `f3-fuso-configuracao.test.ts`, `f3-fuso-migration.test.ts`, `f3-fuso.integration.test.ts`.
+`f3-fuso-worker.test.ts`, `f3-fuso-configuracao.test.ts`, `f3-fuso-migration.test.ts`, `f3-fuso.integration.test.ts`; FUSO-EMPRESA:
+`backend/tests/fuso-empresa.test.ts`, `backend/tests/fuso-empresa.integration.test.ts`; FUSO-3: `backend/tests/fuso-3-servidor.integration.test.ts`,
+`src/lib/instante.test.ts`, `src/pages/fuso-3-agenda.test.tsx`, `src/pages/fuso-3-telas.test.tsx`.

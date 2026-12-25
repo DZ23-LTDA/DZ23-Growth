@@ -159,23 +159,29 @@ export class OfflineSyncService<Tx = unknown> {
       const terminal = await this.backend.sales.repository.terminal(tx, ctx.scope, input.terminalId);
       if (!terminal) throw new OfflineSyncError('POS_TERMINAL_NOT_FOUND');
       if (!terminal.active) throw new OfflineSyncError('POS_TERMINAL_INACTIVE');
-      const existing = await this.backend.repository.device(tx, ctx.scope, input.deviceId, 'update');
-      if (existing) {
-        if (!existing.active) throw new OfflineSyncError('POS_DEVICE_DEACTIVATED');
-        if (existing.terminalId === lower(terminal.id)) return { device: existing, replayed: true };
-        if (existing.pendingCount > 0 || existing.oldestSoldAt !== null) {
-          throw new OfflineSyncError('POS_DEVICE_QUEUE_NOT_EMPTY', undefined, { pendingCount: existing.pendingCount, oldestSoldAt: existing.oldestSoldAt });
+      let existing = await this.backend.repository.device(tx, ctx.scope, input.deviceId, 'update');
+      if (!existing) {
+        const device = await this.backend.repository.insertDevice(tx, ctx.scope, { deviceId: input.deviceId, terminalId: terminal.id, actorId: ctx.actorId });
+        if (device) {
+          await this.audit(ctx, tx, { action: 'pos.device.registered', resource: 'pos_devices', recordId: device.id,
+            summary: 'Aparelho registrado para a venda offline do caixa', after: { deviceId: device.deviceId, terminalId: device.terminalId } });
+          return { device, replayed: false };
         }
-        const moved = await this.backend.repository.updateDevice(tx, ctx.scope, input.deviceId, { terminalId: terminal.id, actorId: ctx.actorId });
-        if (!moved) throw new OfflineSyncError('POS_DEVICE_NOT_REGISTERED');
-        await this.audit(ctx, tx, { action: 'pos.device.registered', resource: 'pos_devices', recordId: moved.id,
-          summary: 'Aparelho do caixa ligado a outro terminal (fila vazia)', before: { terminalId: existing.terminalId }, after: { terminalId: moved.terminalId } });
-        return { device: moved, replayed: false };
+        // FIX-F6-RISCO: outra aba registrou este aparelho no meio. Ele é relido travado e segue a regra de aparelho já registrado (antes a
+        // resposta era sucesso com o terminal da OUTRA aba, e a trilha ganhava um registro repetido).
+        existing = await this.backend.repository.device(tx, ctx.scope, input.deviceId, 'update');
+        if (!existing) throw new OfflineSyncError('POS_DEVICE_NOT_REGISTERED');
       }
-      const device = await this.backend.repository.insertDevice(tx, ctx.scope, { deviceId: input.deviceId, terminalId: terminal.id, actorId: ctx.actorId });
-      await this.audit(ctx, tx, { action: 'pos.device.registered', resource: 'pos_devices', recordId: device.id,
-        summary: 'Aparelho registrado para a venda offline do caixa', after: { deviceId: device.deviceId, terminalId: device.terminalId } });
-      return { device, replayed: false };
+      if (!existing.active) throw new OfflineSyncError('POS_DEVICE_DEACTIVATED');
+      if (existing.terminalId === lower(terminal.id)) return { device: existing, replayed: true };
+      if (existing.pendingCount > 0 || existing.oldestSoldAt !== null) {
+        throw new OfflineSyncError('POS_DEVICE_QUEUE_NOT_EMPTY', undefined, { pendingCount: existing.pendingCount, oldestSoldAt: existing.oldestSoldAt });
+      }
+      const moved = await this.backend.repository.updateDevice(tx, ctx.scope, input.deviceId, { terminalId: terminal.id, actorId: ctx.actorId });
+      if (!moved) throw new OfflineSyncError('POS_DEVICE_NOT_REGISTERED');
+      await this.audit(ctx, tx, { action: 'pos.device.registered', resource: 'pos_devices', recordId: moved.id,
+        summary: 'Aparelho do caixa ligado a outro terminal (fila vazia)', before: { terminalId: existing.terminalId }, after: { terminalId: moved.terminalId } });
+      return { device: moved, replayed: false };
     });
   }
 
@@ -209,7 +215,9 @@ export class OfflineSyncService<Tx = unknown> {
     if (!isUuid(input.terminalId)) throw new OfflineSyncError('POS_OFFLINE_INVALID', 'Terminal: use o id no formato UUID.');
     const at = this.now().toISOString();
     return this.run(ctx.scope, async (tx) => {
-      const device = isUuid(deviceId) ? await this.backend.repository.device(tx, ctx.scope, deviceId, 'none') : null;
+      // FIX-F6-RISCO: travado antes de conferir. Sem a trava, a troca de terminal no meio deixava a fila gravada no terminal novo, e o
+      // fechamento do antigo (que lê a fila por terminal) não a via.
+      const device = isUuid(deviceId) ? await this.backend.repository.device(tx, ctx.scope, deviceId, 'update') : null;
       if (!device) throw new OfflineSyncError('POS_DEVICE_NOT_REGISTERED');
       if (!device.active) throw new OfflineSyncError('POS_DEVICE_DEACTIVATED');
       if (device.terminalId !== lower(input.terminalId)) throw new OfflineSyncError('POS_DEVICE_TERMINAL_MISMATCH');

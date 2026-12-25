@@ -19,6 +19,8 @@ export interface DraftScope {
 export interface StoredDraft<T = unknown> {
   version: 1;
   savedAt: number;
+  /** FIX-F6-FINAL: o dia da empresa a que as datas sugeridas deste rascunho pertencem (AAAA-MM-DD). Ausente nos antigos e sem fuso. */
+  day?: string;
   values: T;
 }
 
@@ -104,10 +106,10 @@ export function pickSavedFields<T>(values: T, savedFields?: readonly string[]): 
   return Object.fromEntries(Object.entries(values).filter(([key]) => allowed.has(key))) as T;
 }
 
-export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = [], savedFields?: readonly string[]): void {
+export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = [], savedFields?: readonly string[], day?: string): void {
   const store = storage();
   if (!store) return;
-  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), values: stripNeverSavedFields(pickSavedFields(values, savedFields), sensitiveFields) };
+  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), ...(day ? { day } : {}), values: stripNeverSavedFields(pickSavedFields(values, savedFields), sensitiveFields) };
   try {
     store.setItem(buildDraftKey(scope, formKey), JSON.stringify(payload));
   } catch {
@@ -201,7 +203,9 @@ export function clearDrafts(filter: Partial<DraftScope> = {}): number {
     if (matches) toRemove.push(key);
   }
   for (const key of toRemove) store.removeItem(key);
-  if (toRemove.length > 0 && typeof window !== "undefined") {
+  // FIX-AUD-W8: avisa mesmo sem nada gravado: o que foi digitado há menos de 1 s ainda está pendente no formulário aberto e seria
+  // gravado ao desmontar, depois do logout ou da troca de empresa.
+  if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(DRAFTS_CLEARED_EVENT, { detail: filter }));
   }
   return toRemove.length;

@@ -177,9 +177,14 @@ test.describe("F3-J2 acesso", () => {
       await expect(p.getByRole("region", { name: "Conta X" })).toBeVisible();
       await expect(p.getByRole("region", { name: "Conta Y" })).toHaveCount(0);
       await expect(p.getByText("Você vê só parte das contas")).toBeVisible();
+      // Com o saldo ainda carregando, "não mostra o total" passaria sem provar nada.
+      await expect(p.getByRole("main")).not.toContainText("Carregando o saldo");
       await expect(p.getByRole("main")).not.toContainText("R$ 1.100,00");
       await openRoute(p, "/dashboard/conciliacao");
-      const options = await p.getByLabel("Conta", { exact: true }).locator("option").allTextContents();
+      const accountOptions = p.getByLabel("Conta", { exact: true }).locator("option");
+      // As contas chegam juntas, depois do título da tela: com a Conta X na lista, a ausência da Conta Y vale.
+      await expect(accountOptions.filter({ hasText: "Conta X" }).first()).toBeAttached();
+      const options = await accountOptions.allTextContents();
       summary.contasNaConciliacao = options;
       expect(options.some((option) => option.includes("Conta Y"))).toBe(false);
       expect(options.some((option) => option.includes("Conta X"))).toBe(true);

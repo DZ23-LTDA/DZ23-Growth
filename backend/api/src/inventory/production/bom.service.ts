@@ -1,9 +1,10 @@
 /**
  * F5-B6 (ADR-0007 §2.2): o serviço da ficha técnica versionada.
  *
- *   createVersion — fora de transação: forma do pedido (produto, início AAAA-MM-DD hoje ou depois, 1–100 componentes sem
+ *   createVersion — fora de transação: forma do pedido (produto, início AAAA-MM-DD, 1–100 componentes sem
  *                   repetir, fator ×10⁴ > 0), componente igual ao produto → 422 BOM_SELF_REFERENCE e a impressão do corpo;
- *                   dentro (gravações da ficha da empresa em fila): chave repetida (mesmo corpo → a mesma; outro → 409),
+ *                   dentro, com as gravações da ficha da empresa em fila: chave repetida (mesmo corpo → a mesma, também nos dias
+ *                   seguintes; outro → 409), início de hoje (o dia da EMPRESA) em diante,
  *                   produto e componentes do catálogo com estoque próprio, início antes da versão aberta → 409, ciclo pelas
  *                   fichas em vigor ou futuras (A→B→A, direto ou indireto) → 422 BOM_CYCLE, fecha a versão aberta na véspera
  *                   e grava a nova (versão + 1) com a trilha na MESMA transação.
@@ -12,6 +13,8 @@
  */
 import { createHash } from 'node:crypto';
 
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { InventoryLedgerError } from '../ledger/index.js';
 import { BOM_MAX_FACTOR4, BOM_MAX_ITEMS, InventoryProductionError } from './production.types.js';
 
@@ -23,6 +26,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 
 const invalid = (message: string) => new InventoryProductionError('BOM_INVALID', message);
+
+/** FUSO-EMPRESA: o dia de negócio da empresa, na transação recebida e sem trava. */
+export async function productionToday<Tx>(backend: InventoryProductionBackend<Tx>, tx: Tx, scope: InventoryScope): Promise<string> {
+  return backend.today?.() ?? businessToday(new Date(), await businessTimeZoneOf(backend.ledgerRepository, tx, scope));
+}
 
 export function isValidDate(value: unknown): value is string {
   if (typeof value !== 'string' || !DATE.test(value)) return false;
@@ -119,13 +127,14 @@ export class InventoryBomService<Tx> {
     const key = keyOf(options?.idempotencyKey, invalid);
     const normalized = normalizeBom(productId, items, validFrom, options.notes);
     const fingerprint = bomFingerprint(normalized);
-    const today = this.backend.today();
-    if (normalized.validFrom < today) throw invalid(`início da vigência: a versão nova vale de hoje (${today}) em diante; o passado não muda.`);
     try {
       return await this.backend.transaction(ctx.scope, async (tx) => {
         await this.backend.repository.lockBomWrites(tx, ctx.scope);
+        // A chave antes da data: repetir o pedido no dia seguinte devolve a versão já criada (FIX-REV-C 1B-7).
         const earlier = await this.backend.repository.findBomByIdempotencyKey(tx, ctx.scope, key);
         if (earlier) return this.replay(earlier, fingerprint);
+        const today = await productionToday(this.backend, tx, ctx.scope);
+        if (normalized.validFrom < today) throw invalid(`início da vigência: a versão nova vale de hoje (${today}) em diante; o passado não muda.`);
         const products = await this.backend.ledgerRepository.loadProducts(tx, ctx.scope, [normalized.productId, ...normalized.items.map((item) => item.productId)]);
         for (const id of [normalized.productId, ...normalized.items.map((item) => item.productId)]) {
           const product = products.get(id);
@@ -200,10 +209,10 @@ export class InventoryBomService<Tx> {
 
   /** A versão vigente do produto no dia (padrão: o dia de negócio). */
   async vigent(scope: InventoryScope, productId: string, date?: string): Promise<BillOfMaterials | null> {
-    const day = date ?? this.backend.today();
-    if (!isValidDate(day)) throw invalid('dia: use uma data AAAA-MM-DD.');
+    if (date !== undefined && !isValidDate(date)) throw invalid('dia: use uma data AAAA-MM-DD.');
     if (!UUID.test(productId)) return null;
-    const row = await this.backend.transaction(scope, (tx) => this.backend.repository.vigentBom(tx, scope, productId.toLowerCase(), day));
+    const row = await this.backend.transaction(scope, async (tx) => this.backend.repository.vigentBom(tx, scope, productId.toLowerCase(),
+      date ?? await productionToday(this.backend, tx, scope)));
     return row ? toBom(row) : null;
   }
 

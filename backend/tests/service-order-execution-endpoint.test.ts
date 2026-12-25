@@ -135,19 +135,42 @@ describe('F5-E3: rotas da execução da OS', () => {
     }
   });
 
-  it('agendar exige editar a OS E criar na agenda: técnico (agenda só editar) e atendente (OS só ver) recebem 403; o dono agenda', async () => {
+  it('agendar exige editar a OS E criar na agenda: técnico (agenda só editar) recebe 403; o dono agenda', async () => {
     const fixture = await buildFixture();
     const order = await fixture.open('tecnico-1');
     const body = { professionalMemberId: 'tecnico-1', startsAt: '2026-12-15T09:00:00-03:00', durationMin: 60, idempotencyKey: fixture.key('agendar') };
-    for (const member of ['tecnico-1', 'atendente-1'] as const) {
-      const refused = await fixture.send(member, 'POST', `/api/service-orders/${order.id}/schedule`, body);
-      expect(refused.statusCode, member).toBe(403);
-      expect(errorCode(refused.body), member).toMatch(/^ACCESS_/u);
-    }
+    const refused = await fixture.send('tecnico-1', 'POST', `/api/service-orders/${order.id}/schedule`, body);
+    expect(refused.statusCode).toBe(403);
+    expect(errorCode(refused.body)).toMatch(/^ACCESS_/u);
     const created = await fixture.send('dono-1', 'POST', `/api/service-orders/${order.id}/schedule`, body);
     expect(created.statusCode).toBe(201);
     expect(data(created)).toMatchObject({ replayed: false, order: { status: 'agendada' }, appointment: { serviceOrderId: order.id } });
     expect((await fixture.send('dono-1', 'POST', `/api/service-orders/${order.id}/schedule`, body)).statusCode).toBe(200);
+  });
+
+  it('FIX-PEND-89: o atendente pronto agenda a OS para o técnico (editar a OS + criar na agenda); OS de outra empresa → o MESMO 404', async () => {
+    const fixture = await buildFixture();
+    const order = await fixture.open('tecnico-1');
+    const body = { professionalMemberId: 'tecnico-1', startsAt: '2026-12-15T14:00:00-03:00', durationMin: 60, idempotencyKey: fixture.key('agendar-atendente') };
+    const created = await fixture.send('atendente-1', 'POST', `/api/service-orders/${order.id}/schedule`, body);
+    expect(created.statusCode, created.body).toBe(201);
+    expect(data(created)).toMatchObject({
+      replayed: false, order: { status: 'agendada', technicianMemberId: 'tecnico-1' }, appointment: { serviceOrderId: order.id, professionalMemberId: 'tecnico-1' },
+    });
+    expect(fixture.events.map((event) => event.action)).toContain('service_orders.scheduled');
+    expect((await fixture.send('atendente-1', 'POST', `/api/service-orders/${order.id}/schedule`, body)).statusCode).toBe(200);
+    // O técnico continua sem agendar (agenda só editar, sem criar).
+    const again = await fixture.open('tecnico-1');
+    const refused = await fixture.send('tecnico-1', 'POST', `/api/service-orders/${again.id}/schedule`, { ...body, idempotencyKey: fixture.key('agendar-tecnico') });
+    expect(refused.statusCode).toBe(403);
+    expect(errorCode(refused.body)).toMatch(/^ACCESS_/u);
+    // OS de outra empresa e inexistente: o mesmo 404, nada agendado.
+    const foreign = await fixture.open(null, [], OTHER_COMPANY);
+    const responses = await Promise.all([foreign.id, UNKNOWN].map((id) => fixture.send('atendente-1', 'POST', `/api/service-orders/${id}/schedule`, {
+      ...body, idempotencyKey: fixture.key('agendar-alheia'),
+    })));
+    expect(responses.map((response) => response.statusCode)).toEqual([404, 404]);
+    expect(new Set(responses.map((response) => JSON.parse(response.body).error.message)).size).toBe(1);
   });
 
   it('OS alheia ("só os seus"), de outra empresa e inexistente → o MESMO 404', async () => {

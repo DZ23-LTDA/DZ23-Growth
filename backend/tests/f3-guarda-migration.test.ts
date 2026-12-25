@@ -66,8 +66,10 @@ describe('F3-GUARDA: migração 001800 (texto)', () => {
     expect(seed).toContain('(policy_class, class_number, version, title, reference_fact, rule, amount, follows_linked, extended_hold, legal_basis, after_period, value_origin, a_validar, created_by)');
     const rows = [...seed.matchAll(/^\s*\((.*)\),?$/gmu)].map((match) => sqlValues(match[1]!));
     // Junção F5 onda 1: a semente desta migração são as classes 1–9 da F3; a classe 19 (ordem_servico) é semeada pela
-    // 20261213000360 e conferida campo a campo em f5-guarda-ordem-servico-migration.test.ts (as duas juntas = o catálogo).
-    expect(RETENTION_POLICIES.filter((policy) => policy.classNumber > 9).map((policy) => policy.policyClass)).toEqual(['ordem_servico']);
+    // 20261213000360 e conferida campo a campo em f5-guarda-ordem-servico-migration.test.ts; a 19 v2 e a 20, pela 20261222000600
+    // e em f6-guarda-classes-19-20-migration.test.ts (as três juntas = o catálogo).
+    expect(RETENTION_POLICIES.filter((policy) => policy.classNumber > 9).map((policy) => `${policy.policyClass} v${policy.version}`))
+      .toEqual(['ordem_servico v1', 'ordem_servico v2', 'exportacao_relatorio v1']);
     expect(rows.map((row) => row.slice(0, 13))).toEqual(RETENTION_POLICIES.filter((policy) => policy.classNumber <= 9).map((policy) => [
       policy.policyClass, policy.classNumber, policy.version, policy.title, policy.referenceFact, policy.rule, policy.amount,
       policy.followsLinked, policy.extendedHold, policy.legalBasis, policy.afterPeriod, policy.valueOrigin, policy.aValidar,

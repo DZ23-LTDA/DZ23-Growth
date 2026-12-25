@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAccess } from "@/features/access/useAccess";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useTenant } from "@/hooks/useTenant";
 
 import {
@@ -22,12 +23,21 @@ export function useReportsCompanyId(): string {
   return useTenant().tenant?.company?.id ?? "";
 }
 
-/** "Hoje" no fuso da empresa (vem do servidor). Nunca falha: sem resposta vale o dia de Brasília. */
+/**
+ * "Hoje" no fuso da empresa (vem do servidor; sem resposta, do fuso da empresa lido por `useBusinessDay`). Sem nenhum dos dois
+ * a consulta falha e a tela mostra o erro com "Tentar de novo". A chave leva o dia: virou o dia, pergunta de novo.
+ */
 export function useCompanyToday() {
   const companyId = useReportsCompanyId();
   const { can } = useAccess();
   const canReadBalances = can("bank_accounts", "view");
-  return useQuery({ queryKey: reportsKeys.today(companyId), queryFn: () => getCompanyToday(canReadBalances), staleTime: 5 * 60_000 });
+  const day = useBusinessDay();
+  return useQuery({
+    queryKey: [...reportsKeys.today(companyId), day.state, day.today],
+    queryFn: () => getCompanyToday(canReadBalances, day.todayNow),
+    enabled: day.state !== "loading",
+    staleTime: 5 * 60_000,
+  });
 }
 
 export function useCashFlow(params: CashFlowParams | null) {

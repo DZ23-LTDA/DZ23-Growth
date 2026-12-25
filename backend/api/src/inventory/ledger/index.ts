@@ -3,7 +3,7 @@ export {
   VALUE_ALLOWED_KINDS, availabilityKey, inventoryLedgerErrorStatus, isInventoryLedgerError,
 } from './stock-ledger.types.js';
 export {
-  StockLedgerService, expandKitComponents, numericToFactor4, saoPauloEndOfDay, saoPauloToday, stockRequestFingerprint, surplusValueCents,
+  StockLedgerService, expandKitComponents, numericToFactor4, businessEndOfDay, stockRequestFingerprint, surplusValueCents,
 } from './stock-ledger.service.js';
 export { PostgresStockLedgerRepository, databaseErrorCode, translateLedgerDatabaseError } from './stock-ledger.repository.js';
 export { InMemoryInventoryReconciliationSource, InMemoryStockLedgerRepository } from './in-memory-stock-ledger.repository.js';

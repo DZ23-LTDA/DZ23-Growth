@@ -67,17 +67,17 @@ describe('junção F5 onda 3: área da trilha dos recursos novos', () => {
 });
 
 describe('junção F5 onda 3: worker de operações', () => {
-  it('as cinco rotinas, nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
+  it('as cinco rotinas da F5 (mais expurgo-midia-os da FIX-PEND-88, no fim), nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
     const names = OPERATIONS_JOBS.map((job) => job.name);
-    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas']);
+    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas', 'expurgo-midia-os']);
     expect(new Set(names).size).toBe(names.length);
     expect(OPERATIONS_JOBS.find((job) => job.name === 'reservas-expiradas')!.everyMs).toBe(5 * 60_000);
   });
 
-  it('o script worker:operacoes aponta para o main construído; o cartão rotinas-operacoes é o último da saúde', () => {
+  it('o script worker:operacoes aponta para o main construído; o cartão rotinas-operacoes vem logo antes do de relatórios (JUNCAO-F6-W4, o último)', () => {
     const scripts = (JSON.parse(read(new URL('../package.json', import.meta.url))) as { scripts: Record<string, string> }).scripts;
     expect(scripts['worker:operacoes']).toBe('node dist/api/src/scheduler/operations.main.js');
-    expect(PROVIDER_HEALTH_FACTORIES.at(-1)).toBe(operationsWorkerHealthEntry);
+    expect(PROVIDER_HEALTH_FACTORIES.at(-2)).toBe(operationsWorkerHealthEntry);
     expect(PROVIDER_HEALTH_FACTORIES.filter((factory) => factory === operationsWorkerHealthEntry)).toHaveLength(1);
   });
 });

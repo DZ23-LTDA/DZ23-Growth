@@ -7,6 +7,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -14,6 +15,8 @@ import {
   type ReactNode,
 } from "react";
 import { runtime } from "@/config/runtime";
+import { TenantContext } from "@/contexts/tenant-context";
+import { useAccess } from "@/features/access/useAccess";
 import { useAuth } from "@/hooks/useAuth";
 import {
   DEFAULT_WORKSPACE_PREFERENCES,
@@ -26,6 +29,7 @@ import {
   type WorkspaceRecentItem,
 } from "@/types/workspace";
 import { WorkspaceService } from "@/services/workspace/WorkspaceRepository";
+import { visibleShortcuts } from "@/providers/visible-shortcuts";
 import { WorkspaceContext, type WorkspaceContextValue } from "@/providers/workspace-context";
 
 const RECENTS_PERSIST_DEBOUNCE_MS = 15_000;
@@ -45,6 +49,10 @@ function orderFavorites(favorites: WorkspaceFavorite[]): WorkspaceFavorite[] {
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const auth = useAuth();
+  const { can } = useAccess();
+  // Os atalhos são da pessoa NESTA empresa: trocou uma das duas, lê de novo e não grava nada da anterior.
+  const companyId = useContext(TenantContext)?.tenant?.company?.id ?? "";
+  const personId = auth.user?.id ?? "";
   const canUseWorkspaceApi = !runtime.USE_REST_API || (!auth.loading && auth.isAuthenticated);
   const [ready, setReady] = useState(false);
   const [layout, setLayout] = useState<WorkspaceLayout>(EMPTY_WORKSPACE_LAYOUT);
@@ -64,6 +72,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
 
     setReady(false);
+    setLayout(EMPTY_WORKSPACE_LAYOUT);
     WorkspaceService.load()
       .then((data) => {
         if (!alive) return;
@@ -80,7 +89,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [auth.loading, canUseWorkspaceApi]);
+  }, [auth.loading, canUseWorkspaceApi, companyId, personId]);
 
   const isFavorite = useCallback(
     (kind: WorkspaceEntityKind, id: string) =>
@@ -90,7 +99,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => {
     if (trackTimer.current) clearTimeout(trackTimer.current);
-  }, [canUseWorkspaceApi]);
+  }, [canUseWorkspaceApi, companyId, personId]);
 
   const persistFavorites = useCallback((next: WorkspaceFavorite[]) => {
     setLayout((prev) => ({ ...prev, favorites: next }));
@@ -204,12 +213,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
   }, [canUseWorkspaceApi]);
 
+  const favorites = useMemo(() => visibleShortcuts(layout.favorites, can), [layout.favorites, can]);
+  const recents = useMemo(() => visibleShortcuts(layout.recents, can), [layout.recents, can]);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       ready,
       layout,
-      favorites: layout.favorites,
-      recents: layout.recents,
+      favorites,
+      recents,
       preferences: layout.preferences,
       isFavorite,
       toggleFavorite,
@@ -224,6 +236,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       ready,
       layout,
+      favorites,
+      recents,
       isFavorite,
       toggleFavorite,
       addFavorite,

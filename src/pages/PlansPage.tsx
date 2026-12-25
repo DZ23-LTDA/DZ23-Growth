@@ -9,6 +9,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
 import { useSubscription } from "@/features/billing/useSubscription";
@@ -64,6 +66,7 @@ function formatLimitValue(value: number | null): string {
 }
 
 export function PlansPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Planos e Licencas");
 
   const navigate = useNavigate();
@@ -138,7 +141,7 @@ export function PlansPage() {
     setRefreshMessage(null);
     try {
       const result = await reconcilePayment();
-      const time = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const time = formatInstant(new Date(), companyZone, "hora-segundos");
       setRefreshMessage(
         result.paymentStatus === "paid"
           ? `Pagamento confirmado e licença atualizada às ${time}.`

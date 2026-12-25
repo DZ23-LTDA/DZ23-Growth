@@ -1,3 +1,4 @@
+import { issuedMonthOfAccessKey, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { defaultCategoryId } from '../../finance/setup/index.js';
@@ -21,9 +22,13 @@ import type { PayableNote, PayableNoteStore, PurchasePayableRepository } from '.
  *   o recebimento só liga (`created: false`); senão nasce a conta de origem `nota_recebida` (a mesma da F4, `origin_ref` = id da
  *   nota: a tela da F4 passa a ver "já virou conta" e o índice único da F4 recusa a segunda) pelo total da nota (vNF) e a nota
  *   é ligada a ela (`fiscal_received_documents.payable_document_id`, gravado uma vez);
+ * - FIX-CUSTO-2027 (R-F6-35): nota emitida de 01/01/2027 em diante → a conta é pelo valor DEVIDO (`vNFTot`, ou vNF + CBS + IBS +
+ *   monofásico + Imposto Seletivo quando a nota não o traz, dito na observação da conta), nunca pelo vNF, que não tem esses impostos.
+ *   Vem da própria entrada por XML ou da captura da nota; sem nenhum dos dois → 409 PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE;
  * - recebimento sem nota: conta de origem `compra`, `origin_ref` = id do recebimento (índice único
  *   `fin_documents_purchase_receipt_payable_key`), pelo custo total do recebimento (o que entrou: no recebimento parcial, só a
- *   parte recebida);
+ *   parte recebida). FIX-F6-RISCO b: de 01/01/2027 em diante, pelo valor cobrado que a pessoa informou; sem ele, continua pelo custo e
+ *   a observação da conta diz que falta. A conta nunca muda sozinha depois (R-F6-46);
  * - parcelas da condição de pagamento do pedido (sem pedido: o prazo do cadastro do fornecedor; sem nada: à vista), sobre a
  *   data da emissão da nota (com nota) ou a data de hoje no fuso da empresa (sem nota); a soma das parcelas é o total, ao centavo;
  * - categoria: "Fornecedores e insumos" do plano padrão (senão "Custo das mercadorias", senão a primeira despesa ativa do grupo
@@ -56,6 +61,13 @@ export function noteNumberOf(accessKey: string): string | null {
   if (accessKey.length !== 44) return null;
   const number = accessKey.slice(25, 34).replace(/^0+/u, '');
   return number === '' ? null : number;
+}
+
+/** FIX-F6-RISCO b: de onde saiu o valor da conta do recebimento feito à mão de 2027 em diante (fica na observação da conta). */
+function chargedText(charged: ConfirmedReceipt['charged']): string {
+  if (!charged) return '';
+  if (charged === 'nao_informado') return '; valor cobrado não informado: a conta saiu pelo custo digitado, que pode não ter a CBS e o IBS. Confira com o boleto ou a fatura';
+  return charged.fromNote ? '; valor cobrado lido da nota ligada, com CBS e IBS' : '; valor cobrado informado por quem recebeu, com CBS e IBS';
 }
 
 export class ReceiptPayableService<Tx = unknown> {
@@ -109,6 +121,24 @@ export class ReceiptPayableService<Tx = unknown> {
     return note;
   }
 
+  /** FIX-CUSTO-2027: o valor devido de uma nota de 2027 em diante; null = nota de 2026 (vale o total da nota, como sempre). */
+  async amountDue(tx: Tx, scope: PurchaseScope, note: PayableNote, receipt: Pick<ConfirmedReceipt, 'noteAmountDue'> = {}): Promise<{ cents: number; source: 'vnftot' | 'calculado' } | null> {
+    const due = receipt.noteAmountDue ?? note.amountDue ?? null;
+    if (due) return due.source === 'vnf' ? null : { cents: due.cents, source: due.source };
+    if (!usesReformCost(note.issuedOn ?? issuedMonthOfAccessKey(note.accessKey) ?? await this.today(tx, scope))) return null;
+    throw new PurchasePayableError('PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE', undefined, { receivedDocumentId: note.id });
+  }
+
+  /**
+   * FIX-REV-B M2: a nota JÁ tem conta (tela fiscal). O valor cobrado só é fonte segura para a devolução quando a nota lida e a conta dizem o
+   * mesmo valor; senão null (a devolução volta pelo custo e a prévia dela avisa o que sobra). Nunca recusa: a nota ainda não lida também é null.
+   */
+  async chargedByAccount(tx: Tx, scope: PurchaseScope, note: PayableNote): Promise<{ cents: number } | null> {
+    if (!note.payableDocumentId || !note.amountDue || note.amountDue.source === 'vnf') return null;
+    const document = (await this.deps.backend.ledger.ledger.findDocument(tx, scope, note.payableDocumentId))?.document;
+    return document?.status === 'ativo' && document.totalCents === note.amountDue.cents ? { cents: note.amountDue.cents } : null;
+  }
+
   /** Na transação do confirm (porta da C2/C3). Uma conta por recebimento; uma por nota. */
   async ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<EnsuredPayable> {
     if (receipt.status !== 'confirmado') throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', undefined, { status: receipt.status });
@@ -122,7 +152,9 @@ export class ReceiptPayableService<Tx = unknown> {
         after: { payableDocumentId: note.payableDocumentId, receivedFiscalDocumentId: note.id, created: false } }, auditTx);
       return { payableDocumentId: note.payableDocumentId, created: false };
     }
-    const totalCents = note && note.totalCents !== null && note.totalCents > 0 ? note.totalCents : receipt.totalCostCents;
+    const due = note ? await this.amountDue(tx, scope, note, receipt) : null;
+    const charged = !note && receipt.charged && receipt.charged !== 'nao_informado' ? receipt.charged : null;
+    const totalCents = due ? due.cents : note && note.totalCents !== null && note.totalCents > 0 ? note.totalCents : charged ? charged.cents : receipt.totalCostCents;
     if (totalCents <= 0) return { payableDocumentId: null, created: false };
     if (note && (note.model !== ENTERABLE.model || note.status !== ENTERABLE.status)) {
       throw new PurchasePayableError('PURCHASE_PAYABLE_INVALID', 'A nota recebida não está autorizada: ela não vira conta a pagar. Confira a situação da nota.', { status: note.status });
@@ -142,7 +174,9 @@ export class ReceiptPayableService<Tx = unknown> {
       origin, originRef: note ? note.id : receipt.id, ownerId: ctx.actorId, allocations: [{ categoryId, amountCents: totalCents }],
       installments: installments.map((item) => ({ dueDate: item.dueDate, amountCents: item.amountCents })),
       idempotencyKey: `${PURCHASE_PAYABLE_KEY_PREFIX}${receipt.id}`,
-      notes: note ? `Recebimento de compra ${receipt.id}; chave de acesso ${note.accessKey}` : `Recebimento de compra ${receipt.id}`,
+      notes: note
+        ? `Recebimento de compra ${receipt.id}; chave de acesso ${note.accessKey}${due?.source === 'calculado' ? '; valor calculado (a nota não traz o total com CBS e IBS): confira com o boleto ou a fatura' : ''}`
+        : `Recebimento de compra ${receipt.id}${chargedText(receipt.charged)}`,
     });
     if (note && !(await this.deps.backend.notes.setPayable(tx, scope, note.id, view.document.id, ctx.actorId))) {
       throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
@@ -150,7 +184,9 @@ export class ReceiptPayableService<Tx = unknown> {
     await ctx.audit({ scope, action: 'purchases.payable.create', resource: 'purchase_receipts', recordId: receipt.id,
       summary: `Conta a pagar do recebimento lançada (${origin}, ${installments.length} parcela(s), ${totalCents} centavos)`,
       after: { payableDocumentId: view.document.id, origin, totalCents, receiptCostCents: receipt.totalCostCents, receivedFiscalDocumentId: note?.id ?? null,
-        installments: installments.map((item) => ({ dueDate: item.dueDate, amountCents: item.amountCents })), categoryId, replayed: view.replayed } }, auditTx);
+        installments: installments.map((item) => ({ dueDate: item.dueDate, amountCents: item.amountCents })), categoryId, replayed: view.replayed,
+        ...(due ? { amountDueSource: due.source, noteTotalCents: note?.totalCents ?? null } : {}),
+        ...(!note && receipt.charged ? { chargedAmount: charged ? (charged.fromNote ? 'da_nota' : 'informado') : 'nao_informado' } : {}) } }, auditTx);
     return { payableDocumentId: view.document.id, created: !view.replayed };
   }
 }

@@ -95,7 +95,11 @@ async function settlementsCount(page: Page, companyKey: string) {
 
 async function balanceText(page: Page) {
   await openRoute(page, "/dashboard/bancos");
-  return (await page.getByRole("region", { name: "Banco Simulado" }).innerText()).replace(/\u00a0/gu, " ");
+  const account = page.getByRole("region", { name: "Banco Simulado" });
+  // O título da tela aparece antes do saldo: só lê depois que ele carregou. O valor continua lido uma vez, sem nova tentativa.
+  await expect(account).toContainText("Saldo hoje");
+  await expect(account).not.toContainText("Carregando o saldo");
+  return (await account.innerText()).replace(/\u00a0/gu, " ");
 }
 
 test.describe("F3-J2 cobrança paga baixa sozinha", () => {

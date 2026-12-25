@@ -2,6 +2,7 @@ import { CalendarClock, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Field } from "@/components/ds/Field";
 import {
@@ -46,6 +47,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * situação" (ver), "Mudar o vencimento" (editar) e "Cancelar cobrança" (excluir, pede o motivo).
  */
 export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reissueOpen, setReissueOpen] = useState(false);
@@ -105,14 +107,14 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
               {charge.simulated ? <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs">De teste (simulador)</span> : null}
             </div>
             {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
-            {charge.status === "cancelada" && charge.cancelledAt ? <p className="text-sm">Cancelada em {dayBr(charge.cancelledAt)}</p> : null}
-            {charge.status === "paga" ? <p className="text-sm">Pagamento recebido em {dayBr(charge.paidAt)}</p> : null}
+            {charge.status === "cancelada" && charge.cancelledAt ? <p className="text-sm">Cancelada em {dayBr(charge.cancelledAt, companyZone)}</p> : null}
+            {charge.status === "paga" ? <p className="text-sm">Pagamento recebido em {dayBr(charge.paidAt, companyZone)}</p> : null}
             <dl className="space-y-2">
               <Row label="Cliente">{charge.payer.name}</Row>
               <Row label="Descrição">{charge.description}</Row>
               <Row label="Parcela">{charge.installmentNumber} de {charge.installmentsCount}</Row>
               <Row label="Valor">{brl(charge.amountCents)}</Row>
-              <Row label="Vencimento">{dayBr(charge.dueDate)}</Row>
+              <Row label="Vencimento">{dayBr(charge.dueDate, companyZone)}</Row>
               {charge.maxInstallments ? <Row label="Cartão">até {charge.maxInstallments}x</Row> : null}
             </dl>
           </section>
@@ -152,6 +154,7 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
 /* ---------------------------------- linha do tempo ---------------------------------- */
 
 function Timeline({ charge }: { charge: ChargeListItem }) {
+  const companyZone = useCompanyZone();
   const dunning = useInstallmentDunning(charge.installmentId);
   const sent = (dunning.data?.messages ?? []).filter((message) => message.status === "enviada" && message.sentAt).map((message) => message.sentAt as string).sort()[0];
   const settled = charge.status === "paga" && dunning.data?.status === "paga";
@@ -172,7 +175,7 @@ function Timeline({ charge }: { charge: ChargeListItem }) {
         {steps.map((step) => (
           <li key={step.key} className="text-sm">
             <span className="font-medium">{step.label}</span>
-            {step.when ? <span className="ml-2 text-muted-foreground">{dayTimeBr(step.when)}</span> : null}
+            {step.when ? <span className="ml-2 text-muted-foreground">{dayTimeBr(step.when, companyZone)}</span> : null}
             {step.note ? <span className="ml-2 text-xs text-muted-foreground">{step.note}</span> : null}
           </li>
         ))}

@@ -95,8 +95,8 @@ describe('junção F5 onda 2: maquininha (TEF) no ambiente, na saúde e nos exem
     expect([env.TEF_PROVIDER, env.TEF_SIMULATOR_URL]).toEqual(['nenhum', 'http://127.0.0.1:4690']);
   });
 
-  it('o cartão da maquininha vem logo antes do cartão das rotinas de operações (junção O3, o último)', () => {
-    expect(PROVIDER_HEALTH_FACTORIES.at(-2)).toBe(tefHealthEntry);
+  it('o cartão da maquininha vem logo antes do cartão das rotinas de operações (junção O3; JUNCAO-F6-W4: depois dele só o das rotinas de relatórios)', () => {
+    expect(PROVIDER_HEALTH_FACTORIES.at(-3)).toBe(tefHealthEntry);
     expect(PROVIDER_HEALTH_FACTORIES.filter((factory) => factory === tefHealthEntry)).toHaveLength(1);
   });
 

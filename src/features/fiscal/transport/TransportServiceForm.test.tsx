@@ -11,6 +11,10 @@ import { TransportServiceForm, type TransportServiceFormProps } from "./Transpor
 import { NFE_KEY_1, NFE_KEY_2, SERVICE_ID, callsTo, makeService, newTransportFake, settle, transportRoutes, type TransportFake } from "./transport-test-support";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess({}) };
+});
 
 const mockedApi = apiMock(api);
 let fake: TransportFake;

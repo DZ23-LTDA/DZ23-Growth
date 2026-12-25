@@ -8,6 +8,8 @@ import { registerHooks } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createJiti } from 'jiti';
+
 const RAIZ = resolve(import.meta.dirname, '..', '..');
 const SRC = resolve(RAIZ, 'src');
 const ROTAS = resolve(RAIZ, 'e2e', 'helpers', 'main-routes.ts');
@@ -36,7 +38,7 @@ function registrarGanchoTs() {
   });
 }
 
-/** `[{ id, label, path, url, origin }]` (`url` = `path` mais a consulta `?aba=` das abas da F5) — a mesma lista que os testes e2e de acessibilidade e de 390 px usam. */
+/** `[{ id, label, path, url, origin }]` (`url` = `path` mais a consulta `?aba=` das abas da F5 e da F6) — a mesma lista que os testes e2e de acessibilidade e de 390 px usam. */
 export async function carregarRotasPrincipais() {
   registrarGanchoTs();
   const modulo = await import(pathToFileURL(ROTAS).href);
@@ -63,8 +65,9 @@ export function destinoDaRequisicao(endereco, hostDoAlvo) {
  * nunca sai. Devolve os hosts que alguma página tentou alcançar e foram cortados.
  */
 export async function prepararSessaoApp(contexto, { hostDoAlvo, ramo = 'comercio' }) {
-  registrarGanchoTs();
-  const sessao = await import(pathToFileURL(SESSAO).href);
+  // A sessão simulada usa o código do servidor (imports `.js` de arquivos `.ts` e classes com parâmetro
+  // de propriedade), que o Node não roda direto: carrega pelo mesmo jiti de `contrato-planos.mjs`.
+  const sessao = await createJiti(resolve(RAIZ, 'scripts', 'lib', 'rotas-principais.mjs'), { alias: { '@': SRC } }).import(SESSAO);
   // Barreira e sessão salva: a simulação do dono responde só à "API" deste endereço local, que
   // ninguém usa — quem responde de verdade é o tratador abaixo (registrado depois, atende primeiro).
   const cortados = await sessao.prepareOwnerSession(contexto, 'http://127.0.0.1:9', ramo);

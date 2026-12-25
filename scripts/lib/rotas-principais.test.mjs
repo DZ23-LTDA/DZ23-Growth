@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { carregarRotasPrincipais, destinoDaRequisicao } from "./rotas-principais.mjs";
+import { carregarRotasPrincipais, destinoDaRequisicao, prepararSessaoApp } from "./rotas-principais.mjs";
 
 test("lê as rotas principais de main-routes.ts: absolutas, sem repetição, menu primeiro e extras no fim", async () => {
   const rotas = await carregarRotasPrincipais();
@@ -58,6 +58,18 @@ test("a F5 está nas rotas principais: telas do menu, cada aba com ?aba=, detalh
   assert.equal(porUrl.get("/dashboard/configuracoes/estoque")?.origin, "extra");
 });
 
+// F6-J1: Relatórios continua um item só do menu; as abas e um relatório aberto de cada domínio entram como extras.
+test("a F6 está nas rotas principais: Relatórios do menu, cada aba e um relatório aberto de cada domínio", async () => {
+  const porUrl = new Map((await carregarRotasPrincipais()).map((rota) => [rota.url, rota]));
+  assert.equal(porUrl.get("/dashboard/relatorios")?.origin, "menu");
+  for (const aba of ["visao-geral", "biblioteca", "meus-relatorios", "visoes-salvas", "exportacoes", "envios"]) {
+    assert.equal(porUrl.get(`/dashboard/relatorios?aba=${aba}`)?.path, "/dashboard/relatorios", aba);
+  }
+  for (const chave of ["dre_gerencial", "vendas", "compras", "estoque", "cmv", "contratos", "resumo_operacional"]) {
+    assert.equal(porUrl.get(`/dashboard/relatorios?aba=biblioteca&relatorio=${chave}`)?.origin, "extra", chave);
+  }
+});
+
 test("chamada de API vai para a simulação em qualquer host — nunca sai da máquina", () => {
   assert.equal(destinoDaRequisicao("https://api.dz23.com.br/api/auth/me", "127.0.0.1"), "api");
   assert.equal(destinoDaRequisicao("http://127.0.0.1:18095/api/auth/refresh", "127.0.0.1"), "api");
@@ -79,4 +91,13 @@ test("o verificador usa a lista de main-routes.ts e mantém as páginas pública
   assert.match(fonte, /prepararSessaoApp/u);
   assert.match(fonte, /'\/precos'/u);
   assert.match(fonte, /alvoDeVerificacao/u);
+});
+
+test("a sessão simulada do app carrega neste Node e entrega a abertura de tela (verify:responsivo depende dela)", async () => {
+  const rotas = [];
+  const contexto = { addInitScript: async () => {}, addCookies: async () => {}, route: async (padrao) => { rotas.push(padrao); }, on: () => {} };
+  const { cortados, abrirRota } = await prepararSessaoApp(contexto, { hostDoAlvo: "127.0.0.1" });
+  assert.equal(typeof abrirRota, "function");
+  assert.deepEqual(cortados, []);
+  assert.ok(rotas.includes("**/*"));
 });

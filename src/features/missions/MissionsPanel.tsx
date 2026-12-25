@@ -59,6 +59,19 @@ export function MissionsPanel({ showWhenComplete = false }: MissionsPanelProps) 
   // Sem missões a mostrar, a faixa de demonstração (F1-F3) continua no Início enquanto houver demonstração.
   if (complete && !showWhenComplete) return <DemoDataBanner />;
 
+  // J2-D14: o servidor só manda o que a pessoa pode fazer; quem não pode nenhuma não vê "0 de 0" nem "Tudo pronto".
+  if (items.length === 0) {
+    return (
+      <div className="space-y-3">
+        <DemoDataBanner />
+        <section aria-labelledby={titleId} className="rounded-lg border bg-card p-4">
+          <h2 id={titleId} className="text-base font-semibold">Primeiros passos</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Os primeiros passos da empresa ficam com quem pode cadastrar e configurar. O seu perfil não tem nenhum para fazer.</p>
+        </section>
+      </div>
+    );
+  }
+
   // F1-FIX7 item 8: missão que esta versão do app não conhece é ignorada (nunca quebra a tela).
   const known = items.filter((mission) => missionCatalogEntry(mission.id) !== null);
   const active = known.filter((mission) => mission.status !== "dispensada");
@@ -81,9 +94,9 @@ export function MissionsPanel({ showWhenComplete = false }: MissionsPanelProps) 
       <section aria-labelledby={titleId} className="rounded-lg border bg-card p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id={titleId} className="text-base font-semibold">Primeiros passos</h2>
-          <span className="text-sm text-muted-foreground">{`${done} de ${total}`}</span>
+          {total > 0 && <span className="text-sm text-muted-foreground">{`${done} de ${total}`}</span>}
         </div>
-        <div
+        {total > 0 && <div
           role="progressbar"
           aria-label="Progresso dos primeiros passos"
           aria-valuemin={0}
@@ -93,9 +106,9 @@ export function MissionsPanel({ showWhenComplete = false }: MissionsPanelProps) 
           className="mt-3 h-2 w-full overflow-hidden rounded-full bg-primary/20"
         >
           <div className="h-full bg-primary transition-all" style={{ width: `${percent}%` }} />
-        </div>
+        </div>}
 
-        {complete && <p className="mt-3 text-sm">Tudo pronto! Você concluiu os primeiros passos.</p>}
+        {complete && <p className="mt-3 text-sm">{total === 0 ? "Todos os primeiros passos foram dispensados." : "Tudo pronto! Você concluiu os primeiros passos."}</p>}
 
         {failure && <p role="alert" className="mt-3 text-sm text-destructive">{failure}</p>}
 

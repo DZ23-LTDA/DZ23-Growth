@@ -90,6 +90,8 @@ export function operationsRoutes(fake: FakeOperations): ApiRoutes {
   return {
     get: (path, arg) => {
       const query = ((arg as { query?: Record<string, unknown> } | undefined)?.query ?? {});
+      // FUSO-TELAS: o "hoje" vem do fuso da empresa (`useBusinessDay`); a empresa dos testes está em Brasília. Não é leitura do Início: fica fora de `calls`.
+      if (/^\/api\/companies\/[^/]+\/settings$/u.test(path)) return ok({ tenantId: "ws-a", companyId: "empresa-a", businessTimezone: "America/Sao_Paulo" });
       fake.calls.push({ path, query });
       const failure = fake.failures.get(path);
       if (failure) throw failure;

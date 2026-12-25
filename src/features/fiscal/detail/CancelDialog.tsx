@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useEstablishmentZone } from "../establishment-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -127,7 +128,7 @@ function CancelBody({ nonce, document, recipientName, establishmentName, onClose
     <>
       <div className="space-y-4 text-sm">
         <ActionSummary action={action} document={document} recipientName={recipientName} establishmentName={establishmentName} />
-        <Deadline data={data} />
+        <Deadline data={data} document={document} />
         {data.consequences.length > 0 ? (
           <ul aria-label="Consequências do cancelamento" className="list-disc space-y-1 pl-5">
             {data.consequences.map((line) => <li key={line}>{line}</li>)}
@@ -185,11 +186,12 @@ function resultMessage(status: FiscalStatus): string {
   return `A nota não foi cancelada. Situação atual: ${label}. Confira o histórico da nota antes de tentar de novo.`;
 }
 
-function Deadline({ data }: { data: CancellationPreview }) {
+function Deadline({ data, document }: { data: CancellationPreview; document: CancelDialogProps["document"] }) {
+  const noteZone = useEstablishmentZone(document);
   if (data.deadline) {
     return (
       <div className="space-y-0.5">
-        <p className="font-medium">Prazo para cancelar: até {dateTimeBr(data.deadline)} ({remainingText(data.deadline, Date.now())})</p>
+        <p className="font-medium">Prazo para cancelar: até {dateTimeBr(data.deadline, noteZone)} ({remainingText(data.deadline, Date.now())})</p>
         <p className="text-xs text-muted-foreground">Fonte: {data.deadlineSource}</p>
       </div>
     );

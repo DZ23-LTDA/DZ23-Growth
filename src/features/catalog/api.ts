@@ -74,6 +74,8 @@ export interface CatalogItem {
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-E: vai de volta ao salvar; se o item mudou desde esta leitura (reajuste em massa, outra pessoa), o servidor recusa (409). */
+  version: string;
 }
 
 /**
@@ -121,7 +123,7 @@ export interface CatalogItemBody {
   tracksExpiry?: boolean;
 }
 
-export type CatalogItemPatch = Partial<Omit<CatalogItemBody, "categoryId">> & { categoryId?: string };
+export type CatalogItemPatch = Partial<Omit<CatalogItemBody, "categoryId">> & { categoryId?: string; version?: string };
 
 export interface CatalogListParams {
   /** Um tipo ou vários (a API aceita "produto,servico"). */
@@ -206,7 +208,7 @@ export async function createCatalogItem(body: CatalogItemBody, idempotencyKey: s
 }
 
 export async function updateCatalogItem(id: string, patch: CatalogItemPatch): Promise<CatalogItemResult> {
-  return unwrap<CatalogItemResult>(await api.patch(`/api/catalog/items/${encodeURIComponent(id)}`, patch));
+  return unwrap<CatalogItemResult>(await api.patch(`/api/catalog/items/${encodeURIComponent(id)}`, patch, { skipGlobalErrorHandler: true }));
 }
 
 export async function deleteCatalogItem(id: string): Promise<void> {

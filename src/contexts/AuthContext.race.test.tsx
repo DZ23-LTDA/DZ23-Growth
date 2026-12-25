@@ -4,8 +4,10 @@ import { AuthProvider } from "./AuthContext";
 import { useAuth } from "@/hooks/useAuth";
 import { useAuthStore } from "@/stores/authStore";
 import { ApiError } from "@/lib/http/ApiError";
+import { mockOwnerAccess } from "@/features/access/mock-access";
 
-const { refreshMock, meMock, loginMock, logoutMock, googleMock, passkeyMock } = vi.hoisted(() => ({
+const { refreshMock, meMock, loginMock, logoutMock, googleMock, passkeyMock, totpMock } = vi.hoisted(() => ({
+  totpMock: vi.fn(),
   refreshMock: vi.fn(),
   meMock: vi.fn(),
   loginMock: vi.fn(),
@@ -34,11 +36,16 @@ vi.mock("@/services/auth/passkey-api-client", () => ({
   PasskeyApiClient: { login: passkeyMock },
 }));
 
+vi.mock("@/services/auth/totp-api-client", () => ({
+  TotpApiClient: { login: totpMock },
+}));
+
 function Harness() {
   const {
     signIn,
     signInWithGoogleCredential,
     signInWithPasskey,
+    signInWithTotp,
     refreshSession,
     signOut,
     user,
@@ -63,6 +70,9 @@ function Harness() {
         onClick={() => void signInWithPasskey("new@example.com").catch(() => undefined)}
       >
         login-passkey
+      </button>
+      <button type="button" onClick={() => void signInWithTotp("desafio-1", "123456")}>
+        login-totp
       </button>
       <button type="button" onClick={() => void refreshSession()}>
         refresh
@@ -402,6 +412,63 @@ describe("AuthProvider bootstrap race", () => {
       rejectRefresh(new ApiError({ code: "unauthorized", message: "expired" })),
     );
 
+    expect(useAuthStore.getState().accessToken).toBe("other-access-token");
+    expect(screen.getByTestId("user")).toHaveTextContent("other@example.com");
+  });
+
+  // JUNCAO-W7: a resposta do login só traz os ids das empresas; nome e perfil de acesso vêm do `/me`.
+  it.each([
+    ["senha", "login-new"],
+    ["Google", "login-google"],
+    ["chave de acesso", "login-passkey"],
+    ["duas etapas", "login-totp"],
+  ])("entrar por %s já traz o nome da empresa e o perfil de acesso, sem recarregar a página nem renovar a sessão", async (_label, buttonName) => {
+    resetWithoutPersistedSession();
+    loginMock.mockResolvedValue({ ...newLogin, companyIds: ["empresa-1"] });
+    googleMock.mockResolvedValue({ ...newLogin, companyIds: ["empresa-1"] });
+    passkeyMock.mockResolvedValue({ ...newLogin, companyIds: ["empresa-1"] });
+    totpMock.mockResolvedValue({ ...newLogin, companyIds: ["empresa-1"] });
+    // O `/me` não traz o e-mail: fica o do login.
+    meMock.mockResolvedValue({
+      user: { userId: "new-user", name: "New User" },
+      companies: [{ companyId: "empresa-1", name: "Empresa SINTETICA" }],
+      activeCompanyId: "empresa-1",
+      access: mockOwnerAccess(),
+      effectiveRole: "tenant_owner",
+    });
+    renderProvider();
+    fireEvent.click(screen.getByRole("button", { name: buttonName }));
+    await waitFor(() => expect(screen.getByTestId("token")).toHaveTextContent("new-access-token"));
+
+    const state = useAuthStore.getState();
+    expect(meMock).toHaveBeenCalledExactlyOnceWith("new-access-token");
+    expect(refreshMock).not.toHaveBeenCalled();
+    expect(state.tenant?.company.name).toBe("Empresa SINTETICA");
+    expect(state.access?.isOwner).toBe(true);
+    expect(state.accessCompanyId).toBe("empresa-1");
+    expect(state).toMatchObject({ accessToken: "new-access-token", sessionId: "new-session" });
+    expect(screen.getByTestId("user")).toHaveTextContent("new@example.com");
+  });
+
+  it("o `/me` falhou logo depois do login: a pessoa entra mesmo assim, sem perfil inventado", async () => {
+    resetWithoutPersistedSession();
+    meMock.mockRejectedValue(new ApiError({ code: "server", message: "fora do ar" }));
+    renderProvider();
+    fireEvent.click(screen.getByRole("button", { name: "login-new" }));
+    await waitFor(() => expect(screen.getByTestId("token")).toHaveTextContent("new-access-token"));
+    expect(useAuthStore.getState().access).toBeNull();
+  });
+
+  it("o `/me` de um login antigo que chega tarde não passa por cima do login mais novo", async () => {
+    resetWithoutPersistedSession();
+    let resolveMe!: (value: unknown) => void;
+    meMock.mockImplementation((token: string) => token === "new-access-token" ? new Promise((resolve) => { resolveMe = resolve; }) : Promise.resolve({ user: otherLogin.user }));
+    renderProvider();
+    fireEvent.click(screen.getByRole("button", { name: "login-new" }));
+    await waitFor(() => expect(meMock).toHaveBeenCalledWith("new-access-token"));
+    fireEvent.click(screen.getByRole("button", { name: "login-other" }));
+    await waitFor(() => expect(screen.getByTestId("token")).toHaveTextContent("other-access-token"));
+    await act(async () => resolveMe({ user: newLogin.user, access: mockOwnerAccess() }));
     expect(useAuthStore.getState().accessToken).toBe("other-access-token");
     expect(screen.getByTestId("user")).toHaveTextContent("other@example.com");
   });

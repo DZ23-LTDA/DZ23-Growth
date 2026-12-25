@@ -1,6 +1,8 @@
 import { ExternalLink, Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -16,6 +18,7 @@ interface Props {
 }
 
 export function OAuthConnectionPanel({ provider, providerId }: Props) {
+  const companyZone = useCompanyZone();
   const { connection, isLoading, error } = useOAuthConnection(providerId);
   const { start, disconnect } = useOAuthMutations(providerId);
 
@@ -70,7 +73,7 @@ export function OAuthConnectionPanel({ provider, providerId }: Props) {
               <p className="text-sm text-emerald-800">
                 {connection.accountLabel ?? "Conta autorizada"}
                 {connection.expiresAt
-                  ? ` · acesso renovável até ${new Date(connection.expiresAt).toLocaleString("pt-BR")}`
+                  ? ` · acesso renovável até ${formatInstant(connection.expiresAt, companyZone, "completo")}`
                   : ""}
               </p>
             </div>

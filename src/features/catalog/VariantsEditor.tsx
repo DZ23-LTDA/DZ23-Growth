@@ -112,7 +112,7 @@ export function VariantsEditor({ baseSku, attributes, variants, errors, onChange
                     <button
                       type="button"
                       aria-label={`Remover valor ${value} de ${label}`}
-                      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-[24px] cursor-pointer items-center justify-center rounded-full hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => update(attributes.map((entry, i) => (i === index ? { ...entry, values: entry.values.filter((item) => item !== value) } : entry)))}
                     >
                       <X className="size-3.5" aria-hidden="true" />

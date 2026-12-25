@@ -1,12 +1,15 @@
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import type { InstantZone } from "@/lib/instante";
+import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAccess } from "@/features/access/useAccess";
 
 import { posErrorInfo, type OfflineConflict, type OfflineSaleView } from "./api";
 import { formatCents, formatDateTimeBR, plural } from "./format";
-import { useLocalQueue, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow } from "./hooks";
+import { useLocalQueue, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow, type ReceiptSource } from "./hooks";
 import { isUnsyncedRejected, type QueuedSale, type QueueState } from "./offline/offline-queue";
 import { ReasonDialog } from "./ReasonDialog";
 
@@ -24,7 +27,7 @@ const SERVER_LABEL: Record<OfflineSaleView["state"], string> = {
   recusada: "Recusada",
 };
 
-function conflictText(conflict: OfflineConflict): string {
+function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
   switch (conflict.kind) {
     case "preco":
       return `Preço cobrado ${formatCents(conflict.chargedCents)} diferente do catálogo ${formatCents(conflict.catalogCents)} (vale o cobrado).`;
@@ -33,7 +36,7 @@ function conflictText(conflict: OfflineConflict): string {
     case "catalogo_ausente":
       return `${plural(conflict.productIds.length, "produto saiu", "produtos saíram")} do catálogo: entrou com o nome gravado no aparelho, sem baixa.`;
     case "relogio_divergente":
-      return `Relógio do aparelho fora do turno: a venda ficou com a data ${formatDateTimeBR(conflict.businessSoldAt)}.`;
+      return `Relógio do aparelho fora do turno: a venda ficou com a data ${formatDateTimeBR(conflict.businessSoldAt, zone)}.`;
     case "cliente_removido":
       return "O cliente informado não existe mais nesta empresa: a venda entrou sem cliente (o dinheiro já tinha sido recebido).";
   }
@@ -58,6 +61,7 @@ function localRejectionNote(sale: QueuedSale, currentShiftId: string | null): st
  * nunca some: fica guardada no servidor com o motivo.
  */
 export function PendingSyncPanel() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("pos", "edit");
   const canDelete = can("pos", "delete");
@@ -67,6 +71,8 @@ export function PendingSyncPanel() {
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [stockTarget, setStockTarget] = useState<OfflineSaleView | null>(null);
   const [reverseTarget, setReverseTarget] = useState<OfflineSaleView | null>(null);
+
+  const [receiptOf, setReceiptOf] = useState<ReceiptSource | null>(null);
 
   const runSync = () => {
     setSyncMessage(null);
@@ -101,10 +107,16 @@ export function PendingSyncPanel() {
             {items.map((sale) => (
               <li key={sale.id} className="rounded-md border p-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{`${formatDateTimeBR(sale.soldAt)} · ${sale.items.map((item) => item.name).join(", ")}`}</span>
+                  <span>{`${formatDateTimeBR(sale.soldAt, companyZone)} · ${sale.items.map((item) => item.name).join(", ")}`}</span>
                   <span className="rounded-full border px-2 py-0.5 text-xs">{QUEUE_LABEL[sale.state]}</span>
                 </div>
                 {sale.reason ? <p className="text-xs text-muted-foreground">{sale.reason}</p> : null}
+                {sale.state !== "recusada" ? (
+                  <Button type="button" size="sm" variant="outline" className="mt-1" aria-label={`Comprovante da venda das ${formatDateTimeBR(sale.soldAt, companyZone)}`}
+                    onClick={() => setReceiptOf(sale.saleId ? { kind: "venda", saleId: sale.saleId } : { kind: "aparelho", clientSaleId: sale.clientSaleId })}>
+                    Comprovante
+                  </Button>
+                ) : null}
                 {isUnsyncedRejected(sale) ? <p className="text-xs text-amber-800">{localRejectionNote(sale, currentShiftId)}</p> : null}
               </li>
             ))}
@@ -122,11 +134,11 @@ export function PendingSyncPanel() {
             {(remote.data ?? []).map((sale) => (
               <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{`Vendida em ${formatDateTimeBR(sale.soldAt)} · recebida em ${formatDateTimeBR(sale.receivedAt)}`}</span>
+                  <span>{`Vendida em ${formatDateTimeBR(sale.soldAt, companyZone)} · recebida em ${formatDateTimeBR(sale.receivedAt, companyZone)}`}</span>
                   <span className="rounded-full border px-2 py-0.5 text-xs">{SERVER_LABEL[sale.state]}</span>
                 </div>
                 {sale.reasonMessage ? <p className="text-xs text-destructive">{sale.reasonMessage}</p> : null}
-                {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict)}</p>)}
+                {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict, companyZone)}</p>)}
                 {sale.lateSync ? <p className="text-xs text-muted-foreground">Chegou depois do fechamento do turno: o fechamento gravado não mudou.</p> : null}
                 {sale.resolution ? <p className="text-xs">{sale.resolution === "baixada" ? "Estoque baixado." : "Venda estornada."}</p> : null}
                 {sale.state === "pendencia_estoque" && !sale.resolution ? (
@@ -141,6 +153,7 @@ export function PendingSyncPanel() {
         )}
       </section>
 
+      {receiptOf ? <ReceiptDialog source={receiptOf} onClose={() => setReceiptOf(null)} /> : null}
       {stockTarget ? <StockNowDialog sale={stockTarget} onClose={() => setStockTarget(null)} /> : null}
       {reverseTarget ? <ReverseDialog sale={reverseTarget} onClose={() => setReverseTarget(null)} /> : null}
     </div>

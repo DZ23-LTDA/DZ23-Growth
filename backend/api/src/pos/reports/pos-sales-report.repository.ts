@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { POS_PAYMENT_METHODS } from '../sales-v2/sale-v2.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -15,8 +16,7 @@ import type {
  * `pos_cash_registers` = turno e `pos_terminals`). Uma transação da empresa e das unidades da sessão (`withTenantScope`, dz23_app com
  * RLS); só SELECT, nenhuma trava, nenhuma escrita. Dinheiro SEMPRE pelas colunas `*_cents` (bigint); quantidade em milésimos inteiros.
  * O recorte de unidade é explícito (além do RLS): sem unidade sempre; com unidade só as da lista; lista vazia = só as sem unidade.
- * O período são dias no fuso da empresa (Brasília): `[from 00:00, to + 1 dia 00:00)` convertidos para instante no próprio banco, o
- * que mantém o índice por `created_at`.
+ * O período são dias da empresa: filtra pelo dia gravado na venda (`pos_sales.business_date`, FIX-F6-RISCO), que não muda com o fuso.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const METHODS: ReadonlySet<string> = new Set(POS_PAYMENT_METHODS);
@@ -49,6 +49,10 @@ function method(value: unknown): PosPaymentMethod {
 export class PostgresPosSalesReportReader implements PosSalesReportReader {
   constructor(private readonly database: DatabaseService) {}
 
+  businessTimeZone(scope: PosSalesReportScope): Promise<string> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => readCompanyTimeZone(tx, scope));
+  }
+
   async read(scope: PosSalesReportScope, query: PosSalesReportReadQuery): Promise<PosSalesReportReadResult> {
     // Id fora do formato nunca existe: 404 sem ir ao banco.
     if (query.shiftId !== null && !UUID.test(query.shiftId)) return { kind: 'shift_not_found' };
@@ -74,8 +78,8 @@ export class PostgresPosSalesReportReader implements PosSalesReportReader {
       const conditions: SQL[] = [
         sql`s.tenant_id = ${tenantId}`, sql`s.company_id = ${companyId}`, sql`s.deleted_at IS NULL`,
         unitFilter(sql`s.business_unit_id`, scope),
-        sql`s.created_at >= (${query.from}::date)::timestamp AT TIME ZONE ${query.timeZone}`,
-        sql`s.created_at < (${query.to}::date + 1)::timestamp AT TIME ZONE ${query.timeZone}`,
+        // FIX-F6-RISCO: o dia gravado na venda, não o instante no fuso de agora (dia fechado não muda com a troca de fuso).
+        sql`s.business_date BETWEEN ${query.from}::date AND ${query.to}::date`,
       ];
       if (query.ownerId !== null) conditions.push(sql`r.created_by = ${query.ownerId}`);
       if (query.shiftId !== null) conditions.push(sql`s.register_id = ${query.shiftId.toLowerCase()}::uuid`);
@@ -90,7 +94,7 @@ export class PostgresPosSalesReportReader implements PosSalesReportReader {
       if (count === 0) return { kind: 'ok', sales: [], items: [], payments: [] };
 
       const sales = await tx.execute(sql`
-        SELECT s.id::text AS id, s.created_at, s.status, r.created_by AS owner_id, r.operator, s.vendor, s.client_id,
+        SELECT s.id::text AS id, s.created_at, s.business_date::text AS business_date, s.status, r.created_by AS owner_id, r.operator, s.vendor, s.client_id,
                s.terminal_id::text AS terminal_id, t.name AS terminal_name, s.register_id::text AS shift_id,
                s.total_cents::text AS total_cents, s.discount_cents::text AS discount_cents, s.change_cents::text AS change_cents
           ${from}
@@ -113,7 +117,7 @@ export class PostgresPosSalesReportReader implements PosSalesReportReader {
       return {
         kind: 'ok',
         sales: (sales.rows as Array<Record<string, unknown>>).map((row): PosReportSaleRow => ({
-          id: String(row.id), createdAt: iso(row.created_at), status: row.status === 'cancelada' ? 'cancelada' : 'concluida',
+          id: String(row.id), createdAt: iso(row.created_at), businessDate: String(row.business_date), status: row.status === 'cancelada' ? 'cancelada' : 'concluida',
           ownerId: textOrNull(row.owner_id), operator: textOrNull(row.operator), vendor: textOrNull(row.vendor), clientId: textOrNull(row.client_id),
           terminalId: textOrNull(row.terminal_id), terminalName: textOrNull(row.terminal_name), shiftId: String(row.shift_id),
           totalCents: safeInt(row.total_cents), discountCents: safeInt(row.discount_cents), changeCents: safeInt(row.change_cents),

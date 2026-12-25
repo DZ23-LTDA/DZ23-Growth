@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import {
   AlertDialog,
@@ -127,6 +128,7 @@ function PixMandateCardBody({ contractId, contractActive = true, canCreate, canC
 }
 
 function MandateStatus({ mandate, canCancel, onCancel }: { mandate: MandateView; canCancel: boolean; onCancel: () => void }) {
+  const companyZone = useCompanyZone();
   const dead = DEAD.has(mandate.status);
   const neutral = mandate.status === "criando" || mandate.status === "aguardando_autorizacao" || mandate.status === "ativa";
   return (
@@ -141,8 +143,8 @@ function MandateStatus({ mandate, canCancel, onCancel }: { mandate: MandateView;
       {mandate.status === "criando" ? <p className="text-sm text-muted-foreground">O banco ainda não confirmou o pedido. Isso pode levar alguns minutos; nada é pedido em dobro.</p> : null}
       {mandate.status === "ativa" ? (
         <ul className="space-y-1 text-sm">
-          <li>{FREQUENCY_LABEL[mandate.frequency]}, a partir de {dayBr(mandate.startDate)}</li>
-          {mandate.authorizedAt ? <li>Autorizado em {dayBr(mandate.authorizedAt)}</li> : null}
+          <li>{FREQUENCY_LABEL[mandate.frequency]}, a partir de {dayBr(mandate.startDate, companyZone)}</li>
+          {mandate.authorizedAt ? <li>Autorizado em {dayBr(mandate.authorizedAt, companyZone)}</li> : null}
           {mandate.maxAmountCents ? <li>Valor máximo por cobrança: {brl(mandate.maxAmountCents)}</li> : null}
         </ul>
       ) : null}
@@ -168,7 +170,7 @@ function MandateStatus({ mandate, canCancel, onCancel }: { mandate: MandateView;
             <li key={`${notice.installmentId}-${notice.code}`} className="rounded-md border border-warning/40 bg-warning/5 p-2 text-sm">
               <span className="block">{notice.message || NOTICE_LABEL[notice.code]}</span>
               <span className="block text-muted-foreground">
-                {notice.dueDate ? `Parcela de ${dayBr(notice.dueDate)}` : "Parcela"}
+                {notice.dueDate ? `Parcela de ${dayBr(notice.dueDate, companyZone)}` : "Parcela"}
                 {notice.amountCents !== null ? ` · ${brl(notice.amountCents)}` : ""}
               </span>
             </li>

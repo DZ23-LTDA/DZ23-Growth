@@ -4,6 +4,8 @@ import {
   Send, Sparkles, MoreVertical, UserPlus, CheckCircle2, MailOpen,
   X, Plus, StickyNote, Zap, FileText, Image as ImageIcon, Volume2, AlertTriangle, RotateCcw,
 } from "lucide-react";
+import { formatInstant, type InstantZone } from "@/lib/instante";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
@@ -23,13 +25,15 @@ import { useTeamStore } from "@/stores/teamStore";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ApiError } from "@/lib/api";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { useKnowledgeBase } from "@/services/hooks";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 
 interface Props { thread: InboxThread }
 
-function fmtTime(iso: string) {
-  return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+function fmtTime(iso: string, zone: InstantZone) {
+  return formatInstant(iso, zone, "hora");
 }
 
 function deliveryLabel(status: InboxThread["messages"][number]["deliveryStatus"]): string {
@@ -113,6 +117,7 @@ function MessageMedia({ message }: { message: InboxThread["messages"][number] })
 }
 
 export function ConversationPanel({ thread }: Props) {
+  const companyZone = useCompanyZone();
   const latestMessageRef = useRef<HTMLDivElement>(null);
   const send = useInboxStore((s) => s.sendMessage);
   const resendMessage = useInboxStore((s) => s.resendMessage);
@@ -127,7 +132,9 @@ export function ConversationPanel({ thread }: Props) {
   const removeTag = useInboxStore((s) => s.removeTag);
   const macros = useInboxStore((s) => s.macros);
   const members = useTeamStore((s) => s.members);
-  const { data: kbArticlesData = [] } = useKnowledgeBase();
+  const { can } = useAccess();
+  const canKnowledge = can("sofia");
+  const { data: kbArticlesData = [] } = useKnowledgeBase({ enabled: canKnowledge });
   const kbArticles = kbArticlesData as KnowledgeArticle[];
   const publishedKb = kbArticles.filter((a) => a.status === "Publicado");
 
@@ -298,7 +305,7 @@ export function ConversationPanel({ thread }: Props) {
         ))}
         <Popover>
           <PopoverTrigger asChild>
-            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs">
+            <Button size="sm" variant="ghost" className="h-[24px] px-2 text-xs">
               <Plus className="mr-1 h-3 w-3" /> Etiqueta
             </Button>
           </PopoverTrigger>
@@ -354,7 +361,7 @@ export function ConversationPanel({ thread }: Props) {
                 >
                   {m.author === "system" ? (
                     <span className="rounded-full bg-muted px-3 py-1 text-[11px] text-muted-foreground">
-                      {m.body} · {fmtTime(m.at)}
+                      {m.body} · {fmtTime(m.at, companyZone)}
                     </span>
                   ) : (
                     <div
@@ -371,7 +378,7 @@ export function ConversationPanel({ thread }: Props) {
                         "mt-1 text-[10px]",
                         m.author === "agent" ? "text-primary-foreground/70" : "text-muted-foreground",
                       )}>
-                        {fmtTime(m.at)}{m.author === "agent" ? ` · ${deliveryLabel(m.deliveryStatus)}` : ""}
+                        {fmtTime(m.at, companyZone)}{m.author === "agent" ? ` · ${deliveryLabel(m.deliveryStatus)}` : ""}
                         {m.author === "agent" && m.resendOfMessageId ? " · Reenvio" : ""}
                       </p>
                       {m.author === "agent" && m.deliveryStatus === "uncertain" && resendOf.has(m.id) && (() => {
@@ -449,7 +456,9 @@ export function ConversationPanel({ thread }: Props) {
                 </PopoverTrigger>
                 <PopoverContent className="w-80 p-0" align="start">
                   <div className="max-h-64 overflow-auto p-1">
-                    {publishedKb.length === 0 ? (
+                    {!canKnowledge ? (
+                      <RestrictedNote what="você não vê a Base de Conhecimento" className="p-3" />
+                    ) : publishedKb.length === 0 ? (
                       <p className="p-3 text-xs text-muted-foreground">Nenhum artigo publicado.</p>
                     ) : publishedKb.map((a) => (
                       <button
@@ -540,7 +549,7 @@ export function ConversationPanel({ thread }: Props) {
               <ol className="space-y-2">
                 {thread.notes.map((n) => (
                   <li key={n.id} className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm">
-                    <p className="text-xs text-amber-700">{n.author} · {fmtTime(n.at)}</p>
+                    <p className="text-xs text-amber-700">{n.author} · {fmtTime(n.at, companyZone)}</p>
                     <p className="mt-1 text-amber-900">{n.body}</p>
                   </li>
                 ))}

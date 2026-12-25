@@ -1,5 +1,8 @@
 import { useMemo, useRef } from "react";
 import { toast } from "sonner";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { isDateOnly } from "@/lib/date-br";
+import { isoToLocalInput, localInputToIso, type InstantZone } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -32,7 +35,18 @@ const empty = {
   priority: "Média" as TaskPriority, status: "Pendente" as TaskStatus,
 };
 
+/** O campo mostra a hora da EMPRESA (antes cortava o texto UTC: cada edição empurrava o prazo 3 horas). Prazo só com o dia abre à meia-noite. */
+function dueAtField(dueAt: string | undefined, zone: InstantZone): string {
+  if (!dueAt) return "";
+  return isDateOnly(dueAt) ? `${dueAt}T00:00` : isoToLocalInput(dueAt, zone);
+}
+
+function dueAtToSend(field: string, zone: InstantZone): string | undefined {
+  return field ? localInputToIso(field, zone) ?? undefined : undefined;
+}
+
 export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defaultDealId }: Props) {
+  const companyZone = useCompanyZone();
   // F2-I4: cliente e oportunidade vêm de pessoas (`/api/parties`) e do funil (`/api/crm`), só para
   // quem pode vê-los (sem 403 abrindo o aviso global por cima da tarefa).
   const { can } = useAccess();
@@ -48,11 +62,11 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         clientId: task.clientId ?? "none",
         dealId: task.dealId ?? "none",
         owner: task.owner,
-        dueAt: task.dueAt ? task.dueAt.slice(0, 16) : "",
+        dueAt: dueAtField(task.dueAt, companyZone),
         priority: task.priority,
         status: task.status,
       }
-    : { ...empty, owner: currentUserName, clientId: defaultClientId ?? "none", dealId: defaultDealId ?? "none" }), [task, defaultClientId, defaultDealId, currentUserName]);
+    : { ...empty, owner: currentUserName, clientId: defaultClientId ?? "none", dealId: defaultDealId ?? "none" }), [task, defaultClientId, defaultDealId, currentUserName, companyZone]);
   const draft = useDraftForm({ formKey: task ? `tarefas:editar:${task.id}` : "tarefas:novo", initial: initialForm, active: open });
   const { values: form, setValues: setForm } = draft;
   const close = () => draft.requestClose(() => onOpenChange(false));
@@ -71,7 +85,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
       clientId: form.clientId !== "none" ? form.clientId : undefined,
       dealId: form.dealId !== "none" ? form.dealId : undefined,
       owner: form.owner,
-      dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : undefined,
+      dueAt: dueAtToSend(form.dueAt, companyZone),
       priority: form.priority,
       status: form.status,
     };

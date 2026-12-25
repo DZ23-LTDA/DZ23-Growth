@@ -139,7 +139,7 @@ describe("F1-FIX4 item 3: Configurações pessoais para todo membro", () => {
     accessState.access = vendedor;
     renderSettings();
     const nav = desktopNav();
-    for (const label of ["Minha conta", "Preferências", "Notificações", "Segurança", "App instalável (PWA)"]) {
+    for (const label of ["Minha conta", "Preferências", "Notificações", "Segurança", "App instalável (PWA)", "Primeiros passos"]) {
       expect(within(nav).getByRole("button", { name: label }), label).toBeInTheDocument();
     }
     for (const label of COMPANY_LABELS) {

@@ -1,6 +1,5 @@
 import { createCrudStore, uid } from "@/lib/createCrudStore";
 import { runtime } from "@/config/runtime";
-import { hojeLocal } from "@/lib/date-br";
 
 export type FinancialDocumentType =
   | "recibo"
@@ -76,11 +75,11 @@ const devSeed: FinancialDocument[] = [
     debtor: "João da Silva",
     debtorDoc: "123.456.789-00",
     amount: 1500,
-    issueDate: hojeLocal(),
+    issueDate: "2026-12-01",
     payer: "João da Silva",
     receiver: "DZ23 Demo Ltda",
     paymentMethod: "PIX",
-    paymentDate: hojeLocal(),
+    paymentDate: "2026-12-01",
     reference: "Pagamento de serviços de consultoria",
   },
 ];

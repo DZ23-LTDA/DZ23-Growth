@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { cnpjText, monthStartIso, ppmToPercent } from "./format";
+import { hojeNoFuso } from "@/lib/date-br";
+
+import { cnpjText, monthStartOf, ppmToPercent } from "./format";
 
 describe("formatos da aba Reforma (F4-I6)", () => {
   it("alíquota em ppm vira percentual só de texto", () => {
@@ -19,8 +21,8 @@ describe("formatos da aba Reforma (F4-I6)", () => {
   });
 
   it("o primeiro dia do mês é o do dia de Brasília, mesmo quando UTC já virou o mês", () => {
-    expect(monthStartIso(new Date("2026-12-11T01:30:00.000Z"))).toBe("2026-12-01");
+    expect(monthStartOf(hojeNoFuso("America/Sao_Paulo", new Date("2026-12-11T01:30:00.000Z")))).toBe("2026-12-01");
     // 22h30 de 31/12 em Brasília = 01h30 de 01/01 em UTC.
-    expect(monthStartIso(new Date("2027-01-01T01:30:00.000Z"))).toBe("2026-12-01");
+    expect(monthStartOf(hojeNoFuso("America/Sao_Paulo", new Date("2027-01-01T01:30:00.000Z")))).toBe("2026-12-01");
   });
 });

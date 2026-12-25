@@ -62,13 +62,6 @@ export function maskDocument(document: string): string {
   return digits.length > 2 ? `•••${digits.slice(-2)}` : "—";
 }
 
-const SP_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
-
-/** Hoje no fuso de Brasília (`AAAA-MM-DD`): a data mínima do pagamento. O servidor confere de novo. */
-export function todayIso(now: Date = new Date()): string {
-  return SP_DAY.format(now);
-}
-
 /** Resultado do envio em uma frase: "Enviado ao banco: 1 pago e 1 agendado." */
 export function summaryText(summary: SendSummary): string {
   const parts: string[] = [];

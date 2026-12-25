@@ -44,8 +44,8 @@ describe("isWithinBusinessHours", () => {
       5: { enabled: true, from: "09:00", to: "18:00" },
       6: { enabled: false, from: "09:00", to: "18:00" },
     } as unknown as BusinessHours;
-    const sunday = new Date("2025-01-05T12:00:00");
-    expect(isWithinBusinessHours(hours, sunday)).toBe(false);
+    const sunday = new Date("2025-01-05T15:00:00Z");
+    expect(isWithinBusinessHours(hours, "America/Sao_Paulo", sunday)).toBe(false);
   });
 });
 

@@ -10,7 +10,8 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
 import { DrizzleQuoteShareLinks, postgresQuoteSeller } from '../api/src/sales/quote-share.repository.js';
 import { QuoteShareService, SimulatedQuoteEmailSender, hashQuoteToken } from '../api/src/sales/quote-share.service.js';
-import { postgresSalesStore, todayInBrazil } from '../api/src/sales/sales.service.js';
+import { postgresSalesStore } from '../api/src/sales/sales.service.js';
+import { businessToday } from '../shared/src/business-date.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -46,7 +47,7 @@ const PARTY_B = randomUUID();
 const ITEM_A = randomUUID();
 const ITEM_B = randomUUID();
 const BASE = 'https://app.exemplo.test';
-const TODAY = todayInBrazil();
+const TODAY = businessToday();
 const plusDays = (days: number) => new Date(Date.parse(`${TODAY}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 type PgError = { code?: string; message?: string; cause?: { code?: string; message?: string } };

@@ -3,6 +3,7 @@
  * se escolhe o que mostrar: o nome de cada manifestação, o destaque do prazo ("vence em 3 dias") e quais botões cabem em cada nota
  * (o servidor confere de novo em cada pedido). Nada aqui calcula imposto.
  */
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import type { ManifestKind, ReceivedManifestationStatus, ReceivedNote, ReceivedProviderStatus } from "./api";
 
 export const MANIFEST_TITLES: Record<ManifestKind, string> = {
@@ -67,10 +68,6 @@ const dayCount = (iso: string): number | null => {
 };
 const plural = (count: number): string => (count === 1 ? "1 dia" : `${count} dias`);
 
-/** Data civil de hoje no fuso de São Paulo (o prazo da manifestação é uma data civil; o relógio da máquina não decide). */
-export function todayCivil(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-}
 
 /**
  * "vence em 3 dias", "vence hoje", "prazo vencido há 2 dias": a distância entre a data de hoje e o prazo que o servidor gravou.
@@ -125,14 +122,8 @@ export function availableActions(note: ReceivedNote): NoteActions {
   return { manifest, xml: note.xmlDownloaded, payable, importProducts };
 }
 
-const SAO_PAULO_DATE = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" });
-
-/** Data de emissão (instante ISO) como a pessoa lê: dia/mês/ano no fuso de São Paulo. */
-export function issuedOn(issuedAt: string | null): string {
-  if (!issuedAt) return "—";
-  const time = Date.parse(issuedAt);
-  return Number.isNaN(time) ? "—" : SAO_PAULO_DATE.format(new Date(time));
-}
+/** Data de emissão (instante ISO): dia/mês/ano no fuso do estabelecimento DESTINATÁRIO, o mesmo do filtro, do prazo e da competência no servidor. */
+export const issuedOn = (issuedAt: string | null, zone: InstantZone): string => formatInstant(issuedAt, zone, "data");
 
 /** CNPJ em 14 caracteres vira 11.222.333/0001-81; fora desse formato, como veio. */
 export function cnpjText(value: string): string {

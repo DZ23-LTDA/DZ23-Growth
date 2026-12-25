@@ -6,9 +6,12 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, type IdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type AmountDue, type FinanceDirection, type FinancePaymentMethod, type SettleBody } from "./api";
@@ -48,7 +51,8 @@ export function SettleDialog({ open, onOpenChange, targets, onDone }: SettleDial
 
 function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogProps) {
   const single = targets.length === 1 ? targets[0]! : null;
-  const [paidOn, setPaidOn] = useState(() => hojeLocal());
+  const dayField = useBusinessDayField();
+  const paidOn = dayField.value;
   const [account, setAccount] = useState<string | null>(null);
   const [method, setMethod] = useState<FinancePaymentMethod | null>(null);
   const [edits, setEdits] = useState<Partial<Record<Adjustable, string>>>({});
@@ -61,6 +65,7 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
   const [paidIds, setPaidIds] = useState<ReadonlySet<string>>(new Set());
   const remaining = targets.filter((target) => !paidIds.has(target.installmentId));
 
+  const { can } = useAccess();
   const accounts = useBankAccounts();
   const settle = useSettle();
   const dueOne = useAmountDue(single?.installmentId ?? null, paidOn, Boolean(single));
@@ -92,7 +97,7 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
 
   const edit = (key: Adjustable, value: string) => setEdits((current) => ({ ...current, [key]: value }));
   const changeDate = (value: string) => {
-    setPaidOn(value);
+    dayField.set(value);
     setEdits({});
   };
 
@@ -114,6 +119,17 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
     }
     if (invalidField || totalCents < 0) {
       setProblem("Confira os valores: use números em reais, sem valor negativo.");
+      return;
+    }
+    // FUSO-TELAS: o dia que vale é o do relógio da empresa NESTE instante. Se a tela abriu ontem e o dia virou sem a
+    // pessoa mexer na data, a tela passa a usar o dia novo (os valores são calculados de novo) e pede para confirmar outra vez.
+    const paidOnNow = dayField.current();
+    if (!paidOnNow) {
+      setProblem("Escolha a data do pagamento.");
+      return;
+    }
+    if (paidOnNow !== paidOn) {
+      setProblem("O dia virou. Conferi os valores para hoje; confirme de novo.");
       return;
     }
     setAccountError(undefined);
@@ -194,18 +210,19 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
           <Field label="Pago em">
             <Input type="date" value={paidOn} disabled={busy} onChange={(event) => changeDate(event.target.value)} />
           </Field>
+          <BusinessDayNotice day={dayField.day} className="sm:col-span-2" />
           <Field label="Forma do pagamento">
             <NativeSelect value={chosenMethod} disabled={busy} onChange={(event) => setMethod(event.target.value as FinancePaymentMethod)}>
               {(Object.keys(PAYMENT_METHOD_LABELS) as FinancePaymentMethod[]).map((item) => <option key={item} value={item}>{PAYMENT_METHOD_LABELS[item]}</option>)}
             </NativeSelect>
           </Field>
           <div className="space-y-1 sm:col-span-2">
-            <Field label="Conta do pagamento">
+            {can("bank_accounts") ? <Field label="Conta do pagamento">
               <NativeSelect value={accountId} disabled={busy} aria-invalid={accountError ? true : undefined} aria-describedby={describedBy(accountError && "settle-conta-erro")} onChange={(event) => setAccount(event.target.value)}>
                 <option value="">Escolha…</option>
                 {(accounts.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </NativeSelect>
-            </Field>
+            </Field> : <RestrictedField label="Conta do pagamento" what={accountId ? "você não vê as contas bancárias; vale a conta prevista no lançamento" : "você não vê as contas bancárias, e o pagamento precisa de uma"} />}
             <FieldError id="settle-conta-erro" message={accountError} />
           </div>
         </div>
@@ -215,6 +232,8 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
             <p>{financeErrorInfo(loadError).message}</p>
             <Button type="button" variant="outline" size="sm" onClick={() => { void dueOne.refetch(); dueMany.forEach((query) => void query.refetch()); }}>Tentar de novo</Button>
           </div>
+        ) : !paidOn ? (
+          <p role="status" className="text-sm text-muted-foreground">Escolha a data do pagamento para calcular multa e juros.</p>
         ) : loading || !ready ? (
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Calculando multa e juros…</p>
         ) : single ? (

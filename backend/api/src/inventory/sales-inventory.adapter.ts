@@ -36,14 +36,17 @@
  */
 import { sql } from 'drizzle-orm';
 
+import { businessToday } from '../../../shared/src/business-date.js';
 import { InventoryMathError, numericToQtyMilli, parseQuantityMachine } from '../../../shared/src/quantity.js';
 import { SALES_ORIGINS } from '../../../shared/src/sales.js';
+import { businessTimeZoneOf, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import {
-  InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, expandKitComponents, isExpired, numericToFactor4, pickFefo, saoPauloToday,
+  InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, expandKitComponents, isExpired, numericToFactor4, pickFefo,
 } from './ledger/index.js';
 import { InventoryHoldError } from './reservations/reservation.types.js';
 
 import type { SalesDocument, SalesDocumentItem, SalesOrigin } from '../../../shared/src/sales.js';
+import type { BusinessTimeZoneSource } from '../companies/business-time-zone.js';
 import type { InventoryPort } from '../sales/sales.ports.js';
 import type {
   InMemoryStockLedgerRepository, InventoryScope, LedgerAuditEvent, LedgerLocationRow, LedgerProductRow, LedgerSqlClient, PostedMovement,
@@ -101,7 +104,7 @@ export interface SaleOutputRow {
 }
 
 /** Leituras do adaptador, todas NA transação de quem chama (sem trava; a venda já está travada em T1). */
-export interface SalesInventoryReads<Tx> {
+export interface SalesInventoryReads<Tx> extends BusinessTimeZoneSource<Tx> {
   /** Empresa da transação recebida pela porta (a venda não carrega o escopo). Falha fechada fora de `withTenantScope`. */
   scopeOf(tx: Tx): Promise<InventoryScope>;
   /** Quem gravou a venda/pedido por último (o mesmo ator da trilha de Vendas). */
@@ -130,7 +133,7 @@ export interface SalesInventoryAdapterDeps<Tx> {
   /** Porta de reservas da B4 (junção). Sem ela: a venda baixa normalmente; reservar no pedido é recusado (não há como reservar). */
   reservations?: SalesReservationPort<Tx>;
   audit?: SalesInventoryAuditWriter<Tx>;
-  /** Data de negócio (AAAA-MM-DD) para o FEFO da reserva do pedido. Padrão: hoje em America/Sao_Paulo pelo relógio `now`. */
+  /** Dia fixo (AAAA-MM-DD) para o FEFO da reserva do pedido, para teste. Sem ele: o dia de `now` no fuso da EMPRESA, lido na transação recebida. */
   today?: () => string;
   /** FIX-F5-O3b (R1): relógio do adaptador (a data de negócio `today` sai dele; o mesmo das reservas na fábrica). Padrão: agora. */
   now?: () => Date;
@@ -183,16 +186,19 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
   private readonly reads: SalesInventoryReads<Tx>;
   private readonly reservations: SalesReservationPort<Tx> | undefined;
   private readonly audit: SalesInventoryAuditWriter<Tx> | undefined;
-  private readonly today: () => string;
   private readonly now: () => Date;
 
-  constructor(deps: SalesInventoryAdapterDeps<Tx>) {
+  constructor(private readonly deps: SalesInventoryAdapterDeps<Tx>) {
     this.ledger = deps.ledger;
     this.reads = deps.reads;
     this.reservations = deps.reservations;
     this.audit = deps.audit;
     this.now = deps.now ?? (() => new Date());
-    this.today = deps.today ?? (() => saoPauloToday(this.now));
+  }
+
+  /** O dia de negócio da empresa (FUSO-EMPRESA), na transação recebida e sem trava. */
+  private async todayOf(tx: Tx, scope: InventoryScope): Promise<string> {
+    return this.deps.today?.() ?? businessToday(this.now(), await businessTimeZoneOf(this.reads, tx, scope));
   }
 
   async onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void> {
@@ -308,6 +314,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
     const lotted = plan.lines.some((line) => line.tracksLots);
     const existing = lotted ? await this.reads.activeReservations(tx, scope, order.id) : [];
     const expired = lotted ? await this.reads.expiredReservations(tx, scope, order.id) : [];
+    const today = lotted ? await this.todayOf(tx, scope) : '';
     const inputs: Array<Parameters<SalesReservationPort<Tx>['reserve']>[3]> = [];
     let alreadyReserved = 0;
     // FIX-F5-O3b (R2): o que as linhas ANTERIORES deste pedido já vão reservar, por lote (duas linhas do mesmo produto, ou dois
@@ -335,7 +342,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
         alreadyReserved += mine.length;
         if (missingMilli === 0) continue;
         const used = new Set(mine.map((reservation) => reservation.ownerLineId));
-        for (const pick of await this.lotPicks(tx, scope, location, { ...line, qtyMilli: missingMilli }, order, taken)) {
+        for (const pick of await this.lotPicks(tx, scope, location, { ...line, qtyMilli: missingMilli }, order, taken, today)) {
           taken.set(pick.lotId, (taken.get(pick.lotId) ?? 0) + pick.qtyMilli);
           const ownerLineId = freeLotLineId(line.lineId, pick.lotId, used);
           used.add(ownerLineId);
@@ -344,7 +351,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
         }
         continue;
       }
-      for (const pick of await this.lotPicks(tx, scope, location, line, order, taken)) {
+      for (const pick of await this.lotPicks(tx, scope, location, line, order, taken, today)) {
         taken.set(pick.lotId, (taken.get(pick.lotId) ?? 0) + pick.qtyMilli);
         inputs.push({ owner: { kind: 'venda', id: order.id, lineId: orderLotReservationLineId(line.lineId, pick.lotId) }, productId: line.productId, locationId: location.id,
           lotId: pick.lotId, qtyMilli: pick.qtyMilli, expiresAt: null });
@@ -363,14 +370,14 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
    * novo sob trava (T5) e recusa com 409 se outra transação levou o saldo no meio. `taken`: o que as linhas anteriores do mesmo
    * pedido já vão reservar em cada lote (FIX-F5-O3b, R2), descontado do disponível lido.
    */
-  private async lotPicks(tx: Tx, scope: InventoryScope, location: LedgerLocationRow, line: OutflowLine, order: SalesDocument, taken: ReadonlyMap<string, number>) {
+  private async lotPicks(tx: Tx, scope: InventoryScope, location: LedgerLocationRow, line: OutflowLine, order: SalesDocument, taken: ReadonlyMap<string, number>, today: string) {
     const balances = await this.reads.lotBalances(tx, scope, location.id, line.productId);
     const candidates = balances.filter((row) => row.lotId !== null).map((row) => ({
       lotId: row.lotId!, lotCode: row.lotCode, expiresOn: row.lotExpiresOn,
       availableQtyMilli: row.onHandMilli - row.reservedMilli - row.blockedMilli - (taken.get(row.lotId!) ?? 0),
     }));
     try {
-      return pickFefo(candidates, line.qtyMilli, this.today(), { allowExpired: false });
+      return pickFefo(candidates, line.qtyMilli, today, { allowExpired: false });
     } catch (error) {
       if (error instanceof InventoryLedgerError && (error.code === 'INVENTORY_INSUFFICIENT_STOCK' || error.code === 'INVENTORY_LOT_EXPIRED')) {
         throw new InventoryLedgerError(error.code, `O pedido nº ${order.number} não foi reservado: ${line.productName} no depósito ${location.code}. ${error.message}`,
@@ -386,9 +393,10 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
    */
   private async expiredReservedLots(tx: Tx, scope: InventoryScope, reserved: readonly LedgerReservationRow[]): Promise<Set<string>> {
     const expired = new Set<string>();
-    const today = this.today();
     const pairs = new Map(reserved.filter((reservation) => reservation.lotId !== null)
       .map((reservation) => [`${lower(reservation.locationId)}|${lower(reservation.productId)}`, reservation]));
+    if (pairs.size === 0) return expired;
+    const today = await this.todayOf(tx, scope);
     for (const reservation of pairs.values()) {
       for (const row of await this.reads.lotBalances(tx, scope, reservation.locationId, reservation.productId)) {
         if (row.lotId !== null && isExpired(row.lotExpiresOn, today)) expired.add(lower(row.lotId));
@@ -516,6 +524,10 @@ const text = (value: unknown): string | null => (value === null || value === und
 
 export class PostgresSalesInventoryReads implements SalesInventoryReads<LedgerSqlClient> {
   constructor(private readonly repository: StockLedgerRepository<LedgerSqlClient> = new PostgresStockLedgerRepository()) {}
+
+  async businessTimeZone(tx: LedgerSqlClient, scope: InventoryScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
 
   async scopeOf(tx: LedgerSqlClient): Promise<InventoryScope> {
     const result = await tx.execute(sql`

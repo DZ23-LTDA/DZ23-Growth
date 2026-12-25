@@ -43,6 +43,8 @@ export interface EnteredNote {
   id: string;
   accessKey: string;
   issuedAt: string | null;
+  /** FIX-F6-FINAL: fuso do estabelecimento da nota (só para escrever a hora; não sai na API). */
+  timeZone?: string | null;
   totalCents: number | null;
   receiptId: string | null;
   purchaseOrderId: string | null;
@@ -62,6 +64,8 @@ export interface OpenNotePayable {
   id: string;
   accessKey: string;
   issuedAt: string | null;
+  /** FIX-F6-FINAL: fuso do estabelecimento da nota (só para escrever a hora; não sai na API). */
+  timeZone?: string | null;
   totalCents: number | null;
   payableDocumentId: string;
 }
@@ -149,6 +153,9 @@ export function isNoteEnteredByXmlDbError(error: unknown): boolean {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+/** Fuso do estabelecimento destinatário da nota `d`. */
+const NOTE_TIME_ZONE = sql.raw(`(SELECT te.time_zone FROM public.company_establishments AS te
+  WHERE te.tenant_id = d.tenant_key AND te.company_id = d.company_key AND te.id = d.establishment_id)`);
 const WINDOW_MS = OPEN_MANUAL_RECEIPT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
 /* ------------------------------------------------------------------------------------------------
@@ -213,7 +220,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     // Trava as notas candidatas (com ou sem conta) antes de ler a conta: a conta da F4 em corrida trava a nota primeiro.
     if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${candidates} ORDER BY d.id FOR UPDATE OF d`);
     const rows = await queryRows(tx, sql`
-      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, d.payable_document_id::text AS payable_document_id
+      SELECT d.id::text AS id, d.access_key, d.issued_at, COALESCE(d.amount_due_cents, d.total_cents)::text AS total_cents, d.payable_document_id::text AS payable_document_id, ${NOTE_TIME_ZONE} AS time_zone
         ${candidates}
          AND EXISTS (SELECT 1 FROM public.fin_documents AS f
                       WHERE f.tenant_id = d.tenant_key AND f.company_id = d.company_key AND f.id = d.payable_document_id AND f.origin = 'nota_recebida')
@@ -223,7 +230,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
        ORDER BY d.issued_at NULLS LAST, d.id`);
     return rows.map((row) => ({
       id: String(row.id), accessKey: String(row.access_key), issuedAt: row.issued_at === null || row.issued_at === undefined ? null : iso(row.issued_at),
-      totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), payableDocumentId: String(row.payable_document_id),
+      totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), payableDocumentId: String(row.payable_document_id), timeZone: textOrNull(row.time_zone),
     }));
   }
 
@@ -254,8 +261,8 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     // estão seguras (nenhuma inversão de ordem entre as duas conferências).
     if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${notes} ${window} ORDER BY d.id FOR UPDATE OF d`);
     const rows = await queryRows(tx, sql`
-      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, e.receipt_id::text AS receipt_id,
-             e.purchase_order_id::text AS purchase_order_id
+      SELECT d.id::text AS id, d.access_key, d.issued_at, COALESCE(d.amount_due_cents, d.total_cents)::text AS total_cents, e.receipt_id::text AS receipt_id,
+             e.purchase_order_id::text AS purchase_order_id, ${NOTE_TIME_ZONE} AS time_zone
         ${notes}
         JOIN public.purchase_xml_entries AS e
           ON e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.received_fiscal_document_id = d.id AND e.kind = 'entrada_xml'
@@ -270,7 +277,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     return rows.map((row) => ({
       id: String(row.id), accessKey: String(row.access_key), issuedAt: row.issued_at === null || row.issued_at === undefined ? null : iso(row.issued_at),
       totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), receiptId: textOrNull(row.receipt_id),
-      purchaseOrderId: textOrNull(row.purchase_order_id),
+      purchaseOrderId: textOrNull(row.purchase_order_id), timeZone: textOrNull(row.time_zone),
     }));
   }
 

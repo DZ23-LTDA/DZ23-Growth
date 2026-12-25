@@ -28,6 +28,7 @@ export function legacyPosSaleOf(sale: PosSaleV2): PosSale {
       method: payment.method, amount: reais(payment.amountCents), ...(payment.installments !== null ? { installments: payment.installments } : {}),
     })),
     createdAt: sale.createdAt,
+    ...(sale.businessDate ? { businessDate: sale.businessDate } : {}),
     status: sale.status,
     ...(sale.cancelReason ? { cancelReason: sale.cancelReason } : {}),
     ...(sale.canceledAt ? { canceledAt: sale.canceledAt } : {}),

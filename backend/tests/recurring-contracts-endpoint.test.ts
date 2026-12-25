@@ -435,6 +435,7 @@ describe('F2-D3: alterar contrato', () => {
 
     const changed = await call(f.app, 'dono', 'PATCH', `/api/sales/contracts/${created.id}`, {
       items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 50_000 }],
+      version: (await f.store.repository.get(scopeA, created.id))!.version,
     });
     expect(changed.status, JSON.stringify(changed.body)).toBe(200);
     expect(changed.body.data.amountCents).toBe(50_000);

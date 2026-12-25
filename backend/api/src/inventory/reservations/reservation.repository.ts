@@ -16,6 +16,7 @@ import { PostgresStockLedgerRepository, translateLedgerDatabaseError } from '../
 import { pageTotal, uuidList } from '../ledger/sql-lists.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { LedgerLocationRow, LedgerLotRow, LedgerProductRow, LedgerSqlClient, LocationKey } from '../ledger/index.js';
 import type { InventoryScope, ReservationOwnerKind, ReservationStatus } from './reservation.types.js';
 
@@ -108,7 +109,8 @@ export interface BlockListFilter extends HoldListFilter {
 
 export type OwnerSelector = { kind: string; id: string; lineId?: string };
 
-export interface InventoryHoldRepository<Tx> {
+/** `businessTimeZone` (FUSO-EMPRESA): o fuso da empresa na transação recebida, sem trava; sem ele (memória), o padrão. */
+export interface InventoryHoldRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   loadProducts(tx: Tx, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>>;
   loadLocations(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Map<string, LedgerLocationRow>>;
   loadLots(tx: Tx, scope: InventoryScope, lotIds: readonly string[]): Promise<Map<string, LedgerLotRow>>;
@@ -204,6 +206,10 @@ function ownerCondition(owners: readonly OwnerSelector[]): SQL {
 export class PostgresInventoryHoldRepository implements InventoryHoldRepository<LedgerSqlClient> {
   /** Leituras de catálogo, depósito e lote: as mesmas do razão (uma regra só). */
   private readonly ledger = new PostgresStockLedgerRepository();
+
+  async businessTimeZone(tx: LedgerSqlClient, scope: InventoryScope): Promise<string> {
+    return this.ledger.businessTimeZone(tx, scope);
+  }
 
   async loadProducts(tx: LedgerSqlClient, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>> {
     return this.ledger.loadProducts(tx, scope, productIds);

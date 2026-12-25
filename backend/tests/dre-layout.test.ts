@@ -155,6 +155,28 @@ describe('F3-B7: cálculo do layout', () => {
     expect(empty.lines.every((row) => row.percentOfRevenueBp === null)).toBe(true);
   });
 
+  it('R-F6-86: o meio exato do percentual vai para o par (ADR-0009, NBR 5891), nos dois sinais; o dinheiro não muda', () => {
+    // Base 80000: cada 8 centavos = 1 ponto-base.
+    const cases: Array<[revenue: number, part: number, bp: number, old: number]> = [
+      [80_000, 100, 12, 13], // 12,5 → 12 (a regra antiga dava 13)
+      [80_000, 108, 14, 14], // 13,5 → 14 (as duas regras)
+      [80_000, -100, -12, -13], // −12,5 → −12
+      [80_000, -108, -14, -14], // −13,5 → −14
+      [80_000, 4, 0, 1], // 0,5 → 0
+      [80_000, 101, 13, 13], // 12,625 → 13 (não é empate)
+      [80_000, 99, 12, 12], // 12,375 → 12
+      [-80_000, -100, 12, 13], // receita negativa: o sinal continua o da divisão
+      [-80_000, 100, -12, -13],
+    ];
+    for (const [revenue, part, bp, old] of cases) {
+      const results = evaluateLayout([
+        line({ key: 'receita', kind: 'grupos', dreGroups: ['receita_bruta'], showPercent: true }),
+        line({ key: 'custos', kind: 'grupos', dreGroups: ['custos'], showPercent: true }),
+      ], { byGroup: new Map([['receita_bruta', new Map([['2027-03', revenue]])], ['custos', new Map([['2027-03', part]])]]), byCategory: new Map() }, ['2027-03']);
+      expect(results.map((row) => [row.totalCents, row.percentOfRevenueBp]), `${part} ÷ ${revenue} (antes ${old})`).toEqual([[revenue, 10_000], [part, bp]]);
+    }
+  });
+
   it('retirada dos sócios não entra no lucro: aparece em "Retiradas", fora do resultado e da conferência', () => {
     const rows = [...COMPETENCIA, { categoryId: CAT.retiradas, month: '2027-03', amountCents: -10_000 }];
     const report = buildDreReport({ basis: 'competencia', from: '2027-03', to: '2027-03', layoutId: 'l', lines: DEFAULT_DRE_LINES,

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { versionOf } from '../database/row-version.js';
 
 import {
   applyPatch,
@@ -22,6 +23,7 @@ import type {
   CommissionRuleInput,
   CommissionRulePatch,
   PriceList,
+  PriceListRule,
   PriceListInput,
   PriceListItem,
   PriceListPatch,
@@ -51,6 +53,8 @@ export interface PricingRepository<Tx = DatabaseTransaction> {
   listPriceLists(scope: PricingScope, query?: PriceListQuery, tx?: Tx): Promise<PriceListSummary[]>;
   getPriceList(scope: PricingScope, id: string, tx?: Tx): Promise<PriceList | null>;
   createPriceList(tx: Tx, scope: PricingScope, input: PriceListInput, actorId: string): Promise<PriceList>;
+  /** FIX-REV-E: trava a tabela viva (FOR UPDATE) e a devolve com os itens de agora; inexistente → PRICE_LIST_NOT_FOUND. */
+  lockPriceList(tx: Tx, scope: PricingScope, id: string): Promise<PriceList>;
   updatePriceList(tx: Tx, scope: PricingScope, id: string, patch: PriceListPatch, actorId: string): Promise<Change<PriceList>>;
   /** Troca todos os itens da lista (lote de até 5 000 linhas). */
   replacePriceListItems(tx: Tx, scope: PricingScope, id: string, items: readonly PriceListItem[], actorId: string): Promise<PriceList>;
@@ -119,6 +123,7 @@ export class DrizzlePricingRepository implements PricingRepository<DatabaseTrans
     return this.read(scope, tx, async (t) => {
       const rows = await t.select({
         list: priceLists,
+        version: versionOf(priceLists.updatedAt),
         // Correlação escrita por extenso: dentro do sql`` o Drizzle não qualifica a coluna com a tabela.
         itemCount: sql<number>`(SELECT pg_catalog.count(*)::int FROM public.price_list_items AS item WHERE item.tenant_id = "price_lists"."tenant_id" AND item.company_id = "price_lists"."company_id" AND item.price_list_id = "price_lists"."id")`,
       }).from(priceLists)
@@ -129,8 +134,8 @@ export class DrizzlePricingRepository implements PricingRepository<DatabaseTrans
           query.active === undefined ? undefined : eq(priceLists.active, query.active),
         ))
         .orderBy(sql`pg_catalog.lower(${priceLists.name})`, asc(priceLists.id));
-      return rows.map(({ list, itemCount }) => ({
-        ...priceListHeaderFromRow(list),
+      return rows.map(({ list, itemCount, version }) => ({
+        ...priceListHeaderFromRow(list, version),
         itemCount: Number(itemCount),
         createdAt: list.createdAt.toISOString(),
         updatedAt: list.updatedAt.toISOString(),
@@ -330,16 +335,16 @@ export class DrizzlePricingRepository implements PricingRepository<DatabaseTrans
   }
 
   private async loadPriceList(tx: DatabaseTransaction, scope: PricingScope, id: string, lock = false): Promise<PriceList | null> {
-    const query = tx.select().from(priceLists)
+    const query = tx.select({ list: priceLists, version: versionOf(priceLists.updatedAt) }).from(priceLists)
       .where(and(eq(priceLists.tenantId, scope.tenantId), eq(priceLists.companyId, scope.companyId), eq(priceLists.id, id), isNull(priceLists.deletedAt)));
     const [row] = lock ? await query.for('update') : await query;
     if (!row) return null;
     const items = await tx.select().from(priceListItems)
       .where(and(eq(priceListItems.tenantId, scope.tenantId), eq(priceListItems.companyId, scope.companyId), eq(priceListItems.priceListId, id)));
-    return { ...priceListHeaderFromRow(row), items: sortPriceListItems(items.map(priceListItemFromRow)) };
+    return { ...priceListHeaderFromRow(row.list, row.version), items: sortPriceListItems(items.map(priceListItemFromRow)) };
   }
 
-  private async lockPriceList(tx: DatabaseTransaction, scope: PricingScope, id: string): Promise<PriceList> {
+  async lockPriceList(tx: DatabaseTransaction, scope: PricingScope, id: string): Promise<PriceList> {
     const list = isUuid(id) ? await this.loadPriceList(tx, scope, id, true) : null;
     if (!list) throw new PricingError('PRICE_LIST_NOT_FOUND');
     return list;
@@ -404,7 +409,7 @@ function scopeValues(scope: PricingScope) {
   return { tenantId: scope.tenantId, companyId: scope.companyId };
 }
 
-function priceListColumns(list: Omit<PriceList, 'items'>) {
+function priceListColumns(list: Omit<PriceListRule, 'items'>) {
   return {
     name: list.name.trim(),
     kind: list.kind,
@@ -447,7 +452,7 @@ function defined<T>(value: Record<string, unknown>): T {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== null && entry !== undefined)) as T;
 }
 
-function priceListHeaderFromRow(row: PriceListRow): Omit<PriceList, 'items'> {
+function priceListHeaderFromRow(row: PriceListRow, version: string): Omit<PriceList, 'items'> {
   return defined<Omit<PriceList, 'items'>>({
     id: row.id,
     name: row.name,
@@ -457,6 +462,8 @@ function priceListHeaderFromRow(row: PriceListRow): Omit<PriceList, 'items'> {
     validFrom: row.validFrom ?? undefined,
     validTo: row.validTo ?? undefined,
     active: row.active,
+    version,
+    updatedBy: row.updatedBy,
   });
 }
 

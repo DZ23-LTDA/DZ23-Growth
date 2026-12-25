@@ -479,6 +479,8 @@ export async function startF3Stack() {
     LOG_LEVEL: 'info',
     // Mesmo motivo da F2-J2 (defeito 2 de lá): muitas aberturas pelo endereço, do mesmo IP. O teto continua.
     RATE_LIMIT_WINDOW: '10 seconds',
+    // JUNCAO-W7: com os avisos da F5 e da F6 cada recarga pede mais; o spec do fluxo passava de 300 em 10 s (medido: até 385). Igual à F4 e à F5.
+    RATE_LIMIT_MAX: '900',
     APP_PUBLIC_URL: APP_ORIGIN,
     WEBAUTHN_ORIGIN: APP_ORIGIN,
     WEBAUTHN_RP_ID: 'localhost',

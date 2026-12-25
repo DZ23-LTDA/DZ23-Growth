@@ -1,3 +1,5 @@
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -5,7 +7,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { Quote, QuoteStatus } from "@/types/posAdvanced";
 
 const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
-const dt = (s: string) => new Date(s).toLocaleString();
 
 const STATUS_LABEL: Record<QuoteStatus, string> = {
   aberto: "Aberto",
@@ -35,6 +36,7 @@ export function PosQuotesPanel({
   canConvert: boolean;
   canCancel: boolean;
 }) {
+  const companyZone = useCompanyZone();
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Orçamentos</CardTitle></CardHeader>
@@ -58,7 +60,7 @@ export function PosQuotesPanel({
             {quotes.map((q) => (
               <TableRow key={q.id}>
                 <TableCell>{q.number}</TableCell>
-                <TableCell>{dt(q.createdAt)}</TableCell>
+                <TableCell>{formatInstant(q.createdAt, companyZone, "completo")}</TableCell>
                 <TableCell>{q.clientName ?? "—"}</TableCell>
                 <TableCell>{fmt(q.total)}</TableCell>
                 <TableCell><Badge variant="outline">{STATUS_LABEL[q.status] ?? q.status}</Badge></TableCell>

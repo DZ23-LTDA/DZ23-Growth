@@ -33,11 +33,8 @@ interface State {
   setStatus: (id: string, status: AppointmentStatus) => void;
 }
 
-const todayAt = (hour: number) => {
-  const d = new Date();
-  d.setHours(hour, 0, 0, 0);
-  return d.toISOString();
-};
+/** Demonstração: dia fixo (dado sintético, sem empresa), na hora de Brasília. */
+const todayAt = (hour: number) => `2026-12-01T${String(hour + 3).padStart(2, "0")}:00:00.000Z`;
 
 const devSeed: Appointment[] = [
   { id: uid(), title: "Reunião comercial", professional: "Marina", professionalId: "dev-marina", startAt: todayAt(10), durationMin: 60, status: "confirmado" },

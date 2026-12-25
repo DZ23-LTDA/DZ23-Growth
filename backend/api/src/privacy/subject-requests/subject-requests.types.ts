@@ -500,7 +500,8 @@ export interface ExportFiscal {
 /**
  * FIX-O11D (REQ-F5-121): seção `serviceOrders` da exportação — as ordens de serviço em que a pessoa é a cliente: dados da OS,
  * itens, checklist, o aceite e a EXISTÊNCIA das fotos e do traço da assinatura só pela referência (id, tipo, SHA-256, tamanho);
- * nunca o caminho do arquivo no armazenamento (o arquivo sai sob pedido). Apagar ou não traço e fotos é a PEND-88 (dona + advogado).
+ * nunca o caminho do arquivo no armazenamento (o arquivo sai sob pedido). FIX-PEND-88 (decisão da dona de 22/12/2026): traço e fotos ficam
+ * guardados 5 anos depois do fechamento da OS (mesmo depois da anonimização) e são apagados no fim do prazo; purgedAt diz quando.
  */
 export interface ExportServiceOrderItem { kind: string; description: string; qtyMilli: number; unitPriceCents: number; discountCents: number; totalCents: number }
 export interface ExportServiceOrderChecklistAnswer { itemLabel: string; itemType: string; answer: boolean | string | number | null; answeredAt: string }
@@ -514,7 +515,11 @@ export interface ExportServiceOrderAcceptance {
   signatureAttachmentId: string | null;
   anonymizedAt: string | null;
 }
-export interface ExportServiceOrderAttachment { id: string; kind: string; mimeType: string; sizeBytes: number; sha256: string; createdAt: string; removedAt: string | null }
+export interface ExportServiceOrderAttachment {
+  id: string; kind: string; mimeType: string; sizeBytes: number; sha256: string; createdAt: string; removedAt: string | null;
+  /** FIX-PEND-88: quando o arquivo foi apagado ao fim da guarda (5 anos depois do fechamento da OS); nulo = ainda guardado. */
+  purgedAt: string | null;
+}
 export interface ExportServiceOrder {
   id: string;
   number: string;
@@ -562,6 +567,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   /** Transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, auditoria junto. */
   transaction<T>(scope: SubjectScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** FUSO-3: fuso da empresa (ano do protocolo e reservas de data da guarda). Sem ela (memória), o padrão do produto. */
+  businessTimeZone?(tx: Tx, scope: SubjectScope): Promise<string>;
   /** Próximo número do protocolo do ano na empresa (trava a numeração até o fim da transação). */
   nextProtocolNumber(tx: Tx, scope: SubjectScope, year: number): Promise<number>;
   findByIdempotencyKey(tx: Tx | undefined, scope: SubjectScope, idempotencyKey: string): Promise<SubjectRequest | null>;

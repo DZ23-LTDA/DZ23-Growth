@@ -7,26 +7,18 @@ import { connection } from "./offline/device";
  * `navigator.onLine` falso; volta quando uma resposta chega. Não existe interruptor manual (o antigo `setOfflineMode` some da
  * tela; a L1 remove o código).
  */
-const listeners = new Set<() => void>();
-
-function notify(): void {
-  for (const listener of listeners) listener();
-}
-
-/** Uma resposta chegou (`down = false`) ou o envio caiu por rede (`down = true`). Avisa a tela só quando muda. */
+/** Uma resposta chegou (`down = false`) ou o envio caiu por rede (`down = true`). A `connection` avisa a tela só quando muda. */
 export function markConnection(down: boolean): void {
-  const before = connection.isOffline();
   if (down) connection.markDown();
   else connection.markUp();
-  if (connection.isOffline() !== before) notify();
 }
 
 function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
+  const unsubscribe = connection.subscribe(listener);
   window.addEventListener("online", listener);
   window.addEventListener("offline", listener);
   return () => {
-    listeners.delete(listener);
+    unsubscribe();
     window.removeEventListener("online", listener);
     window.removeEventListener("offline", listener);
   };

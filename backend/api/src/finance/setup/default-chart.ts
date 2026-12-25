@@ -49,7 +49,7 @@ export const DEFAULT_CHART: readonly DefaultChartEntry[] = Object.freeze([
   entry(22, 'retiradas', 'Retirada dos sócios', 'despesa', 'retiradas', true),
 ]);
 
-/** Conta que toda empresa ganha: "Caixa da empresa", padrão, saldo inicial 0, aberta no dia (Brasília). */
+/** Conta que toda empresa ganha: "Caixa da empresa", padrão, saldo inicial 0, aberta no dia da empresa (fuso dela). */
 export const DEFAULT_BANK_ACCOUNT = Object.freeze({ key: 'caixa', name: 'Caixa da empresa', kind: 'caixa' as const });
 
 export const DEFAULT_CATEGORY_ID_INFO = 'dz23:f3:finance-default-category:v1';

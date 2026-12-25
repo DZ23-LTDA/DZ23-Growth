@@ -24,8 +24,8 @@ describe("F3-C6: conta a pagar da compra no financeiro novo", () => {
   });
 
   it("calcula a data local", () => {
-    expect(isoDateFromToday(14, new Date(2026, 11, 9))).toBe("2026-12-23");
-    expect(isoDateFromToday(0, new Date(2026, 11, 31))).toBe("2026-12-31");
-    expect(isoDateFromToday(1, new Date(2026, 11, 31))).toBe("2027-01-01");
+    expect(isoDateFromToday("2026-12-09", 14)).toBe("2026-12-23");
+    expect(isoDateFromToday("2026-12-31", 0)).toBe("2026-12-31");
+    expect(isoDateFromToday("2026-12-31", 1)).toBe("2027-01-01");
   });
 });

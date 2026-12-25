@@ -224,9 +224,9 @@ describeWithDatabase('F5-R1: relatório de vendas do caixa no PostgreSQL', () =>
     const csv = await service.csv(unitsA(), PERIOD, ALL);
     const lines = csv.body.split('\r\n');
     expect(lines.slice(1, -1)).toEqual([
-      `18/12/2026 10:00;${ids.v1};Ana SINTETICO;Vera digitada SINTETICO;;Caixa T1 SINTETICO;${ids.sAna};60,55;1,50;Concluída`,
-      `19/12/2026 12:00;${ids.v3};Ana SINTETICO;;;Caixa T1 SINTETICO;${ids.sAna};36,00;0,00;Cancelada`,
-      `19/12/2026 23:30;${ids.v2};Beto SINTETICO;;;Caixa T2 SINTETICO;${ids.sBeto};13,10;0,00;Concluída`,
+      `18/12/2026 10:00;${ids.v1};Ana SINTETICO;Vera digitada SINTETICO;;Caixa T1 SINTETICO;${ids.sAna};60,55;1,50;Concluída;2`,
+      `19/12/2026 12:00;${ids.v3};Ana SINTETICO;;;Caixa T1 SINTETICO;${ids.sAna};36,00;0,00;Cancelada;1`,
+      `19/12/2026 23:30;${ids.v2};Beto SINTETICO;;;Caixa T2 SINTETICO;${ids.sBeto};13,10;0,00;Concluída;2`,
     ]);
     const after = await database.withTenantScope(unitsA(), async (tx) => (await tx.execute(sql`SELECT pg_catalog.count(*)::text AS n FROM public.pos_sales`)).rows[0]);
     expect(after).toEqual(before);
@@ -235,7 +235,7 @@ describeWithDatabase('F5-R1: relatório de vendas do caixa no PostgreSQL', () =>
   it('FIX-R1 H-04: o CSV lido do banco escapa ";" e aspas e neutraliza fórmula (vendedor, vendedor informado)', async () => {
     const csv = await service.csv(unitsA(), { from: '2026-12-16', to: '2026-12-16' }, ALL);
     expect(csv.body.split('\r\n').slice(1, -1)).toEqual([
-      `16/12/2026 12:00;${ids.v5};"Caio; ""noite"" SINTETICO";"'=HYPERLINK(""x"")";;Caixa T1 SINTETICO;${ids.sCaio};2,50;0,00;Concluída`,
+      `16/12/2026 12:00;${ids.v5};"Caio; ""noite"" SINTETICO";"'=HYPERLINK(""x"")";;Caixa T1 SINTETICO;${ids.sCaio};2,50;0,00;Concluída;1`,
     ]);
   });
 });

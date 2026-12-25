@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
+import { useAccess } from "@/features/access/useAccess";
 import { listAllParties } from "@/features/parties/lookups";
 import { keepWithinCompany } from "@/features/keep-within-company";
 
@@ -113,11 +114,14 @@ export function useDrivers(enabled = true) {
 
 /** Pessoas do cadastro (clientes, fornecedores e transportadoras) para escolher remetente, destinatário e contratante. */
 export function usePartyOptions(enabled = true) {
+  const { can } = useAccess();
+  // FIX-J2: cada papel tem o seu acesso (cliente → clientes; fornecedor e transportadora → fornecedores); só se pede o que a pessoa vê.
+  const roles = [...(can("customers") ? ["customer" as const] : []), ...(can("suppliers") ? ["supplier" as const, "carrier" as const] : [])];
   const companyId = useFiscalCompanyId();
   return useQuery({
-    queryKey: transportKeys.parties(companyId),
+    queryKey: transportKeys.parties(companyId, roles),
     queryFn: async () => {
-      const lists = await Promise.all((["customer", "supplier", "carrier"] as const).map((role) => listAllParties(role)));
+      const lists = await Promise.all(roles.map((role) => listAllParties(role)));
       const seen = new Map<string, { id: string; name: string }>();
       for (const party of lists.flat()) if (!seen.has(party.id)) seen.set(party.id, { id: party.id, name: party.name });
       return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));

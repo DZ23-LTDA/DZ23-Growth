@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -20,6 +22,7 @@ import { createAgentToolIdempotencyKey } from "./agent-idempotency";
 type Props = { agent: Agent | null; onClose(): void };
 
 export function AgentOperationsDialog({ agent, onClose }: Props) {
+  const companyZone = useCompanyZone();
   // F1-FIX14: o servidor decide pelo perfil; a tela só oferece o que o perfil pode fazer.
   // Configurar ferramentas, limites e desligar tudo = settings.edit; decidir (aprovar, cancelar,
   // retomar) = sofia.approve; pedir execução = sofia.create (e o recurso da ferramenta, no servidor).
@@ -179,7 +182,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
           {agentOperations.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma execução registrada.</p> : agentOperations.map((operation) => (
             <div key={operation.id} className="space-y-2 rounded border p-3">
               <div className="flex justify-between gap-3"><p className="text-sm font-medium">{operation.explanation}</p><span className="text-xs uppercase text-muted-foreground">{operation.status.replace("_", " ")}</span></div>
-              <p className="text-xs text-muted-foreground">Solicitada por {operation.requestedBy} em {new Date(operation.createdAt).toLocaleString("pt-BR")}{operation.approvedBy ? ` · aprovada por ${operation.approvedBy}` : ""}</p>
+              <p className="text-xs text-muted-foreground">Solicitada por {operation.requestedBy} em {formatInstant(operation.createdAt, companyZone, "completo")}{operation.approvedBy ? ` · aprovada por ${operation.approvedBy}` : ""}</p>
               <div className="flex gap-2">
                 {operation.status === "pending_approval" && <Button size="sm" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve"), "Ação aprovada e processada.")}>Aprovar</Button>}
                 {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "cancel"), "Execução cancelada.")}>Cancelar</Button>}

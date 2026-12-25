@@ -117,6 +117,8 @@ export interface ImportTargetWriter<Tx> {
    * com o registro travado — o que entrou em uso entre a listagem e a remoção fica.
    */
   isReferenced(scope: ImportScope, id: string, tx?: Tx, record?: Record<string, unknown>): Promise<boolean>;
+  /** FIX-F6-RISCO: trava de uma vez, em ordem, tudo o que o bloco do desfazer vai conferir e remover (a ordem das linhas cruza com outras telas). */
+  lockForRemoval?(tx: Tx, scope: ImportScope, ids: readonly string[]): Promise<void>;
   remove(tx: Tx, scope: ImportScope, id: string, actorId: string, options?: ImportWriteOptions): Promise<void>;
 }
 

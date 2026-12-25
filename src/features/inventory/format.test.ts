@@ -35,8 +35,8 @@ describe("dinheiro e custo", () => {
 
 describe("datas", () => {
   it("formatDateTimeBR usa o fuso de São Paulo", () => {
-    expect(formatDateTimeBR("2026-12-14T13:30:00.000Z")).toBe("14/12/2026 10:30");
-    expect(formatDateTimeBR("2026-12-14T01:30:00.000Z")).toBe("13/12/2026 22:30");
+    expect(formatDateTimeBR("2026-12-14T13:30:00.000Z", "America/Sao_Paulo")).toBe("14/12/2026 10:30");
+    expect(formatDateTimeBR("2026-12-14T01:30:00.000Z", "America/Sao_Paulo")).toBe("13/12/2026 22:30");
   });
 
   it("addDays soma dias de calendário em AAAA-MM-DD", () => {

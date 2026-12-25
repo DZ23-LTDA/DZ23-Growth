@@ -1,0 +1,609 @@
+import { sql, type SQL } from 'drizzle-orm';
+
+import { ratioBp } from '../../../../shared/src/report-compare.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { postgresOperationalRawReader } from './operational-raw.reader.js';
+
+import type { BusinessDate } from '../../../../shared/src/report-period.js';
+import type { DatabaseTransaction } from '../../database/connection/client.js';
+import type { AnyLibraryReport } from '../engine/index.js';
+import type { OperationalRawBlock } from './operational-raw.reader.js';
+
+/*
+ * F6-H1 (REQ-F6-034, REQ-F6-035): os totais da biblioteca recalculados da FONTE BRUTA, com SQL próprio. SÓ LÊ, no `tx`
+ * recebido (o MESMO retrato READ ONLY REPEATABLE READ em que o relatório acabou de rodar).
+ *
+ * Regras deste arquivo:
+ * - nenhuma consulta, leitor ou serviço dos relatórios é chamado: reaproveitar a consulta conferida esconderia o defeito.
+ *   Onde existe um segundo registro do mesmo fato, a conferência usa esse (evento contábil para o CMV, corrente de saldo do
+ *   razão para o valor do movimento, cabeçalho do pedido, rateio do título, saldo guardado do estoque);
+ * - o dia é sempre o dia de negócio da EMPRESA (`timeZone`), inclusive no caixa (R-F6-31), convertido no próprio banco;
+ * - a rotina lê a empresa inteira, como o dono (RLS da empresa, todas as unidades);
+ * - soma em inteiro no banco, devolvida como texto; nada de dinheiro em ponto flutuante.
+ *
+ * `REPORT_CHECKS` é a lista do que é conferido. Relatório novo na biblioteca entra aqui, ou em `REPORTS_NOT_RECONCILED` com
+ * o motivo; todo total do envelope é conferido ou tem o motivo em `notReconciled`. Os testes da H1 falham sem isso.
+ */
+
+export interface RawTotalsQuery {
+  tenantId: string;
+  companyId: string;
+  /** Fuso da empresa (IANA). */
+  timeZone: string;
+  /** "Hoje" da empresa. */
+  today: BusinessDate;
+  /** Instante da rodada (ISO), o corte de tarefa e de atendimento atrasados. */
+  now: string;
+  from: BusinessDate;
+  to: BusinessDate;
+}
+
+/** Total por chave do envelope do relatório; `null` = sem base. */
+export type RawTotals = Record<string, number | null>;
+export type CheckUnit = 'centavos' | 'milesimos' | 'quantidade' | 'pontos_base' | 'dias';
+
+export interface CheckedTotal {
+  /** Chave em `ReportResult.totals`. */
+  total: string;
+  unit: CheckUnit;
+  label: string;
+  /** De onde saiu o número da conferência, em texto para gente. */
+  source: string;
+}
+
+export interface CheckVariant {
+  name: string;
+  /** Filtros próprios do relatório. */
+  query: Readonly<Record<string, string>>;
+  /** O relatório só aceita meses inteiros (R-F6-13): o mês corrente é conferido inteiro. */
+  wholeMonth?: true;
+  totals: readonly CheckedTotal[];
+  read(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals>;
+}
+
+export interface ReportCheck {
+  reportKey: string;
+  variants: readonly CheckVariant[];
+  /** Totais do envelope sem conferência bruta, com o motivo. */
+  notReconciled: Readonly<Record<string, string>>;
+  /** Linhas do bloco de conferência do próprio relatório que não valem como divergência, com o motivo. */
+  ignoredLines?: ReadonlyArray<{ label: RegExp; reason: string }>;
+  /** O relatório não tem `totals`: quem o confere é o bloco dele, refeito da fonte bruta. Bloco vazio = não conferido (falha). */
+  requiresBlock?: true;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Apoio
+ * ---------------------------------------------------------------------------------------------- */
+
+type Row = Record<string, unknown>;
+
+async function one(tx: DatabaseTransaction, query: SQL): Promise<Row> {
+  return ((await tx.execute(query)).rows[0] ?? {}) as Row;
+}
+
+function big(value: unknown): bigint {
+  if (!/^-?\d+$/u.test(String(value))) throw new Error('REPORTS_RECONCILIATION_NUMBER_INVALID');
+  return BigInt(String(value));
+}
+
+function safe(value: bigint): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) throw new Error('REPORTS_RECONCILIATION_NUMBER_INVALID');
+  return Number(value);
+}
+
+/** Inteiro do banco (texto) → inteiro seguro; `null` continua `null` ("sem base"). */
+const int = (value: unknown): number | null => (value === null ? null : safe(big(value)));
+
+const ratio = (numerator: bigint, denominator: bigint): number | null => (denominator === 0n ? null : safe(divideRoundHalfEven(numerator, denominator)));
+
+const list = (values: readonly string[]): SQL => sql`(${sql.join(values.map((value) => sql`${value}`), sql`, `)})`;
+const mine = (alias: string, query: RawTotalsQuery): SQL => {
+  const t = sql.raw(alias);
+  return sql`${t}.tenant_id = ${query.tenantId} AND ${t}.company_id = ${query.companyId}`;
+};
+/** Começo do primeiro dia e fim (exclusivo) do último, no relógio da empresa. */
+const starts = (query: RawTotalsQuery): SQL => sql`((${query.from}::date)::timestamp AT TIME ZONE ${query.timeZone})`;
+const ends = (query: RawTotalsQuery): SQL => sql`((${query.to}::date + 1)::timestamp AT TIME ZONE ${query.timeZone})`;
+const during = (column: string, query: RawTotalsQuery): SQL => sql`(${sql.raw(column)} >= ${starts(query)} AND ${sql.raw(column)} < ${ends(query)})`;
+const onDays = (column: string, query: RawTotalsQuery): SQL => sql`${sql.raw(column)} BETWEEN ${query.from}::date AND ${query.to}::date`;
+
+const cents = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'centavos', label, source });
+const count = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'quantidade', label, source });
+
+/** Listas operacionais: a rotina lê a empresa inteira, como o dono. */
+const EVERY_TITLE = Object.freeze({ costCenterIds: 'all', bankAccountIds: 'all' } as const);
+const operational = (block: OperationalRawBlock) => (tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> =>
+  postgresOperationalRawReader(tx, block, { ...query, ownerId: null, businessUnitIds: null, titles: { receber: EVERY_TITLE, pagar: EVERY_TITLE } });
+
+/* ------------------------------------------------------------------------------------------------
+ * Leituras brutas
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * Compras: entradas e devoluções pela corrente de valor do razão; pedidos pelo cabeçalho. O dia é o do documento de origem (FIX-F6-W6):
+ * o movimento leva a hora do banco, instantes depois, e na meia-noite os dois cairiam em dias diferentes. Movimento a mais de um dia do
+ * período fica fora: aí é diferença de verdade.
+ */
+async function purchases(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const ledger = await one(tx, sql`
+    SELECT COALESCE(SUM(m.resulting_value_cents - m.previous_value_cents) FILTER (WHERE m.movement_type = 'purchase_receipt'), 0)::text AS received,
+           COALESCE(SUM(m.previous_value_cents - m.resulting_value_cents) FILTER (WHERE m.movement_type = 'purchase_return'), 0)::text AS returned
+      FROM public.inventory_stock_movements AS m
+      LEFT JOIN public.purchase_receipts AS r ON m.movement_type = 'purchase_receipt' AND r.tenant_id = m.tenant_id AND r.company_id = m.company_id AND r.id::text = m.origin_id
+      LEFT JOIN public.purchase_returns AS b ON m.movement_type = 'purchase_return' AND b.tenant_id = m.tenant_id AND b.company_id = m.company_id AND b.id::text = m.origin_id
+     WHERE ${mine('m', query)} AND m.created_at >= ${starts(query)} - interval '1 day' AND m.created_at < ${ends(query)} + interval '1 day'
+       AND ${during('COALESCE(r.confirmed_at, b.confirmed_at, m.created_at)', query)}
+       AND m.movement_type IN ('purchase_receipt', 'purchase_return') AND m.origin_kind = m.movement_type`);
+  const orders = await one(tx, sql`
+    SELECT COUNT(*)::text AS issued, COALESCE(SUM(o.goods_cents), 0)::text AS goods
+      FROM public.purchase_orders AS o
+     WHERE ${mine('o', query)} AND ${during('o.approved_at', query)} AND (o.cancelled_at IS NULL OR o.cancelled_at >= ${ends(query)})`);
+  const received = big(ledger.received);
+  const returned = big(ledger.returned);
+  return {
+    entradasCents: safe(received), devolvidoCents: safe(returned), entradasLiquidasCents: safe(received - returned),
+    pedidosEmitidos: int(orders.issued), valorPedidoCents: int(orders.goods),
+  };
+}
+
+const COGS_OUTFLOWS = ['sale_output', 'pos_sale', 'service_order_consume'];
+const COGS_RETURNS = ['sale_reversal', 'pos_reversal', 'service_order_reversal'];
+const COGS_EVENTS = ['inventory.cogs.posted', 'inventory.service_order.consumed'];
+
+/**
+ * CMV só pelos eventos contábeis do estoque: o estorno vale quando o evento original é de CMV. Não passa pelos movimentos. O evento
+ * gravado noutro fuso (a empresa trocou) tem o dia do fuso antigo: nele vale o instante da gravação (FIX-F6-W6).
+ */
+async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
+      FROM public.accounting_events AS e
+      LEFT JOIN public.accounting_events AS original
+        ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
+     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory'
+       AND e.occurred_on BETWEEN ${query.from}::date - 1 AND ${query.to}::date + 1
+       AND CASE WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
+       AND (e.event_type IN ${list(COGS_EVENTS)}
+         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
+  return big(row.cogs);
+}
+
+/**
+ * CMV da margem pelos eventos contábeis, com a venda do caixa no dia gravado nela (FIX-REV-A, B2). O evento dela pode ser gravado dias
+ * depois (venda sem internet) e o do estorno, a qualquer tempo: por isso lê os eventos do começo do período em diante.
+ */
+async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
+      FROM public.accounting_events AS e
+      LEFT JOIN public.accounting_events AS original
+        ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
+     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
+      LEFT JOIN public.inventory_stock_movements AS m ON m.id = (line.item ->> 'movementId')::uuid AND ${mine('m', query)}
+      LEFT JOIN public.pos_sales AS p ON p.id = m.sale_id AND ${mine('p', query)}
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND e.occurred_on >= ${query.from}::date - 1
+       AND CASE WHEN p.id IS NOT NULL THEN ${onDays('p.business_date', query)}
+                WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
+       AND (e.event_type IN ${list(COGS_EVENTS)}
+         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
+  return big(row.cogs);
+}
+
+async function cogs(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const ledger = await one(tx, sql`
+    SELECT COALESCE(SUM(m.previous_value_cents - m.resulting_value_cents) FILTER (WHERE m.movement_type IN ${list(COGS_OUTFLOWS)}), 0)::text AS outflows,
+           COALESCE(SUM(m.resulting_value_cents - m.previous_value_cents) FILTER (WHERE m.movement_type IN ${list(COGS_RETURNS)}), 0)::text AS returns
+      FROM public.inventory_stock_movements AS m
+     WHERE ${mine('m', query)} AND m.location_id IS NOT NULL AND ${during('m.created_at', query)}`);
+  return { saidasCents: int(ledger.outflows), estornosCents: int(ledger.returns), cmvCents: safe(await cogsByEvents(tx, query)) };
+}
+
+type SalesFacts = { salesCents: bigint; salesCount: bigint; posCents: bigint; posCount: bigint };
+
+/** Vendas confirmadas sem o espelho do caixa + vendas do caixa (com ou sem espelho), pelo dia da empresa. */
+async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<SalesFacts> {
+  const row = await one(tx, sql`
+    SELECT (SELECT COUNT(*) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada'
+              AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_count,
+           (SELECT COALESCE(SUM((s.total * 100)::bigint), 0) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda'
+              AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_cents,
+           (SELECT COUNT(*) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
+              AND ${onDays('p.business_date', query)})::text AS pos_count,
+           (SELECT COALESCE(SUM(p.total_cents), 0) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada'
+              AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)})::text AS pos_cents`);
+  return { salesCents: big(row.sales_cents), salesCount: big(row.sales_count), posCents: big(row.pos_cents), posCount: big(row.pos_count) };
+}
+
+/**
+ * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor do documento,
+ * no dia do fato. Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
+ */
+async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(SUM(n.document_cents), 0)::text AS cents
+      FROM public.fiscal_documents AS n
+      JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+     WHERE n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId} AND n.origin_kind = 'devolucao' AND n.environment <> 'homologacao'
+       AND n.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('n.fact_date', query)}
+       AND (EXISTS (SELECT 1 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
+                      AND (s.id::text = lower(o.origin_id)
+                        OR s.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id)))
+         OR EXISTS (SELECT 1 FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
+                      AND (p.id::text = lower(o.origin_id)
+                        OR p.id IN (SELECT l.pos_sale_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))))`);
+  return big(row.cents);
+}
+
+async function sales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const facts = await salesFacts(tx, query);
+  const returned = await returnedByNotes(tx, query);
+  return {
+    devolucoesCents: safe(returned), faturamentoLiquidoCents: safe(facts.salesCents + facts.posCents - returned),
+    faturamentoCents: safe(facts.salesCents + facts.posCents), vendas: safe(facts.salesCount + facts.posCount),
+    faturamentoVendasCents: safe(facts.salesCents), vendasVendas: safe(facts.salesCount),
+    faturamentoPdvCents: safe(facts.posCents), vendasPdv: safe(facts.posCount),
+  };
+}
+
+/** Contratos: faturado pelo rateio dos títulos das vendas de contrato; ativos e encerrados pelas datas do contrato. */
+async function contracts(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const billed = await one(tx, sql`
+    SELECT COALESCE(SUM(a.amount_cents), 0)::text AS cents
+      FROM public.sales_contract_billings AS b
+      JOIN public.sales_contracts AS c ON c.tenant_id = b.tenant_id AND c.company_id = b.company_id AND c.id = b.contract_id
+      JOIN public.fin_documents AS d ON d.tenant_id = b.tenant_id AND d.company_id = b.company_id AND d.origin = 'contrato'
+       AND d.direction = 'receber' AND d.origin_ref = b.sales_document_id::text
+      JOIN public.fin_allocations AS a ON a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id
+     WHERE ${mine('b', query)} AND d.status <> 'cancelado' AND c.deleted_at IS NULL
+       AND b.competence BETWEEN ${query.from.slice(0, 7)} AND ${query.to.slice(0, 7)}`);
+  const position = await one(tx, sql`
+    SELECT COUNT(*) FILTER (WHERE c.start_date <= ${query.to}::date AND (c.activated_at IS NULL OR c.activated_at < ${ends(query)})
+              AND (c.ended_on IS NULL OR c.ended_on > ${query.to}::date)
+              AND (c.status <> 'suspenso' OR c.suspended_at >= ${ends(query)}))::text AS active,
+           COUNT(*) FILTER (WHERE ${onDays('c.ended_on', query)})::text AS ended
+      FROM public.sales_contracts AS c
+     WHERE ${mine('c', query)} AND c.deleted_at IS NULL AND c.status <> 'rascunho'`);
+  return { faturadoCents: int(billed.cents), contratosAtivos: int(position.active), contratosCancelados: int(position.ended) };
+}
+
+/** Σ do razão financeiro nas categorias que entram no resultado, na base pedida. */
+function ledgerResult(query: RawTotalsQuery, basis: 'competencia' | 'caixa', amount: SQL, condition: SQL = sql`TRUE`): SQL {
+  return sql`SELECT COALESCE(SUM(${amount}), 0)::text FROM public.fin_ledger_entries AS e
+    JOIN public.fin_categories AS c ON c.tenant_id = e.tenant_id AND c.company_id = e.company_id AND c.id = e.category_id
+    WHERE ${mine('e', query)} AND e.basis = ${basis} AND ${onDays('e.entry_date', query)} AND ${condition}`;
+}
+const IN_RESULT = sql`c.dre_group NOT IN ('investimentos', 'retiradas')`;
+
+async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const row = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, IN_RESULT)}) AS result`);
+  // Receita bruta segue a linha do modelo padrão da empresa: os grupos dela, sem as categorias que o modelo põe em outra linha.
+  const layout = await one(tx, sql`
+    SELECT EXISTS (SELECT 1 FROM public.fin_dre_layouts AS y WHERE ${mine('y', query)} AND y.is_default) AS saved,
+           (SELECT pg_catalog.to_json(l.dre_groups) FROM public.fin_dre_lines AS l
+              JOIN public.fin_dre_layouts AS y ON y.tenant_id = l.tenant_id AND y.company_id = l.company_id AND y.id = l.layout_id
+             WHERE ${mine('l', query)} AND y.is_default AND l.kind = 'grupos' AND 'receita_bruta' = ANY (l.dre_groups)
+             ORDER BY l."position" LIMIT 1) AS groups`);
+  const groups = layout.saved === true ? (layout.groups as string[] | null) : ['receita_bruta'];
+  if (groups === null) return { dre_resultado: int(row.result), dre_receita_bruta: null };
+  const elsewhere = sql`EXISTS (SELECT 1 FROM public.fin_dre_lines AS l
+    JOIN public.fin_dre_layouts AS y ON y.tenant_id = l.tenant_id AND y.company_id = l.company_id AND y.id = l.layout_id
+    WHERE ${mine('l', query)} AND y.is_default AND l.kind = 'categorias' AND c.id = ANY (l.category_ids))`;
+  const revenue = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, sql`c.dre_group IN ${list(groups)} AND NOT ${elsewhere}`)}) AS cents`);
+  return { dre_resultado: int(row.result), dre_receita_bruta: int(revenue.cents) };
+}
+
+async function incomeByCash(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const row = await one(tx, sql`
+    SELECT (${ledgerResult(query, 'caixa', sql`e.amount_cents`, IN_RESULT)}) AS result,
+           (${ledgerResult(query, 'caixa', sql`e.amount_cents`, sql`${IN_RESULT} AND c.kind = 'receita'`)}) AS cash_in,
+           (${ledgerResult(query, 'caixa', sql`-e.amount_cents`, sql`${IN_RESULT} AND c.kind = 'despesa'`)}) AS cash_out`);
+  return { dre_resultado: int(row.result), dre_caixa_entradas: int(row.cash_in), dre_caixa_saidas: int(row.cash_out) };
+}
+
+/** Fluxo: a direção é a do título; a transferência vale pelo líquido do dia; o resto, pelo sinal. Saldo = abertura + caixa. */
+async function cashFlow(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const flow = await one(tx, sql`
+    WITH facts AS (
+      SELECT CASE WHEN e.transfer_id IS NULL THEN d.direction END AS direction, SUM(e.amount_cents) AS cents
+        FROM public.fin_ledger_entries AS e
+        LEFT JOIN public.fin_documents AS d ON d.tenant_id = e.tenant_id AND d.company_id = e.company_id AND d.id = e.document_id
+       WHERE ${mine('e', query)} AND e.basis = 'caixa' AND ${onDays('e.entry_date', query)}
+       GROUP BY 1, e.entry_date, COALESCE(e.transfer_id, e.id)
+    )
+    SELECT COALESCE(SUM(CASE WHEN direction = 'receber' THEN cents WHEN direction IS NULL THEN GREATEST(cents, 0) ELSE 0 END), 0)::text AS cash_in,
+           COALESCE(SUM(CASE WHEN direction = 'pagar' THEN -cents WHEN direction IS NULL THEN GREATEST(-cents, 0) ELSE 0 END), 0)::text AS cash_out
+      FROM facts`);
+  const balance = await one(tx, sql`
+    SELECT (COALESCE((SELECT SUM(b.opening_balance_cents) FROM public.fin_bank_accounts AS b WHERE ${mine('b', query)} AND b.opening_date <= ${query.to}::date), 0)
+          + COALESCE((SELECT SUM(e.amount_cents) FROM public.fin_ledger_entries AS e
+                       WHERE ${mine('e', query)} AND e.basis = 'caixa' AND e.entry_date <= ${query.to}::date), 0))::text AS cents`);
+  return { fluxo_entradas_realizadas: int(flow.cash_in), fluxo_saidas_realizadas: int(flow.cash_out), saldo_contas: int(balance.cents) };
+}
+
+/** Estoque: o saldo guardado hoje (por depósito e por produto) menos o que se moveu depois da data. */
+async function inventory(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const row = await one(tx, sql`
+    WITH later AS (
+      SELECT COALESCE(SUM(m.quantity), 0) AS qty, COALESCE(SUM(m.value_cents), 0) AS cents FROM public.inventory_stock_movements AS m
+       WHERE ${mine('m', query)} AND m.location_id IS NOT NULL AND m.created_at >= ${ends(query)}
+    )
+    SELECT ((COALESCE((SELECT SUM(b.on_hand) FROM public.inventory_location_balances AS b WHERE ${mine('b', query)}), 0) - later.qty) * 1000)::bigint::text AS qty,
+           (COALESCE((SELECT SUM(i.stock_value_cents) FROM public.inventory_item_stock AS i WHERE ${mine('i', query)}), 0) - later.cents)::text AS cents
+      FROM later`);
+  return { estoqueQuantidadeMilli: int(row.qty), estoqueValorCents: int(row.cents) };
+}
+
+const IN_KINDS = ['purchase_receipt', 'production_output', 'opening_balance', 'entry', 'transfer_in', 'sale_reversal', 'pos_reversal', 'service_order_reversal'];
+const OUT_KINDS = ['sale_output', 'pos_sale', 'service_order_consume', 'production_consume', 'transfer_out', 'output', 'purchase_return'];
+const ADJUST_KINDS = ['adjustment', 'count_adjustment'];
+
+/** Movimentações: contagem por tipo; quantidade e valor pela corrente de saldo (depois − antes), não pela coluna do movimento. */
+async function stockMovements(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const row = await one(tx, sql`
+    SELECT COUNT(*)::text AS total,
+           COUNT(*) FILTER (WHERE m.movement_type IN ${list(IN_KINDS)})::text AS inbound,
+           COUNT(*) FILTER (WHERE m.movement_type IN ${list(OUT_KINDS)})::text AS outbound,
+           COUNT(*) FILTER (WHERE m.movement_type IN ${list(ADJUST_KINDS)})::text AS adjusted,
+           (COALESCE(SUM(GREATEST(m.resulting_stock - m.previous_stock, 0)) FILTER (WHERE m.location_id IS NOT NULL), 0) * 1000)::bigint::text AS qty_in,
+           (COALESCE(SUM(GREATEST(m.previous_stock - m.resulting_stock, 0)) FILTER (WHERE m.location_id IS NOT NULL), 0) * 1000)::bigint::text AS qty_out,
+           COALESCE(SUM(m.resulting_value_cents - m.previous_value_cents) FILTER (WHERE m.location_id IS NOT NULL), 0)::text AS cents
+      FROM public.inventory_stock_movements AS m
+     WHERE ${mine('m', query)} AND ${during('m.created_at', query)}`);
+  return {
+    movimentacoes_estoque_total: int(row.total), movimentacoes_estoque_entradas: int(row.inbound), movimentacoes_estoque_saidas: int(row.outbound),
+    movimentacoes_estoque_ajustes: int(row.adjusted), movimentacoes_estoque_quantidade_entrou: int(row.qty_in),
+    movimentacoes_estoque_quantidade_saiu: int(row.qty_out), movimentacoes_estoque_quantidade_variacao: safe(big(row.qty_in) - big(row.qty_out)),
+    estoque_valor_movimentado: int(row.cents),
+  };
+}
+
+/**
+ * Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora.
+ * R-F6-84 (b): sem as baixas sem dinheiro, aqui pela ORIGEM da baixa (o relatório olha a conta): devolução e retenção.
+ */
+async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direction: 'receber' | 'pagar'): Promise<number | null> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(SUM(s.principal_cents * (s.paid_on - d.competence_date)), 0)::text AS weighted, COALESCE(SUM(s.principal_cents), 0)::text AS total
+      FROM public.fin_documents AS d
+      JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+      JOIN public.fin_settlements AS s ON s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
+      LEFT JOIN public.fin_settlements AS undone ON undone.tenant_id = s.tenant_id AND undone.company_id = s.company_id AND undone.reversal_of = s.id
+     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND s.source NOT IN ('retencao', 'devolucao')
+       AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
+  return ratio(big(row.weighted), big(row.total));
+}
+
+/** Indicadores: a fórmula fechada refeita com os números brutos daqui (nunca com os relatórios que o indicador usa). */
+async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
+  const facts = await salesFacts(tx, query);
+  const revenue = facts.salesCents + facts.posCents - await returnedByNotes(tx, query);
+  const position = query.to < query.today ? query.to : query.today;
+  // Pago até o dia = baixas − estornos até o dia, por parcela.
+  const due = await one(tx, sql`
+    WITH open_items AS (
+      SELECT i.amount_cents, i.due_date,
+             (SELECT COALESCE(SUM(CASE s.kind WHEN 'baixa' THEN s.principal_cents ELSE -s.principal_cents END), 0) FROM public.fin_settlements AS s
+               WHERE s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.paid_on <= ${position}::date) AS paid
+        FROM public.fin_installments AS i
+        JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+       WHERE ${mine('i', query)} AND d.direction = 'receber' AND d.status <> 'cancelado' AND i.status NOT IN ('cancelada', 'renegociada')
+         AND ${onDays('i.due_date', query)}
+    )
+    SELECT COALESCE(SUM(amount_cents), 0)::text AS total,
+           COALESCE(SUM(GREATEST(amount_cents - paid, 0)) FILTER (WHERE due_date < ${position}::date), 0)::text AS overdue
+      FROM open_items`);
+  return {
+    ticket_medio: ratio(revenue, facts.salesCount + facts.posCount),
+    margem_bruta_gerencial_bp: revenue > 0n ? ratioBp(safe(revenue - await cogsBySaleDay(tx, query)), safe(revenue)) : null,
+    inadimplencia_bp: ratioBp(safe(big(due.overdue)), safe(big(due.total))),
+    pmr_dias: await averageDays(tx, query, 'receber'),
+    pmp_dias: await averageDays(tx, query, 'pagar'),
+  };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * O que é conferido
+ * ---------------------------------------------------------------------------------------------- */
+
+const LEDGER = 'razão de estoque, pela corrente de saldo';
+const FINANCE = 'razão financeiro';
+const SALES = 'vendas confirmadas de Vendas, sem as espelhadas do caixa';
+const POS = 'vendas do caixa não canceladas, pelo dia da empresa';
+const RETURNS = 'notas de devolução de venda';
+const SETTLED = 'baixas com dinheiro e não estornadas × emissão do título';
+const TASKS = 'registros de tarefas, com a regra refeita no banco';
+const ITEMS = 'cadastro de produtos e serviços, por tipo e situação';
+const TALKS = 'conversas do atendimento, por situação e prazo';
+
+export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]>([
+  {
+    reportKey: 'compras',
+    variants: [{
+      name: 'padrao', query: {}, read: purchases,
+      totals: [
+        cents('entradasLiquidasCents', 'Entradas de mercadoria líquidas de devoluções', LEDGER),
+        cents('entradasCents', 'Entradas de mercadoria', LEDGER),
+        cents('devolvidoCents', 'Devoluções de compra', LEDGER),
+        cents('valorPedidoCents', 'Valor dos pedidos de compra', 'cabeçalho dos pedidos de compra'),
+        count('pedidosEmitidos', 'Pedidos de compra emitidos', 'pedidos de compra'),
+      ],
+    }],
+    notReconciled: { emAbertoCents: 'Posição estimada linha a linha (valor × quantidade ainda não entregue, arredondada por linha): nenhum outro registro guarda esse número.' },
+  },
+  {
+    reportKey: 'cmv',
+    variants: [{
+      name: 'padrao', query: {}, read: cogs,
+      totals: [
+        cents('cmvCents', 'CMV', 'eventos contábeis do estoque'),
+        cents('saidasCents', 'Saídas a custo', LEDGER),
+        cents('estornosCents', 'Estornos e devoluções', LEDGER),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'contratos',
+    variants: [{
+      name: 'padrao', query: {}, read: contracts,
+      totals: [
+        cents('faturadoCents', 'Faturado dos contratos', 'rateio dos títulos a receber de origem contrato'),
+        count('contratosAtivos', 'Contratos ativos', 'cadastro dos contratos'),
+        count('contratosCancelados', 'Contratos encerrados no período', 'cadastro dos contratos'),
+      ],
+    }],
+    notReconciled: {
+      receitaRecorrenteMensalCents: 'Valor calculado do contrato vigente (itens, descontos e reajustes, mensalizado): não vira lançamento em nenhuma tabela, então não há fonte para comparar.',
+      receitaRecorrentePerdidaCents: 'Mesmo cálculo da receita recorrente mensal, para os contratos encerrados: não há registro independente desse valor.',
+    },
+  },
+  {
+    reportKey: 'dre_gerencial',
+    variants: [
+      { name: 'competencia', query: { basis: 'competencia' }, wholeMonth: true, read: incomeByCompetence,
+        totals: [cents('dre_resultado', 'Resultado (competência)', FINANCE), cents('dre_receita_bruta', 'Receita bruta', FINANCE)] },
+      { name: 'caixa', query: { basis: 'caixa' }, wholeMonth: true, read: incomeByCash,
+        totals: [cents('dre_resultado', 'Resultado (caixa)', FINANCE), cents('dre_caixa_entradas', 'Entradas de caixa', FINANCE), cents('dre_caixa_saidas', 'Saídas de caixa', FINANCE)] },
+    ],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'fluxo_caixa',
+    variants: [{
+      name: 'padrao', query: {}, read: cashFlow,
+      totals: [
+        cents('fluxo_entradas_realizadas', 'Entradas realizadas', FINANCE),
+        cents('fluxo_saidas_realizadas', 'Saídas realizadas', FINANCE),
+        cents('saldo_contas', 'Saldo das contas', `saldo inicial das contas + ${FINANCE}`),
+      ],
+    }],
+    notReconciled: {
+      fluxo_previsto_entradas: 'A conferência vai só até ontem, e parcela que venceu até ontem é vencida, não prevista: aqui o previsto é sempre zero.',
+      fluxo_previsto_saidas: 'A conferência vai só até ontem, e parcela que venceu até ontem é vencida, não prevista: aqui o previsto é sempre zero.',
+    },
+  },
+  {
+    reportKey: 'vendas',
+    variants: [{
+      name: 'padrao', query: {}, read: sales,
+      totals: [
+        cents('faturamentoCents', 'Faturamento', `${SALES} + ${POS}`),
+        cents('devolucoesCents', 'Devoluções de vendas', RETURNS),
+        cents('faturamentoLiquidoCents', 'Faturamento líquido de devoluções', `${SALES} + ${POS} − ${RETURNS}`),
+        cents('faturamentoVendasCents', 'Faturamento do canal Vendas', SALES),
+        cents('faturamentoPdvCents', 'Faturamento do canal PDV', POS),
+        count('vendas', 'Quantidade de vendas', `${SALES} + ${POS}`),
+        count('vendasVendas', 'Quantidade do canal Vendas', SALES),
+        count('vendasPdv', 'Quantidade do canal PDV', POS),
+      ],
+    }],
+    notReconciled: { ticketMedioCents: 'É o faturamento líquido dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
+    ignoredLines: [{
+      label: /relatório de vendas \(com as vendas do PDV espelhadas/u,
+      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto nas vendas do caixa.',
+    }],
+  },
+  {
+    reportKey: 'estoque',
+    variants: [{
+      name: 'padrao', query: {}, read: inventory,
+      totals: [
+        cents('estoqueValorCents', 'Valor do estoque', 'valor guardado por produto voltado à data'),
+        { total: 'estoqueQuantidadeMilli', unit: 'milesimos', label: 'Quantidade em estoque', source: 'saldo por depósito voltado à data' },
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'movimentacoes_estoque',
+    variants: [{
+      name: 'padrao', query: {}, read: stockMovements,
+      totals: [
+        cents('estoque_valor_movimentado', 'Valor movimentado', LEDGER),
+        count('movimentacoes_estoque_total', 'Movimentos', LEDGER),
+        count('movimentacoes_estoque_entradas', 'Movimentos de entrada', LEDGER),
+        count('movimentacoes_estoque_saidas', 'Movimentos de saída', LEDGER),
+        count('movimentacoes_estoque_ajustes', 'Movimentos de ajuste', LEDGER),
+        { total: 'movimentacoes_estoque_quantidade_entrou', unit: 'milesimos', label: 'Quantidade que entrou', source: LEDGER },
+        { total: 'movimentacoes_estoque_quantidade_saiu', unit: 'milesimos', label: 'Quantidade que saiu', source: LEDGER },
+        { total: 'movimentacoes_estoque_quantidade_variacao', unit: 'milesimos', label: 'Variação da quantidade', source: LEDGER },
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'indicadores',
+    variants: [{
+      name: 'padrao', query: {}, read: kpis,
+      totals: [
+        cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS} − ${RETURNS}`),
+        { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas, notas de devolução e eventos contábeis do estoque' },
+        { total: 'inadimplencia_bp', unit: 'pontos_base', label: 'Inadimplência', source: 'parcelas a receber, baixas e estornos' },
+        { total: 'pmr_dias', unit: 'dias', label: 'Prazo médio de recebimento', source: SETTLED },
+        { total: 'pmp_dias', unit: 'dias', label: 'Prazo médio de pagamento', source: SETTLED },
+      ],
+    }],
+    notReconciled: {
+      giro_estoque: 'Sai do serviço de indicadores do estoque, que já se recusa a responder quando o razão não fecha; saldo e valor são conferidos no relatório de estoque.',
+      cobertura_dias: 'Mesma origem do giro (serviço de indicadores do estoque), que se recusa a responder quando o razão não fecha.',
+      contratos_receita_recorrente_mensal: 'Valor calculado do contrato vigente, sem lançamento em nenhuma tabela: não há fonte para comparar (igual ao relatório de contratos).',
+    },
+  },
+  {
+    reportKey: 'tarefas',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('tarefas'),
+      totals: [
+        count('operacional_tarefas_total', 'Total de tarefas', TASKS), count('operacional_tarefas_abertas', 'Tarefas abertas', TASKS),
+        count('operacional_tarefas_concluidas', 'Tarefas concluídas', TASKS), count('operacional_tarefas_atrasadas', 'Tarefas atrasadas', TASKS),
+        count('operacional_tarefas_alta_prioridade', 'Tarefas de alta prioridade', TASKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'catalogo_itens',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('produtos'),
+      totals: [
+        count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Itens ativos (produtos, serviços e kits)', ITEMS),
+        count('operacional_catalogo_produtos', 'Produtos no catálogo', ITEMS), count('operacional_catalogo_servicos', 'Serviços no catálogo', ITEMS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'atendimentos',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('conversas'),
+      totals: [
+        count('operacional_conversas_total', 'Total de atendimentos', TALKS), count('operacional_conversas_pendentes', 'Atendimentos pendentes', TALKS),
+        count('operacional_conversas_atrasadas', 'Atendimentos com SLA estourado', TALKS), count('operacional_conversas_resolvidas', 'Atendimentos resolvidos', TALKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    // Cada linha do resumo já é um total: a comparação vem no bloco do relatório, refeito da fonte bruta na mesma execução.
+    reportKey: 'resumo_operacional',
+    variants: [{ name: 'padrao', query: {}, totals: [], read: async () => ({}) }],
+    notReconciled: {},
+    requiresBlock: true,
+  },
+]);
+
+/** Relatórios da biblioteca SEM conferência bruta, com o motivo escrito. */
+export const REPORTS_NOT_RECONCILED: Readonly<Record<string, string>> = Object.freeze({
+  contas_do_periodo: 'Traz a própria conferência a cada execução (baixas do período + contas criadas no período), por outro caminho de SQL.',
+  oportunidades: 'Traz a própria conferência a cada execução (valor aberto da lista × resumo). Oportunidade não tem lançamento em outra tabela.',
+  vendas_do_caixa: 'Traz a própria conferência a cada execução; as vendas do caixa já são conferidas na fonte bruta no relatório de vendas.',
+});
+
+/** Relatórios da biblioteca que não têm conferência nem motivo escrito (o esperado é nenhum). */
+export function uncoveredReports(library: ReadonlyArray<Pick<AnyLibraryReport, 'key'>>, checks: readonly ReportCheck[] = REPORT_CHECKS,
+  exempt: Readonly<Record<string, string>> = REPORTS_NOT_RECONCILED): string[] {
+  const checked = new Set(checks.map((check) => check.reportKey));
+  return library.map((report) => report.key).filter((key) => !checked.has(key) && !(Object.hasOwn(exempt, key) && exempt[key]!.trim() !== ''));
+}

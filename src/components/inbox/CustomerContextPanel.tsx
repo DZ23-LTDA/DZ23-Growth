@@ -157,7 +157,7 @@ export function CustomerContextPanel({ thread }: Props) {
               <p className="text-xs font-medium text-muted-foreground">Respostas rápidas</p>
               <Dialog open={macroOpen} onOpenChange={setMacroOpen}>
                 <DialogTrigger asChild>
-                  <Button size="sm" variant="ghost" className="h-6 px-2 text-xs">
+                  <Button size="sm" variant="ghost" className="h-[24px] px-2 text-xs">
                     <Plus className="mr-1 h-3 w-3" /> Nova
                   </Button>
                 </DialogTrigger>

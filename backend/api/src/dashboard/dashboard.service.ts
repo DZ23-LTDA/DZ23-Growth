@@ -1,5 +1,6 @@
-import { businessToday, zonedInstant } from '../../../shared/src/business-date.js';
+import { businessToday, instantOfLocalText, zonedInstant } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
+import { ratioBp } from '../../../shared/src/report-compare.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
 
@@ -82,7 +83,9 @@ export class DashboardService {
     // (`availability`, `datasets` e métrica), não só o bloco de tarefas do Início.
     // FIX-O17B (T-O16-02): a cobrança vencida do razão também conta dias no calendário da empresa; por isso o "hoje" é lido quando
     // há tarefas OU razão disponíveis (uma só leitura), e sem o fuso lido os dois conjuntos ficam indisponíveis, pelo mesmo padrão.
-    const dayDependent = (result: ResourceResult): boolean => result.available && (result.resource === 'tasks' || isDashboardLedgerResource(result.resource));
+    // FIX-F6-W5: o prazo de resposta da conversa também depende do fuso, mas só quando foi gravado sem fuso escrito.
+    const dayDependent = (result: ResourceResult): boolean => result.available && (result.resource === 'tasks' || isDashboardLedgerResource(result.resource)
+      || (result.resource === 'whatsapp' && result.records.some(hasLocalSlaDue)));
     const { day, failure } = loaded.some(dayDependent) ? await this.businessDay(query) : {};
     const resources = loaded.map((result): ResourceResult => {
       if (day !== undefined || !dayDependent(result)) return result;
@@ -96,14 +99,17 @@ export class DashboardService {
     const ledger = finance?.available ? finance.finance : undefined;
     const tasks = byResource.get('tasks')?.records ?? [];
     const automations = byResource.get('automations')?.records ?? [];
+    // R-F6-84 (a): o mesmo recurso guarda execuções, auditoria e recibos; "configuradas" são só as automações cadastradas.
+    const automationRules = automations.filter((record) => string(record, 'recordType') === 'automation_rule');
     const previousQuery = previousPeriod(query);
     const previousCustomers = this.inPeriod(byResource.get('customers')?.records ?? [], previousQuery, 'created');
 
-    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[]): DashboardMetric => {
+    // `value` é inteiro (centavos do razão ou contagem): a comparação usa o inteiro, e `shown` só converte o que sai na resposta.
+    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[], shown: (value: number) => number = (count) => count): DashboardMetric => {
       const available = byResource.get(source)?.available === true;
       const comparison = compare(value, previousValue);
       return {
-        key, value: available ? value : null, previousValue: available ? previousValue : null,
+        key, value: available ? shown(value) : null, previousValue: available && previousValue !== null ? shown(previousValue) : null,
         changePercent: available ? comparison.changePercent : null,
         trend: available ? comparison.trend : 'flat',
         unit: key.includes('revenue') || key.includes('receivables') ? 'BRL' : 'count',
@@ -117,10 +123,10 @@ export class DashboardService {
       metric('contacts_created', 'customers', customers.length, previousCustomers.length, byResource.get('customers')?.records ?? []),
       metric('open_deals', 'opportunities', openOpportunities, null, opportunities),
       // F3-C4: do razão (centavos → reais só aqui); sem data de atualização por registro.
-      metric('revenue_received', 'finance', reais(ledger?.receivedCents ?? 0), reais(ledger?.previousReceivedCents ?? 0), []),
-      metric('receivables_open', 'finance', reais(ledger?.receivablesOpenCents ?? 0), null, []),
+      metric('revenue_received', 'finance', ledger?.receivedCents ?? 0, ledger?.previousReceivedCents ?? 0, [], reais),
+      metric('receivables_open', 'finance', ledger?.receivablesOpenCents ?? 0, null, [], reais),
       metric('tasks_open', 'tasks', openTasks, null, tasks),
-      metric('automations_configured', 'automations', automations.length, null, automations),
+      metric('automations_configured', 'automations', automationRules.length, null, automationRules),
     ];
     const activities = resources
       .filter((result) => result.available)
@@ -156,7 +162,7 @@ export class DashboardService {
       attention: { items: attention.slice(0, 20), total: attention.length + hiddenOverdue },
       commercialJourney: commercialJourney(byResource, finance, query),
       financeOverview: financeOverview(ledger),
-      serviceOverview: serviceOverview(byResource.get('whatsapp'), query, this.now()),
+      serviceOverview: serviceOverview(byResource.get('whatsapp'), query, this.now(), day),
       operationOverview: operationOverview(byResource.get('tasks'), byResource.get('modules'), this.now(), day),
       recentActivity: {
         items: activities.slice(offset, offset + query.pageSize), total: activities.length,
@@ -204,11 +210,13 @@ function previousPeriod(query: DashboardQuery): DashboardQuery {
   return { ...query, from: new Date(previousTo.getTime() - duration), to: previousTo };
 }
 
+/** Variação em % (duas casas) pela regra dos relatórios: NBR 5891 sobre |anterior|, com os inteiros da origem — centavos ou contagem, nunca reais (R-F6-86). */
 function compare(value: number, previousValue: number | null): Pick<DashboardMetric, 'changePercent' | 'trend'> {
   if (previousValue === null) return { changePercent: null, trend: 'flat' };
   const trend = value > previousValue ? 'up' : value < previousValue ? 'down' : 'flat';
   if (previousValue === 0) return { changePercent: value === 0 ? 0 : null, trend };
-  return { changePercent: Math.round(((value - previousValue) / Math.abs(previousValue)) * 10_000) / 100, trend };
+  const changeBp = ratioBp(value - previousValue, previousValue);
+  return { changePercent: changeBp === null ? null : changeBp / 100, trend };
 }
 
 function latestSourceUpdate(records: DashboardRecord[]): string | null {
@@ -345,13 +353,13 @@ function financeOverview(ledger: DashboardFinanceSnapshot | undefined): Dashboar
   };
 }
 
-function serviceOverview(result: ResourceResult | undefined, query: DashboardQuery, now: Date): DashboardServiceOverview {
+function serviceOverview(result: ResourceResult | undefined, query: DashboardQuery, now: Date, day: BusinessDay | undefined): DashboardServiceOverview {
   if (!result?.available) return { status: 'unavailable', awaitingTeamResponse: null, inProgress: null, unassigned: null, aboveSla: null, firstResponseAverageMinutes: null, volumeByChannel: [], priorities: [] };
   const threads = result.records.filter(isInboxThread);
   const unresolved = threads.filter((record) => !/resolvid|resolved|closed|fechad/.test(status(record)));
   const awaiting = unresolved.filter((record) => latestMessageAuthor(record) === 'customer');
   const unassigned = unresolved.filter((record) => !string(record, 'assignedTo', 'assignee', 'responsibleId'));
-  const aboveSla = unresolved.filter((record) => (dateFrom(record, 'slaDueAt') ?? Number.MAX_SAFE_INTEGER) < now.getTime());
+  const aboveSla = unresolved.filter((record) => slaOverdue(record, now, day));
   const channels = new Map<string, number>();
   for (const record of inRange(threads, query, 'created')) {
     const channel = string(record, 'channel', 'channelType', 'provider') || 'Não informado';
@@ -363,7 +371,7 @@ function serviceOverview(result: ResourceResult | undefined, query: DashboardQue
     for (const record of records) priorityMap.set(record.id, {
       id: record.id, customer: string(record, 'customerName', 'contactName', 'name') || 'Cliente não identificado',
       channel: string(record, 'channel', 'channelType', 'provider') || 'Não informado', priority: reason === 'sla_breached' ? 'Crítica' : reason === 'awaiting_team' ? 'Alta' : 'Média',
-      assignee: nullableString(record, 'assignedToName', 'assignee', 'responsibleName'), slaDueAt: nullableDate(record, 'slaDueAt'), reason,
+      assignee: nullableString(record, 'assignedToName', 'assignee', 'responsibleName'), slaDueAt: slaDueText(record, day), reason,
     });
   }
   return {
@@ -412,26 +420,55 @@ type BusinessDay = { today: string; timeZone: string };
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'] as const;
 /**
+ * Instante do prazo. FIX-F6-W4: a hora sem fuso escrito é a da empresa (antes, a do servidor), a mesma regra do resumo operacional
+ * dos relatórios (`isTaskOverdue`). Data pura = a meia-noite UTC, só para ordenar; quem decide é o dia da empresa.
+ */
+function taskDueInstant(record: DashboardRecord, timeZone?: string): number | undefined {
+  if (DATE_ONLY.test(string(record, ...TASK_DUE_KEYS))) return dateFrom(record, ...TASK_DUE_KEYS);
+  return instantOfLocalText(string(record, ...TASK_DUE_KEYS), timeZone);
+}
+/**
  * Dia do prazo da tarefa no calendário da empresa: data pura (AAAA-MM-DD) é o próprio dia; instante vira o dia no fuso da empresa
  * (antes era o dia UTC: das 21h às 24h de Brasília o prazo de amanhã contava como "hoje").
  */
 function taskDueDay(record: DashboardRecord, timeZone: string): string {
   const raw = string(record, ...TASK_DUE_KEYS);
   if (DATE_ONLY.test(raw)) return raw;
-  const value = dateFrom(record, ...TASK_DUE_KEYS);
+  const value = taskDueInstant(record, timeZone);
   return value === undefined ? '' : zonedDay(new Date(value), timeZone);
 }
 /** Vencida: data pura antes do dia da empresa (não à meia-noite UTC); instante antes de agora. */
 function taskOverdue(record: DashboardRecord, now: Date, day: BusinessDay): boolean {
   const raw = string(record, ...TASK_DUE_KEYS);
   if (DATE_ONLY.test(raw)) return raw < day.today;
-  return (dateFrom(record, ...TASK_DUE_KEYS) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+  return (taskDueInstant(record, day.timeZone) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+}
+
+/**
+ * FIX-F6-W5: prazo de resposta da conversa pela regra das tarefas e da saúde do cliente (`isTaskOverdue`): hora sem fuso escrito é
+ * a da empresa (antes, a do servidor) e só o dia vence quando ele acaba.
+ */
+function slaOverdue(record: DashboardRecord, now: Date, day: BusinessDay | undefined): boolean {
+  const raw = string(record, 'slaDueAt');
+  // Prazo sem fuso escrito só chega aqui com o fuso lido (`hasLocalSlaDue`): sem ele, o conjunto inteiro fica indisponível.
+  if (DATE_ONLY.test(raw)) return day !== undefined && raw < day.today;
+  return (instantOfLocalText(raw, day?.timeZone) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+}
+/** Prazo só com o dia ou com hora sem fuso escrito: precisa do fuso da empresa. */
+function hasLocalSlaDue(record: DashboardRecord): boolean {
+  const raw = string(record, 'slaDueAt');
+  return isInboxThread(record) && raw !== '' && !/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(raw.replace(DATE_ONLY, ''));
+}
+function slaDueText(record: DashboardRecord, day: BusinessDay | undefined): string | null {
+  const raw = string(record, 'slaDueAt');
+  const instant = DATE_ONLY.test(raw) ? dateFrom(record, 'slaDueAt') : instantOfLocalText(raw, day?.timeZone);
+  return instant === undefined ? null : new Date(instant).toISOString();
 }
 
 function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date, day: BusinessDay | undefined): DashboardAttentionItem[] {
   const nowMs = now.getTime();
   const taskItems = tasks.flatMap((record): DashboardAttentionItem[] => {
-    const dueAt = dateFrom(record, ...TASK_DUE_KEYS);
+    const dueAt = taskDueInstant(record, day?.timeZone);
     if (closedTaskStatuses.has(status(record)) || dueAt === undefined || dueAt >= nowMs) return [];
     // JUNÇÃO O15 (O15D): prazo de data pura só vence depois do dia da empresa (não à meia-noite UTC, 21h de Brasília); sem o
     // fuso lido, a tarefa de data pura não entra na atenção (nunca "atrasada" no dia errado).

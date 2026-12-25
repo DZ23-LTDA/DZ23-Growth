@@ -24,12 +24,12 @@ import { createHash } from 'node:crypto';
 import { applyOutflow } from '../../../../shared/src/inventory-math.js';
 import { multiplyQty } from '../../../../shared/src/quantity.js';
 import {
-  InMemoryStockLedgerRepository, InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, expandKitComponents, normalizeNewLot, saoPauloToday,
+  InMemoryStockLedgerRepository, InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, expandKitComponents, normalizeNewLot,
 } from '../ledger/index.js';
 import { InMemoryProductionRepository } from './in-memory-production.repository.js';
 import { PostgresProductionRepository } from './production.repository.js';
 import { InventoryProductionError, PRODUCTION_ORIGIN_KIND } from './production.types.js';
-import { keyOf } from './bom.service.js';
+import { keyOf, productionToday } from './bom.service.js';
 import { postgresBlindCounts } from '../counts/blind-counts.repository.js';
 import { locationsVisibleTo } from '../counts/count.service.js';
 
@@ -54,8 +54,8 @@ export interface InventoryProductionBackend<Tx> {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação do banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
-  /** Dia de negócio AAAA-MM-DD (vigência da ficha e FEFO), injetado. */
-  today(): string;
+  /** Dia fixo AAAA-MM-DD (vigência da ficha e FEFO), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`productionToday`). */
+  today?: (() => string) | undefined;
   /**
    * FIX-O13B (R2-M-02): contagens CEGAS ativas dos depósitos — com uma, a prévia e o 409 de falta de estoque de quem não aprova
    * inventário vêm sem o disponível do componente em contagem. Obrigatória (como a FIX-O12B): a memória declara "nenhuma"; se
@@ -213,11 +213,11 @@ export class InventoryProductionService<Tx> {
     const visible = locationsVisibleTo(access);
     // Depósito fora do alcance da pessoa: a mesma resposta do inexistente (não revela que existe).
     if (!visible(normalized.locationId)) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
-    const today = this.backend.today();
     try {
       return await this.backend.transaction(ctx.scope, async (tx) => {
         const earlier = await this.backend.repository.findOrderByIdempotencyKey(tx, ctx.scope, key);
         if (earlier) return this.replayCreate(earlier, fingerprint, visible);
+        const today = await productionToday(this.backend, tx, ctx.scope);
         const locations = await this.backend.ledgerRepository.loadLocations(tx, ctx.scope, [normalized.locationId]);
         const location = locations.get(normalized.locationId);
         if (!location) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND', undefined, { locationId: normalized.locationId });
@@ -501,15 +501,16 @@ function itemOfOrigin(movement: StoredMovementRow): string | null {
  * Backends
  * ---------------------------------------------------------------------------------------------- */
 
-export function postgresProductionBackend(database: DatabaseService, today: () => string = () => saoPauloToday()): InventoryProductionBackend<LedgerSqlClient> {
+/** `today` só para teste; em produção o dia é o de agora no fuso da empresa. */
+export function postgresProductionBackend(database: DatabaseService, today?: () => string): InventoryProductionBackend<LedgerSqlClient> {
   const ledgerRepository = new PostgresStockLedgerRepository();
   return {
     repository: new PostgresProductionRepository(),
     ledgerRepository,
-    ledger: new StockLedgerService<LedgerSqlClient>(ledgerRepository, { today }),
+    ledger: new StockLedgerService<LedgerSqlClient>(ledgerRepository, today ? { today } : {}),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
-    today,
+    ...(today ? { today } : {}),
     blindCounts: postgresBlindCounts,
   };
 }

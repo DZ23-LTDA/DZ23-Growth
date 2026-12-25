@@ -10,6 +10,7 @@ import {
   MAX_COMMISSION_BP,
   MIN_ADJUSTMENT_BP_EXCLUSIVE,
 } from '../../pricing/pricing.types.js';
+import { versionSchema } from '../../database/row-version.js';
 import { MAX_MONEY_CENTS } from '../../../../shared/src/money.js';
 import { SALES_LIMITS } from '../../../../shared/src/sales.js';
 
@@ -54,6 +55,9 @@ export const createPriceListBodySchema = z.object({
   items: priceListItems.optional(),
 }).strict();
 
+/** FIX-REV-E: a versão lida da tabela. */
+const VERSION = versionSchema('da tabela');
+
 export const updatePriceListBodySchema = z.object({
   name: z.string().max(500).optional(),
   kind: z.enum(PRICE_LIST_KINDS).optional(),
@@ -62,9 +66,11 @@ export const updatePriceListBodySchema = z.object({
   validFrom: DATE.nullable().optional(),
   validTo: DATE.nullable().optional(),
   active: z.boolean().optional(),
+  version: VERSION.optional(),
 }).strict();
 
-export const replacePriceListItemsBodySchema = z.object({ items: priceListItems }).strict();
+/** `version` obrigatória, mas quem diz (400 PRICE_LIST_VERSION_REQUIRED, com o que fazer) é o serviço. */
+export const replacePriceListItemsBodySchema = z.object({ items: priceListItems, version: VERSION.optional() }).strict();
 
 const salespersonFields = {
   name: z.string().max(500),
@@ -169,11 +175,11 @@ function errorEnvelope(_status: number, codes: readonly string[], description: s
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const ACCESS_CODES = ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'] as const;
-const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRICING_PATCH_EMPTY'], 'Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)');
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRICING_PATCH_EMPTY', 'PRICE_LIST_VERSION_REQUIRED'], 'Pedido inválido (campo fora do formato, campo desconhecido, nada para alterar ou preço de tabela sem a versão lida)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ACCESS_CODES, 'O perfil de acesso não permite a ação');
 const E404 = errorEnvelope(404, ['PRICE_LIST_NOT_FOUND', 'SALESPERSON_NOT_FOUND', 'COMMISSION_RULE_NOT_FOUND'], 'Registro não encontrado nesta empresa');
-const E409 = errorEnvelope(409, ['PRICE_LIST_NAME_DUPLICATE', 'PRICE_LIST_ITEM_DUPLICATE', 'SALESPERSON_USER_DUPLICATE', 'PRICING_ID_DUPLICATE', 'PRICING_IDEMPOTENCY_KEY_REUSED', 'SEQUENCE_CANNOT_GO_BACK'], 'Conflito com o que já está gravado');
+const E409 = errorEnvelope(409, ['PRICE_LIST_NAME_DUPLICATE', 'PRICE_LIST_ITEM_DUPLICATE', 'PRICE_LIST_CHANGED', 'SALESPERSON_USER_DUPLICATE', 'PRICING_ID_DUPLICATE', 'PRICING_IDEMPOTENCY_KEY_REUSED', 'SEQUENCE_CANNOT_GO_BACK'], 'Conflito com o que já está gravado');
 const E422 = errorEnvelope(422, [
   'PRICE_LIST_INVALID', 'PRICE_LIST_TOO_MANY_ITEMS', 'PRICING_DATE_INVALID', 'PRICING_VALIDITY_INVALID', 'PRICING_ID_INVALID',
   'PRICING_ITEM_NOT_FOUND', 'PRICING_VARIANT_NOT_FOUND', 'PRICING_CATEGORY_NOT_FOUND', 'PRICING_PARTY_NOT_FOUND', 'PRICE_LIST_NOT_FOUND',
@@ -202,10 +208,10 @@ export const pricingRouteSchemas = {
       + `Item e variação precisam existir no catálogo da empresa (a variação, DO item) → senão 422. ${LIST_WRITE}`,
     response: write,
   },
-  updatePriceList: { tags, security, summary: 'Altera tabela de preço (null limpa)', params: idParam, description: LIST_WRITE, response: write },
+  updatePriceList: { tags, security, summary: 'Altera tabela de preço (null limpa)', params: idParam, description: `adjustmentBp exige version (campo version da tabela lida); se a tabela mudou desde então: 409 PRICE_LIST_CHANGED (details.changedBy e details.current). ${LIST_WRITE}`, response: write },
   replacePriceListItems: {
     tags, security, summary: 'Troca os itens da tabela de preço em lote (até 5 000)', params: idParam,
-    description: `Corpo { items: [{ itemId, variantId?, priceCents (0 a 99 999 999 999 999) }] }. Referência inexistente → 422 com o item. ${LIST_WRITE}`,
+    description: `Corpo { version, items: [{ itemId, variantId?, priceCents (0 a 99 999 999 999 999) }] }. Troca o conjunto inteiro: version (da tabela lida) é obrigatória — sem ela 400 PRICE_LIST_VERSION_REQUIRED; se a tabela mudou desde então, 409 PRICE_LIST_CHANGED e nada é gravado. Referência inexistente → 422 com o item. ${LIST_WRITE}`,
     response: write,
   },
   deletePriceList: { tags, security, summary: 'Exclui tabela de preço (exclusão lógica)', params: idParam, description: LIST_WRITE, response: write },
@@ -238,6 +244,11 @@ export const pricingRouteSchemas = {
   getSalesSettings: {
     tags, security, summary: 'Configurações de venda e próximos números',
     description: 'Resposta { maxDiscountBp, defaultValidityDays, defaultInstallments, defaultIntervalDays, quoteFooter?, nextNumbers: { orcamento, pedido, venda, contrato } }. Exige configurações: editar.',
+    response: read,
+  },
+  getSalesRules: {
+    tags, security, summary: 'Regras de venda que o formulário e o PDF do orçamento usam',
+    description: 'Resposta { rules: { maxDiscountBp, defaultValidityDays, quoteFooter? } }. Não traz a numeração nem as outras configurações. Exige vendas: ver.',
     response: read,
   },
   updateSalesSettings: {

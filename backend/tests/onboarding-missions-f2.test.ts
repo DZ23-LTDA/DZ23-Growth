@@ -9,7 +9,8 @@ import {
   MISSIONS_CURRENT_PHASE,
   missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts, missionModuleDisabled } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts, missionModuleDisabled } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext, MissionFacts } from '../api/src/onboarding-missions/missions.service.js';
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';
@@ -29,11 +30,12 @@ const F1 = { phase: 'F1' as const };
 const F2 = { phase: 'F2' as const };
 
 describe('missões novas da F2 (F2-I1)', () => {
-  it('F5-J1: a fase atual das missões é F5; as da F2 (orçamento e venda), as do financeiro, a emissão de notas e as da F5 valem', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
-    // Na virada da F5 (J1) o conjunto do ramo é o conjunto inteiro (com as da F5); na F4 as da F5 ficam de fora; na fase F2 as do financeiro também.
+  it('F6-J1: a fase atual das missões é F6; as da F2 (orçamento e venda), as do financeiro, a emissão de notas, as da F5 e a da F6 valem', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F6');
+    // Na virada da F6 (J1) o conjunto do ramo é o conjunto inteiro (com a da F6); na F5 ela fica de fora; na F4 as da F5 também; na fase F2 as do financeiro também.
     expect(missionSetFor('comercio')).toEqual([...MISSION_SETS.comercio]);
-    expect(missionSetFor('comercio', 'F4')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F5'));
+    expect(missionSetFor('comercio', 'F5')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F6'));
+    expect(missionSetFor('comercio', 'F4')).toEqual(MISSION_SETS.comercio.filter((id) => !['F5', 'F6'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => ['F1', 'F2'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
@@ -43,7 +45,7 @@ describe('missões novas da F2 (F2-I1)', () => {
     expect(MISSION_IDS).toContain('primeira_venda');
     expect(MISSION_AVAILABLE_FROM.primeiro_orcamento).toBe('F2');
     expect(MISSION_AVAILABLE_FROM.primeira_venda).toBe('F2');
-    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os'].includes(item))) {
+    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os', 'primeira_visao_relatorio'].includes(item))) {
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F1');
     }
   });

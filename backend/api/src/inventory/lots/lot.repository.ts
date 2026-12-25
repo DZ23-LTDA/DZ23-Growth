@@ -8,10 +8,12 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { pageTotal, uuidList } from '../ledger/sql-lists.js';
 import { databaseErrorCode } from '../ledger/stock-ledger.repository.js';
 import { DEFAULT_EXPIRY_ALERT_DAYS, InventoryLotError } from './lot.types.js';
 
+import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { LedgerSqlClient } from '../ledger/stock-ledger.repository.js';
 import type { ExpiringLotRow, InventoryLot, InventoryScope, LotExpiryAlertRow } from './lot.types.js';
 
@@ -61,7 +63,8 @@ export interface ExpiryAlertBellRow extends LotExpiryAlertRow {
   visibleOnHandMilli: number;
 }
 
-export interface LotRepository<Tx> {
+/** `businessTimeZone` (FUSO-EMPRESA): o fuso da empresa na transação recebida; sem ele (memória), o padrão. */
+export interface LotRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   listLotBalances(tx: Tx, scope: InventoryScope, filter: LotBalanceFilter): Promise<{ rows: LotBalanceRow[]; total: number }>;
   findLot(tx: Tx, scope: InventoryScope, lotId: string, lock: boolean): Promise<InventoryLot | null>;
   /** FIX-F5-O3 (M4): depósitos onde o lote tem saldo (em mãos, reservado ou bloqueado), em ordem de id. */
@@ -119,6 +122,10 @@ export function translateLotDatabaseError(error: unknown): unknown {
 }
 
 export class PostgresLotRepository implements LotRepository<LedgerSqlClient> {
+  async businessTimeZone(tx: LedgerSqlClient, scope: InventoryScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   async listLotBalances(tx: LedgerSqlClient, scope: InventoryScope, filter: LotBalanceFilter): Promise<{ rows: LotBalanceRow[]; total: number }> {
     const locations = filter.locationIds.filter(isUuid);
     if (locations.length === 0) return { rows: [], total: 0 };

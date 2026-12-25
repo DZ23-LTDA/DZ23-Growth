@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { and, asc, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { nextUpdatedAt, versionOf } from '../database/row-version.js';
 
 import {
   applyPatch,
@@ -56,7 +57,7 @@ export type ContractQuery = {
 export type Change<T> = { before: T; after: T };
 
 /** Cabeçalho do contrato como o repositório guarda (sem itens nem carimbos). */
-export type ContractHeader = Omit<RecurringContract, 'items' | 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy'>;
+export type ContractHeader = Omit<RecurringContract, 'items' | 'createdAt' | 'updatedAt' | 'version' | 'createdBy' | 'updatedBy'>;
 
 /**
  * Contrato de armazenamento dos contratos recorrentes (F2-D1). Escritas rodam na transação de
@@ -71,6 +72,8 @@ export interface ContractsRepository<Tx = DatabaseTransaction> {
   list(scope: ContractsScope, query?: ContractQuery, tx?: Tx): Promise<RecurringContractSummary[]>;
   get(scope: ContractsScope, id: string, tx?: Tx): Promise<RecurringContract | null>;
   create(tx: Tx, scope: ContractsScope, input: ContractInput, actorId: string): Promise<RecurringContract>;
+  /** FIX-REV-D: o contrato com a linha travada (FOR UPDATE) até o fim da transação; `CONTRACT_NOT_FOUND` se não existe. */
+  lock(tx: Tx, scope: ContractsScope, id: string): Promise<RecurringContract>;
   update(tx: Tx, scope: ContractsScope, id: string, patch: ContractPatch, actorId: string): Promise<Change<RecurringContract>>;
   softDelete(tx: Tx, scope: ContractsScope, id: string, actorId: string): Promise<void>;
 
@@ -126,8 +129,8 @@ export function billingFromInput(input: ContractBillingInput): Omit<ContractBill
   return billing;
 }
 
-export function adjustmentFromInput(input: ContractAdjustmentInput): Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt'> {
-  const adjustment = defined<Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt'>>({ ...input, id: input.id ?? randomUUID(), status: input.status ?? 'proposto' });
+export function adjustmentFromInput(input: ContractAdjustmentInput): Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt' | 'version'> {
+  const adjustment = defined<Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt' | 'version'>>({ ...input, id: input.id ?? randomUUID(), status: input.status ?? 'proposto' });
   validateAdjustment(adjustment);
   if (adjustment.accumulatedPercent !== undefined) adjustment.accumulatedPercent = normalizeAccumulated(adjustment.accumulatedPercent);
   return adjustment;
@@ -184,6 +187,10 @@ const CHECK_ERRORS: ReadonlyArray<[prefix: string, code: ContractErrorCode]> = [
   ['sales_contracts_', 'CONTRACT_INVALID'],
 ];
 
+// FIX-REV-D: a versão que a tela lê e devolve (microssegundos do banco).
+const CONTRACT_COLUMNS = { ...getTableColumns(salesContracts), version: versionOf(salesContracts.updatedAt) };
+const ADJUSTMENT_COLUMNS = { ...getTableColumns(salesContractAdjustments), version: versionOf(salesContractAdjustments.updatedAt) };
+
 /**
  * Postgres. Os filtros por tenant/empresa repetem o RLS de propósito (defesa em profundidade): o
  * RLS da transação é quem garante; o filtro deixa a consulta usar o índice.
@@ -201,7 +208,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
     const q = query.q?.trim();
     return this.read(scope, tx, async (t) => {
       const rows = await t.select({
-        contract: salesContracts,
+        contract: CONTRACT_COLUMNS,
         itemCount: sql<number>`(SELECT pg_catalog.count(*)::int FROM public.sales_contract_items AS item WHERE item.tenant_id = "sales_contracts"."tenant_id" AND item.company_id = "sales_contracts"."company_id" AND item.contract_id = "sales_contracts"."id")`,
       }).from(salesContracts)
         .where(and(
@@ -244,14 +251,14 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
 
   async update(tx: DatabaseTransaction, scope: ContractsScope, id: string, patch: ContractPatch, actorId: string): Promise<Change<RecurringContract>> {
     const before = await this.lock(tx, scope, id);
-    const { items: _items, createdAt: _createdAt, updatedAt: _updatedAt, createdBy: _createdBy, updatedBy: _updatedBy, ...header } = before;
+    const { items: _items, createdAt: _createdAt, updatedAt: _updatedAt, version: _version, createdBy: _createdBy, updatedBy: _updatedBy, ...header } = before;
     const next = patchContractHeader(header, patch);
     validateContract(next);
     // F2-D3: recusa antes do banco; o gatilho trg_sales_contracts_guard (001450) é a última linha.
     assertContractTransition(before.status, next.status);
     const items = patch.items === undefined ? null : prepareContractItems(patch.items);
     await guard(tx.update(salesContracts)
-      .set({ ...contractColumns(next), updatedBy: actorId, updatedAt: sql`pg_catalog.now()` })
+      .set({ ...contractColumns(next), updatedBy: actorId, updatedAt: nextUpdatedAt(salesContracts.updatedAt) })
       .where(and(this.inScope(scope), eq(salesContracts.id, id))));
     if (items) {
       await tx.delete(salesContractItems).where(and(
@@ -267,7 +274,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
   async softDelete(tx: DatabaseTransaction, scope: ContractsScope, id: string, actorId: string): Promise<void> {
     await this.lock(tx, scope, id);
     await tx.update(salesContracts)
-      .set({ deletedAt: sql`pg_catalog.now()`, updatedBy: actorId, updatedAt: sql`pg_catalog.now()` })
+      .set({ deletedAt: sql`pg_catalog.now()`, updatedBy: actorId, updatedAt: nextUpdatedAt(salesContracts.updatedAt) })
       .where(and(this.inScope(scope), eq(salesContracts.id, id)));
   }
 
@@ -323,7 +330,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
   async listAdjustments(scope: ContractsScope, contractId: string, tx?: DatabaseTransaction): Promise<ContractAdjustmentRecord[]> {
     if (!isUuid(contractId)) return [];
     return this.read(scope, tx, async (t) => {
-      const rows = await t.select().from(salesContractAdjustments)
+      const rows = await t.select(ADJUSTMENT_COLUMNS).from(salesContractAdjustments)
         .where(and(
           eq(salesContractAdjustments.tenantId, scope.tenantId),
           eq(salesContractAdjustments.companyId, scope.companyId),
@@ -350,22 +357,22 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
       updatedBy: actorId,
     }).onConflictDoNothing({
       target: [salesContractAdjustments.tenantId, salesContractAdjustments.companyId, salesContractAdjustments.contractId, salesContractAdjustments.competence],
-    }).returning());
+    }).returning(ADJUSTMENT_COLUMNS));
     return row ? adjustmentFromRow(row) : null;
   }
 
   async updateAdjustment(tx: DatabaseTransaction, scope: ContractsScope, id: string, patch: ContractAdjustmentPatch, actorId: string): Promise<ContractAdjustmentRecord> {
-    const [row] = isUuid(id) ? await tx.select().from(salesContractAdjustments)
+    const [row] = isUuid(id) ? await tx.select(ADJUSTMENT_COLUMNS).from(salesContractAdjustments)
       .where(and(eq(salesContractAdjustments.tenantId, scope.tenantId), eq(salesContractAdjustments.companyId, scope.companyId), eq(salesContractAdjustments.id, id)))
       .for('update') : [];
     if (!row) throw new ContractError('CONTRACT_ADJUSTMENT_NOT_FOUND');
-    const { createdAt: _createdAt, updatedAt: _updatedAt, ...current } = adjustmentFromRow(row);
+    const { createdAt: _createdAt, updatedAt: _updatedAt, version: _version, ...current } = adjustmentFromRow(row);
     const next = applyPatch(current, patch);
     validateAdjustment(next);
     const [updated] = await guard(tx.update(salesContractAdjustments)
-      .set({ ...adjustmentColumns(next), updatedBy: actorId, updatedAt: sql`pg_catalog.now()` })
+      .set({ ...adjustmentColumns(next), updatedBy: actorId, updatedAt: nextUpdatedAt(salesContractAdjustments.updatedAt) })
       .where(and(eq(salesContractAdjustments.tenantId, scope.tenantId), eq(salesContractAdjustments.companyId, scope.companyId), eq(salesContractAdjustments.id, id)))
-      .returning());
+      .returning(ADJUSTMENT_COLUMNS));
     return adjustmentFromRow(updated!);
   }
 
@@ -392,7 +399,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
   }
 
   private async load(tx: DatabaseTransaction, scope: ContractsScope, id: string, lock: boolean): Promise<RecurringContract | null> {
-    const query = tx.select().from(salesContracts)
+    const query = tx.select(CONTRACT_COLUMNS).from(salesContracts)
       .where(and(this.inScope(scope), eq(salesContracts.id, id), isNull(salesContracts.deletedAt)));
     const [row] = lock ? await query.for('update') : await query;
     if (!row) return null;
@@ -406,7 +413,7 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
     return contractFromRows(row, items);
   }
 
-  private async lock(tx: DatabaseTransaction, scope: ContractsScope, id: string): Promise<RecurringContract> {
+  async lock(tx: DatabaseTransaction, scope: ContractsScope, id: string): Promise<RecurringContract> {
     const contract = isUuid(id) ? await this.load(tx, scope, id, true) : null;
     if (!contract) throw new ContractError('CONTRACT_NOT_FOUND');
     return contract;
@@ -488,7 +495,7 @@ function contractColumns(contract: ContractHeader) {
   };
 }
 
-function adjustmentColumns(adjustment: Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt'>) {
+function adjustmentColumns(adjustment: Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt' | 'version'>) {
   return {
     accumulatedPercent: adjustment.accumulatedPercent ?? null,
     afterAmount: adjustment.afterCents === undefined ? null : centsToDecimal(adjustment.afterCents),
@@ -500,7 +507,7 @@ function adjustmentColumns(adjustment: Omit<ContractAdjustmentRecord, 'createdAt
   };
 }
 
-function contractFromRows(row: SalesContractRow, items: readonly SalesContractItemRow[]): RecurringContract {
+function contractFromRows(row: SalesContractRow & { version: string }, items: readonly SalesContractItemRow[]): RecurringContract {
   const end = row.endMode === 'ate_data'
     ? { mode: 'ate_data' as const, date: row.endDate! }
     : row.endMode === 'n_vezes' ? { mode: 'n_vezes' as const, count: row.endCount! } : { mode: 'sem_fim' as const };
@@ -543,6 +550,7 @@ function contractFromRows(row: SalesContractRow, items: readonly SalesContractIt
     legacySource: row.legacySource,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    version: row.version,
     createdBy: row.createdBy ?? '',
     updatedBy: row.updatedBy ?? '',
   }, ['adjustment']);
@@ -574,7 +582,7 @@ function billingFromRow(row: SalesContractBillingRow): ContractBilling {
   });
 }
 
-function adjustmentFromRow(row: SalesContractAdjustmentRow): ContractAdjustmentRecord {
+function adjustmentFromRow(row: SalesContractAdjustmentRow & { version: string }): ContractAdjustmentRecord {
   return defined<ContractAdjustmentRecord>({
     id: row.id,
     contractId: row.contractId,
@@ -591,5 +599,6 @@ function adjustmentFromRow(row: SalesContractAdjustmentRow): ContractAdjustmentR
     note: row.note,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    version: row.version,
   });
 }

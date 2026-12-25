@@ -27,8 +27,16 @@ describe('F3-FIX6: trilha do lote sem a chave Pix inteira', () => {
     const trail = JSON.stringify(events);
     for (const key of keys) expect(trail).not.toContain(key);
     expect(trail).not.toContain('fornecedor.longo');
-    expect(trail).not.toContain('29982247');
-    expect(trail).not.toContain('98765');
+    // Os trechos do meio do CPF e do telefone só têm dígitos (que também são hexadecimais): um id aleatório da trilha
+    // (UUID ou hash) pode contê-los por acaso. Procura-se na trilha com esses ids trocados por um marcador fixo; a chave
+    // aleatória do favorecido (que é um UUID) já foi procurada inteira acima, na trilha original.
+    const trailWithoutRandomIds = trail
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu, '<id>')
+      .replace(/[0-9a-f]{32,}/giu, '<hash>');
+    expect(trailWithoutRandomIds).not.toContain('29982247');
+    expect(trailWithoutRandomIds).not.toContain('98765');
+    // A troca não esconde a chave: os dígitos do meio continuariam visíveis se a trilha guardasse o CPF ou o telefone.
+    expect(JSON.stringify({ target: '+5511987654321' }).replace(/[0-9a-f]{32,}/giu, '<hash>')).toContain('98765');
     const targets = (events.find((event) => event.action === 'payment.batch.create')!.after as { items: Array<{ target: string }> }).items.map((item) => item.target);
     expect(targets).toEqual(['fo…@exemplo.test', '…4725', '…4321', '123e…4000']);
   });

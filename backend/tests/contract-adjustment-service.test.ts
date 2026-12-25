@@ -176,7 +176,7 @@ describe('F2-D4: serviço dos reajustes (rotas)', () => {
   it('editar { percentBp }: recalcula acumulado e valor reajustado dos itens atuais; só enquanto proposto', async () => {
     const { contract, adjustment, service } = await seeded();
     const ctx = context();
-    const edited = await service.edit(ctx, contract.id, adjustment.id, { percentBp: 1000 });
+    const edited = await service.edit(ctx, contract.id, adjustment.id, { percentBp: 1000, version: contract.version, adjustmentVersion: adjustment.version });
     expect(edited).toMatchObject({ status: 'proposto', accumulatedPercent: '10.000000', beforeCents: 90_000, afterCents: 99_000 });
     expect(edited.note).toContain('10,00 %');
     expect(ctx.events[0]?.event).toMatchObject({ action: 'contract.adjustment.edit', before: { accumulatedPercent: '4.832100', afterCents: 94_349 }, after: { accumulatedPercent: '10.000000', afterCents: 99_000 } });
@@ -319,7 +319,7 @@ describe('F2-D4: rotas dos reajustes (perfil antes do corpo, "só os seus", só 
     const f = await httpFixture();
     const base = `/api/sales/contracts/${f.contract.id}/adjustments/${f.adjustment.id}`;
     expect((await call(f.app, 'dono', 'POST', `${base}/edit`, { percentBp: 1.5 })).status).toBe(400);
-    const edited = await call(f.app, 'dono', 'POST', `${base}/edit`, { percentBp: 1000 });
+    const edited = await call(f.app, 'dono', 'POST', `${base}/edit`, { percentBp: 1000, version: f.contract.version, adjustmentVersion: f.adjustment.version });
     expect(edited.status).toBe(200);
     expect(edited.body.data?.afterCents).toBe(99_000);
     const rejected = await call(f.app, 'dono', 'POST', `${base}/reject`);

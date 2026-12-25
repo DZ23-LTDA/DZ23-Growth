@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,10 +11,13 @@ const state = vi.hoisted(() => ({
   error: null as Error | null,
   // F1-C5: a tela pergunta ao acesso efetivo do servidor; por padrão esta pessoa só tem Tarefas.
   allow: ["tasks"] as string[],
+  denyCreate: false,
   branch: "nao_definido" as string,
   missions: { missions: [], done: 0, total: 0 } as unknown,
 }));
 
+const exportCsv = vi.hoisted(() => vi.fn<(name: string, rows: Record<string, unknown>[]) => void>());
+vi.mock("@/lib/csv", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/csv")>()), exportCsv }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: { name: "Ana Souza", permissions: [] } }),
@@ -23,7 +26,7 @@ vi.mock("@/features/access/useAccess", async (importOriginal) => {
   const { fakeAccess } = await import("@/test/access");
   return {
     ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
-    useAccess: () => fakeAccess({ allow: state.allow as never }),
+    useAccess: () => fakeAccess({ allow: state.allow as never, denyActions: state.denyCreate ? [["tasks", "create"], ["customers", "create"], ["sales", "create"]] : [] }),
   };
 });
 // F1-F4: o ramo vem das configurações da empresa; aqui o teste escolhe.
@@ -111,6 +114,7 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     state.error = null;
     state.result = summary();
     state.allow = ["tasks"];
+    state.denyCreate = false;
     state.branch = "nao_definido";
     state.missions = { missions: [], done: 0, total: 0 };
     localStorage.clear();
@@ -122,6 +126,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     expect(await screen.findByRole("heading", { name: /Ana/ })).toBeInTheDocument();
     expect(screen.getByText("Empresa A · veja o que mudou e escolha a próxima ação.")).toBeInTheDocument();
     expect(screen.getByLabelText("Selecionar período global")).toBeInTheDocument();
+  });
+
+  it("F6-L1: os títulos do dinheiro dizem 'Recebido', nunca 'Receita' (mesma palavra da I1; só texto, o cálculo não muda)", async () => {
+    state.allow = ["finance_receivables", "finance_payables"];
+    state.branch = "comercio";
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: "Recebido e fluxo de caixa" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Recebido e fluxo de caixa" })).toBeInTheDocument();
+    expect(screen.queryByText("Receita e fluxo de caixa")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Receita e fluxo de caixa" })).not.toBeInTheDocument();
   });
 
   it("distinguishes partial data from a legitimate zero", async () => {
@@ -236,20 +251,42 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
   });
 
   it("renders only available journey stages and operational values from the contract", async () => {
+    // O servidor só manda os números do atendimento a quem vê as conversas.
+    state.allow = ["tasks", "inbox"];
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Jornada comercial" })).toBeInTheDocument();
-    expect(screen.getByText("Novos contatos")).toBeInTheDocument();
+    // R-F6-84 (c): a conta é só de clientes; "contatos" prometia fornecedores também.
+    expect(screen.getByText("Novos clientes")).toBeInTheDocument();
+    expect(screen.queryByText("Novos contatos")).not.toBeInTheDocument();
     expect(screen.queryByText("Conversas iniciadas")).not.toBeInTheDocument();
     expect(screen.getByText("Aguardando resposta")).toBeInTheDocument();
     expect(screen.getByText("Tarefas para hoje")).toBeInTheDocument();
     expect(screen.getByText("agenda")).toBeInTheDocument();
   });
 
+  it("o CSV do Início usa o mesmo nome da tela e leva o valor do servidor (R-F6-84 a, c)", async () => {
+    const value = summary();
+    value.metrics = [
+      { key: "contacts_created", value: 12, previousValue: 9, changePercent: 33.3, trend: "up", unit: "count", status: "available", source: "customers" },
+      { key: "automations_configured", value: 2, previousValue: null, changePercent: null, trend: "flat", unit: "count", status: "available", source: "automations" },
+    ] as typeof value.metrics;
+    state.result = value;
+    exportCsv.mockClear();
+    renderPage();
+
+    await screen.findByRole("heading", { name: "Jornada comercial" });
+    fireEvent.click(screen.getByRole("button", { name: /Exportar/u }));
+    expect(exportCsv).toHaveBeenCalledTimes(1);
+    const rows = exportCsv.mock.calls[0]![1].filter((row) => row.tipo === "indicador");
+    expect(rows.map((row) => [row.indicador, row.valor_atual])).toEqual([["Novos clientes", 12], ["Automações configuradas", 2]]);
+  });
+
   it("states unavailable service data honestly instead of rendering zero", async () => {
     const value = summary();
     value.serviceOverview = { ...value.serviceOverview, status: "unavailable", awaitingTeamResponse: null };
     state.result = value;
+    state.allow = ["tasks", "inbox"];
     renderPage();
 
     expect(await screen.findByText(/dados de atendimento não estão disponíveis/i)).toHaveTextContent("Nenhum valor foi substituído por zero");
@@ -345,6 +382,39 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
       const next = await screen.findByRole("region", { name: "Próximo passo" });
       expect(within(next).getByRole("link", { name: "Novo compromisso" })).toHaveAttribute("href", "/dashboard/agenda?novo=1");
     });
+  });
+
+  // J2-D13: quem só vê o estoque lê o motivo em cada bloco; nada vazio nem "nenhum…" quando a causa é falta de acesso.
+  it.each(["resumo parcial", "resumo indisponível"])("conferente (só vê estoque): cada bloco diz que falta acesso, uma vez (%s)", async (caso) => {
+    const value = summary("partial");
+    value.commercialJourney = [];
+    value.serviceOverview = { ...value.serviceOverview, status: "unavailable" };
+    value.operationOverview = { tasks: { status: "unavailable", dueToday: null, overdue: null, open: null }, enabledOptionalModules: [] };
+    state.result = caso === "resumo parcial" ? value : { ...value, availability: "unavailable" };
+    state.allow = ["inventory"];
+    state.branch = "comercio";
+    renderPage();
+
+    for (const what of ["a agenda", "as conversas", "as contas a receber", "as contas a pagar", "as tarefas"]) {
+      expect(await screen.findAllByText(`Você não vê ${what}. Peça acesso a quem administra a empresa.`), what).toHaveLength(1);
+    }
+    const banner = await screen.findByRole("status", { name: "Disponibilidade dos indicadores" });
+    expect(banner).toHaveTextContent(/Agenda.*Notas fiscais.*Caixa.*Compras.*Sofia/u);
+    expect(banner).not.toHaveTextContent("Estoque");
+    expect(screen.queryByRole("link", { name: "Ver agenda" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nenhuma pendência|Nenhuma conversa|Sem atividades/u)).not.toBeInTheDocument();
+    expect(screen.queryByText("Ações rápidas")).not.toBeInTheDocument();
+    if (caso === "resumo parcial") expect(screen.getByText("Seu perfil não vê as áreas desta lista")).toBeInTheDocument();
+  });
+
+  it("quem só vê e não cria não recebe botão de criar nem o cartão de ações vazio", async () => {
+    state.allow = ["tasks", "customers", "sales"];
+    state.denyCreate = true;
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Visão geral" })).toBeInTheDocument();
+    expect(screen.queryByText("Ações rápidas")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Nova oportunidade|Novo contato/u })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Nova tarefa/u })).not.toBeInTheDocument();
   });
 
   // F2-I4: "Novo contato" e "Nova oportunidade" abrem o cadastro novo (ficha de pessoas e funil), não

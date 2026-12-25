@@ -41,6 +41,7 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(today);
+  const seededDay = useRef(today);
   const [description, setDescription] = useState(DEFAULT_DESCRIPTION);
   const [errors, setErrors] = useState<Partial<Record<"from" | "to" | "amount" | "date" | "description", string>>>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -55,12 +56,21 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
     setTo("");
     setAmount("");
     setDate(today);
+    seededDay.current = today;
     setDescription(DEFAULT_DESCRIPTION);
     setErrors({});
     setProblem(null);
     submitting.current = false;
     keeper.current.reset();
-  }, [open, fromAccountId, today]);
+    // `today` só semeia a data na abertura; a virada do dia (efeito abaixo) não apaga o que a pessoa digitou.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, fromAccountId]);
+
+  // FUSO-TELAS: a data que ainda é a sugerida segue o dia da empresa (fuso que chega depois, ou dia que vira com a tela aberta).
+  useEffect(() => {
+    setDate((current) => (current === seededDay.current ? today : current));
+    seededDay.current = today;
+  }, [today]);
 
   const sameAccount = from !== "" && from === to;
   const needsTwo = accounts.length < 2;

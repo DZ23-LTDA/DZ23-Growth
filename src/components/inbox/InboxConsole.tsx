@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NewConversationDialog } from "@/components/whatsapp/NewConversationDialog";
 import { InboxSettingsDialog } from "@/components/inbox/InboxSettingsDialog";
+import { QueueZoneNotice } from "@/components/inbox/QueueZoneNotice";
 import { useAuth } from "@/hooks/useAuth";
 import { useAccess } from "@/features/access/useAccess";
 
@@ -135,6 +136,7 @@ export function InboxConsole({ initialLoad = true }: { initialLoad?: boolean } =
   if (threads.length === 0) {
     return (
       <>
+        <QueueZoneNotice />
         <EmptyState
           icon={MessageSquare}
           title="Sua caixa de conversas está vazia"
@@ -162,6 +164,7 @@ export function InboxConsole({ initialLoad = true }: { initialLoad?: boolean } =
 
   return (
     <>
+      <QueueZoneNotice />
       {partialError && <div role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">{partialError}</div>}
       <div className="mb-3 flex flex-wrap justify-end gap-2">
         {canAdminister && <InboxSettingsDialog />}

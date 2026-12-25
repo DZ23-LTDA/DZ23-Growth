@@ -133,13 +133,16 @@ describe('F5-E1: rotas da ordem de serviço', () => {
     expect(fixture.storage.objects.size).toBe(0);
   });
 
-  it('cada perfil pronto só faz o que o A1 deu: técnico não abre nem cancela; atendente só vê; financeiro não executa', async () => {
+  it('cada perfil pronto só faz o que o A1 deu: técnico não abre nem cancela; atendente vê e (FIX-PEND-89) edita, sem abrir nem cancelar; financeiro não executa', async () => {
     const fixture = await buildFixture();
     const order = await fixture.openDirect({ technicianMemberId: 'tecnico-1' }, 'chave-rota-matriz-sintetico');
     const expectations: Array<[Member, 'GET' | 'POST' | 'PATCH' | 'PUT', string, unknown, number]> = [
       ['tecnico-1', 'POST', '/api/service-orders', { lixo: true }, 403],
       ['tecnico-1', 'POST', `/api/service-orders/${order.id}/cancel`, { lixo: true }, 403],
-      ['atendente-1', 'POST', `/api/service-orders/${order.id}/transition`, { lixo: true }, 403],
+      // FIX-PEND-89: o atendente ganhou o Editar das OS (para agendar): passa do portão e o corpo inválido dá 400; não abre nem cancela.
+      ['atendente-1', 'POST', `/api/service-orders/${order.id}/transition`, { lixo: true }, 400],
+      ['atendente-1', 'POST', '/api/service-orders', { lixo: true }, 403],
+      ['atendente-1', 'POST', `/api/service-orders/${order.id}/cancel`, { lixo: true }, 403],
       ['atendente-1', 'GET', `/api/service-orders/${order.id}`, undefined, 200],
       ['financeiro-1', 'PATCH', `/api/service-orders/${order.id}`, { lixo: true }, 403],
       ['comprador-1', 'GET', '/api/service-orders', undefined, 403],

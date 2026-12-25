@@ -204,7 +204,9 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
     scoped.addContentTypeParser('multipart/form-data', { parseAs: 'buffer', bodyLimit: MULTIPART_BODY_LIMIT }, (_request, body, done) => done(null, body));
 
     const routeDependencies: RouteDependencies = {
-      service: new ImportService<unknown>(dependencies.backend ?? (postgresImportBackend(scoped.database) as ImportBackend<unknown>)),
+      service: new ImportService<unknown>(dependencies.backend ?? (postgresImportBackend(scoped.database) as ImportBackend<unknown>), {
+        onAnnounceFailure: (error) => app.log.warn({ event: 'import_statistics_announce_failed', err: error }, 'A importação foi gravada, mas o aviso para atualizar a estatística do banco falhou.'),
+      }),
       audit: dependencies.audit ?? auditSinkOf(app),
     };
 

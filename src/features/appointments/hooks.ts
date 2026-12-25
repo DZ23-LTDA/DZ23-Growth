@@ -31,8 +31,11 @@ import { appointmentKeys } from "./keys";
 
 /** Id da empresa ativa (o mesmo de Vendas, do catálogo e das ordens de serviço). */
 export const useAgendaCompanyId = useSalesCompanyId;
-/** Nome do cliente pelo id (o agendamento guarda só o id). */
-export { usePartyNames as useCustomerNames };
+/** Nome do cliente pelo id (o agendamento guarda só o id). FIX-J2: sem ver clientes nem fornecedores, nenhum nome é pedido. */
+export function useCustomerNames(ids: readonly string[]): Map<string, string> {
+  const { can } = useAccess();
+  return usePartyNames(can("customers") || can("suppliers") ? ids : []);
+}
 
 export function useAppointments(params: { from: string; to: string; professionalMemberId?: string }, enabled: boolean) {
   const companyId = useAgendaCompanyId();
@@ -59,12 +62,13 @@ export function useAppointment(id: string | null, enabled: boolean) {
 /** Título da oportunidade ligada ao agendamento (do funil). Sem acesso ao funil, a tela mostra só o vínculo. */
 export function useLinkedOpportunityTitle(opportunityId: string | null, enabled: boolean) {
   const companyId = useAgendaCompanyId();
+  const { can } = useAccess();
   return useQuery({
     queryKey: appointmentKeys.opportunity(companyId, opportunityId ?? ""),
     queryFn: async () => (await getOpportunity(opportunityId ?? "")).opportunity.title,
     staleTime: 60_000,
     retry: false,
-    enabled: enabled && opportunityId !== null,
+    enabled: enabled && can("sales") && opportunityId !== null,
   });
 }
 
@@ -112,7 +116,8 @@ export function useAgendaScope(): { ownOnly: boolean; me: string | null; myName:
 }
 
 export function useAgendaCustomerOptions(term: string) {
-  const query = useCustomerSearch(term);
+  const { can } = useAccess();
+  const query = useCustomerSearch(can("customers") ? term : "");
   const data = useMemo(
     () => query.data?.map((customer): SearchPickerOption => ({ id: customer.id, label: customer.tradeName || customer.name })),
     [query.data],

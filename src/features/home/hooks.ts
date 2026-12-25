@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { keepWithinCompany } from "@/features/keep-within-company";
-import { hojeLocal } from "@/lib/date-br";
 
 import { getBalances, getCashFlow, getOverdueReceivables } from "./api";
 import { MONTH_WINDOW_DAYS, addDays } from "./finance-answers";
@@ -22,14 +21,14 @@ export function useHomeBalances(companyId: string, enabled: boolean) {
 
 /**
  * O "hoje" da empresa: o `asOf` dos saldos (fuso da empresa, decidido pelo servidor). Sem acesso às contas ou sem nenhuma conta,
- * vale o dia de Brasília do aparelho. `null` enquanto os saldos ainda carregam (o fluxo espera, para pedir o intervalo certo).
+ * vale o dia da empresa lido do fuso dela (`businessDay`, de `useBusinessDay().today`). `null` enquanto os saldos ou o fuso ainda
+ * carregam, ou se o fuso deu erro: o fluxo espera, para pedir o intervalo certo (nunca um dia de Brasília por chute).
  */
-export function homeToday(balancesEnabled: boolean, balances: { isPending: boolean; data?: { accounts: Array<{ asOf: string }> } }): string | null {
-  if (!balancesEnabled) return hojeLocal();
+export function homeToday(balancesEnabled: boolean, balances: { isPending: boolean; data?: { accounts: Array<{ asOf: string }> } }, businessDay: string): string | null {
+  if (!balancesEnabled) return businessDay || null;
   if (balances.isPending) return null;
-  return balances.data?.accounts[0]?.asOf ?? hojeLocal();
+  return balances.data?.accounts[0]?.asOf ?? (businessDay || null);
 }
-
 /** Fluxo diário de hoje a 29 dias depois (cobre as janelas de 7 e de 30 dias). */
 export function useHomeSoon(companyId: string, today: string | null, enabled: boolean) {
   const params = { from: today ?? "", to: today ? addDays(today, MONTH_WINDOW_DAYS - 1) : "", granularity: "dia" as const };

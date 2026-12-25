@@ -30,7 +30,7 @@ const WAVE4 = [
   { task: 'B5', migration: '20261213000600_f5_inventario.sql', fragment: 'f5-inventario', routes: 8, integration: 'f5-inventario', guard: 'DZ23_F5_INVENTARIO_DOWN_NOT_IN_TRANSACTION' },
   { task: 'B6', migration: '20261213000650_f5_ficha_tecnica_producao.sql', fragment: 'f5-producao', routes: 11, integration: 'f5-ficha-tecnica-producao', guard: 'DZ23_F5_FICHA_TECNICA_PRODUCAO_DOWN_NOT_IN_TRANSACTION' },
   { task: 'C3', migration: '20261213000700_f5_entrada_por_xml.sql', fragment: 'f5-entrada-xml', routes: 3, integration: 'f5-entrada-por-xml', guard: 'DZ23_F5_ENTRADA_XML_DOWN_NOT_IN_TRANSACTION' },
-  { task: 'D3', migration: '20261213000750_f5_pdv_fingerprint.sql', fragment: 'f5-pdv-venda', routes: 6, integration: 'f5-pdv-venda', guard: 'DZ23_F5_PDV_FINGERPRINT_DOWN_NOT_IN_TRANSACTION' },
+  { task: 'D3', migration: '20261213000750_f5_pdv_fingerprint.sql', fragment: 'f5-pdv-venda', routes: 9 /* 6 da D3 + 3 do comprovante (FIX-F6-FINAL) */, integration: 'f5-pdv-venda', guard: 'DZ23_F5_PDV_FINGERPRINT_DOWN_NOT_IN_TRANSACTION' },
 ] as const;
 
 const closers: Array<() => Promise<void>> = [];
@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 describe('junção F5 onda 4: inventário de acesso e rotas no app real', () => {
-  it('os quatro fragmentos da onda 4 vêm logo antes dos quatro da onda 5 e dos três da onda 6, na ordem B5, B6, C3, D3, com 8, 11, 3 e 6 rotas', () => {
+  it('os quatro fragmentos da onda 4 vêm logo antes dos quatro da onda 5 e dos três da onda 6, na ordem B5, B6, C3, D3, com 8, 11, 3 e 9 rotas', () => {
     // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
     const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
     const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
@@ -157,18 +157,18 @@ describe('junção F5 onda 4: migrações e integrações', () => {
   it('downs posteriores: a ordem inversa nas listas da 000200, 000250, 000300 e 000500, e os ciclos das ondas anteriores conferem a lista', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
     // Junção O5: a conta a pagar (C4, PAYABLES) entrou na frente das listas da 000200, 000250 e 000500 (conferido no f5-juncao-o5).
-    expect(helper).toContain("'000200': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
-    expect(helper).toContain("'000250': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
+    expect(helper).toContain("'000200': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
+    expect(helper).toContain("'000250': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
     // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
     // FIX-O10A (M-01): a 001400 (gatilho do depósito padrão do terminal) é a mais nova da lista da 000300: sai antes do corte.
-    expect(helper).toContain("'000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
-    expect(helper).toContain("'000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
+    expect(helper).toContain("'000300': [POS_BUSINESS_DATE, LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    expect(helper).toContain("'000500': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain(
       "'20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',\n        '20261213000550_f5_transferencias.sql',");
-    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
-    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
+    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261222000870_f6_custo_compra_2027.sql', '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
+    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261222000870_f6_custo_compra_2027.sql', '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
     expect(test('f5-pdv-centavos-terminais.integration.test.ts')).toContain(
-      "toEqual(['20261213002000_f5_lgpd_pdv_cliente_texto.sql', '20261213001800_f5_lgpd_pdv_os.sql', '20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
+      "toEqual(['20261222000898_f6_dia_da_venda_do_caixa.sql', '20261213002000_f5_lgpd_pdv_cliente_texto.sql', '20261213001800_f5_lgpd_pdv_os.sql', '20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
   });
 });
 

@@ -3,7 +3,7 @@ import {
   CRM_LOST_REASON_REMOVED,
   CRM_STANDARD_LOST_REASONS,
 } from '../../../../shared/src/privacy-anonymization.js';
-import { businessToday } from '../../../../shared/src/finance.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../../shared/src/business-date.js';
 import { RETENTION_SOURCE_CLASS, retentionUntil } from '../retention/retention-policy.js';
 import {
   ANONYMIZATION_LEGAL_BASIS,
@@ -76,6 +76,8 @@ export interface AnonymizationInput {
   /** F4-H5: as notas fiscais em que a pessoa é destinatária (ausente = nenhuma). */
   fiscal?: FiscalSnapshot;
   now: Date;
+  /** FUSO-3: fuso da empresa, para o "hoje" que serve de reserva quando um fato não tem data (padrão do produto se ausente). */
+  timeZone?: string;
 }
 
 export interface AnonymizationPlan {
@@ -141,10 +143,10 @@ export function isOpenReceivableStatus(status: string): boolean {
   return !SETTLED_RECEIVABLE_STATUSES.has(status.trim().toLowerCase());
 }
 
-function receivableReferenceDate(receivable: ReceivableSnapshot, now: Date): string {
+function receivableReferenceDate(receivable: ReceivableSnapshot, now: Date, timeZone: string): string {
   if (receivable.dueDate && /^\d{4}-\d{2}-\d{2}/u.test(receivable.dueDate)) return receivable.dueDate;
   if (receivable.createdAt && /^\d{4}-\d{2}-\d{2}/u.test(receivable.createdAt)) return receivable.createdAt;
-  return businessToday(now);
+  return businessToday(now, timeZone);
 }
 
 /** F3-H1: pendências do financeiro novo (todas, para a resposta dizer o que resolver). */
@@ -173,16 +175,16 @@ export function retentionDocumentOf(raw: string | null | undefined): PartyDocume
 }
 
 /**
- * F3-H1: o fato mais recente (AAAA-MM-DD) entre as datas dadas; nenhuma válida → o dia de negócio de `now` em São Paulo
+ * F3-H1: o fato mais recente (AAAA-MM-DD) entre as datas dadas; nenhuma válida → o dia de negócio de `now` no fuso da empresa
  * (F3-GUARDA, ADR-0002 §5: antes era o dia UTC; guarda a mais).
  */
-export function financeFactDate(dates: ReadonlyArray<string | null | undefined>, now: Date = new Date()): string {
+export function financeFactDate(dates: ReadonlyArray<string | null | undefined>, now: Date = new Date(), timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): string {
   const valid = dates.filter((date): date is string => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/u.test(date)).map((date) => date.slice(0, 10));
-  return valid.length === 0 ? businessToday(now) : valid.reduce((latest, date) => (date > latest ? date : latest));
+  return valid.length === 0 ? businessToday(now, timeZone) : valid.reduce((latest, date) => (date > latest ? date : latest));
 }
 
 export function planPartyAnonymization(input: AnonymizationInput): AnonymizationPlan {
-  const { party, protocol, now } = input;
+  const { party, protocol, now, timeZone = DEFAULT_BUSINESS_TIME_ZONE } = input;
   const finance = input.finance ?? EMPTY_FINANCE_SNAPSHOT;
   if (party.anonymizedAt) throw privacyErrors.alreadyAnonymized();
   const pending = openFinanceSummary(finance);
@@ -204,20 +206,20 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   const billed = input.contracts.filter(hasBilling);
   const retention: RetentionPlanItem[] = [
     ...input.sales.filter((sale) => RETAINED_SALE_KINDS.has(sale.kind)).map((sale) => retain('sales_document', sale.id, sale.issueDate)),
-    ...legacyReceivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now))),
-    ...billed.map((contract) => retain('sales_contract', contract.id, contractReferenceDate(contract, now))),
-    ...finance.documents.map((item) => retain('fin_document', item.id, financeFactDate([item.factDate], now))),
+    ...legacyReceivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now, timeZone))),
+    ...billed.map((contract) => retain('sales_contract', contract.id, contractReferenceDate(contract, now, timeZone))),
+    ...finance.documents.map((item) => retain('fin_document', item.id, financeFactDate([item.factDate], now, timeZone))),
     // F3-GUARDA: classe 3; conciliada com título, segue o título (o maior prazo).
     ...finance.bankTransactions.map((item) => retentionItem('fin_bank_transaction', item.id, {
       retainedName: item.counterpartyName?.trim() ? item.counterpartyName.trim() : party.name,
       retainedDocument: retentionDocumentOf(item.counterpartyDocument),
-    }, financeFactDate([item.postedOn], now), (item.linkedFactDates ?? []).filter((date) => /^\d{4}-\d{2}-\d{2}/u.test(date)))),
-    ...finance.pixMandates.map((item) => retain('fin_pix_mandate', item.id, financeFactDate([item.factDate], now))),
+    }, financeFactDate([item.postedOn], now, timeZone), (item.linkedFactDates ?? []).filter((date) => /^\d{4}-\d{2}-\d{2}/u.test(date)))),
+    ...finance.pixMandates.map((item) => retain('fin_pix_mandate', item.id, financeFactDate([item.factDate], now, timeZone))),
   ];
   // F4-H5: a nota fiscal e o XML ficam como estão (LGPD art. 16, I; classe 5 `nota_fiscal`, do dia da autorização); o cadastro
   // anonimizado fica guardado até o fim da guarda da nota mais recente.
   const fiscalRetentionUntil = fiscal.documents.reduce<string | null>((latest, item) => {
-    const until = retentionUntil('nota_fiscal', { factDate: financeFactDate([item.factDate], now) }).until;
+    const until = retentionUntil('nota_fiscal', { factDate: financeFactDate([item.factDate], now, timeZone) }).until;
     return until !== null && (latest === null || until > latest) ? until : latest;
   }, null);
   const recordsUntil = retention.reduce<string | null>((latest, item) => (latest === null || item.retentionUntil > latest ? item.retentionUntil : latest), null);
@@ -273,8 +275,8 @@ function hasBilling(contract: ContractSnapshot): boolean {
 }
 
 /** Guarda do contrato conta da última cobrança; sem data, do dia de negócio (guarda a mais, nunca a menos). */
-function contractReferenceDate(contract: ContractSnapshot, now: Date): string {
-  return contract.lastBillingDate && /^\d{4}-\d{2}-\d{2}/u.test(contract.lastBillingDate) ? contract.lastBillingDate : businessToday(now);
+function contractReferenceDate(contract: ContractSnapshot, now: Date, timeZone: string): string {
+  return contract.lastBillingDate && /^\d{4}-\d{2}-\d{2}/u.test(contract.lastBillingDate) ? contract.lastBillingDate : businessToday(now, timeZone);
 }
 
 /* ------------------------------------------------------------------------------------------------

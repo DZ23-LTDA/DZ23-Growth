@@ -26,7 +26,7 @@ vi.mock("@/features/catalog/api", async (original) => ({
 function item(over: Partial<CatalogItem>): CatalogItem {
   return {
     id: "p1", type: "produto", format: "simples", name: "Pão francês", sku: "PAO-1", unit: "UN", salePriceCents: 100,
-    fiscal: {}, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...over,
+    fiscal: {}, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...over,
   };
 }
 

@@ -13,6 +13,7 @@ import type { QueuedSale } from "./offline-queue";
  */
 const DEVICE_KEY = "deviceId";
 const shiftKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:turno`;
+const registeredKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:registro`;
 const settingsKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:config`;
 
 export interface ShiftContext {
@@ -58,6 +59,15 @@ export async function readOfflineEnabled(db: PosDb, scope: { tenantId: string; c
   return stored ? stored.value.offlineSalesEnabled : null;
 }
 
+/** Terminal em que o servidor já conhece este aparelho (`null` = ainda não se sabe). Some no "sair", com o resto do estado. */
+export async function saveRegisteredTerminal(db: PosDb, scope: { tenantId: string; companyId: string }, terminalId: string): Promise<void> {
+  await db.put("estado", { key: registeredKey(scope), value: terminalId });
+}
+
+export async function readRegisteredTerminal(db: PosDb, scope: { tenantId: string; companyId: string }): Promise<string | null> {
+  return (await db.get<{ key: string; value: string }>("estado", registeredKey(scope)))?.value ?? null;
+}
+
 export function unsentWarning(count: number): string | null {
   if (count === 0) return null;
   return count === 1
@@ -80,18 +90,28 @@ export async function logoutCleanup(db: PosDb): Promise<{ unsent: number; warnin
 /** Estado da conexão do PDV (detectado; sem interruptor manual). */
 export const connection = (() => {
   let down = false;
+  const listeners = new Set<() => void>();
+  const isOffline = (): boolean => down || (globalThis.navigator as Navigator | undefined)?.onLine === false;
+  /** Quem escuta só é avisado quando o estado muda de verdade. */
+  const set = (next: boolean): void => {
+    const before = isOffline();
+    down = next;
+    if (isOffline() !== before) for (const listener of listeners) listener();
+  };
   return {
-    isOffline(): boolean {
-      const online = (globalThis.navigator as Navigator | undefined)?.onLine;
-      return down || online === false;
-    },
+    isOffline,
     /** Um envio falhou por rede ou tempo esgotado. */
     markDown(): void {
-      down = true;
+      set(true);
     },
     /** O heartbeat (ou um envio) respondeu. */
     markUp(): void {
-      down = false;
+      set(false);
+    },
+    /** J2-D16: a tela escuta aqui; antes, a queda vista pelo envio da fila não avisava ninguém. */
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     reset(): void {
       down = false;

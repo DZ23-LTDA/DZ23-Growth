@@ -20,7 +20,7 @@ import type {
  * dz23_app com RLS forçado); nenhum método abre conexão própria (`f5-sem-segunda-conexao`).
  *
  * Travas: a linha da venda offline é documento de origem (T1, `FOR UPDATE` só no "resolver pendência"); o aparelho é travado
- * (`FOR UPDATE`) só no registro e na desativação, sem nenhuma outra trava junto. O resto é leitura ou inserção (T7).
+ * (`FOR UPDATE`) só no registro, no sinal de vida e na desativação, sem nenhuma outra trava junto. O resto é leitura ou inserção (T7).
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
@@ -93,12 +93,14 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
     return row ? toDevice(row) : null;
   }
 
-  async insertDevice(tx: DatabaseTransaction, scope: SaleV2Scope, input: { deviceId: string; terminalId: string; actorId: string }): Promise<PosDeviceRow> {
+  async insertDevice(tx: DatabaseTransaction, scope: SaleV2Scope, input: { deviceId: string; terminalId: string; actorId: string }): Promise<PosDeviceRow | null> {
     // A unidade vem do terminal (gatilho trg_pos_devices_scope); a corrida de dois registros do mesmo aparelho cai no índice único.
-    await tx.execute(sql`
+    const inserted = await tx.execute(sql`
       INSERT INTO public.pos_devices (tenant_id, company_id, device_id, terminal_id, created_by, updated_by)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${input.deviceId.toLowerCase()}::uuid, ${input.terminalId.toLowerCase()}::uuid, ${input.actorId}, ${input.actorId})
-      ON CONFLICT (tenant_id, company_id, device_id) DO NOTHING`);
+      ON CONFLICT (tenant_id, company_id, device_id) DO NOTHING
+      RETURNING id::text AS id`);
+    if (inserted.rows.length === 0) return null;
     const row = await this.device(tx, scope, input.deviceId, 'none');
     if (!row) throw new Error('POS_DEVICE_WRITE_FAILED');
     return row;

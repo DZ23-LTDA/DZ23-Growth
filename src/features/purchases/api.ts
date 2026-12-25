@@ -11,6 +11,8 @@ import type { ReceivedNote } from "@/features/fiscal/received/api";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { formatCents } from "./format";
+
 /* ------------------------------------------------------------------------------------------------
  * Tipos (espelham as respostas do servidor)
  * ---------------------------------------------------------------------------------------------- */
@@ -242,8 +244,16 @@ export interface ReceiptLine {
   stockMovementId: string | null;
 }
 
+/**
+ * FIX-F6-RISCO b: o valor cobrado no recebimento feito à mão de 2027 em diante (CBS e IBS por fora do preço). O servidor decide quando
+ * vale: ausente = não se aplica. `chargedCents` ausente num "informado" = o perfil não vê custo.
+ */
+export type ReceiptChargedAmount = { status: "nao_informado"; message?: string } | { status: "informado"; chargedCents?: number };
+
 export interface Receipt {
   id: string;
+  /** Só na lista "sem nota" (`withoutNote`). */
+  chargedAmount?: ReceiptChargedAmount;
   purchaseOrderId: string | null;
   supplierPartyId: string;
   locationId: string;
@@ -318,6 +328,8 @@ export interface ReceiptPreview {
   costVisible: boolean;
   pendingDivergenceIds: string[];
   canAcceptDivergences: boolean;
+  /** FIX-F6-RISCO b: falta o valor cobrado (a mensagem é do servidor). */
+  chargedAmount?: ReceiptChargedAmount;
   /** FIX-O14A (R3-M-02): alguma linha veio sem o custo médio estimado por contagem cega. */
   blindCountActive?: true;
   /** FIX-O14A (R3-B-01): aviso do servidor, fora do hash. Ausente em servidor antigo ou quando não se aplica. */
@@ -344,6 +356,7 @@ export interface ReceiptConfirmResult {
   movements: ConfirmedMovement[];
   orderStatus: string | null;
   replayed: boolean;
+  chargedAmount?: ReceiptChargedAmount;
 }
 
 /* Entrada por XML */
@@ -387,6 +400,27 @@ export interface XmlPreviewLine {
   blindCount?: true;
 }
 
+/** FIX-CUSTO-2027: um ponto de imposto da nota de 2027 em diante; `blocking` = a pessoa precisa marcar como conferido. */
+export interface XmlReformReview {
+  id: string;
+  code: string;
+  blocking: boolean;
+  xmlItem: number | null;
+  message: string;
+  expectedCents?: number;
+  foundCents?: number;
+}
+
+/** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da nota de 2027 em diante, como o servidor os tratou. Valores só para quem vê custo. */
+export interface XmlReformPreview {
+  treatment: "credito_a_confirmar" | "soma_ao_custo";
+  message: string;
+  amountDue?: { cents: number; source: "vnftot" | "calculado" };
+  totals?: { cbsCents: number; ibsCents: number; monophasicCents: number; selectiveCents: number; addedToCostCents: number; creditToConfirmCents: number };
+  reviews: XmlReformReview[];
+  pendingReviewIds: string[];
+}
+
 export interface XmlEntryPreview {
   document: { id: string; accessKey: string; emitterCnpj: string; emitterName: string | null; environment: string };
   supplier: { partyId: string; name: string };
@@ -395,6 +429,8 @@ export interface XmlEntryPreview {
   receiptId: string;
   lines: XmlPreviewLine[];
   totals?: { goodsCents: number; totalCostCents: number };
+  /** Ausente na nota de 2026. */
+  reform?: XmlReformPreview;
   unmatchedItems: number[];
   divergences: Divergence[];
   pendingDivergenceIds: string[];
@@ -419,6 +455,8 @@ export interface XmlEntryConfirmBody extends XmlEntryInput {
   previewHash: string;
   idempotencyKey: string;
   acceptedDivergenceIds?: string[];
+  /** FIX-CUSTO-2027: os pontos de imposto que a pessoa marcou como conferidos. */
+  acceptedReviewIds?: string[];
 }
 
 export interface XmlEntryConfirmResult {
@@ -471,7 +509,9 @@ export interface ReturnPreview {
   costVisible: boolean;
   estimatedValueCents?: number;
   estimatedCostDifferenceCents?: number;
-  finance: { payableDocumentId: string | null; financeWired: boolean; estimatedAbatementCents?: number; estimatedSupplierCreditCents?: number };
+  finance: { payableDocumentId: string | null; financeWired: boolean; estimatedAbatementCents?: number; estimatedSupplierCreditCents?: number;
+    /** FIX-REV-B M2: a conta não fecha com a devolução; o texto (valor e o que fazer) vem pronto do servidor. */
+    notices?: Array<{ kind: string; cents?: number; message: string }> };
   fiscalNote: FiscalNotePending;
   /** FIX-O14A (R3-M-01): alguma linha veio sem número por contagem cega (os totais estimados saem junto). */
   blindCountActive?: true;
@@ -642,10 +682,11 @@ export async function cancelQuotation(id: string, reason: string): Promise<Quota
   return unwrap<{ quotation: Quotation }>(await api.post(`/api/purchases/quotations/${enc(id)}/cancel`, { reason }, quiet)).quotation;
 }
 
-export async function listReceipts(params: { status?: ReceiptStatus; purchaseOrderId?: string; limit?: number; offset?: number } = {}): Promise<ReceiptListPage> {
+export async function listReceipts(params: { status?: ReceiptStatus; purchaseOrderId?: string; withoutNote?: boolean; limit?: number; offset?: number } = {}): Promise<ReceiptListPage> {
   const query: Record<string, string | number> = pageQuery(params);
   if (params.status) query.status = params.status;
   if (params.purchaseOrderId) query.purchaseOrderId = params.purchaseOrderId;
+  if (params.withoutNote) query.withoutNote = "true";
   const data = unwrap<Partial<ReceiptListPage>>(await api.get("/api/purchases/receipts", { query, ...quiet }));
   return { items: Array.isArray(data?.items) ? data.items : [], total: typeof data?.total === "number" ? data.total : 0, partial: data?.partial === true };
 }
@@ -666,7 +707,7 @@ export async function getReceiptPreview(id: string): Promise<ReceiptPreview> {
   return unwrap<ReceiptPreview>(await api.get(`/api/purchases/receipts/${enc(id)}/preview`, quiet));
 }
 
-export async function confirmReceipt(id: string, body: { previewHash: string; idempotencyKey: string; acceptedDivergenceIds: string[] }): Promise<ReceiptConfirmResult> {
+export async function confirmReceipt(id: string, body: { previewHash: string; idempotencyKey: string; acceptedDivergenceIds: string[]; chargedCents?: number }): Promise<ReceiptConfirmResult> {
   return unwrap(await api.post(`/api/purchases/receipts/${enc(id)}/confirm`, body, keyed(body.idempotencyKey)));
 }
 
@@ -783,6 +824,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PURCHASE_XML_ITEM_UNMATCHED: "Há item da nota sem produto. Escolha o produto de cada item antes de confirmar.",
   PURCHASE_ORDER_PREVIEW_STALE: "O pedido mudou depois que você abriu. Veja o pedido de novo antes de aprovar.",
   PURCHASE_RECEIPT_PREVIEW_STALE: "O recebimento mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
+  PURCHASE_XML_REVIEW_REQUIRED: "Há ponto de imposto da nota sem conferir. Volte à prévia, confira cada um e marque antes de confirmar.",
   PURCHASE_XML_PREVIEW_STALE: "A nota ou o pedido mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
   PURCHASE_RETURN_PREVIEW_STALE: "O recebimento ou as devoluções dele mudaram depois da prévia. Veja a prévia de novo antes de confirmar.",
   PURCHASE_SELF_APPROVAL_FORBIDDEN: "Pela alçada da empresa, quem criou o pedido não pode aprová-lo. Peça a outra pessoa com permissão de aprovar.",
@@ -818,6 +860,10 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
       // JUNCAO-O11 (triagem O10, T11): total só como centavos inteiros (o servidor omite quando a pessoa não vê custo).
       .map(({ totalCostCents, ...item }): OpenManualReceiptInfo => (typeof totalCostCents === "number" && Number.isSafeInteger(totalCostCents) ? { ...item, totalCostCents } : item))
     : [];
+  // FIX-F6-W6: nota de 2027: o que o fornecedor cobra, quando é outro valor que o do recebimento (ligar não muda a conta que já existe).
+  const due = failure.details?.noteAmountDueCents;
+  const dueNotice = typeof due === "number" && Number.isSafeInteger(due) && openReceipts.some((item) => item.totalCostCents !== undefined && item.totalCostCents !== due)
+    ? ` O fornecedor cobra ${formatCents(due)} nesta nota, com CBS e IBS. Ligar não muda a conta a pagar do recebimento: se ela foi lançada por outro valor, acerte no Financeiro.` : "";
   const hidden = failure.details?.hiddenCount;
   const rawNotes = failure.details?.openNotes;
   const openNotes = Array.isArray(rawNotes)
@@ -836,7 +882,7 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
       }))
     : [];
   return {
-    message: network ? NETWORK_DOWN : known ?? (failure.message?.trim() || fallback),
+    message: network ? NETWORK_DOWN : `${known ?? (failure.message?.trim() || fallback)}${dueNotice}`,
     serverCode,
     httpStatus: status,
     forbidden: isForbiddenError(failure),

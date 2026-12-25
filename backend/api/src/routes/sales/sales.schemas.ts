@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { versionSchema } from '../../database/row-version.js';
 import {
   PAYMENT_METHODS,
   SALES_DISCOUNT_TYPES,
@@ -22,6 +23,8 @@ const CENTS = z.number().int().min(0).max(99_999_999_999_999);
 const REFERENCE = z.string().max(SALES_LIMITS.maxReferenceLength);
 const NOTES = z.string().max(SALES_LIMITS.maxNotesLength);
 const IDEMPOTENCY_KEY = z.string().trim().min(8).max(200);
+/** FIX-REV-E: a versão lida do documento. */
+const VERSION = versionSchema('do documento');
 const ALL_STATUSES = [...new Set(Object.values(SALES_STATUSES).flat())] as [string, ...string[]];
 
 const itemSchema = z.object({
@@ -105,6 +108,7 @@ export const updateSalesDocumentBodySchema = z.object({
   contractId: ID.nullable().optional(),
   // F3-H3: novo dono da venda confirmada (usuário de vendedor ativo; exige sales.approve).
   ownerId: z.string().trim().min(1).max(200).optional(),
+  version: VERSION.optional(),
 }).strict();
 
 export const convertSalesDocumentBodySchema = z.object({
@@ -113,6 +117,7 @@ export const convertSalesDocumentBodySchema = z.object({
   issueDate: DATE.optional(),
   installments: INSTALLMENTS.optional(),
   overrideCreditLimit: z.boolean().optional(),
+  version: VERSION.optional(),
 }).strict();
 
 export const invoiceSalesOrderBodySchema = convertSalesDocumentBodySchema.omit({ to: true });
@@ -120,6 +125,7 @@ export const invoiceSalesOrderBodySchema = convertSalesDocumentBodySchema.omit({
 export const quoteStatusBodySchema = z.object({
   status: z.enum(['enviado', 'aprovado', 'recusado']),
   reason: z.string().max(1000).optional(),
+  version: VERSION.optional(),
 }).strict();
 
 export const cancelSalesDocumentBodySchema = z.object({
@@ -188,15 +194,15 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 export const SALES_ITEM_COST_NOTE = 'Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem "só os seus" ou produtos: editar); para os outros a chave não vem.';
 const ok = (description: string) => ({ description: `${description}. ${SALES_ITEM_COST_NOTE}`, type: 'object', additionalProperties: true } as const);
 
-const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'SALES_INVALID', 'SALES_PATCH_EMPTY'], 'Pedido inválido: campo fora do formato ou nada para alterar');
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'SALES_INVALID', 'SALES_PATCH_EMPTY', 'SALES_VERSION_REQUIRED'], 'Pedido inválido: campo fora do formato, nada para alterar ou valor mudado sem a versão lida (details.fields)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'SALES_DISCOUNT_APPROVAL_REQUIRED',
   'SALE_OWNER_CHANGE_FORBIDDEN'],
   'O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve');
 const E404 = errorEnvelope(404, ['SALES_DOCUMENT_NOT_FOUND'], 'Documento não encontrado (ou de outra empresa, ou de outro vendedor para "só os seus")');
 const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CREDIT_LIMIT_EXCEEDED', 'SALE_HAS_PAYMENTS', 'SALES_IDEMPOTENCY_KEY_REUSED',
-  'SALES_NUMBER_DUPLICATE', 'SALES_SOURCE_ALREADY_CONVERTED', 'SALES_ID_DUPLICATE'],
-  'Documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason) ou venda com parcela recebida');
+  'SALES_NUMBER_DUPLICATE', 'SALES_SOURCE_ALREADY_CONVERTED', 'SALES_ID_DUPLICATE', 'SALES_DOCUMENT_CHANGED'],
+  'Documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current)');
 const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
   'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED', 'SALE_OWNER_CHANGE_NOT_ALLOWED'],
@@ -207,6 +213,8 @@ const security = [{ bearerAuth: [] }];
 const tags = ['sales'];
 const id = { type: 'object', properties: { id: { type: 'string', description: 'UUID do documento' } } } as const;
 const installments = { type: 'array', items: { type: 'object', additionalProperties: true, description: '{ number, dueDate, amountCents, method }' } } as const;
+
+const versionDoc = { type: 'string', description: 'A versão que você leu (campo version do documento). Se ele mudou desde então: 409 SALES_DOCUMENT_CHANGED e nada é gravado.' } as const;
 
 const documentBodyDoc = {
   type: 'object',
@@ -267,8 +275,10 @@ export const createSalesDocumentRouteSchema = {
 export const updateSalesDocumentRouteSchema = {
   tags, security,
   summary: 'Altera um documento (null limpa o campo); venda confirmada só muda observações',
+  description: 'Em orçamento e pedido abertos, items, discount, freightCents, otherCostsCents e installments exigem version (400 SALES_VERSION_REQUIRED). '
+    + 'Orçamento aprovado cujos itens, valores, parcelas ou cliente mudam volta para enviado (aguardando a aprovação), o link do cliente para de valer e a trilha grava sales.quote.reopen.',
   params: id,
-  body: documentBodyDoc,
+  body: { ...documentBodyDoc, properties: { version: versionDoc, ...documentBodyDoc.properties } },
   response: { 200: ok('O documento alterado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
@@ -277,7 +287,7 @@ export const convertSalesDocumentRouteSchema = {
   summary: 'Converte o orçamento em venda (ou pedido) em 1 clique',
   description: 'Aceita orçamento rascunho, enviado ou aprovado (aprova implícito, com evento). Converter de novo — com a mesma chave ou outra — devolve o MESMO documento.',
   params: id,
-  body: { type: 'object', properties: { to: { type: 'string', enum: ['venda', 'pedido'] }, idempotencyKey: { type: 'string' }, issueDate: { type: 'string' }, installments, overrideCreditLimit: { type: 'boolean' } } },
+  body: { type: 'object', properties: { to: { type: 'string', enum: ['venda', 'pedido'] }, idempotencyKey: { type: 'string' }, issueDate: { type: 'string' }, installments, overrideCreditLimit: { type: 'boolean' }, version: versionDoc } },
   response: { 200: ok('A venda (ou o pedido) gerada'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
@@ -285,7 +295,7 @@ export const invoiceSalesOrderRouteSchema = {
   tags, security,
   summary: 'Fatura o pedido (vira venda confirmada); faturar de novo devolve a mesma venda',
   params: id,
-  body: { type: 'object', properties: { idempotencyKey: { type: 'string' }, issueDate: { type: 'string' }, installments, overrideCreditLimit: { type: 'boolean' } } },
+  body: { type: 'object', properties: { idempotencyKey: { type: 'string' }, issueDate: { type: 'string' }, installments, overrideCreditLimit: { type: 'boolean' }, version: versionDoc } },
   response: { 200: ok('A venda gerada'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
@@ -293,7 +303,7 @@ export const quoteStatusRouteSchema = {
   tags, security,
   summary: 'Muda a situação do orçamento (enviado, aprovado ou recusado)',
   params: id,
-  body: { type: 'object', properties: { status: { type: 'string', enum: ['enviado', 'aprovado', 'recusado'] }, reason: { type: 'string' } } },
+  body: { type: 'object', properties: { status: { type: 'string', enum: ['enviado', 'aprovado', 'recusado'] }, reason: { type: 'string' }, version: versionDoc } },
   response: { 200: ok('O orçamento'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
 } as const;
 

@@ -3,10 +3,11 @@
  * (1.000.000 = 100%), giro e cobertura em texto de máquina ("2.50"), fator de 4 casas da ficha técnica (×10⁴).
  * Nenhuma conta de estoque ou custo é feita aqui.
  */
+import { divideRoundHalfEven } from "../../../backend/shared/src/rounding";
 
-/** 750.000 ppm → "75,0%" (uma casa, arredondando o décimo; conta inteira, sem ponto flutuante). */
+/** 750.000 ppm → "75,0%" (uma casa; o meio exato vai para o par, NBR 5891; conta inteira, sem ponto flutuante). */
 export function formatPpm(ppm: number): string {
-  const tenths = Math.round(ppm / 1_000);
+  const tenths = Number(divideRoundHalfEven(BigInt(ppm), 1_000n));
   return `${Math.trunc(tenths / 10)},${Math.abs(tenths % 10)}%`;
 }
 

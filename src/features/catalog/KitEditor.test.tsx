@@ -18,7 +18,7 @@ vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { i
 function item(over: Partial<CatalogItem>): CatalogItem {
   return {
     id: "i", type: "produto", format: "simples", name: "Item", sku: "I", unit: "UN", salePriceCents: 1000, fiscal: {},
-    variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...over,
+    variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...over,
   };
 }
 

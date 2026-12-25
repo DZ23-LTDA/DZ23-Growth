@@ -218,8 +218,7 @@ export class EmailIntegrationConsumer {
           ...(message.html ? { html: message.html } : {}),
           disableFileAccess: true,
           disableUrlAccess: true,
-        }),
-      );
+        }), true);
       const id = typeof result.messageId === "string"
         ? result.messageId.trim()
         : "";
@@ -381,6 +380,7 @@ async function runSmtpOperation<T>(
   transport: MailTransport,
   signal: AbortSignal | undefined,
   operation: () => Promise<T>,
+  sending = false,
 ): Promise<T> {
   if (signal?.aborted) {
     transport.close();
@@ -392,6 +392,14 @@ async function runSmtpOperation<T>(
     return await operation();
   } catch (error) {
     if (signal?.aborted) throw smtpTimeout(error);
+    if (sending && !smtpSurelyNotSent(error)) {
+      throw new IntegrationConnectionError(
+        "SMTP_DELIVERY_UNCERTAIN",
+        "SMTP connection failed before the server confirmed the message.",
+        504,
+        { cause: error },
+      );
+    }
     throw new IntegrationConnectionError(
       "SMTP_REQUEST_REJECTED",
       "SMTP server rejected the operation.",
@@ -402,6 +410,21 @@ async function runSmtpOperation<T>(
     signal?.removeEventListener("abort", abort);
     transport.close();
   }
+}
+
+/** Erros do nodemailer que acontecem antes de a mensagem ser entregue ao servidor. */
+const SMTP_NOT_SENT_CODES: ReadonlySet<unknown> = new Set(["EAUTH", "EENVELOPE", "EDNS", "ETLS", "EREQUIRETLS"]);
+const SMTP_NOT_SENT_TIMEOUTS: ReadonlySet<unknown> = new Set(["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "UPGRADE_TIMEOUT"]);
+
+/**
+ * FIX-F6-W5: o servidor com certeza NÃO aceitou a mensagem? Só quando ele respondeu recusando (4xx/5xx) ou quando a falha é de
+ * antes do envio (nome, conexão, TLS, senha, envelope). Conexão que cai ou tempo que esgota sem resposta é dúvida: a mensagem
+ * pode ter sido aceita, e quem chama não pode registrar "não saiu".
+ */
+function smtpSurelyNotSent(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  return (typeof error.responseCode === "number" && error.responseCode >= 400)
+    || SMTP_NOT_SENT_CODES.has(error.code) || SMTP_NOT_SENT_TIMEOUTS.has(error.timeoutType) || error.syscall === "connect";
 }
 
 async function resolvePublicAddresses(

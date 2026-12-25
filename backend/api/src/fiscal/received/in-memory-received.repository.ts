@@ -7,10 +7,12 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { DEFAULT_BUSINESS_TIME_ZONE as DEFAULT_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { otherEnvironments, totalsEnvironment } from '../issuance/environment-totals.js';
 import { civilDate } from './manifestation-rules.js';
 import { addCivilDays, archiveReceivedOf, toReceivedView } from './received.repository.js';
 
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { FiscalArchiveReceived, FiscalFileRow, FiscalReceivedArchivePort } from '../archive/archive.types.js';
 import type { FiscalReformTaxes } from '../issuance/fiscal-document.types.js';
 import type { FiscalProviderId } from '../providers/fiscal-provider.port.js';
@@ -35,7 +37,6 @@ type CursorRow = ReceivedCursor & ReceivedScope;
 const same = (row: ReceivedScope, scope: ReceivedScope) => row.tenantId === scope.tenantId && row.companyId === scope.companyId;
 const isToManifest = (row: ReceivedRow) => row.model === 'nfe' && row.providerStatus === 'autorizada'
   && (row.manifestationStatus === 'sem_manifestacao' || row.manifestationStatus === 'ciencia');
-const DEFAULT_TIME_ZONE = 'America/Sao_Paulo';
 
 export class InMemoryFiscalReceivedRepository implements FiscalReceivedRepository<unknown>, FiscalReceivedArchivePort<unknown> {
   readonly rows: ReceivedRow[] = [];
@@ -161,6 +162,11 @@ export class InMemoryFiscalReceivedRepository implements FiscalReceivedRepositor
   async recordReformTaxes(_tx: unknown, scope: ReceivedScope, id: string, taxes: FiscalReformTaxes | null, at: string): Promise<void> {
     const found = this.rows.find((item) => same(item, scope) && item.id === id);
     if (found && !found.reformReadAt) Object.assign(found, { reformReadAt: at, reformRead: taxes ? { ...taxes } : null });
+  }
+
+  async recordAmountDue(_tx: unknown, scope: ReceivedScope, id: string, due: NoteAmountDue): Promise<void> {
+    const found = this.rows.find((item) => same(item, scope) && item.id === id);
+    if (found && !found.amountDueRead) found.amountDueRead = { ...due };
   }
 
   async supplierTotals(_tx: unknown, scope: ReceivedScope, query: ReceivedSupplierTotalsQuery): Promise<ReceivedSupplierTotals> {

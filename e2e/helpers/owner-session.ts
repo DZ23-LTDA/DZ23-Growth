@@ -6,6 +6,7 @@ import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
 import { posLastShiftStorageKey } from "../../src/features/pos/storage-keys";
 import { F5_TERMINAL_ID, f5FixtureFor } from "./f5-fixtures";
 import { F5_SEED_SHIFT_ID } from "./f5-seed";
+import { f6FixtureFor } from "./f6-fixtures";
 import { fiscalFixtureFor } from "./fiscal-fixtures";
 
 /**
@@ -47,7 +48,8 @@ function meBody(branch: OwnerBranch) {
       companies: [{ id: COMPANY_A.id, companyId: COMPANY_A.id, tenantId: "tenant-a", name: COMPANY_A.name, businessBranch: branch, role: "company_owner" }],
       activeCompanyId: COMPANY_A.id,
       memberships: { tenantRole: "tenant_owner", companyRole: "company_owner", status: "active", roles: ["tenant_owner"] },
-      permissions: [],
+      // JUNCAO-W6 (F2B): o que o servidor devolve ao dono em relação a dados da empresa.
+      permissions: ["company:read", "workspace:data:read", "workspace:data:write"],
       access: ownerAccess,
       onboardingRequired: false,
       nextRoute: null,
@@ -148,7 +150,7 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   // Menu por ramo (decisão de 08/12/2026): `useBranchProfile` lê o ramo das configurações da empresa; sem esta resposta o menu
   // cairia em "ramo não definido" e o teste conferiria o menu errado.
   if (url.pathname === `/api/companies/${COMPANY_A.id}/settings`) {
-    return json(200, { success: true, data: { tenantId: "tenant-a", companyId: COMPANY_A.id, businessBranch: branch, branchSource: "manual" } });
+    return json(200, { success: true, data: { tenantId: "tenant-a", companyId: COMPANY_A.id, businessBranch: branch, branchSource: "manual", businessTimezone: "America/Sao_Paulo" } });
   }
   // F3-J1: página pública da cobrança (sem sessão): boleto com Pix de uma parcela, sem documento nem contato da pessoa.
   if (url.pathname.startsWith("/api/public/charges/")) {
@@ -161,6 +163,9 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   if (request.method() === "GET") {
     const f5 = f5FixtureFor(url.pathname, url.searchParams);
     if (f5 !== undefined) return json(200, { success: true, data: f5 });
+    // F6-J1: a biblioteca, um relatório aberto de cada domínio, a visão salva, as exportações e os envios.
+    const f6 = f6FixtureFor(url.pathname);
+    if (f6 !== undefined) return json(200, { success: true, data: f6 });
   }
   const fixture = OBJECT_FIXTURES[url.pathname];
   if (fixture) return json(200, { success: true, data: fixture(branch) });

@@ -5,11 +5,10 @@
  * inteiros (`*Cents`), custo médio já pronto em texto com 4 casas (`"11.0000"`). Nenhuma conta de saldo, custo ou total
  * é feita aqui; as únicas contas são de calendário (dias até a validade), que não são dinheiro nem estoque.
  */
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import { formatBRL, fromCents } from "@/lib/money";
 
 import type { ProductionStatus } from "./api";
-
-const SAO_PAULO = "America/Sao_Paulo";
 
 function groupThousands(whole: string): string {
   return whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ".");
@@ -70,22 +69,8 @@ export function formatDay(value: string | null | undefined): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
 }
 
-/** Instante ISO → "DD/MM/AAAA HH:mm" no fuso de São Paulo. */
-export function formatDateTimeBR(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return iso;
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    timeZone: SAO_PAULO, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(time));
-  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
-  return `${pick("day")}/${pick("month")}/${pick("year")} ${pick("hour")}:${pick("minute")}`;
-}
-
-/** Hoje (AAAA-MM-DD) no fuso de São Paulo: a data de negócio da empresa. */
-export function todayInSaoPaulo(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: SAO_PAULO, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
+/** Instante ISO → "DD/MM/AAAA HH:mm" no fuso da empresa. */
+export const formatDateTimeBR = (iso: string | null | undefined, zone: InstantZone): string => formatInstant(iso, zone, "data-hora", iso || "—");
 
 function parseDay(day: string): number {
   const [year, month, date] = day.split("-").map(Number) as [number, number, number];

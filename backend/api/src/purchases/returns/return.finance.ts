@@ -1,17 +1,21 @@
+import { sql } from 'drizzle-orm';
+
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { buildAccountingEvent, competenceOf } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { lockTitles } from '../../finance/ledger/lock-titles.js';
 import { defaultCategoryId } from '../../finance/setup/index.js';
 import { FINANCE_SYSTEM_CATEGORIES } from '../../finance/setup/system-categories.js';
 import { postgresPayablesBackend } from '../payables/payables.backend.js';
+import { queryRows } from '../purchase-db.js';
 import { PurchaseReturnError } from './return.errors.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceActor, FinanceLedgerServiceDeps, NoCashSettlementFacts } from '../../finance/ledger/ledger.service.js';
 import type { PurchaseActorContext, PurchaseScope } from '../purchases.types.js';
-import type { PurchaseReturnFinanceInput, PurchaseReturnFinancePort, PurchaseReturnFinanceResult } from './return.types.js';
+import type { PurchaseReturnAccountFacts, PurchaseReturnFinanceInput, PurchaseReturnFinancePort, PurchaseReturnFinanceResult } from './return.types.js';
 
 /**
  * F5-C5: o efeito da devolução de compra no título, pelo MESMO mecanismo da devolução da F3 (ADR-0006 §2.4; papel "crédito
@@ -41,6 +45,10 @@ export interface PurchaseReturnFinanceDeps<Tx> {
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** Cria o plano padrão do financeiro da empresa (idempotente) quando ela ainda não tem nenhuma categoria de receita. */
   provision?(tx: Tx, scope: PurchaseScope): Promise<void>;
+  /** FIX-REV-B M2: as contas que nasceram da renegociação desta (também a renegociada de novo). Ausente: não se sabe. */
+  renegotiatedInto?(tx: Tx, scope: PurchaseScope, documentId: string): Promise<string[]>;
+  /** FIX-REV-B M2: o que a nota ligada cobra (2027 em diante, XML lido); null = não se sabe ou não se aplica. */
+  noteDueCents?(tx: Tx, scope: PurchaseScope, receivedFiscalDocumentId: string): Promise<number | null>;
   now?: () => Date;
 }
 
@@ -95,6 +103,19 @@ export class FinancePurchaseReturnAdapter<Tx = unknown> implements PurchaseRetur
     return opens.reduce((sum, row) => sum + row.openCents, 0);
   }
 
+  /** FIX-REV-B M2: só leitura, para a prévia avisar o que a devolução não acerta sozinha. */
+  async accountFacts(tx: Tx, scope: PurchaseScope, input: { payableDocumentId: string; receivedFiscalDocumentId: string | null }): Promise<PurchaseReturnAccountFacts> {
+    const { aggregate, opens } = await this.opens(tx, scope, input.payableDocumentId);
+    const valid = (aggregate?.installments ?? []).filter((row) => row.status !== 'cancelada' && row.status !== 'renegociada').reduce((sum, row) => sum + row.amountCents, 0);
+    const discounts = (aggregate?.settlements ?? []).reduce((sum, row) => sum + (row.kind === 'baixa' ? row.discountCents : -row.discountCents), 0);
+    let renegotiatedOpenCents = 0;
+    for (const id of await this.deps.renegotiatedInto?.(tx, scope, input.payableDocumentId) ?? []) renegotiatedOpenCents += await this.openCents(tx, scope, id);
+    return {
+      openCents: opens.reduce((sum, row) => sum + row.openCents, 0), totalCents: valid - discounts, renegotiatedOpenCents,
+      noteDueCents: input.receivedFiscalDocumentId ? await this.deps.noteDueCents?.(tx, scope, input.receivedFiscalDocumentId) ?? null : null,
+    };
+  }
+
   async record(tx: Tx, ctx: PurchaseActorContext, input: PurchaseReturnFinanceInput): Promise<PurchaseReturnFinanceResult> {
     if (input.amountCents <= 0) return { outcome: 'sem_valor', abatedCents: 0, supplierCreditCents: 0, creditDocumentId: null };
     const scope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
@@ -104,6 +125,8 @@ export class FinancePurchaseReturnAdapter<Tx = unknown> implements PurchaseRetur
     const returnRef = input.returnId.toLowerCase();
 
     // 1. Abatimento nas parcelas em aberto da conta do recebimento.
+    // FIX-F6-RISCO: com a conta travada; um pagamento no meio vira crédito do fornecedor em vez de desfazer a devolução.
+    if (input.payableDocumentId) await lockTitles(this.deps.ledger.ledger, tx, scope, [input.payableDocumentId]);
     const { opens } = input.payableDocumentId ? await this.opens(tx, scope, input.payableDocumentId) : { opens: [] };
     const totalOpen = opens.reduce((sum, row) => sum + row.openCents, 0);
     const abated = Math.min(input.amountCents, totalOpen);
@@ -153,9 +176,27 @@ export class FinancePurchaseReturnAdapter<Tx = unknown> implements PurchaseRetur
   }
 }
 
+/** As contas que nasceram da renegociação de uma conta, seguindo a corrente até a última (RLS da empresa; `UNION` corta ciclo). */
+async function renegotiatedInto(tx: DatabaseTransaction, scope: PurchaseScope, documentId: string): Promise<string[]> {
+  const rows = await queryRows(tx, sql`
+    WITH RECURSIVE chain AS (
+      SELECT ${documentId}::uuid AS id
+      UNION
+      SELECT fresh.id FROM chain
+        JOIN public.fin_installments AS i ON i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.document_id = chain.id
+        JOIN public.fin_renegotiation_items AS item ON item.tenant_id = i.tenant_id AND item.company_id = i.company_id AND item.installment_id = i.id
+        JOIN public.fin_documents AS fresh ON fresh.tenant_id = i.tenant_id AND fresh.company_id = i.company_id AND fresh.renegotiation_id = item.renegotiation_id
+    ) SELECT id::text AS id FROM chain WHERE id <> ${documentId}::uuid ORDER BY id`);
+  return rows.map((row) => String(row.id));
+}
+
 /** A porta no Postgres (junção do `app.ts`): o razão da F3 pela `tx` de quem chama (nenhuma conexão própria). */
 export function postgresPurchaseReturnFinance(options: { now?: () => Date } = {}): FinancePurchaseReturnAdapter<DatabaseTransaction> {
   const backend = postgresPayablesBackend();
-  return new FinancePurchaseReturnAdapter<DatabaseTransaction>({ ledger: backend.ledger, auditTransaction: backend.auditTransaction,
+  return new FinancePurchaseReturnAdapter<DatabaseTransaction>({ ledger: backend.ledger, auditTransaction: backend.auditTransaction, renegotiatedInto,
+    noteDueCents: async (tx, scope, id) => {
+      const due = (await backend.notes.find(tx, scope, id))?.amountDue;
+      return due && due.source !== 'vnf' ? due.cents : null;
+    },
     ...(backend.provision ? { provision: backend.provision } : {}), ...(options.now ? { now: options.now } : {}) });
 }

@@ -4,6 +4,7 @@ import { FINANCE_PAYMENT_METHODS, businessToday } from '../../../../shared/src/f
 import { decideAccess } from '../../access-control/access-policy.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { lockTitles } from '../../finance/ledger/lock-titles.js';
 import { RowErrors, maxLength, money, text } from './target.js';
 
 import type { EffectiveAccess } from '../../../../shared/src/access-control.js';
@@ -683,6 +684,10 @@ export function financeTitlesImportWriter<Tx, FTx>(deps: FinanceTitlesImportDeps
 
     async isReferenced(scope, id, tx) {
       return tx === undefined ? deps.read(scope, (inner) => referenced(inner, scope, id)) : referenced(deps.pick(tx), scope, id);
+    },
+
+    async lockForRemoval(tx, scope, ids) {
+      await lockTitles(deps.ledger, deps.pick(tx), scope, ids);
     },
 
     async remove(tx, scope, id, actorId, options) {

@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -140,6 +141,7 @@ function Item({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function AutoIssueState({ settings }: { settings: AutoIssueSettings }) {
+  const companyZone = useCompanyZone();
   if (!settings.enabled) {
     return (
       <div className="space-y-1 text-sm">
@@ -154,14 +156,14 @@ function AutoIssueState({ settings }: { settings: AutoIssueSettings }) {
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
         {settings.trigger ? <Item label="Quando emite" value={TRIGGER_LABEL[settings.trigger]} /> : null}
         <Item label="Tipos de nota" value={modelsText(settings.models)} />
-        {settings.since ? <Item label="Ligada desde" value={dateOnly(settings.since)} /> : null}
+        {settings.since ? <Item label="Ligada desde" value={dateOnly(settings.since, companyZone)} /> : null}
         {settings.enabledBy ? <Item label="Ligada por" value={<ActorLabel name={settings.enabledByName} id={settings.enabledBy} />} /> : null}
       </dl>
       {settings.approval ? (
         <section aria-label="Autorização vigente" className="space-y-2 rounded-md border border-border p-3">
           <h3 className="font-semibold">Autorização vigente</h3>
           {settings.approval.text.map((line) => <p key={line}>{line}</p>)}
-          <p className="text-xs text-muted-foreground">Confirmada por <ActorLabel name={settings.approval.approvedByName} id={settings.approval.approvedBy} /> em {dateTimeBr(settings.approval.approvedAt)}.</p>
+          <p className="text-xs text-muted-foreground">Confirmada por <ActorLabel name={settings.approval.approvedByName} id={settings.approval.approvedBy} /> em {dateTimeBr(settings.approval.approvedAt, companyZone)}.</p>
         </section>
       ) : null}
     </div>
@@ -417,12 +419,13 @@ function AutoIssuePendings({ establishmentId }: { establishmentId: string }) {
 }
 
 function PendingItem({ pending, canResolve, onResolve }: { pending: AutoIssuePending; canResolve: boolean; onResolve: () => void }) {
+  const companyZone = useCompanyZone();
   const messageId = useId();
   const origin = pending.originKind && pending.originId ? originSummary({ kind: pending.originKind, id: pending.originId }) : null;
   return (
     <li className="space-y-2 rounded-md border border-border p-3 text-sm">
       <p id={messageId} className="font-medium">{pending.message}</p>
-      <p className="text-xs text-muted-foreground">{dateTimeBr(pending.createdAt)}{origin && !origin.href ? ` · ${origin.label}` : ""}</p>
+      <p className="text-xs text-muted-foreground">{dateTimeBr(pending.createdAt, companyZone)}{origin && !origin.href ? ` · ${origin.label}` : ""}</p>
       {pending.createdByName ? <p className="text-xs text-muted-foreground">Registrada por {pending.createdByName}</p> : null}
       {pending.status === "resolvida" && pending.resolvedByName ? <p className="text-xs text-muted-foreground">Resolvida por {pending.resolvedByName}</p> : null}
       <div className="flex flex-wrap items-center gap-3">

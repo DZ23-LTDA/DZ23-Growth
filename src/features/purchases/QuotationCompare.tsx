@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -44,6 +45,7 @@ export function QuotationCompare({ quotationId, onOpenChange, onOrdersCreated }:
 }
 
 function CompareBody({ quotation, onClose, onOrdersCreated }: { quotation: Quotation; onClose: () => void; onOrdersCreated?: (orders: PurchaseOrder[]) => void }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const comparison = useQuotationComparison(quotation.id, quotation.version, quotation.proposals.length > 0);
   const { nameOf: supplierName } = useSupplierNames();
@@ -54,7 +56,7 @@ function CompareBody({ quotation, onClose, onOrdersCreated }: { quotation: Quota
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
         <QuotationStatusBadge status={quotation.status} />
-        <span className="text-sm text-muted-foreground">{`Responder até ${formatDateBR(quotation.dueOn)}`}</span>
+        <span className="text-sm text-muted-foreground">{`Responder até ${formatDateBR(quotation.dueOn, companyZone)}`}</span>
       </div>
       {quotation.cancelReason ? <p className="text-sm text-muted-foreground">{`Motivo do cancelamento: ${quotation.cancelReason}`}</p> : null}
 

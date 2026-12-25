@@ -81,6 +81,10 @@ export interface PosSaleV2 {
   payments: PosSaleV2Payment[];
   status: PosSaleV2Status;
   createdAt: string;
+  /** Dia da venda gravado no banco (AAAA-MM-DD, no fuso que a empresa tinha). */
+  businessDate?: string;
+  /** R-F6-57: a hora em que a venda sem internet foi feita (`createdAt` é a hora em que ela chegou); `null` = venda com internet. */
+  soldOfflineAt?: string | null;
   createdBy: string | null;
   cancelReason: string | null;
   canceledAt: string | null;

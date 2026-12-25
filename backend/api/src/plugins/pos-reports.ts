@@ -21,7 +21,7 @@ import type { PosSalesReportFilter, PosSalesReportReader, PosSalesReportScope } 
  *   GET /api/pos/v2/reports/sales       caixa: ver   { from, to, timeZone, generatedAt, ownOnly, filters, totals, byPayment, bySeller, byProduct }
  *   GET /api/pos/v2/reports/sales.csv   caixa: ver   CSV venda a venda (BOM, ";", cabeçalho fixo), gerado no servidor
  *
- * Consulta: from e to (AAAA-MM-DD, obrigatórios; dias no fuso de Brasília; até 366 dias), shiftId?, terminalId?, sellerId? (o dono do
+ * Consulta: from e to (AAAA-MM-DD, obrigatórios; dias no fuso da empresa; até 366 dias), shiftId?, terminalId?, sellerId? (o dono do
  * turno). Ordem (padrão de rota da F4): sessão (401) → empresa ativa → RBAC `workspace:data:read` → perfil (403 ACCESS_*) → módulo PDV
  * ligado — tudo no `preValidation`, antes de ler a consulta e de qualquer leitura que revele existência — → zod estrito (400) → leitura
  * numa transação da empresa. "Só os seus": só as vendas dos turnos que a pessoa abriu; outro vendedor, ou turno de outro operador,
@@ -137,8 +137,8 @@ const reportSchema = {
 const querystring = {
   type: 'object',
   properties: {
-    from: { type: 'string', description: 'AAAA-MM-DD (dia em Brasília), obrigatório' },
-    to: { type: 'string', description: 'AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from' },
+    from: { type: 'string', description: 'AAAA-MM-DD (dia no fuso da empresa), obrigatório' },
+    to: { type: 'string', description: 'AAAA-MM-DD (dia no fuso da empresa), obrigatório; até 366 dias depois de from' },
     shiftId: { type: 'string', description: 'UUID do turno' },
     terminalId: { type: 'string', description: 'UUID do terminal' },
     sellerId: { type: 'string', description: 'Dono do turno (quem abriu). "Só os seus": só a própria pessoa' },
@@ -154,7 +154,7 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'AUTH_PERMISSION_DENIED
 const E404 = errorEnvelope(404, codesWith(404), 'Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)');
 const E422 = errorEnvelope(422, codesWith(422), 'Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)');
 
-const description = 'Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda, fuso de Brasília). totals: salesCount e '
+const description = 'Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia em que a venda chegou ao servidor, no fuso da empresa). totals: salesCount e '
   + 'totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e '
   + 'canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do '
   + 'dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: '

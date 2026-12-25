@@ -4,11 +4,11 @@ import { csvFileName, toCsv } from "./csv";
 import { formatBp, monthLabel, periodLabel, shiftMonth, lastDayOfMonth, monthOf } from "./format";
 
 describe("formatBp (pontos-base → %)", () => {
-  it("mostra uma casa decimal com vírgula", () => {
-    expect(formatBp(7152)).toBe("71,5%");
-    expect(formatBp(-2917)).toBe("-29,2%");
-    expect(formatBp(10_000)).toBe("100,0%");
-    expect(formatBp(0)).toBe("0,0%");
+  it("R-F6-86: mostra os pontos-base exatos (duas casas), sem arredondar de novo o que o servidor calculou", () => {
+    expect(formatBp(7152)).toBe("71,52%");
+    expect(formatBp(-2917)).toBe("-29,17%");
+    expect(formatBp(10_000)).toBe("100,00%");
+    expect([0, 5, -5, 2925, 2935, 123_456].map((bp) => formatBp(bp))).toEqual(["0,00%", "0,05%", "-0,05%", "29,25%", "29,35%", "1234,56%"]);
   });
   it("sem receita no período não inventa número", () => {
     expect(formatBp(null)).toBe("—");

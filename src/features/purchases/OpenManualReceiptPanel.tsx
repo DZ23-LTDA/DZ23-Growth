@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
@@ -26,6 +27,7 @@ export interface OpenManualReceiptPanelProps {
  * novo no estoque). Se for outra compra, quem aprova compras registra com o motivo e a entrada pela nota segue.
  */
 export function OpenManualReceiptPanel({ receivedDocumentId, info, onLinked, onDismissed }: OpenManualReceiptPanelProps) {
+  const companyZone = useCompanyZone();
   const link = useLinkReceiptNote();
   const dismiss = useDismissReceiptNote();
   // JUNCAO-O11 (triagem O10, T11): um guardião só, criado uma vez (antes `useRef(criar())` criava e descartava um a cada render).
@@ -55,7 +57,7 @@ export function OpenManualReceiptPanel({ receivedDocumentId, info, onLinked, onD
           {info.openReceipts.map((receipt) => (
             <li key={receipt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-2">
               <span>
-                {`Recebido em ${formatDateBR(receipt.confirmedAt)}`}
+                {`Recebido em ${formatDateBR(receipt.confirmedAt, companyZone)}`}
                 {receipt.totalCostCents !== undefined ? ` · ${formatCents(receipt.totalCostCents)}` : ""}
                 {receipt.purchaseOrderId ? " · com pedido" : " · sem pedido"}
               </span>

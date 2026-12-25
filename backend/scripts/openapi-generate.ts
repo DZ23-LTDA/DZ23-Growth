@@ -339,6 +339,7 @@ function placeholderEnv(): NodeJS.ProcessEnv {
     BUILD_SHA: 'placeholder-build-sha',
     CORS_ORIGIN: 'https://app.dz23.com.br',
     RATE_LIMIT_MAX: '300',
+    RATE_LIMIT_SESSION_MAX: '1200',
     RATE_LIMIT_WINDOW: '1 minute',
     METRICS_ENABLED: 'true',
     TRACING_ENABLED: 'false',

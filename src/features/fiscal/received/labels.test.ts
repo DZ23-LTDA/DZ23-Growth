@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { availableActions, deadlineView, todayCivil } from "./labels";
+import { availableActions, deadlineView } from "./labels";
 import { makeReceived } from "./received-test-support";
 
 describe("prazo da manifestação (F4-I4)", () => {
@@ -32,10 +32,6 @@ describe("prazo da manifestação (F4-I4)", () => {
     expect(deadlineView("2026-02-29", "2026-02-28")).toBeNull();
   });
 
-  it("a data civil de hoje vem do fuso de São Paulo, não do relógio da máquina", () => {
-    expect(todayCivil(new Date("2026-12-10T01:30:00.000Z"))).toBe("2026-12-09");
-    expect(todayCivil(new Date("2026-12-10T15:00:00.000Z"))).toBe("2026-12-10");
-  });
 });
 
 describe("ações que a nota recebida aceita (F4-I4)", () => {

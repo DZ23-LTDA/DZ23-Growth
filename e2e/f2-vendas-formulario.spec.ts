@@ -36,7 +36,7 @@ const LISTA_ID = "33333333-3333-4333-8333-333333333333";
 interface SalesState {
   documentPosts: Array<Record<string, unknown>>;
   contractPosts: Array<Record<string, unknown>>;
-  activations: string[];
+  activations: Array<{ path: string; body: unknown }>;
   unitPriceQueries: string[];
   /** Responde 409 de crédito no 1º POST de venda sem override. */
   creditLimit: boolean;
@@ -74,7 +74,7 @@ async function mockSales(page: Page, state: SalesState) {
     }
     if (path === "/api/price-lists") return fulfill(route, 200, { items: [{ id: LISTA_ID, name: "Atacado", active: true }] });
     if (path === "/api/salespeople") return fulfill(route, 200, { items: [{ id: "vend-1", name: "Joana Vendas", active: true }] });
-    if (path === "/api/sales/settings") return fulfill(route, 200, { settings: { maxDiscountBp: 1000, defaultValidityDays: 15, defaultInstallments: 1, defaultIntervalDays: 30 } });
+    if (path === "/api/sales/rules") return fulfill(route, 200, { rules: { maxDiscountBp: 1000, defaultValidityDays: 15 } });
     if (path === "/api/finance-categories" || path === "/api/finance-cost-centers") return fulfill(route, 200, { items: [], total: 0, page: 1, pageSize: 100 });
     if (path === "/api/sales/documents" && method === "POST") {
       const body = request.postDataJSON() as Record<string, unknown>;
@@ -90,16 +90,16 @@ async function mockSales(page: Page, state: SalesState) {
         id: "doc-e2e-1", kind: body.kind, number: 41, status: body.kind === "orcamento" ? "rascunho" : "confirmada", partyId: body.partyId,
         issueDate: body.issueDate, items: [], discount: { type: "valor", value: 0 }, freightCents: 0, otherCostsCents: 0,
         totals: { itemsCents: 3000, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 3000 }, installments: body.installments,
-        origin: "manual", ownerId: "dono-a", isDemo: false, createdAt: "", updatedAt: "",
+        origin: "manual", ownerId: "dono-a", isDemo: false, createdAt: "", updatedAt: "", version: "doc-v1",
       });
     }
     if (path === "/api/sales/contracts" && method === "POST") {
       state.contractPosts.push(request.postDataJSON() as Record<string, unknown>);
-      return fulfill(route, 201, { id: "contrato-e2e-1", number: 5, status: "rascunho" });
+      return fulfill(route, 201, { id: "contrato-e2e-1", number: 5, status: "rascunho", version: "contrato-v1" });
     }
     if (/^\/api\/sales\/contracts\/[^/]+\/activate$/u.test(path)) {
-      state.activations.push(path);
-      return fulfill(route, 200, { id: "contrato-e2e-1", number: 5, status: "ativo" });
+      state.activations.push({ path, body: request.postDataJSON() });
+      return fulfill(route, 200, { id: "contrato-e2e-1", number: 5, status: "ativo", version: "contrato-v2" });
     }
     return route.fallback();
   });
@@ -212,7 +212,7 @@ test.describe("F2-G3 formulário único de vendas (API simulada)", () => {
       adjustment: null,
     });
     expect(String(state.contractPosts[0]?.idempotencyKey)).toMatch(/^contrato_/u);
-    expect(state.activations).toEqual(["/api/sales/contracts/contrato-e2e-1/activate"]);
+    expect(state.activations).toEqual([{ path: "/api/sales/contracts/contrato-e2e-1/activate", body: { version: "contrato-v1" } }]);
     expect(state.documentPosts).toHaveLength(0);
     expect(external).toEqual([]);
   });

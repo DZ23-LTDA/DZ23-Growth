@@ -8,13 +8,17 @@
  * Só orçamento aberto (rascunho, enviado, aprovado) e pedido aberto são editáveis no servidor; venda
  * confirmada responde 409 SALE_LOCKED, e a tela nem oferece "Editar" (ver `documentActions`).
  */
+import type { ChangedRow } from "@/components/ds/ChangedMeanwhile";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 import type { SalesDocumentPatch } from "./api";
 import {
   automaticInstallments,
+  brl,
   centsToInput,
+  computeFormTotals,
+  dateBr,
   emptySalesForm,
   installmentLinesFrom,
   quantityToInput,
@@ -116,4 +120,47 @@ export function toSalesPatchBody(values: SalesFormValues, totals: FormTotals, op
     otherCostsCents: body.otherCostsCents ?? 0,
     installments: body.installments ?? [],
   };
+}
+
+/** Itens, desconto, frete, outros custos e parcelas dependem um do outro (o total fecha as parcelas): mudou um, vão todos. */
+const VALUE_FIELDS = ["items", "discount", "freightCents", "otherCostsCents", "installments"] as const;
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * FIX-REV-E: só o que a pessoa mudou desde que abriu a tela. O que ela não mexeu não vai: não devolve o valor antigo de outra pessoa
+ * nem derruba a aprovação do cliente por uma parcela que a tela preencheu sozinha. Nada mudou → vai só a observação, igual.
+ */
+export function changedSalesPatch(values: SalesFormValues, totals: FormTotals, opened: SalesFormValues, options: { defaultValidityDays?: number; isQuote: boolean }): SalesDocumentPatch {
+  const typed = toSalesPatchBody(values, totals, options);
+  const before = toSalesPatchBody(opened, computeFormTotals(opened), options);
+  const keys = (Object.keys(typed) as Array<keyof SalesDocumentPatch>).filter((key) => !same(typed[key], before[key]));
+  const sent = new Set<keyof SalesDocumentPatch>(keys.length > 0 ? keys : ["notes"]);
+  if (VALUE_FIELDS.some((key) => sent.has(key))) VALUE_FIELDS.forEach((key) => sent.add(key));
+  return Object.fromEntries(Object.entries(typed).filter(([key]) => sent.has(key as keyof SalesDocumentPatch))) as SalesDocumentPatch;
+}
+
+/** O que vai mudar no documento de AGORA se a pessoa salvar o que digitou (só os campos que ela mexeu). */
+export function salesDifferences(current: SalesDocument, currentPartyName: string, values: SalesFormValues, totals: FormTotals, patch: SalesDocumentPatch): ChangedRow[] {
+  const rows: ChangedRow[] = [];
+  const add = (key: keyof SalesDocumentPatch, label: string, now: string, typed: string) => {
+    if (key in patch && now !== typed) rows.push({ label, now, typed });
+  };
+  const items = (list: ReadonlyArray<{ description: string; quantity: string; unitPriceCents: number; discountCents?: number }>) => list
+    .map((item) => `${quantityToInput(item.quantity)} × ${item.description} a ${brl(item.unitPriceCents)}${item.discountCents ? ` − ${brl(item.discountCents)}` : ""}`).join("; ") || "nenhum";
+  const installments = (list: ReadonlyArray<{ dueDate: string; amountCents: number }>) => list.map((row) => `${dateBr(row.dueDate)} ${brl(row.amountCents)}`).join("; ") || "nenhuma";
+  const day = (value: string | null | undefined) => (value ? dateBr(value) : "em branco");
+  const text = (value: string | null | undefined) => value?.trim() || "em branco";
+  if ("partyId" in patch && patch.partyId !== current.partyId) rows.push({ label: "Cliente", now: currentPartyName, typed: values.partyName });
+  add("items", "Total", brl(current.totals.totalCents), brl(totals.totals.totalCents));
+  add("items", "Itens", items(current.items), items((patch.items ?? []).map((item) => ({ ...item, description: item.description ?? "item", unitPriceCents: item.unitPriceCents ?? 0 }))));
+  add("discount", "Desconto", brl(current.totals.discountCents), brl(totals.totals.discountCents));
+  add("freightCents", "Frete", brl(current.freightCents), brl(patch.freightCents ?? 0));
+  add("otherCostsCents", "Outros custos", brl(current.otherCostsCents), brl(patch.otherCostsCents ?? 0));
+  add("installments", "Parcelas", installments([...current.installments].sort((a, b) => a.number - b.number)), installments(patch.installments ?? []));
+  add("issueDate", "Data", day(current.issueDate), day(patch.issueDate));
+  add("validUntil", "Validade", day(current.validUntil), day(patch.validUntil));
+  add("notes", "Observações", text(current.notes), text(patch.notes));
+  add("internalNotes", "Observações internas", text(current.internalNotes), text(patch.internalNotes));
+  return rows;
 }

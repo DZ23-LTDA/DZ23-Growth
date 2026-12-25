@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { businessDateOf } from '../../../shared/src/business-date.js';
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { posSaleToCommissionInput, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
 import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
@@ -10,9 +11,10 @@ import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { PartiesRepositoryError } from '../parties/parties.types.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
-import { SalesService, idempotentSalesId, postgresSalesLookups, postgresSalesStore, todayInBrazil } from '../sales/sales.service.js';
+import { SalesService, postgresSalesLookups, postgresSalesStore, salesTimeZoneOf } from '../sales/sales.service.js';
 import { DrizzlePosCatalogPort } from './pos-catalog.port.js';
 import { withPosLedgerReceivables } from './pos-ledger-receivables.js';
+import { POS_SYSTEM_ACTOR, posMirrorSaleId } from './pos-mirror-id.js';
 
 import type { PosSalespersonWarning } from '../commissions/pos-commission.bridge.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -43,7 +45,7 @@ import type { PosSale, PosScope } from './pos.types.js';
  *   espelho grava centavos inteiros (`posSaleToCommissionInput`). O estoque do espelho é a porta real da F5-B8, que ignora a
  *   origem `pdv` (o PDV já baixou pelo razão): nenhum segundo movimento.
  */
-export const POS_SYSTEM_ACTOR = 'sistema:pdv';
+export { POS_SYSTEM_ACTOR, posMirrorSaleId };
 const CONSUMER_NAME = 'Consumidor final';
 
 export type PosSalesBridgeSkip = 'venda_cancelada' | 'item_fora_do_catalogo';
@@ -77,13 +79,8 @@ export interface PosSalesBridgeOptions<Tx> {
   salespeople: PosSalespeopleReader;
   consumers: PosConsumerParties;
   catalog: PosCatalogPort<never>;
-  today?: () => string;
 }
 
-/** Id do documento espelho da venda do PDV: o mesmo para qualquer operador e repetição. */
-export function posMirrorSaleId(scope: Scope, posSaleId: string): string {
-  return idempotentSalesId(scope, POS_SYSTEM_ACTOR, 'confirmed', `pdv-venda:${posSaleId}`);
-}
 
 /** Id fixo do "Consumidor final" da empresa. */
 export function posConsumerPartyId(scope: Scope): string {
@@ -114,17 +111,14 @@ class PosRecordedReceivablesPort<Tx> implements ReceivablesPort<Tx> {
 
 export class PosSalesBridge<Tx = unknown> {
   private readonly service: SalesService<Tx>;
-  private readonly today: () => string;
 
   constructor(private readonly options: PosSalesBridgeOptions<Tx>) {
-    this.today = options.today ?? (() => todayInBrazil());
     this.service = new SalesService<Tx>({
       store: options.store,
       lookups: options.lookups,
       receivables: new PosRecordedReceivablesPort(options.receivables),
       commissions: options.commissions,
       inventory: options.inventory ?? new NoopInventoryPort<Tx>(),
-      today: this.today,
     });
   }
 
@@ -158,7 +152,8 @@ export class PosSalesBridge<Tx = unknown> {
     const command = posSaleToCommissionInput(sale, {
       partyId,
       salespersonId: match.salesperson?.id,
-      issueDate: saleDate(sale.createdAt) ?? this.today(),
+      // FUSO-EMPRESA: o dia da venda é o da empresa, o mesmo do relatório do caixa: o gravado na venda (FIX-F6-RISCO). Sem ele (memória), calcula.
+      issueDate: sale.businessDate ?? businessDateOf(soldAt(sale), await salesTimeZoneOf(this.options.store, scope)),
       sellables,
     });
     const context = this.context(scope, input.audit);
@@ -219,10 +214,10 @@ export class PosSalesBridge<Tx = unknown> {
   }
 }
 
-/** Data da venda (AAAA-MM-DD) em Brasília. */
-function saleDate(createdAt: string): string | null {
-  const parsed = new Date(createdAt);
-  return Number.isNaN(parsed.getTime()) ? null : todayInBrazil(parsed);
+/** O instante da venda; texto ilegível (nunca vem do banco): agora. */
+function soldAt(sale: PosSale): Date {
+  const parsed = new Date(sale.createdAt);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
 /** Postgres: "Consumidor final" criado como cliente (pessoa física, sem documento), com trilha na mesma transação. */

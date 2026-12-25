@@ -1,16 +1,19 @@
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
+import { effectiveMembershipRole } from '../membership/context/effective-role.js';
+import { canManageMembers } from '../membership/policies/member-management-policy.js';
 import { PostgresDemoDataRepository } from '../onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../onboarding-missions/demo-data.service.js';
 import { PostgresMissionsRepository } from '../onboarding-missions/missions.repository.js';
 import { OnboardingMissionsService } from '../onboarding-missions/missions.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { MISSION_ACCESS, MISSION_IDS } from '../../../shared/src/onboarding-missions.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditEvent, AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DemoDataRepository, DemoWrittenHook } from '../onboarding-missions/demo-data.service.js';
-import type { MissionsRepository } from '../onboarding-missions/missions.service.js';
+import type { GrantedMissions, MissionsRepository } from '../onboarding-missions/missions.service.js';
 
 export type OnboardingMissionsPluginDependencies = {
   /** Serviço pronto (testes). Sem ele, monta com o repositório abaixo (ou o do Postgres). */
@@ -32,6 +35,7 @@ export type OnboardingMissionsPluginDependencies = {
  * Vale só a empresa da sessão (`?companyId` de outra: 403). Ler exige `workspace:data:read`
  * (todo membro vê o próprio Início); dispensar e restaurar mudam um estado da empresa e exigem
  * `settings.edit` no perfil de acesso (F1-FIX4 item 4; antes bastava `workspace:data:write`).
+ * J2-D14: cada missão só sai (e só conta) para quem pode fazê-la (`MISSION_ACCESS` declara o acesso de todas).
  *
  * F1-F3: dados de demonstração rotulados (`data.__demo = true` + `data.__demoBatchId`).
  *   GET    /api/demo-data   → { loaded, records, canManage }   (workspace:data:read)
@@ -64,7 +68,7 @@ export async function registerOnboardingMissionsRoutes(
     },
   }, async (request) => {
     const scope = missionScope(request, 'workspace:data:read');
-    return successResponse(await service.list(scope), request.id);
+    return successResponse(await service.list(scope, await grantedMissions(request)), request.id);
   });
 
   for (const operation of ['dismiss', 'restore'] as const) {
@@ -84,7 +88,8 @@ export async function registerOnboardingMissionsRoutes(
       await requireAccess(request, { resource: 'settings', action: 'edit' });
       const id = missionIdParam(request);
       const input = { ...scope, actorId: actor.id };
-      const response = operation === 'dismiss' ? await service.dismiss(input, id) : await service.restore(input, id);
+      const granted = await grantedMissions(request);
+      const response = operation === 'dismiss' ? await service.dismiss(input, id, granted) : await service.restore(input, id, granted);
       await audit()?.record(request, {
         action: `mission.${operation}`,
         resource: 'onboarding',
@@ -158,6 +163,29 @@ async function canManageDemo(request: FastifyRequest): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** O mesmo papel que convidar pessoas e conectar o WhatsApp exigem: dono ou administrador, do inquilino ou da empresa. */
+function isCompanyAdmin(request: FastifyRequest): boolean {
+  const membership = request.membershipContext;
+  return membership !== undefined && canManageMembers(effectiveMembershipRole(membership.tenantRole, membership.companyRole)).allowed;
+}
+
+/** J2-D14: missões que a pessoa da sessão pode fazer (vê a tela de destino e tem a ação). Sem decisão de acesso, nenhuma (falha fechada). */
+async function grantedMissions(request: FastifyRequest): Promise<GrantedMissions> {
+  const granted = new Set<(typeof MISSION_IDS)[number]>();
+  for (const id of MISSION_IDS) {
+    const { resource, action, adminOnly } = MISSION_ACCESS[id];
+    if (adminOnly && !isCompanyAdmin(request)) continue;
+    try {
+      await requireAccess(request, { resource, action: 'view' });
+      await requireAccess(request, { resource, action });
+      granted.add(id);
+    } catch {
+      // Sem o acesso (ou sem conseguir decidir), a missão fica de fora.
+    }
+  }
+  return granted;
 }
 
 /**

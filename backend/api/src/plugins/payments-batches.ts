@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { versionSchema } from '../database/row-version.js';
 import { transactionalFinanceAuditWriter } from '../finance/pos-finance-ledger.service.js';
 import {
   BATCH_PAYMENT_METHODS,
@@ -95,6 +96,7 @@ const cancelScheduledBody = z.object({ reason: z.string().trim().min(3).max(500)
 const resolveBody = z.object({ outcome: z.enum(['pago', 'nao_pago']), providerPaymentId: z.string().trim().min(1).max(255).optional(), reason: z.string().trim().min(3).max(500) }).strict();
 const policiesBody = z.object({
   policies: z.array(z.object({ minCents: z.number().int().min(0), maxCents: z.number().int().min(0).nullable(), requiredApprovals: z.number().int().min(1).max(3) }).strict()).min(1).max(10),
+  version: versionSchema('das alçadas').optional(),
 }).strict();
 const emptyBody = z.object({}).strict().optional();
 const listQuery = z.object({
@@ -133,7 +135,7 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const E404 = errorEnvelope(404, ['PAYMENT_BATCH_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND', 'PAYMENT_BATCH_ITEM_NOT_FOUND'], 'Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil');
 const E409 = errorEnvelope(409, ['PAYMENT_BATCH_INSTALLMENT_NOT_PAYABLE', 'PAYMENT_BATCH_INSTALLMENT_IN_OTHER_BATCH', 'PAYMENT_BATCH_NOT_EDITABLE', 'PAYMENT_BATCH_NOT_SUBMITTABLE',
   'PAYMENT_BATCH_NOT_AWAITING_APPROVAL', 'PAYMENT_APPROVAL_DUPLICATE', 'PAYMENT_APPROVAL_STALE', 'PAYMENT_BATCH_NOT_APPROVED', 'PAYMENT_BATCH_BOLETO_OVERDUE',
-  'PAYMENT_BATCH_NEEDS_REVIEW', 'PAYMENT_BATCH_NOT_CANCELLABLE', 'PAYMENT_BATCH_ITEM_NOT_IN_REVIEW', 'PAYMENT_BATCH_CONFLICT', 'PAYMENT_BATCH_ITEM_NOT_CANCELLABLE',
+  'PAYMENT_BATCH_NEEDS_REVIEW', 'PAYMENT_BATCH_NOT_CANCELLABLE', 'PAYMENT_BATCH_ITEM_NOT_IN_REVIEW', 'PAYMENT_BATCH_CONFLICT', 'APPROVAL_POLICY_CHANGED', 'PAYMENT_BATCH_ITEM_NOT_CANCELLABLE',
   'PAYMENT_PARTNER_CANCEL_REFUSED', 'PAYMENT_BATCH_ITEM_CHANGED'], 'Situação do lote não permite');
 const E502 = errorEnvelope(502, ['PAYMENT_PARTNER_CANCEL_UNCONFIRMED'], 'O parceiro não confirmou o cancelamento (nada mudou no DZ23)');
 const E422 = errorEnvelope(422, ['PAYMENT_BATCH_INPUT_INVALID', 'PAYMENT_BATCH_ITEMS_INVALID', 'PAYMENT_BATCH_ACCOUNT_INVALID', 'IDEMPOTENCY_KEY_REUSED', 'APPROVAL_POLICY_INVALID'],
@@ -175,7 +177,7 @@ const schemas = {
       + 'Exige payment_batches: criar (não exige finance_setup).', response: read },
   getPolicies: { tags, security, summary: 'Alçadas de aprovação do pagamento em lote', description: 'Sem faixa cadastrada: o padrão (até R$ 5.000,00 → 1; acima → 2). Exige finance_setup: ver.', response: read },
   putPolicies: { tags, security, summary: 'Troca as alçadas (faixas de R$ 0,00 ao infinito, sem sobreposição; 1 a 3 aprovações)',
-    description: 'Corpo { policies: [{ minCents, maxCents|null, requiredApprovals }] }. Exige finance_setup: editar.', response: { ...write, 200: ok('{ policies, isDefault }') } },
+    description: 'Corpo { policies: [{ minCents, maxCents|null, requiredApprovals }], version? }. Troca o conjunto inteiro; version é o campo version da leitura: se as faixas mudaram desde então, 409 APPROVAL_POLICY_CHANGED (details.changedBy e details.current) e nada é gravado. Exige finance_setup: editar.', response: { ...write, 200: ok('{ policies, isDefault, version }') } },
 } as const;
 
 /* ------------------------------------------------------------------------------------------------
@@ -407,6 +409,6 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
   app.put('/api/finance/approval-policies', { schema: schemas.putPolicies, config, preValidation: accessFirst('finance_setup', 'edit', 'workspace:data:write') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = policiesBody.parse(request.body);
-    return successResponse(await guarded(async () => service.putPolicies(await contextOf(request, session), body.policies)), request.id);
+    return successResponse(await guarded(async () => service.putPolicies(await contextOf(request, session), body.policies, body.version)), request.id);
   });
 }

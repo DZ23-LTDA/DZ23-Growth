@@ -2,6 +2,7 @@ import { Download, FilePlus2, ShieldOff } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
@@ -40,6 +41,7 @@ function downloadJson(data: unknown, fileName: string): void {
  * Cada ação aparece só para quem tem a ação em `privacy_requests` (o servidor confere de novo).
  */
 export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canView = can("privacy_requests", "view");
   const canCreate = can("privacy_requests", "create");
@@ -117,7 +119,7 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
                     <span className="font-medium tabular-nums text-foreground">{request.protocol}</span>
                     <span className="text-muted-foreground">{STATUS_LABELS[request.status]}</span>
                   </div>
-                  <p className="text-foreground">{TYPE_LABELS[request.type]} · aberto em {formatDateBR(request.openedAt)}</p>
+                  <p className="text-foreground">{TYPE_LABELS[request.type]} · aberto em {formatDateBR(request.openedAt, companyZone)}</p>
                   <p><DueStatus request={request} /></p>
                   {request.response ? <p className="break-words text-muted-foreground">Resposta: {request.response}</p> : null}
                   {canApprove && open ? (

@@ -94,12 +94,6 @@ export const invalidKeys = (keys: readonly string[], model: FiscalDocumentModel)
 /** CPF e documentos: só dígitos, para comparar sem máscara. */
 export const digitsOnly = (value: string): string => value.replace(/\D/gu, "");
 
-/** Data de hoje no fuso de Brasília (AAAA-MM-DD), para o padrão do campo de data. Só sugere: quem confere é o servidor. */
-export function todayBr(now: Date = new Date()): string {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map((part) => [part.type, part.value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
-
 /** Origem de uma regra de imposto como o servidor a descreveu: "Aguardando o ato oficial" quando não há ato; só texto. */
 export function sourceText(rule: { source: RuleSource }): string {
   const { source } = rule;

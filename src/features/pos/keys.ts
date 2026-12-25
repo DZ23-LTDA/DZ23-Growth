@@ -13,6 +13,7 @@ export const posKeys = {
   shift: (companyId: string, shiftId: string) => ["pos", companyId, "shift", "detail", shiftId] as const,
   history: (companyId: string, shiftId: string) => ["pos", companyId, "shift", "history", shiftId] as const,
   sales: (companyId: string, shiftId: string) => ["pos", companyId, "sales", shiftId] as const,
+  receipt: (companyId: string, sourceId: string) => ["pos", companyId, "receipt", sourceId] as const,
   tefConnection: (companyId: string) => ["pos", companyId, "tef", "connection"] as const,
   tefApproved: (companyId: string, shiftId: string) => ["pos", companyId, "tef", "approved", shiftId] as const,
   tefSummary: (companyId: string, shiftId: string) => ["pos", companyId, "tef", "summary", shiftId] as const,

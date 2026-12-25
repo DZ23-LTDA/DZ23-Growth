@@ -190,6 +190,11 @@ function PreviewSection({ preview, productName, unitOf, reason, onReason, canCon
           {preview.finance.estimatedSupplierCreditCents !== undefined && preview.finance.estimatedSupplierCreditCents > 0 ? <DetailRow label="Crédito com o fornecedor">{<span>{formatCents(preview.finance.estimatedSupplierCreditCents)}<EstimatedTag /></span>}</DetailRow> : null}
         </dl>
       ) : <p className="text-xs text-muted-foreground">O seu perfil não vê custos: o estoque sai normalmente.</p>}
+      {preview.finance.notices?.length ? (
+        <div role="note" aria-label="Conta do fornecedor" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+          {preview.finance.notices.map((notice) => <p key={notice.kind}>{notice.message}</p>)}
+        </div>
+      ) : null}
       {!preview.finance.financeWired ? <p className="text-xs text-muted-foreground">O financeiro não está ligado a esta devolução: nada será lançado na conta a pagar.</p> : null}
       <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">{preview.fiscalNote.message}</p>
       <Field label="Motivo da devolução (opcional)"><Textarea value={reason} maxLength={500} onChange={(event) => onReason(event.target.value)} /></Field>

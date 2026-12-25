@@ -9,6 +9,7 @@ import {
   ADDED_IN_F5J2FIX,
   presetGrantCountsAtF5A1,
   presetGrantCountsWithin,
+  presetGrantRowsBeforeF6,
   presetGrantRowsWithin,
 } from './helpers/access-matrix-history.js';
 import { F5_DOWN_GUARD, F5_DOWN_MARKER } from './helpers/f5-down-transacao.js';
@@ -127,7 +128,8 @@ describe(`migração ${name}`, () => {
   it('a matriz da função é igual a PRESET_PROFILES atual; o resto do corpo é o da F5-A1 sem tirar nem pôr', () => {
     const fn = functionOf(sql);
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(ACCESS_RESOURCES));
+    // F6-A1: a 20261221000100 trocou reports do financeiro e do contador depois; a 001300 (imutável) grava a de antes.
+    expect(grantRows(values)).toEqual(presetGrantRowsBeforeF6(ACCESS_RESOURCES));
     const names = [...block(fn, 'FROM (VALUES', ') AS preset(preset_key, name)').matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
     expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     // Tirando as três linhas novas, o corpo é exatamente o da 20261213000100 (a do estoquista é a última do VALUES: a

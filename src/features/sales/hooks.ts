@@ -1,6 +1,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { useAccess } from "@/features/access/useAccess";
 import { useCatalogCompanyId } from "@/features/catalog/hooks";
 import { keepWithinCompany } from "@/features/keep-within-company";
 import { getParty } from "@/features/parties/api";
@@ -34,6 +35,7 @@ import {
   setQuoteStatus,
   shareQuote,
   updateSalesDocument,
+  type AdjustmentVersions,
   type ContractBody,
   type ContractStatus,
   type ConvertInput,
@@ -48,9 +50,22 @@ export const useSalesCompanyId = useCatalogCompanyId;
 
 const LOOKUP_STALE_MS = 60_000;
 
+/** O que o perfil deixa pedir (as mesmas permissões das rotas): sem a permissão, o pedido nem sai e a tela explica. */
+export function useSalesLookupAccess() {
+  const { can } = useAccess();
+  return {
+    rules: can("sales"),
+    customers: can("customers"),
+    /** `GET /api/parties/:id` decide pelos papéis da pessoa: basta ver clientes ou fornecedores. */
+    partyNames: can("customers") || can("suppliers"),
+    financeSetup: can("finance_receivables") || can("finance_payables") || can("finance_setup"),
+  };
+}
+
 export function useSalesSettings() {
+  const { rules } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
-  return useQuery({ queryKey: salesKeys.settings(companyId), queryFn: getSalesSettings, staleTime: LOOKUP_STALE_MS });
+  return useQuery({ queryKey: salesKeys.settings(companyId), queryFn: getSalesSettings, staleTime: LOOKUP_STALE_MS, enabled: rules });
 }
 
 export function useSalespeople() {
@@ -64,23 +79,26 @@ export function usePriceLists() {
 }
 
 export function useFinanceCategories() {
+  const { financeSetup } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
-  return useQuery({ queryKey: salesKeys.financeCategories(companyId), queryFn: listFinanceCategories, staleTime: LOOKUP_STALE_MS, retry: false });
+  return useQuery({ queryKey: salesKeys.financeCategories(companyId), queryFn: listFinanceCategories, staleTime: LOOKUP_STALE_MS, retry: false, enabled: financeSetup });
 }
 
 export function useCostCenters() {
+  const { financeSetup } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
-  return useQuery({ queryKey: salesKeys.costCenters(companyId), queryFn: listCostCenters, staleTime: LOOKUP_STALE_MS, retry: false });
+  return useQuery({ queryKey: salesKeys.costCenters(companyId), queryFn: listCostCenters, staleTime: LOOKUP_STALE_MS, retry: false, enabled: financeSetup });
 }
 
-/** Busca de clientes: só com 2 caracteres ou mais. */
+/** Busca de clientes: só com 2 caracteres ou mais e para quem vê clientes. */
 export function useCustomerSearch(q: string) {
+  const { customers } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
   const term = q.trim();
   return useQuery({
     queryKey: salesKeys.customers(companyId, term),
     queryFn: () => searchCustomers(term),
-    enabled: term.length >= 2,
+    enabled: customers && term.length >= 2,
     staleTime: 30_000,
   });
 }
@@ -112,7 +130,7 @@ export function useCreateSalesDocument() {
 
 export function useSendQuote() {
   const invalidate = useInvalidateSales();
-  return useMutation({ mutationFn: (id: string) => setQuoteStatus(id, "enviado"), onSuccess: () => invalidate() });
+  return useMutation({ mutationFn: (input: { id: string; version: string }) => setQuoteStatus(input.id, "enviado", input.version), onSuccess: () => invalidate() });
 }
 
 export function useCreateContract() {
@@ -125,7 +143,7 @@ export function useCreateContract() {
 
 export function useActivateContract() {
   const invalidate = useInvalidateSales();
-  return useMutation({ mutationFn: (id: string) => activateContract(id), onSuccess: () => invalidate() });
+  return useMutation({ mutationFn: (input: { id: string; version: string }) => activateContract(input.id, input.version), onSuccess: () => invalidate() });
 }
 
 export function useCreateCustomerQuick() {
@@ -162,6 +180,7 @@ export function useSalesDocument(id: string | null) {
 
 /** Nomes dos clientes da lista (a API de vendas guarda só o id). Sem nome, a tela mostra "Cliente". */
 export function usePartyNames(ids: readonly string[]): Map<string, string> {
+  const { partyNames } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
   const key = [...new Set(ids.filter(Boolean))].sort().join("|");
   const unique = useMemo(() => (key ? key.split("|") : []), [key]);
@@ -171,6 +190,7 @@ export function usePartyNames(ids: readonly string[]): Map<string, string> {
       queryFn: async () => (await getParty(id)).name,
       staleTime: 5 * 60_000,
       retry: false,
+      enabled: partyNames,
     })),
     combine: (results) => {
       const names = new Map<string, string>();
@@ -185,11 +205,12 @@ export function usePartyNames(ids: readonly string[]): Map<string, string> {
 
 /** Nome de um cliente (mesma chave de `usePartyNames`): a edição espera o nome antes de montar o formulário. */
 export function usePartyName(id: string | undefined) {
+  const { partyNames } = useSalesLookupAccess();
   const companyId = useSalesCompanyId();
   return useQuery({
     queryKey: salesKeys.partyName(companyId, id ?? ""),
     queryFn: async () => (await getParty(id!)).name,
-    enabled: Boolean(id),
+    enabled: partyNames && Boolean(id),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -206,7 +227,7 @@ export function useConvertSalesDocument() {
 }
 
 export function useInvoiceSalesOrder() {
-  return useSalesMutation((input: { id: string; idempotencyKey: string; overrideCreditLimit?: boolean }) => invoiceSalesOrder(input.id, input));
+  return useSalesMutation((input: { id: string } & Omit<ConvertInput, "to">) => invoiceSalesOrder(input.id, input));
 }
 
 export function useCancelSalesDocument() {
@@ -270,11 +291,29 @@ export function useContractAdjustments(id: string | null) {
   });
 }
 
+/** FIX-REV-E: relê o documento do servidor (nunca do cache) depois de um 409, para mostrar o que vale agora e usar a versão nova. */
+export function useReloadSalesDocument() {
+  const queryClient = useQueryClient();
+  const companyId = useSalesCompanyId();
+  return (id: string) => queryClient.fetchQuery({ queryKey: salesKeys.document(companyId, id), queryFn: () => getSalesDocument(id), staleTime: 0 });
+}
+
+/** FIX-REV-D: relê do servidor (nunca do cache) depois de um 409, para mostrar o que vale agora e usar a versão nova. */
+export function useReloadContract() {
+  const queryClient = useQueryClient();
+  const companyId = useSalesCompanyId();
+  return {
+    contract: (id: string) => queryClient.fetchQuery({ queryKey: salesKeys.contract(companyId, id), queryFn: () => getContract(id), staleTime: 0 }),
+    adjustments: (id: string) => queryClient.fetchQuery({ queryKey: salesKeys.contractAdjustments(companyId, id), queryFn: () => listContractAdjustments(id), staleTime: 0 }),
+  };
+}
+
 export function useRejectAdjustment() {
-  return useSalesMutation((input: { contractId: string; adjustmentId: string }) => rejectContractAdjustment(input.contractId, input.adjustmentId));
+  return useSalesMutation((input: { contractId: string; adjustmentId: string; versions: AdjustmentVersions }) =>
+    rejectContractAdjustment(input.contractId, input.adjustmentId, input.versions));
 }
 
 export function useEditAdjustment() {
-  return useSalesMutation((input: { contractId: string; adjustmentId: string; percentBp: number }) =>
-    editContractAdjustment(input.contractId, input.adjustmentId, input.percentBp));
+  return useSalesMutation((input: { contractId: string; adjustmentId: string; percentBp: number; versions: AdjustmentVersions }) =>
+    editContractAdjustment(input.contractId, input.adjustmentId, input.percentBp, input.versions));
 }

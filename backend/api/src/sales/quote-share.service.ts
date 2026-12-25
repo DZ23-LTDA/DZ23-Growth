@@ -1,6 +1,7 @@
 import { createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 
-import { idempotentSalesId, salesDocumentNotFound, todayInBrazil, translateSalesError } from './sales.service.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessDateOf, businessToday, zonedInstant } from '../../../shared/src/business-date.js';
+import { idempotentSalesId, salesDocumentNotFound, salesTimeZoneOf, translateSalesError } from './sales.service.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -16,7 +17,7 @@ import type { SalesScope } from './sales.types.js';
  * Segurança do link:
  *   - token = 32 bytes aleatórios (`randomBytes`, base64url, 43 caracteres). Ele só existe na resposta
  *     de criação; o banco guarda o SHA-256 (`token_hash`, único). Quem lê o banco não abre o link.
- *   - expira na validade do orçamento (fim do dia em Brasília), no máximo 60 dias; gerar de novo revoga o
+ *   - expira na validade do orçamento (fim do dia no fuso da empresa), no máximo 60 dias; gerar de novo revoga o
  *     anterior (um link ativo por orçamento); revogar é final.
  *   - token mal formado, inexistente, revogado, vencido, de orçamento convertido/expirado/em revisão ou de
  *     orçamento vencido: a MESMA resposta (`404 QUOTE_LINK_NOT_FOUND`), sem dizer o motivo.
@@ -66,6 +67,7 @@ export type QuoteShareErrorCode =
   | 'QUOTE_LINK_NOT_FOUND'
   | 'QUOTE_ALREADY_DECIDED'
   | 'QUOTE_DECISION_CLOSED'
+  | 'QUOTE_CHANGED'
   | 'QUOTE_DECISION_INVALID'
   | 'QUOTE_SHARE_NOT_ALLOWED'
   | 'QUOTE_SHARE_EXPIRED'
@@ -80,6 +82,7 @@ const ERRORS: Record<QuoteShareErrorCode, { status: number; message: string }> =
   QUOTE_LINK_NOT_FOUND: { status: 404, message: 'Este link de orçamento não está disponível. Peça um link novo para quem enviou o orçamento.' },
   QUOTE_ALREADY_DECIDED: { status: 409, message: 'Este orçamento já recebeu uma resposta. Para mudar, fale com quem enviou o orçamento.' },
   QUOTE_DECISION_CLOSED: { status: 409, message: 'Este orçamento não está mais aguardando a sua resposta (a empresa já o atualizou). Para mudar alguma coisa, fale com quem enviou o orçamento.' },
+  QUOTE_CHANGED: { status: 409, message: 'A empresa mudou este orçamento enquanto você lia. A sua resposta não foi registrada: confira os valores atuais e responda de novo.' },
   QUOTE_DECISION_INVALID: { status: 400, message: 'Escolha aprovar ou recusar e informe seu nome (de 2 a 200 caracteres); o comentário aceita até 1.000 caracteres.' },
   QUOTE_SHARE_NOT_ALLOWED: { status: 409, message: 'Só orçamento em rascunho, enviado ou aprovado pode ter link e ser enviado. Atualize a tela e veja a situação do orçamento.' },
   QUOTE_SHARE_EXPIRED: { status: 422, message: 'A validade do orçamento já passou. Altere a validade e gere o link de novo.' },
@@ -228,9 +231,13 @@ export type QuoteAuditWriter = (event: AuditEvent, transaction: DatabaseTransact
 
 export interface PublicQuoteView {
   seller: PublicQuoteSeller;
+  /** FUSO-3: fuso da empresa que vende, para o cliente ler o dia da resposta e do fim do link como a empresa lê. */
+  timeZone: string;
   customer: { name: string };
   quote: {
     number: number;
+    /** FIX-REV-E: a versão que o cliente está lendo; volta na resposta dele. */
+    version: string;
     status: SalesDocumentStatus;
     issueDate: string;
     validUntil?: string;
@@ -272,7 +279,7 @@ export type QuoteShareServiceOptions<Tx> = {
   /** Chave do HMAC do IP de quem decide. */
   ipHashKey: string | Buffer;
   now?: () => Date;
-  /** Hoje (AAAA-MM-DD, Brasília). */
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de `now` no fuso da EMPRESA. */
   today?: () => string;
 };
 
@@ -285,14 +292,14 @@ export function hashQuoteToken(token: string): string {
 }
 
 /**
- * Fim do link: fim do dia da validade do orçamento em Brasília (UTC−3, sem horário de verão desde 2019),
+ * Fim do link: fim do dia da validade do orçamento no fuso da empresa (sem ele, America/Sao_Paulo),
  * no máximo 60 dias depois de agora; sem validade, 60 dias. Validade já passada: `null`.
  */
-export function quoteLinkExpiry(validUntil: string | undefined, now: Date): Date | null {
+export function quoteLinkExpiry(validUntil: string | undefined, now: Date, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): Date | null {
   const cap = new Date(now.getTime() + QUOTE_SHARE_MAX_DAYS * DAY_MS);
   if (!validUntil) return cap;
-  const end = new Date(`${validUntil}T23:59:59.999-03:00`);
-  if (Number.isNaN(end.getTime()) || end.getTime() <= now.getTime()) return null;
+  const end = new Date(zonedInstant(validUntil, 24 * 60, timeZone).getTime() - 1);
+  if (end.getTime() <= now.getTime()) return null;
   return end.getTime() < cap.getTime() ? end : cap;
 }
 
@@ -341,11 +348,6 @@ function headerText(value: string): string {
 function brDate(iso: string): string {
   const [year, month, day] = iso.slice(0, 10).split('-');
   return `${day}/${month}/${year}`;
-}
-
-/** Data AAAA-MM-DD em Brasília de um instante. */
-function brazilDate(instant: Date): string {
-  return todayInBrazil(instant);
 }
 
 function money(cents: number): string {
@@ -412,9 +414,8 @@ export class QuoteShareService<Tx = unknown> {
   private readonly baseUrl: string;
   private readonly ipHashKey: string | Buffer;
   private readonly now: () => Date;
-  private readonly today: () => string;
 
-  constructor(options: QuoteShareServiceOptions<Tx>) {
+  constructor(private readonly options: QuoteShareServiceOptions<Tx>) {
     this.store = options.store;
     this.links = options.links;
     this.parties = options.parties;
@@ -423,7 +424,10 @@ export class QuoteShareService<Tx = unknown> {
     this.baseUrl = options.publicBaseUrl.replace(/\/+$/u, '');
     this.ipHashKey = options.ipHashKey;
     this.now = options.now ?? (() => new Date());
-    this.today = options.today ?? (() => todayInBrazil(this.now()));
+  }
+
+  private todayIn(timeZone: string): string {
+    return this.options.today?.() ?? businessToday(this.now(), timeZone);
   }
 
   /** Gera o link (revoga o anterior); rascunho vira enviado. A resposta é o único lugar onde o token aparece. */
@@ -436,8 +440,9 @@ export class QuoteShareService<Tx = unknown> {
         context.authorize(doc.ownerId, 'edit');
         if (doc.kind !== 'orcamento' || !SHAREABLE.has(doc.status)) throw new QuoteShareError('QUOTE_SHARE_NOT_ALLOWED');
         const now = this.now();
-        const expiry = quoteLinkExpiry(doc.validUntil, now);
-        if (!expiry || (doc.validUntil !== undefined && doc.validUntil < this.today())) throw new QuoteShareError('QUOTE_SHARE_EXPIRED');
+        const timeZone = await salesTimeZoneOf(this.store, scope, tx);
+        const expiry = quoteLinkExpiry(doc.validUntil, now, timeZone);
+        if (!expiry || (doc.validUntil !== undefined && doc.validUntil < this.todayIn(timeZone))) throw new QuoteShareError('QUOTE_SHARE_EXPIRED');
         const revoked = await this.links.revokeActive(tx, scope, doc.id, actorId, now);
         const token = randomBytes(32).toString('base64url');
         const link = await this.links.insert(tx, scope, { id: randomUUID(), documentId: doc.id, tokenHash: hashQuoteToken(token), expiresAt: expiry, actorId, at: now });
@@ -449,7 +454,7 @@ export class QuoteShareService<Tx = unknown> {
           action: 'sales.quote.share',
           resource: 'sales_documents',
           recordId: doc.id,
-          summary: `Orçamento nº ${doc.number}: link de aprovação gerado (vale até ${brDate(brazilDate(new Date(link.expiresAt)))})`,
+          summary: `Orçamento nº ${doc.number}: link de aprovação gerado (vale até ${brDate(businessDateOf(new Date(link.expiresAt), timeZone))})`,
           before: { status: doc.status },
           after: { status, linkId: link.id, linkExpiresAt: link.expiresAt, previousLinksRevoked: revoked },
           scope,
@@ -528,7 +533,8 @@ export class QuoteShareService<Tx = unknown> {
           throw new QuoteShareError('QUOTE_EMAIL_RATE_LIMITED', { retryAfterSeconds: (oldest + HOUR_MS - now.getTime()) / 1000 });
         }
         const url = `${this.baseUrl}${QUOTE_PUBLIC_PATH}${token}`;
-        const mail = composeEmail({ doc, seller, customerName: party?.name, url, message, linkExpiresAt: link.expiresAt });
+        const mail = composeEmail({ doc, seller, customerName: party?.name, url, message,
+          linkEndsOn: businessDateOf(new Date(link.expiresAt), await salesTimeZoneOf(this.store, scope, tx)) });
         let sent: { messageId: string };
         try {
           sent = await email.send(scope, { to, subject: mail.subject, text: mail.text, idempotencyKey: providerIdempotencyKey(scope, link.id, sendId) });
@@ -572,7 +578,8 @@ export class QuoteShareService<Tx = unknown> {
     if (!scope) throw notFound();
     const link = await this.links.findByTokenHash(scope, hash);
     const doc = link ? await this.store.repository.get(scope, link.documentId) : null;
-    if (!link || !doc || !this.usable(link, doc, now)) throw notFound();
+    const timeZone = await salesTimeZoneOf(this.store, scope);
+    if (!link || !doc || !this.usable(link, doc, now, this.todayIn(timeZone))) throw notFound();
     if (!link.viewedAt) {
       await this.run(scope, (tx) => this.links.markViewed(tx, scope, link.id, now));
     }
@@ -581,11 +588,11 @@ export class QuoteShareService<Tx = unknown> {
       this.parties.get(scope, doc.partyId),
       this.store.repository.getSettings(scope),
     ]);
-    return publicView(doc, link, seller, party?.name, settings.quoteFooter);
+    return publicView(doc, link, seller, party?.name, settings.quoteFooter, timeZone);
   }
 
   /** Decisão do cliente: muda a situação do orçamento e registra quem decidiu, numa transação só. */
-  async decide(token: string, input: { decision: QuoteDecision; name: string; comment?: string }, meta: { ip: string | undefined; audit: QuoteAuditWriter }): Promise<PublicDecisionResult> {
+  async decide(token: string, input: { decision: QuoteDecision; name: string; comment?: string; version?: string }, meta: { ip: string | undefined; audit: QuoteAuditWriter }): Promise<PublicDecisionResult> {
     const parsed = parseDecision(input);
     if (!TOKEN_PATTERN.test(token)) throw notFound();
     const hash = hashQuoteToken(token);
@@ -597,7 +604,7 @@ export class QuoteShareService<Tx = unknown> {
         const link = await this.links.findByTokenHash(scope, hash, tx, true);
         if (!link) throw notFound();
         const doc = await this.store.repository.lock(tx, scope, link.documentId);
-        if (!doc || !this.usable(link, doc, now)) throw notFound();
+        if (!doc || !this.usable(link, doc, now, this.todayIn(await salesTimeZoneOf(this.store, scope, tx)))) throw notFound();
         if (link.decidedAt) {
           if (link.decision === parsed.decision && link.decisionName === parsed.name) return decisionResult(link, doc);
           throw new QuoteShareError('QUOTE_ALREADY_DECIDED');
@@ -607,6 +614,8 @@ export class QuoteShareService<Tx = unknown> {
         // F2-FIX14: a decisão do cliente pelo link só vale para orçamento ENVIADO. Aprovado internamente
         // (ou em outra situação) não aceita aprovar nem recusar daqui — as transições internas não mudam.
         if (doc.status !== 'enviado') throw new QuoteShareError('QUOTE_DECISION_CLOSED');
+        // FIX-REV-E: o cliente responde ao valor que está na tela dele, não a outro que entrou no meio.
+        if (input.version !== undefined && input.version !== doc.version) throw new QuoteShareError('QUOTE_CHANGED');
         const actor = `cliente-link:${link.id}`;
         const reason = `Decisão do cliente pelo link: ${parsed.name}${parsed.comment ? ` — ${parsed.comment}` : ''}`.slice(0, 1000);
         const after: SalesDocument = (await this.store.repository.transition(tx, scope, doc.id, parsed.decision, actor, reason)).after;
@@ -644,10 +653,10 @@ export class QuoteShareService<Tx = unknown> {
   /* ---------------------------------------------------------------------------------------------- */
 
   /** Link aceito na página pública: não revogado, não vencido, orçamento visível e dentro da validade. */
-  private usable(link: QuoteShareLink, doc: SalesDocument, now: Date): boolean {
+  private usable(link: QuoteShareLink, doc: SalesDocument, now: Date, today: string): boolean {
     if (link.revokedAt || new Date(link.expiresAt).getTime() <= now.getTime()) return false;
     if (doc.kind !== 'orcamento' || !PUBLIC_VISIBLE.has(doc.status)) return false;
-    return doc.validUntil === undefined || doc.validUntil >= this.today();
+    return doc.validUntil === undefined || doc.validUntil >= today;
   }
 
   private tokenFromUrl(url: unknown): string | null {
@@ -697,14 +706,16 @@ function decisionResult(link: QuoteShareLink, doc: SalesDocument): PublicDecisio
   };
 }
 
-function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuoteSeller, customerName: string | undefined, footer: string | undefined): PublicQuoteView {
+function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuoteSeller, customerName: string | undefined, footer: string | undefined, timeZone: string): PublicQuoteView {
   // Tira os campos vazios (a página não recebe chave sem valor).
   const pick = <T>(value: Record<string, unknown>): T => Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined && entry !== null && entry !== '')) as T;
   return {
     seller: pick<PublicQuoteSeller>({ name: seller.name, document: seller.document, email: seller.email, phone: seller.phone, city: seller.city, state: seller.state }),
+    timeZone,
     customer: { name: customerName ?? 'Cliente' },
     quote: pick<PublicQuoteView['quote']>({
       number: doc.number,
+      version: doc.version,
       status: doc.status,
       issueDate: doc.issueDate,
       validUntil: doc.validUntil,
@@ -736,9 +747,9 @@ function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuot
   };
 }
 
-function composeEmail(input: { doc: SalesDocument; seller: PublicQuoteSeller; customerName: string | undefined; url: string; message: string | undefined; linkExpiresAt: string }): { subject: string; text: string } {
+function composeEmail(input: { doc: SalesDocument; seller: PublicQuoteSeller; customerName: string | undefined; url: string; message: string | undefined; linkEndsOn: string }): { subject: string; text: string } {
   const sellerName = headerText(input.seller.name) || 'Sua empresa';
-  const until = input.doc.validUntil ?? brazilDate(new Date(input.linkExpiresAt));
+  const until = input.doc.validUntil ?? input.linkEndsOn;
   const lines = [
     `Olá${input.customerName ? `, ${headerText(input.customerName)}` : ''}!`,
     '',

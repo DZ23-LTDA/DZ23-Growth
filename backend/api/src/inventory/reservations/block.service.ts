@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 
-import { InventoryLedgerError, saoPauloToday } from '../ledger/index.js';
+import { InventoryLedgerError } from '../ledger/index.js';
 import { balanceKeyOf, insufficientHold, positiveQtyMilli, resolveHoldTargets, UUID_PATTERN } from './hold-target.js';
 import { InventoryHoldError } from './reservation.types.js';
 
@@ -100,7 +100,7 @@ export class InventoryBlockService<Tx> {
     };
     const earlier = await this.repository.findBlockByKey(tx, scope, key);
     if (earlier) return replay(earlier);
-    const [resolved] = await resolveHoldTargets(this.repository, tx, scope, [target], { today: saoPauloToday(this.now), refuseExpired: false });
+    const [resolved] = await resolveHoldTargets(this.repository, tx, scope, [target]);
     // Depósito FOR SHARE (inativo não bloqueia) → T5.
     const location = (await this.repository.lockLocations(tx, scope, [target.locationId])).get(target.locationId);
     if (!location) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');

@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+
+import { zonedDate } from './dashboard-commercial.source.js';
+
 import type {
   DashboardInsight,
   DashboardInsightAction,
@@ -50,14 +54,14 @@ type Facts = {
  */
 export class DashboardInsightService {
   /**
-   * Successful summaries only, keyed by tenant, company and period.
+   * Successful summaries only, keyed by tenant, company, period and the exact facts the text was written from.
    *
    * Measured in production: a first-attempt success answers in ~5s, but two
    * rejected attempts before it push the request to 16-20s. The card showed an
    * unbounded skeleton for that whole time, which read as a frozen panel. The
    * numbers behind a summary move on the order of minutes, so serving the same
    * period from memory is both honest and the difference between one slow load
-   * per company and one slow load per page view.
+   * per set of figures and one slow load per page view.
    */
   private readonly cache = new Map<string, { at: number; value: DashboardInsight }>();
 
@@ -76,7 +80,11 @@ export class DashboardInsightService {
   ) {}
 
   /**
-   * Tenant, company, how long the window is, and which TTL bucket we are in.
+   * Tenant, company, how long the window is, its first and last day, which TTL bucket we are in, and a digest of the facts themselves.
+   *
+   * F7-FIX-SEG-3: sem os fatos na chave, o resumo feito com os números da dona era entregue a quem vê menos ("só os seus", conta, área sem
+   * acesso). A chave sai do mesmo conteúdo que vai para o modelo, já recortado para quem pede, e não de uma lista de permissões que ficaria
+   * para trás: recortes diferentes nunca dividem o texto. Só o resumo SHA-256 fica na chave, sem nome nem valor.
    *
    * Not the exact timestamps. The browser builds the range with `new Date()`, so
    * `to` differs by milliseconds on every request and a key containing it never
@@ -86,14 +94,19 @@ export class DashboardInsightService {
    * whole point.
    *
    * A window that shifts by seconds cannot change a summary about thirty days.
+   *
+   * F6-FIX-REV3: the first and last day do go in, in the time zone of the request: two months of the same length with
+   * the same figures (both empty, say) are still two periods, and the stored text names its own in `basedOn.period`.
    */
-  private cacheKey(summary: DashboardSummary, scope: DashboardInsightScope): string {
+  private cacheKey(summary: DashboardSummary, scope: DashboardInsightScope, facts: Facts): string {
     const spanDays = Math.max(1, Math.round(
       (Date.parse(summary.period.to) - Date.parse(summary.period.from)) / 86_400_000,
     ));
+    const [firstDay, lastDay] = [summary.period.from, summary.period.to].map((at) => zonedDate(new Date(at), summary.period.timezone));
     const bucket = Math.floor(this.now().getTime() / this.cacheTtlMs);
     // Tenant and company first: a summary must never be served to another tenant.
-    return [scope.tenantId, scope.companyId, `${spanDays}d`, bucket].join('|');
+    const seen = createHash('sha256').update(JSON.stringify([{ ...facts.payload, period: summary.period.timezone }, [...facts.factsByKey.values()]])).digest('hex');
+    return [scope.tenantId, scope.companyId, `${spanDays}d`, firstDay, lastDay, bucket, seen].join('|');
   }
 
   async generate(summary: DashboardSummary, scope: DashboardInsightScope): Promise<DashboardInsight> {
@@ -106,7 +119,7 @@ export class DashboardInsightService {
       return this.unavailable(summary, facts, 'SOFIA_LLM_UNAVAILABLE');
     }
 
-    const key = this.cacheKey(summary, scope);
+    const key = this.cacheKey(summary, scope, facts);
     const cached = this.cache.get(key);
     if (cached && this.now().getTime() - cached.at < this.cacheTtlMs) {
       return cached.value;
@@ -430,9 +443,9 @@ function collectFacts(summary: DashboardSummary): Facts {
     factsByKey.set(key, { key, label, labelOne, value, unit });
   };
   const METRIC_LABELS: Record<DashboardMetricKey, [string, string]> = {
-    contacts_created: ['contato criado', 'contatos criados'],
+    contacts_created: ['novo cliente', 'novos clientes'],
     open_deals: ['oportunidade aberta', 'oportunidades abertas'],
-    revenue_received: ['de receita recebida', 'de receita recebida'],
+    revenue_received: ['recebidos no período', 'recebidos no período'],
     receivables_open: ['em contas a receber', 'em contas a receber'],
     tasks_open: ['tarefa aberta', 'tarefas abertas'],
     automations_configured: ['automação configurada', 'automações configuradas'],
@@ -443,7 +456,7 @@ function collectFacts(summary: DashboardSummary): Facts {
     fact(metric.key, um, varios, metric.value, metric.unit === 'BRL' ? 'BRL' : 'count');
   }
   const JOURNEY_LABELS: Record<string, [string, string]> = {
-    contacts: ['novo contato', 'novos contatos'],
+    contacts: ['novo cliente', 'novos clientes'],
     conversations: ['conversa iniciada', 'conversas iniciadas'],
     opportunities: ['oportunidade', 'oportunidades'],
     proposals: ['proposta', 'propostas'],

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { successResponse } from '../core/responses.js';
 import { drizzleCreditChecksStore } from '../credit/index.js';
 import { LEDGER_PARTY_RECEIVABLE_FILTERS, createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
@@ -20,7 +22,6 @@ import {
 } from '../sales-reports/index.js';
 import { salesListScope } from '../sales/sales-access.js';
 import { DrizzleSalesRepository } from '../sales/sales.repository.js';
-import { todayInBrazil } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -49,7 +50,7 @@ export type SalesReportsPluginDependencies = {
   /** Consultas de crédito (data da última). Sem ele: Postgres. */
   creditChecks?: PartySummaryReaders['creditChecks'];
   now?: () => Date;
-  /** Hoje (AAAA-MM-DD, Brasília): período padrão do relatório. */
+  /** Dia fixo (AAAA-MM-DD) do período padrão, para teste. Sem ele: o dia de agora no fuso da EMPRESA (com `sales` em memória, America/Sao_Paulo). */
   today?: () => string;
 };
 
@@ -61,7 +62,7 @@ export type SalesReportsPluginDependencies = {
  *   GET /api/parties/:id/summary        (vendas, em aberto, vencido, orçamentos, crédito)         ver a pessoa
  *   GET /api/parties/:id/receivables    (F2-FIX7: títulos a receber da pessoa, paginados)         recebíveis livres + ver a pessoa
  *
- * Sem período: o mês corrente até hoje (Brasília). Regras em `sales-reports/`; acesso no fragmento
+ * Sem período: o mês corrente até hoje (no fuso da empresa). Regras em `sales-reports/`; acesso no fragmento
  * `f2-relatorios-vendas`. Junção: `app.ts` chama `registerSalesReportsRoutes(app, { receivables, ... })`
  * depois de `registerSalesRoutes` (usa `app.access`), com os mesmos repositórios das vendas, pessoas e
  * consultas de crédito do app (no app de teste, os em memória).
@@ -70,7 +71,8 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
   if (!dependencies?.receivables) throw new Error('SALES_REPORTS_RECEIVABLES_REQUIRED');
   const parties = dependencies.parties ?? new DrizzlePartiesRepository(app.database);
   const sales = dependencies.sales ?? new DrizzleSalesRepository(app.database);
-  const today = dependencies.today ?? (() => todayInBrazil());
+  const today = async (scope: SalesScope): Promise<string> => dependencies.today?.() ?? businessToday(dependencies.now?.() ?? new Date(),
+    dependencies.sales ? DEFAULT_BUSINESS_TIME_ZONE : await app.database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)));
   const reports = new SalesReportService({
     sales,
     receivables: dependencies.receivables,
@@ -111,7 +113,7 @@ type RouteDependencies = {
   reports: SalesReportService;
   summaries: PartySummaryService;
   parties: NonNullable<SalesReportsPluginDependencies['parties']>;
-  today: () => string;
+  today: (scope: SalesScope) => Promise<string>;
   partyReceivables: PartyReceivablesReader;
 };
 
@@ -164,7 +166,8 @@ async function reportRequest(request: FastifyRequest, dependencies: RouteDepende
   const access = await effectiveAccess(request);
   const listScope = salesListScope(actorId, access);
   if (listScope.mode === 'denied') throw new AccessDeniedError(listScope.code, accessDeniedMessage(listScope.code, listScope.target));
-  const to = parsed.to ?? (parsed.from !== undefined && parsed.from > dependencies.today() ? parsed.from : dependencies.today());
+  const today = parsed.to ?? await dependencies.today(scope);
+  const to = parsed.to ?? (parsed.from !== undefined && parsed.from > today ? parsed.from : today);
   const from = parsed.from ?? `${to.slice(0, 7)}-01`;
   return {
     scope,

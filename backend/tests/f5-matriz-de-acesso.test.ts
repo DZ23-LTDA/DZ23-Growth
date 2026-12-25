@@ -273,11 +273,18 @@ describe('F5-H2: permissões do PDV (ADR-0008 §2.2) e recortes por perfil', () 
         expect(passes(key, route), `${key} ${route}`).toBe(false);
       }
     }
-    // Contador e somente leitura nunca escrevem na F5; a atendente só escreve na agenda (marca, remarca e cancela).
+    // Contador e somente leitura nunca escrevem na F5; a atendente escreve na agenda (marca, remarca e cancela) e, desde a
+    // FIX-PEND-89, edita as OS para agendá-las (agendar exige editar a OS e criar na agenda) — sem abrir, cancelar nem faturar.
     const writes = (key: PresetProfileKey) => profileRoutes.filter((route) => passes(key, route) && !checksOf(route).every(([, action]) => action === 'view'));
     expect(writes('contador')).toEqual([]);
     expect(writes('somente_leitura')).toEqual([]);
-    expect(writes('atendente').filter((route) => !/ \/api\/appointments(\/|$)/u.test(route))).toEqual([]);
+    const attendantWrites = writes('atendente').filter((route) => !/ \/api\/appointments(\/|$)/u.test(route));
+    expect(attendantWrites).toContain('POST /api/service-orders/:id/schedule');
+    expect(attendantWrites.filter((route) => !checksOf(route).every(([resource, action]) =>
+      (resource === 'service_orders' && (action === 'view' || action === 'edit')) || (resource === 'calendar' && action === 'create')))).toEqual([]);
+    for (const route of ['POST /api/service-orders', 'POST /api/service-orders/:id/cancel', 'POST /api/service-orders/:id/billing']) {
+      expect(passes('atendente', route), `atendente ${route}`).toBe(false);
+    }
     // O financeiro fatura a OS (aprovar) e aprova compra, sem abrir OS nem criar pedido.
     expect(passes('financeiro', 'POST /api/service-orders/:id/billing')).toBe(true);
     expect(passes('financeiro', 'POST /api/purchases/orders/:id/approve')).toBe(true);

@@ -4,6 +4,8 @@ import { useFieldControlId } from "@/components/ds/field-context";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { isForbidden } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { cn } from "@/lib/utils";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 
@@ -86,6 +88,7 @@ export interface ProductChoice {
 export function ProductPicker({ label = "Produto", value, onChange, error }: { label?: string; value: ProductChoice | null; onChange: (value: ProductChoice | null) => void; error?: string }) {
   const [text, setText] = useState("");
   const labelId = useId();
+  const { can } = useAccess();
   if (value) {
     return (
       <div role="group" aria-labelledby={labelId} className="space-y-1.5">
@@ -97,6 +100,7 @@ export function ProductPicker({ label = "Produto", value, onChange, error }: { l
       </div>
     );
   }
+  if (!can("products")) return <RestrictedField label={label} what="você não vê os produtos, então não dá para escolher um aqui" />;
   return (
     <SearchPicker
       label={label}

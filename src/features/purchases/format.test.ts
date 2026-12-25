@@ -12,16 +12,16 @@ describe("formatação de Compras (F5-F1)", () => {
   });
 
   it("data vira DD/MM/AAAA", () => {
-    expect(formatDateBR("2026-12-30")).toBe("30/12/2026");
-    expect(formatDateBR("2026-12-30T10:00:00.000Z")).toBe("30/12/2026");
-    expect(formatDateBR(null)).toBe("—");
+    expect(formatDateBR("2026-12-30", "America/Sao_Paulo")).toBe("30/12/2026");
+    expect(formatDateBR("2026-12-30T10:00:00.000Z", "America/Sao_Paulo")).toBe("30/12/2026");
+    expect(formatDateBR(null, "America/Sao_Paulo")).toBe("—");
   });
 
   it("G-10: data com hora usa o horário de Brasília (30/12 22:30 não vira 31/12)", () => {
-    expect(formatDateBR("2026-12-31T01:30:00.000Z")).toBe("30/12/2026");
-    expect(formatDateBR("2026-12-31T03:00:00.000Z")).toBe("31/12/2026");
+    expect(formatDateBR("2026-12-31T01:30:00.000Z", "America/Sao_Paulo")).toBe("30/12/2026");
+    expect(formatDateBR("2026-12-31T03:00:00.000Z", "America/Sao_Paulo")).toBe("31/12/2026");
     // Data pura não muda de dia, qualquer que seja o fuso.
-    expect(formatDateBR("2026-12-31")).toBe("31/12/2026");
+    expect(formatDateBR("2026-12-31", "America/Sao_Paulo")).toBe("31/12/2026");
   });
 
   it("P-d: percentual da parcela vira ppm e volta para o campo", () => {

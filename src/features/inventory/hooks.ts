@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { useAccess } from "@/features/access/useAccess";
 import { findCatalogProductByCode, searchCatalogProducts, useCatalogProducts, useCatalogProductSearch } from "@/features/catalog/lookups";
 import { keepWithinCompany } from "@/features/keep-within-company";
 import { useTenant } from "@/hooks/useTenant";
@@ -425,7 +426,7 @@ export function useUnitLabels(visibleUnitIds: readonly string[]): (unitId: strin
  * na lista, a quantidade aparece sem unidade (nunca uma unidade inventada).
  */
 export function useProductUnits(): (productId: string) => string | undefined {
-  const products = useCatalogProducts({ type: [...STOCKED] });
+  const products = useCatalogProducts({ enabled: useAccess().can("products"), type: [...STOCKED] });
   const units = useMemo(
     () => new Map((products.data ?? []).flatMap((product) => (product.skillFields?.unidade ? [[product.id, product.skillFields.unidade] as const] : []))),
     [products.data],
@@ -435,9 +436,12 @@ export function useProductUnits(): (productId: string) => string | undefined {
 
 const STOCKED = ["produto"] as const;
 
-/** Nome do produto por id, do catálogo. Sem o produto na lista, a tela mostra "Produto" (nunca o id cru). */
+/**
+ * Nome do produto por id, do catálogo. Sem o produto na lista, a tela mostra "Produto" (nunca o id cru). FIX-J2: quem não vê
+ * produtos não pede o catálogo (o servidor responderia 403); a tela de Estoque avisa por que os nomes não aparecem.
+ */
 export function useProductNames(): (productId: string) => string {
-  const products = useCatalogProducts({ type: [...STOCKED] });
+  const products = useCatalogProducts({ enabled: useAccess().can("products"), type: [...STOCKED] });
   const names = useMemo(() => new Map((products.data ?? []).map((product) => [product.id, product.name])), [products.data]);
   return (productId) => names.get(productId) ?? "Produto";
 }
@@ -450,7 +454,7 @@ export interface ProductOption {
 
 /** Busca de produto por nome, SKU ou código de barras no servidor (para o seletor de produto). */
 export function useProductSearch(term: string) {
-  const search = useCatalogProductSearch(term, { type: [...STOCKED] });
+  const search = useCatalogProductSearch(term, { enabled: useAccess().can("products"), type: [...STOCKED] });
   const data = useMemo<ProductOption[] | undefined>(
     () => search.data?.map((product) => ({ id: product.id, label: product.name, ...(product.sku ? { detail: product.sku } : {}) })),
     [search.data],

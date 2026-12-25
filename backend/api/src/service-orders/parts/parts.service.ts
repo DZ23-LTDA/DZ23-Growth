@@ -22,7 +22,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { InventoryLedgerError, isExpired, pickFefo, saoPauloToday } from '../../inventory/ledger/index.js';
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
+import { InventoryLedgerError, isExpired, pickFefo } from '../../inventory/ledger/index.js';
 import {
   consumeEffectKey, returnEffectKey, reversalEffectKey, scopeOf, SERVICE_ORDER_RESERVATION_OWNER, SERVICE_ORDER_STOCK_ORIGIN,
 } from '../execution/execution.types.js';
@@ -52,11 +54,14 @@ type Piece = { item: ItemRow; product: LedgerProductRow; location: LedgerLocatio
 
 export class ServiceOrderParts<Tx> {
   private readonly now: () => Date;
-  private readonly today: () => string;
 
   constructor(private readonly deps: ServiceOrderExecutionDeps<Tx>) {
     this.now = deps.now ?? (() => new Date());
-    this.today = deps.today ?? (() => saoPauloToday(this.now));
+  }
+
+  /** O dia de negócio da empresa (FUSO-EMPRESA), na transação da OS e sem trava. */
+  private async todayOf(tx: Tx, ctx: ServiceOrderContext): Promise<string> {
+    return this.deps.today?.() ?? businessToday(this.now(), await businessTimeZoneOf(this.deps.reads, tx, scopeOf(ctx)));
   }
 
   /** As peças da OS com produto e depósito conferidos (depósito fora do alcance da sessão = o mesmo erro do inexistente). */
@@ -118,6 +123,7 @@ export class ServiceOrderParts<Tx> {
     let released = await this.releaseLines(tx, ctx, order, [...releaseFirst]);
     const inputs: ReserveInput[] = [];
     const taken = new Map<string, number>();
+    const today = missing.some((piece) => piece.product.tracksLots) ? await this.todayOf(tx, ctx) : '';
     for (const piece of missing) {
       const owner = (lineId: string) => ({ kind: SERVICE_ORDER_RESERVATION_OWNER, id: order.id, lineId });
       const reason = `OS ${order.number}: peça reservada para a execução`;
@@ -125,7 +131,7 @@ export class ServiceOrderParts<Tx> {
         inputs.push({ owner: owner(piece.prefix), productId: piece.product.productId, locationId: piece.location.id, lotId: null, qtyMilli: piece.item.qtyMilli, expiresAt: null, reason });
         continue;
       }
-      for (const pick of await this.lotPicks(tx, ctx, order, piece, taken)) {
+      for (const pick of await this.lotPicks(tx, ctx, order, piece, taken, today)) {
         taken.set(pick.lotId, (taken.get(pick.lotId) ?? 0) + pick.qtyMilli);
         inputs.push({ owner: owner(`${piece.prefix}:lote:${pick.lotId}`), productId: piece.product.productId,
           locationId: piece.location.id, lotId: pick.lotId, qtyMilli: pick.qtyMilli, expiresAt: null, reason });
@@ -157,14 +163,14 @@ export class ServiceOrderParts<Tx> {
   }
 
   /** FEFO da reserva por lote (a mesma regra do razão: vencido não se reserva). Leitura sem trava; a porta confere sob T5. */
-  private async lotPicks(tx: Tx, ctx: ServiceOrderContext, order: OrderRow, piece: Piece, taken: ReadonlyMap<string, number>) {
+  private async lotPicks(tx: Tx, ctx: ServiceOrderContext, order: OrderRow, piece: Piece, taken: ReadonlyMap<string, number>, today: string) {
     const balances = await this.deps.reads.lotBalances(tx, scopeOf(ctx), piece.location.id, piece.product.productId);
     const candidates = balances.filter((row) => row.lotId !== null).map((row) => ({
       lotId: row.lotId!, lotCode: row.lotCode, expiresOn: row.lotExpiresOn,
       availableQtyMilli: row.onHandMilli - row.reservedMilli - row.blockedMilli - (taken.get(row.lotId!) ?? 0),
     }));
     try {
-      return pickFefo(candidates, piece.item.qtyMilli, this.today(), { allowExpired: false });
+      return pickFefo(candidates, piece.item.qtyMilli, today, { allowExpired: false });
     } catch (error) {
       if (error instanceof InventoryLedgerError && (error.code === 'INVENTORY_INSUFFICIENT_STOCK' || error.code === 'INVENTORY_LOT_EXPIRED')) {
         throw new InventoryLedgerError(error.code, `A peça da OS ${order.number} não foi reservada: ${piece.product.name} no depósito ${piece.location.code}. ${error.message}`,
@@ -284,8 +290,9 @@ export class ServiceOrderParts<Tx> {
   /** Lotes das reservas que já venceram na data de negócio (vence hoje ainda sai). */
   private async expiredLots(tx: Tx, ctx: ServiceOrderContext, reservations: readonly LedgerReservationRow[]): Promise<Set<string>> {
     const expired = new Set<string>();
-    const today = this.today();
     const pairs = new Map(reservations.filter((reservation) => reservation.lotId !== null).map((reservation) => [`${lower(reservation.locationId)}|${lower(reservation.productId)}`, reservation]));
+    if (pairs.size === 0) return expired;
+    const today = await this.todayOf(tx, ctx);
     for (const reservation of pairs.values()) {
       for (const row of await this.deps.reads.lotBalances(tx, scopeOf(ctx), reservation.locationId, reservation.productId)) {
         if (row.lotId !== null && isExpired(row.lotExpiresOn, today)) expired.add(lower(row.lotId));

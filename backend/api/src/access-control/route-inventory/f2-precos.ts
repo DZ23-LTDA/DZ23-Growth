@@ -10,7 +10,8 @@ import type { RouteAccessFragment } from './index.js';
  *   - regras de comissão: ler com comissões: ver ("só os seus" filtra pelo vendedor ligado ao
  *     usuário + regras de todos; detalhe de regra de colega → 403 ACCESS_OWN_ONLY); gravar com
  *     comissões: aprovar;
- *   - configurações de venda e numeração: configurações: editar (ler e gravar).
+ *   - configurações de venda e numeração: configurações: editar (ler e gravar);
+ *   - regras de venda (R-F6-73): vendas: ver; só os campos que o formulário de venda e o PDF usam.
  */
 const LISTS_READ = 'F2-C3: vendas: ver OU produtos: ver (uma das duas basta).';
 const RULES_READ = 'F2-C3: com "só os seus", só as regras do vendedor ligado ao usuário e as de todos (detalhe de colega → 403 ACCESS_OWN_ONLY).';
@@ -35,6 +36,7 @@ export const pricingRouteAccess: RouteAccessFragment = {
     'PATCH /api/commission-rules/:id': deny([['commissions', 'approve']]),
     'DELETE /api/commission-rules/:id': deny([['commissions', 'approve']]),
     'GET /api/pricing/unit-price': deny([['sales', 'view'], ['products', 'view']], LISTS_READ),
+    'GET /api/sales/rules': deny([['sales', 'view']], 'R-F6-73: só desconto máximo, validade padrão e rodapé do orçamento; sem a numeração.'),
     'GET /api/sales/settings': deny([['settings', 'edit']]),
     'PUT /api/sales/settings': deny([['settings', 'edit']]),
   },

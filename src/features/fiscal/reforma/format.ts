@@ -1,5 +1,3 @@
-import { hojeLocal } from "@/lib/date-br";
-
 /**
  * F4-I6: formatos da aba Reforma. Só apresentação: alíquota em partes por milhão (ppm) vira "0,9%" por divisão inteira de
  * texto, sem multiplicar valor nenhum; CNPJ ganha máscara; datas `AAAA-MM-DD` não passam por fuso (o "hoje" é o de Brasília).
@@ -19,7 +17,7 @@ export function cnpjText(value: string): string {
   return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
 }
 
-/** Primeiro dia do mês de hoje em Brasília, `AAAA-MM-01` (o período padrão do quadro de notas). */
-export function monthStartIso(now: Date = new Date()): string {
-  return `${hojeLocal(now).slice(0, 7)}-01`;
+/** Primeiro dia do mês do dia dado (`AAAA-MM-DD` da EMPRESA, de `useBusinessDay`), `AAAA-MM-01`; sem dia, "". */
+export function monthStartOf(day: string): string {
+  return day === "" ? "" : `${day.slice(0, 7)}-01`;
 }

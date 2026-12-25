@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,67 @@ beforeEach(() => {
 });
 
 const ready = () => screen.findByRole("heading", { name: /Régua de cobrança ligada/u });
+
+describe("Régua que outra pessoa mudou no meio (FIX-REV-E)", () => {
+  const CHANGED = "A régua mudou depois que você abriu a tela. Nada foi gravado.";
+  const puts = () => server.calls.filter((c) => c.method === "PUT");
+
+  /** A pessoa muda "Para de enviar às"; no meio, outra liga o domingo e desliga a régua. */
+  async function typeAndConflict(user: ReturnType<typeof userEvent.setup>) {
+    renderSettings(<DunningPolicyEditor />);
+    await ready();
+    const fim = screen.getByLabelText("Para de enviar às");
+    await user.clear(fim);
+    await user.type(fim, "18:00");
+    server.dunning = { ...server.dunning, active: false, allowSunday: true, version: "v2" };
+    server.overrides.set("PUT /api/finance/dunning-policy", () => { throw apiError(409, "DUNNING_POLICY_CHANGED", CHANGED); });
+    await user.click(screen.getByRole("button", { name: "Salvar régua" }));
+    return screen.findByRole("list", { name: "O que está diferente" });
+  }
+
+  it("409: o digitado fica, o que ela não mexeu acompanha o de agora, e só grava com a versão nova", async () => {
+    const user = userEvent.setup();
+    const lista = await typeAndConflict(user);
+    expect(within(lista).getAllByRole("listitem")).toHaveLength(1);
+    expect(lista).toHaveTextContent("Para de enviar às. Agora: 20:00. Você digitou: 18:00.");
+    expect(screen.getByRole("alert")).toHaveTextContent(CHANGED);
+    expect(screen.getByLabelText("Para de enviar às")).toHaveValue("18:00");
+    server.overrides.clear();
+    await user.click(screen.getByRole("button", { name: "Salvar com o que eu digitei" }));
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    // A régua que a outra pessoa desligou não volta a mandar mensagem.
+    expect(puts()[1]!.body).toMatchObject({ version: "v2", active: false, allowSunday: true, quietEnd: "18:00" });
+  });
+
+  it("Ficar com o atual mostra a régua de agora, sem gravar", async () => {
+    const user = userEvent.setup();
+    await typeAndConflict(user);
+    await user.click(screen.getByRole("button", { name: "Ficar com o atual" }));
+    expect(screen.getByLabelText("Para de enviar às")).toHaveValue("20:00");
+    expect(screen.getByRole("heading", { name: /Régua de cobrança desligada/u })).toBeInTheDocument();
+    expect(puts()).toHaveLength(1);
+  });
+
+  it("releitura no meio da edição não apaga o digitado; vai a versão de quando a pessoa começou; depois de salvar, a nova", async () => {
+    const user = userEvent.setup();
+    const { client } = renderSettings(<DunningPolicyEditor />);
+    await ready();
+    const fim = screen.getByLabelText("Para de enviar às");
+    await user.clear(fim);
+    await user.type(fim, "18:00");
+    server.dunning = { ...server.dunning, version: "v2" };
+    await act(() => client.refetchQueries());
+    expect(screen.getByLabelText("Para de enviar às")).toHaveValue("18:00");
+    await user.click(screen.getByRole("button", { name: "Salvar régua" }));
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.body).toMatchObject({ version: "v1" });
+    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalled());
+    await user.click(screen.getByLabelText("Enviar também aos domingos"));
+    await user.click(screen.getByRole("button", { name: "Salvar régua" }));
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]!.body).toMatchObject({ version: "v2+", quietEnd: "18:00", allowSunday: true });
+  });
+});
 
 describe("Régua de cobrança (F3-I7)", () => {
   it("lista os passos com o dia relativo ao vencimento em palavras", async () => {

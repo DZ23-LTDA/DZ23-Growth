@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuthContext, type AuthContextValue } from "@/contexts/auth-context";
 import { TenantContext } from "@/contexts/tenant-context";
+import { financeSettingsKeys } from "@/features/finance-settings/keys";
 import { useAuthStore } from "@/stores/authStore";
 import { useInboxStore } from "@/stores/inboxStore";
 import { fakeAccess } from "@/test/access";
@@ -37,6 +38,8 @@ const fake = vi.hoisted(() => ({ situation: "loading" as "loading" | "empty" | "
  * (números de um painel) voltam o objeto zerado, como o servidor responde para uma empresa nova.
  */
 const EMPTY_OBJECTS: ReadonlyArray<readonly [RegExp, unknown]> = [
+  // F6-F1: empresa nova ou sem módulo ligado — o resumo operacional chega sem nenhum bloco.
+  [/\/api\/reports\/indicators\/operational-summary/u, { summary: { period: { from: "2026-12-01", to: "2026-12-21" }, timeZone: "America/Sao_Paulo", today: "2026-12-21", blocks: {}, restricted: [], partial: false, metrics: [], metricBases: {}, limitations: [], generatedAt: "2026-12-21T12:00:00.000Z", dataAsOf: "2026-12-21T12:00:00.000Z" } }],
   [/\/api\/inbox\/quality/u, { volume: 0, resolved: 0, slaBreaches: 0, reopened: 0, transferred: 0 }],
   // Conta nova: perfil sem o nome preenchido.
   [/\/api\/profile$/u, { name: "", email: "ana@empresa-a.test", phone: "", language: "pt-BR", timezone: "America/Sao_Paulo" }],
@@ -211,6 +214,8 @@ async function renderScreen(target: Screen, situation: Situation) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
+  // FUSO-TELAS: as telas que contam o dia leem o fuso da empresa; a empresa A do teste está em Brasília (fuso já lido, só o arranjo).
+  queryClient.setQueryData(financeSettingsKeys.timezone(tenant.company.id), { businessTimezone: "America/Sao_Paulo" });
   return render(
     h(QueryClientProvider, { client: queryClient },
       h(AuthContext.Provider, { value: auth },

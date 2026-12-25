@@ -639,6 +639,7 @@ function toSale(row: PosSaleRow, items: PosSaleItem[], payments: PosSalePayment[
     total: fromNumeric(row.total),
     payments,
     createdAt: row.createdAt.toISOString(),
+    businessDate: row.businessDate,
     status: row.status as PosSale['status'],
     ...(row.cancelReason ? { cancelReason: row.cancelReason } : {}),
     ...(row.canceledAt ? { canceledAt: row.canceledAt.toISOString() } : {}),

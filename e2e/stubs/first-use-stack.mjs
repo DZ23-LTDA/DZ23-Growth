@@ -92,6 +92,40 @@ export async function waitHttp(url, ms) {
   return false;
 }
 
+/**
+ * Configuração do backend local do primeiro uso: exemplo de desenvolvimento, origens desta máquina e segredos só desta
+ * execução (nunca impressos). A mesma para a API e para o semeador dos planos (`first-use-plans.mjs`).
+ */
+export function firstUseBackendEnv(database) {
+  return {
+    ...readExampleEnv(),
+    ...database,
+    NODE_ENV: 'development',
+    APP_PUBLIC_URL: APP_ORIGIN,
+    WEBAUTHN_ORIGIN: APP_ORIGIN,
+    WEBAUTHN_RP_ID: 'localhost',
+    CORS_ORIGIN: APP_ORIGIN,
+    API_PUBLIC_URL: API_ORIGIN,
+    API_INTERNAL_URL: API_ORIGIN,
+    AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
+    BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
+    JWT_SECRET: secret(),
+    INTERNAL_SERVICE_TOKEN: secret(),
+    SECRET_ROTATION_FINGERPRINT_KEY: secret(),
+    OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),
+    STRIPE_SECRET_KEY: `sk_test_${secret()}`,
+    STRIPE_WEBHOOK_SECRET: `whsec_${secret()}`,
+    RESEND_API_KEY: `re_test_${secret()}`,
+    // Sem cliente Google: o botão do Google carregaria script de fora da máquina.
+    GOOGLE_AUTH_CLIENT_ID: '',
+    GOOGLE_CLIENT_ID: '',
+    PATH: process.env.PATH ?? '',
+    SystemRoot: process.env.SystemRoot ?? '',
+    // CI: as URLs não levam senha; ela vem do arquivo do Postgres, como nos outros jobs.
+    ...(process.env.PGPASSFILE ? { PGPASSFILE: process.env.PGPASSFILE } : {}),
+  };
+}
+
 export async function startFirstUseStack() {
   const database = requireDatabaseEnv();
   if (!existsSync(join(backendDir, 'dist', 'api', 'src', 'main.js'))) throw new Error('backend sem build: rode `npm --prefix backend run build`');
@@ -110,38 +144,16 @@ export async function startFirstUseStack() {
   log('stubs.ready', { https: FIRST_USE_PORTS.stubHttps, http: FIRST_USE_PORTS.stubHttp });
 
   const env = {
-    ...readExampleEnv(),
-    ...database,
-    NODE_ENV: 'development',
+    ...firstUseBackendEnv(database),
     HOST: '127.0.0.1',
     PORT: String(FIRST_USE_PORTS.api),
     LOG_LEVEL: 'info',
-    APP_PUBLIC_URL: APP_ORIGIN,
-    WEBAUTHN_ORIGIN: APP_ORIGIN,
-    WEBAUTHN_RP_ID: 'localhost',
-    CORS_ORIGIN: APP_ORIGIN,
-    API_PUBLIC_URL: API_ORIGIN,
-    API_INTERNAL_URL: API_ORIGIN,
-    AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
-    BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
-    // Segredos só desta execução (nunca impressos).
-    JWT_SECRET: secret(),
-    INTERNAL_SERVICE_TOKEN: secret(),
-    SECRET_ROTATION_FINGERPRINT_KEY: secret(),
-    OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),
-    STRIPE_SECRET_KEY: `sk_test_${secret()}`,
     STRIPE_WEBHOOK_SECRET: stripeWebhookSecret,
-    RESEND_API_KEY: `re_test_${secret()}`,
-    // Sem cliente Google: o botão do Google carregaria script de fora da máquina.
-    GOOGLE_AUTH_CLIENT_ID: '',
-    GOOGLE_CLIENT_ID: '',
     // CNPJ: stub local em https, exceção que o env só aceita fora de produção e em loopback.
     CNPJ_LOOKUP_BASE_URL: `https://127.0.0.1:${FIRST_USE_PORTS.stubHttps}${CNPJ_BASE_PATH}`,
     CNPJ_LOOKUP_ALLOW_LOOPBACK: 'true',
     NODE_EXTRA_CA_CERTS: tls.certPath,
     E2E_PROVIDER_STUB_HTTPS_PORT: String(FIRST_USE_PORTS.stubHttps),
-    PATH: process.env.PATH ?? '',
-    SystemRoot: process.env.SystemRoot ?? '',
   };
 
   const backend = spawn(process.execPath, ['--import', pathToFileURL(join(here, 'backend-network-guard.mjs')).href, 'dist/api/src/main.js'], {

@@ -58,9 +58,8 @@ export function useCreatePurchasePayable() {
   });
 }
 
-/** Data local `AAAA-MM-DD`, `plusDays` dias a partir de hoje. */
-export function isoDateFromToday(plusDays = 0, base: Date = new Date()): string {
-  const date = new Date(base.getFullYear(), base.getMonth(), base.getDate() + plusDays);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+/** Dia `AAAA-MM-DD`, `plusDays` dias depois de `today` (o dia da EMPRESA, de `useBusinessDay`). Conta de calendário, sem fuso nem relógio. */
+export function isoDateFromToday(today: string, plusDays = 0): string {
+  const [year, month, day] = today.split("-").map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day! + plusDays, 12)).toISOString().slice(0, 10);
 }

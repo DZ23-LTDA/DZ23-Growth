@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
-import { InMemoryStockLedgerRepository, PostgresStockLedgerRepository, saoPauloToday } from '../inventory/ledger/index.js';
+import { InMemoryStockLedgerRepository, PostgresStockLedgerRepository } from '../inventory/ledger/index.js';
 import { EXPIRY_ALERTS_BELL_LIMIT, INVENTORY_LOT_ERROR_CODES, InMemoryLotRepository, LotService, PostgresLotRepository, inventoryLotErrorStatus } from '../inventory/lots/index.js';
 import { blindScopeFor, postgresBlindCounts, withoutFields } from './inventory-blind-count.js';
 import {
@@ -75,7 +75,7 @@ export type InventoryLotsPluginDependencies = {
   backend?: InventoryLotsBackend<unknown>;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, a correção do lote é recusada (503). */
   audit?: AuditSink;
-  /** Data de negócio de hoje (AAAA-MM-DD). Padrão: hoje em America/Sao_Paulo. */
+  /** Dia fixo (AAAA-MM-DD), para teste. Padrão: o dia de agora no fuso da empresa. */
   today?: () => string;
 };
 
@@ -186,7 +186,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     repository: backend.repository,
     transaction: (scope, work) => backend.transaction(scope, work),
     auditTransaction: (tx) => backend.auditTransaction(tx),
-    today: dependencies.today ?? (() => saoPauloToday()),
+    ...(dependencies.today ? { today: dependencies.today } : {}),
   });
 
   /** Depósitos que a pessoa enxerga (os da empresa e os das unidades dela; o dono, todos): leitura antes do serviço. */

@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 
 import { resolveInventoryTab, visibleInventoryTabs } from "./tabs";
@@ -34,6 +35,7 @@ export function InventoryView() {
   return (
     <div className="space-y-6">
       {header}
+      {can("products") ? null : <RestrictedNote what="os nomes e as unidades dos produtos não aparecem no estoque" className="text-sm" />}
       <Tabs
         value={active.id}
         onValueChange={(id) => setParams((current) => { const next = new URLSearchParams(current); next.set(TAB_PARAM, id); return next; }, { replace: true })}

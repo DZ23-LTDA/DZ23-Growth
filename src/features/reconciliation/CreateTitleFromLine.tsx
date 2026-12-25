@@ -7,10 +7,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
+import { RestrictedField } from "@/features/access/Restricted";
 
 import { errorMessage, type ReconciliationLine } from "./api";
 import { formatDateBr, formatSignedCents } from "./format";
-import { useCategoryOptions, useCreateTitleMutation, useIdempotencyKeeper } from "./hooks";
+import { useCanSeeCategories, useCategoryOptions, useCreateTitleMutation, useIdempotencyKeeper } from "./hooks";
 import { InlineError, NativeSelect } from "./fields";
 
 export interface CreateTitleFromLineProps {
@@ -29,6 +30,7 @@ export function CreateTitleFromLine({ line, open, onOpenChange, preset }: Create
   const incoming = line.amountCents > 0;
   const kind = incoming ? "receita" : "despesa";
   const categories = useCategoryOptions(open);
+  const canSeeCategories = useCanSeeCategories();
   const mutation = useCreateTitleMutation();
   const keeper = useIdempotencyKeeper("concil-titulo");
   const [description, setDescription] = useState(preset?.description ?? line.description);
@@ -82,7 +84,7 @@ export function CreateTitleFromLine({ line, open, onOpenChange, preset }: Create
       footer={
         <>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button type="submit" form={formId} disabled={mutation.isPending} aria-busy={mutation.isPending}>
+          <Button type="submit" form={formId} disabled={mutation.isPending || (!canSeeCategories && categoryId === "")} aria-busy={mutation.isPending}>
             {mutation.isPending ? "Criando…" : "Criar lançamento e conciliar"}
           </Button>
         </>
@@ -103,7 +105,7 @@ export function CreateTitleFromLine({ line, open, onOpenChange, preset }: Create
           />
         </Field>
         {touched && descriptionMissing ? <InlineError>Escreva a descrição do lançamento.</InlineError> : null}
-        <Field label="Categoria">
+        {canSeeCategories ? <Field label="Categoria">
           <NativeSelect
             value={categoryId}
             disabled={categories.isPending}
@@ -113,12 +115,12 @@ export function CreateTitleFromLine({ line, open, onOpenChange, preset }: Create
             <option value="">{categories.isPending ? "Carregando categorias…" : "Escolha a categoria"}</option>
             {options.map((category) => (<option key={category.id} value={category.id}>{category.name}</option>))}
           </NativeSelect>
-        </Field>
+        </Field> : <RestrictedField label="Categoria" what="você não vê as categorias do financeiro, e o lançamento precisa de uma" />}
         {categories.isError ? <InlineError>{errorMessage(categories.error, "Não foi possível carregar as categorias.")}</InlineError> : null}
         {categories.isSuccess && options.length === 0 ? (
           <p className="text-sm text-muted-foreground">Não há categoria de {kind} ativa. Crie uma em Configurações › Financeiro e volte aqui.</p>
         ) : null}
-        {touched && categoryMissing ? <InlineError>Escolha a categoria.</InlineError> : null}
+        {canSeeCategories && touched && categoryMissing ? <InlineError>Escolha a categoria.</InlineError> : null}
         <div className="flex items-start gap-2">
           <Checkbox id={`${formId}-lembrar`} checked={learnRule} onCheckedChange={(checked) => setLearnRule(checked === true)} />
           <div className="space-y-0.5">

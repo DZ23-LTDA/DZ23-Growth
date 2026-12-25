@@ -1,14 +1,16 @@
 import { Loader2 } from "lucide-react";
 import { useId } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
+import { timezoneOptionLabel } from "@/pages/settings/business-timezones";
 
 import { appointmentErrorInfo, timeBr, type AvailabilitySlot } from "./api";
 import { useAvailability } from "./hooks";
 
 export interface AvailabilityPickerProps {
   professionalMemberId: string;
-  /** AAAA-MM-DD (dia em Brasília). */
+  /** AAAA-MM-DD (dia no fuso do expediente do profissional). */
   date: string;
   durationMin: number;
   /** Início do horário escolhido (instante ISO) ou `null`. */
@@ -26,6 +28,7 @@ export interface AvailabilityPickerProps {
  * horário recusado saia da lista (G-32).
  */
 export function AvailabilityPicker({ professionalMemberId, date, durationMin, value, onChange, problem = null, disabled = false }: AvailabilityPickerProps) {
+  const companyZone = useCompanyZone();
   const titleId = useId();
   const ready = professionalMemberId !== "" && date !== "" && durationMin >= 5 && durationMin <= 1440;
   const availability = useAvailability(professionalMemberId, date, durationMin, ready);
@@ -72,10 +75,13 @@ export function AvailabilityPicker({ professionalMemberId, date, durationMin, va
         {!availability.data.workingHoursConfigured ? (
           <p className="text-xs text-muted-foreground">Este profissional ainda não tem expediente cadastrado: aparecem os horários livres do dia inteiro.</p>
         ) : null}
+        {availability.data.timeZone !== null && slots[0] && timeBr(slots[0].startsAt, availability.data.timeZone) !== timeBr(slots[0].startsAt, companyZone) ? (
+          <p className="text-xs text-muted-foreground">{`O expediente deste profissional está no fuso ${timezoneOptionLabel(availability.data.timeZone)}. As horas abaixo são as da empresa.`}</p>
+        ) : null}
         <ul aria-labelledby={titleId} className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {slots.map((slot) => {
             const selected = slot.startsAt === value;
-            const label = `${timeBr(slot.startsAt)} às ${timeBr(slot.endsAt)}`;
+            const label = `${timeBr(slot.startsAt, companyZone)} às ${timeBr(slot.endsAt, companyZone)}`;
             return (
               <li key={slot.startsAt}>
                 <Button

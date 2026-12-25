@@ -29,8 +29,8 @@ const order: ExportServiceOrder = {
     contentSha256: 'a'.repeat(64), signatureAttachmentId: 'anexo-2', anonymizedAt: null,
   },
   attachments: [
-    { id: 'anexo-1', kind: 'foto', mimeType: 'image/jpeg', sizeBytes: 1200, sha256: 'b'.repeat(64), createdAt: '2026-12-02T10:10:00.000Z', removedAt: null },
-    { id: 'anexo-2', kind: 'assinatura', mimeType: 'image/png', sizeBytes: 300, sha256: 'c'.repeat(64), createdAt: '2026-12-02T11:00:00.000Z', removedAt: null },
+    { id: 'anexo-1', kind: 'foto', mimeType: 'image/jpeg', sizeBytes: 1200, sha256: 'b'.repeat(64), createdAt: '2026-12-02T10:10:00.000Z', removedAt: null, purgedAt: null },
+    { id: 'anexo-2', kind: 'assinatura', mimeType: 'image/png', sizeBytes: 300, sha256: 'c'.repeat(64), createdAt: '2026-12-02T11:00:00.000Z', removedAt: null, purgedAt: null },
   ],
 };
 
@@ -50,5 +50,9 @@ describe('FIX-O11D: exportação do titular com as ordens de serviço', () => {
     expect(exported.serviceOrders).toEqual({ count: 0, items: [] });
     expect(PERSONAL_DATA_EXPORT_NOTICE).toMatch(/Ordens de serviço/u);
     expect(PERSONAL_DATA_EXPORT_NOTICE).toMatch(/fotos e do traço da assinatura/u);
+    // FIX-PEND-88: o prazo decidido (5 anos depois do fechamento da OS, mesmo depois da anonimização) e o apagamento no fim.
+    expect(PERSONAL_DATA_EXPORT_NOTICE).toMatch(/5 anos depois do fechamento da OS/u);
+    expect(PERSONAL_DATA_EXPORT_NOTICE).toMatch(/mesmo depois da anonimização/u);
+    expect(PERSONAL_DATA_EXPORT_NOTICE).not.toMatch(/prazo ainda em validação/u);
   });
 });

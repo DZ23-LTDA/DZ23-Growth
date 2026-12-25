@@ -3,21 +3,15 @@
  * `backend/shared/src/money.ts` (regra da F2: nada de float), com espaço comum depois do "R$" — o
  * NBSP do `Intl` não existe em todas as fontes do PDF.
  */
+import { formatDayOrInstant, type InstantZone } from "@/lib/instante";
 import { formatBRL } from "../../../backend/shared/src/money";
 
 export function formatMoney(cents: number): string {
   return formatBRL(cents);
 }
 
-/** "2026-12-31" → "31/12/2026"; data-hora → dia em Brasília. */
-export function formatDate(value: string | undefined): string {
-  if (!value) return "—";
-  const pure = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
-  if (pure) return `${pure[3]}/${pure[2]}/${pure[1]}`;
-  const time = Date.parse(value);
-  if (Number.isNaN(time)) return "—";
-  return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(time));
-}
+/** "2026-12-31" → "31/12/2026"; data-hora → dia no fuso de quem vende. */
+export const formatDate = (value: string | undefined, zone: InstantZone): string => formatDayOrInstant(value, zone);
 
 /** Quantidade da API ("1.5000", "3") → "1,5", "3". */
 export function formatQuantity(quantity: string): string {

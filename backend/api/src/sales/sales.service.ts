@@ -1,12 +1,15 @@
-import { hkdfSync, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
-import { MoneyError, multiplyQuantity } from '../../../shared/src/money.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
+import { MoneyError, formatBRL, multiplyQuantity } from '../../../shared/src/money.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
+import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { LEDGER_SALES_FINANCE_REF_FIELDS as SALES_FINANCE_REF_FIELDS, createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
@@ -16,6 +19,7 @@ import { PricingError } from '../pricing/pricing.types.js';
 import { resolveUnitPrice } from '../pricing/resolve-price.js';
 import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
 import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
+import { idempotentSalesId } from './idempotent-sales-id.js';
 import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
 import { isUuid } from './sales-prepare.js';
@@ -27,6 +31,7 @@ import type {
   SalesDiscount,
   SalesDocument,
   SalesDocumentKind,
+  SalesDocumentStatus,
   SalesInstallment,
   SalesOrigin,
   SalesSettings,
@@ -49,6 +54,8 @@ import type {
   SalesRepository,
   SalesScope,
 } from './sales.types.js';
+
+export { idempotentSalesId };
 
 /**
  * F2-C4: serviço de vendas — orçamento → venda em 1 clique, pedidos, alçada de desconto e limite de
@@ -77,6 +84,7 @@ export type SalesApiErrorCode =
   | 'IDEMPOTENCY_KEY_REUSED'
   | 'SALES_PATCH_EMPTY'
   | 'SALES_DOCUMENT_CHANGED'
+  | 'SALES_VERSION_REQUIRED'
   | 'SEQUENCE_CANNOT_GO_BACK'
   | 'SEQUENCE_INVALID_VALUE'
   | 'SEQUENCE_INVALID_KIND'
@@ -176,6 +184,10 @@ export interface SalesStore<Tx = unknown> {
   creditOverridden?(scope: SalesScope, saleId: string): Promise<boolean>;
   /** Na memória (sem trilha consultável): anota a venda liberada. No Postgres a trilha já guarda. */
   noteCreditOverride?(scope: SalesScope, saleId: string): void;
+  /** FUSO-EMPRESA: o fuso da empresa — na transação `tx`, quando há uma aberta (nunca outra conexão). Sem ele (memória), o padrão. */
+  businessTimeZone?(scope: SalesScope, tx?: Tx): Promise<string>;
+  /** FIX-REV-E: orçamento aprovado que mudou de valor — os links ativos param de valer, na mesma transação. Devolve quantos. Sem ela (memória), nenhum. */
+  revokeQuoteLinks?(tx: Tx, scope: SalesScope, documentId: string, actorId: string): Promise<number>;
   /** F4-H1: notas fiscais da venda (mostrar a nota e travar a venda com nota viva). Sem ela, nenhuma trava fiscal. */
   readonly fiscal?: SaleFiscalView<Tx>;
 }
@@ -190,6 +202,17 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
     nextNumber: (tx, scope, kind) => sequences.next(tx, scope, kind),
     auditTransaction: (tx) => tx,
     fiscal: postgresSaleFiscalView(database),
+    businessTimeZone: (scope, tx) => (tx ? readCompanyTimeZone(tx, scope) : database.withTenantScope(scope, (own) => readCompanyTimeZone(own, scope))),
+    // Mesma gravação de `DrizzleQuoteShareLinks.revokeActive` (importar de lá fecharia um ciclo: o link depende deste serviço).
+    async revokeQuoteLinks(tx, scope, documentId, actorId) {
+      const result = await tx.execute(sql`
+        UPDATE public.quote_share_links SET revoked_at = pg_catalog.now(), updated_by = ${actorId}
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+           AND document_id = ${documentId}::uuid AND revoked_at IS NULL AND deleted_at IS NULL
+        RETURNING id
+      `);
+      return result.rows.length;
+    },
     async lockPartyCredit(tx, scope, partyId) {
       if (!isUuid(partyId)) return null;
       const [row] = await tx.select({ creditLimit: partiesTable.creditLimit, creditStatus: partiesTable.creditStatus })
@@ -317,6 +340,9 @@ export interface SalesDocumentCommand {
 type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId' | 'costCenterId'
   | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'fiscalOperationRuleId' | 'opportunityId' | 'contractId';
 
+/** FIX-REV-E: a versão do documento que a pessoa leu (`SalesDocument.version`). Não é campo do documento. */
+export interface SalesDocumentVersion { version?: string }
+
 /** Alteração: campo ausente mantém; `null` limpa (só os opcionais). */
 export type SalesPatchCommand =
   Partial<Pick<SalesDocumentCommand, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments'>>
@@ -327,7 +353,7 @@ export type SalesPatchCommand =
    */
   & { ownerId?: string };
 
-export type SalesConvertCommand = {
+export type SalesConvertCommand = SalesDocumentVersion & {
   to: 'venda' | 'pedido';
   idempotencyKey: string;
   issueDate?: string;
@@ -371,28 +397,15 @@ export type SalesServiceOptions<Tx> = {
   receivables: ReceivablesPort<Tx>;
   commissions: CommissionsPort<Tx>;
   inventory: InventoryPort<Tx>;
-  /** Data de hoje (AAAA-MM-DD) no fuso de Brasília. */
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
 };
 
-/** Hoje em America/Sao_Paulo (AAAA-MM-DD). */
-export function todayInBrazil(now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
-  return `${get('year')}-${get('month')}-${get('day')}`;
+/** FUSO-EMPRESA: o fuso da empresa pelo armazenamento de Vendas (na transação aberta, se houver). */
+export async function salesTimeZoneOf<Tx>(store: Pick<SalesStore<Tx>, 'businessTimeZone'>, scope: SalesScope, tx?: Tx): Promise<string> {
+  return store.businessTimeZone ? store.businessTimeZone(scope, tx) : DEFAULT_BUSINESS_TIME_ZONE;
 }
 
-/**
- * Id do documento criado com `idempotencyKey`: derivado de inquilino + empresa + quem age + o que se
- * faz + chave. A chave primária do banco garante "um documento por chave" mesmo sob concorrência.
- */
-export function idempotentSalesId(scope: SalesScope, actorId: string, purpose: string, idempotencyKey: string): string {
-  // HKDF (não hash de senha): o id só precisa ser estável e não reversível; CodeQL js/insufficient-password-hash.
-  const material = `${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${purpose}\u0000${idempotencyKey}`;
-  const hex = Buffer.from(hkdfSync('sha256', material, 'dz23-sales-idempotency', 'f2-c4:sales', 16)).toString('hex');
-  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 /* ------------------------------------------------------------------------------------------------
  * Serviço
@@ -439,15 +452,18 @@ export class SalesService<Tx = unknown> {
   private readonly receivables: ReceivablesPort<Tx>;
   private readonly commissions: CommissionsPort<Tx>;
   private readonly inventory: InventoryPort<Tx>;
-  private readonly today: () => string;
 
-  constructor(options: SalesServiceOptions<Tx>) {
+  constructor(private readonly options: SalesServiceOptions<Tx>) {
     this.store = options.store;
     this.lookups = options.lookups;
     this.receivables = options.receivables;
     this.commissions = options.commissions;
     this.inventory = options.inventory;
-    this.today = options.today ?? (() => todayInBrazil());
+  }
+
+  /** O dia de negócio da empresa: a emissão de documento sem data informada. */
+  private async todayOf(scope: SalesScope, tx?: Tx): Promise<string> {
+    return this.options.today?.() ?? businessToday(new Date(), await salesTimeZoneOf(this.store, scope, tx));
   }
 
   get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
@@ -564,14 +580,20 @@ export class SalesService<Tx = unknown> {
       const settings = await this.store.repository.getSettings(scope, tx);
       const prepared = await this.prepareNew(context, 'venda', input, settings, {
         id, origin: input.origin ?? 'manual', ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),
-      });
+      }, tx);
       return await this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
     } catch (error) {
       throw translateSalesError(error);
     }
   }
 
-  async update(context: SalesContext, id: string, command: SalesPatchCommand): Promise<SalesDocument> {
+  /**
+   * FIX-REV-E: em orçamento e pedido abertos, itens, desconto, frete, outros custos e parcelas só mudam com a versão que a pessoa leu
+   * (400 sem ela); nos outros campos ela é conferida se vier. Conferida com a linha TRAVADA: tela velha → 409 e nada gravado.
+   * Orçamento aprovado cujo combinado muda volta a aguardar a aprovação (`reopenQuote`).
+   */
+  async update(context: SalesContext, id: string, input: SalesPatchCommand & SalesDocumentVersion): Promise<SalesDocument> {
+    const { version, ...command } = input;
     const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
     if (fields.length === 0) throw new SalesApiError(400, 'SALES_PATCH_EMPTY', 'Nada para alterar: envie ao menos um campo.');
     const { scope, actorId } = context;
@@ -582,10 +604,15 @@ export class SalesService<Tx = unknown> {
       assertPosMarkerKept(seen, command);
       const touchesFiscal = seen.kind === 'venda' && fields.some((field) => !FISCAL_FREE_FIELDS.has(field));
       if (touchesFiscal) await this.assertNoLiveFiscalDocument(scope, id);
+      if (isEditable(seen)) {
+        // Documento travado responde SALE_LOCKED (em `preparePatch`): dizer "envie a versão" não ajudaria.
+        if (version === undefined && fields.some((field) => VERSIONED_FIELDS.has(field))) throw versionRequired();
+        assertVersion(seen, version, actorId);
+      }
       const settings = await this.store.repository.getSettings(scope);
       const patch = await this.preparePatch(context, seen, command, settings);
       return await this.store.transaction(scope, async (tx) => {
-        const current = await this.lockUnchanged(tx, context, seen, 'edit');
+        const current = await this.lockUnchanged(tx, context, version ?? seen.version, seen.id, 'edit');
         if (touchesFiscal) await this.assertNoLiveFiscalDocument(scope, current.id, tx);
         const { before, after } = await this.store.repository.update(tx, scope, current.id, patch, actorId);
         await context.audit({
@@ -610,11 +637,36 @@ export class SalesService<Tx = unknown> {
             scope,
           }, this.store.auditTransaction(tx));
         }
-        return after;
+        return before.status === 'aprovado' && !sameApprovedTerms(before, after) ? await this.reopenQuote(tx, context, before, after) : after;
       });
     } catch (error) {
       throw translateSalesError(error);
     }
+  }
+
+  /**
+   * FIX-REV-E: o cliente aprovou outro valor. O orçamento volta a aguardar a aprovação pelo caminho que a tabela de situações já aceita
+   * (aprovado → expirado → rascunho → enviado, com o motivo em cada passo do histórico), o link que o cliente tinha para de valer e a
+   * trilha guarda o de/para — tudo na transação da mudança.
+   */
+  private async reopenQuote(tx: Tx, context: SalesContext, before: SalesDocument, changed: SalesDocument): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const reason = 'O orçamento mudou depois de aprovado: precisa de nova aprovação do cliente';
+    let after = changed;
+    for (const status of ['expirado', 'rascunho', 'enviado'] as const) {
+      ({ after } = await this.store.repository.transition(tx, scope, changed.id, status, actorId, reason));
+    }
+    const revokedLinks = await this.store.revokeQuoteLinks?.(tx, scope, changed.id, actorId) ?? 0;
+    await context.audit({
+      action: 'sales.quote.reopen',
+      resource: 'sales_documents',
+      recordId: changed.id,
+      summary: `Orçamento nº ${changed.number} mudou depois de aprovado (${formatBRL(before.totals.totalCents)} → ${formatBRL(changed.totals.totalCents)}): voltou a aguardar a aprovação do cliente`,
+      before: { status: before.status, totalCents: before.totals.totalCents },
+      after: { status: after.status, totalCents: after.totals.totalCents, revokedLinks },
+      scope,
+    }, this.store.auditTransaction(tx));
+    return after;
   }
 
   /**
@@ -641,6 +693,7 @@ export class SalesService<Tx = unknown> {
       } else if (!ACTIVE_CONVERSION.has(seen.status)) {
         throw invalidTransition();
       }
+      assertVersion(seen, input.version, actorId);
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareFromSource(context, seen, input.to, input, settings, targetId);
 
@@ -652,6 +705,8 @@ export class SalesService<Tx = unknown> {
           if (readPosQuoteMarker(source.internalNotes)?.convertedSaleId) throw quoteConvertedAtPos();
           const active = await this.activeConversion(scope, source.id, input.to, tx);
           if (active) return this.visibleReplay(context, active);
+          // FIX-F6-RISCO: `prepared` saiu do que foi lido fora da trava.
+          assertVersion(source, input.version ?? seen.version, actorId);
           await context.audit({
             action: 'sales.quote.reconvert',
             resource: 'sales_documents',
@@ -663,7 +718,7 @@ export class SalesService<Tx = unknown> {
           }, this.store.auditTransaction(tx));
           return input.to === 'venda' ? this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true) : this.insertOpen(tx, context, 'pedido', prepared);
         }
-        if (source.updatedAt !== seen.updatedAt) throw documentChanged();
+        assertVersion(source, input.version ?? seen.version, actorId);
         if (source.status !== 'aprovado') {
           await this.store.repository.transition(tx, scope, source.id, 'aprovado', actorId, 'Aprovado na conversão em 1 clique');
         }
@@ -705,6 +760,7 @@ export class SalesService<Tx = unknown> {
       } else if (seen.status !== 'aberto') {
         throw invalidTransition();
       }
+      assertVersion(seen, input.version, actorId);
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareFromSource(context, seen, 'venda', input, settings, targetId);
 
@@ -715,6 +771,7 @@ export class SalesService<Tx = unknown> {
         if (source.status === 'faturado') {
           const active = await this.store.repository.findActiveBySource(scope, source.id, 'venda', tx);
           if (active) return this.visibleReplay(context, active);
+          assertVersion(source, input.version ?? seen.version, actorId);
           await context.audit({
             action: 'sales.order.reinvoice',
             resource: 'sales_documents',
@@ -726,7 +783,7 @@ export class SalesService<Tx = unknown> {
           }, this.store.auditTransaction(tx));
           return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
         }
-        if (source.updatedAt !== seen.updatedAt) throw documentChanged();
+        assertVersion(source, input.version ?? seen.version, actorId);
         await this.store.repository.transition(tx, scope, source.id, 'faturado', actorId);
         await context.audit({
           action: 'sales.order.invoice',
@@ -748,7 +805,7 @@ export class SalesService<Tx = unknown> {
   }
 
   /** `expirado` só pela fachada do PDV (F2-F2), quando a validade passou; a rota de Vendas aceita os outros três. */
-  async setQuoteStatus(context: SalesContext, id: string, status: 'enviado' | 'aprovado' | 'recusado' | 'expirado', reason?: string): Promise<SalesDocument> {
+  async setQuoteStatus(context: SalesContext, id: string, status: 'enviado' | 'aprovado' | 'recusado' | 'expirado', reason?: string, version?: string): Promise<SalesDocument> {
     const { scope, actorId } = context;
     try {
       return await this.store.transaction(scope, async (tx) => {
@@ -757,6 +814,7 @@ export class SalesService<Tx = unknown> {
         context.authorize(current.ownerId, 'edit');
         // F2-FIX6: `convertido` é final (o destino guarda a história); a tabela também recusa.
         if (current.kind !== 'orcamento' || current.status === 'convertido') throw invalidTransition();
+        assertVersion(current, version, actorId);
         const { before, after } = await this.store.repository.transition(tx, scope, id, status, actorId, reason);
         await context.audit({
           action: 'sales.quote.status',
@@ -1015,6 +1073,8 @@ export class SalesService<Tx = unknown> {
     command: SalesDocumentCommand,
     settings: SalesSettings,
     extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean },
+    /** A transação aberta de quem chama (o fuso é lido nela). */
+    tx?: Tx,
   ): Promise<Prepared> {
     const { scope, actorId } = context;
     const party = await this.customer(scope, command.partyId);
@@ -1023,7 +1083,7 @@ export class SalesService<Tx = unknown> {
     context.authorize(ownerId, 'create');
     await this.assertFinanceRefs(context, command);
 
-    const issueDate = command.issueDate ?? this.today();
+    const issueDate = command.issueDate ?? await this.todayOf(scope, tx);
     const priceList = await this.priceListFor(scope, command.priceListId, party);
     const { items, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
     const computed = computeTotals({
@@ -1100,7 +1160,9 @@ export class SalesService<Tx = unknown> {
     targetId: string,
   ): Promise<Prepared> {
     const command = commandFromDocument(source);
-    command.issueDate = input.issueDate ?? this.today();
+    // Sem data informada: hoje (o dia da empresa, em `prepareNew`), nunca a data da origem.
+    if (input.issueDate === undefined) delete command.issueDate;
+    else command.issueDate = input.issueDate;
     delete command.validUntil;
     if (input.installments !== undefined) command.installments = input.installments;
     return this.prepareNew(context, kind, command, settings, {
@@ -1114,8 +1176,7 @@ export class SalesService<Tx = unknown> {
   private async preparePatch(context: SalesContext, current: SalesDocument, command: SalesPatchCommand, settings: SalesSettings): Promise<SalesDocumentPatch> {
     const { scope } = context;
     const patch: Record<string, unknown> = { ...command };
-    const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
-    if (!editable) return this.lockedPatch(context, current, command);
+    if (!isEditable(current)) return this.lockedPatch(context, current, command);
     if (command.ownerId !== undefined) {
       throw new SalesApiError(422, 'SALE_OWNER_CHANGE_NOT_ALLOWED', 'Em orçamento e pedido o dono segue o vendedor: troque o vendedor do documento.');
     }
@@ -1331,12 +1392,12 @@ export class SalesService<Tx = unknown> {
     return units;
   }
 
-  /** Trava o documento lido antes da transação; se mudou no meio (outra pessoa salvou), 409. */
-  private async lockUnchanged(tx: Tx, context: SalesContext, seen: SalesDocument, action: SalesRecordAction): Promise<SalesDocument> {
-    const current = await this.store.repository.lock(tx, context.scope, seen.id);
+  /** Trava o documento e confere a versão lida pela pessoa (ou, sem ela, a lida neste pedido); se mudou no meio, 409. */
+  private async lockUnchanged(tx: Tx, context: SalesContext, version: string, id: string, action: SalesRecordAction): Promise<SalesDocument> {
+    const current = await this.store.repository.lock(tx, context.scope, id);
     if (!current) throw salesDocumentNotFound();
     context.authorize(current.ownerId, action);
-    if (current.updatedAt !== seen.updatedAt) throw documentChanged();
+    assertVersion(current, version, context.actorId);
     return current;
   }
 
@@ -1475,8 +1536,44 @@ function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind
       })));
 }
 
-function documentChanged(): SalesApiError {
-  return new SalesApiError(409, 'SALES_DOCUMENT_CHANGED', 'Este documento mudou enquanto você trabalhava nele. Atualize a tela e tente de novo.');
+/** FIX-REV-E: campos que mudam o valor combinado: só com a versão lida. */
+const VERSIONED_FIELDS = new Set<string>(['items', 'discount', 'freightCents', 'otherCostsCents', 'installments']);
+
+const STATUS_TEXT: Record<SalesDocumentStatus, string> = {
+  rascunho: 'em rascunho', enviado: 'aguardando a aprovação do cliente', aprovado: 'aprovado', recusado: 'recusado', expirado: 'vencido', convertido: 'convertido',
+  aberto: 'aberto', faturado: 'faturado', confirmada: 'confirmada', cancelado: 'cancelado', cancelada: 'cancelada',
+};
+
+function isEditable(doc: SalesDocument): boolean {
+  return (SALES_EDITABLE_STATUSES[doc.kind] as readonly string[]).includes(doc.status);
+}
+
+function versionRequired(): SalesApiError {
+  return new SalesApiError(400, 'SALES_VERSION_REQUIRED',
+    'Para mudar itens, preço, desconto, frete ou parcelas, envie a versão que você leu (ela vem em "version" ao abrir o documento). '
+      + 'Sem ela, a mudança poderia apagar o que outra pessoa acabou de salvar. Abra o documento de novo e refaça a mudança.', { fields: ['version'] });
+}
+
+/** FIX-REV-E: 409 de quem salva sobre um documento que já andou: quem mexeu, como ele está agora e o que fazer. Só depois de `authorize`. */
+function assertVersion(current: SalesDocument, version: string | undefined, actorId: string): void {
+  if (version === undefined || current.version === version) return;
+  const feminine = current.kind === 'venda';
+  const byCustomer = current.updatedBy?.startsWith('cliente-link:') ? current.updatedBy : undefined;
+  const { changedBy, who } = whoChanged(current.updatedBy, actorId, { feminine, ...(byCustomer ? { robot: { actor: byCustomer, code: 'cliente', name: 'o cliente, pelo link,' } } : {}) });
+  throw new SalesApiError(409, 'SALES_DOCUMENT_CHANGED',
+    `${feminine ? 'Esta' : 'Este'} ${KIND_LABEL[current.kind].toLowerCase()} mudou depois que você abriu a tela (${who}). Agora ${feminine ? 'ela' : 'ele'} está ${STATUS_TEXT[current.status]}, `
+      + `no valor de ${formatBRL(current.totals.totalCents)}. ${NOTHING_SAVED}`,
+    { changedBy, current: { version: current.version, status: current.status, totalCents: current.totals.totalCents } });
+}
+
+/** O que o cliente aprovou: itens, preços, descontos, frete, outros custos, parcelas e para quem é. Observação, prazo e vendedor não contam. */
+function sameApprovedTerms(before: SalesDocument, after: SalesDocument): boolean {
+  const terms = (doc: SalesDocument) => JSON.stringify([
+    doc.partyId, doc.totals.itemsCents, doc.totals.discountCents, doc.totals.freightCents, doc.totals.otherCostsCents, doc.totals.totalCents,
+    doc.items.map((item) => [item.itemId, item.variantId ?? null, item.description, item.quantity, item.unitPriceCents, item.discountCents ?? 0]),
+    [...doc.installments].sort((a, b) => a.number - b.number).map((row) => [row.number, row.dueDate, row.amountCents, row.method]),
+  ]);
+  return terms(before) === terms(after);
 }
 
 function quoteConvertedAtPos(): SalesApiError {

@@ -308,7 +308,7 @@ describeWithDatabase('F5-B8: venda de Vendas movimenta o estoque (Postgres real,
       commissions: new CommissionsService(drizzleCommissionStore(database), { receivables: withPosLedgerReceivables(receivables, database) }),
       inventory: adapter,
       salespeople: { list: (scope) => pricing.listSalespeople({ tenantId: scope.tenantId, companyId: scope.companyId }) },
-      consumers: new DrizzlePosConsumerParties(database), catalog: new DrizzlePosCatalogPort(database), today: () => TODAY,
+      consumers: new DrizzlePosConsumerParties(database), catalog: new DrizzlePosCatalogPort(database),
     });
     const audit = async (_event: AuditEvent) => undefined;
     const mirrored = await bridge.recordSale({ scope: A, sale, actorId: 'user-operadora', audit });

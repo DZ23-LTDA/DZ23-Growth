@@ -176,8 +176,11 @@ export class ReceiptNoteLinkService<Tx = unknown> {
           if (receipt.source !== 'manual' || receipt.receivedFiscalDocumentId !== null) throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED');
           assertEnterable(note);
           await this.assertSameSupplier(tx, scope, receipt.supplierPartyId, note);
+          // FIX-F6-RISCO b: a conta ainda não existe; na nota de 2027 em diante ela nasce pelo que a nota cobra (com CBS e IBS), não pelo custo.
+          // FIX-REV-B M2: a nota já tem conta (tela fiscal): a parte cobrada também é gravada quando a conta e a nota dizem o mesmo valor; a devolução volta por ela.
+          const due = note.payableDocumentId === null ? await this.deps.backend.payables.amountDue(tx, scope, note) : await this.deps.backend.payables.chargedByAccount(tx, scope, note);
           await receipts.confirmWithin(tx, ctx, receipt.id, { previewHash: confirm.previewHash, idempotencyKey: key, acceptedDivergenceIds: confirm.acceptedDivergenceIds },
-            { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId } });
+            { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId, ...(due ? { due: { cents: due.cents, issuedOn: note.issuedOn } } : {}) } });
           receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
           if (!receipt) throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
           confirmed = true;
@@ -232,7 +235,10 @@ export class ReceiptNoteLinkService<Tx = unknown> {
             ? `Recebimento ${receipt.id} confirmado e ligado à nota recebida ${note.accessKey} (a mercadoria entrou pelo recebimento; uma conta por compra)`
             : `Nota recebida ${note.accessKey} ligada ao recebimento ${receipt.id} (sem nova entrada no estoque; uma conta por compra)`,
           after: { receivedFiscalDocumentId: note.id, accessKey: note.accessKey, receiptId: receipt.id, payableDocumentId, createdPayable, confirmed,
-            receiptCostCents: receipt.totalCostCents, noteTotalCents: note.totalCents } }, receipts.backend.purchases.auditTransaction(tx));
+            receiptCostCents: receipt.totalCostCents, noteTotalCents: note.totalCents,
+            // FIX-CUSTO-2027: na nota de 2027 em diante, o valor devido (com CBS e IBS), para comparar com a conta que o recebimento já tinha.
+            ...(note.amountDue && note.amountDue.source !== 'vnf' ? { noteAmountDueCents: note.amountDue.cents, noteAmountDueSource: note.amountDue.source } : {}) } },
+        receipts.backend.purchases.auditTransaction(tx));
         return {
           receipt: toView({ ...receipt, receivedFiscalDocumentId: note.id, payableDocumentId: receipt.payableDocumentId ?? payableDocumentId, version, updatedBy: ctx.actorId }),
           receivedDocumentId: note.id, payableDocumentId, replayed: false, confirmed,

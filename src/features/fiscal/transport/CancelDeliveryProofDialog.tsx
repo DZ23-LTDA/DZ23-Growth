@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { useEstablishmentZone } from "../establishment-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -38,6 +39,7 @@ function activeDeliveryProofs(timeline: readonly FiscalTimelineEvent[]): FiscalT
  * autoridade confirma. A chave de idempotência é a mesma para o mesmo comprovante (rede que caiu, clique duplo): nunca dois eventos.
  */
 export function CancelDeliveryProofDialog({ open, onOpenChange, document }: CancelDeliveryProofDialogProps) {
+  const noteZone = useEstablishmentZone(document);
   const detail = useFiscalDocumentDetail(document.id, open);
   const cancel = useCancelDeliveryProof(document.id);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -92,11 +94,11 @@ export function CancelDeliveryProofDialog({ open, onOpenChange, document }: Canc
               <Field label="Comprovante a cancelar">
                 <NativeSelect value={protocol ?? ""} onChange={(event) => setChosen(event.target.value === "" ? null : event.target.value)}>
                   <option value="">Escolha o comprovante…</option>
-                  {proofs.map((proof) => <option key={proof.id} value={proof.protocol!}>{`Protocolo ${proof.protocol} · ${dateTimeBr(proof.occurredAt)}`}</option>)}
+                  {proofs.map((proof) => <option key={proof.id} value={proof.protocol!}>{`Protocolo ${proof.protocol} · ${dateTimeBr(proof.occurredAt, noteZone)}`}</option>)}
                 </NativeSelect>
               </Field>
             ) : null}
-            {proofs.length === 1 ? <p>{`Comprovante: protocolo ${proofs[0]!.protocol}, registrado em ${dateTimeBr(proofs[0]!.occurredAt)}.`}</p> : null}
+            {proofs.length === 1 ? <p>{`Comprovante: protocolo ${proofs[0]!.protocol}, registrado em ${dateTimeBr(proofs[0]!.occurredAt, noteZone)}.`}</p> : null}
             {problem ? <TransportProblemAlert info={problem} /> : null}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Voltar</Button>

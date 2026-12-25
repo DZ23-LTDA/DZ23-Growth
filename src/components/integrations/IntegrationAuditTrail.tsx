@@ -1,4 +1,6 @@
 import { History } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import type { IntegrationAuditEvent } from "@/types/integrations";
 
 interface Props {
@@ -6,6 +8,7 @@ interface Props {
 }
 
 export function IntegrationAuditTrail({ events }: Props) {
+  const companyZone = useCompanyZone();
   if (!events.length) {
     return (
       <div className="rounded-lg border border-dashed border-border bg-secondary/30 px-4 py-6 text-center text-sm text-muted-foreground">
@@ -23,7 +26,7 @@ export function IntegrationAuditTrail({ events }: Props) {
             <p className="text-xs text-muted-foreground">{e.actor ?? "sistema"} · {e.kind.replace(/_/g, " ")}</p>
           </div>
           <time className="text-xs text-muted-foreground" dateTime={e.at}>
-            {new Date(e.at).toLocaleString("pt-BR")}
+            {formatInstant(e.at, companyZone, "completo")}
           </time>
         </li>
       ))}

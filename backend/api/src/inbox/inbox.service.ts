@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../companies/business-time-zone.js';
 import type { InboxRepository } from './inbox.repository.js';
 import type { InboxConversationPatch } from './inbox.repository.js';
 import { InboxError } from './inbox.types.js';
@@ -103,7 +104,8 @@ export class InboxService {
       input,
       input.id,
       patch,
-      event(input, undefined, 'queue.updated', this.now()),
+      // FIX-F6-FINAL: qual fila; o repositório acrescenta o fuso de antes e o de depois quando ele muda.
+      { ...event(input, undefined, 'queue.updated', this.now()), metadata: { queueId: input.id } },
     );
     if (!updated) throw new InboxError('INBOX_QUEUE_NOT_FOUND', 'Queue was not found.', 404);
     return updated;
@@ -358,19 +360,17 @@ export class InboxService {
       name: string;
       routingMode: 'manual' | 'round_robin' | 'least_loaded' | 'sla';
       maxConcurrentPerAgent: number;
-      timezone: string;
+      /** Fuso do horário de atendimento da fila; ausente = o da empresa. */
+      timezone?: string | undefined;
     },
   ) {
     validateScope(input);
     const name = input.name.trim();
     if (!name) throw new InboxError('INBOX_QUEUE_NAME_REQUIRED', 'Queue name is required.', 400);
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: input.timezone }).format();
-    } catch {
-      throw new InboxError('INBOX_TIMEZONE_INVALID', 'Queue timezone is invalid.', 400);
-    }
+    const timezone = input.timezone ?? (this.repository.businessTimeZone ? await this.repository.businessTimeZone(input) : DEFAULT_BUSINESS_TIME_ZONE);
+    assertTimezone(timezone);
     const createdAt = this.now();
-    const queue = { ...input, id: randomUUID(), name, active: true };
+    const queue = { ...input, id: randomUUID(), name, timezone, active: true };
     return this.repository.createQueue(queue, {
       ...event(input, undefined, 'queue.created', createdAt),
       metadata: { queueId: queue.id },

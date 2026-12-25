@@ -461,6 +461,8 @@ export class FinanceTitlesService<Tx = unknown> {
     const { cancelled, receivable } = await this.backend.transaction(context.scope, async (tx) => {
       const ids = input.installmentIds.map((id) => id.toLowerCase());
       const toCharge: string[] = [];
+      // FIX-F6-RISCO: todas de uma vez, na ordem do id (uma a uma, dois pedidos em ordens diferentes se travam).
+      await this.backend.ledger.lockInstallments(tx, context.scope, ids);
       for (const id of ids) {
         const { aggregate, installment } = await this.visibleInstallment(tx, context, id, 'delete');
         if (aggregate.document.direction === 'receber' && installment.status !== 'cancelada') toCharge.push(installment.id);
@@ -477,6 +479,7 @@ export class FinanceTitlesService<Tx = unknown> {
     const { detail, receivable } = await this.backend.transaction(context.scope, async (tx) => {
       const ids = input.installmentIds.map((id) => id.toLowerCase());
       let direction: FinanceDirection | null = null;
+      await this.backend.ledger.lockInstallments(tx, context.scope, ids);
       for (const id of ids) {
         const { aggregate } = await this.visibleInstallment(tx, context, id, 'approve');
         direction = aggregate.document.direction;

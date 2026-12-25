@@ -1,6 +1,7 @@
 import { Loader2, Undo2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -31,6 +32,7 @@ type PanelOrder = Pick<ServiceOrder, "id" | "status" | "items">;
  * efeito no estoque (o valor proporcional é ESTIMADO, calculado pelo razão na confirmação) e o resultado mostra o valor REAL.
  */
 export function PartsPanel({ order }: { order: PanelOrder }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canView = can("service_orders", "view");
   const canEdit = can("service_orders", "edit");
@@ -80,7 +82,7 @@ export function PartsPanel({ order }: { order: PanelOrder }) {
               const name = nameOf(movement.itemId);
               return (
                 <li key={movement.id}>
-                  <article aria-label={`${name} — ${KIND_TEXT[movement.kind]} em ${dateTimeBr(movement.createdAt)}`} className="space-y-1 rounded-md border border-border p-3 text-sm">
+                  <article aria-label={`${name} — ${KIND_TEXT[movement.kind]} em ${dateTimeBr(movement.createdAt, companyZone)}`} className="space-y-1 rounded-md border border-border p-3 text-sm">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <p className="min-w-0 break-words font-medium">{name}</p>
                       {movement.valueCents !== undefined ? <p className="shrink-0 font-semibold tabular-nums">{brl(movement.valueCents)}</p> : null}
@@ -88,9 +90,9 @@ export function PartsPanel({ order }: { order: PanelOrder }) {
                     <p className="text-xs text-muted-foreground">{KIND_TEXT[movement.kind]}</p>
                     <p className="tabular-nums">{qtyWithUnit(movement.qtyMilli, unitOf(movement.productId))}</p>
                     {movement.reason ? <p className="break-words text-xs text-muted-foreground">{`Motivo: ${movement.reason}`}</p> : null}
-                    <p className="text-xs text-muted-foreground">{dateTimeBr(movement.createdAt)}</p>
+                    <p className="text-xs text-muted-foreground">{dateTimeBr(movement.createdAt, companyZone)}</p>
                     {canReturn && movement.kind === "consumo" ? (
-                      <Button type="button" size="sm" variant="outline" className="min-h-9" aria-label={`Devolver ${name} (saída de ${dateTimeBr(movement.createdAt)})`} onClick={() => setReturning(movement)}>
+                      <Button type="button" size="sm" variant="outline" className="min-h-9" aria-label={`Devolver ${name} (saída de ${dateTimeBr(movement.createdAt, companyZone)})`} onClick={() => setReturning(movement)}>
                         <Undo2 className="mr-1.5 size-4" aria-hidden="true" />
                         Devolver peça
                       </Button>

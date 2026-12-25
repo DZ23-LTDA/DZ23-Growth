@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -71,6 +71,7 @@ describe("Alçadas do pagamento em lote (F3-I7)", () => {
     await waitFor(() => expect(server.calls.find((c) => c.method === "PUT")).toBeTruthy());
     expect(server.calls.find((c) => c.method === "PUT")!.body).toEqual({
       policies: [{ minCents: 0, maxCents: 800_000, requiredApprovals: 1 }, { minCents: 800_001, maxCents: null, requiredApprovals: 2 }],
+      version: "v1",
     });
     expect(mocks.toast.success).toHaveBeenCalledWith("Alçadas salvas.");
   });
@@ -99,6 +100,58 @@ describe("Alçadas do pagamento em lote (F3-I7)", () => {
     await user.type(ate, "7.000,00");
     await user.click(screen.getByRole("button", { name: "Salvar alçadas" }));
     expect(await screen.findByText(/Há um buraco entre as faixas/u)).toBeInTheDocument();
+  });
+
+  describe("tela velha (FIX-REV-E)", () => {
+    const CHANGED = "As alçadas mudaram depois que você abriu a tela. Nada foi gravado.";
+    const DELA = [{ minCents: 0, maxCents: 300_000, requiredApprovals: 2 }, { minCents: 300_001, maxCents: null, requiredApprovals: 3 }];
+
+    async function typeAndConflict(user: ReturnType<typeof userEvent.setup>) {
+      renderSettings(<ApprovalPoliciesEditor />);
+      await ready();
+      const ate = screen.getByLabelText("Até (R$) — faixa 1");
+      await user.clear(ate);
+      await user.type(ate, "8.000,00");
+      server.approvals = { policies: DELA, isDefault: false, version: "v2" };
+      server.overrides.set("PUT /api/finance/approval-policies", () => { throw apiError(409, "APPROVAL_POLICY_CHANGED", CHANGED); });
+      await user.click(screen.getByRole("button", { name: "Salvar alçadas" }));
+      return screen.findByRole("list", { name: "O que está diferente" });
+    }
+
+    it("409: mostra as faixas de agora ao lado das digitadas, guarda o digitado e só grava com a versão nova", async () => {
+      const user = userEvent.setup();
+      const lista = await typeAndConflict(user);
+      expect(lista).toHaveTextContent(/Agora: R\$\s0,00 a R\$\s3\.000,00 → 2.*Você digitou: R\$\s0,00 a R\$\s8\.000,00 → 1/u);
+      expect(screen.getByRole("alert")).toHaveTextContent(CHANGED);
+      expect(screen.getByLabelText("Até (R$) — faixa 1")).toHaveValue("8.000,00");
+      server.overrides.clear();
+      await user.click(screen.getByRole("button", { name: "Salvar com o que eu digitei" }));
+      await waitFor(() => expect(server.calls.filter((c) => c.method === "PUT")).toHaveLength(2));
+      expect(server.calls.filter((c) => c.method === "PUT")[1]!.body).toMatchObject({ version: "v2" });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
+
+    it("Ficar com o atual mostra as faixas de agora", async () => {
+      const user = userEvent.setup();
+      await typeAndConflict(user);
+      await user.click(screen.getByRole("button", { name: "Ficar com o atual" }));
+      expect(screen.getByLabelText("Até (R$) — faixa 1")).toHaveValue("3.000,00");
+      expect(server.calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    });
+
+    it("releitura no meio da edição não apaga o digitado e vai a versão de quando a pessoa começou", async () => {
+      const user = userEvent.setup();
+      const { client } = renderSettings(<ApprovalPoliciesEditor />);
+      await ready();
+      const ate = screen.getByLabelText("Até (R$) — faixa 1");
+      await user.clear(ate);
+      await user.type(ate, "8.000,00");
+      server.approvals = { policies: DELA, isDefault: false, version: "v2" };
+      await act(() => client.refetchQueries());
+      expect(screen.getByLabelText("Até (R$) — faixa 1")).toHaveValue("8.000,00");
+      await user.click(screen.getByRole("button", { name: "Salvar alçadas" }));
+      await waitFor(() => expect(server.calls.find((c) => c.method === "PUT")?.body).toMatchObject({ version: "v1" }));
+    });
   });
 
   it("empresa sem faixas gravadas vê o padrão explicado", async () => {

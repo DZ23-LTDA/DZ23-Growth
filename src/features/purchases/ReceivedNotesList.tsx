@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 
+import { useEstablishmentZones } from "@/features/fiscal/establishment-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -9,7 +10,7 @@ import type { ReceivedNote } from "@/features/fiscal/received/api";
 import { FISCAL_RECEIVED_PATH } from "@/features/fiscal/paths";
 
 import { PAGE_SIZE, purchaseCodeMessage, purchaseErrorInfo } from "./api";
-import { formatCents, formatDateBR } from "./format";
+import { formatDateBR, noteAmountText } from "./format";
 import { useEnterableNotes } from "./hooks";
 import { Pager, StatusBadge } from "./parts";
 
@@ -25,6 +26,7 @@ export interface ReceivedNotesListProps {
  * A manifestação fica na tela de Notas fiscais (link abaixo). Nota de homologação mostra o motivo e não deixa seguir.
  */
 export function ReceivedNotesList({ canEnter, onEnter }: ReceivedNotesListProps) {
+  const zoneOf = useEstablishmentZones();
   const [pageNumber, setPageNumber] = useState(1);
   const query = useEnterableNotes((pageNumber - 1) * PAGE_SIZE);
   const kind = useScreenState(query, { isEmpty: () => false });
@@ -35,8 +37,8 @@ export function ReceivedNotesList({ canEnter, onEnter }: ReceivedNotesListProps)
 
   const columns: DataTableColumn<ReceivedNote>[] = [
     { id: "issuer", header: "Fornecedor", cell: (note) => <span className="font-medium">{note.issuerName ?? note.issuerCnpj}</span> },
-    { id: "issued", header: "Emitida em", cell: (note) => formatDateBR(note.issuedAt) },
-    { id: "total", header: "Valor", cell: (note) => (note.totalCents === null ? "Não informado" : formatCents(note.totalCents)), className: "text-right" },
+    { id: "issued", header: "Emitida em", cell: (note) => formatDateBR(note.issuedAt, zoneOf(note)) },
+    { id: "total", header: "Valor", cell: (note) => noteAmountText(note, "Não informado"), className: "text-right" },
     {
       id: "state",
       header: "Situação",

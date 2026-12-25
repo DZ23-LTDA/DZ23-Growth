@@ -347,7 +347,8 @@ function findSecondConnectionViolations(sourceText: string, file: string): Viola
 }
 
 const API_SRC = fileURLToPath(new URL('../api/src/', import.meta.url));
-const F5_DOMAINS = ['inventory', 'purchases', 'service-orders', 'appointments', 'pos', 'card-reconciliation'];
+// F6-A3: `reports` entra na varredura (regra global da F6 "uma conexão por execução de relatório").
+const F5_DOMAINS = ['inventory', 'purchases', 'service-orders', 'appointments', 'pos', 'card-reconciliation', 'reports'];
 
 function listTypeScriptFiles(directory: string): string[] {
   if (!existsSync(directory)) return [];
@@ -622,7 +623,7 @@ describe('f5-sem-segunda-conexao: domínios da F5', () => {
       return findSecondConnectionViolations(readFileSync(path, 'utf8'), file);
     });
 
-  it('nenhuma segunda conexão com transação aberta em inventory/, purchases/, service-orders/, appointments/, pos/ e card-reconciliation/', () => {
+  it('nenhuma segunda conexão com transação aberta em inventory/, purchases/, service-orders/, appointments/, pos/, card-reconciliation/ e reports/', () => {
     const files = F5_DOMAINS.flatMap((domain) => listTypeScriptFiles(join(API_SRC, domain)));
     // inventory/ e pos/ já existem (F2/F4): a varredura tem de ler arquivo de verdade, senão o teste não vigia nada.
     expect(files.length).toBeGreaterThan(0);

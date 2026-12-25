@@ -36,6 +36,7 @@ function quoteView(decision: null | { decision: "aprovado" | "recusado"; name: s
     customer: { name: "Maria Silva Comércio" },
     quote: {
       number: 123,
+      version: "orcamento-v1",
       status: decision?.decision ?? "enviado",
       issueDate: "2026-12-02",
       validUntil: "2026-12-31",
@@ -155,7 +156,7 @@ test.describe("F2-G9 — orçamento por link (página pública)", () => {
 
     const posts = log.requests.filter((entry) => entry.method === "POST");
     expect(posts).toHaveLength(1);
-    expect(posts[0]!.body).toEqual({ decision: "aprovado", name: "Ana Souza", comment: "Pode entregar na sexta." });
+    expect(posts[0]!.body).toEqual({ decision: "aprovado", name: "Ana Souza", comment: "Pode entregar na sexta.", version: "orcamento-v1" });
     expectOnlyPublicRoutes(log);
     expect(external, "nenhum pedido para fora do app e da API").toEqual([]);
     expect(await page.evaluate(async () => (await navigator.serviceWorker?.getRegistrations?.())?.length ?? 0)).toBe(0);
@@ -180,7 +181,7 @@ test.describe("F2-G9 — orçamento por link (página pública)", () => {
     await capture(page, testInfo, "05-recusar-390");
     await form.getByRole("button", { name: "Confirmar recusa" }).click();
     await expect(page.getByText("Pronto. O orçamento foi recusado.")).toBeVisible();
-    expect(log.requests.find((entry) => entry.method === "POST")?.body).toEqual({ decision: "recusado", name: "Ana Souza", comment: "Ficou acima do previsto." });
+    expect(log.requests.find((entry) => entry.method === "POST")?.body).toEqual({ decision: "recusado", name: "Ana Souza", comment: "Ficou acima do previsto.", version: "orcamento-v1" });
     expectOnlyPublicRoutes(log);
 
     await page.emulateMedia({ colorScheme: "dark" });

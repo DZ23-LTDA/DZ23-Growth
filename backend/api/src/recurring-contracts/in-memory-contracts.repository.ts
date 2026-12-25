@@ -1,3 +1,4 @@
+import { versionAt } from '../database/row-version.js';
 import { applyPatch, assertContractTransition, isUuid, normalizeAccumulated, validateAdjustment, validateBilling, validateContract } from './contracts-validation.js';
 import {
   adjustmentFromInput,
@@ -25,6 +26,7 @@ import type {
 
 /** Transação em memória: só vale enquanto `InMemoryContractsRepository.transaction` roda. */
 export type InMemoryContractsTransaction = { readonly id: number };
+
 
 type Scoped<T> = { tenantId: string; companyId: string; value: T; deletedAt?: string };
 
@@ -99,22 +101,28 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
     const sameNumber = [...this.state.contracts.values()].some((stored) => this.inScope(stored, scope) && stored.value.number === header.number);
     if (sameNumber) throw new ContractError('CONTRACT_NUMBER_DUPLICATE');
     const now = this.now();
-    const contract: RecurringContract = { ...structuredClone(header), items, createdAt: now, updatedAt: now, createdBy: actorId, updatedBy: actorId };
+    const contract: RecurringContract = { ...structuredClone(header), items, createdAt: now, updatedAt: now, version: versionAt(now), createdBy: actorId, updatedBy: actorId };
     this.state.contracts.set(contract.id, { ...scope, value: contract });
     return structuredClone(contract);
+  }
+
+  async lock(tx: InMemoryContractsTransaction, scope: ContractsScope, id: string): Promise<RecurringContract> {
+    this.assertOpen(tx);
+    return structuredClone(this.requireContract(scope, id).value);
   }
 
   async update(tx: InMemoryContractsTransaction, scope: ContractsScope, id: string, patch: ContractPatch, actorId: string): Promise<Change<RecurringContract>> {
     this.assertOpen(tx);
     const stored = this.requireContract(scope, id);
     const before = structuredClone(stored.value);
-    const { items, createdAt, updatedAt: _updatedAt, createdBy, updatedBy: _updatedBy, ...header } = before;
+    const { items, createdAt, updatedAt: _updatedAt, version: _version, createdBy, updatedBy: _updatedBy, ...header } = before;
     const next: ContractHeader = patchContractHeader(header, patch);
     validateContract(next);
     // F2-D3: a mesma tabela de transições do gatilho trg_sales_contracts_guard (migração 001450).
     assertContractTransition(before.status, next.status);
     const nextItems = patch.items === undefined ? items : prepareContractItems(patch.items);
-    stored.value = { ...structuredClone(next), items: nextItems, createdAt, createdBy, updatedAt: this.now(), updatedBy: actorId };
+    const now = this.now();
+    stored.value = { ...structuredClone(next), items: nextItems, createdAt, createdBy, updatedAt: now, version: versionAt(now), updatedBy: actorId };
     return { before, after: structuredClone(stored.value) };
   }
 
@@ -122,7 +130,7 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
     this.assertOpen(tx);
     const stored = this.requireContract(scope, id);
     const now = this.now();
-    stored.value = { ...stored.value, updatedAt: now, updatedBy: actorId };
+    stored.value = { ...stored.value, updatedAt: now, version: versionAt(now), updatedBy: actorId };
     stored.deletedAt = now;
   }
 
@@ -174,7 +182,7 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
       && stored.value.contractId === adjustment.contractId && stored.value.competence === adjustment.competence);
     if (exists) return null;
     const now = this.now();
-    const value: ContractAdjustmentRecord = { ...adjustment, createdAt: now, updatedAt: now };
+    const value: ContractAdjustmentRecord = { ...adjustment, createdAt: now, updatedAt: now, version: versionAt(now) };
     this.state.adjustments.set(value.id, { ...scope, value });
     return structuredClone(value);
   }
@@ -183,11 +191,12 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
     this.assertOpen(tx);
     const stored = this.state.adjustments.get(id);
     if (!stored || !this.inScope(stored, scope)) throw new ContractError('CONTRACT_ADJUSTMENT_NOT_FOUND');
-    const { createdAt, updatedAt: _updatedAt, ...current } = stored.value;
+    const { createdAt, updatedAt: _updatedAt, version: _version, ...current } = stored.value;
     const next = applyPatch(current, patch);
     validateAdjustment(next);
     if (next.accumulatedPercent !== undefined) next.accumulatedPercent = normalizeAccumulated(next.accumulatedPercent);
-    stored.value = { ...next, createdAt, updatedAt: this.now() };
+    const now = this.now();
+    stored.value = { ...next, createdAt, updatedAt: now, version: versionAt(now) };
     return structuredClone(stored.value);
   }
 

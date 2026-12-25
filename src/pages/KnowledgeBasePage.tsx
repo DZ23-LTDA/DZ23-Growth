@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import { CrudTable, StatusPill } from "@/components/common/CrudTable";
 import { EntityFormDialog, type FieldDef } from "@/components/common/EntityFormDialog";
@@ -26,6 +28,7 @@ const fields: FieldDef[] = [
 ];
 
 export function KnowledgeBasePage() {
+  const companyZone = useCompanyZone();
   // F1-FIX14: treinar a Sofia com um artigo exige sofia.edit no servidor.
   const canTrain = useAccess().can("sofia", "edit");
   usePageTitle("Base de Conhecimento");
@@ -112,7 +115,7 @@ export function KnowledgeBasePage() {
           { key: "t", header: "Título", render: (i) => <span className="font-medium">{i.title}</span> },
           { key: "c", header: "Categoria", render: (i) => i.category },
           { key: "tg", header: "Tags", render: (i) => i.tags.join(", ") || "—" },
-          { key: "tr", header: "Treinado", render: (i) => i.trainedAt ? new Date(i.trainedAt).toLocaleDateString("pt-BR") : "—" },
+          { key: "tr", header: "Treinado", render: (i) => i.trainedAt ? formatInstant(i.trainedAt, companyZone, "data") : "—" },
           { key: "s", header: "Status", render: (i) => <StatusPill tone={i.status === "Publicado" ? "green" : i.status === "Arquivado" ? "gray" : "amber"}>{i.status}</StatusPill> },
         ]}
       />

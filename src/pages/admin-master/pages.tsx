@@ -15,6 +15,8 @@ import {
   ExternalLink, FileWarning, Flag, Gauge, KeyRound, Layers3, Network,
   Puzzle, RefreshCw, ScrollText, ShieldAlert, ShieldCheck, Users2, Wallet, Webhook,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -304,6 +306,7 @@ function integrationCategorySummary(items: PlatformIntegration[]) {
 // ---------------------------------------------------------------------------
 
 export function OverviewPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Visão geral");
   const q = useAdmin(["overview"], () => repo.getOverview());
   if (q.isLoading) return <Loading />;
@@ -345,7 +348,7 @@ export function OverviewPage() {
             <tbody>
               {o.recentAudit.map((e) => (
                 <tr key={e.id} className="border-b">
-                  <td className="py-1">{new Date(e.at).toLocaleString()}</td>
+                  <td className="py-1">{formatInstant(e.at, companyZone, "completo")}</td>
                   <td className="text-center">{e.actor.name}</td>
                   <td className="text-center">{e.action}</td>
                   <td className="text-center">{e.module}</td>
@@ -546,6 +549,7 @@ export function CompaniesPage() {
 }
 
 export function UsersPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Usuários");
   const q = useAdmin(["users"], () => repo.listUsers());
   if (q.isLoading) return <Loading />;
@@ -559,7 +563,7 @@ export function UsersPage() {
           <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead className="text-xs text-muted-foreground"><tr className="border-b"><th className="py-2 pl-3 text-left">Nome</th><th>E-mail</th><th>Organização</th><th>Papel</th><th>Status</th><th>Último acesso</th></tr></thead>
             <tbody>{list.map((u) => (
-              <tr key={u.id} className="border-b"><td className="py-2 pl-3">{u.name}</td><td className="text-center">{u.email}</td><td className="text-center">{u.tenantId}</td><td className="text-center">{u.role}</td><td className="text-center"><StatusBadge status={u.status} /></td><td className="text-center">{new Date(u.lastActiveAt).toLocaleString()}</td></tr>
+              <tr key={u.id} className="border-b"><td className="py-2 pl-3">{u.name}</td><td className="text-center">{u.email}</td><td className="text-center">{u.tenantId}</td><td className="text-center">{u.role}</td><td className="text-center"><StatusBadge status={u.status} /></td><td className="text-center">{formatInstant(u.lastActiveAt, companyZone, "completo")}</td></tr>
             ))}</tbody>
           </table></div>
         </CardContent></Card>
@@ -625,6 +629,7 @@ export function BillingPage() {
 }
 
 function IntegrationsBase() {
+  const companyZone = useCompanyZone();
   const q = useAdmin(["integrations"], () => repo.listIntegrations());
   const [rotationGuide, setRotationGuide] = useState<PlatformSecretRotationPlan["scopes"][number] | null>(null);
   if (q.isLoading) return <Loading />;
@@ -686,7 +691,7 @@ function IntegrationsBase() {
                       </div>
                       <StatusBadge status={it.status} />
                     </div>
-                    <div className="text-xs text-muted-foreground">Última atualização: {new Date(it.lastUpdatedAt).toLocaleString()}</div>
+                    <div className="text-xs text-muted-foreground">Última atualização: {formatInstant(it.lastUpdatedAt, companyZone, "completo")}</div>
                     <IntegrationProgress integration={it} />
                     <IntegrationRequirements integration={it} />
                     {it.secret ? (
@@ -883,8 +888,9 @@ function RotationStatusBadge({ status }: { status: PlatformSecretRotationStatus[
 }
 
 function RotationAttestationSummary({ status }: { status: PlatformSecretRotationStatus }) {
+  const companyZone = useCompanyZone();
   return <div className="mt-2 space-y-1 rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
-    <p>Rotacionada: {formatOptionalDate(status.rotatedAt)} · Atestada: {formatOptionalDate(status.attestedAt)} · Validade: {formatOptionalDate(status.expiresAt)}</p>
+    <p>Rotacionada: {formatOptionalDate(status.rotatedAt, companyZone)} · Atestada: {formatOptionalDate(status.attestedAt, companyZone)} · Validade: {formatOptionalDate(status.expiresAt, companyZone)}</p>
     <p>Validação: {status.status === "provider_verified" ? "verificada no provedor" : status.status === "operator_attested" ? "atestada pelo operador" : "—"} · Ator: {status.actorId ?? "—"}</p>
     <p className="break-all">Evidência: {status.evidenceRef ?? "—"}</p>
     <p className="break-all">Revogação: {status.revocationEvidenceRef ?? "—"}</p>
@@ -892,7 +898,7 @@ function RotationAttestationSummary({ status }: { status: PlatformSecretRotation
   </div>;
 }
 
-function formatOptionalDate(value: string | null): string { return value ? new Date(value).toLocaleString("pt-BR") : "—"; }
+function formatOptionalDate(value: string | null, zone: InstantZone): string { return formatInstant(value, zone, "completo"); }
 
 function EvolutionInventory() {
   const q = useAdmin(["integrations", "evolution", "instances"], () => repo.listEvolutionInstances());
@@ -970,6 +976,7 @@ export function ApiKeysPage() {
 }
 
 export function WebhooksPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Webhooks");
   const q = useAdmin(["webhooks"], () => repo.listWebhooks());
   if (q.isLoading) return <Loading />;
@@ -1015,7 +1022,7 @@ export function WebhooksPage() {
                 <td className="text-center"><StatusBadge status={w.status} /></td>
                 <td className="text-center">{w.signatureVerified == null ? "—" : w.signatureVerified ? "OK" : "Falhou"}</td>
                 <td className="text-center">{w.successRate == null ? "—" : `${Math.round(w.successRate * 100)}%`}</td>
-                <td className="text-center">{w.lastEventAt ? new Date(w.lastEventAt).toLocaleString() : "—"}</td>
+                <td className="text-center">{w.lastEventAt ? formatInstant(w.lastEventAt, companyZone, "completo") : "—"}</td>
                 <td className="text-center">{w.recentFailures ?? "—"}</td>
                 <td className="pr-3 text-right"><Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => retry(w.id)}><RefreshCw className="mr-1 h-3 w-3" />Retry</Button></td>
               </tr>
@@ -1028,6 +1035,7 @@ export function WebhooksPage() {
 }
 
 export function ServicesPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Serviços");
   const q = useAdmin(["services"], () => repo.listServices());
   if (q.isLoading) return <Loading />;
@@ -1047,7 +1055,7 @@ export function ServicesPage() {
                 <td className="py-2 pl-3">{s.name} <span className="text-xs text-muted-foreground">({s.category})</span></td>
                 <td className="text-center"><StatusBadge status={s.status} /></td>
                 <td className="text-center">{s.latencyMs == null ? "—" : `${s.latencyMs}ms`}</td>
-                <td className="text-center">{new Date(s.lastCheckedAt).toLocaleString()}</td>
+                <td className="text-center">{formatInstant(s.lastCheckedAt, companyZone, "completo")}</td>
                 <td className="text-center">{s.version ?? "—"}</td>
                 <td className="pr-3 text-right">
                   {s.externalPanelUrl && (
@@ -1066,6 +1074,7 @@ export function ServicesPage() {
 }
 
 export function AuditPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Auditoria");
   const q = useAdmin(["audit"], () => repo.listAudit());
   const [term, setTerm] = useState("");
@@ -1086,7 +1095,7 @@ export function AuditPage() {
             </tr></thead>
             <tbody>{list.map((e) => (
               <tr key={e.id} className="border-b">
-                <td className="py-1 pl-3">{new Date(e.at).toLocaleString()}</td>
+                <td className="py-1 pl-3">{formatInstant(e.at, companyZone, "completo")}</td>
                 <td className="text-center">{e.actor.name}</td>
                 <td className="text-center">{e.tenantId ?? "—"}</td>
                 <td className="text-center">{e.action}</td>
@@ -1104,6 +1113,7 @@ export function AuditPage() {
 }
 
 export function LogsPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Logs");
   const q = useAdmin(["logs"], () => repo.listLogs());
   const [level, setLevel] = useState<string>("");
@@ -1129,7 +1139,7 @@ export function LogsPage() {
           <ul className="space-y-1 font-mono text-xs">
             {list.map((l) => (
               <li key={l.id} className="flex gap-3 border-b py-1.5">
-                <span className="text-muted-foreground">{new Date(l.at).toLocaleTimeString()}</span>
+                <span className="text-muted-foreground">{formatInstant(l.at, companyZone, "hora-segundos")}</span>
                 <Badge variant={l.level === "error" ? "destructive" : l.level === "warn" ? "secondary" : "outline"} className="h-5">{l.level}</Badge>
                 <span className="text-muted-foreground">{l.service}</span>
                 <span>{l.message}</span>
@@ -1144,6 +1154,7 @@ export function LogsPage() {
 }
 
 export function HealthPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Saúde");
   const services = useAdmin(["services-health"], () => repo.listServices());
   const system = useAdmin(["system-health"], () => repo.getSystemHealth());
@@ -1167,7 +1178,7 @@ export function HealthPage() {
           <div><span className="text-muted-foreground">Uptime do host</span><p className="font-medium">{formatDuration(health.uptimeSeconds)}</p></div>
           <div><span className="text-muted-foreground">Processo API</span><p className="font-medium">{formatBytes(health.process.residentMemoryBytes)} RSS · {health.process.cpuPercent}% CPU</p></div>
           <div><span className="text-muted-foreground">Memória usada</span><p className="font-medium">{formatBytes(health.memory.usedBytes)} / {formatBytes(health.memory.totalBytes)}</p></div>
-          <div><span className="text-muted-foreground">Coletado em</span><p className="font-medium">{new Date(health.collectedAt).toLocaleString("pt-BR")}</p></div>
+          <div><span className="text-muted-foreground">Coletado em</span><p className="font-medium">{formatInstant(health.collectedAt, companyZone, "completo")}</p></div>
         </CardContent>
       </Card>
       {health.containers.status === "unavailable" && (
@@ -1264,6 +1275,7 @@ export function StoragePage() {
 }
 
 export function AiMemoryPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Memória da IA");
   const q = useAdmin(["ai-memory"], () => repo.getAiMemoryStatus());
   if (q.isLoading) return <Loading />;
@@ -1278,7 +1290,7 @@ export function AiMemoryPage() {
       <Alert variant={memoryOnline && auditOnline ? "default" : "destructive"}>
         {memoryOnline && auditOnline ? <ShieldCheck className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
         <AlertTitle>{memoryOnline && auditOnline ? "Memória e auditoria operacionais" : "Memória da IA requer atenção"}</AlertTitle>
-        <AlertDescription>Qdrant: {data.health.memory.status} · Auditoria: {data.health.audit.status}. Coletado em {new Date(data.collectedAt).toLocaleString("pt-BR")}.</AlertDescription>
+        <AlertDescription>Qdrant: {data.health.memory.status} · Auditoria: {data.health.audit.status}. Coletado em {formatInstant(data.collectedAt, companyZone, "completo")}.</AlertDescription>
       </Alert>
       <StatGrid items={[
         { label: "Documentos indexados", value: data.summary.indexedDocuments, icon: Database },
@@ -1289,14 +1301,15 @@ export function AiMemoryPage() {
         { label: "Negados por política", value: data.summary.denied, icon: ShieldAlert },
       ]} />
       <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
-        <Card><CardHeader><CardTitle>Uso por módulo</CardTitle><CardDescription>Eventos de indexação e busca, sem conteúdo armazenado.</CardDescription></CardHeader><CardContent className="p-0">{data.modules.length === 0 ? <div className="p-6"><Empty title="Nenhum evento registrado" /></div> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-xs text-muted-foreground"><tr className="border-b"><th className="py-2 pl-4 text-left">Módulo</th><th>Eventos</th><th>Falhas</th><th>Último uso</th></tr></thead><tbody>{data.modules.map((item) => <tr key={item.module} className="border-b"><td className="py-2 pl-4 font-medium">{item.module}</td><td className="text-center">{item.events}</td><td className="text-center">{item.failed}</td><td className="text-center text-xs">{new Date(item.lastEventAt).toLocaleString("pt-BR")}</td></tr>)}</tbody></table></div>}</CardContent></Card>
-        <Card><CardHeader><CardTitle>Atividade recente</CardTitle><CardDescription>Identificadores operacionais e resultado; sem texto memorizado.</CardDescription></CardHeader><CardContent className="space-y-2">{data.recentEvents.length === 0 ? <Empty title="Nenhuma atividade recente" /> : data.recentEvents.slice(0, 12).map((event) => <div key={event.id} className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"><div className="min-w-0"><p className="truncate font-medium">{event.action}</p><p className="truncate text-xs text-muted-foreground">{event.module} · organização {event.tenantId.slice(0, 8)}… · {new Date(event.occurredAt).toLocaleString("pt-BR")}</p></div><Badge variant={event.status === "success" ? "secondary" : "destructive"}>{event.status}</Badge></div>)}</CardContent></Card>
+        <Card><CardHeader><CardTitle>Uso por módulo</CardTitle><CardDescription>Eventos de indexação e busca, sem conteúdo armazenado.</CardDescription></CardHeader><CardContent className="p-0">{data.modules.length === 0 ? <div className="p-6"><Empty title="Nenhum evento registrado" /></div> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-xs text-muted-foreground"><tr className="border-b"><th className="py-2 pl-4 text-left">Módulo</th><th>Eventos</th><th>Falhas</th><th>Último uso</th></tr></thead><tbody>{data.modules.map((item) => <tr key={item.module} className="border-b"><td className="py-2 pl-4 font-medium">{item.module}</td><td className="text-center">{item.events}</td><td className="text-center">{item.failed}</td><td className="text-center text-xs">{formatInstant(item.lastEventAt, companyZone, "completo")}</td></tr>)}</tbody></table></div>}</CardContent></Card>
+        <Card><CardHeader><CardTitle>Atividade recente</CardTitle><CardDescription>Identificadores operacionais e resultado; sem texto memorizado.</CardDescription></CardHeader><CardContent className="space-y-2">{data.recentEvents.length === 0 ? <Empty title="Nenhuma atividade recente" /> : data.recentEvents.slice(0, 12).map((event) => <div key={event.id} className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"><div className="min-w-0"><p className="truncate font-medium">{event.action}</p><p className="truncate text-xs text-muted-foreground">{event.module} · organização {event.tenantId.slice(0, 8)}… · {formatInstant(event.occurredAt, companyZone, "completo")}</p></div><Badge variant={event.status === "success" ? "secondary" : "destructive"}>{event.status}</Badge></div>)}</CardContent></Card>
       </div>
     </div>
   );
 }
 
 export function AutomationPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Automação");
   const q = useAdmin(["flags"], () => repo.listFeatureFlags());
   if (q.isLoading) return <Loading />;
@@ -1314,8 +1327,8 @@ export function AutomationPage() {
               <td className="text-center">{f.tenantId}</td>
               <td className="text-center"><StatusBadge status={f.enabled ? "active" : "off"} /></td>
               <td className="text-center"><Badge variant="outline">{f.source}</Badge></td>
-              <td className="text-center">{f.expiresAt ? new Date(f.expiresAt).toLocaleDateString() : "—"}</td>
-              <td className="text-center">{new Date(f.lastChangedAt).toLocaleString()}</td>
+              <td className="text-center">{f.expiresAt ? formatInstant(f.expiresAt, companyZone, "data") : "—"}</td>
+              <td className="text-center">{formatInstant(f.lastChangedAt, companyZone, "completo")}</td>
             </tr>
           ))}</tbody>
         </table></div></CardContent></Card>
@@ -1325,6 +1338,7 @@ export function AutomationPage() {
 }
 
 export function SecurityPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Segurança");
   const q = useAdmin(["security"], () => repo.listSecurityAlerts());
   if (q.isLoading) return <Loading />;
@@ -1341,7 +1355,7 @@ export function SecurityPage() {
                 <ShieldAlert className={a.severity === "critical" ? "h-4 w-4 text-destructive" : a.severity === "warning" ? "h-4 w-4 text-amber-600" : "h-4 w-4 text-muted-foreground"} />
                 <div>
                   <div className="font-medium">{a.message}</div>
-                  <div className="text-xs text-muted-foreground">{a.type} · {new Date(a.at).toLocaleString()} {a.ip ? `· ${a.ip}` : ""}</div>
+                  <div className="text-xs text-muted-foreground">{a.type} · {formatInstant(a.at, companyZone, "completo")} {a.ip ? `· ${a.ip}` : ""}</div>
                 </div>
               </div>
               <StatusBadge status={a.severity} />
