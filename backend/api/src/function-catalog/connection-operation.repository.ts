@@ -10,13 +10,14 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { canonicalJson, sha256 } from '../agent-executions/action-preview.js';
-import { rowsOf } from '../connection-permissions/connection-permissions.repository.js';
+import { integerOf, rowsOf } from '../connection-permissions/connection-permissions.repository.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { ConnectionScope } from '../connection-permissions/types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
+import type { TouchedRecord } from './types.js';
 
 export type OperationStatus = 'pending_approval' | 'running' | 'completed' | 'failed' | 'uncertain' | 'cancelled' | 'denied' | 'expired';
 
@@ -58,13 +59,24 @@ export interface ConnectionOperation extends ConnectionScope {
   completedAt: Date | null;
   errorCode: string | null;
   output: OperationOutput | null;
+  /** Passou do prazo de guarda: o conteúdo foi apagado; ficam o estado, os hashes e a trilha. */
+  purged: boolean;
 }
+
+/** Um pedido com o mesmo conteúdo, na mesma empresa, por qualquer conexão. `incerto` e `em_andamento` não têm prazo: podem ter acontecido. */
+export interface SameOperation { id: string; state: 'incerto' | 'em_andamento' | 'concluido'; at: Date }
+
+export class TooManyPendingError extends Error {}
 
 export type NewOperation = Pick<ConnectionOperation, 'tenantId' | 'companyId' | 'id' | 'connectionId' | 'functionKey' | 'requestedBy' | 'requestId' | 'idempotencyKey' | 'payloadHash' | 'input' | 'previewHash' | 'preview' | 'fingerprint' | 'touchReason'>;
 export type OperationEvent = { action: string; outcome: 'success' | 'rejected' | 'failed'; actorId: string; requestId: string; errorCode?: string | undefined };
 
 /** Muito além do tempo de uma rota (30 s). O mesmo prazo do limite (`usage.ts`). */
 const ABANDONED_MINUTES = 10;
+/** Pedidos esperando confirmação, por conexão. Uma pessoa não confere mais do que isto em 10 minutos. */
+export const MAX_PENDING = 50;
+/** O que fica no lugar do conteúdo apagado (migração 001220). */
+const PURGED_PREVIEW: Omit<OperationPreview, 'amountCents'> = { summary: 'O conteúdo deste pedido já passou do prazo de guarda.', effects: [], reversible: false, undoNote: null, recipients: [] };
 
 export class ConnectionOperationRepository {
   private readonly crypto: IntegrationCredentialCrypto;
@@ -83,7 +95,16 @@ export class ConnectionOperationRepository {
 
   /** Dois pedidos com a mesma chave: vale o primeiro, e os dois recebem o que está gravado. */
   insert(operation: NewOperation, event: OperationEvent): Promise<ConnectionOperation> {
-    return this.inScope(operation, (tx) => this.insertIn(tx, operation, event));
+    return this.inScope(operation, async (tx) => {
+      // Uma fila por conexão: muitos preparos juntos não passam do teto.
+      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pedidos:${operation.tenantId}:${operation.companyId}:${operation.connectionId}`}, 0))`);
+      const known = await this.read(tx, operation, sql`idempotency_key = ${operation.idempotencyKey}`);
+      if (known) return known;
+      const [waiting] = await rowsOf(tx, sql`SELECT pg_catalog.count(*) AS n FROM public.agent_tool_operations WHERE tenant_id = ${operation.tenantId} AND company_id = ${operation.companyId} AND connection_id = ${operation.connectionId}::uuid
+        AND status = 'pending_approval' AND expires_at > pg_catalog.clock_timestamp()`);
+      if (integerOf(waiting?.n) >= MAX_PENDING) throw new TooManyPendingError();
+      return this.insertIn(tx, operation, event);
+    });
   }
 
   /** O registro mudou: o pedido antigo morre e o novo nasce na mesma transação. `undefined` = o antigo já não esperava confirmação. */
@@ -97,10 +118,14 @@ export class ConnectionOperationRepository {
 
   /**
    * `true` = esta chamada, e só ela, executa. `check` roda na mesma transação, com o pedido travado; recusar ali não deixa nada para trás.
-   * `approvedBy`: a pessoa que confirmou na tela.
+   * `approvedBy`: a pessoa que confirmou na tela. `same`: o pedido igual que a prévia mostrou; se agora é outro, não começa, e a prévia é refeita.
    */
-  start(operation: ConnectionOperation, event: OperationEvent, check: (tx: DatabaseTransaction) => Promise<void>, approvedBy?: string): Promise<boolean> {
+  start(operation: ConnectionOperation, event: OperationEvent, check: (tx: DatabaseTransaction) => Promise<void>, { approvedBy, same }: { approvedBy?: string; same?: SameOperation | undefined } = {}): Promise<boolean> {
     return this.inScope(operation, async (tx) => {
+      // Dois pedidos iguais confirmados juntos entram em fila: o segundo já encontra o primeiro.
+      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`igual:${operation.tenantId}:${operation.companyId}:${operation.payloadHash}`}, 0))`);
+      const now = await this.sameIn(tx, operation, operation.payloadHash, operation.id);
+      if (now?.id !== same?.id || now?.state !== same?.state) return false;
       const [locked] = await rowsOf(tx, sql`SELECT status, expires_at > pg_catalog.clock_timestamp() AS alive, needs_screen FROM public.agent_tool_operations WHERE ${this.at(operation)} FOR UPDATE`);
       if (locked?.status !== 'pending_approval' || locked.alive !== true || (locked.needs_screen === true && approvedBy === undefined)) return false;
       await check(tx);
@@ -140,13 +165,25 @@ export class ConnectionOperationRepository {
     });
   }
 
-  /** Pedido igual concluído na empresa nas últimas 24 horas, por qualquer conexão. */
-  lastSame(scope: ConnectionScope, payloadHash: string, exceptId: string): Promise<Date | undefined> {
-    return this.inScope(scope, async (tx) => {
-      const [row] = await rowsOf(tx, sql`SELECT completed_at FROM public.agent_tool_operations WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL
-        AND payload_hash = ${payloadHash} AND status = 'completed' AND id <> ${exceptId}::uuid AND completed_at > pg_catalog.clock_timestamp() - '24:00:00'::interval ORDER BY completed_at DESC LIMIT 1`);
-      return row ? new Date(String(row.completed_at)) : undefined;
-    });
+  /** Pedido igual na empresa, por qualquer conexão: o que ficou incerto, o que está em andamento ou o concluído nas últimas 24 horas, nesta ordem. */
+  lastSame(scope: ConnectionScope, payloadHash: string, exceptId: string): Promise<SameOperation | undefined> {
+    return this.inScope(scope, (tx) => this.sameIn(tx, scope, payloadHash, exceptId));
+  }
+
+  private async sameIn(tx: DatabaseTransaction, scope: ConnectionScope, payloadHash: string, exceptId: string): Promise<SameOperation | undefined> {
+    const [row] = await rowsOf(tx, sql`SELECT id::text AS id, kept.state, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
+      FROM public.agent_tool_operations CROSS JOIN LATERAL (SELECT CASE WHEN status = 'completed' THEN 'concluido'
+        WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento' ELSE 'incerto' END AS state) AS kept
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND purged_at IS NULL AND payload_hash = ${payloadHash} AND id <> ${exceptId}::uuid
+        AND (status IN ('running', 'uncertain') OR (status = 'completed' AND completed_at > pg_catalog.clock_timestamp() - '24:00:00'::interval))
+      ORDER BY CASE kept.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 ELSE 2 END, 3 DESC, id LIMIT 1`);
+    return row ? { id: String(row.id), state: row.state as SameOperation['state'], at: new Date(String(row.at)) } : undefined;
+  }
+
+  /** O que esta operação gravou, pela trilha da empresa: é a prova de que foi ela, e não outra pessoa. */
+  touchedBy(scope: ConnectionScope, id: string): Promise<TouchedRecord[]> {
+    return this.inScope(scope, async (tx) => (await rowsOf(tx, sql`SELECT DISTINCT resource, record_id FROM public.audit_trail WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+      AND via_operation_id = ${id}::uuid AND record_id IS NOT NULL LIMIT 500`)).map((row) => ({ resource: String(row.resource), recordId: String(row.record_id) })));
   }
 
   note(operation: ConnectionOperation, event: OperationEvent): Promise<void> {
@@ -192,18 +229,19 @@ export class ConnectionOperationRepository {
 
   private async read(tx: DatabaseTransaction, scope: ConnectionScope, where: SQL): Promise<ConnectionOperation | undefined> {
     const [row] = await rowsOf(tx, sql`SELECT id::text AS id, connection_id::text AS connection_id, function_key, requested_by, request_id, idempotency_key, status, payload_hash, payload_envelope, preview_hash, preview_envelope,
-        record_fingerprint, needs_screen, touch_reason, approved_by, expires_at, completed_at, error_code, output_envelope, expires_at <= pg_catalog.clock_timestamp() AS expired,
+        record_fingerprint, needs_screen, touch_reason, approved_by, expires_at, completed_at, error_code, output_envelope, amount_cents, purged_at, expires_at <= pg_catalog.clock_timestamp() AS expired,
         COALESCE(started_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}), false) AS abandoned
       FROM public.agent_tool_operations WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND ${where}`);
     if (!row) return undefined;
     const id = String(row.id);
+    const purged = row.purged_at !== null;
     const open = (envelope: unknown): unknown => JSON.parse(this.crypto.decrypt(envelope as EncryptedCredentialEnvelope, this.context({ ...scope, id })));
     return {
       tenantId: scope.tenantId, companyId: scope.companyId, id, connectionId: String(row.connection_id), functionKey: String(row.function_key), requestedBy: String(row.requested_by), requestId: String(row.request_id),
-      idempotencyKey: String(row.idempotency_key), status: row.status as OperationStatus, payloadHash: String(row.payload_hash), input: open(row.payload_envelope), previewHash: String(row.preview_hash),
-      preview: open(row.preview_envelope) as OperationPreview, fingerprint: String(row.record_fingerprint), needsScreen: row.needs_screen === true, touchReason: textOf(row.touch_reason), approvedBy: textOf(row.approved_by),
+      idempotencyKey: String(row.idempotency_key), status: row.status as OperationStatus, payloadHash: String(row.payload_hash), input: purged ? null : open(row.payload_envelope), previewHash: String(row.preview_hash),
+      preview: purged ? { ...PURGED_PREVIEW, amountCents: row.amount_cents === null ? null : integerOf(row.amount_cents) } : open(row.preview_envelope) as OperationPreview, fingerprint: String(row.record_fingerprint), needsScreen: row.needs_screen === true, touchReason: textOf(row.touch_reason), approvedBy: textOf(row.approved_by),
       expired: row.expired === true, abandoned: row.abandoned === true, expiresAt: new Date(String(row.expires_at)), completedAt: row.completed_at ? new Date(String(row.completed_at)) : null, errorCode: textOf(row.error_code),
-      output: row.output_envelope ? open(row.output_envelope) as OperationOutput : null,
+      output: row.output_envelope ? open(row.output_envelope) as OperationOutput : null, purged,
     };
   }
 }

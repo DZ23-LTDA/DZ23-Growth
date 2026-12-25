@@ -409,6 +409,22 @@ export class ReportExportService<Tx> {
     }
   }
 
+  /**
+   * F7-FIX-K4 (PEND-211, item 5): a pessoa ainda alcança este relatório? Para o link de arquivo entregue a uma IA, que é aberto depois. Exportação
+   * guardada segue a regra do download; relatório baixado na hora, a da exportação.
+   */
+  async mayOpen({ scope }: Pick<ExportContext, 'scope'>, source: ExportSourceRef | { kind: 'exportacao'; exportId: string }): Promise<boolean> {
+    if (source.kind === 'exportacao') return this.canDownload({ scope }, source.exportId);
+    try {
+      this.assertView(scope);
+      await this.assertCanExport(scope, (await this.resolveSource(scope, source)).report, 'baixar');
+      return true;
+    } catch (error) {
+      if (error instanceof AccessDeniedError || isMissingSource(error)) return false;
+      throw error;
+    }
+  }
+
   /** Rotina `limpeza-exportacoes`: apaga o objeto de cada pronto vencido, marca `expirado` e grava a trilha. */
   async purgeExpired(job: Pick<ExportJobInput, 'scope' | 'now' | 'audit' | 'checkpoint'> & { limit?: number }): Promise<{ expired: number; failed: number; codes: string[] }> {
     const report = { expired: 0, failed: 0, codes: [] as string[] };

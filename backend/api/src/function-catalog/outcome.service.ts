@@ -19,6 +19,7 @@ const ERRORS = {
   OPERATION_KEY_INVALID: [400, 'Envie uma chave de repetição de 8 a 128 caracteres: letras, números, ponto, hífen ou sublinhado.'],
   OPERATION_KEY_REUSED: [409, 'Esta chave já foi usada com outro pedido. Para um pedido novo, use outra chave.'],
   OPERATION_PREVIEW_REFUSED: [409, 'Não foi possível montar a prévia.'],
+  OPERATION_TOO_MANY_PENDING: [429, 'Há pedidos demais esperando confirmação nesta conexão. Confirme ou cancele os que já existem, ou espere 10 minutos.'],
   OPERATION_CONFIRMATION_MISMATCH: [409, 'O resumo, o valor ou o código não são os da prévia. Nada foi feito. Mostre a prévia de novo e confirme com o texto exato dela.'],
   OPERATION_SAME_REQUEST: [409, 'Preparar e confirmar não podem ir no mesmo envio. Mostre a prévia para a pessoa e confirme depois.'],
   OPERATION_SESSION_NOT_RECENT: [403, 'Por segurança, entre de novo no DZ23 para confirmar esta ação.'],
@@ -98,7 +99,7 @@ export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 
     mensagem: [MESSAGES[situacao], detail].filter(Boolean).join(' '),
   };
   if (situacao === 'precisa_toque') view.link = `${links.base.replace(/\/+$/u, '')}/confirmar/${operation.id}`;
-  if (output && (situacao === 'concluida' || situacao === 'falhou' || situacao === 'incerto')) view.resultado = { status: output.status, dados: output.data, textoDeFora: output.foreignText };
+  if ((output || operation.purged) && (situacao === 'concluida' || situacao === 'falhou' || situacao === 'incerto')) view.resultado = { status: output?.status ?? null, dados: output?.data ?? null, textoDeFora: output?.foreignText ?? false };
   return view;
 }
 

@@ -4,7 +4,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
-import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf } from '../reports/engine/index.js';
+import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportScopeOf, reportSessionOf } from '../reports/engine/index.js';
 import { postgresExportCompanyName, postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { ReportExportService, ReportExportServiceError } from '../reports/export/export.service.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
@@ -14,6 +14,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { MetricDefinition } from '../../../shared/src/report-metric.types.js';
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
+import type { FileSource } from '../function-catalog/private-links.js';
 import type { AnyLibraryReport, ReportReadExecutor, ReportScopeDependencies } from '../reports/engine/index.js';
 import type { ReportExportBackend } from '../reports/export/export.repository.js';
 import type { DefinitionExportResolver, ExportContext, ExportSourceRef, ReportExportServiceDeps, ReportExportStorage } from '../reports/export/export.service.js';
@@ -35,6 +36,14 @@ import type { DefinitionExportResolver, ExportContext, ExportSourceRef, ReportEx
  * fonte restrita → 403 com o código. Depois: consulta/corpo (400/422) → serviço. Exportar e baixar gravam trilha com hash e
  * sem conteúdo. Junção: `app.ts` chama `registerReportsExportsRoutes(app, reportsExports)` depois de `registerAccessControl`.
  */
+export interface ReportFiles {
+  /** A pessoa, como está AGORA, ainda alcança o relatório deste arquivo? (F7-FIX-K4) */
+  mayOpen(person: { scope: { tenantId: string; companyId: string }; actorId: string; access: EffectiveAccess; businessUnitIds: readonly string[]; isOwner: boolean }, source: FileSource): Promise<boolean>;
+}
+declare module 'fastify' {
+  interface FastifyInstance { reportFiles: ReportFiles }
+}
+
 export type ReportsExportsPluginDependencies = {
   /** Relatórios da biblioteca. Padrão: `REPORTS_LIBRARY`. */
   reports?: readonly AnyLibraryReport[];
@@ -202,6 +211,12 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
     ...(dependencies.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: dependencies.statementTimeoutMs }),
   });
   const sink = auditSinkOf(app);
+  app.decorate('reportFiles', {
+    mayOpen: async ({ scope, actorId, access, businessUnitIds, isOwner }, { kind, ref }) => {
+      const reader = reportScopeOf({ ...scope, actorId, access, memberBusinessUnitIds: businessUnitIds, timeZone: await timeZoneOf(scope), now: now(), personIsOwner: isOwner });
+      return service.mayOpen({ scope: reader }, kind === 'exportacao' ? { kind, exportId: ref } : kind === 'biblioteca' ? { kind, reportKey: ref } : { kind, definitionId: ref });
+    },
+  });
 
   /** O acesso lido no `preValidation` (o mesmo usado depois). */
   const decided = new WeakMap<FastifyRequest, EffectiveAccess>();

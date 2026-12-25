@@ -71,7 +71,8 @@ describe('F7-K4: nada abre nesta tarefa', () => {
     const call = actionCall(CONVERTER, { params: { id: ID }, body: { to: 'venda', idempotencyKey: 'da-IA' } }, 'numero-do-servidor');
     expect(JSON.parse(call.payload!)).toEqual({ to: 'venda', idempotencyKey: 'numero-do-servidor' });
     expect(() => actionCall(BAIXAR, { params: { id: ID }, body: { extra: 1 } }, ID)).toThrow();
-    expect(() => actionCall(CONVERTER, { params: { id: ID }, body: { to: 'venda', installments: [{}, {}] } }, ID)).toThrow('um registro por vez');
+    // F7-FIX-K4: a ficha da prova passou a contar (parcelas dividem UM orçamento); a recusa vale para a ficha que diz 'um'.
+    expect(() => actionCall({ ...CONVERTER, countItems: 'um' }, { params: { id: ID }, body: { to: 'venda', installments: [{}, {}] } }, ID)).toThrow('um registro por vez');
     expect(() => actionCall(CONVERTER, { params: { id: '../../users' } }, ID)).toThrow();
   });
 

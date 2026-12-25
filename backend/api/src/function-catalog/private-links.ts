@@ -6,6 +6,9 @@
  *
  * F7-FIX-SEG-3: só vira link privado o que nasceu NESTA chamada. Endereço direto de armazenamento que apareça na resposta sem ter sido anotado
  * (guardado antes, num registro ou numa mensagem) é RETIRADO: embrulhá-lo daria vida nova a um arquivo que ninguém conferiu.
+ *
+ * F7-FIX-K4: a chave crua do arquivo no armazenamento sai também. E o link de um relatório leva de onde ele veio: quem baixa precisa alcançar o
+ * assunto do relatório na hora, e não só "relatórios: ver".
  */
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 
@@ -30,9 +33,31 @@ const REMOVED = '[link retirado: abra o arquivo pela tela do DZ23]';
 /** Assinatura de armazenamento (S3, MinIO, Google, Azure), escrita normal, com `&amp;` ou dentro de outro endereço. */
 const SIGNED = /x-(?:amz|goog)-(?:signature|credential|security-token)(?:=|%3d)|blob\.core\.windows\.net\/.*[?&;]sig=/iu;
 
+/** A chave de um arquivo no nosso armazenamento (`ObjectKeyBuilder`), sozinha ou no meio de um texto. */
+const RAW_KEY = /(?<![^\s"'([{,;:=])tenants\/[^\s"'<>\\/]+\/[^\s"'<>\\]+/gu;
+
+const sourceSchema = z.strictObject({ kind: z.enum(['biblioteca', 'personalizado', 'exportacao']), ref: z.string().min(1).max(200) });
+/** De qual relatório é o arquivo. */
+export type FileSource = z.output<typeof sourceSchema>;
+
+const REPORT_FILES: Readonly<Record<string, { kind: FileSource['kind']; param: string }>> = {
+  'GET /api/reports/library/:key/export': { kind: 'biblioteca', param: 'key' },
+  'GET /api/reports/definitions/:id/export': { kind: 'personalizado', param: 'id' },
+  'GET /api/reports/exports/:id/download': { kind: 'exportacao', param: 'id' },
+};
+
+/** Rota que entrega arquivo de relatório sem dizer de qual: `null`, e o link não vale. `undefined` = a rota não é de relatório. */
+export function fileSourceOf(route: string, input: unknown): FileSource | null | undefined {
+  const found = Object.hasOwn(REPORT_FILES, route) ? REPORT_FILES[route] : undefined;
+  if (!found) return undefined;
+  const params = isRecord(input) && isRecord(input.params) ? input.params : {};
+  const parsed = sourceSchema.safeParse({ kind: found.kind, ref: params[found.param] });
+  return parsed.success ? parsed.data : null;
+}
+
 const claimsSchema = z.strictObject({
   tenantId: z.string().min(1), companyId: z.string().min(1), userId: z.string().min(1), connectionId: z.uuid(), scopes: z.array(z.enum(PUBLIC_SCOPE_KEYS)),
-  functionKey: z.string().min(1), expiresAt: z.number().int(),
+  functionKey: z.string().min(1), expiresAt: z.number().int(), source: sourceSchema.nullable().optional(),
   target: z.union([z.strictObject({ key: z.string().min(1), type: z.string().optional(), disposition: z.string().optional() }), z.strictObject({ url: z.string().startsWith('/api/public/') })]),
 });
 export type PrivateLinkClaims = z.output<typeof claimsSchema>;
@@ -71,8 +96,8 @@ export interface PrivateLinkContext extends Omit<PrivateLinkClaims, 'expiresAt' 
   storage?: { bucket: string; endpoints: readonly string[] } | undefined;
 }
 
-/** `endereco_direto`: a resposta trazia endereço de armazenamento; `link_grande`: o link não abriria; `prazo_menor`: o da tela valia mais. */
-export type PrivateLinkProblem = 'endereco_direto' | 'link_grande' | 'prazo_menor';
+/** `endereco_direto`: a resposta trazia endereço de armazenamento; `chave_direta`: trazia a chave do arquivo; `link_grande`: o link não abriria; `prazo_menor`: o da tela valia mais. */
+export type PrivateLinkProblem = 'endereco_direto' | 'chave_direta' | 'link_grande' | 'prazo_menor';
 
 /** Troca, em qualquer lugar da resposta, os links que dariam o arquivo direto, e retira os que não pode trocar. */
 export function withPrivateLinks(data: unknown, downloads: ReadonlyMap<string, SignedDownload>, context: () => PrivateLinkContext, onProblem: (problem: PrivateLinkProblem) => void = () => undefined): unknown {
@@ -108,7 +133,8 @@ export function withPrivateLinks(data: unknown, downloads: ReadonlyMap<string, S
     for (const [url, { key, ttlSeconds, contentType, contentDisposition }] of downloads) {
       if (out.includes(url)) out = out.replaceAll(url, () => wrap(ttlSeconds, { key, ...(contentType ? { type: contentType } : {}), ...(contentDisposition ? { disposition: contentDisposition } : {}) }));
     }
-    return /https?:\/\//iu.test(out) ? out.replace(/https?:\/\/[^\s"'<>]+/giu, address) : out;
+    if (/https?:\/\//iu.test(out)) out = out.replace(/https?:\/\/[^\s"'<>]+/giu, address);
+    return out.includes('tenants/') ? out.replace(RAW_KEY, () => { onProblem('chave_direta'); return REMOVED; }) : out;
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === 'string') return text(value);
@@ -116,4 +142,15 @@ export function withPrivateLinks(data: unknown, downloads: ReadonlyMap<string, S
     return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, walk(item)])) : value;
   };
   return walk(data);
+}
+
+/**
+ * Endereço assinado abre o arquivo para quem o tiver: não fica guardado nem vai para a conexão. Sai só o endereço, com tudo o que vem colado nele; a frase
+ * em volta fica. Conta como assinado o que tem `?`, `#` ou usuário e senha; o do nosso armazenamento sai sempre, pela chave.
+ */
+export function withoutAddresses(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutAddresses);
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, withoutAddresses(item)]));
+  if (typeof value !== 'string') return value;
+  return value.replace(/https?:\/\/\S+/giu, (address) => (/[?#]|^https?:\/\/[^/]*@|tenants(?:\/|%2f)/iu.test(address) ? '[Abra no DZ23]' : address)).replace(RAW_KEY, () => '[Abra no DZ23]');
 }

@@ -7,8 +7,8 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { decideAccess } from '../access-control/access-policy.js';
 import { ROUTE_ACCESS_INVENTORY } from '../access-control/route-access-inventory.js';
+import { profileReaches } from '../access-control/route-check-mode.js';
 import { canonicalJson, sha256 } from '../agent-executions/action-preview.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { isCompanyStopped, readCompanySettings, readConnection, readDayUsage } from '../connection-permissions/connection-permissions.repository.js';
@@ -18,7 +18,10 @@ import { checkConnection, databaseNow } from '../connection-permissions/usage.js
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { PUBLIC_SCOPE_KEYS } from '../../../shared/src/public-scopes.js';
 import { runReadOnly } from '../database/read-only.js';
+import { readRecords } from '../database/record-guard.js';
+import { describeFields, fieldProblems, readNames, sentFields, unmeasuredField } from './action-fields.js';
 import { AUDITED_READS } from './audited-reads.js';
+import { TooManyPendingError } from './connection-operation.repository.js';
 import { DispatchError, actionCall, amountOf, countOf, createFunctionDispatcher, databaseUsage, dispatchProblem, screenCall } from './dispatcher.js';
 import { GUARD_TOUCH, cleanText, guardReason, inputProblem, quoted, recipientsHaveRecord } from './external-text-guard.js';
 import { fingerprintOf } from './fingerprint.js';
@@ -32,7 +35,8 @@ import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { RouteAccessDecision } from '../access-control/route-access-inventory.js';
 import type { TouchReason, UseCheck } from '../connection-permissions/types.js';
 import type { ConnectionRef } from '../connection-permissions/usage.js';
-import type { ConnectionOperation, ConnectionOperationRepository, OperationPreview } from './connection-operation.repository.js';
+import type { RecordVersion } from '../database/record-guard.js';
+import type { ConnectionOperation, ConnectionOperationRepository, OperationPreview, SameOperation } from './connection-operation.repository.js';
 import type { DispatchPrincipal, FunctionDispatcher } from './dispatcher.js';
 import type { GuardTouchReason } from './external-text-guard.js';
 import type { FunctionCard } from './types.js';
@@ -74,8 +78,13 @@ export interface Draft {
   previewHash: string;
   fingerprint: string;
   touch: AnyTouchReason | null;
+  /** Os registros conferidos, na versão lida ANTES da prévia. A execução só vale sobre eles. */
+  records: RecordVersion[];
+  /** O pedido igual que o resumo avisa. */
+  same: SameOperation | undefined;
 }
 
+const ONLY_ON_SCREEN = 'Esta função só pode ser usada na tela do DZ23.';
 const isGuardReason = (reason: string): reason is GuardTouchReason => Object.hasOwn(GUARD_TOUCH, reason);
 export const touchMessage = (reason: string | null): string | undefined => (reason === null ? undefined : isGuardReason(reason) ? GUARD_TOUCH[reason] : needsTouch(reason as TouchReason).message);
 
@@ -92,6 +101,7 @@ export class OperationDrafts {
   /** A ficha de consulta derivada de cada ação, e a ação de cada uma. */
   private readonly readers = new WeakMap<FunctionCard, Map<string, FunctionCard>>();
   private readonly actionOf = new Map<string, { card: FunctionCard; action: FunctionCard }>();
+  private readonly described = new WeakMap<FunctionCard, readonly string[]>();
 
   constructor(private readonly app: FastifyInstance, private readonly repository: ConnectionOperationRepository, private readonly sources: OperationSources) {
     this.inventory = sources.inventory ?? ROUTE_ACCESS_INVENTORY;
@@ -100,6 +110,8 @@ export class OperationDrafts {
       cardOf: (key) => this.actionOf.get(key)?.card, inventory: this.inventory, maxRows: 10_000, maxBytes: 8 * 1024 * 1024,
       usage: {
         reserve: usage.reserve, settle: usage.settle, state: usage.state,
+        // A prévia e a consulta do resultado são leituras da conexão como as outras (T7 e T9).
+        ...(usage.read ? { read: usage.read } : {}),
         // Quem libera a leitura da prévia é a AÇÃO estar ligada; só na tela também tem prévia.
         check: async (connection, card) => {
           const answer = await usage.check(connection, this.actionOf.get(card.key)!.action);
@@ -114,8 +126,18 @@ export class OperationDrafts {
     const card = this.sources.cardOf(key);
     if (!card) throw new OperationError('OPERATION_FUNCTION_UNKNOWN');
     if (isRead(card)) throw new OperationError('OPERATION_NOT_ACTION');
-    if (!card.preview || !card.describe || (card.risk !== 'tela' && card.exception === undefined && dispatchProblem(card, this.inventory, this.sources.keyedRoutes) !== null)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: 'Esta função só pode ser usada na tela do DZ23.' });
+    if (!card.preview || !card.describe || (card.risk !== 'tela' && card.exception === undefined && dispatchProblem(card, this.inventory, this.sources.keyedRoutes) !== null)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
+    this.assertDescribed(card);
     return card;
+  }
+
+  /** Ficha que deixa um campo da rota fora da vista da pessoa não é usada, venha de onde vier. */
+  private assertDescribed(card: FunctionCard): void {
+    const problems = this.described.get(card) ?? fieldProblems(card);
+    this.described.set(card, problems);
+    if (problems.length === 0) return;
+    this.app.log.error({ event: 'connection_operation_card_incomplete', functionKey: card.key, problems }, 'a ficha não mostra tudo o que a ação aceita; ela foi recusada');
+    throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
   }
 
   /** A conexão pode esta função agora? Recusa vira erro com o motivo; `precisa_toque` volta. */
@@ -195,14 +217,17 @@ export class OperationDrafts {
   }
 
   /** O perfil da pessoa alcança a rota? Quem decide de verdade é a rota, na execução; aqui é para recusar cedo. */
-  private async assertProfile(actor: OperationActor, card: FunctionCard): Promise<void> {
+  async assertProfile(actor: OperationActor, card: FunctionCard): Promise<void> {
     const decision = this.inventory[card.route];
     const access = await actor.accessNow();
-    if (decision?.kind === 'profile' && !decision.checks.some(([resource, action]) => decideAccess(actor.userId, access, { resource, action }).allowed)) throw new OperationError('OPERATION_ACCESS_DENIED');
+    if (decision && !profileReaches(card.route, decision, actor.userId, access)) throw new OperationError('OPERATION_ACCESS_DENIED');
   }
 
   private filled(card: FunctionCard, payload: Record<string, unknown>, before: unknown): Record<string, unknown> {
     const added = card.fromBefore?.(payload, before);
+    // Campo do servidor que a IA mandou e o servidor não trocou: ninguém o veria no resumo.
+    const forged = Object.keys(isRecord(payload.body) ? payload.body : {}).find((name) => card.fields?.[name] === 'servidor' && !(added !== undefined && Object.hasOwn(added, name)));
+    if (forged !== undefined) throw new OperationError('OPERATION_INPUT_INVALID', { message: `O campo ${cleanText(forged, 40)} é preenchido pelo DZ23: não o envie.` });
     return added === undefined ? payload : { ...payload, body: { ...(isRecord(payload.body) ? payload.body : {}), ...added } };
   }
 
@@ -228,6 +253,8 @@ export class OperationDrafts {
   async build(actor: OperationActor, card: FunctionCard, payload: Record<string, unknown>, id: string): Promise<Draft> {
     const { connection } = actor;
     await this.assertProfile(actor, card);
+    // Lidos antes da prévia: o que mudar daqui em diante, a execução percebe.
+    const records = await this.app.database.withTenantScope(connection, (tx) => readRecords(tx, connection, card.records?.(payload) ?? []));
     let before: unknown;
     try {
       before = await this.before(actor, card, payload);
@@ -243,6 +270,14 @@ export class OperationDrafts {
       throw error instanceof DispatchError ? new OperationError('OPERATION_INPUT_INVALID', { message: error.message, cause: error }) : error;
     }
 
+    const { sent, undeclared } = sentFields(card, input);
+    if (undeclared !== undefined) throw new OperationError('OPERATION_INPUT_INVALID', { message: `Campo desconhecido: ${cleanText(undeclared, 80)}.` });
+    const unmeasured = unmeasuredField(card, input, sent, (changed) => amountOf(card, changed, before));
+    if (unmeasured !== undefined) {
+      this.app.log.error({ event: 'connection_operation_amount_incomplete', functionKey: card.key, field: unmeasured }, 'a conta do valor da ficha ignora um campo enviado; a ação foi recusada');
+      throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
+    }
+
     const told = card.describe!(input, before);
     const amount = amountOf(card, input, before);
     const amountCents = amount === 'sem_valor' ? null : amount;
@@ -253,7 +288,7 @@ export class OperationDrafts {
 
     const payloadHash = this.payloadHash(card, payload);
     const same = await this.repository.lastSame(connection, payloadHash, id);
-    const { warning, limit } = await this.app.database.withTenantScope(connection, async (tx) => {
+    const { warning, limit, names } = await this.app.database.withTenantScope(connection, async (tx) => {
       const zone = await readCompanyTimeZone(tx, connection);
       const state = await readConnection(tx, connection, connection.connectionId, false);
       if (!state) throw new OperationError('OPERATION_CONNECTION_REFUSED');
@@ -266,16 +301,19 @@ export class OperationDrafts {
         if (!(error instanceof DispatchError)) throw error;
         reason ??= 'itens_demais';
       }
-      reason ??= await guardReason(tx, connection, { card, input, before, recipients });
-      return { limit: reason, warning: same === undefined ? '' : `Atenção: igual ao que foi feito às ${same.toLocaleTimeString('pt-BR', { timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false })}. ` };
+      reason ??= await guardReason(tx, connection, { card, input, before, recipients, records });
+      if (same !== undefined && same.state !== 'concluido') reason ??= 'pedido_igual';
+      return { limit: reason, warning: warningOf(same, zone), names: await readNames(tx, connection, sent) };
     });
+    const details = describeFields(sent, names);
+    if (details === null) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'O pedido tem dados demais para a pessoa conferir num resumo. Faça na tela do DZ23, ou divida em pedidos menores.' });
 
     const preview: OperationPreview = {
-      summary: cleanText(`${warning}${told.summary}`, 400), amountCents, effects: told.effects.slice(0, 20).map((effect) => cleanText(effect, 300)), reversible: told.reversible,
+      summary: `${cleanText(`${warning}${told.summary}`, 400)}${details === '' ? '' : ` Dados enviados: ${details}.`}`, amountCents, effects: told.effects.slice(0, 20).map((effect) => cleanText(effect, 300)), reversible: told.reversible,
       undoNote: told.undoNote === undefined ? null : cleanText(told.undoNote, 300), recipients: recipients.slice(0, 50).map(({ name, channel }) => `${quoted(name)} (${channel})`),
     };
     const fingerprint = fingerprintOf(before);
-    return { before, input, payloadHash, preview, fingerprint, touch: limit, previewHash: this.hash({ id, connectionId: connection.connectionId, functionKey: card.key, payloadHash, fingerprint, preview }) };
+    return { before, input, payloadHash, preview, fingerprint, records, same, touch: limit, previewHash: this.hash({ id, connectionId: connection.connectionId, functionKey: card.key, payloadHash, fingerprint, preview }) };
   }
 
   hash(parts: { id: string; connectionId: string; functionKey: string; payloadHash: string; fingerprint: string; preview: OperationPreview }): string {
@@ -289,6 +327,15 @@ export class OperationDrafts {
       throw new OperationError('OPERATION_CONNECTION_REFUSED', answer.status === 'recusado' ? { message: answer.message, details: { motivo: answer.reason } } : {});
     }
   }
+}
+
+/** O começo do resumo quando já existe um pedido igual. */
+function warningOf(same: SameOperation | undefined, timeZone: string): string {
+  if (same === undefined) return '';
+  const time = same.at.toLocaleTimeString('pt-BR', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false });
+  if (same.state === 'concluido') return `Atenção: igual ao que foi feito às ${time}. `;
+  const day = same.at.toLocaleDateString('pt-BR', { timeZone, day: '2-digit', month: '2-digit' });
+  return `Atenção: um pedido igual de ${day} às ${time} ${same.state === 'incerto' ? 'ficou sem resposta, e não se sabe se aconteceu' : 'ainda está em andamento'}. `;
 }
 
 const KEY = /^[A-Za-z0-9._-]{8,128}$/u;
@@ -314,6 +361,6 @@ export class PrepareService {
     const { preview, previewHash, payloadHash, fingerprint, touch } = await this.drafts.build(this.drafts.byConnection(principal, signal), card, payload, id);
     return same(await this.repository.insert({
       ...connection, id, functionKey: key, requestedBy: principal.actor.id, requestId, idempotencyKey: stored, payloadHash, input: payload, previewHash, preview, fingerprint, touchReason: touch,
-    }, { action: 'connection.operation.prepare', outcome: 'success', actorId: principal.actor.id, requestId }));
+    }, { action: 'connection.operation.prepare', outcome: 'success', actorId: principal.actor.id, requestId }).catch((error: unknown) => { throw error instanceof TooManyPendingError ? new OperationError('OPERATION_TOO_MANY_PENDING', { cause: error }) : error; }));
   }
 }

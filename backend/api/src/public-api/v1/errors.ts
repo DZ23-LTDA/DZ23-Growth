@@ -34,6 +34,7 @@ const MESSAGES = {
   PUBLIC_API_IDEMPOTENCY_IN_PROGRESS: [409, 'O pedido com esta Idempotency-Key ainda está em andamento. Tente de novo em instantes.'],
   PUBLIC_API_KIND_NOT_ALLOWED: [409, 'A API v1 só cria e altera orçamento e pedido. A venda confirmada muda pela tela do DZ23.'],
   PUBLIC_API_RATE_LIMITED: [429, 'Muitas chamadas em pouco tempo. Espere o tempo do cabeçalho Retry-After e tente de novo.'],
+  PUBLIC_API_DAILY_READS: [429, 'Esta credencial já leu o máximo de linhas de hoje. A contagem recomeça amanhã, no horário da empresa.'],
   PUBLIC_API_TEMPORARILY_UNAVAILABLE: [503, 'O DZ23 não conseguiu atender agora. Tente de novo em instantes; nas gravações, com a mesma Idempotency-Key.'],
   PUBLIC_API_INTERNAL: [500, 'Algo deu errado no DZ23. Informe o request_id ao suporte.'],
 } as const satisfies Record<string, readonly [number, string]>;

@@ -26,13 +26,14 @@ import { ROUTE_ACCESS_INVENTORY } from '../access-control/route-access-inventory
 import { ConnectionUsageError, needsTouch } from '../connection-permissions/types.js';
 import { checkConnection, readOperationState, reserveUsage, settleUsage } from '../connection-permissions/usage.js';
 import { runReadOnly } from '../database/read-only.js';
+import { guardedStatus } from '../database/record-guard.js';
 import { recordDownloads } from '../storage/signed-url/download-recorder.js';
 import { AUDITED_READS } from './audited-reads.js';
 import { withDispatchTicket } from './dispatch-context.js';
-import { foreignSource, recordRead, rowsIn } from './external-text-guard.js';
+import { answerSource, foreignSource, recordRead, rowsIn } from './external-text-guard.js';
 import { fieldIsList, fieldNamesOf, isRecord, toContractSchema } from './json-schema.js';
 import { KEYED_ROUTES } from './keyed-routes.js';
-import { withPrivateLinks } from './private-links.js';
+import { fileSourceOf, withPrivateLinks } from './private-links.js';
 import { isRead } from './registry.js';
 import { temporaryFiles } from './temporary-files.js';
 
@@ -43,7 +44,8 @@ import type { ConnectionRef, OperationState, Reservation, ReservationInput, Usag
 import type { UseCheck } from '../connection-permissions/types.js';
 import type { DelegatedPrincipal } from '../oauth-server/delegated-principal.js';
 import type { PrivateLinkContext, PrivateLinkProblem } from './private-links.js';
-import type { FunctionCard } from './types.js';
+import type { RecordGuard } from '../database/record-guard.js';
+import type { FunctionCard, OutcomeVerdict } from './types.js';
 
 export type DispatchPrincipal = Pick<DelegatedPrincipal, 'tokenId' | 'grantId' | 'clientId' | 'scopes' | 'resource' | 'expiresAt' | 'actor' | 'membershipContext'>;
 
@@ -59,6 +61,8 @@ export interface DispatchRequest {
   signal: AbortSignal;
   /** Ação: o registro relido pelo servidor agora, para `card.amountCents`. */
   before?: unknown;
+  /** Ação confirmada: os registros que a pessoa conferiu. Se mudarem antes de a rota gravar, ela não grava (F7-FIX-K4). */
+  guard?: RecordGuard | undefined;
   /** Quem conta os itens é a ficha (`card.countItems`). Quem chama só pode dizer que são mais. */
   items?: number | undefined;
 }
@@ -70,6 +74,8 @@ export interface DispatchResult {
   status: number;
   /** Só em ação: o que houve com ESTA operação, mesmo que `status` seja uma recusa. */
   outcome?: DispatchOutcome;
+  /** Só em ação que respondeu bem: o que a ficha leu na resposta inteira, mesmo que ela não possa ser entregue. */
+  verdict?: OutcomeVerdict;
   /** O corpo da tela, com o mesmo envelope. Arquivo vira `{ arquivo: { nome, tipo, tamanho, link, validadeSegundos } }`. */
   data: unknown;
   /** Pode trazer texto escrito por gente de fora: quem entrega para a IA marca como dado, nunca como ordem. */
@@ -229,12 +235,14 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     }
   };
 
-  const callScreen = (call: ScreenCall, card: FunctionCard, principal: DispatchPrincipal, connection: ConnectionRef, gate: Promise<string | undefined>, operationId?: string): Promise<Answer> => {
+  const callScreen = (call: ScreenCall, card: FunctionCard, principal: DispatchPrincipal, connection: ConnectionRef, gate: Promise<string | undefined>, operationId?: string, guard?: RecordGuard): Promise<Answer> => {
     const address = addressOf(connection.connectionId);
     const { method, path, url, headers, payload } = call;
     const identity = { tenantId: connection.tenantId, companyId: connection.companyId, userId: principal.actor.id, connectionId: principal.grantId, clientId: principal.clientId, tokenId: principal.tokenId, scopes: principal.scopes, resource: principal.resource, expiresAt: principal.expiresAt };
-    return withDispatchTicket({ functionKey: card.key, method, path, url, address, gate, operationId, identity }, async () => {
+    return withDispatchTicket({ functionKey: card.key, method, path, url, address, gate, operationId, guard, identity }, async () => {
       const answer = await app.inject({ method, url, headers, remoteAddress: address, ...(payload === undefined ? {} : { payload }) });
+      const refused = guardedStatus(guard);
+      if (refused) return { status: refused.status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(refused.body)) };
       return { status: answer.statusCode, headers: answer.headers, body: answer.rawPayload };
     });
   };
@@ -328,12 +336,14 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
       return await recordDownloads(async (downloads) => {
         const result = await perform(request, connection, (work) => { screen = work; return work; });
         const problems: PrivateLinkProblem[] = [];
+        const source = fileSourceOf(card.route, request.input);
         const data = withPrivateLinks(result.data, downloads, () => ({
-          tenantId, companyId, userId: principal.actor.id, connectionId: principal.grantId, scopes: [...principal.scopes], functionKey: card.key,
+          tenantId, companyId, userId: principal.actor.id, connectionId: principal.grantId, scopes: [...principal.scopes], functionKey: card.key, ...(source === undefined ? {} : { source }),
           baseUrl: app.config.get('API_PUBLIC_URL'), secret: app.config.get('JWT_SECRET'), now: new Date(), storage: storagePlace(app),
         }), (problem) => { problems.push(problem); });
         // A causa é a função que devolveu o endereço (FIX-SEG-3, M2): o registro diz qual, nunca o endereço.
         if (problems.includes('endereco_direto')) app.log.error({ event: 'function_dispatch_direct_address_removed', functionKey: card.key, count: problems.filter((problem) => problem === 'endereco_direto').length }, 'a resposta trazia endereço direto do armazenamento; ele foi retirado');
+        if (problems.includes('chave_direta')) app.log.error({ event: 'function_dispatch_storage_key_removed', functionKey: card.key, count: problems.filter((problem) => problem === 'chave_direta').length }, 'a resposta trazia a chave de um arquivo no armazenamento; ela foi retirada');
         if (problems.includes('link_grande')) app.log.error({ event: 'function_dispatch_link_too_long', functionKey: card.key }, 'o link do arquivo não coube no limite; saiu um aviso no lugar');
         return { ...result, data, ...(problems.includes('prazo_menor') ? { notice: [result.notice, SHORT_LINK].filter(Boolean).join(' ') } : {}) };
       });
@@ -343,7 +353,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     }
   };
 
-  const perform = async ({ principal, card, input, idempotencyKey, signal, before, items }: DispatchRequest, connection: ConnectionRef, track: (work: Promise<Answer>) => Promise<Answer>): Promise<DispatchResult> => {
+  const perform = async ({ principal, card, input, idempotencyKey, signal, before, items, guard }: DispatchRequest, connection: ConnectionRef, track: (work: Promise<Answer>) => Promise<Answer>): Promise<DispatchResult> => {
     const read = isRead(card);
     if (!read && !UUID.test(idempotencyKey ?? '')) throw new DispatchError('FUNCTION_KEY_REQUIRED');
     const call = read ? screenCall(card, input, undefined) : actionCall(card, input, idempotencyKey!);
@@ -375,7 +385,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     }
     let answer: Answer;
     try {
-      answer = await within(track(callScreen(call, card, principal, connection, gate, operationId)), signal, timeoutMs);
+      answer = await within(track(callScreen(call, card, principal, connection, gate, operationId, guard)), signal, timeoutMs);
     } catch (error) {
       if (!replayed) await settle(connection, card, operationId, 'incerta');
       throw error;
@@ -385,12 +395,29 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     const touched = outcome === 'concluida' ? touchedBy(card, answer, planned) : planned;
     if (!replayed || outcome === 'concluida') await settle(connection, card, operationId, outcome, touched);
     if (touched > planned) app.log.warn({ event: 'function_dispatch_more_items_than_planned', functionKey: card.key, operationId, planned, touched }, 'a ação mexeu em mais itens do que a ficha previa');
+    const verdict = answer.status < 400 ? { verdict: verdictOf(card, bodyOf(answer)) } : {};
     // Pausar não desfaz o que já aconteceu, mas a conexão pausada não recebe mais nada.
     const still = await allowed(connection, card).catch(() => null);
-    if (still === null || still.status === 'recusado') return { status: answer.status, data: null, foreignText: false, notice: answer.status < 400 ? PAUSED_ON_THE_WAY : 'A conexão foi pausada ou desligada. Confira no DZ23.' };
-    const result = await present(answer, card, connection);
+    if (still === null || still.status === 'recusado') return { ...verdict, status: answer.status, data: null, foreignText: false, notice: answer.status < 400 ? PAUSED_ON_THE_WAY : 'A conexão foi pausada ou desligada. Confira no DZ23.' };
+    const result = { ...await countAnswer(connection, card, input, await present(answer, card, connection)), ...verdict };
     if (touched <= planned) return result;
     return { ...result, notice: [`A ação mexeu em ${touched} itens, e o previsto era ${planned}. O limite do dia contou ${touched}.`, result.notice].filter(Boolean).join(' ') };
+  };
+
+  /**
+   * F7-FIX-K4 (T7 e T9): a resposta da ação também é leitura. A ação já aconteceu, então isto nunca vira erro: sem contar, ou acima do teto, a
+   * conexão recebe só que terminou.
+   */
+  const countAnswer = async (connection: ConnectionRef, card: FunctionCard, input: unknown, result: DispatchResult): Promise<DispatchResult> => {
+    if (!usage.read || result.status >= 400) return result;
+    const hide = (notice: string): DispatchResult => ({ ...result, data: null, foreignText: false, notice });
+    try {
+      if (await usage.read(connection, { rows: rowsIn(result.data), source: answerSource(card, input) })) return result;
+      return hide('A ação terminou, mas esta conexão já leu o máximo de linhas de hoje. Veja o resultado no DZ23.');
+    } catch (error) {
+      app.log.error({ event: 'function_dispatch_answer_not_counted', functionKey: card.key, connectionId: connection.connectionId, err: error }, 'a resposta da ação não foi registrada como leitura; ela não saiu');
+      return hide('A ação terminou, mas não deu para entregar a resposta. Veja o resultado no DZ23.');
+    }
   };
 
   /** Sem conseguir registrar, a resposta não sai: a trava do texto de fora não pode depender de sorte. */
@@ -399,7 +426,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     const file = isRecord(result.data) && isRecord(result.data.arquivo) && result.data.arquivo.tamanho === answer.body.length;
     // Planilha em texto conta por linha; arquivo que não dá para contar (PDF, Excel), uma linha por KB.
     const text = /^text\//iu.test(String(answer.headers['content-type'] ?? ''));
-    const rows = file ? Math.max(1, text ? answer.body.toString('latin1').split('\n').length - 1 : Math.ceil(answer.body.length / 1024)) : rowsIn(result.data);
+    const rows = file ? Math.max(1, text ? answer.body.toString('latin1').replace(/\n$/u, '').split('\n').length : Math.ceil(answer.body.length / 1024)) : rowsIn(result.data);
     let inside: boolean;
     try {
       inside = await usage.read(connection, { rows, source: foreignSource(card, input) });
@@ -540,6 +567,16 @@ export function countOf(card: FunctionCard, input: unknown, before: unknown, atL
     throw new DispatchError('FUNCTION_NEEDS_TOUCH', { message, reason });
   }
   return Math.max(1, count, atLeast);
+}
+
+/** O que uma resposta 2xx quer dizer. Ficha que falha ao ler a resposta não vira "deu certo". */
+export function verdictOf(card: Pick<FunctionCard, 'outcome'>, body: unknown): OutcomeVerdict {
+  if (!card.outcome?.answered) return 'aconteceu';
+  try { return card.outcome.answered(isRecord(body) && 'data' in body ? body.data : body); } catch { return 'incerto'; }
+}
+
+function bodyOf({ body }: Answer): unknown {
+  try { return body.length === 0 ? null : JSON.parse(body.toString('utf8')); } catch { return null; }
 }
 
 /** O número real de itens, pela resposta da rota. Só aumenta a conta: menos itens que o previsto não devolve limite. */

@@ -5,6 +5,7 @@
  * A permissão da conexão guarda grupo E área (R-F7-76): função que chega depois, em área nova, não liga sozinha.
  */
 import type { ZodType } from 'zod';
+import type { RecordRef } from '../database/record-guard.js';
 
 export const FUNCTION_GROUPS = ['consultar', 'cadastrar', 'vender_cobrar', 'fiscal', 'financeiro', 'mensagens', 'configuracoes'] as const;
 export type FunctionGroup = typeof FUNCTION_GROUPS[number];
@@ -40,8 +41,23 @@ export interface Recipient { recordId: string; name: string; channel: 'email' | 
  */
 export type FunctionPreview = { kind: 'rota' | 'registro'; route: string; query?: ZodType; body?: ZodType; input?(input: unknown): unknown } | { kind: 'entrada' };
 
+/** Como um campo enviado aparece para a pessoa (F7-FIX-K4). `percentual` e `quantidade` podem vir em número ou em texto. */
+export interface ActionField {
+  /** Como o dono chama o campo: 'Juros', 'Passar do limite de crédito'. */
+  label: string;
+  as: 'centavos' | 'data' | 'texto' | 'sim_nao' | 'registro' | 'quantidade' | 'percentual' | 'estrutura';
+  /** Número que não entra no valor da ação: escreva por quê. Sem isto, o servidor confere que ele muda o valor. */
+  outsideAmount?: string;
+  /** Só em `registro`: de onde sai o nome mostrado no lugar do código. */
+  table?: 'parties' | 'fin_bank_accounts' | 'fin_categories' | 'catalog_items' | 'price_lists' | 'salespeople';
+}
+/** Pelo caminho: `interestCents`, `installments[].amountCents`, `query.x`, `params.x`. `servidor` = a IA não manda; o servidor preenche. */
+export type ActionFields = Readonly<Record<string, ActionField | 'servidor'>>;
+
 /** O que a consulta do resultado disse (F7-K4). Só diga `aconteceu` ou `nao_aconteceu` com a prova da rota; na dúvida, `incerto`. */
 export type OutcomeVerdict = 'aconteceu' | 'nao_aconteceu' | 'incerto';
+
+export interface TouchedRecord { resource: string; recordId: string }
 
 /** O que o contrato da rota ainda não descreve. Fica na lista de pendências, para a ficha não nascer muda. */
 export type FieldGapKind = 'fora_do_contrato' | 'filtros_so_em_texto' | 'filtros_nao_declarados' | 'corpo' | 'resposta';
@@ -71,6 +87,15 @@ export interface FunctionCard {
   preview?: FunctionPreview;
   /** `before`: o `data` da resposta da rota da prévia; `null` quando a prévia é a própria entrada. Nome vindo do cadastro vai com `quoted` (T8). */
   describe?(input: unknown, before: unknown): ActionPreview;
+  /**
+   * Toda ação diz: cada campo que a rota aceita, com o nome que a pessoa lê. O servidor escreve no resumo tudo o que veio (F7-FIX-K4). Com prévia
+   * lida do registro, `params` fica de fora: é o próprio registro.
+   */
+  fields?: ActionFields;
+  /** Os registros conferidos na prévia, tirados SÓ da entrada. Obrigatório quando a prévia lê algo: se mudarem antes de a rota gravar, nada é feito. */
+  records?(input: unknown): RecordRef[];
+  /** A rota grava e depois fala com terceiro (a SEFAZ): depois da primeira gravação ela não para mais no meio. Escreva por quê. */
+  releaseAfterWrite?: string;
   /** Toda ação diz: a conta em centavos inteiros, ou 'sem_valor' escrito. `input` é a entrada inteira: `{ params, query, body }`. */
   amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';
   /** Toda ação diz quantos registros, notas ou destinatários mexe: a conta, ou 'um' quando a entrada não aceita lista. */
@@ -88,7 +113,7 @@ export interface FunctionCard {
   fromBefore?(input: unknown, before: unknown): Record<string, unknown>;
   /** Onde consultar quando o resultado é incerto. Recebe os `params` da ação. Sem `judge`, continua incerto até uma pessoa conferir. */
   /** `answered`: a rota respondeu bem, mas o fim depende de fora (a nota que a SEFAZ ainda não respondeu). Sem ele, 2xx é o fim. */
-  outcome?: { route: string; answered?(answer: unknown): OutcomeVerdict; judge?(answer: unknown, context: { input: unknown; operationId: string }): OutcomeVerdict };
+  outcome?: { route: string; answered?(answer: unknown): OutcomeVerdict; judge?(answer: unknown, context: { input: unknown; operationId: string; /** O que ESTA operação gravou, pela trilha. */ touched: readonly TouchedRecord[] }): OutcomeVerdict };
   /** Chave da ficha que desfaz. */
   undo?: string;
   /** Pode aparecer na vitrine publicada (B). */

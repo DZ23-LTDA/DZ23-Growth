@@ -30,7 +30,8 @@ describe('a leitura gera o endereço na hora', () => {
   it('pela chave guardada, com o prazo que o armazenamento aceita', async () => {
     const storage = fakeStorage();
     const [media] = mediaOf(await withMediaLinks(storage, scope, thread({ objectKey: KEY, mimeType: 'image/jpeg' })));
-    expect(media).toEqual({ objectKey: KEY, mimeType: 'image/jpeg', url: `https://arquivos.exemplo/balde/${KEY}?X-Amz-Signature=NOVA` });
+    // F7-FIX-K4 (PEND-211, item 2): este teste exigia a chave na leitura. Ela é o endereço interno do arquivo, nenhuma tela a usa, e uma IA conectada a recebia.
+    expect(media).toEqual({ mimeType: 'image/jpeg', url: `https://arquivos.exemplo/balde/${KEY}?X-Amz-Signature=NOVA` });
     expect((storage as { createSignedDownloadUrl: ReturnType<typeof vi.fn> }).createSignedDownloadUrl).toHaveBeenCalledWith({ key: KEY, ttlSeconds: 600 });
   });
 
@@ -48,13 +49,22 @@ describe('a leitura gera o endereço na hora', () => {
   });
 
   it('armazenamento fora do ar ou ausente: a conversa aparece, sem o endereço', async () => {
-    for (const storage of [fakeStorage(true), undefined]) expect(mediaOf(await withMediaLinks(storage, scope, thread({ objectKey: KEY }, null)))).toEqual([{ objectKey: KEY }, undefined]);
+    for (const storage of [fakeStorage(true), undefined]) expect(mediaOf(await withMediaLinks(storage, scope, thread({ objectKey: KEY }, null)))).toEqual([{}, undefined]); // F7-FIX-K4: sem endereço, a chave também não sai.
     const plain = { id: 'x', messages: 'nada' };
     expect(await withMediaLinks(fakeStorage(), scope, plain)).toEqual(plain);
   });
 });
 
 describe('a gravação nunca guarda o endereço', () => {
+  it('F7-FIX-K4: quem leu sem a chave e salvou a conversa de volta não perde o arquivo', () => {
+    const previous = thread({ objectKey: KEY, mimeType: 'a/b' }, { objectKey: KEY });
+    const back = (media: unknown) => mediaOf(withoutMediaLinks(fakeStorage(), scope, thread(media), previous))[0];
+    // Armazenamento fora do ar na leitura; endereço novo da tela; link privado que uma IA recebeu.
+    for (const media of [{ mimeType: 'a/b' }, { mimeType: 'a/b', url: STALE }, { mimeType: 'a/b', url: 'https://api.exemplo/api/public/function-files?t=x' }]) expect(back(media)).toEqual({ mimeType: 'a/b', objectKey: KEY });
+    // Mensagem que não existia não ganha arquivo de ninguém.
+    expect(mediaOf(withoutMediaLinks(fakeStorage(), scope, { id: 't1', messages: [{ id: 'outra', media: { mimeType: 'a/b' } }] }, previous))).toEqual([{ mimeType: 'a/b' }]);
+  });
+
   it('troca o nosso endereço pela chave; o de fora fica', () => {
     const saved = withoutMediaLinks(fakeStorage(), scope, thread({ url: STALE, mimeType: 'a/b' }, { objectKey: KEY, url: 'https://api.exemplo/api/public/function-files?t=x' }, { url: 'https://site.exemplo/a.jpg' }, { url: STALE.replace('company-1', 'company-2') }));
     expect(mediaOf(saved)).toEqual([{ objectKey: KEY, mimeType: 'a/b' }, { objectKey: KEY }, { url: 'https://site.exemplo/a.jpg' }, {}]);
@@ -91,6 +101,7 @@ describe('nas rotas da tela', () => {
       const url = mediaOf(record)[0]!.url as string;
       expect(url).toContain('X-Amz-Signature=');
       expect(url).not.toContain('VELHA');
+      expect(mediaOf(record)[0]).not.toHaveProperty('objectKey');
       expect(links).toContain(url);
     }
     expect(JSON.stringify(stored)).not.toMatch(/X-Amz/u);

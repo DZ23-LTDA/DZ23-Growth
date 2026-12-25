@@ -6,6 +6,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import type { RecordGuard } from '../database/record-guard.js';
+
 export interface AuditOrigin {
   /** A autorização do aplicativo ou a chave de API. */
   connectionId: string;
@@ -15,7 +17,8 @@ export interface AuditOrigin {
   operationId: string | null;
 }
 
-interface Holder { origin: AuditOrigin | null }
+interface Holder { origin: AuditOrigin | null; guard: RecordGuard | undefined }
+export type MarkOrigin = (origin: AuditOrigin, guard?: RecordGuard) => void;
 const current = new AsyncLocalStorage<Holder>();
 
 /** Trabalho do servidor que um pedido só acordou (a fila de envio): não é obra da conexão. */
@@ -27,14 +30,20 @@ export function currentAuditOrigin(): AuditOrigin | null {
   return current.getStore()?.origin ?? null;
 }
 
+/** F7-FIX-K4: os registros que esta ação conferiu; as transações dela só gravam se eles continuam iguais (`database/record-guard.ts`). */
+export function currentRecordGuard(): RecordGuard | undefined {
+  return current.getStore()?.guard;
+}
+
 /** `work` recebe a função que marca a origem. Antes dela, e depois de `work` terminar, não há origem. */
-export async function runWithAuditOrigin<T>(work: (mark: (origin: AuditOrigin) => void) => Promise<T>): Promise<T> {
-  const holder: Holder = { origin: null };
+export async function runWithAuditOrigin<T>(work: (mark: MarkOrigin) => Promise<T>): Promise<T> {
+  const holder: Holder = { origin: null, guard: undefined };
   return current.run(holder, async () => {
     try {
-      return await work((origin) => { holder.origin = Object.freeze({ ...origin }); });
+      return await work((origin, guard) => { holder.origin = Object.freeze({ ...origin }); holder.guard = guard; });
     } finally {
       holder.origin = null;
+      holder.guard = undefined;
     }
   });
 }

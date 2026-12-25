@@ -10,11 +10,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { ROUTE_ACCESS_INVENTORY } from '../api/src/access-control/route-access-inventory.js';
+import { fieldProblems } from '../api/src/function-catalog/action-fields.js';
 import {
   ACTION_CARDS, CATALOG_LISTS, READ_ROUTES, SCREENS, buildCatalog, buildReadCards, canConfirmOutsideSession, cardJsonSchema, coverageProblems,
 } from '../api/src/function-catalog/index.js';
 
-import type { CatalogLists, FunctionCard, OpenApiSource } from '../api/src/function-catalog/index.js';
+import type { ActionField, CatalogLists, FunctionCard, OpenApiSource } from '../api/src/function-catalog/index.js';
 
 const openapi = JSON.parse(readFileSync(resolve(import.meta.dirname, '../docs/openapi/dz23-api-1.0.openapi.json'), 'utf8')) as OpenApiSource;
 const inventory = ROUTE_ACCESS_INVENTORY;
@@ -47,8 +48,18 @@ const actionCard: FunctionCard = {
   key: 'sintetico.criar', title: 'Criar SINTETICO', description: 'Cria um registro SINTETICO.', keywords: [], route: 'POST /api/sintetico',
   groups: ['vender_cobrar'], area: 'vendas', risk: 'alto', input: { body: saleBody }, foreignText: false, preview: { kind: 'entrada' },
   describe: () => ({ summary: 'Criar SINTETICO', effects: [], reversible: false }), amountCents: (input) => (input as { total: number }).total, countItems: 'um',
+  // F7-FIX-K4: a ficha completa agora declara os campos e o registro; sem isso, cada caso abaixo teria um segundo problema.
+  fields: { note: { label: 'Observação', as: 'texto' }, total: { label: 'Total', as: 'centavos' } }, records: () => [],
   retry: { kind: 'unica' }, directory: false, since: 1,
 };
+/** A mesma ação com outro corpo, e todos os campos dele declarados como o servidor pede: o caso continua com UM problema só, o que ele prova. */
+function withBody(body?: FunctionCard['input']['body']): FunctionCard {
+  const fields: Record<string, ActionField> = {};
+  const card = { ...actionCard, input: body ? { body } : {}, fields };
+  for (const problem of [...fieldProblems(card)]) { const path = /^o campo (\S+) é aceito/u.exec(problem)?.[1]; if (path) fields[path] = { label: path, as: 'texto' }; }
+  for (const problem of fieldProblems(card)) { const [, path, as] = /^o campo (\S+) .*declare como (\w+)/u.exec(problem) ?? []; if (path) fields[path] = { label: path, as: as as ActionField['as'] }; }
+  return card;
+}
 const mini = (cards: FunctionCard[], lists: CatalogLists = EMPTY, inv: Record<string, unknown> = miniInventory) => coverageProblems(inv, miniOpenapi, cards, lists);
 const without = <K extends keyof FunctionCard>(card: FunctionCard, field: K): FunctionCard => {
   const copy = { ...card };
@@ -201,8 +212,10 @@ describe('catálogo de funções: o que derruba', () => {
     ['ação disfarçada de consulta', { ...actionCard, groups: ['consultar' as const] }, 'grupo'],
     ['ação sem grupo', { ...actionCard, groups: [] }, 'grupo'],
     ['descrição longa', { ...actionCard, description: 'x'.repeat(301) }, 'descrição'],
-    ['corpo diferente do da rota', { ...actionCard, input: { body: z.object({ total: z.string() }) } }, 'corpo'],
-    ['corpo da rota esquecido na ficha', { ...actionCard, input: {} }, 'corpo'],
+    ['corpo diferente do da rota', withBody(z.object({ total: z.string() })), 'corpo'],
+    ['corpo da rota esquecido na ficha', withBody(), 'corpo'],
+    ['F7-FIX-K4: campo do corpo que a pessoa não veria', { ...actionCard, fields: { total: actionCard.fields!.total! } }, 'o campo note é aceito pela rota'],
+    ['F7-FIX-K4: prévia de registro sem dizer qual', { ...without(actionCard, 'records'), preview: { kind: 'registro' as const, route: 'GET /api/sintetico' } }, 'records'],
   ])('%s', (_name, card, text) => {
     const problems = mini([readCard, card]);
     expect(problems).toHaveLength(1);
@@ -222,7 +235,7 @@ describe('catálogo de funções: o que derruba', () => {
     ['campo aberto ao lado de alternativas (SEG2-5)', z.looseObject({ alvo: z.union([z.object({ a: z.string() }), z.object({ b: z.string() })]) })],
   ])('SEG-K3-2: %s não pode dizer que é um item só', (_name, body) => {
     const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
-    const problems = (over: Partial<FunctionCard>) => coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body }, ...over }], EMPTY);
+    const problems = (over: Partial<FunctionCard>) => coverageProblems(miniInventory, contract, [readCard, { ...withBody(body), ...over }], EMPTY);
     expect(problems({})).toEqual([expect.stringMatching(/sintetico\.criar.*aceita lista/u)]);
     expect(problems({ countItems: () => 2, resultItems: () => 2, maxItems: 20 })).toEqual([]);
   });
@@ -230,13 +243,13 @@ describe('catálogo de funções: o que derruba', () => {
   it('SEG-K3-2: campos simples, opcionais, nulos ou de escolha são um item só', () => {
     const body = z.object({ a: z.string().nullable(), b: z.enum(['x', 'y']).optional(), c: z.literal(1), d: z.object({ e: z.boolean() }), f: z.union([z.string(), z.number()]) });
     const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
-    expect(coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body } }], EMPTY)).toEqual([]);
+    expect(coverageProblems(miniInventory, contract, [readCard, withBody(body)], EMPTY)).toEqual([]);
   });
 
   it('SEG-K3-10: corpo sem nenhum campo descrito não vira ação', () => {
     const body = z.record(z.string(), z.unknown());
     const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
-    expect(coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body }, countItems: () => 1, resultItems: () => 1, maxItems: 1 }], EMPTY)).toEqual([expect.stringMatching(/não descreve os campos/u)]);
+    expect(coverageProblems(miniInventory, contract, [readCard, { ...withBody(body), countItems: () => 1, resultItems: () => 1, maxItems: 1 }], EMPTY)).toEqual([expect.stringMatching(/não descreve os campos/u)]);
   });
 
   it('corpo que a rota não descreve no contrato', () => {
@@ -246,7 +259,7 @@ describe('catálogo de funções: o que derruba', () => {
 
   it('ficha e contrato calados sobre o corpo: derruba, até alguém conferir a rota e afirmar que ela não recebe corpo', () => {
     const undocumented = { paths: { '/api/sintetico': { get: {}, post: {} } } };
-    const silent = { ...actionCard, input: {} };
+    const silent = withBody();
     expect(coverageProblems(miniInventory, undocumented, [readCard, silent], EMPTY)).toEqual([expect.stringMatching(/sintetico\.criar.*noBody/u)]);
     expect(coverageProblems(miniInventory, undocumented, [readCard, { ...silent, noBody: true }], EMPTY)).toEqual([]);
     expect(mini([readCard, { ...actionCard, noBody: true }])).toEqual([expect.stringMatching(/sintetico\.criar.*noBody/u)]);

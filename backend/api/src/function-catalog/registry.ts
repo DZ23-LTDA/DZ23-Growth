@@ -1,6 +1,7 @@
 /**
  * F7-K1: monta o catálogo e confere a cobertura. Catálogo com qualquer problema não sobe (falha fechada).
  */
+import { fieldProblems } from './action-fields.js';
 import { CATALOG_LISTS, deferredCardsOf, pendingCardsOf } from './exclusions.js';
 import { acceptsList, canonicalJson, fieldNamesOf, operationOf, requestBodySchema, toContractSchema } from './json-schema.js';
 import { createSearch } from './search.js';
@@ -68,7 +69,7 @@ function cardProblems(card: FunctionCard, known: ReadonlySet<string>, keys: Read
     if (card.groups.length === 0 || card.groups.includes('consultar')) problems.push('ação precisa de um grupo próprio, que não seja consultar.');
     if (!card.preview) problems.push('ação sem prévia.');
     if (!card.describe) problems.push('ação sem o resumo que a pessoa confirma.');
-    problems.push(...measureProblems(card));
+    problems.push(...measureProblems(card), ...fieldProblems(card));
   }
   if ((card.risk === 'tela') !== (card.exception !== undefined)) problems.push('risco tela e exceção andam juntos: ou os dois, ou nenhum.');
   if (card.exception !== undefined && card.directory) problems.push('exceção não pode aparecer na vitrine publicada.');

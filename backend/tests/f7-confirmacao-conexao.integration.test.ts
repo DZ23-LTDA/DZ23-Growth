@@ -44,6 +44,8 @@ const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const API = 'http://localhost:3333/api/v1';
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const sqlOf = (path: string) => readFileSync(new URL(`${path}20270101001210_f7_acoes_conexao.sql`, scripts), 'utf8');
+/** F7-FIX-K4: o prazo de guarda dos pedidos mexe na mesma tabela e no mesmo gatilho; na volta, sai antes; na ida, entra depois. */
+const keepOf = (path: string) => readFileSync(new URL(`${path}20270101001220_f7_guarda_pedidos.sql`, scripts), 'utf8');
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
 type Who = 'ana' | 'ana2' | 'beto' | 'anaB';
 
@@ -171,7 +173,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const view = await prepare(CONVERTER, toSale(id));
     expect(await counts()).toEqual(before);
     expect(view).toMatchObject({ situacao: 'aguardando', valorCents: 12_345, desfaz: true, comoDesfazer: 'Cancele a venda.' });
-    expect(view.resumo).toMatch(/em venda de R\$ 123,45\.$/u);
+    // F7-FIX-K4 (achado 1): depois da frase da ficha, o servidor escreve cada campo enviado.
+    expect(view.resumo).toMatch(/em venda de R\$ 123,45\. Dados enviados: Transformar em: "venda"\.$/u);
     const [stored] = await rows('SELECT * FROM public.agent_tool_operations WHERE id::text = $1', view.pedido);
     expect(JSON.stringify(stored)).not.toContain('123,45');
     expect(stored).toMatchObject({ connection_id: connections.ana, agent_id: connections.ana, function_key: CONVERTER.key, amount_cents: '12345', status: 'pending_approval' });
@@ -210,7 +213,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   it('CADASTROS: a pessoa é criada uma vez; pedido igual em 24 horas avisa a hora', async () => {
     const body = { kind: 'pf', roles: ['customer'], name: 'Pessoa "K4"\u202E SINTETICO' };
     const view = await prepare(CADASTRAR, { body });
-    expect(view).toMatchObject({ resumo: 'Cadastrar "Pessoa \'K4\' SINTETICO".', valorCents: null });
+    expect(view).toMatchObject({ resumo: 'Cadastrar "Pessoa \'K4\' SINTETICO". Dados enviados: Tipo de pessoa: "pf"; Papel 1: "customer"; Nome: "Pessoa \'K4\' SINTETICO".', valorCents: null });
     const done = await confirm(view);
     expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
     const again = await prepare(CADASTRAR, { body });
@@ -485,9 +488,12 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const inScope = <T>(work: (tx: never) => Promise<T>) => databases[0]!.withTenantScope(A, work as never) as Promise<T>;
     expect(await recordRead(inScope as never, ref, { rows: 3, source: `conversa:${first}` })).toBe(true);
     const reply: FunctionCard = { ...AVISAR, route: 'POST /api/inbox/conversations/:id/messages' };
-    const reason = (id: string) => inScope((tx) => guardReason(tx, ref, { card: reply, input: { params: { id } }, before: null, recipients: [] }));
+    const reason = (id: string) => inScope((tx) => guardReason(tx, ref, { card: reply, input: { params: { id } }, before: null, recipients: [], records: [{ table: 'parties', id: randomUUID() }] })); // F7-FIX-K4: ação que alcança alguém diz quem.
     expect([await reason(first), await reason(second)]).toEqual([null, 'texto_de_fora']);
+    // F7-FIX-K4: a marca não volta no tempo nem para o teste; só o dono da tabela, com a trava desligada, simula a passagem de meia hora.
+    await admin.query('ALTER TABLE public.connection_reads DISABLE TRIGGER USER');
     await rows("UPDATE public.connection_reads SET foreign_text_at = now() - interval '31 minutes' WHERE connection_id::text = $1", connections.ana2);
+    await admin.query('ALTER TABLE public.connection_reads ENABLE TRIGGER USER');
     expect(await reason(second)).toBeNull();
 
     await rows("UPDATE public.connection_reads SET rows_read = $2 WHERE connection_id::text = $1 AND source = 'geral'", connections.ana2, DAY_ROWS - 1);
@@ -545,11 +551,13 @@ describeWithIntegrationDatabase(['TENANT_MIGRATION_DATABASE_INTEGRATION_URL'])('
     try {
       const before = await shape();
       expect(before.apaga).toBe(false);
+      await run(keepOf('down/'));
       await run(sqlOf('down/'));
       const middle = await shape();
       expect(middle.apaga).toBe(true);
       expect(middle.colunas).not.toContain('connection_id');
       await run(sqlOf(''));
+      await run(keepOf(''));
       expect(await shape()).toEqual(before);
     } finally { await admin.end(); }
   });

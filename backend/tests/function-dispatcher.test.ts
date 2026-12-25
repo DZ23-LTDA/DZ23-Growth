@@ -83,7 +83,7 @@ async function setup({ env = {}, checkDelayMs = 0, ...over }: SetupOptions = {})
     beto: { member: true, active: true, role: 'sales', access: SELLER }, ana: { member: true, active: true, role: 'company_owner', access: OWNER },
   };
   const origins: unknown[] = [];
-  const state = { paused: false, broken: false, sequence: [] as string[], check: { status: 'ok', connectionName: 'Claude SINTETICO' } as UseCheck, reservation: { status: 'ok', day: '2027-01-10', replayed: false } as Reservation, reservations: [] as ReservationInput[], settled: [] as [string, UsageOutcome][], recorded: new Map<string, OperationState>(), touched: [] as (number | undefined)[], modes: [] as (string | null)[] };
+  const state = { paused: false, broken: false, sequence: [] as string[], check: { status: 'ok', connectionName: 'Claude SINTETICO' } as UseCheck, reservation: { status: 'ok', day: '2027-01-10', replayed: false } as Reservation, reservations: [] as ReservationInput[], settled: [] as [string, UsageOutcome][], recorded: new Map<string, OperationState>(), touched: [] as (number | undefined)[], modes: [] as (string | null)[], sheet: 'a;b\r\n1;2' };
   const hits: { route: string; authKind: string; body: unknown; params: unknown; query: unknown; headers: Record<string, unknown>; ip: string }[] = [];
   const config = ConfigService.fromEnv(validEnv({ LOG_LEVEL: 'trace', RATE_LIMIT_MAX: '100000', ...env }));
   const app: FastifyInstance = Fastify({ logger: { ...createLoggerOptions(config.env), stream: { write: (line: string) => { logs.push(line); } } }, disableRequestLogging: true, genReqId: () => randomUUID() });
@@ -134,7 +134,7 @@ async function setup({ env = {}, checkDelayMs = 0, ...over }: SetupOptions = {})
   app.post('/api/lenta', async (request) => { seen(request); await gate.held; return successResponse({ ok: true }, request.id); });
   app.get('/api/lenta', async (request) => { seen(request); await gate.held; return successResponse({ lido: 'segredo SINTETICO' }, request.id); });
   app.get('/api/grande', async (request) => { seen(request); return successResponse({ items: Array.from({ length: 250 }, (_, index) => ({ index, tags: Array.from({ length: 3 }, () => 'x') })), total: 250 }, request.id); });
-  app.get('/api/planilha', async (request, reply) => { seen(request); return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', "attachment; filename=\"vendas.csv\"; filename*=UTF-8''vendas%20do%20m%C3%AAs.csv").send('a;b\r\n1;2'); });
+  app.get('/api/planilha', async (request, reply) => { seen(request); return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', "attachment; filename=\"vendas.csv\"; filename*=UTF-8''vendas%20do%20m%C3%AAs.csv").send(state.sheet); });
   app.get('/api/redireciona', async (request, reply) => { seen(request); return reply.redirect('https://arquivos.sintetico.exemplo/x?assinatura=1', 302); });
   app.get('/api/de-token', { config: { authentication: 'custom', delegated: { resource: 'api', scope: 'contacts:read', action: 'view' } } }, async (request) => { seen(request); return successResponse({}, request.id); });
   app.post('/api/demorou', async (request) => { seen(request); throw Object.assign(new Error('Demorou.'), { statusCode: 408, code: 'REQUEST_TIMEOUT', expose: true }); });
@@ -490,6 +490,15 @@ describe('F7-K3: o que volta', () => {
     expect(await t.run(card('GET /api/vazia'))).toEqual({ status: 204, data: null, foreignText: false });
   });
 
+  it('F7-FIX-K4 (triagem 28): a planilha conta a última linha, com ou sem quebra no fim', async () => {
+    const t = await setup();
+    const counted: number[] = [];
+    const usage = { check: async () => ({ status: 'ok' as const }), reserve: vi.fn(), settle: vi.fn(), state: vi.fn(), read: async (_ref: unknown, { rows }: { rows: number }) => { counted.push(rows); return true; } };
+    const direct = createFunctionDispatcher(t.app, { cardOf: (key) => t.cards.get(key), inventory: ROUTES, keyedRoutes: KEYED, usage, storeFile: async () => ({ link: 'https://arquivos.sintetico.exemplo/temporario', expiresInSeconds: 300 }) });
+    for (t.state.sheet of ['a;b\r\n1;2', 'a;b\r\n1;2\r\n', 'a;b', 'é;ã\n1;2\n3;4']) await direct.dispatch(t.ask(card('GET /api/planilha')));
+    expect(counted).toEqual([2, 2, 1, 3]);
+  });
+
   it('sem armazenamento, avisa em vez de mandar o conteúdo', async () => {
     const t = await setup({ storeFile: async () => { throw new Error('fora do ar SINTETICO'); } });
     expect(await t.run(card('GET /api/planilha'))).toMatchObject({ status: 200, data: null, notice: expect.stringMatching(/Baixe pela tela/u) });
@@ -584,7 +593,8 @@ describe('F7-K3: conexão, limite, cancelamento e repetição', () => {
     await vi.waitFor(() => { expect(acting.hits).toHaveLength(1); });
     acting.state.check = refused('conexao_pausada');
     acting.gate.release();
-    expect(await work).toEqual({ status: 200, outcome: 'aconteceu', data: null, foreignText: false, notice: expect.stringMatching(/A ação terminou, mas a conexão foi pausada/u) });
+    // F7-FIX-K4: `verdict` é o que a ficha julgou da resposta; quem confirma precisa dele, porque os dados não vêm.
+    expect(await work).toEqual({ status: 200, outcome: 'aconteceu', verdict: 'aconteceu', data: null, foreignText: false, notice: expect.stringMatching(/A ação terminou, mas a conexão foi pausada/u) });
     expect(acting.state.settled).toEqual([[key, 'concluida']]);
   });
 

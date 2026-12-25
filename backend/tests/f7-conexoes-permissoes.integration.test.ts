@@ -32,8 +32,8 @@ const downFix = readFileSync(new URL('down/20270101001810_f7_despacho_seguranca.
 const upTrail = readFileSync(new URL('20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
 const downTrail = readFileSync(new URL('down/20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
 /** A F7-K4 aponta para as conexões: na volta, sai antes; na ida, entra depois. */
-const upActions = readFileSync(new URL('20270101001210_f7_acoes_conexao.sql', scripts), 'utf8');
-const downActions = readFileSync(new URL('down/20270101001210_f7_acoes_conexao.sql', scripts), 'utf8');
+const upActions = ['20270101001210_f7_acoes_conexao.sql', '20270101001220_f7_guarda_pedidos.sql'].map((name) => readFileSync(new URL(name, scripts), 'utf8')).join('\n');
+const downActions = ['down/20270101001220_f7_guarda_pedidos.sql', 'down/20270101001210_f7_acoes_conexao.sql'].map((name) => readFileSync(new URL(name, scripts), 'utf8')).join('\n');
 const TRAILS = ['audit_trail', 'inbox_audit_events', 'fiscal_audit_events', 'oauth_audit_events'];
 const TABLES = ['connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
 const API = 'https://api.sintetico.exemplo/api/v1';

@@ -35,6 +35,7 @@ const issueCard: FunctionCard = {
   key: 'notas.emitir_da_venda', title: 'Emitir a nota de uma venda', description: 'Emite a nota fiscal de uma venda já registrada.',
   keywords: ['emitir nota', 'tirar nota', 'fazer nota', 'faturar'], route: 'POST /api/sales/:saleId/fiscal-documents', groups: ['fiscal'], area: 'fiscal',
   risk: 'alto', input: {}, noBody: true, foreignText: false, preview: { kind: 'rota', route: 'POST /api/sales/:saleId/fiscal-documents/preview' },
+  records: (input) => [{ table: 'sales_documents', id: (input as { params: { saleId: string } }).params.saleId }], // F7-FIX-K4: toda ação que lê antes diz qual registro leu.
   describe: () => ({ summary: 'Emitir nota SINTETICO', effects: [], reversible: false }), amountCents: 'sem_valor', countItems: 'um', retry: { kind: 'unica' }, directory: false, since: 1,
 };
 

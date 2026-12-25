@@ -13,11 +13,14 @@ import { randomUUID } from 'node:crypto';
 import { runWithAuditOrigin } from '../audit-trail/audit-origin.js';
 import { readConnection } from '../connection-permissions/connection-permissions.repository.js';
 import { readOperationState } from '../connection-permissions/usage.js';
+import { RecordGuard, guardedStatus } from '../database/record-guard.js';
 import { ConnectionOperationRepository } from './connection-operation.repository.js';
-import { DispatchError, actionCall, createFunctionDispatcher, fit } from './dispatcher.js';
+import { DispatchError, actionCall, createFunctionDispatcher, databaseUsage, fit, verdictOf } from './dispatcher.js';
+import { answerSource, rowsIn } from './external-text-guard.js';
 import { isRecord } from './json-schema.js';
 import { OperationError, changesBetween, emptyOutput, messageIn, viewOf } from './outcome.service.js';
 import { OperationDrafts, PrepareService, connectionOf, touchMessage } from './prepare.service.js';
+import { withoutAddresses } from './private-links.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConnectionScope } from '../connection-permissions/types.js';
@@ -64,6 +67,8 @@ export class ConnectionOperations {
   async confirm(principal: DispatchPrincipal, confirmation: Confirmation, { requestId, signal = new AbortController().signal }: OperationCaller): Promise<OperationView> {
     const { operation, card } = await this.own(principal, confirmation.pedido);
     const actor = this.drafts.byConnection(principal, signal);
+    // Também antes de devolver um resultado antigo: quem perdeu o acesso ao assunto não o recebe mais.
+    await this.drafts.assertProfile(actor, card);
     return this.settle(operation, confirmation, async (current) => {
       if (current.needsScreen) return this.view(current);
       if (current.requestId === requestId) throw new OperationError('OPERATION_SAME_REQUEST');
@@ -74,19 +79,25 @@ export class ConnectionOperations {
         await this.repository.sendToScreen(current, 'pending_approval', draft.touch, { ...event('needs_screen', 'rejected'), errorCode: 'OPERATION_NEEDS_SCREEN' });
         return undefined;
       }
-      if (!await this.repository.start(current, event('confirm', 'success'), (tx) => this.drafts.assertStillOpen(tx, actor.connection, card))) return undefined;
+      if (!await this.repository.start(current, event('confirm', 'success'), (tx) => this.drafts.assertStillOpen(tx, actor.connection, card), { same: draft.same })) return undefined;
       return this.run(principal, card, current, draft, event);
     });
   }
 
   async status(principal: DispatchPrincipal, id: string): Promise<OperationView> {
     const { operation, card } = await this.own(principal, id);
-    return this.view(await this.reconcile(operation, card, this.drafts.byConnection(principal, new AbortController().signal), this.event(principal.actor.id, `consulta-${randomUUID()}`)));
+    const actor = this.drafts.byConnection(principal, new AbortController().signal);
+    await this.drafts.assertProfile(actor, card);
+    return this.view(await this.reconcile(operation, card, actor, this.event(principal.actor.id, `consulta-${randomUUID()}`)));
   }
 
   async cancel(principal: DispatchPrincipal, id: string, { requestId }: OperationCaller): Promise<OperationView> {
-    const { operation } = await this.own(principal, id);
-    if (operation.status !== 'pending_approval') return this.view(operation);
+    const { operation, card } = await this.own(principal, id);
+    // Desistir de um pedido que espera é sempre livre. Ver um que já terminou, não.
+    if (operation.status !== 'pending_approval') {
+      await this.drafts.assertProfile(this.drafts.byConnection(principal, new AbortController().signal), card);
+      return this.view(operation);
+    }
     await this.repository.close(operation, operation.expired ? 'expired' : 'cancelled', this.event(principal.actor.id, requestId)(operation.expired ? 'expire' : 'cancel', 'success'));
     return this.view(await this.again(operation));
   }
@@ -98,6 +109,7 @@ export class ConnectionOperations {
     const operation = await this.find(person, id, (found) => found.requestedBy === person.userId);
     const card = this.options.cardOf(operation.functionKey);
     const actor = this.drafts.bySession(person, operation.connectionId);
+    if (card) await this.drafts.assertProfile(actor, card);
     const current = card ? await this.reconcile(operation, card, actor, this.event(person.userId, person.requestId)) : operation;
     return { ...this.view(current), conexao: await this.nameOf(person, operation.connectionId) };
   }
@@ -116,14 +128,15 @@ export class ConnectionOperations {
       const clientName = await this.nameOf(person, current.connectionId);
       // Montado antes de marcar o início: um erro aqui não pode deixar o pedido "em andamento" sem nada ter rodado.
       const { method, url, headers, payload } = actionCall(card, draft.input, current.id);
-      if (!await this.repository.start(current, event('touch', 'success'), (tx) => this.drafts.assertStillOpen(tx, actor.connection, card), person.userId)) return undefined;
+      if (!await this.repository.start(current, event('touch', 'success'), (tx) => this.drafts.assertStillOpen(tx, actor.connection, card), { approvedBy: person.userId, same: draft.same })) return undefined;
 
       let answer: { status: number; body: unknown };
+      const guard = guardOf(card, current, draft);
       try {
         answer = await runWithAuditOrigin(async (mark) => {
-          mark({ connectionId: current.connectionId, clientName, functionKey: card.key, operationId: current.id });
+          mark({ connectionId: current.connectionId, clientName, functionKey: card.key, operationId: current.id }, guard);
           const response = await this.app.inject({ method, url, headers: { ...headers, authorization: person.authorization }, remoteAddress: person.address, ...(payload === undefined ? {} : { payload }) });
-          return { status: response.statusCode, body: jsonOf(response.body) };
+          return guardedStatus(guard) ?? { status: response.statusCode, body: jsonOf(response.body) };
         });
       } catch (error) {
         this.app.log.error({ event: 'connection_operation_touch_unfinished', operationId: current.id, functionKey: card.key, err: error }, 'a ação confirmada na tela não terminou');
@@ -133,12 +146,24 @@ export class ConnectionOperations {
       const to = status < 400 ? stateOf(verdictOf(card, body)) : status < 500 && status !== 408 ? 'failed' : 'uncertain';
       // A conexão lê o que fica guardado: nada de resposta de acesso (pode ter segredo), nem de endereço assinado do armazenamento.
       const kept = card.exception === undefined ? fit(withoutAddresses(body), JSON.stringify(body ?? null).length, 100, 256 * 1024).data : null;
-      const view = await this.finished(current, { to, output: { status, data: kept, foreignText: card.foreignText, notice: null, message: status < 400 ? null : messageIn(body) }, ...(to === 'completed' ? {} : { errorCode: 'OPERATION_SCREEN_REFUSED' }) }, event);
+      const notice = kept === null || status >= 400 ? null : await this.countKept(actor.connection, card, draft.input, kept);
+      const view = await this.finished(current, { to, output: { status, data: notice === null ? kept : null, foreignText: card.foreignText, notice, message: status < 400 ? null : messageIn(body) }, ...(to === 'completed' ? {} : { errorCode: 'OPERATION_SCREEN_REFUSED' }) }, event);
       return view.resultado ? { ...view, resultado: { ...view.resultado, dados: body } } : view;
     });
   }
 
   /* -------------------------------------------------------------- por dentro */
+
+  /** O que fica guardado do toque é entregue à conexão: conta como leitura dela. Texto de volta = não pode ser entregue. */
+  private async countKept(connection: Parameters<OperationDrafts['assertConnection']>[0], card: FunctionCard, input: unknown, kept: unknown): Promise<string | null> {
+    try {
+      const inside = await databaseUsage(this.app).read?.(connection, { rows: rowsIn(kept), source: answerSource(card, input) });
+      return inside === false ? 'A conexão já leu o máximo de linhas de hoje. Veja o resultado no DZ23.' : null;
+    } catch (error) {
+      this.app.log.error({ event: 'connection_operation_answer_not_counted', functionKey: card.key, connectionId: connection.connectionId, err: error }, 'a resposta do toque não foi registrada como leitura; a conexão não a recebe');
+      return 'Veja o resultado no DZ23.';
+    }
+  }
 
   private event(actorId: string, requestId: string) {
     return (action: string, outcome: OperationEvent['outcome'], errorCode?: string): OperationEvent => ({ action: `connection.operation.${action}`, outcome, actorId, requestId, ...(errorCode === undefined ? {} : { errorCode }) });
@@ -222,7 +247,7 @@ export class ConnectionOperations {
 
   /** Só depois de `start` dizer sim. Quem pediu pode ter desistido de esperar: a ação termina e o resultado fica gravado do mesmo jeito. */
   private async run(principal: DispatchPrincipal, card: FunctionCard, operation: ConnectionOperation, draft: Draft, event: ReturnType<ConnectionOperations['event']>): Promise<OperationView> {
-    const answer = await this.dispatcher.dispatch({ principal, card, input: draft.input, idempotencyKey: operation.id, before: draft.before, signal: new AbortController().signal }).catch((error: unknown) => {
+    const answer = await this.dispatcher.dispatch({ principal, card, input: draft.input, idempotencyKey: operation.id, before: draft.before, guard: guardOf(card, operation, draft), signal: new AbortController().signal }).catch((error: unknown) => {
       if (error instanceof DispatchError) return error;
       return new DispatchError('FUNCTION_UNFINISHED', { outcome: 'incerto', cause: error });
     });
@@ -240,7 +265,7 @@ export class ConnectionOperations {
       return this.finished(operation, { to, output: emptyOutput(message), errorCode: answer.code }, event);
     }
     const { status, data, foreignText, notice = null } = answer;
-    const real = to === 'completed' && status < 400 ? stateOf(verdictOf(card, data)) : to;
+    const real = to === 'completed' && status < 400 ? stateOf(answer.verdict ?? verdictOf(card, data)) : to;
     return this.finished(operation, { to: real, output: { status, data, foreignText, notice, message: to === 'failed' ? messageIn(data) : null }, ...(real === 'completed' ? {} : { errorCode: 'OPERATION_SCREEN_REFUSED' }) }, event);
   }
 
@@ -265,6 +290,8 @@ export class ConnectionOperations {
     if (operation.status === 'uncertain') from = 'uncertain';
     else if (operation.status === 'running' && operation.abandoned) from = 'running';
     else return operation;
+    // Passou do prazo de guarda: não há mais entrada para perguntar.
+    if (operation.purged) return operation;
 
     // O toque não passa pelo limite: ali não há o que ler.
     const stored = operation.approvedBy === null ? await this.app.database.withTenantScope({ tenantId: operation.tenantId, companyId: operation.companyId }, (tx) => readOperationState(tx, { tenantId: operation.tenantId, companyId: operation.companyId, connectionId: operation.connectionId, operationId: operation.id })) : null;
@@ -275,7 +302,10 @@ export class ConnectionOperations {
       const params = isRecord(operation.input) && operation.input.params !== undefined ? { params: operation.input.params } : {};
       try {
         const { status, body } = await actor.read(card, 'resultado', { route: card.outcome.route }, params);
-        if (status < 400) verdict = card.outcome.judge(isRecord(body) && 'data' in body ? body.data : body, { input: operation.input, operationId: operation.id });
+        const touched = await this.repository.touchedBy(operation, operation.id);
+        if (status < 400) verdict = card.outcome.judge(isRecord(body) && 'data' in body ? body.data : body, { input: operation.input, operationId: operation.id, touched });
+        // O registro mostra que alguém fez. Sem a marca desta operação na trilha, pode ter sido outra pessoa.
+        if (verdict === 'aconteceu' && touched.length === 0) verdict = 'incerto';
         if (verdict === 'nao_aconteceu' && !operation.abandoned) verdict = 'incerto';
       } catch (error) {
         this.app.log.warn({ event: 'connection_operation_outcome_unavailable', operationId: operation.id, functionKey: card.key, err: error }, 'a consulta do resultado não respondeu; o pedido continua incerto');
@@ -291,19 +321,9 @@ export class ConnectionOperations {
 
 const stateOf = (verdict: OutcomeVerdict) => (verdict === 'aconteceu' ? 'completed' : verdict === 'nao_aconteceu' ? 'failed' : 'uncertain');
 
-/** O que uma resposta 2xx quer dizer. Ficha que falha ao ler a resposta não vira "deu certo". */
-function verdictOf(card: FunctionCard, body: unknown): OutcomeVerdict {
-  if (!card.outcome?.answered) return 'aconteceu';
-  try { return card.outcome.answered(isRecord(body) && 'data' in body ? body.data : body); } catch { return 'incerto'; }
-}
+/** O que a pessoa conferiu é o que a rota tem de encontrar. */
+const guardOf = (card: FunctionCard, { tenantId, companyId }: ConnectionScope, { records }: Draft): RecordGuard | undefined => (records.length === 0 ? undefined : new RecordGuard({ tenantId, companyId }, records, card.releaseAfterWrite !== undefined));
 
 function jsonOf(text: string): unknown {
   try { return text === '' ? null : JSON.parse(text); } catch { return null; }
-}
-
-/** Endereço assinado abre o arquivo para quem o tiver: não fica guardado nem vai para a conexão. */
-function withoutAddresses(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutAddresses);
-  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, withoutAddresses(item)]));
-  return typeof value === 'string' && /https?:\/\/\S+\?/iu.test(value) ? '[Abra no DZ23]' : value;
 }

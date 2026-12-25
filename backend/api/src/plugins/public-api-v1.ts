@@ -10,9 +10,12 @@
  */
 import { z } from 'zod';
 
+import { runWithAuditOrigin } from '../audit-trail/audit-origin.js';
 import { normalizeError } from '../core/errors.js';
+import { rowsIn } from '../function-catalog/external-text-guard.js';
 import { PublicApiAuthentication } from '../public-api/v1/auth.js';
 import { PUBLIC_API_V1_SPECS, publicApiV1Routes } from '../public-api/v1/catalog.js';
+import { databaseConnectionUsage, memoryConnectionUsage } from '../public-api/v1/connection-usage.js';
 import { PublicApiError, toPublicError } from '../public-api/v1/errors.js';
 import { InMemoryIdempotencyStore, PostgresIdempotencyStore, idempotencyIdentity, idempotencyKeyOf, runIdempotent } from '../public-api/v1/idempotency.js';
 import { DEFAULT_PUBLIC_API_LIMITS, sharedRateLimiterOf } from '../public-api/v1/rate-limit.js';
@@ -25,6 +28,7 @@ import { documentBody } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
+import type { V1ConnectionRef, V1ConnectionUsage } from '../public-api/v1/connection-usage.js';
 import type { IdempotencyStore } from '../public-api/v1/idempotency.js';
 import type { PublicApiLimits, SharedRateLimiter } from '../public-api/v1/rate-limit.js';
 import type { V1Call, V1Route } from '../public-api/v1/routes/route.js';
@@ -38,6 +42,8 @@ export interface PublicApiV1Dependencies {
   /** Padrão: Postgres; memória só no app de teste. */
   idempotency?: IdempotencyStore;
   now?: () => Date;
+  /** Origem na trilha e teto de leituras do dia (F7-FIX-K4). Padrão: Postgres; neutro só no app de teste. */
+  usage?: V1ConnectionUsage;
 }
 
 const PREFIX = '/api/v1';
@@ -54,6 +60,7 @@ const noQuery = z.strictObject({});
 export async function registerPublicApiV1(app: FastifyInstance, config: ConfigService, dependencies: PublicApiV1Dependencies = {}): Promise<void> {
   const now = dependencies.now ?? (() => new Date());
   const idempotency = dependencies.idempotency ?? (config.get('NODE_ENV') === 'test' ? new InMemoryIdempotencyStore() : new PostgresIdempotencyStore(app.database));
+  const usage = dependencies.usage ?? (config.get('NODE_ENV') === 'test' ? memoryConnectionUsage : databaseConnectionUsage(app.database));
   const authentication = new PublicApiAuthentication({
     app, now, limiter: dependencies.limiter ?? sharedRateLimiterOf(app), limits: { ...DEFAULT_PUBLIC_API_LIMITS, ...dependencies.limits }, sandbox: () => app.companySandbox,
   });
@@ -115,16 +122,27 @@ export async function registerPublicApiV1(app: FastifyInstance, config: ConfigSe
         const { cursor: _cursor, limit = 1, ...query } = parsed;
         const page = pageOf(spec.url, { ...parsed, limit: limit as number });
         const call: V1Call = { request, query, page, body: {}, serviceKey: '' };
-        if (!write || !spec.body) return answer(call, page.next);
+        const { credentialRef, tenantId, companyId } = callOf(request);
+        const connection: V1ConnectionRef = { tenantId: tenantId!, companyId: companyId!, connectionId: request.delegated!.grantId };
+        if (!write || !spec.body) {
+          const found = await answer(call, page.next);
+          await usage.open(connection, request.actor!.id);
+          // Conta antes de entregar: a resposta que passaria do teto não sai.
+          if (!await usage.read(connection, rowsIn(found))) throw new PublicApiError('PUBLIC_API_DAILY_READS');
+          return found;
+        }
 
         const body = spec.body.parse(request.body) as Record<string, unknown>;
-        const { credentialRef, tenantId, companyId } = callOf(request);
         const recordId = (request.params as { id?: string }).id;
         const { serviceKey, ...identity } = idempotencyIdentity({
           tenantId: tenantId!, companyId: companyId!, credentialRef: credentialRef!, actorId: request.actor!.id, key: idempotencyKeyOf(request), route: `${spec.method} ${spec.url}`, ...(recordId ? { recordId } : {}), body,
         });
+        const clientName = await usage.open(connection, request.actor!.id);
+        // A resposta traz o registro gravado: sem direito a ler, a gravação nem começa.
+        if (!await usage.read(connection, 1)) throw new PublicApiError('PUBLIC_API_DAILY_READS');
+        const origin = { connectionId: connection.connectionId, clientName: clientName.slice(0, 200), functionKey: `api-v1:${spec.method} ${spec.url}`, operationId: null };
         const status = spec.method === 'POST' ? 201 : 200;
-        const done = await runIdempotent(idempotency, identity, status, now, () => write({ ...call, body, serviceKey }), (error) => {
+        const done = await runIdempotent(idempotency, identity, status, now, () => runWithAuditOrigin(async (mark) => { mark(origin); return write({ ...call, body, serviceKey }); }), (error) => {
           request.log.error({ event: 'public_api_idempotency_pending', err: error }, 'a chave de idempotência ficou presa até vencer');
         });
         if (done.replayed) {
@@ -133,7 +151,11 @@ export async function registerPublicApiV1(app: FastifyInstance, config: ConfigSe
         }
         request.params = { id: done.id };
         reply.code(done.replayed ? done.responseStatus : status);
-        return answer(call, page.next);
+        const saved = await answer(call, page.next);
+        // Já gravou: o resto das linhas conta, e a resposta sai de qualquer jeito.
+        const more = rowsIn(saved) - 1;
+        if (more > 0) await usage.read(connection, more);
+        return saved;
       },
     });
   }

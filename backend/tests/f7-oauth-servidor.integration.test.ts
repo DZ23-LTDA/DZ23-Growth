@@ -27,8 +27,8 @@ const upSql = readFileSync(new URL('20270101000300_f7_oauth_servidor.sql', scrip
 const downSql = readFileSync(new URL('down/20270101000300_f7_oauth_servidor.sql', scripts), 'utf8');
 /** A F7-K2 guarda o que cada autorização pode: na volta, sai antes; na ida, entra depois. */
 const k2 = (path: string) => readFileSync(new URL(`${path}20270101001200_f7_conexoes_permissoes.sql`, scripts), 'utf8');
-/** E a F7-K4, que aponta para as conexões. */
-const k4 = (path: string) => readFileSync(new URL(`${path}20270101001210_f7_acoes_conexao.sql`, scripts), 'utf8');
+/** E a F7-K4, que aponta para as conexões, com o prazo de guarda da F7-FIX-K4. */
+const k4 = (path: '' | 'down/') => (path ? ['20270101001220_f7_guarda_pedidos', '20270101001210_f7_acoes_conexao'] : ['20270101001210_f7_acoes_conexao', '20270101001220_f7_guarda_pedidos']).map((name) => readFileSync(new URL(`${path}${name}.sql`, scripts), 'utf8')).join('\n');
 const CONNECTIONS = ['connection_reads', 'connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
 const TABLES = ['oauth_audit_events', 'oauth_tokens', 'oauth_codes', 'oauth_grants', 'oauth_clients'];
 

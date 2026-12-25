@@ -30,7 +30,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const VARIANTS = ['anyOf', 'oneOf', 'allOf'] as const;
-const variantsOf = (schema: Record<string, unknown>): unknown[] => VARIANTS.flatMap((name) => (Array.isArray(schema[name]) ? schema[name] as unknown[] : []));
+export const variantsOf = (schema: Record<string, unknown>): unknown[] => VARIANTS.flatMap((name) => (Array.isArray(schema[name]) ? schema[name] as unknown[] : []));
 
 /** Os campos que o esquema descreve pelo nome, somando as alternativas. Vazio = não descreve campo nenhum. */
 export function fieldNamesOf(schema: unknown): string[] {

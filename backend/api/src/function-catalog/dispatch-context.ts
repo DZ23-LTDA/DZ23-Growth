@@ -15,7 +15,8 @@ import { matchedRoutePath } from '../security/index.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
-import type { AuditOrigin } from '../audit-trail/audit-origin.js';
+import type { MarkOrigin } from '../audit-trail/audit-origin.js';
+import type { RecordGuard } from '../database/record-guard.js';
 
 /** Só identificadores: pessoa, vínculo e perfil são lidos de novo dentro do pedido. */
 export interface DispatchIdentity {
@@ -43,10 +44,12 @@ export interface DispatchTicket {
   gate: Promise<string | undefined>;
   /** Só em ação. */
   operationId?: string | undefined;
+  /** Só em ação: os registros que a pessoa conferiu (F7-FIX-K4). */
+  guard?: RecordGuard | undefined;
   identity: DispatchIdentity;
 }
 
-interface Slot { readonly ticket: DispatchTicket; readonly mark: (origin: AuditOrigin) => void; used: boolean }
+interface Slot { readonly ticket: DispatchTicket; readonly mark: MarkOrigin; used: boolean }
 
 const current = new AsyncLocalStorage<Slot>();
 
@@ -77,6 +80,6 @@ export function claimDispatch(request: Pick<FastifyRequest, 'method' | 'raw' | '
   const same = request.method === ticket.method && request.raw.url === ticket.url && matchedRoutePath(request) === ticket.path
     && request.raw.socket.remoteAddress === ticket.address;
   if (!same) return { status: 'recusado' };
-  const { functionKey, operationId = null, identity: { connectionId, clientId } } = ticket;
-  return { status: 'aceito', ticket, markOrigin: (clientName) => { slot.mark({ connectionId, clientName: (clientName?.trim() || clientId).slice(0, 200), functionKey, operationId }); } };
+  const { functionKey, operationId = null, guard, identity: { connectionId, clientId } } = ticket;
+  return { status: 'aceito', ticket, markOrigin: (clientName) => { slot.mark({ connectionId, clientName: (clientName?.trim() || clientId).slice(0, 200), functionKey, operationId }, guard); } };
 }

@@ -321,8 +321,6 @@ export async function handleUpdateWorkspaceRecord(
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'update');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
-  if (resource === 'whatsapp') body = withoutMediaLinks(storageOf(app), scope, body);
-
   if (resource === 'products' && Object.prototype.hasOwnProperty.call(body, 'stock')) {
     throw new WorkspaceRecordRouteError(
       'PRODUCT_STOCK_MOVEMENT_REQUIRED',
@@ -348,6 +346,7 @@ export async function handleUpdateWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
+  if (resource === 'whatsapp') body = withoutMediaLinks(storageOf(app), scope, body, previous);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {

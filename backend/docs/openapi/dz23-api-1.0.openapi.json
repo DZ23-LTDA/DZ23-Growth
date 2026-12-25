@@ -2781,7 +2781,7 @@
       "get": {
         "summary": "Pedido preparado por uma IA",
         "tags": [
-          "OAuth"
+          "Conexões de IA"
         ],
         "description": "O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa. Outro caso → 404.",
         "security": [
@@ -2821,7 +2821,7 @@
       "post": {
         "summary": "Confirma o pedido de uma IA",
         "tags": [
-          "OAuth"
+          "Conexões de IA"
         ],
         "description": "Corpo { resumo, valorCents, previewHash }, iguais aos da prévia. Executa uma vez só, com a sua sessão. Se o registro mudou, nada é feito e volta a prévia nova. Mudança de acesso, chave ou certificado exige ter entrado no DZ23 há no máximo 15 minutos.",
         "requestBody": {
@@ -2834,7 +2834,7 @@
                   "resumo": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 500
+                    "maxLength": 4000
                   },
                   "valorCents": {
                     "nullable": true,

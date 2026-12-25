@@ -10,6 +10,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
+import { DispatchError } from '../api/src/function-catalog/dispatcher.js';
 import { type LedgerSqlClient, PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
 import { buildTestApp } from './helpers/app.js';
@@ -161,6 +162,24 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(fiscal.provider.issued.length - sent).toBe(1);
   });
 
+  it('F7-FIX-K4 (achado 8): o pedido ficou incerto e outra pessoa emitiu a nota da mesma venda: não é dado como feito pela IA', async () => {
+    const saleId = await sale();
+    const view = await prepare(EMITIR.key, nfe(saleId));
+    const { dispatcher } = operations as unknown as { dispatcher: { dispatch: (...args: unknown[]) => Promise<unknown> } };
+    const lost = vi.spyOn(dispatcher, 'dispatch').mockImplementationOnce(async () => { throw new DispatchError('FUNCTION_UNFINISHED', { outcome: 'incerto' }); });
+    try {
+      expect(await confirm(view)).toMatchObject({ situacao: 'incerto' });
+    } finally {
+      lost.mockRestore();
+    }
+    const headers = { authorization: `Bearer ${await token()}` };
+    const { preview } = (await context.app.inject({ method: 'POST', url: `/api/sales/${saleId}/fiscal-documents/preview`, headers, payload: { type: 'nfe' } })).json().data;
+    const other = await context.app.inject({ method: 'POST', url: `/api/sales/${saleId}/fiscal-documents`, headers, payload: { type: 'nfe', previewHash: preview.previewHash, idempotencyKey: `outra-${randomUUID()}` } });
+    expect(other.statusCode, other.body).toBe(201);
+    expect(await notes(saleId)).toMatchObject([{ status: 'autorizado' }]);
+    expect(await status(view)).toMatchObject({ situacao: 'incerto' });
+  });
+
   it('a SEFAZ recusou a nota: a rota responde bem, e o pedido diz que não foi feito', async () => {
     const saleId = await sale();
     fiscal.provider.issueScript = () => outcome('rejeitada');
@@ -176,7 +195,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const canceled = await context.app.inject({ method: 'POST', url: `/api/sales/documents/${saleId}/cancel`, headers: { authorization: `Bearer ${await token()}` }, payload: { reason: 'SINTETICO' } });
     expect(canceled.statusCode, canceled.body).toBe(200);
     const sent = fiscal.provider.issued.length;
-    expect(await confirm(view).then(({ situacao }) => situacao, ({ code }) => code)).toMatch(/^(OPERATION_PREVIEW_REFUSED|mudou|falhou)$/u);
+    // Triagem 18: a recusa exata. A prévia é refeita antes de executar, e a venda cancelada já não a deixa sair.
+    await expect(confirm(view)).rejects.toMatchObject({ code: 'OPERATION_PREVIEW_REFUSED', statusCode: 409 });
     expect(fiscal.provider.issued.length - sent).toBe(0);
     expect(await notes(saleId)).toEqual([]);
   });

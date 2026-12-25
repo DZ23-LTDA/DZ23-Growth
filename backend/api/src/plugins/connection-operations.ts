@@ -28,12 +28,12 @@ export interface ConnectionOperationsPluginDependencies extends Partial<Connecti
 
 /** O que a pessoa leu, letra por letra. */
 const confirmBody = z.strictObject({
-  resumo: z.string().min(1).max(500),
+  resumo: z.string().min(1).max(4_000),
   valorCents: z.number().int().nonnegative().nullable(),
   previewHash: z.string().regex(/^[0-9a-f]{64}$/u),
 });
 
-const docs = (summary: string, description: string) => ({ tags: ['OAuth'], security: [{ bearerAuth: [] }], summary, description });
+const docs = (summary: string, description: string) => ({ tags: ['Conexões de IA'], security: [{ bearerAuth: [] }], summary, description });
 
 export async function registerConnectionOperationRoutes(app: FastifyInstance, { now, ...options }: ConnectionOperationsPluginDependencies = {}): Promise<void> {
   const operations = new ConnectionOperations(app, { cardOf: (key) => app.getFunctionCatalog().get(key), ...options });

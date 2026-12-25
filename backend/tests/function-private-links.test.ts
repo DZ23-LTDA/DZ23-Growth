@@ -10,7 +10,7 @@ import { PUBLIC_SCOPE_KEYS } from '../shared/src/public-scopes.js';
 import { successResponse } from '../api/src/core/responses.js';
 import { MAX_SELECTION_DOCUMENTS } from '../api/src/fiscal/delivery/delivery.types.js';
 import { FiscalSelectionDownloadService } from '../api/src/fiscal/delivery/selection-download.service.js';
-import { PRIVATE_LINK_PATH, openLink, withPrivateLinks } from '../api/src/function-catalog/private-links.js';
+import { PRIVATE_LINK_PATH, openLink, withPrivateLinks, withoutAddresses } from '../api/src/function-catalog/private-links.js';
 import { registerFunctionFileRoutes } from '../api/src/plugins/function-files.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -91,6 +91,29 @@ describe('M2: endereço direto do armazenamento nunca sai para uma IA', () => {
   });
 });
 
+describe('F7-FIX-K4 (PEND-211, item 2): a chave do arquivo no armazenamento também não sai', () => {
+  it('em qualquer campo e no meio de um texto; o resto fica', () => {
+    const problems: string[] = [];
+    const key = 'tenants/t/companies/c/sofia-media/2027/01/x-foto.jpg';
+    const out = withPrivateLinks({ media: { objectKey: key, mimeType: 'image/jpeg' }, body: `veja ${key} agora`, note: 'tenants e companies' }, none, () => context(), (problem) => { problems.push(problem); });
+    expect(JSON.stringify(out)).not.toContain('tenants/');
+    expect(out).toMatchObject({ media: { mimeType: 'image/jpeg' }, note: 'tenants e companies' });
+    expect((out as { body: string }).body).toMatch(/^veja \[link retirado.*\] agora$/u);
+    expect(problems).toEqual(['chave_direta', 'chave_direta']);
+  });
+});
+
+describe('F7-FIX-K4 (triagem 33): a resposta guardada da ação perde o endereço, e não a frase', () => {
+  it('retira só o endereço assinado e o do armazenamento; o resto do texto e o endereço comum ficam', () => {
+    expect(withoutAddresses({ notes: 'Item em https://loja.exemplo/item?ref=1 com desconto', site: 'https://loja.exemplo', list: ['ok', 'HTTPS://x.exemplo/a.pdf?sig=SEGREDO&b="c'] }))
+      .toEqual({ notes: 'Item em [Abra no DZ23] com desconto', site: 'https://loja.exemplo', list: ['ok', '[Abra no DZ23]'] });
+    for (const text of ['veja https://arquivos.exemplo/balde/tenants/t/companies/c/nota/2027/01/x.pdf agora', 'veja tenants/t/companies/c/nota/2027/01/x.pdf agora', `veja https://${['u', 'SEGREDO'].join(':')}@x.exemplo/a agora`, 'veja https://x.exemplo/a#token=SEGREDO agora']) {
+      expect(withoutAddresses(text), text).toMatch(/^veja \[.+\] agora$/u);
+      expect(withoutAddresses(text)).not.toMatch(/SEGREDO|tenants\//u);
+    }
+  });
+});
+
 describe('B2 e B3', () => {
   it('B2: o link de uma IA vale no máximo 5 minutos, mesmo que o da tela valha 15', () => {
     const problems: string[] = [];
@@ -146,6 +169,15 @@ describe('B2: a rota do arquivo confere o perfil da pessoa AGORA', () => {
   it('rota sem decisão de acesso: 404', async () => {
     const t = await setup('GET /api/nao-existe');
     expect((await t.get(t.file)).statusCode).toBe(404);
+  });
+
+  it('F7-FIX-K4 (PEND-211, item 5): função que exige duas permissões não solta o arquivo com uma só', async () => {
+    const t = await setup('GET /api/reports/indicators/customer-health');
+    const grant = (resource: string) => ({ resource, actions: ['view'], ownOnly: false }) as EffectiveAccess['grants'][number];
+    t.state.access = { ...t.state.access, grants: [grant('reports')] };
+    expect((await t.get(t.file)).statusCode).toBe(404);
+    t.state.access = { ...t.state.access, grants: [grant('reports'), grant('customers')] };
+    expect((await t.get(t.file)).body).toBe('PDF');
   });
 
   it('M1: o ZIP de 50 notas baixa pela rota; com a conexão pausada, 404', async () => {
