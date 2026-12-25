@@ -109,10 +109,9 @@ test("J2-D14: Primeiros passos só oferece o que a pessoa pode fazer", async ({ 
   for (const name of actions) await expect(steps.getByRole("link", { name, exact: true })).toBeVisible();
 
   const conferente = await openPerson(browser, info, company, "conferente");
-  const answered = conferente.page.waitForResponse((response) => new URL(response.url()).pathname === "/api/onboarding/missions" && response.status() === 200);
   await openRoute(conferente.page, "/dashboard");
   // O servidor também não manda missão nenhuma (não é só a tela que esconde).
-  expect(((await (await answered).json()) as { data: { missions: unknown[]; total: number } }).data).toMatchObject({ missions: [], total: 0 });
+  expect(await missionsOf(conferente.page)).toMatchObject({ missions: [], total: 0 });
   await expect(conferente.page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
   await conferente.page.waitForLoadState("networkidle");
   // Quem só vê estoque não cadastra, não configura e não convida: o painel some e nenhum botão de missão sobra em outro bloco.

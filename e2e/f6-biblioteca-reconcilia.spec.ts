@@ -18,9 +18,11 @@ const DEC = ["2026-12-01", "2026-12-21"];
 type LibraryResult = { totals: Record<string, number | null>; reconciliation: Array<{ label: string; reportCents: number; sourceCents: number; differenceCents: number }> };
 /** A tela só diz "sem diferença"; os centavos da conferência vêm da mesma resposta que ela desenhou. */
 async function openAndCapture(page: Page, key: string, title: string): Promise<LibraryResult> {
-  const waiting = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/reports/library/${key}` && response.ok());
+  // O corpo é lido assim que chega: depois de outra navegação o navegador já o descartou.
+  const answer = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/reports/library/${key}` && response.ok())
+    .then(async (response) => ((await response.json()) as { data: { report: LibraryResult } }).data.report);
   await openReport(page, key, title);
-  return ((await (await waiting).json()) as { data: { report: LibraryResult } }).data.report;
+  return answer;
 }
 /** Aviso da FIX-W10: o total mudou entre a primeira página e a que está na tela. */
 const listChanged = (page: Page) => page.getByRole("status", { name: "Lista mudou" });
