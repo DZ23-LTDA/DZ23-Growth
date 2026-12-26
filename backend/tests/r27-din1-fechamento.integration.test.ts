@@ -330,6 +330,19 @@ describeWithDatabase('R27 DIN-1: retenção cancelada, pendências e modelo de D
       expect((await library(scope, '2026-01')).dre_receita_bruta).toBe(0);
     }, 60_000);
 
+    it('só trocar o padrão entre dois modelos que já eram diferentes: dezembro fechado fica com o de antes; janeiro usa o novo', async () => {
+      const { scope, other } = await setup();
+      await service().updateLayout(context(scope), other.id, { lines: split(scope, other) });
+      await change(scope, 'fechar', '2025-12-31');
+      const before = await report(scope, '2025-12');
+      const totals = await library(scope, '2025-12');
+      expect(totals.dre_receita_bruta).toBe(70_001);
+      await service().updateLayout(context(scope), other.id, { isDefault: true });
+      expect((await report(scope, '2025-12')).lines).toEqual(before.lines);
+      expect(await library(scope, '2025-12')).toEqual(totals);
+      expect((await library(scope, '2026-01')).dre_receita_bruta).toBe(0);
+    }, 60_000);
+
     it('sem mês fechado o modelo vale para todos os meses; reaberto, o mês guarda o antigo até o modelo ser salvo de novo', async () => {
       const { scope, other } = await setup();
       const revenue = async (month: string) => (await report(scope, month, month, other.id)).lines.find((item) => item.key === 'receita_bruta')!.totalCents;

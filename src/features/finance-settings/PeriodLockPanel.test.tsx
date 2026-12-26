@@ -56,6 +56,22 @@ describe("Fechar o mês (R27 DIN-1)", () => {
     expect(await screen.findByText("Faltou uma nota")).toBeInTheDocument();
   });
 
+  it("reabrir todos os meses: nada continua fechado (é o que libera a troca de fuso)", async () => {
+    server.period.closedThrough = "2026-11-30";
+    renderSettings(<PeriodLockPanel />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Reabrir um mês" }));
+    const panel = await screen.findByRole("dialog", { name: "Reabrir um mês" });
+    await user.selectOptions(within(panel).getByLabelText("Reabrir a partir de"), "Todos os meses");
+    await within(panel).findByLabelText("O que há no período");
+    expect(posts("/api/finance/period-lock/preview").at(-1)!.body).toEqual({ action: "reabrir", closedThrough: null });
+    await user.type(within(panel).getByLabelText("Motivo (fica no histórico)"), "Trocar o fuso");
+    await user.click(within(panel).getByRole("button", { name: "Reabrir" }));
+    expect(await screen.findByRole("heading", { name: "Nenhum mês fechado" })).toBeInTheDocument();
+    expect(posts("/api/finance/period-lock/reopen")[0]!.body).toMatchObject({ closedThrough: null, reason: "Trocar o fuso" });
+    expect(mocks.toast.success).toHaveBeenCalledWith("Todos os meses reabertos.");
+  });
+
   it("se algo mudou no meio, mostra o aviso do servidor e busca a prévia de novo", async () => {
     server.overrides.set("POST /api/finance/period-lock/close", () => { throw apiError(409, "FINANCE_PERIOD_CHANGED", "Confira a prévia de novo."); });
     renderSettings(<PeriodLockPanel />);

@@ -8365,6 +8365,56 @@
               }
             }
           },
+          "409": {
+            "description": "Troca de businessTimezone com mês fechado no financeiro; nada do pedido foi gravado. Reabra todos os meses, troque o fuso e feche de novo (HTTP 409, código FINANCE_PERIOD_TIMEZONE_LOCKED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Troca de businessTimezone com mês fechado no financeiro; nada do pedido foi gravado. Reabra todos os meses, troque o fuso e feche de novo (HTTP 409, código FINANCE_PERIOD_TIMEZONE_LOCKED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_PERIOD_TIMEZONE_LOCKED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {

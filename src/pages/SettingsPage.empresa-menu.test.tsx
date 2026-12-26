@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/http/ApiError";
 import { fakeAccess } from "@/test/access";
+import { expectNoAxeViolations } from "@/test/axe";
 
 import { SettingsPage } from "./SettingsPage";
 
@@ -128,5 +130,45 @@ describe("FIX-TELAS2 item 5: 'Fuso horário da empresa' em Dados da empresa", ()
     await user.click(screen.getByRole("button", { name: "Salvar empresa" }));
     await waitFor(() => expect(state.update).toHaveBeenCalled());
     expect(screen.getByLabelText("Fuso horário da empresa")).toHaveValue("America/Eirunepe");
+    expect(screen.queryByRole("link", { name: "Ir para Fechar o mês" })).toBeNull();
+  });
+
+  // R27 DIN-1 (R-DIN-08): com mês fechado no financeiro o servidor recusa a troca.
+  it("com mês fechado, diz junto do campo por que não trocou e leva a quem reabre; nada foi salvo", async () => {
+    const user = userEvent.setup();
+    const reason = "O financeiro está fechado até 31/12/2025, por isso o fuso horário da empresa não pode mudar. Para trocar, reabra todos os meses.";
+    state.update.mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message: reason, details: { serverCode: "FINANCE_PERIOD_TIMEZONE_LOCKED" } }));
+    renderSettings("?section=empresa");
+    const select = await screen.findByLabelText("Fuso horário da empresa");
+    await waitFor(() => expect(select).toHaveValue("America/Manaus"));
+    await user.selectOptions(select, "America/Eirunepe");
+    await user.click(screen.getByRole("button", { name: "Salvar empresa" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(reason);
+    expect(alert).toHaveTextContent("Nada foi salvo.");
+    expect(within(alert).getByRole("link", { name: "Ir para Fechar o mês" })).toHaveAttribute("href", "/dashboard/configuracoes/financeiro?aba=fechamento");
+    expect(state.updateCompany).not.toHaveBeenCalled();
+    await expectNoAxeViolations(alert.parentElement!);
+
+    // Voltar ao fuso de antes tira o aviso e deixa salvar o resto.
+    await user.selectOptions(screen.getByLabelText("Fuso horário da empresa"), "America/Manaus");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Salvar empresa" }));
+    await waitFor(() => expect(state.updateCompany).toHaveBeenCalled());
+    expect(state.update.mock.calls[1]![1]).not.toHaveProperty("businessTimezone");
+  });
+
+  it("quem não vê as configurações do financeiro lê a quem pedir, sem link", async () => {
+    const user = userEvent.setup();
+    state.access = fakeAccess({ deny: ["finance_setup"] });
+    state.update.mockRejectedValue(new ApiError({ code: "conflict", httpStatus: 409, message: "O financeiro está fechado.", details: { serverCode: "FINANCE_PERIOD_TIMEZONE_LOCKED" } }));
+    renderSettings("?section=empresa");
+    const select = await screen.findByLabelText("Fuso horário da empresa");
+    await waitFor(() => expect(select).toHaveValue("America/Manaus"));
+    await user.selectOptions(select, "America/Eirunepe");
+    await user.click(screen.getByRole("button", { name: "Salvar empresa" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Peça a quem cuida do financeiro.");
+    expect(within(alert).queryByRole("link")).toBeNull();
   });
 });

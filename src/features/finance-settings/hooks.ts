@@ -243,11 +243,11 @@ export function usePeriodLock(enabled = true) {
 }
 
 /** Prévia sempre nova ao abrir o painel ou trocar o mês. */
-export function usePeriodPreview(action: PeriodAction | null, closedThrough: string | undefined) {
+export function usePeriodPreview(action: PeriodAction | null, closedThrough: string | null | undefined) {
   const companyId = useFinanceSettingsCompanyId();
   return useQuery({
     queryKey: [...financeSettingsKeys.period(companyId), "preview", action, closedThrough],
-    queryFn: () => previewPeriod(action!, closedThrough!),
+    queryFn: () => previewPeriod(action!, closedThrough ?? null),
     enabled: action !== null && closedThrough !== undefined,
     staleTime: 0,
     gcTime: 0,

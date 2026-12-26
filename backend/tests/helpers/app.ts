@@ -414,6 +414,8 @@ export type BuildTestAppOptions = {
   financeCancelledReturns?: FinanceCancelledReturnsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
+  /** Configurações da empresa (padrão: em memória). R27 DIN-1 usa a do Postgres. */
+  companySettingsRepository?: ConstructorParameters<typeof CompanySettingsService>[0];
   usersFallbackData?: InMemoryUserRepositoryData;
   aiMemoryAdapter?: QdrantClientAdapter;
   aiMemoryAuditRepository?: AiMemoryAuditRepository;
@@ -537,7 +539,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     fallbackData: options.companiesFallbackData ?? defaultCompaniesFallbackData,
   }), new CompanyPolicy(), membership);
   // F1-FIX1: o tipo da empresa acompanha o ramo dentro do mesmo upsert (no Drizzle, mesma transação).
-  const companySettings = new CompanySettingsService(new InMemoryCompanySettingsRepository({}, {
+  const companySettings = new CompanySettingsService(options.companySettingsRepository ?? new InMemoryCompanySettingsRepository({}, {
     syncCompanyType: async ({ tenantId, companyId, branch }) => {
       await companies.syncCompanyTypeWithBranch(createTenantContext({
         identity: { tenantId },

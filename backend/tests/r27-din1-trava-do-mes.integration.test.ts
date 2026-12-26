@@ -30,7 +30,7 @@ const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta
 const MIGRATION = '20261228000200_r27_trava_do_mes.sql';
 /** As que vieram depois e dependem dela, na ordem. */
 const NEXT_MIGRATIONS = ['20261228000210_r27_devolucao_cancelada.sql', '20261228000220_r27_vigencia_do_grupo_do_dre.sql',
-  '20261228000230_r27_vigencia_do_modelo_de_dre.sql'];
+  '20261228000230_r27_vigencia_do_modelo_de_dre.sql', '20261228000240_r27_fuso_com_mes_fechado.sql'];
 const auditRequest = { id: 'req-din1-trava', ip: '127.0.0.1', headers: {} } as unknown as FastifyRequest;
 const PERSON: FinanceActor = { actorId: 'pessoa-1', access: { isOwner: true } as never, via: 'api' };
 const SYSTEM: FinanceActor = { actorId: 'sistema:cobranca', access: 'system', via: 'cobranca' };

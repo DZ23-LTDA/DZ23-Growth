@@ -14,8 +14,9 @@ import type { RouteAccessDecision } from '../access-control/route-inventory/buil
  *     códigos de acesso (`ACCESS_ACTION_DENIED`, `ACCESS_OWN_ONLY`, `ACCESS_SCOPE_DENIED`);
  *   - rota nova herda o 403 só por entrar no inventário (o teste do inventário já reprova rota sem
  *     decisão), então nenhuma rota que nega pelo perfil fica sem o 403 documentado.
- * Fica fixo aqui só o 409 `ACCESS_PRESET_MISSING` de `PATCH /api/users/:id/membership` (empresa sem o
- * perfil pronto do papel novo; a troca não acontece), que não é decisão do perfil.
+ * Ficam fixos aqui só os 409 que não são decisão do perfil: `ACCESS_PRESET_MISSING` de `PATCH /api/users/:id/membership` (empresa
+ * sem o perfil pronto do papel novo; a troca não acontece) e `FINANCE_PERIOD_TIMEZONE_LOCKED` de `PATCH /api/companies/:id/settings`
+ * (R-DIN-08: há mês fechado no financeiro; o fuso não troca).
  *
  * As chaves usam o caminho do Fastify (`:id`), como `enrichOpenApiRouteSchema` recebe.
  */
@@ -51,8 +52,11 @@ const ACCESS_DENIED_BY_RECORD = errorEnvelope(403, ACCESS_DENIAL_CODES, 'O perfi
 const ACCESS_FILTERED = errorEnvelope(403, ACCESS_DENIAL_CODES, 'Lista filtrada pelo perfil de acesso: perfil sem acesso recebe a lista vazia (ou sem os itens que não vê); o 403 vale quando a rota recusa a ação pedida');
 const PRESET_MISSING = errorEnvelope(409, ['ACCESS_PRESET_MISSING'], 'A empresa não tem o perfil pronto do papel escolhido; o papel não foi trocado');
 
+const TIMEZONE_LOCKED = errorEnvelope(409, ['FINANCE_PERIOD_TIMEZONE_LOCKED'], 'Troca de businessTimezone com mês fechado no financeiro; nada do pedido foi gravado. Reabra todos os meses, troque o fuso e feche de novo');
+
 const FIXED: ReadonlyMap<string, Readonly<Record<number, ErrorResponse>>> = new Map([
   ['PATCH /api/users/:id/membership', { 409: PRESET_MISSING }],
+  ['PATCH /api/companies/:id/settings', { 409: TIMEZONE_LOCKED }],
 ]);
 
 function forbiddenFor(decision: RouteAccessDecision): ErrorResponse | undefined {

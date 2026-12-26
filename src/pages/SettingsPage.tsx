@@ -84,6 +84,7 @@ import { useWhatsappStore } from "@/stores/whatsappStore";
 import { WhatsAppRuntimeApiClient, type WhatsAppRuntimeStatus } from "@/services/whatsapp-runtime-api-client";
 import {
   CompanySettingsApiClient,
+  isTimezoneLocked,
   type CompanySettingsDto,
   type CompanySettingsPatch,
 } from "@/services/company-settings.service";
@@ -553,6 +554,7 @@ function EmpresaSection() {
   // F3-FIX-TELAS2 item 5: fuso de negócio da empresa. `loadedTimezone` é o que o servidor tem; só vai no PATCH se mudar.
   const [timezone, setTimezone] = useState(DEFAULT_BUSINESS_TIMEZONE);
   const [loadedTimezone, setLoadedTimezone] = useState<string>();
+  const [timezoneBlocked, setTimezoneBlocked] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const logoInput = useRef<HTMLInputElement>(null);
   const canUseApi = runtime.USE_REST_API && !!tenant.company.id;
@@ -660,13 +662,15 @@ function EmpresaSection() {
     }
 
     setSaving(true);
+    setTimezoneBlocked(null);
     try {
-      const savedCompany = await CompanySettingsApiClient.updateCompany(tenant.company.id, {
-        name: form.name.trim(),
-      });
+      // R-DIN-08: as configurações vão antes do nome; se o servidor recusar a troca de fuso, nada desta tela foi salvo.
       const saved = await CompanySettingsApiClient.update(tenant.company.id, {
         ...toCompanySettingsPatch(form),
         ...(timezone !== (loadedTimezone ?? DEFAULT_BUSINESS_TIMEZONE) ? { businessTimezone: timezone } : {}),
+      });
+      const savedCompany = await CompanySettingsApiClient.updateCompany(tenant.company.id, {
+        name: form.name.trim(),
       });
       setLoadedTimezone(saved.businessTimezone ?? timezone);
       // FUSO-TELAS: o "hoje" das telas lê este fuso (`useBusinessDay`); trocou, as telas passam a usar o novo na hora.
@@ -703,7 +707,12 @@ function EmpresaSection() {
       company.update(next);
       setForm(next);
       toast.success("Empresa salva");
-    } catch {
+    } catch (error) {
+      if (isTimezoneLocked(error)) {
+        setTimezoneBlocked(error.message);
+        toast.error("O fuso horário não pode mudar agora. Nada foi salvo.");
+        return;
+      }
       toast.error("Não foi possível salvar os dados da empresa.");
     } finally {
       setSaving(false);
@@ -775,7 +784,7 @@ function EmpresaSection() {
             <SelectContent><SelectItem value="mei">MEI</SelectItem><SelectItem value="simples_nacional">Simples Nacional</SelectItem><SelectItem value="lucro_presumido">Lucro Presumido</SelectItem><SelectItem value="lucro_real">Lucro Real</SelectItem><SelectItem value="imune_isenta">Imune / Isenta</SelectItem></SelectContent>
           </Select>
         </Field>
-        {canUseApi ? <BusinessTimezoneField value={timezone} disabled={saving || loading} onChange={setTimezone} /> : null}
+        {canUseApi ? <BusinessTimezoneField value={timezone} disabled={saving || loading} blockedReason={timezoneBlocked} onChange={(zone) => { setTimezone(zone); setTimezoneBlocked(null); }} /> : null}
       </div>
       <div className="flex justify-end gap-2 border-t border-border pt-4">
         <Button

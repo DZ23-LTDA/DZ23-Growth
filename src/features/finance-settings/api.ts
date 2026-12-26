@@ -276,12 +276,13 @@ export interface LateFact {
   /** Quem cuida do título; `sistema:…` quando o fato veio sem pessoa. */
   ownerId: string;
 }
-export interface PeriodChange { closedThrough: string; previewHash: string; idempotencyKey: string; reason?: string }
+/** `closedThrough` nulo: nenhum mês continua fechado. */
+export interface PeriodChange { closedThrough: string | null; previewHash: string; idempotencyKey: string; reason?: string }
 
 export async function getPeriodLock(): Promise<PeriodState> {
   return unwrap<PeriodState>(await api.get("/api/finance/period-lock", OPTIONS));
 }
-export async function previewPeriod(action: PeriodAction, closedThrough: string): Promise<PeriodPreview> {
+export async function previewPeriod(action: PeriodAction, closedThrough: string | null): Promise<PeriodPreview> {
   return unwrap<{ preview: PeriodPreview }>(await api.post("/api/finance/period-lock/preview", { action, closedThrough }, OPTIONS)).preview;
 }
 export async function changePeriod(action: PeriodAction, body: PeriodChange): Promise<void> {

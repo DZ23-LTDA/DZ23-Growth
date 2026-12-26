@@ -22,6 +22,8 @@ import { financeSettingsKeys } from "./keys";
 
 const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const monthLabel = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} de ${day.slice(0, 4)}`;
+/** Escolha de reabrir tudo: nenhum mês continua fechado (R-DIN-08: é o que libera a troca do fuso da empresa). */
+const ALL_MONTHS = "todos";
 const SUBJECT_LABELS: Record<LateFact["subjectKind"], string> = {
   titulo: "Título",
   baixa: "Pagamento",
@@ -97,7 +99,7 @@ function ChangePanel({ action, state, onClose }: { action: PeriodAction | null; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [action]);
 
-  const target = options.find((option) => option.month === month);
+  const target = reopening && month === ALL_MONTHS ? { month, closedThrough: null } : options.find((option) => option.month === month);
   const preview = usePeriodPreview(action, target ? target.closedThrough : undefined);
   const summary = preview.data?.summary;
 
@@ -110,7 +112,7 @@ function ChangePanel({ action, state, onClose }: { action: PeriodAction | null; 
     try {
       await change.mutateAsync({ action, body: { ...body, idempotencyKey: keeper.keyFor(JSON.stringify({ action, ...body })) } });
       keeper.reset();
-      toast.success(reopening ? `Reaberto a partir de ${monthLabel(target.month)}.` : `Financeiro fechado até ${dateBr(target.month)}.`);
+      toast.success(target.closedThrough === null ? "Todos os meses reabertos." : reopening ? `Reaberto a partir de ${monthLabel(target.month)}.` : `Financeiro fechado até ${dateBr(target.month)}.`);
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -137,6 +139,7 @@ function ChangePanel({ action, state, onClose }: { action: PeriodAction | null; 
         <Field label={reopening ? "Reabrir a partir de" : "Fechar até o fim de"}>
           <NativeSelect id="fechamento-mes" value={month} onChange={(e) => { setMonth(e.target.value); setError(null); }}>
             {options.map((option) => <option key={option.month} value={option.month}>{monthLabel(option.month)}</option>)}
+            {reopening ? <option value={ALL_MONTHS}>Todos os meses</option> : null}
           </NativeSelect>
         </Field>
         {preview.isError ? <InlineError>{errorMessage(preview.error)}</InlineError> : null}

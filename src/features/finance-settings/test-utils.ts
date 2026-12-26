@@ -170,7 +170,7 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
       }
       if (path === "/api/finance/period-lock/preview") return ok({ preview: { previewHash: "a".repeat(64), summary: { entries: 3, cashInCents: 100_001, cashOutCents: 50, openLateFacts: server.period.openLateFacts, pendingStatementLines: 2 } } });
       if (path === "/api/finance/period-lock/close" || path === "/api/finance/period-lock/reopen") {
-        const input = body as { closedThrough: string; reason?: string };
+        const input = body as { closedThrough: string | null; reason?: string };
         const event = { id: `e${server.period.history.length}`, action: path.endsWith("close") ? "fechar" as const : "reabrir" as const, toThrough: input.closedThrough, reason: input.reason ?? null, createdAt: "2026-12-01T12:00:00.000Z" };
         server.period.history.unshift(event);
         server.period.closedThrough = input.closedThrough;
