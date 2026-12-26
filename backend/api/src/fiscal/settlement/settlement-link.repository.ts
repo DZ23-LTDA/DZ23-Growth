@@ -238,7 +238,7 @@ function createPostgresSettlementConsumerBackend(database: DatabaseService): Set
       return (result.rows as Array<{ seq: string; document_id: string | null }>)
         .map((row) => ({ seq: String(row.seq), financeDocumentIds: isUuid(row.document_id) ? [row.document_id.toLowerCase()] : [] }));
     },
-    eventWatermark: (tx, scope) => readAccountingEventWatermark(tx, scope),
+    eventWatermark: (scope, cursor) => readAccountingEventWatermark((work) => database.withTenantScope(scope, work), scope, cursor),
     recordSkipped: (tx, scope, input) => audit.insertInTransaction(tx, settlementAuditRow(scope, SETTLEMENT_LINK_SKIPPED_ACTION, input.financeDocumentId,
       `Vínculo nota × título não recalculado pela conferência da liquidação: erro (código ${input.code}) repetido em rodadas seguidas. `
       + 'A conferência seguiu para os próximos e tenta este título de novo a cada rodada; se continuar, avise o suporte.')),
@@ -376,16 +376,16 @@ export class InMemorySettlementLinkStore {
       listEvents: async (tx, scope, filter) => (await events.list(tx, scope, { afterSeq: filter.afterSeq, limit: filter.limit, types: SETTLEMENT_LINK_EVENT_TYPES })).items
         .filter((event) => filter.upToSeq === undefined || BigInt(event.seq) <= BigInt(filter.upToSeq))
         .map((event) => ({ seq: event.seq, financeDocumentIds: isUuid(event.refs.documentId) ? [event.refs.documentId.toLowerCase()] : [] })),
-      // O log em memória grava e confirma junto (nenhuma transação aberta): o limite é o maior `seq` da empresa (`xmin = xmax`).
+      // O log em memória grava e confirma junto (nenhuma transação aberta): o limite é o maior `seq` da empresa (`xmin = barrier`).
       // O caso da transação aberta é provado com o log do `f4-fix-o17-cursor-liquidacao.test.ts` (xids) e no Postgres em
       // `f4-fix-o17.integration.test.ts`.
-      eventWatermark: async (tx, scope) => {
+      eventWatermark: async (scope) => {
         let maxSeq = '0';
-        for (let page = await events.list(tx, scope, { limit: 500 }); ; page = await events.list(tx, scope, { afterSeq: page.nextAfterSeq!, limit: 500 })) {
+        for (let page = await events.list(undefined, scope, { limit: 500 }); ; page = await events.list(undefined, scope, { afterSeq: page.nextAfterSeq!, limit: 500 })) {
           maxSeq = page.items.at(-1)?.seq ?? maxSeq;
           if (page.nextAfterSeq === null) break;
         }
-        return { xmin: '1', xmax: '1', maxSeq };
+        return { xmin: '1', barrier: '1', maxSeq };
       },
       recordSkipped: async (_tx, scope, input) => { this.audits.push({ key: this.key(scope), action: SETTLEMENT_LINK_SKIPPED_ACTION, financeDocumentId: input.financeDocumentId.toLowerCase(), code: input.code }); },
       recordRecovered: async (_tx, scope, financeDocumentId) => { this.audits.push({ key: this.key(scope), action: SETTLEMENT_LINK_RECOVERED_ACTION, financeDocumentId: financeDocumentId.toLowerCase(), code: null }); },

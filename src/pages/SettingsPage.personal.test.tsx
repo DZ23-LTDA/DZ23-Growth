@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -6,6 +6,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import type { EffectiveAccess } from "../../backend/shared/src/access-control";
 import { canAccess } from "@/features/access/useAccess";
+
+import { ProfileApiClient } from "@/services/profile.service";
+import { useAuthStore } from "@/stores/authStore";
+import type { User } from "@/types/auth";
 
 import { SettingsPage } from "./SettingsPage";
 
@@ -97,6 +101,8 @@ function desktopNav() {
   return screen.getByRole("navigation");
 }
 
+const signedInUser: User = { id: "u-vera", name: "Vera", email: "vera@empresa.com.br", role: "sales", permissions: [] };
+
 const COMPANY_LABELS = [
   "Dados da empresa", "Equipe", "Atendimento", "WhatsApp", "Plano e cobrança",
   "Privacidade e LGPD", "Chaves de integração", "Integrador", "API para desenvolvedores",
@@ -105,11 +111,27 @@ const COMPANY_LABELS = [
 beforeEach(() => {
   for (const mock of [statusMock, setupMock, confirmMock, disableMock]) mock.mockReset();
   statusMock.mockResolvedValue({ enabled: false, pendingSetup: false, recoveryCodesRemaining: 0 });
+  useAuthStore.setState({ user: signedInUser });
 });
 
 afterEach(() => {
   cleanup();
   accessState.access = null;
+});
+
+describe("Minha conta: leitura do perfil", () => {
+  it("espera a pessoa da sessão e pede o perfil uma vez só", async () => {
+    accessState.access = vendedor;
+    const get = vi.mocked(ProfileApiClient.get);
+    get.mockClear();
+    useAuthStore.setState({ user: null });
+    renderSettings();
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    expect(get).not.toHaveBeenCalled();
+    act(() => { useAuthStore.setState({ user: signedInUser }); });
+    await waitFor(() => expect(screen.getByDisplayValue("Vera Vendedora")).toBeInTheDocument());
+    expect(get).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("F1-FIX4 item 3: Configurações pessoais para todo membro", () => {

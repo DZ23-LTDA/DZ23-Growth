@@ -297,6 +297,45 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     expect(await run(SCOPE, '2026-12-20T13:05:00.000Z')).toMatchObject({ processed: 1, issued: 1 });
   });
 
+  it('evento na folga segura os de seq maior, mesmo os que já saíram dela: os dois são lidos depois, em ordem', async () => {
+    await turnOn();
+    const [recent, older] = [await twoProducts(), await twoProducts()];
+    // `recordedAt` é o início da transação: a do seq 2 começou antes da que gravou o seq 1.
+    settle(recent.id, { at: '2026-12-20T12:59:30.000Z' });
+    const last = settle(older.id, { at: '2026-12-20T12:57:00.000Z' });
+    expect(await run()).toMatchObject({ processed: 0, issued: 0, cursor: '0' });
+    expect(await run(SCOPE, '2026-12-20T13:05:00.000Z')).toMatchObject({ processed: 2, issued: 2, cursor: last.seq });
+    expect(await documentsOf(recent.id)).toHaveLength(1);
+    expect(await documentsOf(older.id)).toHaveLength(1);
+  });
+
+  it('desligada, o cursor também para antes do evento na folga', async () => {
+    const sale = await twoProducts();
+    const first = settle(sale.id, { at: '2026-12-20T12:50:00.000Z' });
+    settle(sale.id, { at: '2026-12-20T12:59:30.000Z' });
+    const last = settle(sale.id, { at: '2026-12-20T12:57:00.000Z' });
+    expect(await run()).toMatchObject({ processed: 0, cursor: first.seq });
+    expect(await run(SCOPE, '2026-12-20T13:05:00.000Z')).toMatchObject({ processed: 0, cursor: last.seq });
+  });
+
+  it('a lista não passa do limite provado: evento confirmado acima dele espera o de seq menor ainda aberto', async () => {
+    await turnOn();
+    const [one, two, three] = [await twoProducts(), await twoProducts(), await twoProducts()];
+    const elsewhere = settle(randomUUID(), { scope: OTHER, open: true });
+    const first = settle(one.id);
+    // A escrita aberta de outra empresa deixa a marca no seq 2.
+    expect(await run()).toMatchObject({ processed: 0, cursor: '0' });
+    const open = settle(two.id, { open: true });
+    const last = settle(three.id);
+    auto.memory.commitEvent(elsewhere.seq);
+    expect(await run()).toMatchObject({ processed: 1, issued: 1, cursor: first.seq });
+    auto.memory.commitEvent(open.seq);
+    await run();
+    expect(auto.memory.cursorOf(SCOPE)).toBe(last.seq);
+    expect(await documentsOf(two.id)).toHaveLength(1);
+    expect(await documentsOf(three.id)).toHaveLength(1);
+  });
+
   it('FIX-O16 (M-3): evento de seq menor confirmado DEPOIS que um seq maior já foi lido é consumido (o cursor não pula)', async () => {
     await turnOn();
     const slow = await twoProducts();
@@ -563,5 +602,108 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     expect(typeof runtime.audit).toBe('function');
     expect(typeof runtime.issueAudit).toBe('function');
     await database.shutdown();
+  });
+});
+
+describe('conferência: todo recebimento que o cursor passou tem nota ou pendência', () => {
+  const FISCAL_CURSOR = `${SCOPE.tenantId}|${SCOPE.companyId}|fiscal`;
+  /** O cursor `fiscal` já está depois do evento, sem que ele tenha sido lido. */
+  const passed = (event: AutoIssueEvent) => { auto.memory.cursors.set(FISCAL_CURSOR, event.seq); };
+
+  it('recebimento sem nota e sem pendência vira UMA pendência para a pessoa, e nada é emitido', async () => {
+    const approvalId = await turnOn();
+    const sale = await twoProducts();
+    passed(settle(sale.id));
+    const event = settle(sale.id, { at: '2026-12-20T12:35:00.000Z' }); // segunda parcela da mesma venda: a mesma pendência
+    passed(event);
+    expect(await run()).toMatchObject({ processed: 0, issued: 0, pendings: 1, failed: 0, blocked: false });
+    expect(h.provider.issued).toHaveLength(0);
+    expect(await documentsOf(sale.id)).toEqual([]);
+    const pendings = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pendings).toEqual([expect.objectContaining({ kind: 'nao_emitida', reasonCode: 'AUTO_ISSUE_REVIEW_NO_DOCUMENT', originKind: 'venda', originId: sale.id,
+      salesDocumentId: sale.id, establishmentId: MATRIZ, standingApprovalId: approvalId })]);
+    expect(pendings[0]!.message.startsWith(AUTO_ISSUE_PENDING_PREFIX)).toBe(true);
+    expect(pendings[0]!.message).toContain('(produtos)');
+    expect(pendingAudits.map((entry) => entry.action)).toEqual(['fiscal.auto_issue.pending']);
+
+    // De novo, e de novo do começo do log: nada duplica.
+    expect(await run()).toMatchObject({ pendings: 0 });
+    auto.memory.cursors.clear();
+    passed(event);
+    expect(await run()).toMatchObject({ pendings: 0, issued: 0 });
+    expect(auto.memory.pendings).toHaveLength(1);
+  });
+
+  it('anda em páginas: cada rodada confere uma parte do histórico, até o cursor da emissão', async () => {
+    await turnOn();
+    consumer = new FiscalAutoIssueConsumer({ backend: auto, approvals, port, clock: { now: () => now }, reviewPageSize: 2 });
+    const sales = [];
+    for (let index = 0; index < 5; index += 1) { const sale = await twoProducts(); sales.push(sale.id); passed(settle(sale.id)); }
+    const perRound = [];
+    for (let round = 0; round < 4; round += 1) perRound.push((await run()).pendings);
+    expect(perRound).toEqual([2, 2, 1, 0]);
+    expect(auto.memory.pendings.map((pending) => pending.originId)).toEqual(sales);
+  });
+
+  it('operação com nota viva ou cancelada não vira pendência; com nota recusada, vira', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    const event = settle(sale.id);
+    expect(await run()).toMatchObject({ issued: 1, pendings: 0 });
+    auto.memory.cursors.clear();
+    passed(event);
+    expect(await run()).toMatchObject({ issued: 0, pendings: 0 });
+    const list = h.fiscal.repository.list.bind(h.fiscal.repository);
+    for (const [status, pendings] of [['cancelada', 0], ['rejeitada', 1]] as const) {
+      h.fiscal.repository.list = async (...args) => { const found = await list(...args); return { ...found, rows: found.rows.map((row) => ({ ...row, status })) }; };
+      auto.memory.cursors.clear();
+      passed(event);
+      expect({ status, ...(await run()) }).toMatchObject({ status, issued: 0, pendings });
+    }
+  });
+
+  it('só confere o que a autorização cobria: antes dela, depois da revogação, outro gatilho e outra origem ficam de fora', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    settle(sale.id, { at: '2026-12-20T11:59:00.000Z' });
+    settle(sale.id, { type: 'finance.document.created' });
+    settle(sale.id, { type: 'finance.settlement.reversed' });
+    settle(randomUUID(), { origin: 'pdv' });
+    now = new Date('2026-12-20T14:00:00.000Z');
+    await approvals.disable({ scope: SCOPE, actorId: 'user-dono', audit: async () => undefined }, MATRIZ);
+    passed(settle(sale.id, { at: '2026-12-20T14:30:00.000Z' }));
+    expect(await run(SCOPE, '2026-12-20T15:00:00.000Z')).toMatchObject({ pendings: 0, failed: 0 });
+    // Gravado enquanto valia: conferido mesmo com a emissão desligada depois.
+    passed(settle(sale.id, { at: '2026-12-20T13:30:00.000Z' }));
+    expect(await run(SCOPE, '2026-12-20T15:02:00.000Z')).toMatchObject({ pendings: 1, issued: 0 });
+    expect(h.provider.issued).toHaveLength(0);
+  });
+
+  it('recebimento entre a revogação e a autorização seguinte não é conferido: nenhuma das duas o cobria', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    now = new Date('2026-12-20T14:00:00.000Z');
+    await approvals.disable({ scope: SCOPE, actorId: 'user-dono', audit: async () => undefined }, MATRIZ);
+    now = new Date('2026-12-20T16:00:00.000Z');
+    const scope: AutoIssueScope = { trigger: 'ao_receber', models: ['nfe', 'nfse'] };
+    const { previewHash } = await approvals.preview(SCOPE, MATRIZ, scope);
+    await approvals.enable({ scope: SCOPE, actorId: 'user-dono', audit: async () => undefined }, MATRIZ,
+      { ...scope, previewHash, confirm: true, idempotencyKey: `chave-religar-${randomUUID()}` });
+    passed(settle(sale.id, { at: '2026-12-20T15:00:00.000Z' }));
+    expect(await run(SCOPE, '2026-12-20T17:00:00.000Z')).toMatchObject({ pendings: 0, issued: 0, failed: 0 });
+  });
+
+  it('erro na conferência não segura a emissão: fica na saúde da rotina e a rodada seguinte confere de novo', async () => {
+    await turnOn();
+    const skipped = await twoProducts();
+    passed(settle(skipped.id));
+    const sale = await twoProducts();
+    settle(sale.id);
+    let broken = true;
+    build({ ...port, documents: async (scope, origin) => { if (broken) throw new Error('conexão SINTETICO caiu'); return port.documents(scope, origin); } });
+    expect(await run()).toMatchObject({ processed: 1, issued: 1, pendings: 0, failed: 1, blocked: false });
+    broken = false;
+    expect(await run(SCOPE, '2026-12-20T13:02:00.000Z')).toMatchObject({ issued: 0, pendings: 1, failed: 0 });
+    expect(auto.memory.pendings.map((pending) => pending.originId)).toEqual([skipped.id]);
   });
 });

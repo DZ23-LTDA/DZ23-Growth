@@ -301,7 +301,7 @@ describeWithDatabase('F5-H1: evento contábil do estoque no PostgreSQL', () => {
     // FIX-O21B (T-O20-04): o limite seguro lê o retrato do servidor inteiro; escrita em outro banco atrasa o cursor uma rodada. O MESMO
     // state entre as chamadas (senão a marca nunca é aproveitada); espera o limite alcançar o último evento do estoque.
     const { last: bound } = await runRoundsUntil(() => safeEventCursorBound({ state, key: eventScopeKey(scopeA), cursor: '0', nowMs: Date.now(),
-      read: () => database.withTenantScope(scopeA, (tx) => readAccountingEventWatermark(tx, scopeA)) }), (round) => BigInt(round.bound) >= BigInt(last.seq));
+      read: () => readAccountingEventWatermark((work) => database.withTenantScope(scopeA, work), scopeA, '0') }), (round) => BigInt(round.bound) >= BigInt(last.seq));
     expect(BigInt(bound.bound)).toBeGreaterThanOrEqual(BigInt(last.seq));
     const page = await database.withTenantScope(scopeA, (tx) => repository.list(tx, scopeA, { afterSeq: '0', limit: 500 }));
     const inventory = page.items.filter((event) => event.source.domain === 'inventory');

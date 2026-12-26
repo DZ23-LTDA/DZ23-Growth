@@ -245,6 +245,7 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
       groups: async () => [{ group: 'produto', types: ['nfe', 'nfce'] }],
       findByKey: async () => null,
       liveDocuments: async () => [],
+      documents: async () => [],
       preview: async () => { previews += 1; throw new FiscalOriginError('FISCAL_ORIGIN_INCOMPLETE', 'Faltam dados para emitir a nota: Complete o cadastro do produto Mesa SINTETICO.'); },
       issue: async () => { throw new Error('não era para emitir'); },
     };

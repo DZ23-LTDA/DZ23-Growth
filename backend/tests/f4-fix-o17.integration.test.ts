@@ -83,17 +83,17 @@ type ConsumerBackend = ReturnType<typeof postgresSettlementConsumerBackend>;
  * mesmo Postgres (outra suíte, outra cópia, outro agente rodando ao mesmo tempo) segura o cursor na rodada — em produção é o certo
  * (uma rodada de atraso, sem pular evento), mas o resultado destes testes dependia de ninguém mais estar escrevendo no servidor
  * (reproduzido com uma transação aberta no banco `postgres`: as duas conferências do item 2 falham). Aqui o retrato é o real (o
- * `seq` visível, o `xmax` e a regra da marca são os do banco) e só as transações DESTE teste, registradas em `own`, contam como
+ * `seq` visível, a barreira e a regra da marca são os do banco) e só as transações DESTE teste, registradas em `own`, contam como
  * abertas. O consumidor ganha também um backend próprio (estado do limite seguro e das tentativas não vaza de um teste ao outro).
  */
 function ownTransactionsWatermark(backend: ConsumerBackend, own: ReadonlySet<string>): ConsumerBackend {
   return {
     ...backend,
-    async eventWatermark(tx, scope) {
-      const real = await backend.eventWatermark(tx, scope);
-      const result = await tx.execute(sql`SELECT x::text AS xid FROM pg_catalog.pg_snapshot_xip(pg_catalog.pg_current_snapshot()) AS x`);
+    async eventWatermark(scope, cursor) {
+      const real = await backend.eventWatermark(scope, cursor);
+      const result = await backend.transaction(scope, (tx) => tx.execute(sql`SELECT x::text AS xid FROM pg_catalog.pg_snapshot_xip(pg_catalog.pg_current_snapshot()) AS x`));
       const open = (result.rows as Array<{ xid: string }>).map((row) => row.xid).filter((xid) => own.has(xid));
-      const xmin = open.reduce((lowest, xid) => (BigInt(xid) < BigInt(lowest) ? xid : lowest), real.xmax);
+      const xmin = open.reduce((lowest, xid) => (BigInt(xid) < BigInt(lowest) ? xid : lowest), real.barrier);
       return { ...real, xmin };
     },
   };

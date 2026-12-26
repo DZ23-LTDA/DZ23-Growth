@@ -18,10 +18,9 @@
  *   - `finance.settlement.reversed` → nunca cancela: pendência "avalie cancelar ou devolver" para cada nota viva da operação.
  * Limite seguro do cursor (FIX-O16, M-3): `seq` é IDENTITY (nasce no INSERT, antes do COMMIT), então uma transação longa da F3
  * confirma um `seq` MENOR depois que um maior já ficou visível; ler só `seq > cursor` pularia esse evento para sempre. O cursor só
- * anda até o maior `seq` que já não pode mais ganhar vizinho abaixo: sem transação de escrita aberta no banco, o maior visível; com
- * transação aberta, a marca de uma rodada anterior (maior `seq` visível + `xmax` daquele retrato) só vale depois que todas as
- * transações que existiam naquele retrato terminaram (`xmin` de agora ≥ `xmax` da marca). A marca fica no processo, por backend;
- * reiniciar o worker só adia uma rodada. FIX-O17: o limite é o mesmo da conferência da liquidação (`accounting-events/event-cursor.ts`).
+ * anda até o maior `seq` que já não pode mais ganhar vizinho abaixo. A regra e a prova são as mesmas da conferência da liquidação
+ * (FIX-O17, `accounting-events/event-cursor.ts`).
+ * Fim da rodada: a conferência (`auto-issue.review.ts`) confere que o que o cursor passou tem nota ou pendência; nunca emite.
  * Configuração ligada numa filial (só a matriz emite enquanto a venda não tem estabelecimento) → pendência visível, nunca "done" mudo.
  * Evento gravado antes da autorização vigente não emite. Autorização revogada, de outro escopo ou de outro estabelecimento
  * → não emite (pendência "a autorização não confere").
@@ -35,19 +34,23 @@ import {
 import { isPendingFiscalStatus, isRetryableFiscalStatus } from '../issuance/state-machine.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { autoIssuePendingId } from './auto-issue.repository.js';
+import { AUTO_ISSUE_REVIEW_REASON, AutoIssueReview } from './auto-issue.review.js';
 import {
   AUTO_ISSUE_ACTOR,
   AUTO_ISSUE_EVENT_GRACE_MS,
   AUTO_ISSUE_MAX_ATTEMPTS,
   AUTO_ISSUE_PAGE,
   AUTO_ISSUE_PENDING_PREFIX,
+  AUTO_ISSUE_REVIEW_CONSUMER,
   AUTO_ISSUE_WATERMARK_ALERT_MS,
   autoIssueKey,
 } from './auto-issue.types.js';
 
 import type { FiscalActorContext, FiscalDocumentV2, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { AutoIssueBackend } from './auto-issue.repository.js';
-import type { AutoIssueAudit, AutoIssueEvent, AutoIssueModel, AutoIssuePendingKind, AutoIssueTrigger, FinanceDocumentOrigin } from './auto-issue.types.js';
+import type {
+  AutoIssueAudit, AutoIssueEvent, AutoIssueModel, AutoIssuePendingKind, AutoIssueTrigger, FinanceDocumentOrigin, StandingApprovalRow,
+} from './auto-issue.types.js';
 import type { SalesOriginRef } from './origin-fiscal.service.js';
 import type { OriginDocumentType, OriginItemGroup } from './origin.types.js';
 import type { ActiveApproval, StandingApprovalService } from './standing-approval.service.js';
@@ -66,6 +69,8 @@ export interface AutoIssuePort {
   findByKey(scope: FiscalScope, key: string): Promise<FiscalDocumentV2 | null>;
   /** Notas vivas da operação (qualquer modelo). */
   liveDocuments(scope: FiscalScope, origin: AutoIssueOrigin): Promise<FiscalDocumentV2[]>;
+  /** Notas vivas ou canceladas da operação (a conferência): a recusada e a que não saiu não são nota. */
+  documents(scope: FiscalScope, origin: AutoIssueOrigin): Promise<FiscalDocumentV2[]>;
   /** Prévia (o MESMO cálculo da tela). `unvalidatedRules`: regras da empresa usadas no cálculo ainda sem a validação do contador. */
   preview(ctx: FiscalActorContext, origin: AutoIssueOrigin, input: { type: OriginDocumentType; establishmentId: string }):
     Promise<{ previewHash: string; warnings: string[]; unvalidatedRules: string[] }>;
@@ -82,6 +87,8 @@ export interface AutoIssueConsumerDeps<Tx = unknown> {
   logger?: { error(context: Record<string, unknown>, message: string): void };
   /** Folga antes de ler um evento (padrão 2 min). */
   graceMs?: number;
+  /** Eventos conferidos por rodada (padrão `AUTO_ISSUE_REVIEW_PAGE`). */
+  reviewPageSize?: number;
 }
 
 /**
@@ -128,23 +135,38 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     const { backend } = this.deps;
     const report: AutoIssueRunReport = { processed: 0, issued: 0, pendings: 0, blocked: false, failed: 0, stoppedByError: false, cursor: '0' };
     const recordedBefore = new Date(this.deps.clock.now().getTime() - (this.deps.graceMs ?? AUTO_ISSUE_EVENT_GRACE_MS));
-    const start = await backend.transaction(scope, async (tx) => ({
-      cursor: await backend.repository.readCursor(tx, scope),
-      enabled: (await backend.repository.listEnabledSettings(tx, scope)).length > 0,
-    }));
+    const start = await backend.transaction(scope, async (tx) => {
+      const approvals = await backend.repository.listApprovals(tx, scope);
+      const cursor = await backend.repository.readCursor(tx, scope);
+      return {
+        cursor, approvals, enabled: (await backend.repository.listEnabledSettings(tx, scope)).length > 0,
+        // Sem autorização nenhuma, nada a conferir (nem cursor da conferência).
+        reviewed: approvals.length > 0 ? await backend.repository.readCursor(tx, scope, AUTO_ISSUE_REVIEW_CONSUMER) : cursor,
+      };
+    });
     report.cursor = start.cursor;
-    const bound = await this.safeBound(scope, start.cursor);
+    // A conferência nunca passa do cursor `fiscal`: um limite provado a partir dela vale para os dois.
+    const bound = await this.safeBound(scope, minSeq(start.cursor, start.reviewed));
+    await this.consume(scope, options, report, { ...start, bound, recordedBefore });
+    await this.review(scope, options, report, { ...start, bound });
+    return report;
+  }
+
+  private async consume(scope: FiscalScope, options: { audit: AutoIssueAudit; issueAudit: FiscalActorContext['audit'] }, report: AutoIssueRunReport,
+    start: { cursor: string; enabled: boolean; bound: string; recordedBefore: Date }): Promise<void> {
+    const { backend } = this.deps;
+    const { bound, recordedBefore } = start;
     if (!start.enabled) {
       // Nada ligado: o histórico não fica esperando (ligar depois nunca emite nota de recebimento antigo). Mesmo aqui o cursor
       // não passa do limite seguro: um evento ainda aberto pode ser de depois da autorização que está sendo gravada agora.
       report.cursor = await backend.transaction(scope, async (tx) => {
-        const last = await backend.repository.lastEventSeq(tx, scope, recordedBefore);
+        const last = await backend.repository.lastEventSeq(tx, scope, { afterSeq: start.cursor, recordedBefore });
         if (last === null) return start.cursor;
         const target = minSeq(last, bound);
         if (BigInt(target) <= BigInt(start.cursor)) return start.cursor;
         return (await backend.repository.advanceCursor(tx, scope, start.cursor, target)) ? target : start.cursor;
       });
-      return report;
+      return;
     }
     const events = BigInt(bound) <= BigInt(start.cursor) ? [] : await backend.transaction(scope, (tx) => backend.repository.listEvents(tx, scope,
       { afterSeq: start.cursor, upToSeq: bound, limit: AUTO_ISSUE_PAGE, recordedBefore }));
@@ -177,7 +199,30 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       report.processed += 1;
     }
     report.cursor = cursor;
-    return report;
+  }
+
+  /**
+   * A conferência não segura a emissão: erro inesperado nela fica no log (só o código) e deixa a rotina com falha na saúde; o cursor
+   * dela não anda e a próxima rodada confere a mesma página.
+   */
+  private async review(scope: FiscalScope, options: { audit: AutoIssueAudit; issueAudit: FiscalActorContext['audit'] }, report: AutoIssueRunReport,
+    start: { reviewed: string; approvals: StandingApprovalRow[]; bound: string }): Promise<void> {
+    if (start.approvals.length === 0) return;
+    try {
+      await new AutoIssueReview<Tx>({ backend: this.deps.backend, port: this.deps.port, ...(this.deps.reviewPageSize ? { pageSize: this.deps.reviewPageSize } : {}) })
+        .run(this.actorContext(scope, options.issueAudit), {
+          cursor: start.reviewed, upToSeq: minSeq(report.cursor, start.bound), approvals: start.approvals,
+          record: (finding) => this.pending(scope, options.audit, report, {
+            kind: 'nao_emitida', establishmentId: finding.establishmentId, event: finding.event, dedupeKey: 'conferencia', reasonCode: AUTO_ISSUE_REVIEW_REASON,
+            message: finding.message, origin: finding.origin, salesDocumentId: finding.salesDocumentId, fiscalDocumentId: null, standingApprovalId: finding.approvalId,
+          }),
+        });
+    } catch (error) {
+      report.failed += 1;
+      report.stoppedByError = true;
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.review_failed', cursor: start.reviewed, code: errorCode(error) },
+        'conferência dos recebimentos sem nota não terminou; a próxima rodada confere a mesma página (a emissão automática seguiu)');
+    }
   }
 
   /**
@@ -188,7 +233,7 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     const { backend } = this.deps;
     const { bound, waitingMs } = await safeEventCursorBound({
       state: stateOf(backend.repository), key: scopeKey(scope), cursor, nowMs: this.deps.clock.now().getTime(),
-      read: () => backend.transaction(scope, (tx) => backend.repository.eventWatermark(tx, scope)),
+      read: () => backend.eventWatermark(scope, cursor),
     });
     if (waitingMs >= AUTO_ISSUE_WATERMARK_ALERT_MS) {
       this.deps.logger?.error({ event: 'fiscal.auto_issue.waiting_open_transaction', cursor, waitingMs },

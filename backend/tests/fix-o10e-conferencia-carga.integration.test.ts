@@ -26,9 +26,9 @@ import type { FinanceActor } from '../api/src/finance/ledger/ledger.service.js';
  * O limite seguro (FIX-O17, `accounting-events/event-cursor.ts`) lê o retrato do SERVIDOR inteiro (`pg_current_snapshot()`):
  * com qualquer transação de escrita aberta em qualquer banco do mesmo Postgres, a rodada não anda até o maior `seq` visível; anda
  * até a MARCA de uma rodada anterior, desde que todas as transações que existiam quando a marca foi lida já tenham terminado
- * (`xmin` de agora ≥ `xmax` da marca). Aqui o retrato é o REAL (sem filtro de transações próprias, ao contrário do FIX-O17):
+ * (`xmin` de agora ≥ `barrier` da marca). Aqui o retrato é o REAL (sem filtro de transações próprias, ao contrário do FIX-O17):
  *   - carga contínua: duas conexões abrem transações de escrita (com xid) sobrepostas, sem parar — em TODA leitura do retrato
- *     há transação aberta (`xmin < xmax`, conferido) — e mesmo assim o cursor alcança todas as baixas, rodada após rodada;
+ *     há transação aberta (`xmin < barrier`, conferido) — e mesmo assim o cursor alcança todas as baixas, rodada após rodada;
  *   - o único caso que segura o cursor é UMA transação que não termina: enquanto ela vive o cursor não passa (é a garantia de
  *     não pular evento), e anda na primeira rodada depois que ela termina;
  *   - o estado do limite seguro morre com o processo: um consumidor NOVO a cada rodada (o `--once` do e2e) nunca anda sob carga.
@@ -87,8 +87,8 @@ function continuousWriteLoad(url: string, clients = 2) {
 function recordingBackend(backend: ConsumerBackend, reads: AccountingEventWatermark[]): ConsumerBackend {
   return {
     ...backend,
-    async eventWatermark(tx, scope) {
-      const seen = await backend.eventWatermark(tx, scope);
+    async eventWatermark(scope, cursor) {
+      const seen = await backend.eventWatermark(scope, cursor);
       reads.push(seen);
       return seen;
     },
@@ -183,10 +183,10 @@ describeWithDatabase('FIX-O10E: conferência da liquidação sob escrita contín
       await load.stop();
     }
     console.info(`FIX-O10E carga contínua: rodadas=${JSON.stringify(rounds)} leiturasDoRetrato=${reads.length}`
-      + ` comTransacaoAberta=${reads.filter((read) => BigInt(read.xmin) < BigInt(read.xmax)).length}`);
+      + ` comTransacaoAberta=${reads.filter((read) => BigInt(read.xmin) < BigInt(read.barrier)).length}`);
     // A condição do FIX-O10D vale em TODA leitura do retrato desta prova: sempre havia transação de escrita aberta no servidor.
     expect(reads.length).toBeGreaterThan(0);
-    expect(reads.filter((read) => BigInt(read.xmin) >= BigInt(read.xmax))).toEqual([]);
+    expect(reads.filter((read) => BigInt(read.xmin) >= BigInt(read.barrier))).toEqual([]);
     // Todas as baixas conferidas, cada uma uma vez, na ordem do log.
     expect(seen).toEqual(expected);
     // E a primeira rodada de cada leva não andou (atraso de uma rodada: o limite seguro esperou a marca).

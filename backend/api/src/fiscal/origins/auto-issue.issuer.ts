@@ -45,10 +45,10 @@ export interface AutoIssueIssuerParts<Tx = unknown> {
 }
 
 export function createAutoIssueIssuer<Tx>(parts: AutoIssueIssuerParts<Tx>): AutoIssuePort {
-  const live = async (scope: FiscalScope, origin: AutoIssueOrigin): Promise<FiscalDocumentV2[]> => {
+  const documentsOf = async (scope: FiscalScope, origin: AutoIssueOrigin, statusOf: (status: FiscalDocumentV2['status']) => boolean): Promise<FiscalDocumentV2[]> => {
     const rows = await parts.backend.transaction(scope, async (tx) => {
       const found = await parts.backend.repository.list(tx, scope, { search: origin.id, limit: 100 });
-      return found.rows.filter((row) => row.origin.kind === origin.kind && row.origin.id === origin.id && row.purpose === 'normal' && isLiveFiscalStatus(row.status));
+      return found.rows.filter((row) => row.origin.kind === origin.kind && row.origin.id === origin.id && row.purpose === 'normal' && statusOf(row.status));
     });
     return rows.map(toFiscalDocumentView);
   };
@@ -84,7 +84,8 @@ export function createAutoIssueIssuer<Tx>(parts: AutoIssueIssuerParts<Tx>): Auto
       return row ? toFiscalDocumentView(row) : null;
     },
 
-    liveDocuments: live,
+    liveDocuments: (scope, origin) => documentsOf(scope, origin, isLiveFiscalStatus),
+    documents: (scope, origin) => documentsOf(scope, origin, (status) => isLiveFiscalStatus(status) || status === 'cancelada'),
 
     async preview(ctx, origin, input) {
       const result = await parts.originFiscal.preview(ctx, origin, { type: input.type, establishmentId: input.establishmentId });

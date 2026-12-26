@@ -85,6 +85,9 @@ async function gotoAppRoute(page: Page, path: string, attempts = 2) {
   throw lastError instanceof Error ? lastError : new Error(`Unable to load ${path}`);
 }
 
+type ServerAuthorization = { effectiveRole?: string | null; permissions?: string[]; user?: { role?: string | null; permissions?: string[] } | null };
+let serverAuthorization: ServerAuthorization | null = null;
+
 async function login(page: Page) {
   await resetBrowserSession(page);
 
@@ -109,6 +112,7 @@ async function login(page: Page) {
     .toBe(true);
   const { normalizeAuthSession } = await import("../src/services/auth/auth-mappers");
   sharedAuthState = normalizeAuthSession(body.data, email) as E2EAuthState;
+  serverAuthorization = body.data as ServerAuthorization;
   await installAuthTokens(page, sharedAuthState);
   await gotoAppRoute(page, "/dashboard");
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
@@ -146,27 +150,14 @@ async function readAuthState(page: Page) {
   return { sessionId: null };
 }
 
-async function readAuthorizationState(page: Page) {
-  return page.evaluate(() => {
-    const persisted = JSON.parse(localStorage.getItem("dz23.auth") ?? "{}") as {
-      state?: {
-        effectiveRole?: string | null;
-        permissions?: string[];
-        user?: {
-          role?: string | null;
-          permissions?: string[];
-        } | null;
-      };
-    };
-    const state = persisted.state ?? {};
-    const user = state.user ?? null;
-    const permissions = Array.from(new Set([...(state.permissions ?? []), ...(user?.permissions ?? [])]));
-    return {
-      role: user?.role ?? state.effectiveRole ?? null,
-      effectiveRole: state.effectiveRole ?? null,
-      permissions,
-    };
-  });
+// O navegador só guarda permissões da plataforma: as da empresa valem como o servidor as devolveu no login.
+async function readAuthorizationState(_page: Page) {
+  const state = serverAuthorization ?? {};
+  return {
+    role: state.user?.role ?? state.effectiveRole ?? null,
+    effectiveRole: state.effectiveRole ?? null,
+    permissions: Array.from(new Set([...(state.permissions ?? []), ...(state.user?.permissions ?? [])])),
+  };
 }
 
 function hasEffectivePermission(
@@ -184,6 +175,9 @@ async function installAuthTokens(
   tokens: E2EAuthState,
 ) {
   await page.addInitScript((nextTokens) => {
+    // Só na primeira carga: repor a sessão do login a cada navegação desfaz a renovação que o app acabou de gravar.
+    if (sessionStorage.getItem("dz23.e2e.sessao")) return;
+    sessionStorage.setItem("dz23.e2e.sessao", "1");
     localStorage.setItem(
       "dz23.auth",
       JSON.stringify({
@@ -442,6 +436,12 @@ function checkoutSessionRequest(request: Request) {
 }
 
 test.describe("DZ23 real API smoke", () => {
+  // Numa pilha local o app redireciona para o host real do Admin Master: a rodada não sai da máquina.
+  test.beforeEach(async ({ context, baseURL }) => {
+    if (new URL(baseURL ?? "https://app.dz23.com.br").hostname !== "localhost") return;
+    await context.route("https://adm.dz23.com.br/**", (route) => route.fulfill({ contentType: "text/html", body: "<label>E-mail <input></label>" }));
+  });
+
   // F1-FIX10: só a tela de login é local; os demais testes falam com a API real e pulam sem alvo explícito.
   test("login page renders without auto-seeded auth", async ({ page }) => {
     await resetBrowserSession(page);
@@ -460,7 +460,7 @@ test.describe("DZ23 real API smoke", () => {
       page.getByRole("link", { name: new RegExp(`testar gr[áa]tis por ${TRIAL_DAYS} dias`, "i") }).first(),
     ).toHaveAttribute("href", "/checkout?plan=starter&cycle=monthly");
     await expect(
-      page.getByRole("link", { name: /^assinar plano profissional$/i }),
+      page.getByRole("link", { name: /^assinar plano controle$/i }),
     ).toHaveAttribute("href", "/checkout?plan=professional&cycle=monthly");
 
     // F1-B5: /precos é o canônico de preços (página própria); /pricing redireciona para ela.
@@ -494,7 +494,7 @@ test.describe("DZ23 real API smoke", () => {
 
     await gotoAppRoute(page, "/auth/register");
     await expect(page.locator("body")).toContainText(new RegExp(`teste qualquer plano por ${TRIAL_DAYS} dias gr[áa]tis, sem cart[ãa]o`, "i"));
-    await expect(page.getByRole("link", { name: /starter/i })).toHaveAttribute("href", "/checkout?plan=starter&cycle=monthly");
+    await expect(page.getByRole("link", { name: /essencial/i })).toHaveAttribute("href", "/checkout?plan=starter&cycle=monthly");
     const registerWidths = await page.evaluate(() => ({
       viewport: window.innerWidth,
       content: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
@@ -619,7 +619,7 @@ test.describe("DZ23 real API smoke", () => {
     await expect(page).toHaveURL(/\/planos/);
     await expect(page.getByRole("heading", { name: /cresca com o plano certo/i })).toBeVisible();
     await expect(page.locator("body")).toContainText(/licenca atual/i);
-    await expect(page.locator("body")).toContainText(/storage \(gb\)/i);
+    await expect(page.locator("body")).toContainText(/armazenamento \(gb\)/i);
     await expect(page.locator("body")).toContainText(/recursos habilitados/i);
     await expect(page.locator("body")).toContainText(/recursos bloqueados/i);
     await expectBillingPlansExposeEnterpriseLimits(page);
@@ -649,6 +649,7 @@ test.describe("DZ23 real API smoke", () => {
         (response) => response.url() === `${apiBaseUrl}/api/billing/portal/session`,
         { timeout: 20_000 },
       );
+      await expect(portalButton, "quem pode gerir a assinatura precisa ver o portal").toBeVisible();
       await portalButton.click();
       const portalResponse = await portalPromise;
       expect([200, 400, 404, 409]).toContain(portalResponse.status());
@@ -729,14 +730,16 @@ test.describe("DZ23 real API smoke", () => {
     await login(page);
     await expect(page.getByRole("main")).toBeVisible();
 
-    await expect(await setWorkspaceModuleState(page, "documents", false)).toBeLessThan(300);
-    await page.goto("/documentos");
+    await expect(await setWorkspaceModuleState(page, "pos", false)).toBeLessThan(300);
+    // O PDV é o módulo cuja tela mostra o bloqueio quando a empresa o desliga (ModuleOffGate).
+    await page.goto("/dashboard/caixa");
     await expect(page.getByRole("heading", { name: /módulo não instalado/i })).toBeVisible();
 
-    await expect(await setWorkspaceModuleState(page, "documents", true)).toBeLessThan(300);
+    await expect(await setWorkspaceModuleState(page, "pos", true)).toBeLessThan(300);
     await page.reload();
-    await expect(page).toHaveURL(/\/documentos/);
-    await expect(page.getByRole("main")).toContainText(/document/i);
+    await expect(page).toHaveURL(/\/dashboard\/caixa/);
+    await expect(page.getByRole("main")).toBeVisible();
+    await expect(page.getByRole("heading", { name: /módulo não instalado/i })).toHaveCount(0);
 
     await page.goto("/dashboard");
     const tokenBeforeLogout = await readAccessToken(page);

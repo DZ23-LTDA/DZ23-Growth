@@ -103,14 +103,7 @@ export function PlansPage() {
   const enabledFeatures = useMemo(() => features.filter((item) => item.allowed), [features]);
   const blockedFeatures = useMemo(() => features.filter((item) => !item.allowed), [features]);
   const hasCurrentLicense = hasUsableCurrentLicense(licenseState);
-  const canManageBilling = useMemo(() => {
-    const permissions = (user?.permissions ?? []) as readonly string[];
-    return Boolean(
-      user?.role === "platform_owner" ||
-      permissions.includes("billing:manage") ||
-      permissions.includes("platform.admin"),
-    );
-  }, [user?.permissions, user?.role]);
+  const canManageBilling = Boolean(user?.canManageBilling || user?.role === "platform_owner" || user?.permissions.includes("platform.admin"));
 
   function openChange(planId: SubscriptionPlanId) {
     if (hasCurrentLicense && planId === subscription.planId) {

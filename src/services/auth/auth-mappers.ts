@@ -166,6 +166,7 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
       avatarUrl: asString(userData.avatarUrl ?? userData.avatar_url, "") || undefined,
       role,
       backendRole: asString(root.effectiveRole ?? userData.role, role),
+      canManageBilling: asStringArray(root.permissions ?? userData.permissions).includes("billing:manage"),
       permissions,
       isPlatformAdmin: isPlatformOwner || permissions.includes("platform.admin") || permissions.includes("platform.read"),
       status: asString(userData.status, "active"),

@@ -339,6 +339,8 @@ function PerfilSection() {
     queryKey: ["profile", authUser?.id ?? "local"],
     queryFn: async (): Promise<Pick<UserProfile, "name" | "email" | "phone" | "language" | "timezone"> & { avatarDataUrl?: string | null }> =>
       backendRequired ? ProfileApiClient.get() : localProfile,
+    // A chave é a pessoa da sessão: antes de ela chegar, o pedido sairia com outra chave e se repetiria.
+    enabled: !backendRequired || Boolean(authUser),
     retry: false,
   });
   const remote = profileQuery.data;

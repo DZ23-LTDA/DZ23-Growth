@@ -30,6 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CNPJ_BASE_PATH, registerCnpjFixture } from './cnpj-stub.mjs';
 import { createTestCertificate, findOpenssl, readExampleEnv, secret, waitHttp } from './first-use-stack.mjs';
 import { startProviderStubs } from './provider-stubs.mjs';
+import { esperarSemEscritaAberta } from './esperar-sem-escrita.mjs';
 import { assertLocalDockerImage, createPrivateRunDir, writePrivateFile } from '../../scripts/lib/f4-pilha-guardas.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -421,6 +422,7 @@ function startControlServer({ env, run, simulators, reference, logLines }) {
       const company = companyOf(body.company);
       checkJob(body.job);
       checkNow(body.now);
+      await esperarSemEscritaAberta({ Client: backendRequire('pg').Client, connectionString: env.DATABASE_URL });
       return runWorker(env, { now: body.now, job: body.job, tenantId: company.tenantId, companyId: company.companyId, force: body.force === true, script: 'worker:fiscal' });
     },
     'POST /worker/financeiro': async (body) => {

@@ -38,6 +38,11 @@ export const AUTO_ISSUE_MODEL_LABELS: Readonly<Record<AutoIssueModel, string>> =
 
 /** Consumidor do cursor `accounting_event_cursors` (ADR-0003). */
 export const AUTO_ISSUE_CONSUMER = 'fiscal';
+/** Cursor próprio da conferência dos recebimentos sem nota (vai no máximo até o cursor `fiscal`; ver `auto-issue.review.ts`). */
+export const AUTO_ISSUE_REVIEW_CONSUMER = 'fiscal-conferencia';
+export type AutoIssueCursorConsumer = typeof AUTO_ISSUE_CONSUMER | typeof AUTO_ISSUE_REVIEW_CONSUMER;
+/** Eventos conferidos por rodada e empresa (o resto fica para a próxima). */
+export const AUTO_ISSUE_REVIEW_PAGE = 200;
 export const AUTO_ISSUE_ACTOR = 'sistema:emissao-automatica';
 /** Prefixo da chave de idempotência da nota automática: `auto:<id do evento>:<grupo>`. */
 export const AUTO_ISSUE_KEY_PREFIX = 'auto:';
@@ -128,6 +133,12 @@ export interface AutoIssuePendingRow {
 
 export type NewAutoIssuePending = Omit<AutoIssuePendingRow, 'status' | 'resolution' | 'resolvedBy' | 'resolvedAt' | 'createdAt'>;
 
+/** Evento já passado pelo cursor `fiscal`, como a conferência o vê. */
+export interface AutoIssueReviewEvent extends AutoIssueEvent {
+  /** A baixa foi estornada, ou o evento já tem pendência: nada a conferir. */
+  settled: boolean;
+}
+
 /** O mínimo do evento contábil que o consumidor usa (sem dado pessoal; só ids). */
 export interface AutoIssueEvent {
   seq: string;
@@ -139,6 +150,9 @@ export interface AutoIssueEvent {
 }
 
 export const AUTO_ISSUE_EVENT_TYPES = ['finance.settlement.created', 'finance.settlement.reversed', 'finance.document.created'] as const;
+
+/** Eventos que pedem nota (o estorno não). */
+export const AUTO_ISSUE_REVIEW_EVENT_TYPES = ['finance.settlement.created', 'finance.document.created'] as const;
 
 export interface FinanceDocumentOrigin {
   origin: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MePayloadSchema } from "@/lib/contracts";
+import { MePayloadSchema, UserSchema } from "@/lib/contracts";
 import { normalizeAuthSession } from "./auth-mappers";
 
 describe("normalizeAuthSession", () => {
@@ -167,6 +167,14 @@ describe("normalizeAuthSession — acesso efetivo do /me (F1-C5)", () => {
 
     expect(session.permissions).toEqual(["platform.read"]);
     expect(session.user.permissions).toEqual(["platform.read"]);
+  });
+
+  it("canManageBilling vem da permissão do servidor e sobrevive ao contrato da sessão", () => {
+    const user = (permissions: string[]) => UserSchema.parse(normalizeAuthSession({
+      effectiveRole: "tenant_owner", user: { id: "user_9", email: "dono@example.com" }, companies: [{ companyId: "company_a" }], permissions,
+    }).user);
+    expect(user(["billing:read", "billing:manage"]).canManageBilling).toBe(true);
+    expect(user(["billing:read"]).canManageBilling).toBe(false);
   });
 
   it("FIX-TELAS3 item 4: company.menuPinned do /me chega em cada empresa (lista de ids; ausente = vazia) e passa no contrato", () => {

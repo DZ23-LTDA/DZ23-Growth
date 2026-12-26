@@ -90,6 +90,8 @@ export interface User {
   isPlatformAdmin?: boolean;
   status?: string;
   backendRole?: string;
+  /** O servidor deu `billing:manage` nesta empresa: portal de cobrança e geração pausada. Só mostra; quem decide é o servidor. */
+  canManageBilling?: boolean;
   tenantId?: string;
   companyIds?: string[];
 }

@@ -367,8 +367,8 @@ export interface SettlementConsumerBackend<Tx> {
    * eles tocam, em ordem de `seq`.
    */
   listEvents(tx: Tx, scope: AccountingScope, filter: { afterSeq: string; upToSeq?: string; limit: number }): Promise<Array<{ seq: string; financeDocumentIds: string[] }>>;
-  /** FIX-O17: o retrato do banco para o limite seguro do cursor (`accounting-events/event-cursor.ts`). */
-  eventWatermark(tx: Tx, scope: AccountingScope): Promise<AccountingEventWatermark>;
+  /** FIX-O17: a leitura do limite seguro do cursor (`accounting-events/event-cursor.ts`); abre as próprias transações curtas. */
+  eventWatermark(scope: AccountingScope, cursor: string): Promise<AccountingEventWatermark>;
   /**
    * FIX-O18: aviso durável, na trilha de auditoria (sem tabela nova): o título ficou para trás (`fiscal.settlement_link.skipped`,
    * com a empresa, o título e só o código do erro) ou voltou a ser conferido (`fiscal.settlement_link.recovered`).
@@ -438,7 +438,7 @@ export class SettlementLinkConsumer<Tx = unknown> {
     const cursor = await backend.transaction(scope, (tx) => backend.readCursor(tx, scope));
     const nowMs = (this.deps.clock ?? { now: () => new Date() }).now().getTime();
     const { bound, waitingMs } = await safeEventCursorBound({
-      state, key: scopeKey, cursor, nowMs, read: () => backend.transaction(scope, (tx) => backend.eventWatermark(tx, scope)),
+      state, key: scopeKey, cursor, nowMs, read: () => backend.eventWatermark(scope, cursor),
     });
     if (waitingMs >= EVENT_WATERMARK_ALERT_MS) {
       this.deps.logger?.error({ event: 'fiscal.settlement_link.waiting_open_transaction', cursor, waitingMs },

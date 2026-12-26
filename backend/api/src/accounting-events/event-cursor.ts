@@ -10,19 +10,29 @@ import type { AccountingScope } from './accounting-event.js';
  *
  * Limite seguro: `seq` é IDENTITY (nasce no INSERT, antes do COMMIT) e `recorded_at` é o início da transação, então uma transação
  * longa da F3 confirma um `seq` MENOR depois que um maior já ficou visível; ler só `seq > cursor` pularia esse evento para sempre.
- * O cursor só anda até o maior `seq` que já não pode mais ganhar vizinho abaixo: sem transação de escrita aberta no banco, o maior
- * visível; com transação aberta, a marca de uma rodada anterior (maior `seq` visível + `xmax` daquele retrato) só vale depois que
- * todas as transações que existiam naquele retrato terminaram (`xmin` de agora ≥ `xmax` da marca). Sem migração: o retrato é o
- * `pg_current_snapshot()`. A marca fica no processo, por consumidor; reiniciar o worker só adia uma rodada.
+ * O cursor só anda até o maior `seq` que já não pode mais ganhar vizinho abaixo.
+ *
+ * A prova (a ORDEM dos três passos é parte dela):
+ *   1. lê o maior `seq` visível da empresa (M);
+ *   2. DEPOIS pega um número de transação novo (B, `pg_current_xact_id()`) e confirma essa transação;
+ *   3. DEPOIS, em outra transação, lê o `xmin` do retrato: todo número abaixo dele já terminou.
+ * Quem recebeu um `seq` ≤ M já tinha número de transação ao recebê-lo (gatilho `trg_accounting_events_writer_xid`, 20261229000400),
+ * e isso foi antes do passo 1; logo o número dele é menor que B. Com `xmin` > B, todos esses gravadores terminaram: cada `seq` ≤ M
+ * está visível ou nunca existirá. Com `xmin` ≤ B, (M, B + 1) fica como marca e vale quando um retrato posterior passar dela.
+ *
+ * O `xmax` do retrato não serve no lugar de B: ele é "a última transação ENCERRADA + 1" (documentação do Postgres, funções de
+ * informação de transação), então uma transação aberta de número maior não aparece no retrato. B precisa estar confirmado para o
+ * retrato cobri-lo, por isso a transação separada. A marca fica no processo, por consumidor; reiniciar o worker só adia uma rodada.
  */
 
 /**
- * Retrato do banco. `xmin`/`xmax` = `pg_snapshot_xmin`/`pg_snapshot_xmax` do retrato atual (transação mais antiga ainda aberta /
- * próxima a nascer; iguais = nenhuma transação de escrita aberta); `maxSeq` = maior `seq` VISÍVEL da empresa ('0' se nenhum).
+ * O que uma leitura prova. `maxSeq` = maior `seq` visível da empresa; `barrier` = todo gravador de um `seq` ≤ `maxSeq` tem número de
+ * transação MENOR que ela; `xmin` = a transação de escrita mais antiga ainda aberta, lida DEPOIS da barreira. `xmin` ≥ `barrier` =
+ * nenhum `seq` ≤ `maxSeq` pode mais aparecer.
  */
 export interface AccountingEventWatermark {
   xmin: string;
-  xmax: string;
+  barrier: string;
   maxSeq: string;
 }
 
@@ -31,14 +41,28 @@ export const EVENT_WATERMARK_READS = 3;
 /** Espera do limite seguro (transação aberta no banco) a partir da qual o consumidor avisa no log. */
 export const EVENT_WATERMARK_ALERT_MS = 30 * 60_000;
 
-/** O retrato e o `max(seq)` da empresa no MESMO comando (o mesmo retrato). Leia FORA da transação que grava o cursor. */
-export async function readAccountingEventWatermark(tx: DatabaseTransaction, scope: AccountingScope): Promise<AccountingEventWatermark> {
-  const result = await tx.execute(sql`SELECT pg_catalog.pg_snapshot_xmin(s.snapshot)::text AS xmin, pg_catalog.pg_snapshot_xmax(s.snapshot)::text AS xmax,
-      COALESCE((SELECT pg_catalog.max(e.seq) FROM public.accounting_events AS e
-        WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}), 0)::text AS max_seq
-    FROM (SELECT pg_catalog.pg_current_snapshot() AS snapshot) AS s`);
-  const row = result.rows[0] as { xmin: string; xmax: string; max_seq: string };
-  return { xmin: row.xmin, xmax: row.xmax, maxSeq: row.max_seq };
+/**
+ * Lê o limite seguro na ordem da prova (cabeçalho), em duas transações curtas, uma depois da outra (nunca duas conexões ao mesmo
+ * tempo). `run` abre uma transação no escopo da empresa: chame FORA de qualquer transação. Sem evento depois do cursor não há o que
+ * provar: volta o próprio cursor, sem gastar número de transação.
+ */
+export async function readAccountingEventWatermark(run: <T>(work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>, scope: AccountingScope, cursor: string):
+  Promise<AccountingEventWatermark> {
+  const taken = await run(async (tx) => {
+    const seen = await tx.execute(sql`SELECT COALESCE(pg_catalog.max(e.seq), 0)::text AS max_seq FROM public.accounting_events AS e
+      WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}`);
+    const maxSeq = (seen.rows[0] as { max_seq: string }).max_seq;
+    if (BigInt(maxSeq) <= BigInt(cursor)) return null;
+    // Comando separado, depois da leitura: o número nasce depois do retrato que viu `maxSeq`.
+    const own = await tx.execute(sql`SELECT pg_catalog.pg_current_xact_id()::text AS xid`);
+    return { maxSeq, barrier: (BigInt((own.rows[0] as { xid: string }).xid) + 1n).toString() };
+  });
+  if (taken === null) return { xmin: '0', barrier: '0', maxSeq: cursor };
+  const xmin = await run(async (tx) => {
+    const result = await tx.execute(sql`SELECT pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text AS xmin`);
+    return (result.rows[0] as { xmin: string }).xmin;
+  });
+  return { xmin, barrier: taken.barrier, maxSeq: taken.maxSeq };
 }
 
 /**
@@ -46,7 +70,7 @@ export async function readAccountingEventWatermark(tx: DatabaseTransaction, scop
  * inesperado (`failures`) e, à parte, as rodadas seguidas com erro PASSAGEIRO do banco (`transient`, FIX-O19).
  */
 export type EventConsumerState = {
-  marks: Map<string, { seq: string; xmax: string; since: number }>;
+  marks: Map<string, { seq: string; barrier: string; since: number }>;
   failures: Map<string, number>;
   transient: Map<string, number>;
 };
@@ -119,18 +143,18 @@ export async function safeEventCursorBound(input: {
   const { marks } = input.state;
   for (let read = 0; read < EVENT_WATERMARK_READS; read += 1) {
     const seen = await input.read();
-    if (BigInt(seen.xmin) >= BigInt(seen.xmax)) {
-      // Nenhuma transação de escrita aberta: todo `seq` já nascido está confirmado ou desfeito.
+    if (BigInt(seen.xmin) >= BigInt(seen.barrier)) {
+      // Todo gravador de um `seq` ≤ `maxSeq` já terminou: cada um deles está confirmado ou desfeito.
       marks.delete(input.key);
       return { bound: seen.maxSeq, waitingMs: 0 };
     }
     const mark = marks.get(input.key);
-    if (mark && BigInt(seen.xmin) >= BigInt(mark.xmax)) {
-      // Toda transação que existia quando a marca foi lida terminou: nenhum `seq` ≤ marca ainda pode aparecer.
-      marks.set(input.key, { seq: seen.maxSeq, xmax: seen.xmax, since: input.nowMs });
+    if (mark && BigInt(seen.xmin) >= BigInt(mark.barrier)) {
+      // Todo gravador de um `seq` ≤ marca terminou: nenhum deles ainda pode aparecer.
+      marks.set(input.key, { seq: seen.maxSeq, barrier: seen.barrier, since: input.nowMs });
       return { bound: mark.seq, waitingMs: 0 };
     }
-    if (!mark) marks.set(input.key, { seq: seen.maxSeq, xmax: seen.xmax, since: input.nowMs });
+    if (!mark) marks.set(input.key, { seq: seen.maxSeq, barrier: seen.barrier, since: input.nowMs });
   }
   return { bound: input.cursor, waitingMs: input.nowMs - marks.get(input.key)!.since };
 }
