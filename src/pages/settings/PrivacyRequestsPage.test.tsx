@@ -125,6 +125,24 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     await waitFor(() => expect(lastListQuery()).toMatchObject({ status: "concluido" }));
   });
 
+  it.each([["Concluir", "Resposta dada ao titular", "Concluir pedido"], ["Recusar", "Motivo da recusa", "Recusar pedido"]])("%s recusado por item que ficou em dúvida depois de abrir a tela: o painel mostra o que decidir, sem recarregar a página", async (abrir, campo, confirmar) => {
+    const user = userEvent.setup();
+    state.items = [makeSubjectRequest({ id: "r-duvida", type: "eliminacao" })];
+    mockedApi.post.mockImplementation(async () => {
+      state.items = [makeSubjectRequest({ id: "r-duvida", type: "eliminacao", pendingDoubts: 1 })];
+      throw apiError(409, "PRIVACY_DOUBTS_PENDING", "Falta decidir 1 item em dúvida. Abra o pedido.");
+    });
+    renderWithProviders(<PrivacyRequestsPage />);
+    await user.click(within(await screen.findByRole("table", { name: "Pedidos de titulares" })).getByText("LGPD-2026-000123"));
+    await user.click(await screen.findByRole("button", { name: `${abrir} LGPD-2026-000123` }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.type(within(dialog).getByLabelText(campo), "Texto SINTETICO");
+    await user.click(within(dialog).getByRole("button", { name: confirmar }));
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+    expect(await screen.findByText(/Marina/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `${abrir} LGPD-2026-000123` })).not.toBeInTheDocument();
+  });
   it("pedido com item em dúvida: decide no detalhe, sem concluir à mão, e o detalhe mostra a resposta quando termina", async () => {
     const user = userEvent.setup();
     state.items = [makeSubjectRequest({ id: "r-duvida", protocol: "LGPD-2026-000130", type: "eliminacao", status: "em_andamento", pendingDoubts: 1 })];

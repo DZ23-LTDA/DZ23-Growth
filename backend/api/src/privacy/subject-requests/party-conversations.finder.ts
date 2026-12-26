@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { channelPhones, comparePhones, isUnreadablePhone, readPhones } from '../../../../shared/src/phone-numbers.js';
-import { heldAmong, inList, lockPeopleForErase, mayHavePhone, messagesOfRecord, reachOf } from './legal-hold-reach.js';
+import { emailsIn, hasEmail, heldAmong, inList, lockPeopleForErase, mayHavePhone, messagesOfRecord, reachOf } from './legal-hold-reach.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -12,13 +12,15 @@ import type { EraseDoubtReason, SubjectScope } from './subject-requests.types.js
  * os que têm uma mensagem em comum ou o mesmo número provado pelo canal formam UMA conversa, que sai inteira ou fica inteira.
  *
  * Sai: a do número que é só desta pessoa e a que a equipe ligou só a ela. Na dúvida (alcança outro cadastro, o número é só parecido, foi
- * digitado no chat do site ou informado por uma integração, ou outra pessoa tem processo aberto) nada muda e quem trata o pedido decide.
+ * digitado no chat do site ou informado por uma integração, só o e-mail bate, ou outra pessoa tem processo aberto) nada muda e quem trata o
+ * pedido decide.
  */
 interface Place {
   id: string;
   record: boolean;
   contact: unknown;
   phone: unknown;
+  email: unknown;
   customer: unknown;
   client: unknown;
   /** Número só digitado: não prova de quem é a conversa. */
@@ -40,6 +42,8 @@ export interface ConversationTargets {
   phones: ReadonlySet<string>;
   /** Todos os números da pessoa, para achar o que a Sofia registrou deles e deixar em dúvida o que não for certo. */
   allPhones?: readonly string[];
+  /** Os e-mails da pessoa (só no pedido do titular). */
+  emails?: readonly string[];
   /** Conversas que podem ser da pessoa, mas não dá para ter certeza. */
   doubts: ConversationDoubt[];
   /** Telefones do cadastro que não dá para ler: não há como procurar as conversas deles. */
@@ -69,6 +73,14 @@ async function phonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: s
   return [...new Set(rows.flatMap((row) => (row.ready === true ? [String(row.phone)] : readPhones(row.phone))))].sort();
 }
 
+/** Os e-mails da pessoa: do cadastro e dos contatos. */
+async function emailsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<string[]> {
+  const rows = rowsOf(await tx.execute(sql`
+    SELECT email FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id::text = ${partyId} AND anonymized_at IS NULL
+    UNION SELECT email FROM public.party_contacts WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND party_id::text = ${partyId} AND deleted_at IS NULL`));
+  return emailsIn(rows.map((row) => row.email));
+}
+
 /** Telefones do cadastro que não dá para ler, como estão escritos: as conversas deles não são achadas nem protegidas por um processo. */
 export async function unreadablePhonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<string[]> {
   const rows = rowsOf(await tx.execute(sql`
@@ -77,29 +89,30 @@ export async function unreadablePhonesOf(tx: DatabaseTransaction, scope: Subject
   return rows.map((row) => String(row.phone)).filter((phone) => readPhones(phone).some(isUnreadablePhone)).sort();
 }
 
-/** Os lugares que podem ter estes números ou têm estas mensagens (ou, com `partyId`, os ligados à pessoa), travados até o fim da transação. */
-async function placesWith(tx: DatabaseTransaction, scope: SubjectScope, find: { keys: readonly string[]; messageIds: readonly string[]; partyId?: string }): Promise<Place[]> {
+/** Os lugares que podem ter estes números, têm estes e-mails ou têm estas mensagens (ou, com `partyId`, os ligados à pessoa), travados até o fim da transação. */
+async function placesWith(tx: DatabaseTransaction, scope: SubjectScope, find: Search): Promise<Place[]> {
   const messages = inList(find.messageIds);
   const byMessage = (condition: SQL): SQL => (find.messageIds.length === 0 ? sql`false` : condition);
   const conversations = rowsOf(await tx.execute(sql`
-    SELECT c.id::text AS id, c.channel = 'web_chat' AS declared, i.external_id AS contact, i.phone,
+    SELECT c.id::text AS id, c.channel = 'web_chat' AS declared, i.external_id AS contact, i.phone, i.email,
            ARRAY(SELECT m.provider_message_id FROM public.inbox_messages AS m WHERE m.tenant_id = c.tenant_id AND m.company_id = c.company_id AND m.conversation_id = c.id AND m.provider_message_id IS NOT NULL) AS messages
       FROM public.inbox_conversations AS c LEFT JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
      WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
        AND (${mayHavePhone(sql`i.external_id`, find.keys)} OR ${mayHavePhone(sql`i.phone`, find.keys)}
+            OR ${hasEmail(sql`i.email`, find.emails)} OR ${hasEmail(sql`i.external_id`, find.emails)}
             OR ${byMessage(sql`c.id IN (SELECT m.conversation_id FROM public.inbox_messages AS m WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.provider_message_id IN ${messages})`)})
      ORDER BY c.id FOR UPDATE OF c`));
   const linked = find.partyId === undefined ? sql`false`
     : sql`(w.resource = 'whatsapp' AND ${lower(find.partyId)} IN (pg_catalog.lower(COALESCE(w.data ->> 'customerId', '')), pg_catalog.lower(COALESCE(w.data ->> 'clientId', ''))))`;
   const records = rowsOf(await tx.execute(sql`
-    SELECT w.id::text AS id, COALESCE(w.data ->> 'provider' IN ('public_api', 'web_chat'), false) AS declared, w.data ->> 'contactWaId' AS contact, NULL AS phone,
+    SELECT w.id::text AS id, COALESCE(w.data ->> 'provider' IN ('public_api', 'web_chat'), false) AS declared, w.data ->> 'contactWaId' AS contact, NULL AS phone, NULL AS email,
            w.data ->> 'customerId' AS customer, w.data ->> 'clientId' AS client, ${messagesOfRecord} AS messages
       FROM public.workspace_records AS w
      WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.resource IN ('whatsapp', 'tasks')
-       AND (${linked} OR ${mayHavePhone(sql`w.data ->> 'contactWaId'`, find.keys)} OR ${byMessage(sql`EXISTS (SELECT 1 FROM pg_catalog.unnest(${messagesOfRecord}) AS found(id) WHERE found.id IN ${messages})`)})
+       AND (${linked} OR ${mayHavePhone(sql`w.data ->> 'contactWaId'`, find.keys)} OR ${hasEmail(sql`w.data ->> 'contactWaId'`, find.emails)} OR ${byMessage(sql`EXISTS (SELECT 1 FROM pg_catalog.unnest(${messagesOfRecord}) AS found(id) WHERE found.id IN ${messages})`)})
      ORDER BY w.id FOR UPDATE`));
   return [...conversations.map((row) => ({ row, record: false })), ...records.map((row) => ({ row, record: true }))].map(({ row, record }) => ({
-    id: String(row.id), record, contact: row.contact, phone: row.phone, customer: row.customer, client: row.client, declared: row.declared === true,
+    id: String(row.id), record, contact: row.contact, phone: row.phone, email: row.email, customer: row.customer, client: row.client, declared: row.declared === true,
     // No chat do site o endereço é do visitante; o telefone é o que ele digitou.
     keys: [...new Set([...(record || row.declared !== true ? channelPhones(row.contact) : []), ...readPhones(row.phone)])], messageIds: row.messages as string[],
   }));
@@ -122,23 +135,25 @@ function joined(places: readonly Place[]): Place[][] {
   return [...new Set(groups.values())];
 }
 
+interface Search { keys: readonly string[]; emails: readonly string[]; messageIds: readonly string[]; partyId?: string }
 interface Unit { places: Place[]; others: string[]; reason: EraseDoubtReason | null }
 
-/** As conversas da pessoa (pelos números e pelo vínculo) e, de cada uma, se dá para apagar ou por que não. */
-async function unitsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, phones: readonly string[]): Promise<Unit[]> {
+/** As conversas da pessoa (pelos números, pelos e-mails e pelo vínculo) e, de cada uma, se dá para apagar ou por que não. */
+async function unitsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, phones: readonly string[], emails: readonly string[] = []): Promise<Unit[]> {
   const places = new Map<string, Place>();
-  let find: { keys: readonly string[]; messageIds: readonly string[]; partyId?: string } = { keys: phones, messageIds: [], partyId };
+  let find: Search = { keys: phones, emails, messageIds: [], partyId };
   for (let first = true; ; first = false) {
     const wanted = new Set(find.messageIds);
     const found = (await placesWith(tx, scope, find)).filter((place) => {
       if (places.has(place.id)) return false;
       if (first && (lower(place.customer) === lower(partyId) || lower(place.client) === lower(partyId))) return true;
+      if (first && emailsIn([place.email, place.contact]).some((email) => emails.includes(email))) return true;
       const match = comparePhones(place.keys, find.keys);
       return match === 'same' || (first && match === 'maybe') || place.messageIds.some((id) => wanted.has(id));
     });
     if (found.length === 0) break;
     for (const place of found) places.set(place.id, place);
-    find = { keys: [...new Set(found.flatMap(provenKeys))], messageIds: [...new Set(found.flatMap((place) => place.messageIds))] };
+    find = { keys: [...new Set(found.flatMap(provenKeys))], emails: [], messageIds: [...new Set(found.flatMap((place) => place.messageIds))] };
   }
   if (places.size === 0) return [];
   const reach = await reachOf(tx, scope, [...places.values()]);
@@ -167,13 +182,14 @@ const doubtOf = (unit: Unit, reason: EraseDoubtReason): ConversationDoubt => ({
 });
 
 /**
- * As conversas da pessoa. Chame ANTES de limpar o cadastro: é pelo telefone dele que elas são achadas. Processo registrado agora espera
+ * As conversas da pessoa. Chame ANTES de limpar o cadastro: é pelo telefone e pelo e-mail dele que elas são achadas. Processo registrado agora espera
  * esta transação acabar.
  */
 export async function conversationsOfParty(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ConversationTargets> {
   await lockPeopleForErase(tx, scope, [partyId]);
   const allPhones = await phonesOf(tx, scope, partyId);
-  const units = await unitsOf(tx, scope, partyId, allPhones);
+  const emails = await emailsOf(tx, scope, partyId);
+  const units = await unitsOf(tx, scope, partyId, allPhones, emails);
   const erased = units.filter((unit) => unit.reason === null);
   const doubtful = units.filter((unit) => unit.reason !== null);
   // Número que também é de outra pessoa, ou de uma conversa que fica, não serve para apagar registro solto.
@@ -184,7 +200,7 @@ export async function conversationsOfParty(tx: DatabaseTransaction, scope: Subje
   const own = complete.filter((key) => ![...(owners.get(key) ?? [])].some((other) => other !== lower(partyId) && (living.has(other) || held.has(other))));
   return {
     conversationIds: erased.flatMap((unit) => idsOf(unit.places, false)), recordIds: erased.flatMap((unit) => idsOf(unit.places, true)), erased: erased.length,
-    phones: new Set([...own, ...erased.flatMap((unit) => unit.places.flatMap(provenKeys))].filter((key) => !staying.has(key))), allPhones,
+    phones: new Set([...own, ...erased.flatMap((unit) => unit.places.flatMap(provenKeys))].filter((key) => !staying.has(key))), allPhones, emails,
     doubts: doubtful.map((unit) => doubtOf(unit, unit.reason!)), unreadablePhones: allPhones.filter(isUnreadablePhone).map((key) => key.slice(1)),
     customerId: partyId, partyIds: [...new Set(erased.flatMap((unit) => unit.others))],
   };

@@ -1,3 +1,20 @@
+/** Endereço em que ninguém responde: o teste não usa banco. */
+const NO_DATABASE = 'postgresql://placeholder_user:placeholder_password@127.0.0.1:1/dz23';
+
+/**
+ * O prazo de conexão dos testes mora aqui, e só aqui. Sem banco, curto: a falha é o que o teste quer ver. Com banco, folgado, porque a máquina
+ * pode estar ocupada (no GitHub, mais ainda); um prazo menor pedido pelo teste não vale. O de cada consulta continua do teste que o escolhe.
+ * Só o teste que esgota o pool de propósito troca o valor depois, por fora (f2-fix1.integration).
+ */
+function databaseDeadlines(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (overrides.DATABASE_URL === undefined || overrides.DATABASE_URL.includes('@127.0.0.1:1/')) return {};
+  const connection = process.env.CI ? 60_000 : 15_000;
+  return {
+    DATABASE_CONNECTION_TIMEOUT: String(Math.max(connection, Number(overrides.DATABASE_CONNECTION_TIMEOUT ?? 0))),
+    DATABASE_STATEMENT_TIMEOUT: overrides.DATABASE_STATEMENT_TIMEOUT ?? '30000',
+  };
+}
+
 export function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
     APP_PUBLIC_URL: 'http://localhost:5173',
@@ -10,7 +27,7 @@ export function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     MINIO_INTERNAL_ENDPOINT: 'http://minio-dz23:9000',
     MINIO_BUCKET_DZ23_STORAGE: 'dz23-storage',
     STORAGE_PROVIDER: 'minio',
-    DATABASE_URL: 'postgresql://placeholder_user:placeholder_password@127.0.0.1:1/dz23',
+    DATABASE_URL: NO_DATABASE,
     DATABASE_POOL_MAX: '3',
     DATABASE_POOL_MIN: '0',
     DATABASE_IDLE_TIMEOUT: '1000',
@@ -84,5 +101,6 @@ export function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     INTERNAL_TRUST_PROXY_HEADERS: 'false',
     INTERNAL_TRUSTED_PROXY_CIDRS: '',
     ...overrides,
+    ...databaseDeadlines(overrides),
   };
 }

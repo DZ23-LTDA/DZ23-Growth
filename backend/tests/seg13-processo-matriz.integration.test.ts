@@ -34,9 +34,9 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 
 /**
  * `cliente`/`cadastro`: vínculo no registro da Sofia; `mensagem`: o registro ligado não tem o número; `contato`: o número está num contato; `guardado`: só no processo;
- * `solto`: ligada pela equipe, com um número que não é de cadastro nenhum. As outras: o mesmo número no cadastro da pessoa ligada, escrito de outro jeito.
+ * `solto`: ligada pela equipe, com um número que não é de cadastro nenhum; `e-mail`: o que a pessoa informou na conversa é o do cadastro. As outras: o mesmo número no cadastro da pessoa ligada, escrito de outro jeito.
  */
-const LINKS = ['cliente', 'cadastro', 'mensagem', 'contato', 'guardado', 'solto', 'ramal', 'dois-numeros', 'sem-ddd', 'operadora'] as const;
+const LINKS = ['cliente', 'cadastro', 'mensagem', 'contato', 'guardado', 'solto', 'e-mail', 'ramal', 'dois-numeros', 'sem-ddd', 'operadora'] as const;
 type Link = typeof LINKS[number];
 type Holder = 'ligada' | 'dono' | null;
 interface Scene { ligada: string; dono: string; phone: string; talk: string; record: string; file: string; message: string; memory: string }
@@ -70,10 +70,10 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
   const own = () => [A.tenantId, A.companyId];
   const nextPhone = () => { sequence += 1; return `119${String(40_000_000 + sequence)}`; };
 
-  async function party(name: string, phone: string): Promise<string> {
+  async function party(name: string, phone: string, email: string | null = null): Promise<string> {
     const id = randomUUID();
-    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, phone, owner_id, created_by, updated_by)
-      VALUES ($1, $2, $3, 'pf', ARRAY['customer'], $4, $5, 'dona', 'dona', 'dona')`, [id, ...own(), `${name} SINTETICO`, phone]);
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, phone, email, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pf', ARRAY['customer'], $4, $5, $6, 'dona', 'dona', 'dona')`, [id, ...own(), `${name} SINTETICO`, phone, email]);
     return id;
   }
 
@@ -84,11 +84,12 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     const [talk, record, file, contact] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const message = `wamid.${record}`;
     const dono = await party('Dono', link === 'solto' ? nextPhone() : phone);
-    const ligada = await party('Ligada', WRITTEN[link]?.(phone) ?? nextPhone());
+    const email = link === 'e-mail' ? `${record}@example.com` : null;
+    const ligada = await party('Ligada', WRITTEN[link]?.(phone) ?? nextPhone(), email);
     if (link === 'contato') await admin.query("INSERT INTO public.party_contacts (tenant_id, company_id, party_id, name, phone, created_by, updated_by) VALUES ($1, $2, $3, 'Recado', $4, 'dona', 'dona')", [...own(), ligada, phone]);
     await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at, completed_at)
       VALUES ($1, $2, $3, 'attachment', $4, 'arquivo.pdf', 'application/pdf', 10, $5, 'ready', 'dona', now(), now())`, [file, ...own(), `chave/${file}`, 'a'.repeat(64)]);
-    await admin.query("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'SINTETICO')", [contact, ...own(), `55${phone}`]);
+    await admin.query("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, email) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'SINTETICO', $5)", [contact, ...own(), `55${phone}`, email]);
     await admin.query("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, 'SINTETICO')", [talk, ...own(), contact, queue, `55${phone}`]);
     await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, body, idempotency_key) VALUES ($1, $2, $3, $4, 'inbound', 'recado SINTETICO', $4)", [...own(), talk, message]);
     await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, direction, kind, body, delivery_status, idempotency_key, media_asset_id) VALUES ($1, $2, $3, 'outbound', 'document', 'Segue', 'queued', $4, $5)", [...own(), talk, `envio-${file}`, file]);
@@ -159,7 +160,7 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     await mine();
     await admin.query("INSERT INTO public.inbox_queues (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Fila')", [queue, ...own()]);
 
-    http = await buildTestApp({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000' },
+    http = await buildTestApp({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4' },
       { billing: cobrancaComPlano('business', A.tenantId, A.companyId), moduleAccess: new InMemoryWorkspaceModuleAccessService() });
     const storage = { deleteObject: async (key: string) => { removed.push(key); } } as unknown as StorageService;
     const memory = new QdrantMemoryService(ConfigService.fromEnv(validEnv({ AI_MEMORY_ENABLED: 'true' })), index);

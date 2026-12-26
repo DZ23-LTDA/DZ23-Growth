@@ -11,6 +11,7 @@ import {
   EMPTY_FISCAL_COUNTS,
   EMPTY_POS_COUNTS,
   PrivacySubjectError,
+  SOFIA_MEMORY_UNCHECKED_TEXT,
   SUBJECT_REQUEST_DUE_DAYS,
   SUBJECT_REQUEST_DUE_SOON_DAYS,
   privacyErrors,
@@ -123,9 +124,11 @@ const LINKED_RESOURCE_NAMES: Readonly<Record<string, string>> = {
   appointments: 'Agendamentos',
 };
 
-/** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). As conversas têm a frase da tarefa, no fim. */
+/** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). As conversas têm a frase da tarefa, no fim; aqui, só a que não foi procurada. */
 export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymizationResult[]): string[] {
-  return linked.filter((item) => item.anonymized > 0 && item.resource !== 'conversations').map((item) => {
+  const noPhone = linked.some((item) => item.noPhone === true) ? ['O seu cadastro não tinha telefone, e por isso nenhuma conversa foi procurada por número.'] : [];
+  const noEmail = linked.some((item) => item.noEmail === true) ? ['O seu cadastro não tinha e-mail, e por isso as conversas do chat do site em que só o e-mail foi informado não foram procuradas.'] : [];
+  return [...noPhone, ...noEmail, ...linked.filter((item) => item.anonymized > 0 && item.resource !== 'conversations').map((item) => {
     if (item.resource === 'service_orders') {
       return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço e o resumo aceito ficam guardados; as fotos e o traço da assinatura ficam guardados por 5 anos depois do fechamento da ordem de serviço (CDC art. 27) e então são apagados.`;
     }
@@ -133,7 +136,7 @@ export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymiza
     return name === undefined
       ? `Outros registros do sistema: ${item.anonymized} anonimizado(s).`
       : `${name}: ${item.anonymized} registro(s) anonimizado(s).`;
-  });
+  })];
 }
 
 export class PrivacySubjectsService<Tx = unknown> {
@@ -369,7 +372,9 @@ export class PrivacySubjectsService<Tx = unknown> {
       // Junção F5 onda 1: o que outros módulos guardam do titular (aceite da OS) sai no mesmo COMMIT; falha desfaz tudo.
       for (const anonymizeLinked of this.linkedAnonymizers) linked.push(await anonymizeLinked(tx, linkedInput));
       // FIX-F5-O1: a resposta ao titular também cita o que os outros módulos anonimizaram (aceite da OS).
-      const response = [anonymizationResponseText(plan), ...linkedAnonymizationResponseText(linked)].join(' ');
+      // Sem tarefa, ninguém fala da memória no fim: a ressalva entra já.
+      const unchecked = pendingErase === undefined && linked.some((item) => item.memoryUnchecked === true) ? [SOFIA_MEMORY_UNCHECKED_TEXT] : [];
+      const response = [anonymizationResponseText(plan), ...linkedAnonymizationResponseText(linked), ...unchecked].join(' ');
       let closed: SubjectRequest;
       if (pendingErase !== undefined && this.pendingErases) {
         await this.pendingErases.hold(tx, scope, pendingErase, { response, legalBasis: plan.legalBasis });

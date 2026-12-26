@@ -1,5 +1,6 @@
 import { requireAuthentication } from '../security/index.js';
 import { decideAccess } from './access-policy.js';
+import { AccessContextError } from './access.service.js';
 import { accessResourceFor } from './workspace-resource-map.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -225,16 +226,18 @@ export async function workspaceListAccess(request: FastifyRequest, resource: Wor
 /**
  * F1-FIX3 item 7: listas que não são registros de workspace (vendas e movimentos do PDV, chaves de
  * API). Só lista quem vê TODOS os itens do recurso: dono, ou concessão de `view` sem "só os seus".
- * Sem contexto de empresa, sem serviço de acesso ou com erro: false (falha fechada).
+ * Sem contexto de empresa ou sem serviço de acesso: false (falha fechada). Perfil que não pôde ser lido é erro: não vira "você não vê".
  */
 export async function canViewAllOf(request: FastifyRequest, resource: AccessResource): Promise<boolean> {
+  if (!request.server?.access) return false;
   try {
     const access = await accessService(request).forRequest(request);
     if (access.isOwner === true) return true;
     if (!decideAccess(request.actor?.id ?? '', access, { resource, action: 'view' }).allowed) return false;
     return access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof AccessContextError) return false;
+    throw error;
   }
 }
 

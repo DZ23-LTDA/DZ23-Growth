@@ -90,6 +90,9 @@ export type PublicAuthErrorOptions = {
 
 export const AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE =
   'Login indisponível no momento. Tente novamente em alguns minutos.';
+/** Sessão, usuário ou vínculo que o servidor não conseguiu ler: não é recusa, é para tentar de novo. */
+export const ACCESS_CHECK_UNAVAILABLE_MESSAGE =
+  'Não foi possível conferir o seu acesso agora. Tente de novo em instantes.';
 export const AUTH_TEMPORARILY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 /**
@@ -97,10 +100,10 @@ export const AUTH_TEMPORARILY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
  * como contar falhas, então o login para de vez (503) em vez de autenticar
  * sem proteção ou de cair num 500 genérico.
  */
-export function authTemporarilyUnavailableError(): PublicAuthError {
+export function authTemporarilyUnavailableError(message: string = AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE): PublicAuthError {
   return new PublicAuthError(
     'AUTH_TEMPORARILY_UNAVAILABLE',
-    AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE,
+    message,
     503,
     {},
     {

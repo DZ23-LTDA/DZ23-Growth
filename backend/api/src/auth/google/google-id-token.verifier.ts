@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
 
 export type VerifiedGoogleIdentity = {
@@ -21,6 +21,10 @@ const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2
   cacheMaxAge: 10 * 60 * 1_000,
 });
 
+/** Falha ao buscar as chaves do Google (rede, tempo ou resposta estranha): o token não chegou a ser conferido. */
+const KEYS_UNAVAILABLE: ReadonlySet<string> = new Set([errors.JWKSTimeout.code, errors.JWKSInvalid.code, errors.JOSEError.code]);
+
+/** Token recusado sai como `GoogleIdentityError`; o que impediu a conferência sobe como veio. */
 export async function verifyGoogleIdToken(
   idToken: string,
   clientId: string,
@@ -48,7 +52,7 @@ export async function verifyGoogleIdToken(
         : {}),
     };
   } catch (error) {
-    if (error instanceof GoogleIdentityError) throw error;
+    if (error instanceof GoogleIdentityError || !(error instanceof errors.JOSEError) || KEYS_UNAVAILABLE.has(error.code)) throw error;
     throw new GoogleIdentityError('GOOGLE_TOKEN_INVALID', 'Não foi possível validar a autenticação do Google.');
   }
 }

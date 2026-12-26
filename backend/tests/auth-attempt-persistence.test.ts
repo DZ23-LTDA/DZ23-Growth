@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { AccountFlowRepositoryFactory } from '../api/src/auth/account-flows/account-flow.factory.js';
+import { AccountFlowService } from '../api/src/auth/account-flows/account-flow.service.js';
 import {
   AuthAttemptRepositoryFactory,
   AuthAttemptsService,
@@ -300,6 +302,27 @@ describe('Auth attempt persistence', () => {
       email: 'user@dz23.com.br',
       since: now,
     })).rejects.toBeInstanceOf(AuthAttemptsUnavailableError);
+  });
+
+  it('banco fora na primeira chamada não fica guardado: com ele de volta, a seguinte funciona', async () => {
+    const config = ConfigService.fromEnv(validEnv({ NODE_ENV: 'production' }));
+    const database = fakeDatabase('connected');
+    const up = await database.health();
+    const attempts = new AuthAttemptsService(new AuthAttemptRepositoryFactory(config, database, { persistenceClient: new FakeAuthAttemptPersistenceClient() }));
+    const flows = new AccountFlowService(new AccountFlowRepositoryFactory(config, database));
+    const recent = () => attempts.countRecentFailures({ email: 'user@dz23.com.br', since: now });
+    vi.mocked(database.health).mockResolvedValue({ ...up, status: 'disconnected' });
+    await expect(recent()).rejects.toBeInstanceOf(AuthAttemptsUnavailableError);
+    const before = await flows.repository();
+    vi.mocked(database.health).mockResolvedValue(up);
+    await expect(recent()).resolves.toBe(0);
+    const after = await flows.repository();
+    expect(after).not.toBe(before);
+    // Conectado, a leitura fica guardada: não pergunta ao banco a cada chamada.
+    vi.mocked(database.health).mockClear();
+    await recent();
+    expect(await flows.repository()).toBe(after);
+    expect(database.health).not.toHaveBeenCalled();
   });
 
   it('service health, record, count, mark success and shutdown are lifecycle-safe', async () => {

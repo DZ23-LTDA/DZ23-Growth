@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   InMemoryAuthSessionAuditRepository,
@@ -55,6 +55,20 @@ async function refresh(context: Awaited<ReturnType<typeof createContext>>, paylo
 }
 
 describe('Public auth refresh endpoint', () => {
+  it.each(['validateSession', 'rotateRefreshToken'] as const)('SEG-13: sem conseguir ler a sessão (%s), 503 com "tente de novo", o cookie fica e a próxima renovação funciona', async (step) => {
+    const context = await createContext();
+    const session = await createRefreshableSession(context);
+    vi.spyOn(context.app.sessions, step).mockRejectedValueOnce(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+    const failed = await refresh(context, { sessionId: session.id, refreshToken: initialRefreshToken });
+    expect(failed.statusCode).toBe(503);
+    expect(failed.json()).toMatchObject({ error: { code: 'AUTH_TEMPORARILY_UNAVAILABLE', message: 'Não foi possível conferir o seu acesso agora. Tente de novo em instantes.' } });
+    expect(failed.headers['retry-after']).toBe('30');
+    expect(failed.headers['set-cookie']).toBeUndefined();
+    expect(failed.body).not.toMatch(/57014|accessToken/u);
+    expect((await refresh(context, { sessionId: session.id, refreshToken: initialRefreshToken })).statusCode).toBe(200);
+    await context.close();
+  });
+
   it('rotates a valid refresh token and returns a safe token pair', async () => {
     const context = await createContext();
     const session = await createRefreshableSession(context);

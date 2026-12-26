@@ -1,4 +1,4 @@
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createLocalJWKSet, errors, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { verifyGoogleIdToken } from '../api/src/auth/google/google-id-token.verifier.js';
@@ -51,6 +51,14 @@ describe('Google ID token verifier', () => {
       await expect(verifyGoogleIdToken(await token({}, options), 'dz23-client', keySet))
         .rejects.toMatchObject({ code: 'GOOGLE_TOKEN_INVALID' });
     }
+  });
+
+  it('SEG-13: sem conseguir buscar as chaves do Google, o erro não vira token inválido', async () => {
+    for (const failure of [new TypeError('fetch failed'), new errors.JWKSTimeout(), new errors.JOSEError('Expected 200 OK from the JSON Web Key Set HTTP response')]) {
+      await expect(verifyGoogleIdToken(await token(), 'dz23-client', async () => { throw failure; })).rejects.toBe(failure);
+    }
+    await expect(verifyGoogleIdToken(await token(), 'dz23-client', async () => { throw new errors.JWKSNoMatchingKey(); })).rejects.toMatchObject({ code: 'GOOGLE_TOKEN_INVALID' });
+    await expect(verifyGoogleIdToken('texto-qualquer', 'dz23-client', keySet)).rejects.toMatchObject({ code: 'GOOGLE_TOKEN_INVALID' });
   });
 
   it('rejects a token whose email confirmation is missing or is not the boolean true', async () => {

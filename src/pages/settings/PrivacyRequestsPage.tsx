@@ -1,5 +1,5 @@
 import { AlertTriangle, FilePlus2 } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { useCompanyZone } from "@/contexts/company-zone";
 import type { InstantZone } from "@/lib/instante";
@@ -120,6 +120,12 @@ export function PrivacyRequestsPage() {
     page,
     pageSize: PAGE_SIZE,
   }, canView);
+
+  // O detalhe aberto acompanha a lista relida: um item em dúvida que surgiu depois aparece sem recarregar a página.
+  const fresh = query.data?.items;
+  useEffect(() => {
+    setSelected((current) => (current ? fresh?.find((item) => item.id === current.id) ?? current : current));
+  }, [fresh]);
 
   if (!canView) {
     return (

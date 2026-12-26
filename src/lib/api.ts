@@ -420,6 +420,20 @@ export async function apiRequest<T = unknown>(
         handleGlobalError(limited, options, method);
         throw limited;
       }
+      // Renovação que não pôde ser conferida (servidor, rede, tempo) também não é sessão vencida: só 401 ou 403 levam ao login.
+      const cause = refresh.error;
+      if (cause !== undefined && !(cause instanceof ApiError && (cause.code === "unauthorized" || cause.code === "forbidden"))) {
+        const unavailable = new ApiError({
+          code: cause instanceof ApiError && (cause.code === "network" || cause.code === "timeout") ? cause.code : "server",
+          message: "Não foi possível conferir o seu acesso agora. Tente de novo em instantes.",
+          ...(cause instanceof ApiError && cause.httpStatus !== undefined ? { httpStatus: cause.httpStatus } : {}),
+          requestId,
+          details: { during: "auth_refresh" },
+          cause,
+        });
+        handleGlobalError(unavailable, options, method);
+        throw unavailable;
+      }
       // fall through to normal error handling
     }
 

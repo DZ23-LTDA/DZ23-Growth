@@ -51,16 +51,20 @@ nele, mas a Sofia confere o artigo no banco antes de usar: responde com o texto 
 ### O que pode ser de outra pessoa
 
 Nem sempre dá para saber sozinho se uma conversa é da pessoa que pediu. Fica em dúvida: número ou conversa que também está em outro
-cadastro; número parecido, sem DDD ou com dígitos a mais; número só digitado no chat do site ou informado por uma integração; e registro
-antigo da Sofia sem a empresa marcada.
+cadastro; número parecido, sem DDD ou com dígitos a mais; número ou e-mail só digitado no chat do site ou informado por uma
+integração; e registro antigo da Sofia sem a empresa marcada.
+
+Número de outro país só é certo com o + e o código do país na frente (+351 912 345 678). Sem o +, o sistema não adivinha: o telefone e as
+conversas parecidas entram na lista para a pessoa decidir.
 
 Nada disso é apagado na hora. O pedido mostra **Falta decidir**, com a lista, em Privacidade > Pedidos de titulares e na ficha da pessoa.
 Quem aprova pedidos de privacidade escolhe em cada item: "É desta pessoa, apagar" ou "Não é, manter". A decisão fica na trilha. O pedido
 só termina quando a lista acaba, e o prazo de 15 dias continua contando.
 
 Telefone do cadastro que não dá para ler também entra na lista: informe o número certo e o sistema procura as conversas dele, ou siga sem
-ele. A resposta ao titular só diz que uma conversa foi apagada depois de conferir que ela saiu da caixa de entrada, do histórico e da
-memória da Sofia.
+ele; antes de seguir, a tela mostra o que fica de fora. A resposta ao titular só diz que uma conversa foi apagada depois de conferir que ela
+saiu da caixa de entrada, do histórico e da memória da Sofia. Ela também diz quantas ficaram guardadas, quantos telefones ficaram sem procurar
+e por quê, se o cadastro não tinha telefone ou e-mail e se a memória da Sofia estava desligada. Arquivo usado também em outra conversa continua nela.
 
 ### Processo em andamento com o cliente
 
@@ -80,11 +84,11 @@ O processo guarda os telefones que a pessoa tinha ao ser registrado e os que ela
 cadastro continua livre, e as conversas do número antigo continuam guardadas. Encerrado o processo ou anonimizada a pessoa, esses
 telefones são apagados. Se o telefone mudou antes do registro, informe o número antigo ao registrar o processo.
 
-A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato e quem o tem
-guardado num processo. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
+A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato, quem o tem
+guardado num processo e quem tem o e-mail informado nela. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
 essa conversa entra na lista do que falta decidir: dá para manter, e apagar só depois de encerrado o processo.
 
-Telefone que não dá para ler não guarda conversa nenhuma. A aba Privacidade avisa qual é: corrija na ficha, com DDD.
+Telefone que não dá para ler não guarda conversa nenhuma. A aba Privacidade avisa qual é: corrija na ficha, com DDD ou, se for de outro país, com + e o código do país.
 
 Também esperam: trocar ou tirar o número, o cliente ou o cadastro ligado a uma conversa; trocar o cliente de uma ordem de serviço; e
 excluir documento da empresa. O documento não diz de quem é, então qualquer processo aberto na empresa o segura.

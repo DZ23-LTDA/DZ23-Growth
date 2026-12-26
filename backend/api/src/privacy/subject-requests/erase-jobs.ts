@@ -6,6 +6,7 @@ import { lockPeopleForErase } from './legal-hold-reach.js';
 import { eraseMustWait } from './legal-holds.js';
 import { ERASE_MESSAGE_BATCH, eraseMessageBatch, erasePlaces, stillStored } from './party-conversations.eraser.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
+import { SOFIA_MEMORY_UNCHECKED_TEXT } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { AuditEvent } from '../../audit-trail/index.js';
@@ -94,11 +95,13 @@ const MEMORY_BATCH = 500;
 /** Quem pediu não espera mais do que isto; o resto a rotina termina. */
 const ANSWER_WITHIN_MS = 15_000;
 
-/** A frase das conversas na resposta ao titular: só o que foi conferido depois de apagado e o que alguém decidiu manter. */
-export function conversationsResponseText({ erased, kept, memoryChecked }: { erased: number; kept: number; memoryChecked: boolean }): string {
+/** As frases das conversas na resposta ao titular: o que foi conferido depois de apagado, o que alguém decidiu manter e o que não foi procurado, com o porquê. */
+export function conversationsResponseText({ erased, kept, unsearchedPhones, memoryChecked }: { erased: number; kept: number; unsearchedPhones: number; memoryChecked: boolean }): string {
   return [
-    ...(erased === 0 ? [] : [`Conversas: ${erased} apagada(s), ${memoryChecked ? 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas.' : 'com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.'}`]),
-    ...(kept === 0 ? [] : [`${kept} conversa(s) ou registro(s) com número parecido ficaram guardados, porque quem cuida dos pedidos conferiu um a um e não são seus.`]),
+    ...(erased === 0 ? [] : [`Conversas: ${erased} apagada(s), ${memoryChecked ? 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas' : 'com as mensagens e os arquivos enviados'}. Arquivo que também está em outra conversa continua nela.`]),
+    ...(kept === 0 ? [] : [`${kept} conversa(s) ou registro(s) ficaram guardados, porque na conferência não deu para confirmar que são seus.`]),
+    ...(unsearchedPhones === 0 ? [] : [`${unsearchedPhones} telefone(s) do seu cadastro estavam incompletos ou sem o código do país, e as conversas deles não foram procuradas. Se quiser que sejam, responda com o número inteiro, com DDD; se for de outro país, comece com + e o código do país.`]),
+    ...(memoryChecked ? [] : [SOFIA_MEMORY_UNCHECKED_TEXT]),
   ].join(' ');
 }
 const owned = (scope: SubjectScope): SQL => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
@@ -227,9 +230,11 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
         more = batch.count === ERASE_MESSAGE_BATCH;
         const known = new Set(current.messageIds);
         // Mensagem que chegou depois do pedido também sai da memória.
-        const late = this.ports.memoryEnabled() && current.memoryPending ? batch.messageIds.filter((message) => !known.has(message)) : [];
+        const enabled = this.ports.memoryEnabled();
+        const late = batch.messageIds.filter((message) => !known.has(message));
         if (late.length + batch.fileIds.length > 0) {
-          await tx.execute(sql`UPDATE public.privacy_erase_jobs SET message_ids = message_ids || ${JSON.stringify(late)}::jsonb, file_ids = file_ids || ${JSON.stringify(batch.fileIds)}::jsonb, updated_at = pg_catalog.now()
+          await tx.execute(sql`UPDATE public.privacy_erase_jobs SET message_ids = message_ids || ${JSON.stringify(enabled ? late : [])}::jsonb, memory_pending = memory_pending OR ${enabled && late.length > 0},
+              memory_checked = memory_checked AND ${enabled || late.length === 0}, file_ids = file_ids || ${JSON.stringify(batch.fileIds)}::jsonb, updated_at = pg_catalog.now()
              WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto'`);
         }
       });
@@ -293,12 +298,13 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
         const late = await eraseMessageBatch(tx, scope, job.conversationIds);
         if (late.messageIds.length + late.fileIds.length > 0) {
           await tx.execute(sql`UPDATE public.privacy_erase_jobs SET message_ids = ${JSON.stringify(this.ports.memoryEnabled() ? late.messageIds : [])}::jsonb, memory_pending = ${this.ports.memoryEnabled() && late.messageIds.length > 0},
+              memory_checked = memory_checked AND ${this.ports.memoryEnabled() || late.messageIds.length === 0},
               file_ids = ${JSON.stringify(late.fileIds)}::jsonb, next_attempt_at = pg_catalog.now(), updated_at = pg_catalog.now() WHERE ${owned(scope)} AND id = ${id}::uuid`);
           return 'waiting';
         }
         if (await stillStored(tx, scope, job)) throw Object.assign(new Error('PRIVACY_ERASE_STILL_STORED'), { code: 'PRIVACY_ERASE_STILL_STORED' });
       }
-      const doubts = job.requestId === null ? { open: 0, kept: 0 } : await eraseDoubtCounts(tx, scope, job.requestId);
+      const doubts = job.requestId === null ? { open: 0, kept: 0, unsearchedPhones: 0 } : await eraseDoubtCounts(tx, scope, job.requestId);
       if (doubts.open > 0) {
         await tx.execute(sql`UPDATE public.privacy_erase_jobs SET last_error_code = ${DOUBTS_PENDING}, attempts = 0, next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${RETRY_MAX_SECONDS}), updated_at = pg_catalog.now()
            WHERE ${owned(scope)} AND id = ${id}::uuid`);
@@ -308,7 +314,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
         UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, party_ids = '[]'::jsonb, message_ids = '[]'::jsonb, conversation_ids = '[]'::jsonb, record_ids = '[]'::jsonb,
                response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
          WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto' RETURNING erased, memory_checked`)).rows[0] as { erased: unknown; memory_checked: unknown };
-      const facts = { erased: Number(closed.erased), kept: doubts.kept, memoryChecked: closed.memory_checked === true };
+      const facts = { erased: Number(closed.erased), kept: doubts.kept, unsearchedPhones: doubts.unsearchedPhones, memoryChecked: closed.memory_checked === true };
       if (job.requestId !== null && job.response !== null) {
         await drizzlePrivacySubjectsStore(this.database).closeRequest(tx, scope, job.requestId, {
           status: 'concluido', response: [job.response, conversationsResponseText(facts)].filter((part) => part !== '').join(' '), ...(job.legalBasis === null ? {} : { legalBasis: job.legalBasis }), at: new Date(), actorId: job.createdBy,
@@ -316,8 +322,8 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
       }
       await this.options.audit?.({
         action: 'privacy.subject.erase_completed', resource: 'privacy_requests', recordId: job.requestId ?? id,
-        summary: `Apagamento concluído e conferido: ${facts.erased} conversa(s), com os arquivos${facts.memoryChecked ? ' e a memória da Sofia' : '; memória da Sofia desligada, não conferida'}; ${facts.kept} mantida(s) por decisão`,
-        after: { tentativas: job.attempts + 1, apagadas: facts.erased, mantidas: facts.kept }, scope,
+        summary: `Apagamento concluído e conferido: ${facts.erased} conversa(s), com os arquivos${facts.memoryChecked ? ' e a memória da Sofia' : '; memória da Sofia desligada, não conferida'}; ${facts.kept} mantida(s) por decisão; ${facts.unsearchedPhones} telefone(s) sem procurar`,
+        after: { tentativas: job.attempts + 1, apagadas: facts.erased, mantidas: facts.kept, telefonesNaoProcurados: facts.unsearchedPhones }, scope,
       }, tx);
       return 'done';
     });

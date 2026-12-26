@@ -7,6 +7,8 @@
  * receber e contratos com cobrança gerada — só no registro de guarda, até o fim do prazo fiscal.
  * F2-FIX13: o texto guardado (contratos com cobrança, observações de vendas e pedidos) fica, sem nome,
  * documento, e-mail, telefone e endereço; o orçamento (não fiscal) perde as observações.
+ * SEG-13: as conversas não entram aqui: dependem do que foi achado e decidido em cada pedido, e a frase delas nasce da conferência do fim
+ * (`conversationsResponseText`, em erase-jobs.ts).
  * F2-FIX12: com contrato recorrente ativo ou suspenso a anonimização é recusada (encerre antes).
  */
 export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
@@ -33,8 +35,6 @@ export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
   'nome, documento, e-mail, telefone e endereço nas observações das vendas e pedidos (o texto fica; nome e documento só no registro de guarda)',
   'cópia antiga do cadastro, das oportunidades, dos orçamentos e dos contratos (sistema anterior)',
   'nome no histórico de atividade dessas cópias antigas',
-  'conversas da Caixa de entrada e da Sofia ligadas ao telefone do cadastro, com as mensagens e os arquivos enviados',
-  'o que a memória da Sofia guardou dessas conversas',
 ]);
 
 /**

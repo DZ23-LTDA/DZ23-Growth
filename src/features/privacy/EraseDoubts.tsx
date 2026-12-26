@@ -16,10 +16,10 @@ import { useDecideEraseDoubt, useEraseDoubts } from "./hooks";
 const REASONS: Record<EraseDoubt["reason"], string> = {
   outro_cadastro: "O número ou a conversa também está em outro cadastro.",
   numero_parecido: "O número é parecido com o do cadastro, mas não é igual (falta o DDD ou há dígitos a mais).",
-  numero_digitado: "O número foi só digitado no chat do site ou informado por uma integração.",
+  numero_digitado: "O número ou o e-mail foi só digitado no chat do site ou informado por uma integração.",
   numero_informado: "Conversa do número que você informou.",
   guarda: "Outra pessoa desta conversa tem ou teve processo aberto.",
-  telefone_ilegivel: "O telefone do cadastro está incompleto ou escrito de um jeito que o sistema não entende. As conversas dele não foram procuradas.",
+  telefone_ilegivel: "O telefone do cadastro está incompleto, sem o código do país ou escrito de um jeito que o sistema não entende. As conversas dele não foram procuradas.",
   sem_empresa: "Registro antigo da Sofia, sem a empresa marcada: pode ser de outra empresa do grupo.",
 };
 const CHANNELS: Record<string, string> = { web_chat: "chat do site", meta_whatsapp: "WhatsApp", evolution: "WhatsApp", public_api: "integração" };
@@ -71,7 +71,7 @@ export function EraseDoubts({ request, canApprove, onChanged }: { request: Subje
       <p id={titleId} ref={titleRef} tabIndex={-1} className="font-medium outline-none">{doubtsText(waiting)}</p>
       {!canApprove ? <p>Quem administra os pedidos de privacidade decide o que é da pessoa. Até lá, o pedido continua aberto.</p> : (
         <>
-          <p>Pode ser de outra pessoa, por isso nada disto foi apagado. Decida um por um; o pedido só termina quando a lista acabar, e a decisão fica no histórico com o seu nome.</p>
+          <p>Pode ser de outra pessoa, por isso nada disto foi apagado. Decida um por um; o pedido só termina quando a lista acabar, e a decisão fica no histórico com o seu nome. A resposta ao titular diz quantos itens ficaram guardados.</p>
           {doubts.isPending ? <p>Carregando a lista…</p> : doubts.isError ? (
             <div role="alert" className="flex flex-wrap items-center gap-2">
               <span>Não foi possível carregar a lista.</span>
@@ -113,15 +113,20 @@ export function EraseDoubts({ request, canApprove, onChanged }: { request: Subje
   );
 }
 
+/** Referência fixa: o foco vai para o trecho só quando ele aparece. */
+const focusOnMount = (node: HTMLElement | null): void => { node?.focus(); };
+
 function PhoneDoubt({ item, pending, onSend }: { item: EraseDoubt; pending: boolean; onSend: (item: EraseDoubt, decision: EraseDoubtDecision, phone?: string) => void }) {
   const fieldId = useId();
-  const errorId = `-erro`;
+  const errorId = `${fieldId}-erro`;
   const fieldRef = useRef<HTMLInputElement>(null);
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | undefined>();
+  /** Nulo até alguém pedir para seguir sem o número. */
+  const [skipping, setSkipping] = useState<boolean | null>(null);
   const search = () => {
     const keys = readPhones(phone);
-    if (keys.length === 0 || keys.some((key) => isUnreadablePhone(key) || key.length <= 9)) { setError("Escreva o número inteiro, com DDD."); fieldRef.current?.focus(); return; }
+    if (keys.length === 0 || keys.some((key) => isUnreadablePhone(key) || key.length <= 9)) { setError("Escreva o número inteiro, com DDD. Se for de outro país, comece com + e o código do país."); fieldRef.current?.focus(); return; }
     onSend(item, "apagar", phone.trim());
   };
   return (
@@ -130,10 +135,20 @@ function PhoneDoubt({ item, pending, onSend }: { item: EraseDoubt; pending: bool
         <Input ref={fieldRef} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} value={phone} inputMode="tel" maxLength={40} autoComplete="off" onChange={(event) => { setPhone(event.target.value); if (error) setError(undefined); }} />
       </Field>
       <FieldError id={errorId} message={error} />
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" variant="outline" disabled={pending}>{pending ? "Procurando…" : "Procurar as conversas"}</Button>
-        <Button type="button" size="sm" variant="outline" disabled={pending} aria-label={`Não sei o número, seguir sem ele: ${titleOf(item)}`} onClick={() => onSend(item, "manter")}>Não sei o número, seguir sem ele</Button>
-      </div>
+      {skipping ? (
+        <div className="space-y-2">
+          <p ref={focusOnMount} tabIndex={-1} className="outline-none">As conversas do telefone {item.phone ?? "ilegível"} não serão procuradas: se existirem, continuam na Caixa de entrada e na memória da Sofia. A resposta ao titular vai dizer isso.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={pending} aria-label={`Seguir sem procurar: ${titleOf(item)}`} onClick={() => onSend(item, "manter")}>Seguir sem procurar</Button>
+            <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => setSkipping(false)}>Voltar</Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" size="sm" variant="outline" disabled={pending}>{pending ? "Procurando…" : "Procurar as conversas"}</Button>
+          <Button ref={skipping === false ? focusOnMount : undefined} type="button" size="sm" variant="outline" disabled={pending} aria-label={`Não sei o número, seguir sem ele: ${titleOf(item)}`} onClick={() => setSkipping(true)}>Não sei o número, seguir sem ele</Button>
+        </div>
+      )}
     </form>
   );
 }

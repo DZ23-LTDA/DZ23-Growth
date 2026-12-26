@@ -4,6 +4,7 @@ import {
   AuthAttemptsUnavailableError,
   InMemoryAuthAttemptRepository,
   InMemoryCredentialRepository,
+  verifyGoogleIdToken,
 } from '../api/src/auth/index.js';
 import { buildTestApp } from './helpers/app.js';
 
@@ -97,6 +98,53 @@ describe('503 do login nas entradas federadas (F0-B7)', () => {
     expect(response.headers['set-cookie']).toBeUndefined();
     expect(response.json()).toMatchObject({ success: false, error: { code: 'AUTH_TEMPORARILY_UNAVAILABLE' } });
     expect(JSON.stringify(response.json())).not.toMatch(/accessToken|refreshToken|sessionId/u);
+    expect(await context.sessions.listActiveSessionsByUser('manager-1')).toEqual([]);
+  });
+
+  it('SEG-13: sem conseguir conferir o token com o Google, 503 com "tente de novo" e sem sessão', async () => {
+    const context = await buildContext(new InMemoryAuthAttemptRepository());
+    contexts.push(context);
+    vi.mocked(verifyGoogleIdToken).mockRejectedValueOnce(new TypeError('fetch failed'));
+    const response = await context.app.inject({
+      method: 'POST', url: '/api/auth/google', headers: { 'user-agent': 'Mozilla/5.0 Chrome/126.0.0.0', origin: context.config.get('APP_PUBLIC_URL') },
+      payload: { credential: `google-${'x'.repeat(120)}`, acceptTerms: true },
+    });
+    expect(response.statusCode).toBe(503);
+    expect(response.headers['retry-after']).toBe('30');
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expect(response.json()).toMatchObject({ error: { code: 'AUTH_TEMPORARILY_UNAVAILABLE' } });
+    expect(await context.sessions.listActiveSessionsByUser('manager-1')).toEqual([]);
+  });
+
+  it('SEG-13: em produção, sem conseguir ler as empresas da pessoa, 503 com "tente de novo"; a tentativa não conta como recusa', async () => {
+    const attempts = new InMemoryAuthAttemptRepository();
+    const context = await buildContext(attempts);
+    contexts.push(context);
+    const recorded = vi.spyOn(attempts, 'recordAttempt');
+    let production = false;
+    const get = context.app.config.get.bind(context.app.config);
+    vi.spyOn(context.app.config, 'get').mockImplementation(((key: never) => (key === 'NODE_ENV' && production ? 'production' : get(key))) as never);
+    // O app de teste não tem banco: a configuração de produção vale a partir da leitura que cai.
+    const client = context.app.database.getClient.bind(context.app.database);
+    vi.spyOn(context.app.database, 'getClient').mockImplementation(() => new Proxy(client(), {
+      get(target, property) {
+        const original = Reflect.get(target, property) as unknown;
+        if (property !== 'execute') return original;
+        return async (query: { queryChunks?: unknown }) => {
+          if (!JSON.stringify(query.queryChunks ?? '').includes('list_login_tenants')) return (original as (input: unknown) => unknown).call(target, query);
+          production = true;
+          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        };
+      },
+    }));
+    const response = await context.app.inject({
+      method: 'POST', url: '/api/auth/google', headers: { 'user-agent': 'Mozilla/5.0 Chrome/126.0.0.0', origin: context.config.get('APP_PUBLIC_URL') },
+      payload: { credential: `google-${'x'.repeat(120)}`, acceptTerms: true },
+    });
+    expect(response.statusCode, response.body).toBe(503);
+    expect(response.headers['retry-after']).toBe('30');
+    expect(response.json()).toMatchObject({ error: { code: 'AUTH_TEMPORARILY_UNAVAILABLE' } });
+    expect(recorded.mock.calls.map(([attempt]) => attempt.status)).toEqual(['requested']);
     expect(await context.sessions.listActiveSessionsByUser('manager-1')).toEqual([]);
   });
 

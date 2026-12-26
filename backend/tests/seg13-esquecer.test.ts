@@ -118,16 +118,19 @@ describe('SEG-13: esquecer apaga de verdade', () => {
 
 describe('SEG-13: resposta ao titular e migração', () => {
   it('a resposta diz quantas conversas saíram e quantas alguém conferiu e manteve', () => {
-    expect(conversationsResponseText({ erased: 2, kept: 0, memoryChecked: true })).toMatch(/^Conversas: 2 apagada\(s\)[^.]*\.$/u);
-    expect(conversationsResponseText({ erased: 0, kept: 1, memoryChecked: true })).toBe('1 conversa(s) ou registro(s) com número parecido ficaram guardados, porque quem cuida dos pedidos conferiu um a um e não são seus.');
-    expect(conversationsResponseText({ erased: 0, kept: 0, memoryChecked: false })).toBe('');
+    const facts = { erased: 0, kept: 0, unsearchedPhones: 0, memoryChecked: true };
+    expect(conversationsResponseText(facts)).toBe('');
+    expect(conversationsResponseText({ ...facts, erased: 2 })).toBe('Conversas: 2 apagada(s), com as mensagens, os arquivos enviados e o que a Sofia guardou delas. Arquivo que também está em outra conversa continua nela.');
+    expect(conversationsResponseText({ ...facts, kept: 1 })).toBe('1 conversa(s) ou registro(s) ficaram guardados, porque na conferência não deu para confirmar que são seus.');
+    expect(conversationsResponseText({ ...facts, unsearchedPhones: 2 })).toBe('2 telefone(s) do seu cadastro estavam incompletos ou sem o código do país, e as conversas deles não foram procuradas. Se quiser que sejam, responda com o número inteiro, com DDD; se for de outro país, comece com + e o código do país.');
+    expect(conversationsResponseText({ ...facts, memoryChecked: false })).toBe('A memória da Sofia está desligada neste servidor e não pôde ser conferida.');
     // Antes de apagar e conferir, a resposta não fala das conversas.
     expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 2, doubtful: 1 }])).toEqual([]);
   });
 
   it('memória desligada: a resposta não afirma que a memória foi apagada', async () => {
-    expect(conversationsResponseText({ erased: 1, kept: 0, memoryChecked: false }))
-      .toBe('Conversas: 1 apagada(s), com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.');
+    expect(conversationsResponseText({ erased: 1, kept: 0, unsearchedPhones: 0, memoryChecked: false }))
+      .toBe('Conversas: 1 apagada(s), com as mensagens e os arquivos enviados. Arquivo que também está em outra conversa continua nela. A memória da Sofia está desligada neste servidor e não pôde ser conferida.');
     const off = new QdrantMemoryService(config('false'), new MemoryIndex());
     const ports = conversationErasePorts({ aiMemory: off, assets: {} } as unknown as FastifyInstance);
     await expect(ports.forgetMemory({ scope: { tenantId: 't', companyId: 'c' }, messageIds: ['m'], customerId: 'p' })).resolves.toBe(false);

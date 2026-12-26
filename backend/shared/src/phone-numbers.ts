@@ -3,9 +3,12 @@
  * (dz23_private.phone_keys, migração 20261229000250) e as duas passam pela mesma tabela de casos (backend/tests/helpers/casos-de-telefone.ts).
  *
  * Cada número vira uma chave:
- *  - completa: 55 + DDD + número, sempre com o nono dígito do celular; de outro país, os dígitos com o código dele;
+ *  - completa: 55 + DDD + número, sempre com o nono dígito do celular; de outro país, só com o "+" na frente, os dígitos com o código dele;
  *  - sem DDD: só o número (8 ou 9 dígitos);
  *  - ilegível: "?" e os dígitos como estão. Quem usa tem de mostrar a dúvida, nunca ignorar.
+ *
+ * Sem o "+", só é completo o que é claramente daqui: DDD que existe, tamanho certo e separado como se escreve aqui. Dígito que sobra junto
+ * dele, ou logo antes, pode ser o código de outro país: o trecho inteiro fica ilegível.
  */
 export type PhoneMatch = 'same' | 'maybe' | 'no';
 
@@ -14,55 +17,71 @@ const EXTENSION = /(^|[^a-z])(?:ramais|ramal|ram|rml|ext|r|x|#)[ .:]*[0-9]{1,6}(
 const NOT_PHONE = /[^0-9 +().\u2010-\u2015\u2212-]+/gu;
 const UNREADABLE = '?';
 const MAX_DIGITS = 40;
+/** Nenhum número tem mais dígitos do que isto, então nem mais grupos. */
+const MAX_GROUPS = 15;
+/** Os grupos de dígitos separados por um espaço: o país (55), o 0 com ou sem operadora, o DDD e o número. */
+const BRAZILIAN = /^((?:00 ?)?55 ?)?(?:0 ?(?:[1-9][0-9] ?)?)?(1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9]) ?(9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$/u;
+const WITHOUT_AREA_CODE = /^(?:9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$/u;
+/** O que pode ser o código de um país escrito antes do número. */
+const COUNTRY_CODE = /^[1-9][0-9]{0,2}$/u;
 
-/** Número brasileiro sem o país: DDD e número. */
-function brazilian(digits: string): string | null {
-  const found = /^([1-9][1-9])(9\d{8}|[2-9]\d{7})$/u.exec(digits);
-  return found ? `55${found[1]}${withNinthDigit(found[2]!)}` : null;
-}
-
+const onlyDigits = (text: string): string => text.replaceAll(' ', '');
 const withNinthDigit = (local: string): string => (/^[6-9]\d{7}$/u.test(local) ? `9${local}` : local);
 
-function complete(digits: string, plus: boolean): string | null {
-  if (plus || digits.startsWith('00')) {
-    const number = digits.replace(/^00/u, '');
-    if (number.startsWith('55')) return brazilian(number.slice(2).replace(/^0/u, ''));
-    return /^[1-9]\d{9,14}$/u.test(number) ? number : null;
-  }
-  if (digits.startsWith('0')) {
-    const number = digits.slice(1);
-    // 0 + DDD ou 0 + operadora (dois dígitos) + DDD.
-    return brazilian(number.length > 11 ? number.slice(2) : number);
-  }
-  if (digits.length <= 11) return brazilian(digits);
-  return digits.startsWith('55') ? brazilian(digits.slice(2).replace(/^0/u, '')) : null;
+function complete(groups: string, plus: boolean): string | null {
+  const digits = onlyDigits(groups);
+  if (plus && !digits.startsWith('55')) return /^[1-9]\d{9,14}$/u.test(digits) ? digits : null;
+  const found = BRAZILIAN.exec(plus ? digits : groups);
+  return found === null || (plus && found[1] === undefined) ? null : `55${found[2]}${withNinthDigit(onlyDigits(found[3]!))}`;
 }
 
-const withoutAreaCode = (digits: string, plus: boolean): string | null => (!plus && /^(?:9\d{8}|[2-9]\d{7})$/u.test(digits) ? withNinthDigit(digits) : null);
+const withoutAreaCode = (groups: string, plus: boolean): string | null => (!plus && WITHOUT_AREA_CODE.test(groups) ? withNinthDigit(onlyDigits(groups)) : null);
+
+/** Os números de um trecho, se ele for só números; senão, nulo. Do fim para o começo, para cada grupo ser conferido uma vez. */
+function numbersOf(groups: readonly string[], plus: boolean): string[] | null {
+  const from: Array<string[] | null> = groups.map(() => null);
+  from.push([]);
+  for (let start = groups.length - 1; start >= 0; start -= 1) {
+    const signed = plus && start === 0;
+    for (const read of [complete, withoutAreaCode]) {
+      for (let end = Math.min(groups.length, start + MAX_GROUPS); from[start] === null && end > start; end -= 1) {
+        const rest = from[end];
+        const key = rest ? read(groups.slice(start, end).join(' '), signed) : null;
+        // O de outro país não tem tamanho certo: só vale se o trecho acaba nele.
+        if (key !== null && (!signed || key.startsWith('55') || end === groups.length)) from[start] = [key, ...rest!];
+      }
+    }
+  }
+  return from[0]!;
+}
 
 /** Os números de um texto. Vazio só quando ele não tem nenhum dígito. */
 export function readPhones(value: unknown): string[] {
   if (typeof value !== 'string') return [];
   const text = value.normalize('NFKC').toLowerCase().replace(INVISIBLE, '').replace(/\s/gu, ' ').replace(EXTENSION, '$1;').replace(NOT_PHONE, ';').replace(/\+/gu, ';+');
   const keys: string[] = [];
-  let left = '';
+  const unread: string[] = [];
+  let loose = '';
   for (const part of text.split(';')) {
     const plus = part.startsWith('+');
     const groups = part.match(/\d+/gu) ?? [];
-    for (let start = 0; start < groups.length;) {
-      let key: string | null = null;
-      let end = start;
-      for (const read of [complete, withoutAreaCode]) {
-        for (end = groups.length; key === null && end > start; end -= 1) key = read(groups.slice(start, end).join(''), plus && start === 0);
-        if (key !== null) break;
-      }
-      if (key === null) { left += groups[start]!; start += 1; continue; }
-      keys.push(key);
-      start = end + 1;
+    if (groups.length === 0) continue;
+    const numbers = numbersOf(groups, plus);
+    if (numbers !== null && (plus || !COUNTRY_CODE.test(loose))) {
+      keys.push(...numbers);
+      unread.push(loose);
+      loose = '';
+    } else if (loose.length <= 3) loose += groups.join('');
+    else {
+      unread.push(loose);
+      loose = groups.join('');
     }
   }
-  if (left.length > 2 || (keys.length === 0 && left !== '')) keys.push(UNREADABLE + left.slice(0, MAX_DIGITS));
-  return [...new Set(keys)].sort();
+  unread.push(loose);
+  // Um ou dois dígitos soltos ao lado de um número não são telefone.
+  const long = unread.filter((digits) => digits.length > 2);
+  const shown = keys.length + long.length > 0 ? long : [unread.join('')].filter((digits) => digits !== '');
+  return [...new Set([...keys, ...shown.map((digits) => UNREADABLE + digits.slice(0, MAX_DIGITS))])].sort();
 }
 
 /** O número de quem escreveu, pelo endereço do canal: o país vem sempre junto. Endereço que não é número (grupo, visitante) não tem chave. */

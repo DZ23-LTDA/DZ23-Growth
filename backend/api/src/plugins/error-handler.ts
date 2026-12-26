@@ -7,6 +7,9 @@ function routeKey(url: string): string {
   return url.split('?')[0] ?? url;
 }
 
+/** Códigos do PostgreSQL (SQLSTATE), da rede e do Node: servem ao log, não a quem usa o sistema. Os do produto têm outro formato. */
+const INTERNAL_CODE = /^(?:(?=[A-Z]*\d)[0-9A-Z]{5}|E[A-Z]+|(?:EAI|CERT|(?:UND_)?ERR)_[A-Z0-9_]+)$/u;
+
 export async function registerErrorHandlerPlugin(app: FastifyInstance): Promise<void> {
   // Per app instance, not per module. As module state this map accumulated the
   // routes of every app built in the same process, so a test that constructs a
@@ -58,8 +61,11 @@ export async function registerErrorHandlerPlugin(app: FastifyInstance): Promise<
       reply.header(name, value);
     }
 
+    // Em produção, falha interna não conta de que peça veio; o log acima guarda o código original.
+    const hidden = normalized.statusCode >= 500 && INTERNAL_CODE.test(normalized.code) && app.config.get('NODE_ENV') === 'production';
+
     return reply.status(normalized.statusCode).send(errorResponse({
-      code: normalized.code,
+      code: hidden ? 'INTERNAL_SERVER_ERROR' : normalized.code,
       message: normalized.message,
       requestId: request.id,
       details: normalized.details,

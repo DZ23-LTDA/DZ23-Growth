@@ -129,33 +129,26 @@ REVOKE ALL ON TABLE public.privacy_legal_hold_links FROM PUBLIC;
 REVOKE ALL ON TABLE public.privacy_legal_hold_links FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
 GRANT SELECT ON TABLE public.privacy_legal_hold_links TO dz23_app;
 
--- Um número só de dígitos: completo (55 + DDD + número, com o nono dígito do celular, ou de outro país) ou, com p_local, sem o DDD.
-CREATE FUNCTION dz23_private.phone_key(p_digits text, p_plus boolean, p_local boolean) RETURNS text
+-- Um número, em grupos de dígitos separados por um espaço: completo (55 + DDD + número, com o nono dígito do celular, ou de outro país, só com o
+-- "+" na frente) ou, com p_local, sem o DDD. Sem o "+", só é completo o que é claramente daqui: DDD que existe, tamanho certo e separado como aqui.
+CREATE FUNCTION dz23_private.phone_key(p_groups text, p_plus boolean, p_local boolean) RETURNS text
     LANGUAGE plpgsql IMMUTABLE
     SET search_path TO 'pg_catalog'
     AS $phone_key$
 DECLARE
-  v_number text := p_digits;
+  v_digits text := replace(p_groups, ' ', '');
   v_found text[];
 BEGIN
   IF p_local THEN
-    IF p_plus OR v_number !~ '^(9[0-9]{8}|[2-9][0-9]{7})$' THEN RETURN NULL; END IF;
-    RETURN CASE WHEN v_number ~ '^[6-9][0-9]{7}$' THEN '9' || v_number ELSE v_number END;
+    IF p_plus OR p_groups !~ '^(9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$' THEN RETURN NULL; END IF;
+    RETURN CASE WHEN v_digits ~ '^[6-9][0-9]{7}$' THEN '9' || v_digits ELSE v_digits END;
   END IF;
-  IF p_plus OR v_number LIKE '00%' THEN
-    v_number := regexp_replace(v_number, '^00', '');
-    IF v_number NOT LIKE '55%' THEN RETURN CASE WHEN v_number ~ '^[1-9][0-9]{9,14}$' THEN v_number END; END IF;
-    v_number := regexp_replace(substr(v_number, 3), '^0', '');
-  ELSIF v_number LIKE '0%' THEN
-    -- 0 + DDD ou 0 + operadora (dois dígitos) + DDD.
-    v_number := substr(v_number, CASE WHEN length(v_number) > 12 THEN 4 ELSE 2 END);
-  ELSIF length(v_number) > 11 THEN
-    IF v_number NOT LIKE '55%' THEN RETURN NULL; END IF;
-    v_number := regexp_replace(substr(v_number, 3), '^0', '');
-  END IF;
-  v_found := regexp_match(v_number, '^([1-9][1-9])(9[0-9]{8}|[2-9][0-9]{7})$');
-  IF v_found IS NULL THEN RETURN NULL; END IF;
-  RETURN '55' || v_found[1] || CASE WHEN v_found[2] ~ '^[6-9][0-9]{7}$' THEN '9' ELSE '' END || v_found[2];
+  IF p_plus AND v_digits NOT LIKE '55%' THEN RETURN CASE WHEN v_digits ~ '^[1-9][0-9]{9,14}$' THEN v_digits END; END IF;
+  v_found := regexp_match(CASE WHEN p_plus THEN v_digits ELSE p_groups END, '^((?:00 ?)?55 ?)?(?:0 ?(?:[1-9][0-9] ?)?)?'
+    '(1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9]) ?(9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$');
+  IF v_found IS NULL OR (p_plus AND v_found[1] IS NULL) THEN RETURN NULL; END IF;
+  v_digits := replace(v_found[3], ' ', '');
+  RETURN '55' || v_found[2] || CASE WHEN v_digits ~ '^[6-9][0-9]{7}$' THEN '9' ELSE '' END || v_digits;
 END;
 $phone_key$;
 
@@ -168,11 +161,13 @@ DECLARE
   v_part text;
   v_plus boolean;
   v_groups text[];
-  v_start integer;
+  v_count integer;
   v_end integer;
   v_key text;
+  v_from text[];
   v_keys text[] := '{}';
-  v_left text := '';
+  v_unread text[] := '{}';
+  v_loose text := '';
 BEGIN
   IF p_text IS NULL THEN RETURN '{}'; END IF;
   v_text := regexp_replace(lower(normalize(p_text, NFKC)), '[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]', '', 'g');
@@ -181,30 +176,45 @@ BEGIN
   FOREACH v_part IN ARRAY string_to_array(v_text, ';') LOOP
     v_plus := v_part LIKE '+%';
     v_groups := ARRAY(SELECT m.digits[1] FROM regexp_matches(v_part, '[0-9]+', 'g') AS m(digits));
-    v_start := 1;
-    WHILE v_start <= cardinality(v_groups) LOOP
-      v_key := NULL;
+    v_count := cardinality(v_groups);
+    CONTINUE WHEN v_count = 0;
+    -- Os números do trecho, do fim para o começo (chaves separadas por vírgula); nulo se sobra algum grupo.
+    v_from := array_fill(NULL::text, ARRAY[v_count + 1]);
+    v_from[v_count + 1] := '';
+    FOR v_start IN REVERSE v_count..1 LOOP
       FOR v_try IN 0..1 LOOP
-        v_end := cardinality(v_groups);
-        WHILE v_key IS NULL AND v_end >= v_start LOOP
-          v_key := dz23_private.phone_key(array_to_string(v_groups[v_start:v_end], ''), v_plus AND v_start = 1, v_try = 1);
+        v_end := least(v_count, v_start + 14);
+        WHILE v_from[v_start] IS NULL AND v_end >= v_start LOOP
+          IF v_from[v_end + 1] IS NOT NULL THEN
+            v_key := dz23_private.phone_key(array_to_string(v_groups[v_start:v_end], ' '), v_plus AND v_start = 1, v_try = 1);
+            -- O de outro país não tem tamanho certo: só vale se o trecho acaba nele.
+            IF v_key IS NOT NULL AND (NOT (v_plus AND v_start = 1) OR v_key LIKE '55%' OR v_end = v_count) THEN
+              v_from[v_start] := v_key || ',' || v_from[v_end + 1];
+            END IF;
+          END IF;
           v_end := v_end - 1;
         END LOOP;
-        EXIT WHEN v_key IS NOT NULL;
       END LOOP;
-      IF v_key IS NULL THEN
-        v_left := v_left || v_groups[v_start];
-        v_start := v_start + 1;
-      ELSE
-        v_keys := v_keys || v_key;
-        v_start := v_end + 2;
-      END IF;
     END LOOP;
+    -- Um a três dígitos soltos logo antes podem ser o código de outro país: o trecho inteiro fica ilegível.
+    IF v_from[1] IS NOT NULL AND (v_plus OR v_loose !~ '^[1-9][0-9]{0,2}$') THEN
+      v_keys := v_keys || string_to_array(rtrim(v_from[1], ','), ',');
+      v_unread := v_unread || v_loose;
+      v_loose := '';
+    ELSIF length(v_loose) <= 3 THEN
+      v_loose := v_loose || array_to_string(v_groups, '');
+    ELSE
+      v_unread := v_unread || v_loose;
+      v_loose := array_to_string(v_groups, '');
+    END IF;
   END LOOP;
-  IF length(v_left) > 2 OR (cardinality(v_keys) = 0 AND v_left <> '') THEN
-    v_keys := v_keys || ('?' || substr(v_left, 1, 40));
+  v_unread := v_unread || v_loose;
+  -- Um ou dois dígitos soltos ao lado de um número não são telefone.
+  v_groups := ARRAY(SELECT digits FROM unnest(v_unread) AS digits WHERE length(digits) > 2);
+  IF cardinality(v_keys) + cardinality(v_groups) = 0 AND array_to_string(v_unread, '') <> '' THEN
+    v_groups := ARRAY[array_to_string(v_unread, '')];
   END IF;
-  RETURN ARRAY(SELECT item FROM (SELECT DISTINCT item FROM unnest(v_keys) AS item) AS unique_keys ORDER BY item COLLATE "C");
+  RETURN ARRAY(SELECT item FROM (SELECT unnest(v_keys) AS item UNION SELECT '?' || substr(digits, 1, 40) FROM unnest(v_groups) AS digits) AS unique_keys ORDER BY item COLLATE "C");
 END;
 $phone_keys$;
 

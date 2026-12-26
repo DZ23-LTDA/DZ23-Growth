@@ -126,7 +126,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>Nome e documento ligados às vendas, pedidos e contas a receber, por 5 anos (guarda fiscal e contábil, LGPD art. 16, I).</li>
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
-              <p className="text-muted-foreground">Conversa que pode ser de outra pessoa não é apagada na hora: ela entra numa lista no pedido, e você decide uma por uma. O pedido só termina quando a lista acabar.</p>
+              <p className="text-muted-foreground">As conversas da Caixa de entrada e da Sofia são procuradas pelos telefones do cadastro. Conversa que pode ser de outra pessoa não é apagada na hora: ela entra numa lista no pedido, e você decide uma por uma. O pedido só termina quando a lista acabar, e a resposta ao titular diz quantas saíram, quantas ficaram e o que não foi procurado.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

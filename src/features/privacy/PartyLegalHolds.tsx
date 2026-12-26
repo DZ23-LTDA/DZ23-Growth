@@ -56,7 +56,7 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
       <p className="text-sm text-muted-foreground">Registre aqui processo na Justiça, fiscalização ou parcelamento que envolva os dados dela. Enquanto estiver aberto, nada é apagado.</p>
       {unreadable.length > 0 ? (
         <p role="note" className="break-words rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
-          Não dá para ler {unreadable.length === 1 ? "este telefone" : "estes telefones"} do cadastro: {unreadable.join("; ")}. Corrija na ficha, com DDD: sem isso, as conversas desse número não são encontradas nem ficam guardadas por um processo.
+          Não dá para ler {unreadable.length === 1 ? "este telefone" : "estes telefones"} do cadastro: {unreadable.join("; ")}. Corrija na ficha, com DDD (ou, se for de outro país, com + e o código do país): sem isso, as conversas desse número não são encontradas nem ficam guardadas por um processo.
         </p>
       ) : null}
       {holds.isPending ? <ScreenState kind="loading" title="Carregando os processos…" /> : holds.isError ? (
@@ -97,7 +97,7 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
           <Field className="sm:col-span-2" label="Telefones antigos (opcional)" id={phonesId}>
             <Input value={phones} maxLength={400} autoComplete="off" aria-describedby={`${phonesId}-ajuda`} onChange={(event) => setPhones(event.target.value)} />
           </Field>
-          <p id={`${phonesId}-ajuda`} className="text-sm text-muted-foreground sm:col-span-2">As conversas dos telefones do cadastro já ficam guardadas. Se a pessoa usou outro número antes, escreva aqui com DDD, separados por vírgula; sem isso, as conversas dele podem ser apagadas.</p>
+          <p id={`${phonesId}-ajuda`} className="text-sm text-muted-foreground sm:col-span-2">As conversas dos telefones do cadastro já ficam guardadas. Se a pessoa usou outro número antes, escreva aqui com DDD (ou, se for de outro país, com + e o código do país), separados por vírgula; sem isso, as conversas dele podem ser apagadas.</p>
           <div className="flex flex-wrap gap-2 sm:col-span-2">
             <Button type="submit" size="sm" disabled={open.isPending}>{open.isPending ? "Registrando…" : "Registrar"}</Button>
             <Button type="button" size="sm" variant="outline" disabled={open.isPending} onClick={() => setAdding(false)}>Cancelar</Button>

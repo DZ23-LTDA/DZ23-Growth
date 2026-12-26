@@ -192,14 +192,15 @@ export async function eraseConversations(
 export function partyConversationsEraser(jobs: PrivacyEraseJobs): LinkedPartyAnonymizer<unknown> {
   return async (transaction, { scope, partyId, actorId, requestId, audit }) => {
     const tx = transaction as DatabaseTransaction;
-    const { jobId, ...result } = await eraseConversations(tx, jobs, { scope, targets: await conversationsOfParty(tx, scope, partyId), actorId, requestId });
+    const targets = await conversationsOfParty(tx, scope, partyId);
+    const { jobId, ...result } = await eraseConversations(tx, jobs, { scope, targets, actorId, requestId });
     await audit({
       action: 'privacy.subject.conversations_erased', resource: 'privacy_requests', recordId: requestId,
       summary: `Conversas do titular: ${result.conversations} em apagamento e ${result.doubtful} item(ns) em dúvida, à espera de decisão${result.memoryChecked ? '' : '; memória da Sofia desligada, não conferida'}`,
       after: { partyId, ...result }, scope,
     });
     return {
-      resource: 'conversations', anonymized: result.conversations, doubtful: result.doubtful, ...(result.memoryChecked ? {} : { memoryUnchecked: true }),
+      resource: 'conversations', anonymized: result.conversations, doubtful: result.doubtful, ...(result.memoryChecked ? {} : { memoryUnchecked: true }), ...(targets.allPhones?.length === 0 ? { noPhone: true } : {}), ...(targets.emails?.length === 0 ? { noEmail: true } : {}),
       ...(jobId === null ? {} : { pendingErase: jobId }),
     };
   };

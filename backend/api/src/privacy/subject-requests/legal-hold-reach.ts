@@ -19,6 +19,8 @@ export interface ReachItem {
   /** Endereço de quem escreveu, no canal. */
   contact?: unknown;
   phone?: unknown;
+  /** E-mail que a pessoa informou na conversa; no endereço do canal também pode vir um. */
+  email?: unknown;
   /** Cadastros ligados à conversa pela equipe. */
   customer?: unknown;
   client?: unknown;
@@ -42,20 +44,25 @@ export function mayHavePhone(column: SQL, keys: Iterable<string>): SQL {
   return sql`(EXISTS (SELECT 1 FROM pg_catalog.unnest(${`{${tails.join(',')}}`}::text[]) AS tail(value) WHERE pg_catalog.strpos(${digits}, tail.value) > 0)${unreadable.length === 0 ? sql``
     : sql` OR (pg_catalog.length(${ends}) = 8 AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${`{${unreadable.map((key) => key.slice(1)).join(',')}}`}::text[]) AS typed(value) WHERE pg_catalog.strpos(typed.value, ${ends}) > 0))`})`;
 }
+
+/** Os e-mails escritos nestes textos, sempre do mesmo jeito. */
+export const emailsIn = (values: readonly unknown[]): string[] => [...new Set(values.filter((value): value is string => typeof value === 'string' && value.includes('@')).map((value) => value.trim().toLowerCase()))].sort();
+/** A coluna tem um destes e-mails? */
+export const hasEmail = (column: SQL, emails: readonly string[]): SQL => (emails.length === 0 ? sql`false` : sql`pg_catalog.lower(pg_catalog.btrim(${column})) IN ${inList(emails)}`);
 const linkedOf = (row: { customer?: unknown; client?: unknown }): string[] => [row.customer, row.client].filter((id): id is string => typeof id === 'string' && id !== '').map((id) => id.toLowerCase());
 
 /** As conversas e tarefas citadas, prontas para `reachOf`. */
 export async function reachItems(tx: DatabaseTransaction, scope: SubjectScope, targets: { conversationIds: readonly string[]; recordIds: readonly string[] }): Promise<ReachItem[]> {
   if (targets.conversationIds.length + targets.recordIds.length === 0) return [];
   return rowsOf(await tx.execute(sql`
-    SELECT c.id::text AS id, i.external_id AS contact, i.phone, NULL AS customer, NULL AS client,
+    SELECT c.id::text AS id, i.external_id AS contact, i.phone, i.email, NULL AS customer, NULL AS client,
            ARRAY(SELECT m.provider_message_id FROM public.inbox_messages AS m WHERE m.tenant_id = c.tenant_id AND m.company_id = c.company_id AND m.conversation_id = c.id AND m.provider_message_id IS NOT NULL) AS messages
       FROM public.inbox_conversations AS c LEFT JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
      WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id::text IN ${inList(targets.conversationIds)}
     UNION ALL
-    SELECT w.id::text, w.data ->> 'contactWaId', NULL, w.data ->> 'customerId', w.data ->> 'clientId', ${messagesOfRecord}
+    SELECT w.id::text, w.data ->> 'contactWaId', NULL, NULL, w.data ->> 'customerId', w.data ->> 'clientId', ${messagesOfRecord}
       FROM public.workspace_records AS w WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.id::text IN ${inList(targets.recordIds)}`))
-    .map((row) => ({ id: String(row.id), contact: row.contact, phone: row.phone, customer: row.customer, client: row.client, messageIds: row.messages as string[] }));
+    .map((row) => ({ id: String(row.id), contact: row.contact, phone: row.phone, email: row.email, customer: row.customer, client: row.client, messageIds: row.messages as string[] }));
 }
 
 /** As mensagens de um registro `w` da Sofia: as da conversa e a que gerou a tarefa. */
@@ -69,6 +76,7 @@ export const messagesOfRecord = sql`ARRAY(SELECT found.id FROM (
  *  - os ligados a ele ou a outra cópia da mesma conversa, que é a que tem uma mensagem em comum ou o mesmo número (a caixa de entrada e a
  *    conversa da Sofia guardam as mesmas mensagens, e só uma delas guarda o vínculo);
  *  - os que têm o número de quem escreveu, no cadastro ou num contato, inclusive os excluídos, e os que podem ter (sem DDD, ilegível);
+ *  - os que têm o e-mail que a pessoa informou na conversa, também no cadastro ou num contato;
  *  - aqueles cujo processo aberto guarda o número, mesmo que o cadastro já tenha outro;
  *  - os do apagamento em curso que ainda tem mensagens desta conversa para apagar.
  */
@@ -80,12 +88,12 @@ export async function reachOf(tx: DatabaseTransaction, scope: SubjectScope, item
     WITH record AS MATERIALIZED (
       SELECT w.data ->> 'contactWaId' AS contact, w.data ->> 'customerId' AS customer, w.data ->> 'clientId' AS client, ${messagesOfRecord} AS messages
         FROM public.workspace_records AS w WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.resource IN ('whatsapp', 'tasks'))
-    SELECT m.provider_message_id AS message, i.external_id AS contact, i.phone, NULL AS customer, NULL AS client FROM public.inbox_messages AS m
+    SELECT m.provider_message_id AS message, i.external_id AS contact, i.phone, i.email, NULL AS customer, NULL AS client FROM public.inbox_messages AS m
       JOIN public.inbox_conversations AS c ON c.tenant_id = m.tenant_id AND c.company_id = m.company_id AND c.id = m.conversation_id
       LEFT JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
      WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.provider_message_id IN ${inList(messages)}
     UNION
-    SELECT found.id, r.contact, NULL, r.customer, r.client FROM record AS r CROSS JOIN LATERAL pg_catalog.unnest(r.messages) AS found(id) WHERE found.id IN ${inList(messages)}`));
+    SELECT found.id, r.contact, NULL, NULL, r.customer, r.client FROM record AS r CROSS JOIN LATERAL pg_catalog.unnest(r.messages) AS found(id) WHERE found.id IN ${inList(messages)}`));
   const copiesOf = new Map<string, ReachItem[]>();
   for (const row of copies) copiesOf.set(String(row.message), [...(copiesOf.get(String(row.message)) ?? []), row as unknown as ReachItem]);
   const erasing = rowsOf(await tx.execute(sql`
@@ -94,14 +102,25 @@ export async function reachOf(tx: DatabaseTransaction, scope: SubjectScope, item
 
   const sources = items.map((item) => {
     const all = [item, ...(item.messageIds ?? []).flatMap((message) => copiesOf.get(message) ?? [])];
-    return { id: item.id, linked: new Set(all.flatMap(linkedOf)), keys: [...new Set([...new Set(all.map(({ contact }) => contact))].flatMap(channelPhones).concat([...new Set(all.map(({ phone }) => phone))].flatMap(readPhones)))] };
+    return { id: item.id, linked: new Set(all.flatMap(linkedOf)), emails: emailsIn(all.flatMap(({ email, contact }) => [email, contact])), keys: [...new Set([...new Set(all.map(({ contact }) => contact))].flatMap(channelPhones).concat([...new Set(all.map(({ phone }) => phone))].flatMap(readPhones)))] };
   });
   const keys = new Set(sources.flatMap((source) => source.keys));
   const owners = keys.size === 0 ? [] : await phoneOwners(tx, scope, keys);
+  const mailOwners = await emailOwners(tx, scope, [...new Set(sources.flatMap((source) => source.emails))]);
   return new Map(sources.map((source) => [source.id, new Set([
     ...source.linked, ...owners.filter((owner) => comparePhones(source.keys, owner.keys) !== 'no').map((owner) => owner.party),
+    ...mailOwners.filter((owner) => source.emails.includes(owner.email)).map((owner) => owner.party),
     ...erasing.filter((job) => job.id === source.id).flatMap((job) => [job.customer_id, ...(job.party_ids as string[])]).filter((id): id is string => typeof id === 'string'),
   ])]));
+}
+
+/** Todos os cadastros que têm um destes e-mails, neles ou num contato. */
+async function emailOwners(tx: DatabaseTransaction, scope: SubjectScope, emails: readonly string[]): Promise<Array<{ party: string; email: string }>> {
+  if (emails.length === 0) return [];
+  const rows = rowsOf(await tx.execute(sql`
+    SELECT id::text AS party, email FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND ${hasEmail(sql`email`, emails)}
+    UNION SELECT party_id::text, email FROM public.party_contacts WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND ${hasEmail(sql`email`, emails)}`));
+  return rows.flatMap((row) => emailsIn([row.email]).map((email) => ({ party: String(row.party), email })));
 }
 
 /** Todos os cadastros que têm ou podem ter um destes números, por qualquer caminho. */

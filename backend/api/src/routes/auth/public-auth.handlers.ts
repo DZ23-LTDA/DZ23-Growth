@@ -33,7 +33,7 @@ import { assertAllowedAuthOrigin, requireAuthentication } from '../../security/i
 import { createTenantContext } from '../../tenant/index.js';
 import { createJwtAuthConfig } from '../../security/index.js';
 import { COMPANY_ROLE_PERMISSIONS, membershipRoleToActorRole } from '../../security/rbac/index.js';
-import { PublicAuthError, authTemporarilyUnavailableError } from './public-auth.errors.js';
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, PublicAuthError, authTemporarilyUnavailableError } from './public-auth.errors.js';
 import {
   publicAuthLoginSchema,
   publicAuthLoginTotpSchema,
@@ -172,7 +172,8 @@ async function authenticateGoogleCredential(
     if (error instanceof GoogleIdentityError) {
       throw new PublicAuthError(error.code as PublicAuthErrorCode, error.message);
     }
-    throw error;
+    request.log.error({ event: 'auth_google_unavailable', err: error }, 'não foi possível conferir o token com o Google');
+    throw authTemporarilyUnavailableError();
   }
 
   const linkedRows = await app.database.withFederatedSubject(identity.subject, (database) =>
@@ -1152,7 +1153,12 @@ export async function handlePublicAuthRefresh(
     clearAuthRefreshCookie(reply, app.config);
     throw new PublicAuthError('AUTH_REFRESH_INVALID', 'Refresh token is invalid.');
   }
-  const validation = await app.sessions.validateSession(body.sessionId);
+  // Sem conseguir ler a sessão, nada é recusado nem renovado: o cookie fica e a pessoa tenta de novo.
+  const unavailable = (error: unknown): never => {
+    request.log.error({ event: 'auth_refresh_unavailable', err: error }, 'não foi possível conferir a sessão na renovação');
+    throw authTemporarilyUnavailableError(ACCESS_CHECK_UNAVAILABLE_MESSAGE);
+  };
+  const validation = await app.sessions.validateSession(body.sessionId).catch(unavailable);
 
   if (!validation.valid) {
     clearAuthRefreshCookie(reply, app.config);
@@ -1182,7 +1188,7 @@ export async function handlePublicAuthRefresh(
         ? { userAgentHash: hashAuthAttemptValue(request.headers['user-agent']) }
         : {}),
     },
-  });
+  }).catch(unavailable);
 
   if (!rotation.success) {
     clearAuthRefreshCookie(reply, app.config);
@@ -1580,10 +1586,7 @@ async function listUserTenants(
   try {
     return (await listLoginTenants(app, userId)).map((row) => ({ tenantId: row.tenantId, tenantRole: row.role }));
   } catch (error) {
-    if (app.config.get('NODE_ENV') === 'production') {
-      app.log.error({ event: 'auth_user_tenants_unavailable', err: error }, 'could not list the user tenants');
-      throw authTemporarilyUnavailableError();
-    }
+    refuseUnreadTenants(app, error);
     return [{ tenantId: current.tenantId, ...(current.tenantRole ? { tenantRole: current.tenantRole } : {}) }];
   }
 }
@@ -2064,11 +2067,18 @@ async function resolveTenantIdFromSlug(
 
   try {
     return (await listLoginTenants(app, userId)).find((tenant) => tenant.slug === tenantSlug)?.tenantId;
-  } catch {
+  } catch (error) {
+    refuseUnreadTenants(app, error);
     // Test/dev fallbacks may not have a database-backed tenant lookup.
+    return tenantSlug.replace(/-/gu, '_');
   }
+}
 
-  return isProduction ? undefined : tenantSlug.replace(/-/gu, '_');
+/** Em produção, empresas que não puderam ser lidas não viram "sem vínculo": 503, e a tentativa não conta como recusa. */
+function refuseUnreadTenants(app: FastifyInstance, error: unknown): void {
+  if (app.config.get('NODE_ENV') !== 'production') return;
+  app.log.error({ event: 'auth_user_tenants_unavailable', err: error }, 'could not list the user tenants');
+  throw authTemporarilyUnavailableError();
 }
 
 async function resolveSingleTenantIdForUser(
@@ -2083,9 +2093,10 @@ async function resolveSingleTenantIdForUser(
     const tenantIds = [...new Set((await listLoginTenants(app, userId)).map((row) => row.tenantId))].sort();
 
     return tenantIds.length === 1 ? tenantIds[0] : undefined;
-  } catch {
+  } catch (error) {
+    refuseUnreadTenants(app, error);
     // Test/dev fallbacks may not have a database-backed tenant lookup.
-    return app.config.get('NODE_ENV') === 'production' ? undefined : 'tenant_1';
+    return 'tenant_1';
   }
 }
 

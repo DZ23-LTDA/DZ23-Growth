@@ -61,7 +61,7 @@ export class PrivacyEraseDoubts {
       await this.jobs.wake(tx, scope, request.id);
       await context.audit({
         action: 'privacy.subject.doubt_decided', resource: 'privacy_requests', recordId: request.id,
-        summary: doubt.kind === 'telefone' ? `Telefone ilegível conferido no pedido ${request.protocol}: ${found} item(ns) novo(s) para decidir`
+        summary: doubt.kind === 'telefone' ? `Telefone ilegível do pedido ${request.protocol}: ${input.decision === 'apagar' ? `número informado, ${found} item(ns) novo(s) para decidir` : 'número não informado, segue sem procurar as conversas dele'}`
           : `Item em dúvida do pedido ${request.protocol}: ${input.decision === 'apagar' ? 'é da pessoa, apagar' : 'não é da pessoa, manter'}`,
         after: { item: doubt.id, tipo: doubt.kind, motivo: doubt.reason, decisao: input.decision }, scope,
       }, tx);

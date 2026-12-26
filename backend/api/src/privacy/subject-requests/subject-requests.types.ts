@@ -707,9 +707,16 @@ export type LinkedPartyAnonymizer<Tx = unknown> = (tx: Tx, input: {
   doubtful?: number;
   /** SEG-13: a memória da Sofia estava desligada e não pôde ser conferida. */
   memoryUnchecked?: boolean;
+  /** SEG-13: o cadastro não tinha telefone; as conversas só foram procuradas pela ligação com o cadastro. */
+  noPhone?: boolean;
+  /** SEG-13: o cadastro não tinha e-mail; o chat do site em que só ele foi informado não foi procurado. */
+  noEmail?: boolean;
   /** SEG-13: tarefa que ainda vai apagar o que fica fora do banco; não sai na resposta. */
   pendingErase?: string;
 }>;
+
+/** Na resposta ao titular, sempre que a memória não pôde ser conferida. */
+export const SOFIA_MEMORY_UNCHECKED_TEXT = 'A memória da Sofia está desligada neste servidor e não pôde ser conferida.';
 
 /** SEG-13: o que o pedido espera antes de fechar. */
 export interface PendingErases<Tx = unknown> {
@@ -784,7 +791,7 @@ export const privacyErrors = {
   doubtsPending: (count: number) => new PrivacySubjectError(409, 'PRIVACY_DOUBTS_PENDING', `Falta decidir ${count} item(ns) em dúvida deste pedido. Abra o pedido e diga, em cada um, se é desta pessoa.`, { pendingDoubts: count }),
   doubtNotFound: () => new PrivacySubjectError(404, 'PRIVACY_DOUBT_NOT_FOUND', 'Este item não está na lista do pedido. Atualize a página e confira.'),
   doubtDecided: () => new PrivacySubjectError(409, 'PRIVACY_DOUBT_DECIDED', 'Outra pessoa já decidiu este item de outro jeito. Atualize a página e confira.'),
-  doubtPhoneRequired: () => new PrivacySubjectError(422, 'PRIVACY_DOUBT_PHONE_REQUIRED', 'Informe o telefone certo, com DDD, para procurar as conversas dele.'),
+  doubtPhoneRequired: () => new PrivacySubjectError(422, 'PRIVACY_DOUBT_PHONE_REQUIRED', 'Informe o telefone certo, com DDD, para procurar as conversas dele. Se for de outro país, comece com + e o código do país.'),
   /** R-SEG-19: a conversa alcança alguém com processo aberto. */
   doubtHeld: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD', 'Há processo aberto ligado a esta conversa, então nada foi apagado. Encerre o processo no cadastro da pessoa e decida de novo; o item continua na lista.'),
   /** R-SEG-19: concluir à mão diria ao titular que o apagamento foi feito. */

@@ -28,6 +28,10 @@ describe("anonimização do titular: tela = servidor", () => {
     expect([...(await backendErasedItems())]).toEqual([...ANONYMIZATION_ERASED_ITEMS]);
   });
 
+  it("SEG-13: as conversas ficam fora da lista fixa; a resposta de cada pedido diz o que saiu delas", () => {
+    expect(ANONYMIZATION_ERASED_ITEMS.join(" | ")).not.toMatch(/conversa|Sofia|Caixa de entrada/u);
+  });
+
   it("a lista cobre funil, contratos e a cópia antiga (FIX10)", () => {
     const text = ANONYMIZATION_ERASED_ITEMS.join(" | ");
     expect(text).toMatch(/motivo de perda/u);

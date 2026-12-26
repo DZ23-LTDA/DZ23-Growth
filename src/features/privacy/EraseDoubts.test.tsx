@@ -76,13 +76,41 @@ describe("EraseDoubts — itens em dúvida do pedido do titular", () => {
     await user.type(field, "98765-4321");
     await user.click(screen.getByRole("button", { name: "Procurar as conversas" }));
     expect(field).toHaveFocus();
-    expect(field).toHaveAccessibleDescription("Escreva o número inteiro, com DDD.");
+    expect(field).toHaveAccessibleDescription("Escreva o número inteiro, com DDD. Se for de outro país, comece com + e o código do país.");
     expect(mockedApi.post).not.toHaveBeenCalled();
     await user.clear(field);
     await user.type(field, "(11) 98765-4321");
     await user.click(screen.getByRole("button", { name: "Procurar as conversas" }));
     await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`${URL}/d3`, { decision: "apagar", phone: "(11) 98765-4321" }, expect.anything()));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Pedido concluído", expect.anything()));
+  });
+
+  it("seguir sem o número: antes de gravar, mostra o que fica de fora e o que o titular vai ler", async () => {
+    const user = userEvent.setup();
+    state.items = [PHONE];
+    const { container } = renderWithProviders(<EraseDoubts request={{ ...REQUEST, pendingDoubts: 1 }} canApprove />);
+    await user.click(await screen.findByRole("button", { name: /^Não sei o número, seguir sem ele/u }));
+    expect(mockedApi.post).not.toHaveBeenCalled();
+    const warning = screen.getByText(/As conversas do telefone 98765 não serão procuradas/u);
+    expect(warning).toHaveTextContent("se existirem, continuam na Caixa de entrada e na memória da Sofia");
+    expect(warning).toHaveTextContent("A resposta ao titular vai dizer isso");
+    expect(warning).toHaveFocus();
+    await expectNoAxeViolations(container);
+    await user.click(screen.getByRole("button", { name: "Voltar" }));
+    expect(screen.getByRole("button", { name: /^Não sei o número, seguir sem ele/u })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: /^Não sei o número, seguir sem ele/u }));
+    await user.click(screen.getByRole("button", { name: /^Seguir sem procurar/u }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`${URL}/d3`, { decision: "manter" }, expect.anything()));
+  });
+
+  it("dois telefones na lista: cada campo aponta para o próprio aviso", async () => {
+    const user = userEvent.setup();
+    state.items = [PHONE, { ...PHONE, id: "d4", phone: "12345" }];
+    renderWithProviders(<EraseDoubts request={{ ...REQUEST, pendingDoubts: 2 }} canApprove />);
+    for (const button of await screen.findAllByRole("button", { name: "Procurar as conversas" })) await user.click(button);
+    const ids = screen.getAllByLabelText("Número certo, com DDD").map((field) => field.getAttribute("aria-describedby"));
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
   });
 
   it("processo registrado enquanto a tela estava aberta: diz por que não apagou e o item continua", async () => {

@@ -42,13 +42,14 @@ export function useOpenSubjectRequest() {
   });
 }
 
+/** A recusa do servidor também relê: ela pode vir de um item que ficou em dúvida, ou de um processo aberto, depois que a tela carregou. */
 export function useCloseSubjectRequest() {
   const client = useQueryClient();
   const companyId = usePartiesCompanyId();
   return useMutation({
     mutationFn: (input: { id: string; outcome: "complete" | "refuse"; text: string }) =>
       input.outcome === "complete" ? completeSubjectRequest(input.id, input.text) : refuseSubjectRequest(input.id, input.text),
-    onSuccess: () => void client.invalidateQueries({ queryKey: privacyKeys.lists(companyId) }),
+    onSettled: () => void client.invalidateQueries({ queryKey: privacyKeys.all(companyId) }),
   });
 }
 

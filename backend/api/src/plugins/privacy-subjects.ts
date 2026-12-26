@@ -100,11 +100,11 @@ function hasWholePhone(value: string): boolean {
   return keys.length > 0 && keys.every((key) => !isUnreadablePhone(key) && key.length > 9);
 }
 const doubtParamsSchema = z.object({ id: z.string().max(100), doubtId: z.string().max(100) }).strict();
-const doubtBodySchema = z.object({ decision: z.enum(['apagar', 'manter']), phone: z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone certo, com DDD.').optional() }).strict();
+const doubtBodySchema = z.object({ decision: z.enum(['apagar', 'manter']), phone: z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone certo, com DDD ou, se for de outro país, com + e o código do país.').optional() }).strict();
 const legalHoldBodySchema = z.object({
   reason: z.enum(LEGAL_HOLD_REASONS),
   reference: text(200).optional(),
-  previousPhones: z.array(z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone antigo com DDD.')).max(10).optional(),
+  previousPhones: z.array(z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone antigo com DDD ou, se for de outro país, com + e o código do país.')).max(10).optional(),
 }).strict();
 const legalDecisionBodySchema = z.object({ reason: z.string().trim().min(10).max(1000), holdIds: z.array(z.string().uuid().toLowerCase()).min(1).max(200) }).strict();
 const emptyBodySchema = z.object({}).strict().nullish();

@@ -47,11 +47,12 @@ export async function decideEraseDoubt(tx: DatabaseTransaction, scope: SubjectSc
       conversation_ids = '[]'::jsonb, record_ids = '[]'::jsonb, sofia_ids = '[]'::jsonb WHERE ${byRequest(scope, requestId)} AND id = ${id}::uuid AND decision IS NULL`);
 }
 
-/** O que ainda espera decisão e quantas conversas a decisão manteve. */
-export async function eraseDoubtCounts(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<{ open: number; kept: number }> {
-  const row = (await tx.execute(sql`SELECT pg_catalog.count(*) FILTER (WHERE decision IS NULL) AS open, pg_catalog.count(*) FILTER (WHERE decision = 'manter' AND kind <> 'telefone') AS kept
-    FROM public.privacy_erase_doubts WHERE ${byRequest(scope, requestId)}`)).rows[0] as { open: unknown; kept: unknown };
-  return { open: Number(row.open), kept: Number(row.kept) };
+/** O que ainda espera decisão, quantas conversas a decisão manteve e quantos telefones ficaram sem procurar. */
+export async function eraseDoubtCounts(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<{ open: number; kept: number; unsearchedPhones: number }> {
+  const row = (await tx.execute(sql`SELECT pg_catalog.count(*) FILTER (WHERE decision IS NULL) AS open, pg_catalog.count(*) FILTER (WHERE decision = 'manter' AND kind <> 'telefone') AS kept,
+           pg_catalog.count(*) FILTER (WHERE decision = 'manter' AND kind = 'telefone') AS unsearched
+    FROM public.privacy_erase_doubts WHERE ${byRequest(scope, requestId)}`)).rows[0] as { open: unknown; kept: unknown; unsearched: unknown };
+  return { open: Number(row.open), kept: Number(row.kept), unsearchedPhones: Number(row.unsearched) };
 }
 
 async function read(tx: DatabaseTransaction, where: SQL): Promise<StoredEraseDoubt[]> {

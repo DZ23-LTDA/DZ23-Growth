@@ -210,7 +210,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect((await admin.query('SELECT count(*)::int AS n FROM public.inbox_messages WHERE conversation_id = $1', [ids.conversation])).rows).toEqual([{ n: 3 }]);
     expect((await admin.query('SELECT total_tokens FROM public.sofia_conversation_log WHERE tenant_id::text = $1', [tenantId])).rows).toEqual([{ total_tokens: 77 }]);
     // A caixa de entrada, a conversa da Sofia e a tarefa são a mesma conversa.
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 0 }]);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 0, noEmail: true }]);
     expect(result.request.response).toContain('Conversas: 1 apagada(s), com as mensagens, os arquivos enviados e o que a Sofia guardou delas.');
   });
 
@@ -250,7 +250,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     await party(A, 'Irmão da casa', '11 8877-6655');
     const result = await anonymize(A, ids.marina);
     // A conversa e, à parte, as linhas da Sofia com o número e sem mensagem dela.
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 0, doubtful: 2 }]);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 0, doubtful: 2, noEmail: true }]);
     expect(result.request).toMatchObject({ status: 'em_andamento', pendingDoubts: 2, response: null });
     expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1 AND direction = $2', [ids.conversation, 'inbound'])).rows).toEqual([{ body: 'segredo da Marina' }]);
   });
@@ -303,7 +303,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     const result = await anonymize(A, ids.marina);
     expect((await admin.query('SELECT contact_name, message_text FROM public.sofia_human_queue WHERE message_id = $1', [loose])).rows).toEqual([{ contact_name: 'Marina de outra empresa', message_text: 'recado' }]);
     expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = ANY ($1::uuid[])', [declared])).rows).toEqual([{ deleted_at: null }, { deleted_at: null }]);
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 3 }]);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 3, noEmail: true }]);
   });
 
   it('o arquivo apagado perde também o nome, inclusive o que já tinha sido excluído antes', async () => {

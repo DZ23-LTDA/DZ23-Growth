@@ -125,7 +125,8 @@ export class AuthenticateUserUseCase {
       if (!credentialResult.valid) {
         const code = loginCredentialFailureCode(credentialResult.code);
         if (code === 'LOGIN_CREDENTIAL_NOT_FOUND' || code === 'LOGIN_CREDENTIAL_INACTIVE') await this.spendPasswordCheck(input.password);
-        await this.record(email, scope, 'failed', code, true);
+        // Sem as senhas à mão, nada foi recusado: não conta como erro da pessoa. Senha conferida e errada tem código próprio e sempre conta.
+        if (code !== 'CREDENTIALS_UNAVAILABLE') await this.record(email, scope, 'failed', code, true);
 
         return failure(code, credentialFailureMessage(code));
       }
