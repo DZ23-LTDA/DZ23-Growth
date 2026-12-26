@@ -5,18 +5,23 @@ export type DeveloperApiKeyEnvironment = 'sandbox' | 'production';
 /** F7-C2: o que a API REST v1 acrescentou ao que uma chave pode pedir. */
 const API_V1_KEY_PERMISSIONS = ['sales:read', 'sales:write', 'receivables:read', 'inventory:read', 'fiscal:read'] as const satisfies readonly PublicScope[];
 
+/** F7-LOTE-IA: quem usa a chave. Escolhido ao criar e fixo (o banco recusa a troca). Aplicativo autorizado por OAuth é sempre assistente. */
+export const DEVELOPER_API_KEY_USAGE_KINDS = ['ia', 'sistema'] as const;
+export type DeveloperApiKeyUsageKind = (typeof DEVELOPER_API_KEY_USAGE_KINDS)[number];
+
 export type DeveloperApiKeyPermission =
   | 'contacts:read' | 'contacts:write'
   | 'products:read' | 'products:write'
   | 'deals:read' | 'deals:write'
   | 'invoices:read' | 'invoices:write'
   | 'whatsapp:send' | 'webhooks:manage' | 'modules:read' | 'reports:read' | 'gym:checkin'
+  | 'sofia:message'
   | (typeof API_V1_KEY_PERMISSIONS)[number];
 
 /** A mesma lista, para conferir o que a tela manda. Todos os nomes estão em `PUBLIC_SCOPES`, que diz o que cada um alcança no perfil. */
 export const DEVELOPER_API_KEY_PERMISSIONS = [
   'contacts:read', 'contacts:write', 'products:read', 'products:write', 'deals:read', 'deals:write', 'invoices:read', 'invoices:write',
-  'whatsapp:send', 'webhooks:manage', 'modules:read', 'reports:read', 'gym:checkin', ...API_V1_KEY_PERMISSIONS,
+  'whatsapp:send', 'webhooks:manage', 'modules:read', 'reports:read', 'gym:checkin', 'sofia:message', ...API_V1_KEY_PERMISSIONS,
 ] as const satisfies readonly (DeveloperApiKeyPermission & PublicScope)[];
 
 export type DeveloperApiKeyScope = { tenantId: string; companyId: string };
@@ -34,7 +39,11 @@ export type DeveloperApiKeyRecord = DeveloperApiKeyScope & {
   active: boolean;
   expiresAt?: Date;
   lastUsedAt?: Date;
+  /** Por quem a chave responde: vale pelo acesso desta pessoa. */
   createdBy: string;
+  /** Quem recebeu o segredo que vale agora. Só ela muda o que a chave pode. */
+  secretHeldBy: string;
+  usageKind: DeveloperApiKeyUsageKind;
   updatedBy: string;
   createdAt: Date;
   updatedAt: Date;

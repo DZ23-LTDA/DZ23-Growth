@@ -122,8 +122,8 @@ export async function registerPublicApiV1(app: FastifyInstance, config: ConfigSe
         const { cursor: _cursor, limit = 1, ...query } = parsed;
         const page = pageOf(spec.url, { ...parsed, limit: limit as number });
         const call: V1Call = { request, query, page, body: {}, serviceKey: '' };
-        const { credentialRef, tenantId, companyId } = callOf(request);
-        const connection: V1ConnectionRef = { tenantId: tenantId!, companyId: companyId!, connectionId: request.delegated!.grantId };
+        const { credentialRef, tenantId, companyId, usageKind = 'ia' } = callOf(request);
+        const connection: V1ConnectionRef = { tenantId: tenantId!, companyId: companyId!, connectionId: request.delegated!.grantId, usageKind };
         if (!write || !spec.body) {
           const found = await answer(call, page.next);
           await usage.open(connection, request.actor!.id);

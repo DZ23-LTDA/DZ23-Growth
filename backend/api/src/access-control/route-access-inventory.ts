@@ -394,7 +394,7 @@ const NOT_PROFILE_ROUTES: Record<string, RouteAccessDecision> = {
   'POST /api/billing/subscriptions/reactivate': reason('role', BILLING),
   'POST /api/billing/reconcile': reason('role', BILLING),
   // Chave de API.
-  'POST /api/sofia/message': reason('api-key', 'API pública da Sofia: chave de API da empresa (modules:read) e rota de canal do escopo da chave.'),
+  'POST /api/sofia/message': reason('api-key', 'API pública da Sofia: chave de API da empresa (sofia:message) e rota de canal do escopo da chave.'),
   // Plataforma.
   'POST /api/observability/metrics': reason('platform', 'Ingestão de métricas: RBAC platform:admin.'),
   // Interno.

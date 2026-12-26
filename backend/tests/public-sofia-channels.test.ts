@@ -20,7 +20,7 @@ async function createScopedPublicKey(
     requestId: `create-key-${companyId}`,
     name: `Public API ${companyId}`,
     environment: 'sandbox',
-    permissions: ['modules:read'],
+    permissions: ['sofia:message'],
     ipAllowlist: [],
   });
 }

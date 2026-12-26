@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -53,6 +53,8 @@ const developerHooksState = vi.hoisted<{
   },
 }));
 
+const createKey = vi.hoisted(() => vi.fn());
+
 vi.mock("@/config/runtime", () => ({
   runtime: {
     USE_REST_API: true,
@@ -74,7 +76,7 @@ vi.mock("@/services/hooks/useDeveloper", () => ({
   useWebhooks: () => developerHooksState.webhooks,
   useApiLogs: () => ({ data: [] }),
   useApiEvents: () => ({ data: [] }),
-  useCreateApiKey: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateApiKey: () => ({ mutateAsync: createKey, isPending: false }),
   useUpdateApiKey: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useToggleApiKey: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useRevokeApiKey: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
@@ -147,6 +149,22 @@ describe("DevelopersPage backend contract status", () => {
     );
 
     expect(screen.getByRole("tab", { name: "API Keys" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("a chave nova abre sem nada marcado, pergunta quem vai usar e só então cria", async () => {
+    createKey.mockReset().mockResolvedValue({ oneTimeToken: "SINTETICO" });
+    render(<MemoryRouter initialEntries={["/developers?tab=keys"]}><DevelopersPage /></MemoryRouter>);
+    expect(screen.getByRole("cell", { name: "Ver clientes e contatos" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Nova API Key" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    for (const box of [...dialog.getAllByRole("checkbox"), ...dialog.getAllByRole("radio")]) expect(box).not.toBeChecked();
+    fireEvent.change(dialog.getAllByRole("textbox")[0]!, { target: { value: "Loja SINTETICA" } });
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Conversar com a Sofia" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Criar chave" }));
+    expect(createKey).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("radio", { name: /^Um sistema/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Criar chave" }));
+    await waitFor(() => expect(createKey).toHaveBeenCalledWith(expect.objectContaining({ usageKind: "sistema", permissions: ["sofia:message"] })));
   });
 
   it("normalizes the obsolete local-only settings tab to the real overview", () => {

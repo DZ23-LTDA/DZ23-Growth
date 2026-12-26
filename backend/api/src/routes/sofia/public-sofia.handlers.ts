@@ -79,7 +79,7 @@ export async function handlePublicApiSofiaMessage(
   const principal = await app.developerApiKeys.authenticate({
     ...(apiKey ? { token: apiKey } : {}),
     sourceIp: request.ip,
-    permission: 'modules:read',
+    permission: 'sofia:message',
     requestId: request.id,
   });
   const route = await app.sofiaOrchestrator.resolveRouteForScope(

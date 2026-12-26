@@ -53,10 +53,12 @@ export const PUBLIC_SCOPES = define({
   'invoices:write': { label: 'Lançar contas a receber', access: [{ resource: 'finance_receivables', actions: ['create'] }], oauth: false },
   'whatsapp:send': { label: 'Enviar mensagens pelo WhatsApp', access: [{ resource: 'inbox', actions: ['create'] }], oauth: false },
   'webhooks:manage': { label: 'Gerenciar avisos automáticos (webhooks)', access: [{ resource: 'settings', actions: ['view', 'edit'] }], oauth: true },
-  'modules:read': { label: 'Falar com a Sofia pela API', access: [{ resource: 'settings', actions: VIEW }], oauth: false },
+  'modules:read': { label: 'Ver os módulos da empresa', access: [{ resource: 'settings', actions: VIEW }], oauth: false },
   'reports:read': { label: 'Ver relatórios', access: [{ resource: 'reports', actions: VIEW }], oauth: true },
   // Nome antigo sem recurso no DZ23: não alcança nada e ninguém o recebe por OAuth.
   'gym:checkin': { label: 'Registrar entrada na academia', access: [], oauth: false },
+  // F7-LOTE-IA: antes vinha junto com modules:read. Só para chave de API, e a tela não a marca sozinha.
+  'sofia:message': { label: 'Conversar com a Sofia', access: [{ resource: 'sofia', actions: ['create'] }], oauth: false },
   // Novos na F7.
   'balances:read': { label: 'Ver saldos das contas', access: [{ resource: 'bank_accounts', actions: VIEW }], oauth: true },
   'receivables:read': { label: 'Ver contas a receber', access: [{ resource: 'finance_receivables', actions: VIEW }], oauth: true },

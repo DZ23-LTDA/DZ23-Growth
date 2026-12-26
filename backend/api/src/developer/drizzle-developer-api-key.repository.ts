@@ -144,6 +144,9 @@ function fromRow(row: typeof developerApiKeys.$inferSelect): DeveloperApiKeyReco
     ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
     ...(row.lastUsedAt ? { lastUsedAt: row.lastUsedAt } : {}),
     createdBy: row.createdBy,
+    secretHeldBy: row.secretHeldBy,
+    // Valor que este código não conhece fica no limite menor.
+    usageKind: row.usageKind === 'sistema' ? 'sistema' : 'ia',
     updatedBy: row.updatedBy,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

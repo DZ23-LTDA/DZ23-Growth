@@ -57,6 +57,18 @@ describe('Developer API key routes', () => {
     expect(afterRevoke.json().data).toEqual([expect.objectContaining({ id, active: false })]);
   });
 
+  it('a chave nasce de assistente se ninguém disser; o tipo escolhido volta na resposta e não se altera', async () => {
+    const context = await buildTestApp({}, { billing: cobrancaComPlano('business') });
+    const headers = { authorization: `Bearer ${await token()}` };
+    const make = (over: object) => context.app.inject({ method: 'POST', url: '/api/developer/api-keys', headers, payload: { name: 'Loja SINTETICA', environment: 'sandbox', permissions: ['contacts:read'], ...over } });
+    const [plain, system, unknown] = [await make({}), await make({ usageKind: 'sistema' }), await make({ usageKind: 'robo' })];
+    const changed = await context.app.inject({ method: 'PATCH', url: `/api/developer/api-keys/${plain.json().data.apiKey.id as string}`, headers, payload: { usageKind: 'sistema' } });
+    await context.close();
+
+    expect([plain.json().data.apiKey.usageKind, system.json().data.apiKey.usageKind]).toEqual(['ia', 'sistema']);
+    expect([unknown.statusCode, changed.statusCode]).toEqual([400, 400]);
+  });
+
   it('does not list a key belonging to another tenant/company', async () => {
     const context = await buildTestApp({}, { billing: cobrancaComPlano('business') });
     await context.app.developerApiKeys.create({ tenantId: 'tenant-b', companyId: 'company-b', actorId: 'manager-b', requestId: 'seed-b', name: 'Company B key', environment: 'sandbox', permissions: ['modules:read'], ipAllowlist: [] });

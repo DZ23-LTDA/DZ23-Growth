@@ -7,11 +7,11 @@ import { OAUTH_SCOPE_KEYS, PUBLIC_SCOPES, PUBLIC_SCOPE_KEYS, SCOPE_GROUPS, isPub
 
 /* F7-A5 (REQ-F7-032): a lista fechada de escopos públicos e o teto de cada um no perfil. */
 describe('escopos públicos', () => {
-  it('mantém as 13 permissões das chaves de API, com o mesmo nome, e acrescenta as 8 da F7 e os 7 grupos do catálogo', () => {
+  it('mantém as permissões das chaves de API (as 13 de antes e a de conversar com a Sofia), com o mesmo nome, e acrescenta as 8 da F7 e os 7 grupos do catálogo', () => {
     const types = readFileSync(new URL('../api/src/developer/developer-api-key.types.ts', import.meta.url), 'utf8');
     const union = /export type DeveloperApiKeyPermission =([^;]+);/u.exec(types)![1]!;
     const existing = [...union.matchAll(/'([a-z]+:[a-z]+)'/gu)].map((match) => match[1]!);
-    expect(existing).toHaveLength(13);
+    expect(existing).toHaveLength(14);
     expect(PUBLIC_SCOPE_KEYS).toEqual([...existing, 'balances:read', 'receivables:read', 'payables:read', 'sales:read', 'sales:write', 'fiscal:read', 'inventory:read', 'actions:propose',
       ...SCOPE_GROUPS.map((group) => `grupo:${group}`)]);
   });
@@ -42,7 +42,7 @@ describe('escopos públicos', () => {
   });
 
   it('cobrar, enviar mensagem e os nomes sem recurso ficam fora do OAuth', () => {
-    expect(PUBLIC_SCOPE_KEYS.filter((scope) => !OAUTH_SCOPE_KEYS.includes(scope))).toEqual(['invoices:write', 'whatsapp:send', 'modules:read', 'gym:checkin']);
+    expect(PUBLIC_SCOPE_KEYS.filter((scope) => !OAUTH_SCOPE_KEYS.includes(scope))).toEqual(['invoices:write', 'whatsapp:send', 'modules:read', 'gym:checkin', 'sofia:message']);
   });
 
   it('scopesAllow é só o teto do escopo pedido', () => {

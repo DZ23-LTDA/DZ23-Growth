@@ -5,13 +5,17 @@
  * T7. Rota nova que traga esse texto precisa passar a fonte dele aqui.
  */
 import { ensureConnection, readConnection } from '../../connection-permissions/connection-permissions.repository.js';
-import { recordRead } from '../../function-catalog/external-text-guard.js';
+import { DAY_ROWS, recordRead } from '../../function-catalog/external-text-guard.js';
 import { PublicApiError } from './errors.js';
 
 import type { ConnectionScope } from '../../connection-permissions/types.js';
 import type { DatabaseService } from '../../database/index.js';
+import type { DeveloperApiKeyUsageKind } from '../../developer/index.js';
 
-export interface V1ConnectionRef extends ConnectionScope { connectionId: string }
+/** Linhas por dia (R-F7-82). O teto maior é só da chave que a pessoa criou para um sistema, e só aqui: no catálogo de funções vale sempre o menor. */
+export const V1_DAY_ROWS: Readonly<Record<DeveloperApiKeyUsageKind, number>> = { ia: DAY_ROWS, sistema: 200_000 };
+
+export interface V1ConnectionRef extends ConnectionScope { connectionId: string; usageKind: DeveloperApiKeyUsageKind }
 
 export interface V1ConnectionUsage {
   /** O nome da conexão, para a trilha. Deixa a linha que a contagem usa pronta. */
@@ -31,7 +35,7 @@ export function databaseConnectionUsage(database: Pick<DatabaseService, 'withTen
       if (!state.configured) await ensureConnection(tx, state, actorId);
       return state.name;
     }),
-    read: (connection, rows, delivered) => recordRead((work) => database.withTenantScope(scopeOf(connection), work), connection, { rows, source: null, ...(delivered ? { delivered } : {}) }),
+    read: (connection, rows, delivered) => recordRead((work) => database.withTenantScope(scopeOf(connection), work), connection, { rows, source: null, ...(delivered ? { delivered } : {}) }, V1_DAY_ROWS[connection.usageKind]),
   };
 }
 

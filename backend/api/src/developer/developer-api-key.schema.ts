@@ -16,6 +16,8 @@ export const developerApiKeys = pgTable('developer_api_keys', {
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   createdBy: text('created_by').notNull(),
+  secretHeldBy: text('secret_held_by').notNull(),
+  usageKind: text('usage_kind').notNull(),
   updatedBy: text('updated_by').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),

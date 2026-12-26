@@ -9,7 +9,11 @@ export type ApiKeyPermission =
   | "webhooks:manage"
   | "modules:read"
   | "reports:read"
-  | "gym:checkin";
+  | "gym:checkin"
+  | "sofia:message";
+
+/** Quem usa a chave: um assistente de IA ou um sistema (loja, site). Escolhido ao criar; não muda. */
+export type ApiKeyUsageKind = "ia" | "sistema";
 
 export interface ApiKey {
   id: string;
@@ -19,6 +23,7 @@ export interface ApiKey {
   prefix: string; // dz23_test_ or dz23_live_
   maskedToken: string; // e.g. dz23_test_***abcd
   permissions: ApiKeyPermission[];
+  usageKind?: ApiKeyUsageKind;
   ipAllowlist: string[];
   active: boolean;
   expiresAt?: string;

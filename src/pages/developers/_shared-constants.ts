@@ -14,4 +14,5 @@ export const ALL_PERMISSIONS: ApiKeyPermission[] = [
   "modules:read",
   "reports:read",
   "gym:checkin",
+  "sofia:message",
 ];

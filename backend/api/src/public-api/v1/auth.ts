@@ -98,6 +98,7 @@ export class PublicApiAuthentication {
     const record = await reading(() => app.developerApiKeys.identify(token));
     if (!record) return this.refuse(request, undefined, 'PUBLIC_API_KEY_INVALID', spec);
     this.identify(request, `chave:${record.id}`, record.tenantId, record.companyId);
+    callOf(request).usageKind = record.usageKind;
     const own = app.developerApiKeys.refusalOf(record, request.ip, now);
     // Chave desligada não gasta a janela da empresa: senão uma chave vazada e já revogada pararia as outras.
     if (own) return this.refuse(request, record, ({ revogada: 'PUBLIC_API_KEY_REVOKED', vencida: 'PUBLIC_API_KEY_EXPIRED', endereco: 'PUBLIC_API_KEY_ADDRESS_DENIED' } as const)[own], spec);

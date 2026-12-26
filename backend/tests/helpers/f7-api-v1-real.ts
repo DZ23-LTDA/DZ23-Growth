@@ -10,6 +10,7 @@ import { postgresFinanceTitlesBackend } from '../../api/src/finance/ledger/title
 import { s256Challenge } from '../../api/src/oauth-server/pkce.js';
 import { drizzlePartiesStore } from '../../api/src/parties/index.js';
 import { registerPublicApiV1 } from '../../api/src/plugins/public-api-v1.js';
+import { databaseConnectionUsage } from '../../api/src/public-api/v1/connection-usage.js';
 import { PostgresIdempotencyStore } from '../../api/src/public-api/v1/idempotency.js';
 import { RedisRateWindowStore, SharedRateLimiter } from '../../api/src/public-api/v1/rate-limit.js';
 import { PostgresCompanySandbox } from '../../api/src/public-api/v1/sandbox.js';
@@ -36,12 +37,12 @@ const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
  * F7-C2: o app montado com Postgres (dz23_app, RLS forçado) e Redis de verdade em tudo que a API v1 toca: pessoa, vínculo, perfil, plano, módulo,
  * chave, idempotência, telas e limites. Serve à integração, ao segundo processo dela e à medição. Dados SINTETICOS.
  */
-export async function buildRealPublicApi(urls: { database: string; redis: string }, over: Pick<PublicApiV1Dependencies, 'limits' | 'idempotency' | 'now'> = {}, more: Parameters<typeof buildTestApp>[1] = {}) {
+export async function buildRealPublicApi(urls: { database: string; redis: string }, { countReads, ...over }: Pick<PublicApiV1Dependencies, 'limits' | 'idempotency' | 'now'> & { /** Conta as linhas lidas no banco, como em produção. */ countReads?: true } = {}, more: Parameters<typeof buildTestApp>[1] = {}) {
   const env = { DATABASE_URL: urls.database, DATABASE_CONNECTION_TIMEOUT: '10000', DATABASE_STATEMENT_TIMEOUT: '20000', REDIS_URL: urls.redis, REDIS_CONNECTION_TIMEOUT: '2000', REDIS_COMMAND_TIMEOUT: '2000', RATE_LIMIT_MAX: '100000', LOG_LEVEL: 'trace' };
   const config = ConfigService.fromEnv(validEnv(env));
   const database = new DatabaseService(config);
   const redis = new RedisService(config, createRedisRuntimeClient);
-  const publicApiV1: PublicApiV1Dependencies = { limiter: new SharedRateLimiter(new RedisRateWindowStore(redis)), idempotency: new PostgresIdempotencyStore(database), ...over };
+  const publicApiV1: PublicApiV1Dependencies = { limiter: new SharedRateLimiter(new RedisRateWindowStore(redis)), idempotency: new PostgresIdempotencyStore(database), ...(countReads ? { usage: databaseConnectionUsage(database) } : {}), ...over };
   const context = await buildTestApp(env, {
     parties: { store: drizzlePartiesStore(database) },
     sales: { receivables: createLedgerReceivablesAdapter(database), commissions: new RecordingCommissionsPort(), store: postgresSalesStore(database), lookups: postgresSalesLookups(database) }, financeTitles: { backend: postgresFinanceTitlesBackend(database) }, inventoryV2: { backend: undefined },

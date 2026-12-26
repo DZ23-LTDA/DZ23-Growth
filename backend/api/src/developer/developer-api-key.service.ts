@@ -10,6 +10,7 @@ import type {
   DeveloperApiKeyPrincipal,
   DeveloperApiKeyRecord,
   DeveloperApiKeyScope,
+  DeveloperApiKeyUsageKind,
 } from './developer-api-key.types.js';
 
 export class DeveloperApiKeyError extends Error {
@@ -35,6 +36,8 @@ export class DeveloperApiKeyService {
     actorId: string; requestId: string; name: string; description?: string;
     environment: DeveloperApiKeyEnvironment; permissions: DeveloperApiKeyPermission[];
     expiresAt?: Date; ipAllowlist: string[];
+    /** Sem dizer, é assistente: o limite menor. */
+    usageKind?: DeveloperApiKeyUsageKind;
     /** F7-K2: grava o que a conexão pode, na transação da chave. */
     connection?: (record: DeveloperApiKeyRecord, transaction?: DatabaseTransaction) => Promise<void>;
   }): Promise<{ record: DeveloperApiKeyRecord; oneTimeToken: string }> {
@@ -46,13 +49,16 @@ export class DeveloperApiKeyService {
       environment: input.environment, prefix: token.prefix, maskedToken: token.masked,
       tokenDigest: digest(token.full), permissions: [...input.permissions], ipAllowlist: normalizeAllowlist(input.ipAllowlist),
       active: true, ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
-      createdBy: input.actorId, updatedBy: input.actorId, createdAt: now, updatedAt: now,
+      createdBy: input.actorId, secretHeldBy: input.actorId, usageKind: input.usageKind ?? 'ia', updatedBy: input.actorId, createdAt: now, updatedAt: now,
     };
     const created = await (await this.repo()).create(record, auditFor(record, input.requestId, 'key.created', 'success', input.actorId), async (transaction) => { await input.connection?.(record, transaction); });
     return { record: created, oneTimeToken: token.full };
   }
 
-  /** R-F7-67: mudar o que a chave pode torna quem mudou o responsável por ela; os outros campos, não. */
+  /**
+   * Só quem tem o segredo muda o que a chave pode; outra pessoa gira a chave antes (R-F7-75). Conferido com a linha presa: um giro ao mesmo tempo
+   * não deixa passar. R-F7-67: quem muda responde pela chave; os outros campos não trocam o responsável.
+   */
   async update(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; recordResponsible?: RecordResponsibleChange; patch: Partial<Pick<DeveloperApiKeyRecord, 'name' | 'description' | 'permissions' | 'expiresAt' | 'ipAllowlist'>> }): Promise<DeveloperApiKeyRecord | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
@@ -60,7 +66,13 @@ export class DeveloperApiKeyService {
     const { permissions } = input.patch;
     return (await this.repo()).update({
       scope: input, id: input.id, audit: auditFor(current, input.requestId, 'key.updated', 'success', input.actorId), withChange: responsibleGuard(input.recordResponsible),
-      patch: (locked) => ({ ...patch, ...(permissions && !samePermissions(permissions, locked.permissions) ? { createdBy: input.actorId } : {}) }),
+      patch: (locked) => {
+        if (!permissions || samePermissions(permissions, locked.permissions)) return patch;
+        if (locked.secretHeldBy !== input.actorId) {
+          throw new DeveloperApiKeyError('DEVELOPER_API_KEY_ROTATE_REQUIRED', 'O segredo desta chave está com outra pessoa. Para mudar o que a chave pode, gere antes um segredo novo para ela: o antigo deixa de valer.', 409);
+        }
+        return { ...patch, createdBy: input.actorId };
+      },
     });
   }
 
@@ -75,7 +87,7 @@ export class DeveloperApiKeyService {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
     const token = makeToken(current.environment);
-    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: () => ({ prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, createdBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }), audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId), withChange: responsibleGuard(input.recordResponsible) });
+    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: () => ({ prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, createdBy: input.actorId, secretHeldBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }), audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId), withChange: responsibleGuard(input.recordResponsible) });
     return record ? { record, oneTimeToken: token.full } : undefined;
   }
 
@@ -138,7 +150,7 @@ export class DeveloperApiKeyService {
   }
 
   async denyChannelScope(input: { principal: DeveloperApiKeyPrincipal; requestId: string; sourceIp: string; channelKey: string; routeScope?: DeveloperApiKeyScope }): Promise<never> {
-    await (await this.repo()).recordAudit({ id: randomUUID(), tenantId: input.principal.tenantId, companyId: input.principal.companyId, apiKeyId: input.principal.apiKeyId, action: 'key.denied', outcome: 'denied', reasonCode: 'DEVELOPER_API_KEY_CHANNEL_SCOPE_DENIED', requestId: input.requestId, permission: 'modules:read', sourceIpHash: digest(input.sourceIp || 'unknown'), channelKeyHash: digest(input.channelKey), ...(input.routeScope ? { routeTenantId: input.routeScope.tenantId, routeCompanyId: input.routeScope.companyId } : {}), occurredAt: new Date() });
+    await (await this.repo()).recordAudit({ id: randomUUID(), tenantId: input.principal.tenantId, companyId: input.principal.companyId, apiKeyId: input.principal.apiKeyId, action: 'key.denied', outcome: 'denied', reasonCode: 'DEVELOPER_API_KEY_CHANNEL_SCOPE_DENIED', requestId: input.requestId, permission: 'sofia:message', sourceIpHash: digest(input.sourceIp || 'unknown'), channelKeyHash: digest(input.channelKey), ...(input.routeScope ? { routeTenantId: input.routeScope.tenantId, routeCompanyId: input.routeScope.companyId } : {}), occurredAt: new Date() });
     throw new DeveloperApiKeyError('DEVELOPER_API_KEY_CHANNEL_SCOPE_DENIED', 'API key cannot access this channel.', 403);
   }
 

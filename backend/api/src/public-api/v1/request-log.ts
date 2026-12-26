@@ -3,6 +3,7 @@
  * Nunca o endereço completo, a consulta, o corpo, o token, a `Idempotency-Key` nem dado de pessoa. O endereço de rede fica no log geral.
  */
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { DeveloperApiKeyUsageKind } from '../../developer/index.js';
 
 /** R-F7-46: o id que o cliente manda só entra em formato fechado e em campo separado; nunca substitui o do servidor. */
 const CLIENT_REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/u;
@@ -12,6 +13,8 @@ export interface PublicApiCall {
   credentialRef?: string;
   tenantId?: string;
   companyId?: string;
+  /** Tipo de uso da chave, lido do banco nesta chamada; ausente = aplicativo autorizado, sempre assistente. */
+  usageKind?: DeveloperApiKeyUsageKind;
   /** Já gastou a janela da credencial. */
   counted: boolean;
   /** Código do erro respondido. */

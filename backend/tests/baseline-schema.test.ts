@@ -231,6 +231,7 @@ const FORWARD_MIGRATIONS = [
   '20270101001230_f7_fichas_desligadas.sql', // F7-FIX-K4C: f7-fichas-desligadas-migration.test.ts, f7-fix-k4b.integration.test.ts
   '20270101001240_f7_religar_por_versao.sql', // F7-FIX-K4E: f7-fichas-desligadas-migration.test.ts, f7-fix-k4b.integration.test.ts
   '20270101001250_f7_resolver_duvida_antiga.sql', // F7-FIX-K4F: f7-resolver-duvida-migration.test.ts, f7-fix-k4b.integration.test.ts
+  '20270101001801_f7_credenciais_de_uso.sql', // F7-LOTE-IA: f7-lote-credenciais-migration.test.ts, f7-lote-credenciais.integration.test.ts
   '20270101001810_f7_despacho_seguranca.sql', // F7-FIX-SEG-K3: f7-despacho-seguranca-migration.test.ts, f7-conexoes-permissoes.integration.test.ts
   '20270101001820_f7_origem_trilhas.sql', // F7-FIX-SEG-2: f7-origem-trilhas-migration.test.ts, f7-origem-trilhas.integration.test.ts
   '20270101001830_f7_origem_trilhas_rotas.sql', // F7-FIX-SEG-3: f7-origem-trilhas-rotas-migration.test.ts, f7-origem-trilhas-rotas.integration.test.ts

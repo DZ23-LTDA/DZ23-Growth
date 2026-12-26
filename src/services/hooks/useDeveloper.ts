@@ -5,6 +5,7 @@ import { runtime } from "@/config/runtime";
 import type {
   ApiKey,
   ApiKeyPermission,
+  ApiKeyUsageKind,
   ApiTesterRequest,
   DeveloperEnvironment,
   WebhookEndpoint,
@@ -27,7 +28,7 @@ export function useCreateApiKey() {
   return useMutation({
     mutationFn: async (input: {
       name: string; description?: string; environment: DeveloperEnvironment;
-      permissions: ApiKeyPermission[]; expiresAt?: string; ipAllowlist?: string[];
+      permissions: ApiKeyPermission[]; usageKind?: ApiKeyUsageKind; expiresAt?: string; ipAllowlist?: string[];
     }) => developerService.createApiKey(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: keyBase(tenant.company.id) }),
   });

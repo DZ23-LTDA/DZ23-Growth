@@ -7,6 +7,7 @@ import type {
   ApiEndpointDoc,
   ApiKey,
   ApiKeyPermission,
+  ApiKeyUsageKind,
   ApiLog,
   ApiTesterRequest,
   ApiTesterResponse,
@@ -81,6 +82,7 @@ export const developerService = {
     description?: string;
     environment: DeveloperEnvironment;
     permissions: ApiKeyPermission[];
+    usageKind?: ApiKeyUsageKind;
     expiresAt?: string;
     ipAllowlist?: string[];
   }): Promise<CreateApiKeyResponse> {
@@ -100,6 +102,7 @@ export const developerService = {
       prefix,
       maskedToken: masked,
       permissions: input.permissions,
+      usageKind: input.usageKind ?? "ia",
       ipAllowlist: input.ipAllowlist ?? [],
       active: true,
       expiresAt: input.expiresAt,

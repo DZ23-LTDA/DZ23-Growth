@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { DEFAULT_LIMITS, chosenPairs, insertConnection } from '../connection-permissions/index.js';
 import { successResponse } from '../core/responses.js';
-import { DEVELOPER_API_KEY_PERMISSIONS, deliverDeveloperWebhook } from '../developer/index.js';
+import { DEVELOPER_API_KEY_PERMISSIONS, DEVELOPER_API_KEY_USAGE_KINDS, deliverDeveloperWebhook } from '../developer/index.js';
 import { CATALOG_VERSION } from '../function-catalog/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
 import {
@@ -63,6 +63,7 @@ const createApiKeySchema = z.object({
   permissions: z.array(z.enum(permissions)).min(1).max(32),
   expiresAt: z.string().trim().datetime().optional().or(z.string().trim().date().optional()),
   ipAllowlist: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+  usageKind: z.enum(DEVELOPER_API_KEY_USAGE_KINDS).optional(),
 }).strict();
 
 const updateApiKeySchema = z.object({
@@ -184,6 +185,7 @@ export async function registerPublicDeveloperRoutes(
       environment: body.environment,
       permissions: [...body.permissions],
       ipAllowlist: body.ipAllowlist,
+      ...(body.usageKind ? { usageKind: body.usageKind } : {}),
       ...(body.expiresAt ? { expiresAt: new Date(normalizeDateString(body.expiresAt)) } : {}),
       // F7-K2: a chave nova nasce "Só consultar", até onde vai o perfil de quem criou. Sem banco (memória), não há onde gravar.
       connection: async (record, transaction) => {
@@ -692,6 +694,7 @@ function serializeApiKey(record: DeveloperApiKeyRecord) {
     name: record.name,
     ...(record.description ? { description: record.description } : {}),
     environment: record.environment,
+    usageKind: record.usageKind,
     prefix: record.prefix,
     maskedToken: record.maskedToken,
     permissions: [...record.permissions],

@@ -18,7 +18,7 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 /*
  * JUNCAO-W3A da F7 no Postgres real (dz23_app, RLS forçado) e no Redis real, o que a C2 deixou sem prova:
  *   1. o processo morre entre gravar o registro e concluir a Idempotency-Key: repetir não duplica, em criação e em alteração;
- *   2. notas fiscais com dados; 3. token de aplicativo na v1; 4. R-F7-67: quem gira a chave ou muda as permissões responde por ela.
+ *   2. notas fiscais com dados; 3. token de aplicativo na v1; 4. R-F7-67 e 75: quem gira a chave responde por ela, e só quem tem o segredo muda as permissões.
  * Dados SINTETICOS; banco descartável (as trilhas são só-inserção).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
@@ -246,15 +246,15 @@ describeWithDatabase('JUNCAO-W3A da F7: API v1 no Postgres', () => {
       });
     });
 
-    it('mudar as permissões também passa a chave para quem mudou; mudar só o nome não', async () => {
+    it('mudar as permissões de uma chave alheia pede um segredo novo; mudar só o nome não, e o responsável não troca', async () => {
       const { id, token } = await key(people.ana, ['contacts:read']);
       await withProfile(people.caio, SETTINGS, async () => {
         const renamed = await screen(people.caio, 'PATCH', id, { name: 'Outro nome SINTETICO' });
         expect([renamed.status, renamed.data.responsibleChanged ?? false, await owner(id), (await call(token, 'GET', 'contacts')).status]).toEqual([200, false, people.ana, 200]);
         const changed = await screen(people.caio, 'PATCH', id, { permissions: ['contacts:read', 'sales:read'] });
-        expect([changed.status, changed.data.responsibleChanged, await owner(id)], JSON.stringify(changed.data)).toEqual([200, true, people.caio]);
-        expect([(await call(token, 'GET', 'contacts')).status, (await call(token, 'GET', 'sales')).status]).toEqual([403, 403]);
-        expect(await trail(id)).toHaveLength(1);
+        expect([changed.status, await owner(id)], JSON.stringify(changed.data)).toEqual([409, people.ana]);
+        expect([(await call(token, 'GET', 'contacts')).status, (await call(token, 'GET', 'sales')).status]).toEqual([200, 403]);
+        expect(await trail(id)).toEqual([]);
       });
     });
 

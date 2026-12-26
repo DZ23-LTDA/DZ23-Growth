@@ -13,10 +13,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useApiKeys, useCreateApiKey, useRevokeApiKey, useToggleApiKey } from "@/services/hooks/useDeveloper";
-import type { ApiKeyPermission, DeveloperEnvironment } from "@/types/developer";
+import type { ApiKeyPermission, ApiKeyUsageKind, DeveloperEnvironment } from "@/types/developer";
+import { PUBLIC_SCOPES } from "../../../../backend/shared/src/public-scopes";
 import { CopyButton, Labeled } from "../_shared";
 import { ALL_PERMISSIONS } from "../_shared-constants";
 import { friendlyMessage, toastFromApiError } from "@/lib/http/errorMapper";
+
+const EMPTY_FORM: { name: string; description: string; environment: DeveloperEnvironment; usageKind: ApiKeyUsageKind | ""; permissions: ApiKeyPermission[]; expiresAt: string; ipAllowlist: string } = {
+  name: "", description: "", environment: "sandbox", usageKind: "", permissions: [], expiresAt: "", ipAllowlist: "",
+};
+const USAGE: Record<ApiKeyUsageKind, { name: string; detail: string }> = {
+  ia: { name: "Um assistente de IA", detail: "Lê até 20 mil linhas por dia." },
+  sistema: { name: "Um sistema (loja, site ou outro programa)", detail: "Lê até 200 mil linhas por dia." },
+};
 
 export function ApiKeysTab() {
   const keysQuery = useApiKeys();
@@ -27,12 +36,11 @@ export function ApiKeysTab() {
 
   const [open, setOpen] = useState(false);
   const [oneTime, setOneTime] = useState<string | null>(null);
-  const [form, setForm] = useState<{ name: string; description: string; environment: DeveloperEnvironment; permissions: ApiKeyPermission[]; expiresAt: string; ipAllowlist: string }>({
-    name: "", description: "", environment: "sandbox", permissions: ["modules:read"], expiresAt: "", ipAllowlist: "",
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
 
   async function submit() {
     if (!form.name.trim()) return toast.error("Informe um nome");
+    if (!form.usageKind) return toast.error("Diga quem vai usar esta chave");
     if (form.permissions.length === 0) return toast.error("Selecione pelo menos uma permissão");
 
     try {
@@ -40,12 +48,13 @@ export function ApiKeysTab() {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
         environment: form.environment,
+        usageKind: form.usageKind,
         permissions: form.permissions,
         expiresAt: form.expiresAt || undefined,
         ipAllowlist: form.ipAllowlist.split(",").map((s) => s.trim()).filter(Boolean),
       });
       setOneTime(r.oneTimeToken);
-      setForm({ name: "", description: "", environment: "sandbox", permissions: ["modules:read"], expiresAt: "", ipAllowlist: "" });
+      setForm(EMPTY_FORM);
       toast.success("API Key criada");
     } catch (error) {
       toastFromApiError(error);
@@ -80,7 +89,7 @@ export function ApiKeysTab() {
             <Table>
               <TableHeader><TableRow>
                 <TableHead>Nome</TableHead><TableHead>Token</TableHead><TableHead>Ambiente</TableHead>
-                <TableHead>Permissões</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Ações</TableHead>
+                <TableHead>Quem usa</TableHead><TableHead>O que pode</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Ações</TableHead>
               </TableRow></TableHeader>
               <TableBody>
                 {keys.map((k) => (
@@ -91,7 +100,8 @@ export function ApiKeysTab() {
                     </TableCell>
                     <TableCell><code className="text-xs">{k.maskedToken}</code></TableCell>
                     <TableCell><Badge variant={k.environment === "production" ? "default" : "secondary"}>{k.environment}</Badge></TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{k.permissions.length}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{k.usageKind === "sistema" ? "Sistema" : "Assistente de IA"}</TableCell>
+                    <TableCell className="min-w-48 text-xs text-muted-foreground">{k.permissions.map((p) => PUBLIC_SCOPES[p]?.label ?? p).join(", ")}</TableCell>
                     <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : "Inativa"}</Badge></TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
@@ -118,11 +128,23 @@ export function ApiKeysTab() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Nova API Key</DialogTitle>
-            <DialogDescription>Configure uma chave para o endpoint público da Sofia. Novos escopos serão exibidos somente quando os respectivos endpoints forem publicados.</DialogDescription>
+            <DialogDescription>A chave deixa outro programa usar o DZ23 em seu nome. Marque só o que ele precisa.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <Labeled label="Nome da integração"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Labeled>
             <Labeled label="Descrição"><Textarea rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Labeled>
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">Quem vai usar esta chave?</legend>
+              <div className="grid gap-2">
+                {(Object.keys(USAGE) as ApiKeyUsageKind[]).map((kind) => (
+                  <label key={kind} className="flex min-h-6 items-start gap-2 text-sm">
+                    <input type="radio" name="quem-usa-a-chave" className="mt-1" checked={form.usageKind === kind} onChange={() => setForm({ ...form, usageKind: kind })} />
+                    <span>{USAGE[kind].name}<span className="block text-xs text-muted-foreground">{USAGE[kind].detail}</span></span>
+                  </label>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">Depois de criada, a chave não muda de tipo. Para trocar, crie outra.</p>
+            </fieldset>
             <div className="grid grid-cols-2 gap-3">
               <Labeled label="Ambiente">
                 <Select value={form.environment} onValueChange={(v: DeveloperEnvironment) => setForm({ ...form, environment: v })}>
@@ -139,10 +161,10 @@ export function ApiKeysTab() {
               <Input value={form.ipAllowlist} onChange={(e) => setForm({ ...form, ipAllowlist: e.target.value })} placeholder="0.0.0.0/0" />
             </Labeled>
             <div>
-              <Label className="mb-2 block">Permissões</Label>
+              <Label className="mb-2 block">O que ela pode fazer</Label>
               <div className="grid grid-cols-2 gap-2">
                 {ALL_PERMISSIONS.map((p) => (
-                  <label key={p} className="flex items-center gap-2 text-xs">
+                  <label key={p} className="flex min-h-6 items-center gap-2 text-xs">
                     <Checkbox
                       checked={form.permissions.includes(p)}
                       onCheckedChange={(c) =>
@@ -152,7 +174,7 @@ export function ApiKeysTab() {
                         }))
                       }
                     />
-                    <code>{p}</code>
+                    {PUBLIC_SCOPES[p].label}
                   </label>
                 ))}
               </div>
