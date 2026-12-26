@@ -18,7 +18,7 @@ import type { MetricDefinition } from '../../../../../shared/src/report-metric.t
 const COMPANY = 'Relatório da empresa ativa; outras empresas do grupo ficam de fora.';
 const PEND_93 = 'Definição gerencial escolhida para este indicador; o seu contador pode usar outra.';
 const FULL_VIEW_FINANCE = 'Só aparece para quem vê os títulos da empresa inteira (sem "só os seus" e sem centro de custo ou conta restritos); senão sai vazio, com o motivo.';
-const SETTLEMENTS = 'Baixas do período = baixas (não estornadas) com data de pagamento no período; a baixa estornada não entra, mesmo que o estorno seja depois do período.';
+const SETTLEMENTS = 'Baixas do período = baixas com data de pagamento no período e não estornadas até o fim dele. O estorno posterior não muda este período: desconta a baixa, com os dias dela, no período em que aconteceu.';
 const CASH_ONLY = 'Só contam as baixas em que houve dinheiro de fato (recebimento ou pagamento). Devolução, retenção na nota e outras baixas sem dinheiro ficam fora.';
 const ADVANCE = 'Baixa com data de pagamento antes da emissão do título (adiantamento) fica fora da média (dias negativos são recusados) e aparece na conferência.';
 const EMISSION = 'Emissão do título = data de competência do documento financeiro.';

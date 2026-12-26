@@ -16,6 +16,7 @@ import {
   finTransfers,
 } from './ledger.schema.js';
 import {
+  assertLateFactAmount,
   FINANCE_LEDGER_ERRORS,
   FinanceLedgerError,
   competenceRange,
@@ -647,6 +648,7 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
   }
 
   async insertLateFact(tx: DatabaseTransaction, scope: FinanceScope, fact: NewLateFact): Promise<void> {
+    assertLateFactAmount(fact);
     await guarded(() => tx.execute(sql`INSERT INTO public.fin_late_facts
         (id, tenant_id, company_id, kind, source, subject_kind, subject_id, document_id, fact_date, posted_on, direction, amount_cents, owner_id, created_by)
       VALUES (${lateFactId(scope, fact)}::uuid, ${scope.tenantId}, ${scope.companyId}, ${fact.kind ?? 'fato_atrasado'}, ${fact.source}, ${fact.subjectKind}, ${fact.subjectId}::uuid,

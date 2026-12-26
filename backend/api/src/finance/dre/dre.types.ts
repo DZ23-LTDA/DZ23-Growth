@@ -108,7 +108,7 @@ export interface DreReport {
 }
 
 /** Soma do razão por (categoria, mês), na base e no período pedidos, só do que a pessoa enxerga. */
-export interface DreAggregateRow { categoryId: string; month: string; amountCents: number }
+export interface DreAggregateRow { categoryId: string; month: string; amountCents: number; /** O grupo que valia no mês (R-DIN-05); sem ele, o atual da categoria. */ dreGroup?: DreGroup }
 
 export interface DreCategoryInfo { id: string; name: string; kind: 'receita' | 'despesa'; dreGroup: DreGroup }
 

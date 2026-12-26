@@ -12,12 +12,14 @@ import type { DatabaseTransaction } from '../../database/connection/client.js';
  * Tabelas: `fin_documents` (direção, situação, competência = emissão do título), `fin_installments` (vencimento, valor,
  * situação) e `fin_settlements` (baixas e estornos, só-inserção). As regras de soma (o que é "aberto vencido", o que é "baixa
  * do período") estão escritas no catálogo (`catalog/metrics/indicadores.metrics.ts`) e são as mesmas aqui:
- *   - baixa válida = `kind = 'baixa'` SEM estorno (`reversal_of` apontando para ela); na posição, só o estorno até o dia;
+ *   - baixa válida = `kind = 'baixa'` SEM estorno (`reversal_of` apontando para ela) até o fim do período ou até o dia da posição;
+ *   - R27 DIN-1: o estorno, no período, de uma baixa de ANTES dele entra negativo, com os dias dela. O mês fechado não muda; a diferença entra
+ *     no mês do estorno, como no dinheiro. A média com valores negativos é a `netWeightedAverageDays`;
  *   - PMR e PMP: só a baixa com dinheiro, isto é, com conta (R-F6-84 b). Devolução e retenção quitam sem conta (o banco garante:
  *     `fin_settlements_cash_account_check`) e ficam fora da média e da conferência; na inadimplência elas quitam normalmente;
  *   - parcela fora: cancelada ou renegociada; título cancelado fora (situação de hoje);
  *   - dias = data do pagamento − competência do título (inteiro do Postgres). Dia negativo (baixa antes da emissão,
- *     adiantamento) NÃO vai para a média: o `weightedAverageDays` recusa dias negativos (FIX-F6-W1); vem à parte.
+ *     adiantamento) NÃO vai para a média: a média recusa dias negativos (FIX-F6-W1); vem à parte.
  * O acesso (quem vê os títulos da empresa inteira) é decidido no relatório ANTES de chamar este leitor.
  */
 
@@ -53,6 +55,8 @@ export interface KpisSettlementsFacts {
   /** Baixas válidas do período pagas ANTES da emissão do título (adiantamento): fora da média. */
   advanceCents: number;
   advanceCount: number;
+  /** Baixas de antes do período estornadas nele (já descontadas dos valores acima). */
+  earlierReversals?: number;
   /** Σ direta do principal das baixas válidas com dinheiro do período (conferência: = Σ byDays + adiantamentos). */
   totalCents: number;
 }
@@ -82,11 +86,10 @@ function safeInt(value: unknown, label: string): number {
 
 const rowsOf = (result: { rows: unknown[] }) => result.rows as Array<Record<string, unknown>>;
 
-/** A baixa `s` não tem estorno (até o dia `until`, quando informado). */
-function notReversed(until: BusinessDate | null) {
-  const limit = until === null ? sql`` : sql` AND r.paid_on <= ${until}::date`;
+/** A baixa `s` não tem estorno até o dia `until`. */
+function notReversed(until: BusinessDate) {
   return sql`NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r
-    WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id${limit})`;
+    WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id AND r.paid_on <= ${until}::date)`;
 }
 
 /** Duas leituras: por dias (a base da média) e a soma direta, que confere a primeira. */
@@ -94,23 +97,31 @@ async function readSettlements(tx: DatabaseTransaction, query: Omit<KpisSettleme
   assertDate(query.from, 'from');
   assertDate(query.to, 'to');
   const base = sql`
-      FROM public.fin_settlements AS s
+      FROM (SELECT s.tenant_id, s.company_id, s.installment_id, s.bank_account_id, s.paid_on, s.principal_cents
+              FROM public.fin_settlements AS s
+             WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'baixa'
+               AND s.paid_on >= ${query.from}::date AND s.paid_on <= ${query.to}::date AND ${notReversed(query.to)}
+            UNION ALL
+            SELECT s.tenant_id, s.company_id, s.installment_id, s.bank_account_id, s.paid_on, -s.principal_cents
+              FROM public.fin_settlements AS u
+              JOIN public.fin_settlements AS s ON s.tenant_id = u.tenant_id AND s.company_id = u.company_id AND s.id = u.reversal_of
+             WHERE u.tenant_id = ${query.tenantId} AND u.company_id = ${query.companyId} AND u.kind = 'estorno'
+               AND u.paid_on >= ${query.from}::date AND u.paid_on <= ${query.to}::date AND s.paid_on < ${query.from}::date) AS s
       JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
       JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
-     WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'baixa'
-       AND d.direction IN (${sql.join(directions.map((direction) => sql`${direction}`), sql`, `)})
-       AND s.bank_account_id IS NOT NULL
-       AND s.paid_on >= ${query.from}::date AND s.paid_on <= ${query.to}::date
-       AND ${notReversed(null)}`;
+     WHERE d.direction IN (${sql.join(directions.map((direction) => sql`${direction}`), sql`, `)})
+       AND s.bank_account_id IS NOT NULL`;
   const grouped = rowsOf(await tx.execute(sql`
       SELECT d.direction, (s.paid_on - d.competence_date)::text AS days, pg_catalog.sum(s.principal_cents)::bigint::text AS cents
         ${base} AND s.paid_on >= d.competence_date
        GROUP BY d.direction, (s.paid_on - d.competence_date)
+      HAVING pg_catalog.sum(s.principal_cents) <> 0
        ORDER BY d.direction, (s.paid_on - d.competence_date)`));
   const totals = rowsOf(await tx.execute(sql`
       SELECT d.direction, pg_catalog.sum(s.principal_cents)::bigint::text AS total_cents,
              COALESCE(pg_catalog.sum(s.principal_cents) FILTER (WHERE s.paid_on < d.competence_date), 0)::bigint::text AS advance_cents,
-             pg_catalog.count(*) FILTER (WHERE s.paid_on < d.competence_date)::text AS advance_count
+             pg_catalog.count(*) FILTER (WHERE s.paid_on < d.competence_date AND s.principal_cents > 0)::text AS advance_count,
+             pg_catalog.count(*) FILTER (WHERE s.principal_cents < 0)::text AS earlier_reversals
         ${base}
        GROUP BY d.direction`));
   const factsOf = (direction: KpisDirection): KpisSettlementsFacts => {
@@ -119,6 +130,7 @@ async function readSettlements(tx: DatabaseTransaction, query: Omit<KpisSettleme
       byDays: grouped.filter((row) => row.direction === direction).map((row) => ({ days: safeInt(row.days, 'days'), valueCents: safeInt(row.cents, 'settled_cents') })),
       advanceCents: safeInt(total?.advance_cents ?? '0', 'advance_cents'),
       advanceCount: safeInt(total?.advance_count ?? '0', 'advance_count'),
+      earlierReversals: safeInt(total?.earlier_reversals ?? '0', 'earlier_reversals'),
       totalCents: safeInt(total?.total_cents ?? '0', 'total_cents'),
     };
   };

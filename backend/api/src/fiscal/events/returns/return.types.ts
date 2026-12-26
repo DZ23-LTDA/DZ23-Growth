@@ -194,7 +194,7 @@ export interface FiscalReturnBackend<Tx = unknown> {
  */
 export interface FinanceReturnPort<Tx = unknown> {
   recordReturn(tx: Tx, scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string }):
-    Promise<{ outcome: 'abatimento' | 'credito_cliente' | 'misto'; replayed: boolean }>;
+    Promise<{ outcome: 'abatimento' | 'credito_cliente' | 'misto' | 'sem_efeito'; replayed: boolean }>;
 }
 
 /** O que a linha do tempo da original mostra (devoluções e complementares, com a nota de cada pedido). */

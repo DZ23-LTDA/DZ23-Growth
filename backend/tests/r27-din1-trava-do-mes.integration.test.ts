@@ -28,7 +28,8 @@ const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const MIGRATION = '20261228000200_r27_trava_do_mes.sql';
-const NEXT_MIGRATION = '20261228000210_r27_devolucao_cancelada.sql';
+/** As que vieram depois e dependem dela, na ordem. */
+const NEXT_MIGRATIONS = ['20261228000210_r27_devolucao_cancelada.sql', '20261228000220_r27_vigencia_do_grupo_do_dre.sql'];
 const auditRequest = { id: 'req-din1-trava', ip: '127.0.0.1', headers: {} } as unknown as FastifyRequest;
 const PERSON: FinanceActor = { actorId: 'pessoa-1', access: { isOwner: true } as never, via: 'api' };
 const SYSTEM: FinanceActor = { actorId: 'sistema:cobranca', access: 'system', via: 'cobranca' };
@@ -155,6 +156,7 @@ describeWithDatabase('R27 DIN-1: trava do mês no financeiro', () => {
       ['saldo de abertura alterado', 'UPDATE fin_bank_accounts SET opening_balance_cents = 501 WHERE id = $1', [account]],
       ['caixa da loja', posSql, [randomUUID(), ...s, `pos-${randomUUID()}`, '2025-12-31T23:00:00Z']],
       ['caixa da loja: valor', 'UPDATE pos_finance_ledger_entries SET amount = 11 WHERE id = $1', [pos]],
+      ['caixa da loja: autor', "UPDATE pos_finance_ledger_entries SET created_by = 'outra-pessoa' WHERE id = $1", [pos]],
       ['caixa da loja: apagar', 'DELETE FROM pos_finance_ledger_entries WHERE id = $1', [pos]],
     ];
     for (const [name, text, values] of attempts) {
@@ -345,20 +347,20 @@ describeWithDatabase('R27 DIN-1: trava do mês no financeiro', () => {
       await admin.query('SAVEPOINT cheia');
       await expect(admin.query(read(`down/${MIGRATION}`))).rejects.toThrow(/DOWN_COM_DADOS/u);
       await admin.query('ROLLBACK TO SAVEPOINT cheia');
-      for (const table of ['fin_late_facts', 'fin_period_lock_events', 'fin_period_locks']) {
+      for (const table of ['fin_category_closed_groups', 'fin_late_facts', 'fin_period_lock_events', 'fin_period_locks']) {
         await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
         await admin.query(`DELETE FROM public.${table}`);
         await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
       }
       const [full, cents] = [await structure(), await money()];
-      // Na ordem inversa: antes volta a migração seguinte, que amplia a mesma tabela.
-      await admin.query(read(`down/${NEXT_MIGRATION}`));
+      // Na ordem inversa: antes voltam as migrações seguintes, que mexem nas mesmas tabelas.
+      for (const name of [...NEXT_MIGRATIONS].reverse()) await admin.query(read(`down/${name}`));
       await admin.query(read(`down/${MIGRATION}`));
       const down = await structure();
       expect(down.length).toBeLessThan(full.length);
       expect(JSON.stringify(down)).not.toContain('fin_period');
       await admin.query(read(MIGRATION));
-      await admin.query(read(NEXT_MIGRATION));
+      for (const name of NEXT_MIGRATIONS) await admin.query(read(name));
       expect(await structure()).toEqual(full);
       expect(await money()).toEqual(cents);
     } finally {

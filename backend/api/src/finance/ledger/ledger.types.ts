@@ -529,6 +529,10 @@ export type NewLateFact = {
   kind?: LateFactKind; source: string; subjectKind: LateFactSubject; subjectId: string; documentId: string | null; factDate: string; postedOn: string | null;
   direction: FinanceDirection | null; amountCents: number; ownerId: string; createdBy: string;
 };
+/** Pendência sempre tem valor a conferir: zero, negativo ou fração é erro de quem chamou (o banco também recusa). */
+export function assertLateFactAmount(fact: NewLateFact): void {
+  if (!Number.isSafeInteger(fact.amountCents) || fact.amountCents < 1) throw new FinanceLedgerError('FINANCE_LEDGER_INVALID', 'A pendência precisa de um valor maior que zero, em centavos.');
+}
 
 // ---- Conferências puras (memória e Postgres usam as mesmas) ---------------------------------------
 

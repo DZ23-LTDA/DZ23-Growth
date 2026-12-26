@@ -276,7 +276,10 @@ describeWithDatabase('R27 DIN-1: nota de devolução cancelada desfaz o efeito n
     await cancel(scope, note);
     expect((await credit(scope, note.id)).status).toBe('ativo');
     expect(await pending(scope)).toEqual([{ kind: 'estorno_pendente', direction: 'pagar', cents: 20_000, owner_id: 'dona-da-venda', status: 'aberta', posted: null, fact: '2026-01-08' }]);
-    expect(await inCompany(scope, (tx) => contract.cancellations.plan(tx, scope, note.id))).toEqual({ reversedCents: 0, cancelledCreditCents: 20_000, usedCreditCents: 0, blockedCents: 0 });
+    // A prévia decide como a gravação: preso em outra operação = vira pendência. E não grava nada.
+    const before = await counts(scope);
+    expect(await inCompany(scope, (tx) => contract.cancellations.plan(tx, scope, note.id))).toEqual({ reversedCents: 0, cancelledCreditCents: 0, usedCreditCents: 0, blockedCents: 20_000 });
+    expect(await counts(scope)).toEqual(before);
     await raw([['DELETE FROM fin_payment_batch_items WHERE batch_id = $1', [batch]], ['DELETE FROM fin_payment_batches WHERE id = $1', [batch]]]);
     await cancel(scope, note);
     expect((await credit(scope, note.id)).status).toBe('cancelado');

@@ -19,7 +19,7 @@ function fake(count: number, each = totals({ reversedCents: 7_001, usedCreditCen
   const left = new Map(Array.from({ length: count }, (_unused, index) => [uuid(index + 1), each]));
   const calls: string[] = [];
   const backend: CancelledReturnsBackend = {
-    notes: async () => [...Array(count).keys()].map((index) => note(index + 1)),
+    notes: async (_tx, _scope, { after, limit }) => { const from = after === null ? 0 : Number(after.slice(-12)); return [...Array(count).keys()].map((index) => note(index + 1)).slice(from, from + limit); },
     transaction: (_scope, work) => work('tx'),
     auditTransaction: () => undefined,
     cancellations: {

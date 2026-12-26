@@ -17,7 +17,8 @@ const MONTH_OPTIONS = 12;
 
 export interface FinancePeriodBackend<Tx = unknown> {
   readonly repository: FinancePeriodRepository<Tx>;
-  transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** `actorId`: quem grava, posto na sessão da transação; o banco só aceita fechar ou reabrir em nome dele. */
+  transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>, actorId?: string): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
 }
@@ -77,7 +78,7 @@ export class FinancePeriodService<Tx = unknown> {
         before: { closedThrough: event.fromThrough }, after: { closedThrough: event.toThrough, reason, ...preview.summary },
         scope: { tenantId: scope.tenantId, companyId: scope.companyId } }, this.backend.auditTransaction(tx));
       return { event, replayed: false };
-    });
+    }, context.actorId);
   }
 
   lateFacts(scope: FinanceScope, views: LateFactViews, filter: LateFactFilter): Promise<{ items: LateFact[]; total: number }> {
@@ -96,7 +97,7 @@ export class FinancePeriodService<Tx = unknown> {
         before: { status: before.status }, after: { status: 'resolvida', note, factDate: before.factDate, postedOn: before.postedOn, amountCents: before.amountCents },
         scope: { tenantId: scope.tenantId, companyId: scope.companyId } }, this.backend.auditTransaction(tx));
       return (await this.backend.repository.findLateFact(tx, scope, views, id))!;
-    });
+    }, context.actorId);
   }
 
   private async previewIn(tx: Tx, scope: FinanceScope, action: PeriodAction, to: string | null): Promise<PeriodPreview> {
@@ -125,5 +126,6 @@ function nextMonthEndOf(end: string): string {
 }
 
 export function postgresFinancePeriodBackend(database: DatabaseService): FinancePeriodBackend<DatabaseTransaction> {
-  return { repository: new DrizzleFinancePeriodRepository(), transaction: (scope, work) => database.withTenantScope(scope, work), auditTransaction: (tx) => tx };
+  return { repository: new DrizzleFinancePeriodRepository(), transaction: (scope, work, actorId) => database.withTenantScope({ ...scope, ...(actorId === undefined ? {} : { actorId }) }, work),
+    auditTransaction: (tx) => tx };
 }

@@ -41,6 +41,7 @@ function harness() {
   const calculations = new Map<string, unknown>();
   const service = new SettlementLinkService({
     fiscal: store.fiscal, links: store.links, finance: fx.withholding,
+    returns: { undoReturn: async () => ({ reversedCents: 0, cancelledCreditCents: 0, usedCreditCents: 0, blockedCents: 0 }) },
     calculations: { get: async (_tx, _scope, id) => (calculations.has(id) ? { result: calculations.get(id) } : null) },
   });
   const accounting = withSettlementEffects(noopRecorder, service);

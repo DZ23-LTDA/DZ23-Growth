@@ -217,7 +217,8 @@ export interface SettlementLinkServiceDeps<Tx> {
   links: SettlementLinkRepository<Tx>;
   finance: SettlementFinancePort<Tx>;
   calculations: FiscalCalculationReader<Tx>;
-  returns?: ReturnCancellationPort<Tx>;
+  /** Obrigatório: sem ele, o cancelamento da nota de devolução diria que deu certo sem desfazer nada. */
+  returns: ReturnCancellationPort<Tx>;
   /** Fuso do estabelecimento, para o dia do cancelamento ser o mesmo do evento contábil. */
   timeZones?: EstablishmentTimeZoneReader<Tx>;
   /** Início do split com ato oficial (K1). Padrão: nenhum ato capturado (`pendente_norma`). */
@@ -231,7 +232,9 @@ export type SettlementOutcome =
 const CANCEL_REASON = 'Nota fiscal cancelada (protocolo do evento de cancelamento).';
 
 export class SettlementLinkService<Tx = unknown> {
-  constructor(private readonly deps: SettlementLinkServiceDeps<Tx>) {}
+  constructor(private readonly deps: SettlementLinkServiceDeps<Tx>) {
+    if (typeof (deps.returns as Partial<ReturnCancellationPort<Tx>> | undefined)?.undoReturn !== 'function') throw new Error('FISCAL_RETURN_CANCELLATION_NOT_CONFIGURED');
+  }
 
   /** A nota passou a `autorizada`: retenções na F3 e o vínculo. Repetir o fato não retém de novo (idempotência da F3). */
   async onAuthorized(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact): Promise<SettlementOutcome> {
@@ -281,7 +284,7 @@ export class SettlementLinkService<Tx = unknown> {
     const happenedOn = async () => (typeof fact.cancelledAt === 'string' && this.deps.timeZones
       ? { happenedOn: dateOfInstant(fact.cancelledAt, await this.deps.timeZones.of(tx, scope, fact.establishmentId), 'Registro do cancelamento') } : {});
     if (fact.purpose === 'devolucao' && fact.referencedDocumentId !== null && this.hasFinancialEffect(fact)) {
-      await this.deps.returns?.undoReturn(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), originalDocumentId: fact.referencedDocumentId.toLowerCase(),
+      await this.deps.returns.undoReturn(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), originalDocumentId: fact.referencedDocumentId.toLowerCase(),
         cancelledBy: actor?.actorKind === 'pessoa' || actor?.actorKind === 'user' ? actor.actorId : null, ...await happenedOn() });
       return { withholding: 'ignorada', links: 0 };
     }

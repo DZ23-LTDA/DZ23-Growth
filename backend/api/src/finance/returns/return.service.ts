@@ -27,11 +27,11 @@ import type { FinanceSetupRepository } from '../setup/setup.repository.js';
  *    `outcome = 'misto'` quando há as duas partes.
  *
  * Idempotente pela nota de devolução (`deterministicUuid('dz23:fin-return:v1', [inquilino, empresa, nota])`): repetir
- * devolve `replayed: true` e não lança de novo. Nenhuma linha de caixa.
+ * devolve `replayed: true` e não lança de novo. Nota de devolução já cancelada não tem efeito (`sem_efeito`). Nenhuma linha de caixa.
  */
 export const RETURN_ID_INFO = 'dz23:fin-return:v1';
 
-export type ReturnOutcome = 'abatimento' | 'credito_cliente' | 'misto';
+export type ReturnOutcome = 'abatimento' | 'credito_cliente' | 'misto' | 'sem_efeito';
 
 export interface FinanceReturnInput {
   fiscalDocumentId: string;
@@ -81,6 +81,8 @@ export class FinanceReturnService<Tx = unknown> {
     const prior = (await this.deps.repository.listSettlementsBySource(tx, scope, 'devolucao', ref)).filter((row) => row.kind === 'baixa');
     const priorCredit = await this.deps.repository.findDocumentsByOrigin(tx, scope, ['nota_fiscal'], ref);
     if (prior.length > 0 || priorCredit.length > 0) return { outcome: outcomeOf(prior.length > 0, priorCredit.length > 0), replayed: true };
+
+    if (await this.deps.ledger.fiscalDocumentCancelled(tx, scope, ref)) return { outcome: 'sem_efeito', replayed: false };
 
     // 1. Abatimento nas parcelas abertas dos títulos a receber ATIVOS da venda original.
     const aggregates: DocumentAggregate[] = [];

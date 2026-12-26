@@ -24,8 +24,11 @@ export type CancelledReturnsPreview = { items: CancelledReturn[]; totals: Return
 
 export interface CancelledReturnsBackend<Tx = unknown> {
   readonly cancellations: Pick<FinanceReturnCancellationService<Tx>, 'plan' | 'undoReturn' | 'lock'>;
-  /** Notas de devolução canceladas, com efeito financeiro no ambiente delas e algum título ou abatimento, da mais antiga para a mais nova. */
-  notes(tx: Tx, scope: FinanceScope): Promise<CancelledReturnNote[]>;
+  /**
+   * Notas de devolução canceladas, com efeito financeiro no ambiente delas e algo que ainda possa ser desfeito, da mais antiga para a mais nova.
+   * Uma página por vez: `after` = a última nota já lida.
+   */
+  notes(tx: Tx, scope: FinanceScope, page: { after: string | null; limit: number }): Promise<CancelledReturnNote[]>;
   transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
 }
@@ -85,12 +88,17 @@ export class CancelledReturnsService<Tx = unknown> {
   private async previewIn(tx: Tx, scope: FinanceScope): Promise<CancelledReturnsPreview> {
     const items: CancelledReturn[] = [];
     let more = false;
-    for (const note of await this.backend.notes(tx, scope)) {
-      const totals = await this.backend.cancellations.plan(tx, scope, note.fiscalDocumentId);
-      if (TOTAL_KEYS.every((key) => totals[key] === 0)) continue;
-      if (items.length === CANCELLED_RETURNS_BATCH) { more = true; break; }
-      items.push({ ...note, totals });
-    }
+    let after: string | null = null;
+    do {
+      const page: CancelledReturnNote[] = await this.backend.notes(tx, scope, { after, limit: CANCELLED_RETURNS_BATCH });
+      after = page.length === CANCELLED_RETURNS_BATCH ? page.at(-1)!.fiscalDocumentId : null;
+      for (const note of page) {
+        const totals = await this.backend.cancellations.plan(tx, scope, note.fiscalDocumentId);
+        if (TOTAL_KEYS.every((key) => totals[key] === 0)) continue;
+        if (items.length === CANCELLED_RETURNS_BATCH) { more = true; break; }
+        items.push({ ...note, totals });
+      }
+    } while (after !== null && !more);
     return { items, totals: sumTotals(items.map((item) => item.totals)), more, previewHash: hashOf(scope, items) };
   }
 }
@@ -106,7 +114,7 @@ export function postgresCancelledReturnsBackend(database: DatabaseService, cance
     cancellations,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
-    async notes(tx, scope) {
+    async notes(tx, scope, page) {
       const environments = sql.join(financialEffectEnvironments().map((environment) => sql`${environment}`), sql`, `);
       const result = await tx.execute(sql`
         SELECT f.id::text AS id, f.referenced_document_id::text AS original_id, f.number, f.series, f.document_cents, f.establishment_id::text AS establishment_id, f.cancelled_at
@@ -114,11 +122,20 @@ export function postgresCancelledReturnsBackend(database: DatabaseService, cance
          WHERE f.tenant_id = ${scope.tenantId}::uuid AND f.company_id = ${scope.companyId}::uuid AND f.model_version = 2 AND f.purpose = 'devolucao'
            AND f.canonical_status = 'cancelada' AND f.referenced_document_id IS NOT NULL AND f.environment IN (${environments})
            AND (EXISTS (SELECT 1 FROM public.fin_documents AS d WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.origin = 'nota_fiscal'
-                          AND d.direction = 'pagar' AND d.origin_ref = f.id::text AND d.status <> 'cancelado')
+                          AND d.direction = 'pagar' AND d.origin_ref = f.id::text AND d.status <> 'cancelado'
+                          AND EXISTS (SELECT 1 FROM public.fin_installments AS i WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+                            AND (i.status IN ('aberta', 'parcial', 'renegociada')
+                              OR EXISTS (SELECT 1 FROM public.fin_settlements AS p WHERE p.tenant_id = i.tenant_id AND p.company_id = i.company_id AND p.installment_id = i.id
+                                   AND p.kind = 'baixa' AND p.source NOT IN ('devolucao', 'renegociacao')
+                                   AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS v WHERE v.tenant_id = p.tenant_id AND v.company_id = p.company_id AND v.reversal_of = p.id)
+                                   AND NOT EXISTS (SELECT 1 FROM public.fin_late_facts AS l WHERE l.tenant_id = p.tenant_id AND l.company_id = p.company_id
+                                     AND l.kind = 'credito_usado' AND l.subject_kind = 'baixa' AND l.subject_id = p.id)))))
              OR EXISTS (SELECT 1 FROM public.fin_settlements AS s WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.source = 'devolucao'
                           AND s.source_ref = f.id::text AND s.kind = 'baixa'
                           AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS u WHERE u.tenant_id = s.tenant_id AND u.company_id = s.company_id AND u.reversal_of = s.id)))
-         ORDER BY f.cancelled_at NULLS FIRST, f.id`);
+           AND (${page.after}::uuid IS NULL OR (COALESCE(f.cancelled_at, '-infinity'), f.id) > (SELECT COALESCE(a.cancelled_at, '-infinity'), a.id FROM public.fiscal_documents AS a
+                 WHERE a.tenant_id = f.tenant_id AND a.company_id = f.company_id AND a.id = ${page.after}::uuid))
+         ORDER BY COALESCE(f.cancelled_at, '-infinity'), f.id LIMIT ${page.limit}`);
       const zones = new Map<string, string>();
       const notes: CancelledReturnNote[] = [];
       for (const row of result.rows as NoteRow[]) {

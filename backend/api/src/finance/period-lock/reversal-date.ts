@@ -40,3 +40,21 @@ export function reversalPosting(input: ReversalDateInput): ReversalPosting {
 }
 
 export const reversalDate = (input: ReversalDateInput): string => reversalPosting(input).date;
+
+/**
+ * R-DIN-06 e R-DIN-07: a data em que sai um valor que nunca foi pago (parcela cancelada, nota de venda cancelada). O financeiro e o evento
+ * contábil usam ESTA função, para o mesmo número estar no mesmo mês nos dois. Não validada por contador (PEND-255); trocar é mudar
+ * `CANCELLATION_DATE_RULE`:
+ * - `mes_proprio_se_aberto` (vale hoje): com o mês do original aberto, corrige o próprio mês; fechado, entra no dia aberto;
+ * - `dia_em_que_acontece`: sempre no dia em que se cancela, como o estorno de uma baixa.
+ */
+export const CANCELLATION_DATE_RULES = ['mes_proprio_se_aberto', 'dia_em_que_acontece'] as const;
+export type CancellationDateRule = (typeof CANCELLATION_DATE_RULES)[number];
+export const CANCELLATION_DATE_RULE: CancellationDateRule = 'mes_proprio_se_aberto';
+
+export function cancellationDate(input: { originalDate: string; today: string; closedThrough: string | null; rule?: CancellationDateRule }): string {
+  const closed = input.closedThrough !== null && input.originalDate <= input.closedThrough;
+  if ((input.rule ?? CANCELLATION_DATE_RULE) === 'mes_proprio_se_aberto' && !closed) return input.originalDate;
+  const day = openDay(input.today, input.closedThrough);
+  return day > input.originalDate ? day : input.originalDate;
+}

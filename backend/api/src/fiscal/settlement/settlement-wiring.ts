@@ -13,7 +13,7 @@ import { SettlementLinkConsumer, SettlementLinkService } from './settlement-link
 import type { FiscalCalculationReader } from '../../accounting-events/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerAuditWriter } from '../../finance/ledger/ledger.service.js';
-import type { ReversalDateRule } from '../../finance/period-lock/index.js';
+import type { CancellationDateRule, ReversalDateRule } from '../../finance/period-lock/index.js';
 import type { FiscalTitleResolver } from '../../finance/returns/return.service.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 
@@ -25,10 +25,10 @@ import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-work
 export function postgresFiscalFinanceContract(options: {
   audit: FinanceLedgerAuditWriter<DatabaseTransaction>; calculations: FiscalCalculationReader<DatabaseTransaction>;
   /** Só os testes trocam: relógio, regra da data do estorno e os títulos da nota original. */
-  now?: () => Date; reversalDateRule?: ReversalDateRule; titles?: FiscalTitleResolver<DatabaseTransaction>;
+  now?: () => Date; reversalDateRule?: ReversalDateRule; cancellationDateRule?: CancellationDateRule; titles?: FiscalTitleResolver<DatabaseTransaction>;
 }) {
   const ledger = new FinanceLedgerService({ ...postgresFinanceLedgerDeps({ audit: options.audit, ...(options.now ? { now: options.now } : {}) }),
-    ...(options.reversalDateRule ? { reversalDateRule: options.reversalDateRule } : {}) });
+    ...(options.reversalDateRule ? { reversalDateRule: options.reversalDateRule } : {}), ...(options.cancellationDateRule ? { cancellationDateRule: options.cancellationDateRule } : {}) });
   const repository = new DrizzleFinanceLedgerRepository();
   const withholding = new FinanceWithholdingService({ ledger, repository });
   const fiscal = new PostgresSettlementFiscalReader();

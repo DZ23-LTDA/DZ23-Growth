@@ -273,6 +273,8 @@ export interface LateFact {
   /** `credito_usado` e `estorno_pendente`: nota de devolução cancelada que o sistema não conseguiu desfazer por inteiro. */
   kind: "fato_atrasado" | "credito_usado" | "estorno_pendente";
   subjectKind: "titulo" | "baixa" | "transferencia" | "linha_extrato"; description: string | null; factDate: string; postedOn: string | null; amountCents: number;
+  /** Quem cuida do título; `sistema:…` quando o fato veio sem pessoa. */
+  ownerId: string;
 }
 export interface PeriodChange { closedThrough: string; previewHash: string; idempotencyKey: string; reason?: string }
 

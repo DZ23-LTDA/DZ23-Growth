@@ -22,7 +22,10 @@ import type { FiscalTitleResolver } from './return.service.js';
  * - Parcela renegociada, cancelada ou num pagamento em andamento: pendência `estorno_pendente`; o cancelamento da nota não trava.
  *
  * O dia de cada lançamento é o do cancelamento, pela regra única de `period-lock/reversal-date.ts`. O que falta fazer é sempre calculado
- * pelo estado atual dos títulos: repetir o aviso não lança de novo. `plan` só lê (é a prévia da rotina das já canceladas).
+ * pelo estado atual dos títulos: repetir o aviso não lança de novo. `plan` é a prévia da rotina das já canceladas: faz cada acerto num ponto de
+ * salvamento e o desfaz, para dizer o mesmo que a gravação (inclusive o que vira pendência). Nada dela fica gravado.
+ *
+ * Parcela que estava quitada e volta a ficar em aberto depois do vencimento passa a vencer no dia do estorno: até ali o cliente não devia nada.
  */
 export type ReturnCancellationInput = {
   fiscalDocumentId: string; originalDocumentId: string;
@@ -53,6 +56,9 @@ const RESOLVED = 'O valor foi desfeito pelo sistema depois do cancelamento da no
 /** A parcela não aceita o estorno agora: a pessoa resolve antes. */
 const BLOCKED = new Set(['INSTALLMENT_IN_PAYMENT_BATCH', 'INSTALLMENT_IN_SCHEDULED_PAYMENT', 'INSTALLMENT_STATUS_INVALID', 'INSTALLMENT_NOT_OPEN']);
 
+/** Desfaz o ponto de salvamento da prévia. */
+class PlanDone extends Error {}
+
 const noTotals = (): ReturnCancellationTotals => ({ reversedCents: 0, cancelledCreditCents: 0, usedCreditCents: 0, blockedCents: 0 });
 
 export class FinanceReturnCancellationService<Tx = unknown> {
@@ -62,11 +68,17 @@ export class FinanceReturnCancellationService<Tx = unknown> {
     this.actor = deps.actor ?? FISCAL_FINANCE_ACTOR;
   }
 
-  /** O que ainda falta desfazer desta nota (só leitura). Tudo zero = nada a fazer. */
+  /** O que ainda falta desfazer desta nota, com a mesma decisão da gravação; nada fica gravado. Tudo zero = nada a fazer. */
   async plan(tx: Tx, scope: FinanceScope, fiscalDocumentId: string): Promise<ReturnCancellationTotals> {
     const ref = this.reference(fiscalDocumentId);
     const totals = noTotals();
-    for (const step of await this.steps(tx, scope, ref, await this.titlesOf(tx, scope, ref))) addTo(totals, step, step.action === 'pendencia' && step.fact.kind === 'estorno_pendente');
+    for (const step of await this.steps(tx, scope, ref, await this.titlesOf(tx, scope, ref))) {
+      const blocked = step.action === 'pendencia' ? step.fact.kind === 'estorno_pendente' : !await this.tryStep(tx, async (inner) => {
+        await this.apply(inner, scope, step, ref, ref, undefined);
+        throw new PlanDone();
+      });
+      addTo(totals, step, blocked);
+    }
     return totals;
   }
 
@@ -94,18 +106,24 @@ export class FinanceReturnCancellationService<Tx = unknown> {
         continue;
       }
       const blockedFact = blockedOf(step);
-      let blocked = false;
-      try {
-        await this.deps.ledger.attempt(tx, (inner) => this.apply(inner, scope, step, ref, original, input.happenedOn));
-      } catch (error) {
-        if (!BLOCKED.has((error as { code?: string } | null)?.code ?? '')) throw error;
-        blocked = true;
-      }
+      const blocked = !await this.tryStep(tx, (inner) => this.apply(inner, scope, step, ref, original, input.happenedOn));
       if (blocked) await this.deps.ledger.openPending(tx, this.actor, scope, { ...blockedFact, direction: step.aggregate.document.direction, factDate, ownerId: owner });
       else await this.deps.ledger.resolvePending(tx, this.actor, scope, blockedFact, RESOLVED);
       addTo(totals, step, blocked);
     }
     return totals;
+  }
+
+  /** Roda o acerto num ponto de salvamento. `false` = a parcela não aceita agora (nada do acerto ficou). */
+  private async tryStep(tx: Tx, work: (inner: Tx) => Promise<void>): Promise<boolean> {
+    try {
+      await this.deps.ledger.attempt(tx, work);
+    } catch (error) {
+      if (error instanceof PlanDone) return true;
+      if (BLOCKED.has((error as { code?: string } | null)?.code ?? '')) return false;
+      throw error;
+    }
+    return true;
   }
 
   private async apply(tx: Tx, scope: FinanceScope, step: Exclude<Step, { action: 'pendencia' }>, ref: string, originalDocumentId: string, happenedOn: string | undefined): Promise<void> {
@@ -115,12 +133,16 @@ export class FinanceReturnCancellationService<Tx = unknown> {
       const { original } = step;
       const entries = (await repository.listEntries(tx, scope, { settlementId: original.id })).filter((entry) => entry.reversalOf === null);
       await ledger.ensureAccountingEvent(tx, scope, { ...returnAbatementDraft(step.aggregate.document, original, entries, ref, originalDocumentId), type: 'finance.settlement.created' });
-      await ledger.reverseNoCashSettlement(tx, this.actor, scope, { settlementId: original.id, reason: REASON, ...day,
+      const { settlement } = await ledger.reverseNoCashSettlement(tx, this.actor, scope, { settlementId: original.id, reason: REASON, ...day,
         event: (facts) => {
           const draft = returnAbatementDraft(facts.document, facts.reversal, facts.entries, ref, originalDocumentId);
           return buildAccountingEvent(scope, { ...draft, type: 'finance.settlement.reversed', occurredOn: facts.occurredOn, refs: { ...draft.refs, settlementId: original.id },
             reversalOf: accountingEventId(scope, 'finance', original.id), actor: { actorId: this.actor.actorId, actorKind: 'system' }, auditAction: 'finance.settlement.reverse' });
         } });
+      const installment = step.aggregate.installments.find((row) => row.id === original.installmentId);
+      if (installment?.status === 'paga' && installment.dueDate < settlement.paidOn) {
+        await ledger.reschedule(tx, this.actor, scope, { installmentId: installment.id, dueDate: settlement.paidOn, reason: 'O valor voltou a ficar em aberto com o cancelamento da nota de devolução.' });
+      }
       return;
     }
     if (step.action === 'cancelar') {

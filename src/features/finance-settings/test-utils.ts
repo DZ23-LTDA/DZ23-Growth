@@ -59,7 +59,7 @@ export interface FakeSettingsServer {
   approvals: ApprovalPolicies;
   legacy: LegacyReport;
   /** R27 DIN-1: fechamento do mês (outubro e novembro de 2026 já terminaram). */
-  period: { closedThrough: string | null; history: PeriodState["history"]; lateFacts: LateFact[]; cancelledReturns: CancelledReturnsPreview };
+  period: { closedThrough: string | null; history: PeriodState["history"]; lateFacts: LateFact[]; cancelledReturns: CancelledReturnsPreview; openLateFacts: number };
   company: { businessTimezone?: string };
   calls: Array<{ method: string; path: string; body?: unknown }>;
   overrides: Map<string, (body: unknown) => unknown>;
@@ -90,7 +90,7 @@ export function newFake(): FakeSettingsServer {
     },
     approvals: { policies: [{ minCents: 0, maxCents: 500_000, requiredApprovals: 1 }, { minCents: 500_001, maxCents: null, requiredApprovals: 2 }], isDefault: false, version: "v1" },
     legacy: { notMigratedCount: 0, items: [], generatedAt: null },
-    period: { closedThrough: null, history: [], lateFacts: [], cancelledReturns: noCancelledReturns() },
+    period: { closedThrough: null, history: [], lateFacts: [], cancelledReturns: noCancelledReturns(), openLateFacts: 0 },
     company: { businessTimezone: "America/Sao_Paulo" },
     calls: [],
     overrides: new Map(),
@@ -131,6 +131,7 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
       if (path === "/api/finance/period-lock") return ok(periodState(server));
       if (path === "/api/finance/cancelled-returns") return ok(server.period.cancelledReturns);
       if (path.startsWith("/api/finance/late-facts?")) return ok({ items: server.period.lateFacts, total: server.period.lateFacts.length });
+      if (path === "/api/users") return ok({ items: [{ id: "usuario-2", email: "ana@example.test", name: "Ana Gestora" }] });
       if (path === "/api/legacy-migration-report") return ok(server.legacy);
       throw new Error(`chamada inesperada: GET ${path}`);
     },
@@ -167,7 +168,7 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
         server.period.cancelledReturns = noCancelledReturns();
         return ok({ notes: items.length, totals });
       }
-      if (path === "/api/finance/period-lock/preview") return ok({ preview: { previewHash: "a".repeat(64), summary: { entries: 3, cashInCents: 100_001, cashOutCents: 50, openLateFacts: 0, pendingStatementLines: 2 } } });
+      if (path === "/api/finance/period-lock/preview") return ok({ preview: { previewHash: "a".repeat(64), summary: { entries: 3, cashInCents: 100_001, cashOutCents: 50, openLateFacts: server.period.openLateFacts, pendingStatementLines: 2 } } });
       if (path === "/api/finance/period-lock/close" || path === "/api/finance/period-lock/reopen") {
         const input = body as { closedThrough: string; reason?: string };
         const event = { id: `e${server.period.history.length}`, action: path.endsWith("close") ? "fechar" as const : "reabrir" as const, toThrough: input.closedThrough, reason: input.reason ?? null, createdAt: "2026-12-01T12:00:00.000Z" };

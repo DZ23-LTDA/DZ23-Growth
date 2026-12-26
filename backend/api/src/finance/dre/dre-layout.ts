@@ -214,10 +214,11 @@ export function buildDreReport(input: BuildDreReportInput): DreReport {
     const id = lower(row.categoryId);
     const category = categories.get(id);
     accumulate(byCategory, id, row.month, row.amountCents);
-    const result = category ? isResultGroup(category.dreGroup) : false;
+    const group = row.dreGroup ?? category?.dreGroup;
+    const result = group !== undefined && isResultGroup(group);
     const isPlaced = placed.has(id);
-    if (category && !isPlaced) accumulate(byGroup, category.dreGroup, row.month, row.amountCents);
-    if (category && (isPlaced || covered.has(category.dreGroup))) {
+    if (group !== undefined && !isPlaced) accumulate(byGroup, group, row.month, row.amountCents);
+    if (group !== undefined && (isPlaced || covered.has(group))) {
       if (result) classifiedResult.push(row.amountCents);
       continue;
     }

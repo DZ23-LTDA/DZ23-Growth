@@ -82,3 +82,20 @@ export function weightedAverageDays(items: ReadonlyArray<{ valueCents: number; d
   if (total === 0n) return null;
   return toSafeNumber(divideRoundHalfEven(weighted, total), 'days');
 }
+
+/**
+ * A mesma média com estornos: um valor negativo desfaz uma baixa de antes do período, com os dias dela. Quando os estornos passam das baixas
+ * (peso total ou soma ponderada que não é de um prazo), não há média que faça sentido → `null`.
+ */
+export function netWeightedAverageDays(items: ReadonlyArray<{ valueCents: number; days: number }>): number | null {
+  let weighted = 0n;
+  let total = 0n;
+  for (const [index, item] of items.entries()) {
+    const value = safeInteger(item.valueCents, `items[${index}].valueCents`);
+    if (!Number.isSafeInteger(item.days) || item.days < 0) throw new MoneyError('DAYS_INVALID', `items[${index}].days`);
+    weighted += value * BigInt(item.days);
+    total += value;
+  }
+  if (total <= 0n || weighted < 0n) return null;
+  return toSafeNumber(divideRoundHalfEven(weighted, total), 'days');
+}

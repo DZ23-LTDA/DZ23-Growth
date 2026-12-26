@@ -15,10 +15,10 @@ import { splitInstallments, sumCents } from '../../../../shared/src/money.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { MONEY_ROUNDING_RULE_VERSION } from '../../../../shared/src/rounding.js';
 
-import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, linesFromLedgerEntries, PostgresAccountingEventRepository }
+import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, fiscalAccountingFactId, linesFromLedgerEntries, PostgresAccountingEventRepository }
   from '../../accounting-events/index.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
-import { openDay, reversalPosting } from '../period-lock/reversal-date.js';
+import { cancellationDate, openDay, reversalPosting } from '../period-lock/reversal-date.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { FinanceServiceError, translateFinanceServiceError } from './finance.errors.js';
 import {
@@ -37,7 +37,7 @@ import { applyChargesCredit, chargesCredit, chargesCreditShare, ownCharges } fro
 import { FinanceLedgerError, NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES, isLedgerUuid, isNoCashSource, openCentsOf, periodClosedError } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
-import type { ReversalDateRule, ReversalPosting } from '../period-lock/reversal-date.js';
+import type { CancellationDateRule, ReversalDateRule, ReversalPosting } from '../period-lock/reversal-date.js';
 import type { AmountDue, FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventDraft, AccountingEventPayload, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
 import type { FinanceSystemCategoryKey } from '../setup/system-categories.js';
@@ -213,6 +213,8 @@ export interface FinanceLedgerServiceDeps<Tx> {
   now?: () => Date;
   /** R27 DIN-1: só os testes trocam; a regra que vale está em `REVERSAL_DATE_RULE`. */
   reversalDateRule?: ReversalDateRule;
+  /** Só os testes trocam; a regra que vale está em `CANCELLATION_DATE_RULE`. */
+  cancellationDateRule?: CancellationDateRule;
 }
 
 /** O que outro módulo (conciliação, cobrança, lote, contas) descreve para o razão gravar como evento contábil. */
@@ -229,6 +231,10 @@ const ID_INFO = {
 
 /** F3-AE: ids dos fatos que não têm linha própria (reprogramação), para a chave de idempotência do evento. */
 const ACCOUNTING_ID_INFO = { reschedule: 'dz23:acc-fact-reschedule:v1' } as const;
+
+const UNDONE_NOTE = 'O lançamento foi desfeito; não há mais o que conferir nele.';
+/** O mesmo dinheiro já está na pendência do título. */
+const SAME_FACT_NOTE = 'Mesmo fato da pendência do título, que tem o valor inteiro.';
 
 const MAX_OWNER_TRANSFER = 200;
 const MAX_IDS = 360;
@@ -577,9 +583,11 @@ export class FinanceLedgerService<Tx = unknown> {
 
     if (input.settleNow) {
       for (const row of rows) {
-        await this.settleIn(tx, actor, scope, { installmentId: row.id, paidOn: input.settleNow.paidOn, bankAccountId: input.settleNow.bankAccountId,
+        const { settlement } = await this.settleIn(tx, actor, scope, { installmentId: row.id, paidOn: input.settleNow.paidOn, bankAccountId: input.settleNow.bankAccountId,
           method: input.settleNow.method, principalCents: row.amountCents, fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual',
           idempotencyKey: settleNowKey(documentId, row.number) });
+        // Uma pendência por fato: o título já tem a dele, com o mesmo dinheiro. A da baixa fica guardada, encerrada, com a data pedida (a repetição a lê).
+        if (posting.factDate !== null) await this.resolvePending(tx, actor, scope, { subjectKind: 'baixa', subjectId: settlement.id }, SAME_FACT_NOTE);
       }
     }
     return { ...(await this.loadDocument(tx, scope, documentId)), replayed: false };
@@ -752,6 +760,7 @@ export class FinanceLedgerService<Tx = unknown> {
         interestCents, discountCents, totalCents, ...lateAudit(posting) } });
     await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: settlementId, documentId: aggregate.document.id,
       direction: aggregate.document.direction, amountCents: totalCents || principalCents, ownerId: installment.ownerId });
+    await this.keepOneLateFact(tx, actor, scope, posting, aggregate.document, settlementId, totalCents || principalCents);
     await this.emit(tx, actor, scope, 'finance.settlement.create', {
       type: 'finance.settlement.created', occurredOn: posting.date, competence: competenceOf(posting.date),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: settlementId, eventId: settlementId }, direction: aggregate.document.direction,
@@ -808,6 +817,7 @@ export class FinanceLedgerService<Tx = unknown> {
       summary: `Baixa estornada: ${reason}`.slice(0, 500),
       before: { settlementId: original.id, totalCents: original.totalCents, paidOn: original.paidOn, bankAccountId: original.bankAccountId },
       after: { reversalOf: original.id, reason, installmentId: original.installmentId, paidOn: reversedOn } });
+    for (const kind of ['fato_atrasado', 'credito_usado'] as const) await this.resolvePending(tx, actor, scope, { kind, subjectKind: 'baixa', subjectId: original.id }, UNDONE_NOTE);
     // F3-AE: o estorno é um evento novo ligado ao original (nunca edita o original). Baixa gravada sem
     // evento (cópia do legado depois da 001770) ganha o evento original antes, com autor 'migration'.
     await this.ensureSettlementEvent(tx, scope, aggregate, original, originals);
@@ -854,7 +864,8 @@ export class FinanceLedgerService<Tx = unknown> {
     for (const { aggregate, targets } of plans) {
       const competence = aggregate.document.competenceDate;
       const posting: PostingDate = input.happenedOn !== undefined ? await this.reversalPosting(tx, scope, competence, input.happenedOn)
-        : { date: closed !== null && competence <= closed ? openDay(await this.today(tx, scope), closed) : competence, factDate: null };
+        : { date: cancellationDate({ originalDate: competence, today: await this.today(tx, scope), closedThrough: closed,
+          ...(this.deps.cancellationDateRule ? { rule: this.deps.cancellationDateRule } : {}) }), factDate: null };
       const cancelledOn = posting.date;
       let cancelledBefore = aggregate.installments.filter((row) => row.status === 'cancelada').reduce((sum, row) => sum + row.amountCents, 0);
       for (const row of targets) {
@@ -880,6 +891,7 @@ export class FinanceLedgerService<Tx = unknown> {
       if (targets.length > 0 && aggregate.document.status === 'ativo'
         && aggregate.installments.every((row) => row.status === 'cancelada' || targetIds.has(row.id))) {
         await this.deps.ledger.updateDocument(tx, scope, aggregate.document.id, { status: 'cancelado', updatedBy: actor.actorId });
+        await this.resolvePending(tx, actor, scope, { subjectKind: 'titulo', subjectId: aggregate.document.id }, UNDONE_NOTE);
       }
     }
     return { cancelled };
@@ -1071,6 +1083,7 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.deps.ledger.insertEntries(tx, scope, mirrored);
     await this.audit(tx, actor, scope, { action: 'finance.transfer.reverse', resource: 'fin_transfers', recordId: id, summary: `Transferência estornada: ${reason}`.slice(0, 500),
       before: { transferId: original.id, amountCents: original.amountCents, transferDate: original.transferDate }, after: { reversalOf: original.id, reason, transferDate: reversedOn } });
+    await this.resolvePending(tx, actor, scope, { subjectKind: 'transferencia', subjectId: original.id }, UNDONE_NOTE);
     const originalEvent = accountingEventId(scope, 'finance', original.id);
     await this.ensureAccountingEvent(tx, scope, {
       type: 'finance.transfer.created', occurredOn: original.transferDate, competence: competenceOf(original.transferDate),
@@ -1170,6 +1183,7 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.audit(tx, actor, scope, { action: 'finance.settlement.reverse', resource: 'fin_settlements', recordId: reversalId, summary: `Baixa sem caixa estornada: ${reason}`.slice(0, 500),
       before: { settlementId: original.id, principalCents: original.principalCents, source: original.source, paidOn: original.paidOn },
       after: { reversalOf: original.id, reason, paidOn: reversedOn, ...lateAudit(posting) } });
+    await this.resolvePending(tx, actor, scope, { subjectKind: 'baixa', subjectId: original.id }, UNDONE_NOTE);
     await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: reversalId, documentId: aggregate.document.id, direction: aggregate.document.direction,
       amountCents: original.principalCents, ownerId: installment.ownerId });
     await this.accountingEvents.record(tx, input.event({ original, reversal: row, document: aggregate.document, entries,
@@ -1326,7 +1340,12 @@ export class FinanceLedgerService<Tx = unknown> {
       after: { kind: fact.kind ?? 'fato_atrasado', documentId: fact.documentId, amountCents: fact.amountCents, factDate: fact.factDate } });
   }
 
-  /** A pendência deixou de existir porque o sistema desfez o valor depois. */
+  /** O evento contábil do cancelamento da nota já foi gravado? (A nota cancelada não entra mais no financeiro.) */
+  async fiscalDocumentCancelled(tx: Tx, scope: FinanceScope, fiscalDocumentId: string): Promise<boolean> {
+    return await this.accountingEvents.findBySource(tx, scope, 'fiscal', fiscalAccountingFactId.cancellation(fiscalDocumentId)) !== null;
+  }
+
+  /** Encerra a pendência do fato, se estiver aberta: ele foi desfeito, ou outra pendência já o representa. */
   async resolvePending(tx: Tx, actor: FinanceActor, scope: FinanceScope, ref: LateFactRef, note: string): Promise<void> {
     if (!await this.deps.ledger.resolveLateFact(tx, scope, ref, { resolvedBy: actor.actorId, note })) return;
     await this.audit(tx, actor, scope, { action: 'finance.late_fact.resolve', resource: 'fin_late_facts', recordId: ref.subjectId, summary: 'Pendência do financeiro resolvida pelo sistema',
@@ -1336,6 +1355,14 @@ export class FinanceLedgerService<Tx = unknown> {
   /** A data pedida de um fato que entrou em outro dia (para a repetição reconhecer o mesmo pedido). */
   private async lateFactDate(tx: Tx, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<string | null> {
     return (await this.deps.ledger.findLateFact(tx, scope, { subjectKind, subjectId }))?.factDate ?? null;
+  }
+
+  /** Título e baixa do mesmo dinheiro, trazidos juntos por quem gravou os dois (linha do extrato, tarifa): a pendência é uma só, a do título. */
+  private async keepOneLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate, document: DocumentAggregate['document'], settlementId: string, amountCents: number): Promise<void> {
+    if (posting.factDate === null || document.createdBy !== actor.actorId) return;
+    const title = await this.deps.ledger.findLateFact(tx, scope, { subjectKind: 'titulo', subjectId: document.id });
+    if (title?.status !== 'aberta' || title.factDate !== posting.factDate || title.amountCents !== amountCents) return;
+    await this.resolvePending(tx, actor, scope, { subjectKind: 'baixa', subjectId: settlementId }, SAME_FACT_NOTE);
   }
 
   private async recordLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate,

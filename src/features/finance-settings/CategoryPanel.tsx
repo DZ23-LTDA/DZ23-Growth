@@ -5,12 +5,13 @@ import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { dateBr } from "@/features/finance/format";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { errorMessage, type CategoryBody, type CategoryKind, type DreGroup, type FinanceCategory } from "./api";
 import { depthOf, MAX_CATEGORY_DEPTH } from "./category-depth";
 import { InlineError, NativeSelect } from "./fields";
-import { useCreateCategory, useUpdateCategory } from "./hooks";
+import { useCreateCategory, usePeriodLock, useUpdateCategory } from "./hooks";
 import { DRE_GROUP_LABELS, GROUPS_BY_KIND, lockReason } from "./labels";
 
 export interface CategoryPanelProps {
@@ -82,6 +83,14 @@ export function CategoryPanel({ open, onOpenChange, editing, presetParentId, pre
   }, [categories, byId, editing, effectiveKind]);
 
   const pending = create.isPending || update.isPending;
+
+  /** R-DIN-05: o mês fechado guarda o grupo que tinha; a pessoa sabe disso antes de gravar. */
+  const groupChanged = editing !== null && !system && dreGroup !== editing.dreGroup;
+  const period = usePeriodLock(open && groupChanged);
+  const closedThrough = period.data?.closedThrough;
+  const groupNotice = closedThrough === undefined ? "Os meses fechados continuam como estavam. A mudança vale para os meses abertos."
+    : closedThrough === null ? "Nenhum mês está fechado: a mudança vale também para os meses que já passaram."
+    : `Os meses fechados até ${dateBr(closedThrough)} continuam como estavam. A mudança vale só para os meses seguintes.`;
 
   const submit = async () => {
     const trimmed = name.trim();
@@ -158,6 +167,7 @@ export function CategoryPanel({ open, onOpenChange, editing, presetParentId, pre
             ))}
           </NativeSelect>
         </Field>
+        {groupChanged ? <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">{groupNotice}</p> : null}
         <Field label="Ordem na lista">
           <Input inputMode="numeric" value={position} onChange={(e) => setPosition(e.target.value)} />
         </Field>

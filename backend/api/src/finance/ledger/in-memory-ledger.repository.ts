@@ -3,6 +3,7 @@ import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 
 import { lateFactId } from './ledger.repository.js';
 import {
+  assertLateFactAmount,
   FinanceLedgerError,
   UNIQUE_SETTLEMENT_SOURCES,
   competenceRange,
@@ -125,6 +126,7 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   }
 
   async insertLateFact(_tx: unknown, scope: FinanceScope, fact: NewLateFact): Promise<void> {
+    assertLateFactAmount(fact);
     const store = this.store(scope);
     const id = lateFactId(scope, fact);
     if (store.lateFacts.some((row) => row.id === id)) return;

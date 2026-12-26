@@ -105,6 +105,7 @@ export interface CreateTitleInput {
 }
 
 type WriteOptions = { auto: boolean; ruleId: string | null; confidence: number };
+const LINE_TREATED_NOTE = 'A linha do extrato já foi tratada na conciliação.';
 const MANUAL: WriteOptions = { auto: false, ruleId: null, confidence: 100 };
 
 const ID_INFO = { reconciliation: 'dz23:fin-reconciliation:v1', pair: 'dz23:fin-reconciliation-pair:v1', rule: 'dz23:fin-reconciliation-rule:v1' } as const;
@@ -735,6 +736,10 @@ export class ReconciliationService<Tx = unknown> {
         await this.deps.store.insertReconciliation(inner, scope, plan.row, plan.items);
         await this.deps.store.setTransactionStatus(inner, scope, plan.line.id, plan.status, actor.actorId);
         await plan.after?.();
+        // R27 DIN-1: a linha foi tratada; se o lançamento caiu em mês fechado, a pendência que fica é a dele.
+        for (const treated of [plan.line, ...(plan.counterpart ? [plan.counterpart] : [])]) {
+          await this.deps.ledger.resolvePending(inner, this.ledgerActor(actor), scope, { subjectKind: 'linha_extrato', subjectId: treated.id }, LINE_TREATED_NOTE);
+        }
         await this.audit(inner, actor, scope, { action: plan.action, resource: 'fin_reconciliations', recordId: plan.row.id, summary: plan.summary.slice(0, 500),
           after: { kind: plan.row.kind, auto: plan.row.auto, ruleId: plan.row.ruleId, bankTransactionId: plan.line.id, bankAccountId: plan.line.bankAccountId,
             postedOn: plan.line.postedOn, amountCents: plan.line.amountCents, items: plan.items, note: plan.row.note, ...(plan.auditAfter ?? {}) } });

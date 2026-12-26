@@ -247,7 +247,7 @@ export function fiscalDocumentAccountingEvent(scope: AccountingScope, input: {
 /** Cancelamento homologado → `fiscal.document.cancelled`, estorno do evento da autorização (ou da devolução). */
 export function fiscalCancellationAccountingEvent(scope: AccountingScope, input: {
   document: FiscalDocumentFact; original: AccountingEventPayload; cancelledAt: string; timeZone: string; actor: FiscalAccountingActor;
-  /** R27 DIN-1: o dia em que o estorno entra (nota de devolução: o mesmo do financeiro). Padrão: a competência do original. */
+  /** R27 DIN-1: o dia em que o estorno entra, o mesmo do financeiro (`finance/period-lock/reversal-date.ts`). Padrão: a competência do original. */
   reversedOn?: string;
 }): AccountingEventPayload {
   const { document, original } = input;

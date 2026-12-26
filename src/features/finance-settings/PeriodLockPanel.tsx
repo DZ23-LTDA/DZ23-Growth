@@ -8,6 +8,7 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
+import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
 import { useCompanyZone } from "@/contexts/company-zone";
 import { brl, dateBr } from "@/features/finance/format";
 import { formatInstant } from "@/lib/instante";
@@ -31,7 +32,7 @@ const SUBJECT_LABELS: Record<LateFact["subjectKind"], string> = {
 function postingText(fact: LateFact): string {
   if (fact.kind === "credito_usado") return "A nota de devolução foi cancelada, mas o cliente já tinha usado este crédito. Acerte o valor com ele.";
   if (fact.kind === "estorno_pendente") return "A nota de devolução foi cancelada, mas esta parcela está em outra operação (lote de pagamento, renegociação ou cancelamento) e o valor não voltou sozinho.";
-  return fact.postedOn ? `Lançado em ${dateBr(fact.postedOn)}.` : "Ainda não lançado: concilie a linha do extrato.";
+  return fact.postedOn ? `Lançado em ${dateBr(fact.postedOn)}.` : "Ainda não lançado. Escolha no extrato a que se refere este valor.";
 }
 const PAGE_SIZE = 20;
 
@@ -146,10 +147,17 @@ function ChangePanel({ action, state, onClose }: { action: PeriodAction | null; 
             <dt>Dinheiro que entrou</dt><dd className="text-right tabular-nums">{brl(summary.cashInCents)}</dd>
             <dt>Dinheiro que saiu</dt><dd className="text-right tabular-nums">{brl(summary.cashOutCents)}</dd>
             <dt>Linhas do extrato sem conciliar</dt><dd className="text-right tabular-nums">{summary.pendingStatementLines}</dd>
+            <dt>Pendências em aberto</dt><dd className="text-right tabular-nums">{summary.openLateFacts}</dd>
           </dl>
         ) : null}
         {summary && !reopening && summary.pendingStatementLines > 0 ? (
           <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">Há linhas do extrato deste período sem conciliar. Se fechar agora, elas entram no mês aberto quando forem conciliadas.</p>
+        ) : null}
+        {summary && !reopening && summary.openLateFacts > 0 ? (
+          <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">Há pendências para conferir. Fechar não as resolve: elas continuam na lista.</p>
+        ) : null}
+        {summary && reopening ? (
+          <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">Com o mês reaberto, os números dele podem mudar. Se você já entregou os números deste período ao contador, avise que eles podem ficar diferentes.</p>
         ) : null}
         <Field label={reopening ? "Motivo (fica no histórico)" : "Observação (opcional)"}>
           <Input value={reason} maxLength={500} required={reopening} onChange={(e) => setReason(e.target.value)} aria-describedby={error ? "fechamento-erro" : undefined} />
@@ -165,11 +173,14 @@ function LateFacts({ canResolve }: { canResolve: boolean }) {
   const [selected, setSelected] = useState<LateFact | null>(null);
   const query = useLateFacts(page, PAGE_SIZE);
   const data = query.data;
+  const names = useAuditActorNames((data?.items.length ?? 0) > 0);
+  const ownerName = (ownerId: string) => names.nameOf({ actorId: ownerId, actorKind: ownerId.startsWith("sistema:") ? "system" : "user" });
   return (
     <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-labelledby="fechamento-pendencias">
       <h3 id="fechamento-pendencias" className="text-base font-semibold">Pendências para conferir{data && data.total > 0 ? ` (${data.total})` : ""}</h3>
       <ScreenBody query={query} isEmpty={(value) => (value as { total: number }).total === 0}
         empty={{ title: "Nada pendente", description: "O que chegar com data de mês fechado, ou não puder ser desfeito sozinho, aparece aqui para você conferir." }} loadingTitle="Carregando as pendências…">
+        <p className="text-sm text-muted-foreground">Se você desfizer o lançamento, a pendência dele se encerra sozinha.</p>
         <ul className="divide-y divide-border">
           {(data?.items ?? []).map((fact) => (
             <li key={fact.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">
@@ -178,6 +189,7 @@ function LateFacts({ canResolve }: { canResolve: boolean }) {
                 <p className="text-muted-foreground">
                   Data do fato: {dateBr(fact.factDate)}. {postingText(fact)}
                 </p>
+                <p className="text-muted-foreground">{`Responsável: ${ownerName(fact.ownerId)}`}</p>
               </div>
               <div className="flex items-center justify-between gap-3 sm:justify-end">
                 <span className="font-medium tabular-nums">{brl(fact.amountCents)}</span>

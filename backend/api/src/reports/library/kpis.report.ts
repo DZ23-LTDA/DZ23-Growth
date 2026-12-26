@@ -3,7 +3,7 @@ import pino from 'pino';
 import { MARGIN_NOTE, PMR_CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { zonedInstant } from '../../../../shared/src/business-date.js';
-import { ratioBp, weightedAverageDays } from '../../../../shared/src/report-compare.js';
+import { netWeightedAverageDays, ratioBp } from '../../../../shared/src/report-compare.js';
 import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { decideAccess } from '../../access-control/access-policy.js';
@@ -44,7 +44,7 @@ import type { KpisReader, KpisSettlementsFacts } from './kpis.reader.js';
  *   - giro e cobertura = indicadores do estoque da F5-B7 (`InventoryAnalyticsService`, adaptador da C5 sobre o `tx`);
  *   - inadimplência, PMR e PMP = leitor novo do financeiro (`kpis.reader.ts`).
  * Contas: margem = ratioBp(líquido − CMV, líquido), com líquido = faturamento − devoluções (R-F6-61); inadimplência = ratioBp(aberto vencido, total com vencimento);
- * PMR/PMP = weightedAverageDays das baixas do período (A3). Percentual em pontos-base, dias inteiros, NBR 5891; base 0 →
+ * PMR/PMP = netWeightedAverageDays das baixas do período (A3). Percentual em pontos-base, dias inteiros, NBR 5891; base 0 →
  * `null` ("sem base"), nunca 0.
  *
  * Acesso: abrir os indicadores = `reports.view` e ao menos uma fonte. Cada indicador entra só se a pessoa vê TODAS as fontes
@@ -162,6 +162,8 @@ const CONTRACTS_PARTIAL = 'Parcial pelo seu acesso: a receita recorrente mensal 
 const STOCK_FUTURE = 'Giro e cobertura: o período termina depois de hoje (o dia ainda não aconteceu); escolha um fim até hoje para vê-los.';
 const STOCK_UNAVAILABLE = 'Giro e cobertura indisponíveis pelas regras do estoque: contagem cega em andamento ou razão que não fecha no período.';
 const NO_ACCESS = (names: readonly string[]) => `Sem acesso a ${restrictedNames(names)}: os indicadores que dependem disso saem vazios.`;
+const EARLIER_REVERSALS = (direction: 'receber' | 'pagar', count: number) =>
+  `${count} ${count === 1 ? 'baixa' : 'baixas'} a ${direction} de antes do período ${count === 1 ? 'foi estornada' : 'foram estornadas'} nele: o valor sai deste período, não do mês em que foi pago. Se os estornos passam das baixas, o prazo médio fica sem base.`;
 const ADVANCES = (direction: 'receber' | 'pagar', count: number) =>
   `${count} baixa(s) a ${direction} paga(s) antes da emissão do título (adiantamento) ficaram fora da média do ${direction === 'receber' ? 'PMR' : 'PMP'} (aparecem na conferência).`;
 
@@ -360,9 +362,10 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         reconciliation.push({
           label: `Baixas a ${direction} do período (base do ${direction === 'receber' ? 'PMR' : 'PMP'} + adiantamentos) × soma direta das baixas`,
           reportCents, sourceCents: facts.totalCents, differenceCents: assertSafeCents(reportCents - facts.totalCents),
-          source: `Baixas não estornadas e com dinheiro de títulos a ${direction}, pagas no período: soma do principal`,
+          source: `Baixas com dinheiro de títulos a ${direction} pagas no período, menos os estornos do período: soma do principal`,
         });
         if (facts.advanceCount > 0) limitations.push(ADVANCES(direction, facts.advanceCount));
+        if ((facts.earlierReversals ?? 0) > 0) limitations.push(EARLIER_REVERSALS(direction, facts.earlierReversals!));
       };
       const positionDate: BusinessDate = period.to < ctx.today ? period.to : ctx.today;
       const receivables = titleVisibilityFor(ctx.actorId, ctx.access, 'receber');
@@ -382,7 +385,7 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         const due = await sources.finance.receivables(ctx.tx, { ...scope, positionDate });
         outcomes.set('inadimplencia_bp', valued(ratioBp(due.overdueOpenCents, due.dueCents)));
         const settled = both?.receber ?? await sources.finance.settlements(ctx.tx, { ...scope, direction: 'receber' });
-        outcomes.set('pmr_dias', valued(weightedAverageDays(settled.byDays)));
+        outcomes.set('pmr_dias', valued(netWeightedAverageDays(settled.byDays)));
         settlementLine('receber', settled);
       }
       if (payables === null) {
@@ -392,7 +395,7 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         limitations.push(PAYABLES_PARTIAL);
       } else {
         const settled = both?.pagar ?? await sources.finance.settlements(ctx.tx, { ...scope, direction: 'pagar' });
-        outcomes.set('pmp_dias', valued(weightedAverageDays(settled.byDays)));
+        outcomes.set('pmp_dias', valued(netWeightedAverageDays(settled.byDays)));
         settlementLine('pagar', settled);
       }
 

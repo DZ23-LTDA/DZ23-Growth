@@ -825,8 +825,8 @@ export async function buildApp(
   // R27 DIN-1: a rotina das devoluções já canceladas usa as MESMAS peças do cancelamento.
   const cancelledReturnsBackend = financeCancelledReturns.backend
     ?? (fiscalContract?.cancellations ? postgresCancelledReturnsBackend(app.database, fiscalContract.cancellations as Parameters<typeof postgresCancelledReturnsBackend>[1]) as unknown as CancelledReturnsBackend : undefined);
-  if (!cancelledReturnsBackend) throw new Error('FINANCE_CANCELLED_RETURNS_NOT_CONFIGURED');
-  await registerFinanceCancelledReturnsRoutes(app, { ...financeCancelledReturns, backend: cancelledReturnsBackend });
+  // Com o contrato F3↔F4 desligado a devolução não mexe no financeiro: não há o que acertar e a rota não existe.
+  if (cancelledReturnsBackend) await registerFinanceCancelledReturnsRoutes(app, { ...financeCancelledReturns, backend: cancelledReturnsBackend });
   const fiscalAccountingFor = (calculations?: unknown) => {
     const recorder = fiscalDocuments.accounting
       ?? new FiscalAccountingRecorder({ calculations: readerOf(calculations) ?? fiscalCalculationReader, events: fiscalAccountingEvents });

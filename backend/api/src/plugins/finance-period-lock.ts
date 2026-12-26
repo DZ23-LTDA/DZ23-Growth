@@ -69,6 +69,13 @@ const E422 = errorEnvelope(422, ['FINANCE_PERIOD_INVALID', 'IDEMPOTENCY_KEY_REUS
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
 const security = [{ bearerAuth: [] }];
 const tags = ['Finance'];
+/** Corpos para quem lê o contrato (pessoas e IAs). Quem recusa é o zod, com `attachValidation`: os mesmos erros de sempre. */
+const bodyOf = (required: readonly string[], properties: Record<string, object>) => ({ type: 'object', required: [...required], properties });
+const DAY_DOC = { type: 'string', format: 'date', description: 'Último dia do último mês fechado (AAAA-MM-DD)' };
+const DAY_OR_NONE_DOC = { ...DAY_DOC, nullable: true, description: 'Até onde continua fechado (último dia do mês, AAAA-MM-DD), ou null para reabrir tudo' };
+const HASH_DOC = { type: 'string', pattern: '^[0-9a-f]{64}$', description: 'previewHash da prévia que a pessoa viu' };
+const KEY_DOC = { type: 'string', minLength: 8, maxLength: 200, description: 'Chave que você cria por pedido; repetir a mesma devolve o mesmo registro' };
+const NOTE_DOC = { type: 'string', minLength: 3, maxLength: 500 };
 const change = { 200: ok('O mesmo registro de antes, com a mesma chave'), 201: ok('Fechamento gravado no histórico'), 400: E400, 401: E401, 403: E403, 409: E409, 422: E422, 503: E503 };
 
 const schemas = {
@@ -76,16 +83,19 @@ const schemas = {
   preview: {
     tags, security, summary: 'Prévia de fechar ou reabrir o mês (não grava)',
     description: 'Corpo { action (fechar|reabrir), closedThrough (último dia do mês, ou null para reabrir tudo) }. Devolve o que há no intervalo e o previewHash. Exige configurações do financeiro: editar OU aprovar.',
+    body: bodyOf(['action', 'closedThrough'], { action: { type: 'string', enum: ['fechar', 'reabrir'] }, closedThrough: { ...DAY_OR_NONE_DOC, description: 'Último dia do mês (AAAA-MM-DD); null só para reabrir tudo' } }),
     response: { 200: ok('Prévia'), 400: E400, 401: E401, 403: E403, 422: E422 },
   },
   close: {
     tags, security, summary: 'Fecha o financeiro até o fim de um mês (idempotente)',
     description: 'Corpo { closedThrough, previewHash, idempotencyKey, reason? }. Depois de fechado, nada com data até esse dia é gravado, alterado ou apagado. Exige configurações do financeiro: editar.',
+    body: bodyOf(['closedThrough', 'previewHash', 'idempotencyKey'], { closedThrough: DAY_DOC, previewHash: HASH_DOC, idempotencyKey: KEY_DOC, reason: { ...NOTE_DOC, description: 'Observação (opcional)' } }),
     response: change,
   },
   reopen: {
     tags, security, summary: 'Reabre meses do financeiro (idempotente)',
     description: 'Corpo { closedThrough (até onde continua fechado, ou null), previewHash, idempotencyKey, reason }. O motivo fica no histórico. Exige configurações do financeiro: aprovar.',
+    body: bodyOf(['closedThrough', 'previewHash', 'idempotencyKey', 'reason'], { closedThrough: DAY_OR_NONE_DOC, previewHash: HASH_DOC, idempotencyKey: KEY_DOC, reason: { ...NOTE_DOC, description: 'Por que o mês precisa ser reaberto (fica no histórico)' } }),
     response: change,
   },
   lateFacts: {
@@ -94,7 +104,8 @@ const schemas = {
     response: { 200: ok('Pendências'), 400: E400, 401: E401, 403: E403 },
   },
   resolve: {
-    tags, security, summary: 'Marca a pendência como resolvida', params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } },
+    tags, security, summary: 'Marca a pendência como resolvida', params: { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } },
+    body: bodyOf(['note'], { note: { ...NOTE_DOC, description: 'O que foi conferido' } }),
     description: 'Corpo { note }. Não lança nem altera valores: registra quem conferiu e o que concluiu. Exige configurações do financeiro: editar.',
     response: { 200: ok('Pendência resolvida'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409_FACT, 503: E503 },
   },
@@ -151,21 +162,21 @@ export async function registerFinancePeriodLockRoutes(app: FastifyInstance, depe
 
   app.get('/api/finance/period-lock', { schema: schemas.state, preValidation: accessFirst('view') }, async (request) =>
     successResponse(await service.state(sessionOf(request, 'workspace:data:read').scope), request.id));
-  app.post('/api/finance/period-lock/preview', { schema: schemas.preview, preValidation: previewAccess }, async (request) => {
+  app.post('/api/finance/period-lock/preview', { schema: schemas.preview, attachValidation: true, preValidation: previewAccess }, async (request) => {
     const { scope } = sessionOf(request, 'workspace:data:read');
     const body = previewBody.parse(request.body ?? {});
     return successResponse({ preview: await service.preview(scope, body.action, body.closedThrough) }, request.id);
   });
-  app.post('/api/finance/period-lock/close', { schema: schemas.close, preValidation: accessFirst('edit') }, async (request, reply) =>
+  app.post('/api/finance/period-lock/close', { schema: schemas.close, attachValidation: true, preValidation: accessFirst('edit') }, async (request, reply) =>
     changed(request, reply, 'fechar', closeBody.parse(request.body ?? {})));
-  app.post('/api/finance/period-lock/reopen', { schema: schemas.reopen, preValidation: accessFirst('approve') }, async (request, reply) =>
+  app.post('/api/finance/period-lock/reopen', { schema: schemas.reopen, attachValidation: true, preValidation: accessFirst('approve') }, async (request, reply) =>
     changed(request, reply, 'reabrir', reopenBody.parse(request.body ?? {})));
   app.get('/api/finance/late-facts', { schema: schemas.lateFacts, preValidation: accessFirst('view') }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'workspace:data:read');
     const filter = lateFactsQuery.parse(request.query ?? {});
     return successResponse({ ...(await service.lateFacts(scope, await viewsOf(request, actorId), filter)), page: filter.page, pageSize: filter.pageSize }, request.id);
   });
-  app.post('/api/finance/late-facts/:id/resolve', { schema: schemas.resolve, preValidation: accessFirst('edit') }, async (request) => {
+  app.post('/api/finance/late-facts/:id/resolve', { schema: schemas.resolve, attachValidation: true, preValidation: accessFirst('edit') }, async (request) => {
     const context = contextOf(request);
     const { id } = idParams.parse(request.params ?? {});
     const { note } = resolveBody.parse(request.body ?? {});

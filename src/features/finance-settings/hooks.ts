@@ -2,10 +2,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { bankingKeys } from "@/features/banking/keys";
+import { reportsKeys as financeReportsKeys } from "@/features/finance-reports/keys";
 import { financeKeys } from "@/features/finance/keys";
+import { homeKeys } from "@/features/home/keys";
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { reportsKeys } from "@/features/reports/keys";
 import { useSignedOut } from "@/hooks/useSignedOut";
 import { CompanySettingsApiClient } from "@/services/company-settings.service";
+import { queryKeys } from "@/services/queryKeys";
 
 import {
   changePeriod,
@@ -122,6 +127,14 @@ function useRefresh() {
   };
 }
 
+/** R27 DIN-1: tudo o que mostra número do financeiro (títulos, saldos, DRE, relatórios, Início) e a situação do fechamento. */
+function useRefreshNumbers() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return () => Promise.all([financeSettingsKeys.period, financeKeys.all, financeReportsKeys.all, reportsKeys.all, homeKeys.all, bankingKeys.all, queryKeys.dashboard]
+    .map((key) => client.invalidateQueries({ queryKey: key(companyId) })));
+}
+
 export function useCreateCategory() {
   const refresh = useRefresh();
   return useMutation({
@@ -132,9 +145,13 @@ export function useCreateCategory() {
 
 export function useUpdateCategory() {
   const refresh = useRefresh();
+  const refreshNumbers = useRefreshNumbers();
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: CategoryBody }) => updateCategory(id, body),
-    onSuccess: () => refresh("categories"),
+    onSuccess: (_saved, { body }) => {
+      refresh("categories");
+      if (body.dreGroup !== undefined) void refreshNumbers();
+    },
   });
 }
 
@@ -220,9 +237,9 @@ export function useReloadApprovalPolicies() {
 
 /* R27 DIN-1: fechar o mês */
 
-export function usePeriodLock() {
+export function usePeriodLock(enabled = true) {
   const companyId = useFinanceSettingsCompanyId();
-  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "state"], queryFn: getPeriodLock });
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "state"], queryFn: getPeriodLock, enabled });
 }
 
 /** Prévia sempre nova ao abrir o painel ou trocar o mês. */
@@ -244,11 +261,10 @@ export function useLateFacts(page: number, pageSize: number) {
 }
 
 export function useChangePeriod() {
-  const client = useQueryClient();
-  const companyId = useFinanceSettingsCompanyId();
+  const refreshNumbers = useRefreshNumbers();
   return useMutation({
     mutationFn: ({ action, body }: { action: PeriodAction; body: PeriodChange }) => changePeriod(action, body),
-    onSuccess: () => client.invalidateQueries({ queryKey: [...financeSettingsKeys.period(companyId), "state"] }),
+    onSuccess: refreshNumbers,
   });
 }
 
@@ -260,11 +276,10 @@ export function useCancelledReturns(enabled: boolean) {
 
 /** Com ou sem sucesso, a prévia e as pendências são lidas de novo. */
 export function useFixCancelledReturns() {
-  const client = useQueryClient();
-  const companyId = useFinanceSettingsCompanyId();
+  const refreshNumbers = useRefreshNumbers();
   return useMutation({
     mutationFn: (previewHash: string) => fixCancelledReturns(previewHash),
-    onSettled: () => Promise.all([client.invalidateQueries({ queryKey: financeSettingsKeys.period(companyId) }), client.invalidateQueries({ queryKey: financeKeys.all(companyId) })]),
+    onSettled: refreshNumbers,
   });
 }
 

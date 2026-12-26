@@ -371,6 +371,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   });
 
   // R27 DIN-1 (RETURN_CANCELLED em vendas.metrics.ts): cancelar a nota desfaz o abatimento no financeiro no dia do cancelamento; os dois lados seguem iguais.
+  // O número de dezembro de 2026 muda aqui porque o mês está ABERTO e o cancelamento é nele. Com dezembro fechado, ele fica como estava e a
+  // diferença entra no mês aberto (R-DIN-04): r27-din1-devolucao-cancelada.integration e r27-din1-revisao.integration.
   it('R27 DIN-1: nota de devolução cancelada deixa de descontar no relatório, na conferência e no razão, no dia do cancelamento', async () => {
     const ledger = async () => (await admin.query(`SELECT e.id::text AS id, e.amount_cents::text AS cents, e.entry_date::text AS day FROM public.fin_ledger_entries AS e
       WHERE e.tenant_id = $1 ORDER BY e.id`, [tenantId])).rows;

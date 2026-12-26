@@ -232,7 +232,7 @@ function cashInOut(captured: Captured): { inCents: number; outCents: number } {
   let outCents = 0;
   for (const row of captured.aggregate?.rows ?? []) {
     const category = kinds.get(row.categoryId.toLowerCase());
-    if (!category || !isResultGroup(category.dreGroup)) continue;
+    if (!category || !isResultGroup(row.dreGroup ?? category.dreGroup)) continue;
     if (category.kind === 'receita') inCents = assertSafeCents(inCents + row.amountCents);
     else outCents = assertSafeCents(outCents - row.amountCents);
   }

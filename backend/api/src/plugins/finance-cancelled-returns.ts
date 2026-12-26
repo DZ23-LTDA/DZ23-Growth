@@ -52,6 +52,8 @@ const schemas = {
   fix: {
     ...common, summary: 'Desfaz no financeiro as notas de devolução canceladas da prévia',
     description: 'Corpo { previewHash }. Tudo numa transação; se algo mudou desde a prévia, nada é gravado. O que já foi usado ou está em outra operação vira pendência. Exige configurações do financeiro: aprovar.',
+    // Para quem lê o contrato (pessoas e IAs); quem recusa é o zod, com `attachValidation`.
+    body: { type: 'object', required: ['previewHash'], properties: { previewHash: { type: 'string', pattern: '^[0-9a-f]{64}$', description: 'previewHash da prévia que a pessoa viu' } } },
     response: { 200: ok('Notas acertadas e valores'), 400: errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido'), 401: E401, 403: E403,
       409: errorEnvelope(409, ['FINANCE_CANCELLED_RETURNS_CHANGED'], 'A prévia ficou velha; confira de novo'),
       503: errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado') },
@@ -75,7 +77,7 @@ export async function registerFinanceCancelledReturnsRoutes(app: FastifyInstance
 
   app.get('/api/finance/cancelled-returns', { schema: schemas.preview, preValidation: accessFirst('workspace:data:read') }, async (request) =>
     successResponse(await service.preview(sessionOf(request, 'workspace:data:read').scope), request.id));
-  app.post('/api/finance/cancelled-returns/fix', { schema: schemas.fix, preValidation: accessFirst('workspace:data:write') }, async (request) => {
+  app.post('/api/finance/cancelled-returns/fix', { schema: schemas.fix, attachValidation: true, preValidation: accessFirst('workspace:data:write') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { previewHash } = fixBody.parse(request.body ?? {});
     const hook = auditHook(request, sink);

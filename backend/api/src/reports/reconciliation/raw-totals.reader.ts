@@ -294,9 +294,13 @@ async function contracts(tx: DatabaseTransaction, query: RawTotalsQuery): Promis
 function ledgerResult(query: RawTotalsQuery, basis: 'competencia' | 'caixa', amount: SQL, condition: SQL = sql`TRUE`): SQL {
   return sql`SELECT COALESCE(SUM(${amount}), 0)::text FROM public.fin_ledger_entries AS e
     JOIN public.fin_categories AS c ON c.tenant_id = e.tenant_id AND c.company_id = e.company_id AND c.id = e.category_id
+    LEFT JOIN public.fin_category_closed_groups AS v ON v.tenant_id = e.tenant_id AND v.company_id = e.company_id AND v.category_id = e.category_id
+     AND e.competence > v.after_month AND e.competence <= v.through_month
     WHERE ${mine('e', query)} AND e.basis = ${basis} AND ${onDays('e.entry_date', query)} AND ${condition}`;
 }
-const IN_RESULT = sql`c.dre_group NOT IN ('investimentos', 'retiradas')`;
+/** O grupo que valia no mês do lançamento: o guardado na troca com mês fechado, ou o atual (R-DIN-05). */
+const GROUP = sql`COALESCE(v.dre_group, c.dre_group)`;
+const IN_RESULT = sql`${GROUP} NOT IN ('investimentos', 'retiradas')`;
 
 async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const row = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, IN_RESULT)}) AS result`);
@@ -312,7 +316,7 @@ async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery
   const elsewhere = sql`EXISTS (SELECT 1 FROM public.fin_dre_lines AS l
     JOIN public.fin_dre_layouts AS y ON y.tenant_id = l.tenant_id AND y.company_id = l.company_id AND y.id = l.layout_id
     WHERE ${mine('l', query)} AND y.is_default AND l.kind = 'categorias' AND c.id = ANY (l.category_ids))`;
-  const revenue = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, sql`c.dre_group IN ${list(groups)} AND NOT ${elsewhere}`)}) AS cents`);
+  const revenue = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, sql`${GROUP} IN ${list(groups)} AND NOT ${elsewhere}`)}) AS cents`);
   return { dre_resultado: int(row.result), dre_receita_bruta: int(revenue.cents) };
 }
 
@@ -382,19 +386,23 @@ async function stockMovements(tx: DatabaseTransaction, query: RawTotalsQuery): P
 }
 
 /**
- * Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora.
+ * Dias médios ponderados das baixas do período que não foram estornadas até o fim dele, menos as de antes do período estornadas nele (o mês
+ * fechado não muda; a diferença entra no mês do estorno). Adiantamento (pago antes da emissão) fica fora. O que sobra é negativo: sem base.
  * R-F6-84 (b): sem as baixas sem dinheiro, aqui pela ORIGEM da baixa (o relatório olha a conta): devolução e retenção.
  */
 async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direction: 'receber' | 'pagar'): Promise<number | null> {
   const row = await one(tx, sql`
-    SELECT COALESCE(SUM(s.principal_cents * (s.paid_on - d.competence_date)), 0)::text AS weighted, COALESCE(SUM(s.principal_cents), 0)::text AS total
+    SELECT COALESCE(SUM(m.sign * s.principal_cents * (s.paid_on - d.competence_date)), 0)::text AS weighted, COALESCE(SUM(m.sign * s.principal_cents), 0)::text AS total
       FROM public.fin_documents AS d
       JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
       JOIN public.fin_settlements AS s ON s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
       LEFT JOIN public.fin_settlements AS undone ON undone.tenant_id = s.tenant_id AND undone.company_id = s.company_id AND undone.reversal_of = s.id
-     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND s.source NOT IN ('retencao', 'devolucao')
-       AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
-  return ratio(big(row.weighted), big(row.total));
+      CROSS JOIN LATERAL (SELECT CASE WHEN s.paid_on >= ${query.from}::date THEN 1 ELSE -1 END AS sign) AS m
+     WHERE ${mine('d', query)} AND d.direction = ${direction} AND s.source NOT IN ('retencao', 'devolucao') AND s.paid_on >= d.competence_date
+       AND CASE WHEN s.paid_on >= ${query.from}::date THEN s.paid_on <= ${query.to}::date AND (undone.id IS NULL OR undone.paid_on > ${query.to}::date)
+                ELSE ${onDays('undone.paid_on', query)} END`);
+  const [weighted, total] = [big(row.weighted), big(row.total)];
+  return total > 0n && weighted >= 0n ? ratio(weighted, total) : null;
 }
 
 /** Indicadores: a fórmula fechada refeita com os números brutos daqui (nunca com os relatórios que o indicador usa). */
@@ -434,7 +442,7 @@ const FINANCE = 'razão financeiro';
 const SALES = 'vendas confirmadas de Vendas, sem as espelhadas do caixa';
 const POS = 'vendas do caixa não canceladas, pelo dia da empresa';
 const RETURNS = 'notas de devolução de venda';
-const SETTLED = 'baixas com dinheiro e não estornadas × emissão do título';
+const SETTLED = 'baixas com dinheiro, menos os estornos do período × emissão do título';
 const TASKS = 'registros de tarefas, com a regra refeita no banco';
 const ITEMS = 'cadastro de produtos e serviços, por tipo e situação';
 const TALKS = 'conversas do atendimento, por situação e prazo';

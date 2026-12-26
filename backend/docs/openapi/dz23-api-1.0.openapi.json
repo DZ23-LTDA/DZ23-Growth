@@ -68033,6 +68033,35 @@
           "Finance"
         ],
         "description": "Corpo { action (fechar|reabrir), closedThrough (último dia do mês, ou null para reabrir tudo) }. Devolve o que há no intervalo e o previewHash. Exige configurações do financeiro: editar OU aprovar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action",
+                  "closedThrough"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "fechar",
+                      "reabrir"
+                    ]
+                  },
+                  "closedThrough": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "Último dia do mês (AAAA-MM-DD); null só para reabrir tudo",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -68299,6 +68328,45 @@
           "Finance"
         ],
         "description": "Corpo { closedThrough, previewHash, idempotencyKey, reason? }. Depois de fechado, nada com data até esse dia é gravado, alterado ou apagado. Exige configurações do financeiro: editar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "closedThrough",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "properties": {
+                  "closedThrough": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "Último dia do último mês fechado (AAAA-MM-DD)"
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "previewHash da prévia que a pessoa viu"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200,
+                    "description": "Chave que você cria por pedido; repetir a mesma devolve o mesmo registro"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500,
+                    "description": "Observação (opcional)"
+                  }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -68690,6 +68758,47 @@
           "Finance"
         ],
         "description": "Corpo { closedThrough (até onde continua fechado, ou null), previewHash, idempotencyKey, reason }. O motivo fica no histórico. Exige configurações do financeiro: aprovar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "closedThrough",
+                  "previewHash",
+                  "idempotencyKey",
+                  "reason"
+                ],
+                "properties": {
+                  "closedThrough": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "Até onde continua fechado (último dia do mês, AAAA-MM-DD), ou null para reabrir tudo",
+                    "nullable": true
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "previewHash da prévia que a pessoa viu"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 200,
+                    "description": "Chave que você cria por pedido; repetir a mesma devolve o mesmo registro"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500,
+                    "description": "Por que o mês precisa ser reaberto (fica no histórico)"
+                  }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -69290,6 +69399,27 @@
           "Finance"
         ],
         "description": "Corpo { note }. Não lança nem altera valores: registra quem conferiu e o que concluiu. Exige configurações do financeiro: editar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "note"
+                ],
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500,
+                    "description": "O que foi conferido"
+                  }
+                }
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -118938,6 +119068,26 @@
           "Finance"
         ],
         "description": "Corpo { previewHash }. Tudo numa transação; se algo mudou desde a prévia, nada é gravado. O que já foi usado ou está em outra operação vira pendência. Exige configurações do financeiro: aprovar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "previewHash"
+                ],
+                "properties": {
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "previewHash da prévia que a pessoa viu"
+                  }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
