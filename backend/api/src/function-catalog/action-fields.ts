@@ -69,6 +69,9 @@ function declaredLeaves(card: Pick<FunctionCard, 'route' | 'input' | 'preview'>)
   return found;
 }
 
+/** O campo com que a rota confere se o registro ainda é o que foi lido (R-F6-71 e 75). */
+export const isReadVersion = (path: string): boolean => /^(?:version|adjustmentVersion|expected(?:Row)?Version)$/u.test(path);
+
 const lastName = (path: string): string => path.replace(/\[\]/gu, '').split('.').pop()!;
 
 /** O que falta para a pessoa conferir tudo o que esta ação faz. Lista vazia = a ficha serve. */
@@ -79,6 +82,7 @@ export function fieldProblems(card: FieldCard): string[] {
   for (const [path, kinds] of leaves) {
     const field = Object.hasOwn(fields, path) ? fields[path] : undefined;
     if (field === undefined) { problems.push(`o campo ${path} é aceito pela rota e não está em fields: a pessoa confirmaria sem ver.`); continue; }
+    if (isReadVersion(path) && (field !== 'servidor' || card.fromBefore === undefined)) { problems.push(`o campo ${path} é a versão lida do registro: declare como servidor e preencha com a da prévia (fromBefore).`); continue; }
     const cents = /cents$/iu.test(path);
     if (field === 'servidor') {
       if (cents) problems.push(`o campo ${path} é dinheiro e não pode ser só do servidor.`);

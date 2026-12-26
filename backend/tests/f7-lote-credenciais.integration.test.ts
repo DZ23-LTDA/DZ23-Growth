@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { buildRealPublicApi, companyRows, realIdentities, seedPublicApiCompanies } from './helpers/f7-api-v1-real.js';
+import { wipeTenant } from './helpers/f7-consultas-dados.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
@@ -31,6 +32,7 @@ describeWithDatabase('F7-LOTE-IA: credenciais no Postgres', () => {
   let real: Awaited<ReturnType<typeof buildRealPublicApi>>;
   let identities: ReturnType<typeof realIdentities>;
   let A: EstoqueScope;
+  let B: EstoqueScope;
   let people: Awaited<ReturnType<typeof seedPublicApiCompanies>>['people'];
 
   const rows = (text: string, ...values: unknown[]) => companyRows(admin, A, text, ...values);
@@ -59,13 +61,16 @@ describeWithDatabase('F7-LOTE-IA: credenciais no Postgres', () => {
   beforeAll(async () => {
     await admin.connect();
     await direct.connect();
-    ({ A, people } = await seedPublicApiCompanies(admin));
+    ({ A, B, people } = await seedPublicApiCompanies(admin));
     real = await buildRealPublicApi({ database: appUrl!, redis: redisUrl! }, { countReads: true, limits: { perCredential: many, perCompany: many, writesPerCredential: many } });
     identities = realIdentities(real);
   });
   afterAll(async () => {
     await real?.close();
+    // Outros testes do mesmo banco conferem voltas de migração, que recusam quando há dado.
+    const left = A ? await wipeTenant(admin, [A, B]) : [];
     await Promise.allSettled([admin.end(), direct.end()]);
+    expect(left).toEqual([]);
   });
 
   /* ------------------------------------------------------------------------------------------------ quem tem o segredo */

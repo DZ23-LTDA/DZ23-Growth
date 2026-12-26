@@ -28,6 +28,8 @@ BEGIN
 END
 $f7lote1_role$;
 
+-- Ninguém cria nem muda chave entre o preenchimento e a conferência do fim.
+LOCK TABLE public.developer_api_keys IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE public.developer_api_keys
   ADD COLUMN secret_held_by text,
   ADD COLUMN usage_kind text NOT NULL DEFAULT 'ia',
@@ -69,14 +71,24 @@ REVOKE ALL ON FUNCTION dz23_private.developer_api_keys_guard() FROM PUBLIC;
 CREATE TRIGGER trg_developer_api_keys_guard BEFORE INSERT OR UPDATE ON public.developer_api_keys
   FOR EACH ROW EXECUTE FUNCTION dz23_private.developer_api_keys_guard();
 
--- Conferência final: qualquer desvio desfaz a migração inteira.
+-- Conferência final: qualquer desvio desfaz a migração inteira. A primeira conta linhas: NO FORCE e row_security off, porque sob RLS
+-- "nenhuma" poderia ser mentira. A segunda confere que a proteção voltou.
+ALTER TABLE public.developer_api_keys NO FORCE ROW LEVEL SECURITY;
+SELECT pg_catalog.set_config('row_security', 'off', true);
+DO $f7lote1_rows$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.developer_api_keys WHERE permissions @> '["modules:read"]'::jsonb AND NOT permissions @> '["sofia:message"]'::jsonb) THEN
+    RAISE EXCEPTION 'DZ23_F7_CREDENCIAIS_PERMISSIONS';
+  END IF;
+END
+$f7lote1_rows$;
+SET LOCAL row_security TO DEFAULT;
+ALTER TABLE public.developer_api_keys FORCE ROW LEVEL SECURITY;
+
 DO $f7lote1_check$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class AS c WHERE c.oid = pg_catalog.to_regclass('public.developer_api_keys') AND c.relrowsecurity AND c.relforcerowsecurity) THEN
     RAISE EXCEPTION 'DZ23_F7_CREDENCIAIS_RLS_MISSING';
-  END IF;
-  IF EXISTS (SELECT 1 FROM public.developer_api_keys WHERE permissions @> '["modules:read"]'::jsonb AND NOT permissions @> '["sofia:message"]'::jsonb) THEN
-    RAISE EXCEPTION 'DZ23_F7_CREDENCIAIS_PERMISSIONS';
   END IF;
   IF pg_catalog.has_function_privilege('dz23_app', 'dz23_private.developer_api_keys_guard()', 'EXECUTE') THEN
     RAISE EXCEPTION 'DZ23_F7_CREDENCIAIS_PRIVILEGE:developer_api_keys_guard';

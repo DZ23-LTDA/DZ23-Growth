@@ -153,7 +153,12 @@ describe('F7-C2: a chave vale pela pessoa que a criou, lida a cada chamada (R-F7
   });
 });
 
-describe('R-F7-67: quem gira a chave, ou muda o que ela pode, passa a responder por ela', () => {
+/*
+ * As duas regras valem juntas:
+ *   R-F7-67  quem gira a chave passa a responder por ela, e ela age com o acesso dessa pessoa;
+ *   R-F7-75  só quem tem o segredo muda o que a chave pode. Outra pessoa recebe 409 e gira antes: aí o segredo novo e a responsabilidade são dela.
+ */
+describe('R-F7-67 e R-F7-75: quem gira a chave passa a responder por ela, e só quem tem o segredo muda o que ela pode', () => {
   /** Mexe nas configurações e vê contatos; não vê vendas nem cria contato. */
   const settingsOnly = () => {
     t.people['vendedor-1'] = { ...presetAccess('vendedor-1'), grants: [{ resource: 'settings', actions: ['view', 'edit'], ownOnly: false }, { resource: 'customers', actions: ['view'], ownOnly: false }] };
@@ -184,7 +189,7 @@ describe('R-F7-67: quem gira a chave, ou muda o que ela pode, passa a responder 
     expect(events()).toEqual([expect.objectContaining({ action: 'api_key.responsible_changed', recordId: owner.id, before: { createdBy: 'dono-1' }, after: { createdBy: 'vendedor-1' } })]);
   });
 
-  it('mudar as permissões troca o responsável; reenviar a mesma lista, o nome, a validade ou ligar e desligar não troca', async () => {
+  it('outra pessoa não muda as permissões sem girar a chave; reenviar a mesma lista, o nome, a validade ou ligar e desligar não troca o responsável', async () => {
     const owner = await t.key('dono-1', { permissions: ['contacts:read', 'sales:read'] });
     settingsOnly();
     const { spy, events } = trail();
@@ -196,11 +201,21 @@ describe('R-F7-67: quem gira a chave, ou muda o que ela pode, passa a responder 
     for (let index = 0; index < 2; index += 1) expect((await t.session('vendedor-1', 'POST', `${url}/toggle`)).status).toBe(200);
     expect(await createdByOf(owner.id)).toBe('dono-1');
     expect((await get(owner.token, '/api/v1/sales')).status).toBe(200);
-    const changed = await t.session('vendedor-1', 'PATCH', url, { permissions: ['contacts:read', 'contacts:write', 'sales:read'] });
+    const wider = { permissions: ['contacts:read', 'contacts:write', 'sales:read'] };
+    const permissionsOf = async () => [...new Set((await t.app.developerApiKeys.list(COMPANY_A)).find((record) => record.id === owner.id)!.permissions)].sort();
+    // Sem o segredo: recusa, e a chave do dono segue como estava.
+    expect(await t.session('vendedor-1', 'PATCH', url, wider)).toMatchObject({ status: 409, body: { error: { code: 'DEVELOPER_API_KEY_ROTATE_REQUIRED' } } });
+    expect([await createdByOf(owner.id), await permissionsOf(), events()]).toEqual(['dono-1', ['contacts:read', 'sales:read'], []]);
+    expect((await get(owner.token, '/api/v1/sales')).status).toBe(200);
+    // Gira: passa a responder pela chave, o segredo antigo morre, e aí muda o que ela pode, sem nova troca de responsável.
+    const rotated = await t.session('vendedor-1', 'POST', `${url}/rotate`);
+    expect(rotated.body.data).toMatchObject({ responsibleChanged: true, notice: expect.stringMatching(/acesso/iu) });
+    const changed = await t.session('vendedor-1', 'PATCH', url, wider);
     spy.mockRestore();
-    expect(changed.body.data).toMatchObject({ responsibleChanged: true, notice: expect.stringMatching(/acesso/iu) });
-    expect(await createdByOf(owner.id)).toBe('vendedor-1');
-    expect(await get(owner.token, '/api/v1/sales')).toMatchObject({ status: 403, body: { code: 'PUBLIC_API_ACCESS_DENIED' } });
+    expect([changed.status, changed.body.data.responsibleChanged]).toEqual([200, false]);
+    expect([await createdByOf(owner.id), await permissionsOf()]).toEqual(['vendedor-1', wider.permissions]);
+    expect((await get(owner.token)).status).toBe(401);
+    expect(await get(rotated.body.data.oneTimeToken as string, '/api/v1/sales')).toMatchObject({ status: 403, body: { code: 'PUBLIC_API_ACCESS_DENIED' } });
     expect(events()).toHaveLength(1);
   });
 

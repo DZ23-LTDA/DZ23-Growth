@@ -18,7 +18,10 @@ describe('F7-LOTE-IA: migração das credenciais', () => {
   });
 
   it('não dá privilégio, não mexe em política nem na trilha, e a função não fica aberta', () => {
-    expect(up).not.toMatch(/^GRANT |CREATE POLICY|DROP POLICY|DISABLE|DELETE FROM|(?:UPDATE|INTO|TABLE) (?:ONLY )?public\.developer_api_key_audit_events/mu);
+    // Comandos no começo da linha; desligar proteção e mexer na trilha, em qualquer ponto dela.
+    expect(up).not.toMatch(/^\s*(?:GRANT |CREATE POLICY|DROP POLICY|DELETE FROM)/mu);
+    expect(up).not.toMatch(/\bDISABLE\b/u);
+    expect(up).not.toMatch(/(?:UPDATE|INTO|TABLE) (?:ONLY )?public\.developer_api_key_audit_events/u);
     expect(up).toContain('REVOKE ALL ON FUNCTION dz23_private.developer_api_keys_guard() FROM PUBLIC;');
     expect(up).toContain("usage_kind text NOT NULL DEFAULT 'ia'");
   });

@@ -16,10 +16,12 @@
  *   reservas-expiradas    (B4)  a cada 5 min: expira as reservas vencidas (até 500 por empresa e rodada; libera o reservado)
  *   limpeza-oauth         (F7-B3) uma vez por dia de negócio a partir das 03:00: apaga código vencido há 1 dia e token vencido ou revogado há 90
  *   limpeza-pedidos-ia    (F7-FIX-K4) uma vez por dia de negócio a partir das 03:00: apaga o conteúdo do pedido de IA terminado há 90 dias
+ *   acerto-limite-ia      (F7-LOTE-IA) a cada 5 min: acerta a reserva do limite de IA que ficou sem resultado (na dúvida, continua gasta)
  *   expurgo-midia-os      (FIX-PEND-88) uma vez por dia de negócio a partir das 04:00: apaga traço e fotos da OS 5 anos depois do fechamento
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
 import { ConfigService } from '../config/config.service.js';
+import { usageLeftoversJob } from '../connection-permissions/usage-leftovers.job.js';
 import { agentRequestsCleanupJob } from '../function-catalog/operations-cleanup.job.js';
 import { PostgresInventoryReconciliationSource, createInventoryReconciliationJob } from '../inventory/ledger/index.js';
 import { expiryAlertsOperationsJob } from '../inventory/lots/expiry-alerts.job.js';
@@ -54,7 +56,7 @@ export const inventoryReconciliationOperationsJob: OperationsJob = createInvento
 export const expiredReservationsOperationsJob: OperationsJob = createExpiredReservationsJob((ctx) => postgresReservationExpiryRuntime(ctx.database, () => ctx.now));
 
 export const OPERATIONS_JOBS: readonly OperationsJob[] = [
-  expiryAlertsOperationsJob, inventoryReconciliationOperationsJob, tefRecheckOperationsJob, orphanPhotosOperationsJob, expiredReservationsOperationsJob, mediaRetentionOperationsJob, oauthCleanupOperationsJob, agentRequestsCleanupJob,
+  expiryAlertsOperationsJob, inventoryReconciliationOperationsJob, tefRecheckOperationsJob, orphanPhotosOperationsJob, expiredReservationsOperationsJob, mediaRetentionOperationsJob, oauthCleanupOperationsJob, agentRequestsCleanupJob, usageLeftoversJob,
 ];
 
 /** Cartão de saúde "Rotinas automáticas de estoque, caixa e ordem de serviço" (junção em `integrations/health/index.ts`). */

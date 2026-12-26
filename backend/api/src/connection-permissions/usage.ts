@@ -1,10 +1,11 @@
 /**
- * F7-K2: a porta do limite de cada conexão. Quatro funções:
+ * F7-K2: a porta do limite de cada conexão. Cinco funções:
  *
  *   checkConnection      pode usar esta função agora? Para consulta, para a prévia e para a lista de ferramentas. Não gasta limite.
  *   reserveUsage         confere tudo de novo e reserva o valor. Depois dela a rota roda. SÓ o despacho (K3) chama.
  *   settleUsage          grava o resultado: concluída, falhou (devolve) ou incerta (não devolve). SÓ o despacho (K3) chama.
  *   readOperationState   o que está gravado para uma operação: aconteceu, não aconteceu, em andamento ou incerto.
+ *   settleLeftovers      acerta a reserva que ficou sem resultado. SÓ a rotina `acerto-limite-ia` chama.
  *
  * A conta é do banco. A linha da empresa fica travada até o fim da transação da reserva, então os pedidos de todas as instâncias entram em
  * fila e cada um soma o que o anterior já gravou. Se a transação cair, a reserva some com ela. Se o processo cair DEPOIS de ela valer, a
@@ -148,6 +149,25 @@ export async function settleUsage(tx: DatabaseTransaction, input: ConnectionScop
       messages = CASE WHEN messages > 0 THEN GREATEST(messages, ${items}) ELSE 0 END, deletions = CASE WHEN deletions > 0 THEN GREATEST(deletions, ${items}) ELSE 0 END`;
   await tx.execute(sql`UPDATE public.connection_daily_usage SET status = ${status}, settled_at = pg_catalog.clock_timestamp()${recount} WHERE ${target}`);
   return { changed: true };
+}
+
+/** O limite é por dia: reserva mais velha que isto não segura mais nada. */
+const LEFTOVER_DAYS = 31;
+
+/**
+ * F7-LOTE-IA (PEND-175): a reserva de quem caiu antes de dizer o resultado. O que vale é o pedido por trás dela: aconteceu, fica gasto; conferido que
+ * não aconteceu, devolve; sem resposta, vira incerta e continua gastando. Nada volta sozinho. Linha que alguém está acertando agora fica para depois.
+ */
+export async function settleLeftovers(tx: DatabaseTransaction, { tenantId, companyId }: ConnectionScope, limit: number): Promise<number> {
+  return (await rowsOf(tx, sql`WITH leftover AS (
+      SELECT u.operation_id, CASE o.status WHEN 'completed' THEN 'concluida' WHEN 'failed' THEN 'devolvida' ELSE 'incerta' END AS result
+        FROM public.connection_daily_usage AS u
+        LEFT JOIN public.agent_tool_operations AS o ON o.tenant_id = u.tenant_id AND o.company_id = u.company_id AND o.id = u.operation_id AND o.connection_id = u.connection_id
+       WHERE u.tenant_id = ${tenantId} AND u.company_id = ${companyId} AND u.business_date >= CURRENT_DATE - ${LEFTOVER_DAYS}::integer
+         AND ((u.status = 'reservada' AND u.created_at <= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${RUNNING_MINUTES})) OR (u.status = 'incerta' AND o.status IN ('completed', 'failed')))
+       ORDER BY u.created_at, u.operation_id LIMIT ${limit} FOR UPDATE OF u SKIP LOCKED)
+    UPDATE public.connection_daily_usage AS u SET status = leftover.result, settled_at = pg_catalog.clock_timestamp() FROM leftover
+     WHERE u.tenant_id = ${tenantId} AND u.company_id = ${companyId} AND u.operation_id = leftover.operation_id RETURNING u.operation_id`)).length;
 }
 
 export async function databaseNow(tx: DatabaseTransaction): Promise<Date> {

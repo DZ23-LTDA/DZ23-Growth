@@ -68,9 +68,9 @@ describe('junção F5 onda 3: área da trilha dos recursos novos', () => {
 });
 
 describe('junção F5 onda 3: worker de operações', () => {
-  it('as cinco rotinas da F5 (mais expurgo-midia-os da FIX-PEND-88 , limpeza-oauth da F7-B3 e limpeza-pedidos-ia da F7-FIX-K4, no fim), nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
+  it('as cinco rotinas da F5 (mais expurgo-midia-os da FIX-PEND-88 , limpeza-oauth da F7-B3, limpeza-pedidos-ia da F7-FIX-K4 e acerto-limite-ia da F7-LOTE-IA, no fim), nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
     const names = OPERATIONS_JOBS.map((job) => job.name);
-    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas', 'expurgo-midia-os', 'limpeza-oauth', 'limpeza-pedidos-ia']);
+    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas', 'expurgo-midia-os', 'limpeza-oauth', 'limpeza-pedidos-ia', 'acerto-limite-ia']);
     expect(new Set(names).size).toBe(names.length);
     expect(OPERATIONS_JOBS.find((job) => job.name === 'reservas-expiradas')!.everyMs).toBe(5 * 60_000);
   });

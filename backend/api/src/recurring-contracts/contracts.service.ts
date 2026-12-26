@@ -120,7 +120,7 @@ const MESSAGES = {
   CONTRACT_END_REACHED: 'O fim deste contrato já passou: não há próxima cobrança para retomar. Encerre o contrato ou ajuste o fim enquanto estiver em rascunho.',
   CONTRACT_FIELD_LOCKED: 'Depois de ativado, pessoa, frequência, dia de vencimento, início e fim do contrato não mudam (o fim muda por "Encerrar"). Para outro calendário, encerre e crie um contrato novo.',
   CONTRACT_ENDED: 'Contrato encerrado não muda. Crie um contrato novo se precisar voltar a cobrar.',
-  CONTRACT_VERSION_REQUIRED: 'Para mudar itens, preço, desconto ou o percentual do reajuste, envie a versão que você leu (os campos listados em details.fields; ela vem em "version" ao abrir o contrato e os reajustes). '
+  CONTRACT_VERSION_REQUIRED: 'Para mudar itens, preço, desconto, a regra ou o percentual do reajuste, envie a versão que você leu (os campos listados em details.fields; ela vem em "version" ao abrir o contrato e os reajustes). '
     + 'Sem ela, a mudança poderia apagar um reajuste já aplicado. Abra o contrato de novo e refaça a mudança.',
   CONTRACT_PATCH_EMPTY: 'Nada para alterar: envie ao menos um campo.',
 } as const;
@@ -129,7 +129,7 @@ function apiError(statusCode: number, code: keyof typeof MESSAGES, details: Reco
   return new ContractApiError(statusCode, code, MESSAGES[code], details);
 }
 
-/** FIX-REV-D: valor, desconto e percentual só mudam com a versão lida (400 com os campos que faltam). */
+/** FIX-REV-D e F7-LOTE-IA: valor, desconto, regra e percentual do reajuste só mudam com a versão lida (400 com os campos que faltam). */
 export function requireVersions(versions: Record<string, string | undefined>): void {
   const fields = Object.keys(versions).filter((key) => versions[key] === undefined);
   if (fields.length > 0) throw apiError(400, 'CONTRACT_VERSION_REQUIRED', { fields });
@@ -502,7 +502,7 @@ export class ContractsService<Tx = unknown> {
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
-      if (command.items !== undefined || command.discount !== undefined) requireVersions({ version: command.version });
+      if (command.items !== undefined || command.discount !== undefined || command.adjustment !== undefined) requireVersions({ version: command.version });
       assertVersion(seen, command.version, actorId);
       assertEditable(seen, command);
       const patch = await this.preparePatch(scope, seen, command);

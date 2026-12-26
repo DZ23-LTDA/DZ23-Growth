@@ -61,6 +61,17 @@ describe('F7-FIX-K4: nenhum campo aceito pela rota fica fora do resumo', () => {
   });
 });
 
+describe('F7-LOTE-IA: a versão lida do registro é do servidor', () => {
+  it.each(['version', 'adjustmentVersion', 'expectedVersion', 'expectedRowVersion'])('%s: mostrar à pessoa, deixar para a IA ou não preencher derruba a ficha', (name) => {
+    const body = z.strictObject({ [name]: z.string().optional(), notes: z.string() });
+    const card = (field: ActionField | 'servidor', fromBefore?: FunctionCard['fromBefore']) => ({ ...CONVERTER, input: { params: CONVERTER.input.params!, body }, fields: { [name]: field, notes: { label: 'Observação', as: 'texto' } }, fromBefore }) as FunctionCard;
+    const problem = [`o campo ${name} é a versão lida do registro: declare como servidor e preencha com a da prévia (fromBefore).`];
+    expect(fieldProblems(card({ label: 'Versão', as: 'texto' }, () => ({})))).toEqual(problem);
+    expect(fieldProblems(card('servidor'))).toEqual(problem);
+    expect(fieldProblems(card('servidor', () => ({})))).toEqual([]);
+  });
+});
+
 /* F7-FIX-K4B: o que a segunda revisão fez passar. */
 describe('F7-FIX-K4B: a ficha errada é recusada', () => {
   const without = (card: FunctionCard, ...names: (keyof FunctionCard)[]): FunctionCard => Object.fromEntries(Object.entries(card).filter(([name]) => !names.includes(name as keyof FunctionCard))) as unknown as FunctionCard;

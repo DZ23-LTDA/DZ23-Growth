@@ -44,6 +44,21 @@ export function useUpdateApiKey() {
   });
 }
 
+/** O segredo novo é entregue uma vez só, a quem pediu. */
+export function useRotateApiKey() {
+  const qc = useQueryClient();
+  const { tenant } = useTenant();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const secret = await developerService.rotateApiKey(id);
+      if (!secret) throw new Error("Não foi possível gerar o novo segredo. Atualize a página e tente de novo.");
+      return secret;
+    },
+    gcTime: 0,
+    onSuccess: () => qc.invalidateQueries({ queryKey: keyBase(tenant.company.id) }),
+  });
+}
+
 export function useToggleApiKey() {
   const qc = useQueryClient();
   const { tenant } = useTenant();

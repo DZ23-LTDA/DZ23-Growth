@@ -58862,11 +58862,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -59130,11 +59130,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -59813,11 +59813,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -60281,11 +60281,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -60634,11 +60634,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -61099,11 +61099,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -61564,11 +61564,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -62030,11 +62030,11 @@
             }
           },
           "400": {
-            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+            "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields) (HTTP 400).",
+                  "description": "Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields) (HTTP 400).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {

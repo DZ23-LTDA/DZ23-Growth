@@ -157,7 +157,7 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 
-const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'CONTRACT_PATCH_EMPTY', 'CONTRACT_VERSION_REQUIRED'], 'Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields)');
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'CONTRACT_PATCH_EMPTY', 'CONTRACT_VERSION_REQUIRED'], 'Pedido inválido: campo fora do formato, nada para alterar, ou itens, desconto ou regra de reajuste sem a versão lida (details.fields)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite a ação em contratos (ou só nos contratos próprios)');

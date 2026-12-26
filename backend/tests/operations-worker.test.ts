@@ -88,8 +88,8 @@ function counted(calls: Map<string, number>, behavior: (job: FinanceJob, ctx: Fi
 }
 
 describe('F5-B3: rotinas registradas no worker de operações', () => {
-  it('registra alertas-validade, conferencia-estoque (B2), reconsulta-tef (D4), limpeza-fotos-os, reservas-expiradas (B4, junção O3), expurgo-midia-os (FIX-PEND-88, JUNCAO-W3 da F6), limpeza-oauth (F7-B3) e limpeza-pedidos-ia (F7-FIX-K4), com a frequência e o horário de cada uma', () => {
-    expect(OPERATIONS_JOBS.map((job) => job.name)).toEqual([EXPIRY_ALERTS_JOB, INVENTORY_RECONCILIATION_JOB, TEF_RECHECK_JOB, ORPHAN_PHOTOS_JOB, INVENTORY_RESERVATION_EXPIRY_JOB, MEDIA_RETENTION_JOB, 'limpeza-oauth', 'limpeza-pedidos-ia']);
+  it('registra alertas-validade, conferencia-estoque (B2), reconsulta-tef (D4), limpeza-fotos-os, reservas-expiradas (B4, junção O3), expurgo-midia-os (FIX-PEND-88, JUNCAO-W3 da F6), limpeza-oauth (F7-B3), limpeza-pedidos-ia (F7-FIX-K4) e acerto-limite-ia (F7-LOTE-IA), com a frequência e o horário de cada uma', () => {
+    expect(OPERATIONS_JOBS.map((job) => job.name)).toEqual([EXPIRY_ALERTS_JOB, INVENTORY_RECONCILIATION_JOB, TEF_RECHECK_JOB, ORPHAN_PHOTOS_JOB, INVENTORY_RESERVATION_EXPIRY_JOB, MEDIA_RETENTION_JOB, 'limpeza-oauth', 'limpeza-pedidos-ia', 'acerto-limite-ia']);
     expect(OPERATIONS_JOBS).toContain(tefRecheckOperationsJob);
     expect(OPERATIONS_JOBS).toContain(inventoryReconciliationOperationsJob);
     const schedule = Object.fromEntries(OPERATIONS_JOBS.map((job) => [job.name, { everyMs: job.everyMs, notBeforeHour: job.notBeforeHour, daily: job.oncePerBusinessDay === true }]));
@@ -102,6 +102,7 @@ describe('F5-B3: rotinas registradas no worker de operações', () => {
       'expurgo-midia-os': { everyMs: 86_400_000, notBeforeHour: 4, daily: true },
       'limpeza-oauth': { everyMs: 86_400_000, notBeforeHour: 3, daily: true },
       'limpeza-pedidos-ia': { everyMs: 86_400_000, notBeforeHour: 3, daily: true },
+      'acerto-limite-ia': { everyMs: 300_000, notBeforeHour: undefined, daily: false },
     });
     expect(MEDIA_RETENTION_EVERY_MS).toBe(86_400_000);
     expect(MEDIA_RETENTION_NOT_BEFORE_HOUR).toBe(4);

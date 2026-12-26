@@ -157,9 +157,9 @@ describe('FIX-REV-D: tela velha não desfaz o reajuste', () => {
 });
 
 describe('FIX-REV-D: pedido sem versão', () => {
-  it('itens e desconto exigem a versão: 400 dizendo o que fazer, nada gravado', async () => {
+  it('itens, desconto e regra de reajuste exigem a versão: 400 dizendo o que fazer, nada gravado', async () => {
     const f = await setup();
-    for (const body of [{ items: f.items(50_000) }, { discount: { type: 'valor', value: 100 } }, { notes: 'x', items: f.items(50_000) }]) {
+    for (const body of [{ items: f.items(50_000) }, { discount: { type: 'valor', value: 100 } }, { notes: 'x', items: f.items(50_000) }, { adjustment: null }, { adjustment: { mode: 'percentual_fixo', percentBp: 200, month: 1 } }]) {
       const refused = await f.call('PATCH', '', body);
       expect(refused).toMatchObject({ status: 400, error: { code: 'CONTRACT_VERSION_REQUIRED', details: { fields: ['version'] } } });
       expect(refused.error!.message).toMatch(/version/u);

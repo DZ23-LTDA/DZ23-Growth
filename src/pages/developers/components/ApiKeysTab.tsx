@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,11 +12,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useApiKeys, useCreateApiKey, useRevokeApiKey, useToggleApiKey } from "@/services/hooks/useDeveloper";
-import type { ApiKeyPermission, ApiKeyUsageKind, DeveloperEnvironment } from "@/types/developer";
+import { useApiKeys, useCreateApiKey, useRevokeApiKey, useRotateApiKey, useToggleApiKey, useUpdateApiKey } from "@/services/hooks/useDeveloper";
+import type { ApiKey, ApiKeyPermission, ApiKeyUsageKind, DeveloperEnvironment } from "@/types/developer";
 import { PUBLIC_SCOPES } from "../../../../backend/shared/src/public-scopes";
 import { CopyButton, Labeled } from "../_shared";
 import { ALL_PERMISSIONS } from "../_shared-constants";
+import { ApiError } from "@/lib/http/ApiError";
 import { friendlyMessage, toastFromApiError } from "@/lib/http/errorMapper";
 
 const EMPTY_FORM: { name: string; description: string; environment: DeveloperEnvironment; usageKind: ApiKeyUsageKind | ""; permissions: ApiKeyPermission[]; expiresAt: string; ipAllowlist: string } = {
@@ -27,16 +28,76 @@ const USAGE: Record<ApiKeyUsageKind, { name: string; detail: string }> = {
   sistema: { name: "Um sistema (loja, site ou outro programa)", detail: "Lê até 200 mil linhas por dia." },
 };
 
+function PermissionBoxes({ value, onChange }: { value: ApiKeyPermission[]; onChange: (next: ApiKeyPermission[]) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {ALL_PERMISSIONS.map((p) => (
+        <label key={p} className="flex min-h-6 items-center gap-2 text-xs">
+          <Checkbox checked={value.includes(p)} onCheckedChange={(c) => onChange(c ? [...value, p] : value.filter((x) => x !== p))} />
+          {PUBLIC_SCOPES[p].label}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+type Editing = { key: ApiKey; permissions: ApiKeyPermission[] };
+
 export function ApiKeysTab() {
   const keysQuery = useApiKeys();
   const keys = keysQuery.data ?? [];
   const create = useCreateApiKey();
   const toggle = useToggleApiKey();
   const revoke = useRevokeApiKey();
+  const update = useUpdateApiKey();
+  const rotate = useRotateApiKey();
 
   const [open, setOpen] = useState(false);
   const [oneTime, setOneTime] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  /** `resume`: mudança recusada que volta para a pessoa salvar depois de receber o segredo novo. */
+  const [rotating, setRotating] = useState<{ key: ApiKey; resume: Editing | null } | null>(null);
+  const [resume, setResume] = useState<Editing | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  function closeSecret() {
+    setOneTime(null);
+    setOpen(false);
+    setEditing(resume);
+    setResume(null);
+  }
+
+  async function savePermissions() {
+    if (!editing) return;
+    if (editing.permissions.length === 0) return setProblem("Marque pelo menos uma permissão.");
+    setProblem(null);
+    try {
+      await update.mutateAsync({ id: editing.key.id, patch: { permissions: editing.permissions } });
+      setEditing(null);
+      toast.success("Permissões da chave atualizadas");
+    } catch (error) {
+      if (ApiError.from(error).details?.serverCode === "DEVELOPER_API_KEY_ROTATE_REQUIRED") {
+        setRotating({ key: editing.key, resume: editing });
+        setEditing(null);
+        return;
+      }
+      setProblem(friendlyMessage(error));
+    }
+  }
+
+  async function generateSecret() {
+    if (!rotating) return;
+    setProblem(null);
+    try {
+      const secret = await rotate.mutateAsync(rotating.key.id);
+      setResume(rotating.resume);
+      setRotating(null);
+      setOneTime(secret);
+    } catch (error) {
+      setProblem(friendlyMessage(error));
+    }
+  }
 
   async function submit() {
     if (!form.name.trim()) return toast.error("Informe um nome");
@@ -104,7 +165,9 @@ export function ApiKeysTab() {
                     <TableCell className="min-w-48 text-xs text-muted-foreground">{k.permissions.map((p) => PUBLIC_SCOPES[p]?.label ?? p).join(", ")}</TableCell>
                     <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : "Inativa"}</Badge></TableCell>
                     <TableCell className="text-right">
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <Button size="sm" variant="outline" aria-label={`Mudar o que ${k.name} pode fazer`} onClick={() => { setProblem(null); setEditing({ key: k, permissions: k.permissions }); }}>Permissões</Button>
+                        <Button size="sm" variant="outline" aria-label={`Gerar novo segredo de ${k.name}`} onClick={() => { setProblem(null); setRotating({ key: k, resume: null }); }}><KeyRound className="mr-1.5 h-3.5 w-3.5" />Gerar novo segredo</Button>
                         <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate(k.id, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>
                         <Button size="sm" variant="outline" disabled={revoke.isPending} onClick={() => {
                           if (confirm(`Revogar a chave "${k.name}"? Esta ação é permanente.`)) {
@@ -162,22 +225,7 @@ export function ApiKeysTab() {
             </Labeled>
             <div>
               <Label className="mb-2 block">O que ela pode fazer</Label>
-              <div className="grid grid-cols-2 gap-2">
-                {ALL_PERMISSIONS.map((p) => (
-                  <label key={p} className="flex min-h-6 items-center gap-2 text-xs">
-                    <Checkbox
-                      checked={form.permissions.includes(p)}
-                      onCheckedChange={(c) =>
-                        setForm((f) => ({
-                          ...f,
-                          permissions: c ? [...f.permissions, p] : f.permissions.filter((x) => x !== p),
-                        }))
-                      }
-                    />
-                    {PUBLIC_SCOPES[p].label}
-                  </label>
-                ))}
-              </div>
+              <PermissionBoxes value={form.permissions} onChange={(permissions) => setForm((f) => ({ ...f, permissions }))} />
             </div>
           </div>
           <DialogFooter>
@@ -187,7 +235,42 @@ export function ApiKeysTab() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!oneTime} onOpenChange={(o) => { if (!o) { setOneTime(null); setOpen(false); } }}>
+      <Dialog open={!!editing} onOpenChange={(o) => { if (!o && !update.isPending) setEditing(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>O que esta chave pode fazer</DialogTitle>
+            <DialogDescription>{editing?.key.name}: marque só o que ela precisa.</DialogDescription>
+          </DialogHeader>
+          {editing && <PermissionBoxes value={editing.permissions} onChange={(permissions) => setEditing({ ...editing, permissions })} />}
+          {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={update.isPending} onClick={() => setEditing(null)}>Cancelar</Button>
+            <Button disabled={update.isPending} onClick={savePermissions}>Salvar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!rotating} onOpenChange={(o) => { if (!o && !rotate.isPending) setRotating(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Gerar novo segredo?</DialogTitle>
+            <DialogDescription>{rotating?.key.name}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 text-sm">
+            {rotating?.resume && <p>O segredo desta chave está com outra pessoa. Para mudar o que a chave pode, gere antes um segredo novo. Depois você volta para salvar a mudança.</p>}
+            <p>O segredo antigo para de valer na hora. Quem usa esta chave precisa trocar pelo novo; até lá, o programa ligado a ela deixa de funcionar.</p>
+            {rotating && !rotating.key.active && <p>Esta chave está inativa e volta a ficar ativa com o segredo novo.</p>}
+            <p>O novo aparece uma vez só. Tenha onde guardar.</p>
+          </div>
+          {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={rotate.isPending} onClick={() => setRotating(null)}>Cancelar</Button>
+            <Button disabled={rotate.isPending} onClick={generateSecret}>Gerar novo segredo</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!oneTime} onOpenChange={(o) => { if (!o) closeSecret(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Salve esta chave agora</DialogTitle>
@@ -196,7 +279,7 @@ export function ApiKeysTab() {
           <code className="block rounded-md border bg-muted/40 p-3 text-xs break-all">{oneTime}</code>
           <DialogFooter>
             {oneTime && <CopyButton value={oneTime} label="Copiar chave" />}
-            <Button onClick={() => { setOneTime(null); setOpen(false); }}>Já salvei</Button>
+            <Button onClick={closeSecret}>Já salvei</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

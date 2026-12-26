@@ -117,6 +117,8 @@ describe('travas de linha nas migrações para a frente (F0-E1b)', () => {
       '20261201140000_workspace_search.sql:public.fiscal_documents',
       // F7-B1/B7: conferência final da fila de saída, com a guarda completa.
       '20270101000400_f7_saida_mensagens.sql:public.inbox_channel_outbox',
+      // F7-LOTE-IA: conferência final das chaves de API, com a guarda completa.
+      '20270101001801_f7_credenciais_de_uso.sql:public.developer_api_keys',
     ]);
   });
 });

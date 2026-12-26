@@ -19,7 +19,7 @@ import { businessDateOf } from '../../../shared/src/business-date.js';
 import { PUBLIC_SCOPE_KEYS } from '../../../shared/src/public-scopes.js';
 import { runReadOnly } from '../database/read-only.js';
 import { MAX_LINKED, RecordGuard, RecordSourceError, TooManyLinkedError, isRecordRef, readRecords } from '../database/record-guard.js';
-import { describeFields, fieldProblems, paramsOf, readNames, sentFields, unmeasuredField } from './action-fields.js';
+import { describeFields, fieldProblems, isReadVersion, paramsOf, readNames, sentFields, unmeasuredField } from './action-fields.js';
 import { AUDITED_READS } from './audited-reads.js';
 import { CardIncidents } from './card-incidents.js';
 import { TooManyPendingError, isOpen } from './connection-operation.repository.js';
@@ -295,6 +295,9 @@ export class OperationDrafts {
     // Campo do servidor que a IA mandou e o servidor não trocou: ninguém o veria no resumo.
     const forged = Object.keys(isRecord(payload.body) ? payload.body : {}).find((name) => card.fields?.[name] === 'servidor' && !(added !== undefined && Object.hasOwn(added, name)));
     if (forged !== undefined) throw new OperationError('OPERATION_INPUT_INVALID', { message: `O campo ${cleanText(forged, 40)} é preenchido pelo DZ23: não o envie.` });
+    // Sem a versão, a rota gravaria por cima do que outra pessoa salvou (PEND-179).
+    const unread = Object.keys(card.fields ?? {}).find((name) => isReadVersion(name) && (added?.[name] === undefined || added[name] === null || added[name] === ''));
+    if (unread !== undefined) throw this.broken(card, `fromBefore não trouxe da prévia o campo ${unread}`);
     return added === undefined ? payload : { ...payload, body: { ...(isRecord(payload.body) ? payload.body : {}), ...added } };
   }
 
