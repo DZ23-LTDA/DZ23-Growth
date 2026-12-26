@@ -178,13 +178,13 @@
     },
     {
       "id": "T10",
-      "titulo": "Recusa: fato gerador em 2027 (CBS de referência ainda sem resolução do Senado)",
-      "porque": "LC 214, art. 347 e 349, I: a CBS de 2027 depende de resolução do Senado não publicada (PEND-36): regra pendente_fonte → recusa.",
+      "titulo": "Recusa: fato gerador em 2027 em estado sem regra sobre a CBS e o IBS na base do ICMS",
+      "porque": "A CBS de 2027 tem ato (Resolução do Senado 61/2026; LC 214, arts. 347 e 349, I), mas incluir a CBS e o IBS na base do ICMS é regra de cada estado (R-27-15): sem a regra de Goiás, recusa.",
       "fontes": [{ "ato": "LC 214/2025", "artigo": "arts. 347 e 349, I", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm" }],
       "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
       "regrasOficiais": [],
       "entrada": { "factDate": "2027-01-05" },
-      "esperado": { "recusa": { "code": "TAX_RULE_PENDING_OFFICIAL_SOURCE", "contem": "nacional.cbs.referencia-2027" } }
+      "esperado": { "recusa": { "code": "TAX_RULE_NOT_FOUND", "contem": "base do ICMS em GO" } }
     },
     {
       "id": "T11",

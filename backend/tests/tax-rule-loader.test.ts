@@ -172,9 +172,10 @@ describe('F4-C1: loader das regras nacionais', () => {
         if (entry.content.source.status === 'oficial') expect(entry.documentFile).toMatch(/^regras-fiscais\//u);
         // Nada de domínio fora da lista oficial da K1 nem de alíquota sem fonte.
         // F4-C3: + Senado (texto das Resoluções 22/1989 e 13/2012) e normas da RFB (INs 1.234/2012 e 2.110/2022), K3.
+        // R27-B1: + fazendas de PR e SP (CBS e IBS na base do ICMS é regra de cada estado).
         if (entry.content.source.url) {
           expect(entry.content.source.url)
-            .toMatch(/^https:\/\/(www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br|confaz\.fazenda\.gov\.br|cgibs\.gov\.br)|legis\.senado\.leg\.br|normasinternet2\.receita\.fazenda\.gov\.br)\//u);
+            .toMatch(/^https:\/\/(www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br|confaz\.fazenda\.gov\.br|cgibs\.gov\.br|fazenda\.pr\.gov\.br)|legislacao\.fazenda\.sp\.gov\.br|legis\.senado\.leg\.br|normasinternet2\.receita\.fazenda\.gov\.br)\//u);
         }
         if (entry.content.source.status === 'pendente_fonte') expect(entry.content.ratePpm).toBeNull();
       }

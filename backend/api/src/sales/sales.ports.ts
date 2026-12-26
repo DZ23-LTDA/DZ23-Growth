@@ -83,4 +83,6 @@ export interface SaleFiscalDocumentSummary {
 
 export interface SaleFiscalView<Tx = DatabaseTransaction> {
   documentsForSale(scope: Scope, saleId: string, tx?: Tx): Promise<SaleFiscalDocumentSummary[]>;
+  /** R-27-37: devolução com nota viva de qualquer nota da venda, inclusive de nota já cancelada. Ausente = não há devoluções. */
+  liveReturnForSale?(scope: Scope, saleId: string, tx?: Tx): Promise<SaleFiscalDocumentSummary | null>;
 }

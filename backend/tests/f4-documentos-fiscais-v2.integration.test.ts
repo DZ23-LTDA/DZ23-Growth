@@ -21,7 +21,7 @@ import {
 import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
-import type { FiscalActorContext, FiscalAuditEventInput } from '../api/src/fiscal/issuance/index.js';
+import type { FiscalActorContext, FiscalAuditEventInput, FiscalDocumentComposer } from '../api/src/fiscal/issuance/index.js';
 
 /*
  * F4-D4 no Postgres real (banco descartável dz23_f4_d4, migrações até a 20261210000550; a C2 e a D6 da mesma onda NÃO
@@ -143,6 +143,22 @@ describeWithDatabase('F4-D4: documentos fiscais v2 no PostgreSQL', () => {
     expect(calls.rows).toEqual([{ operation: 'issue', outcome: 'success', type: 'cte' }]);
     const list = await env.service.list(env.actor(), { type: 'cte' });
     expect(list.items.map((item) => item.id)).toContain(document.id);
+  });
+
+  it('R27: o que o cliente paga, com CBS e IBS por fora, é gravado e lido; sem cobrança por fora a coluna fica nula e o campo não aparece', async () => {
+    const env = setup(companyA);
+    const totals = { documentCents: 92_072, payableCents: 100_000, withheldCents: 0, expectedNetCents: 100_000 };
+    const composer: FiscalDocumentComposer = { compose: async (tx, input) => ({ ...await env.composer.compose(tx, input), totals }) };
+    const service = new FiscalIssuanceService({ backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer, calculations: new PostgresTaxCalculationRepository(),
+      providers: fakeResolver(env.provider), quota: fakeQuota(), clock: { now: () => new Date() } });
+    const issued = await service.issue(env.actor(), { origin: { kind: 'manual', id: randomUUID() }, type: 'nfe', establishmentId: companyA.establishmentId, previewHash: env.composer.previewHash(),
+      idempotencyKey: `chave-r27-b2-${randomUUID()}` });
+    expect(issued.document.totals).toEqual(totals);
+    expect((await service.get(env.actor(), issued.document.id)).totals).toEqual(totals);
+    const plain = await env.issue(randomUUID());
+    expect((await env.service.get(env.actor(), plain.document.id)).totals).not.toHaveProperty('payableCents');
+    const saved = await asApp(companyA, () => app.query('SELECT id::text AS id, payable_cents::int AS paga FROM fiscal_documents WHERE id = ANY ($1::uuid[])', [[issued.document.id, plain.document.id]]));
+    expect(Object.fromEntries(saved.rows.map((row: { id: string; paga: number | null }) => [row.id, row.paga]))).toEqual({ [issued.document.id]: 100_000, [plain.document.id]: null });
   });
 
   it('situação incerta → reconsulta no Postgres resolve sem reemitir; agenda limpa', async () => {

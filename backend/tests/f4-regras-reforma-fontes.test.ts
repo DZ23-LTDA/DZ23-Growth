@@ -162,14 +162,19 @@ describe('F4-C4: fontes das regras da Reforma', () => {
     expect(text).toContain(LC214.art348IIIc);
   });
 
-  it('CBS 2027 e IS por MP: pendente_fonte sem alíquota (PEND-36, PEND-47), nunca número de notícia', () => {
+  it('CBS 2027 pela Resolução do Senado 61/2026 (PEND-36), CBS de 2028 e IS por MP pendentes (PEND-47), nunca número de notícia', () => {
     const cbs2027 = ruleById(RULES, 'nacional.cbs.referencia-2027');
-    expect(cbs2027.source.status).toBe('pendente_fonte');
-    expect(cbs2027.ratePpm).toBeNull();
+    expect(cbs2027.source.status).toBe('oficial');
+    expect(cbs2027.source.act).toContain('61, de 2026');
+    expect(cbs2027.source.documentSha256).toBe('5e097cd805addcc17842e45c402cfd98af0d8a16c61f6d767b988204a891d4e6');
+    // Art. 1º da resolução: 10,5 %. LC 214, art. 347: menos 0,1 ponto em 2027.
+    expect(cbs2027.ratePpm).toBe(percentToPpm('10,5') - percentToPpm('0,1'));
     expect([cbs2027.validFrom, cbs2027.validTo]).toEqual(['2027-01-01', '2028-01-01']);
-    // Nenhuma regra traz 10,5%, 10,4% ou 11,3% (pistas de notícia).
+    const cbs2028 = ruleById(RULES, 'nacional.cbs.referencia-desde-2028');
+    expect([cbs2028.source.status, cbs2028.ratePpm]).toEqual(['pendente_fonte', null]);
+    // Nenhuma outra regra traz 10,5%, 10,4% ou 11,3%.
     const forbidden = [percentToPpm('10,5'), percentToPpm('10,4'), percentToPpm('11,3')];
-    for (const rule of RULES) expect(forbidden, rule.id).not.toContain(rule.ratePpm);
+    for (const rule of RULES.filter((candidate) => candidate !== cbs2027)) expect(forbidden, rule.id).not.toContain(rule.ratePpm);
     for (const rule of RULES.filter((candidate) => candidate.taxKind === 'is' && candidate.source.url.includes('mpv1399'))) {
       expect(rule.source.act, rule.id).toContain('1.399');
       expect(rule.validFrom >= '2027-01-01', rule.id).toBe(true);

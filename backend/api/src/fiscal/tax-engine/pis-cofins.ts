@@ -14,6 +14,7 @@
  */
 
 import { taxOf } from '../../../../shared/src/fiscal-math.js';
+import { RULE_EFFECT_TAGS } from './ibs-cbs.js';
 import { itemLabel, lookupRule, rateOf, refOf } from './rule-lookup.js';
 
 import type { FiscalProfileVersion } from '../profile/fiscal-profile.types.js';
@@ -28,6 +29,22 @@ export const PIS_COFINS_OTHER_CSTS: readonly string[] = ['49', '98'];
 /** LC 214, art. 542: o PIS e a COFINS são extintos. CST com valor não tem mais alíquota. */
 export const PIS_COFINS_ENDED = 'o PIS e a COFINS acabaram e não têm mais alíquota nesta data (LC 214, art. 542). O contador troca, na regra de operação, o CST do PIS/COFINS '
   + 'por um sem valor: 08, 49 ou 98.';
+
+/**
+ * R27 (LC 214, art. 542): o PIS e a COFINS acabaram na data do fato? Quem diz é a regra vigente, com a etiqueta `efeito:tributo-extinto`.
+ * É perguntado ANTES de exigir CST. Uma consulta por imposto, sem os dados do item. Devolve as regras usadas ou `null` (o imposto
+ * existe: segue como sempre). Os dois acabam juntos; um só extinto não vale como extinção.
+ */
+export async function endedPisCofins(resolve: BoundTaxRuleResolve, query: { factDate: string; knownAt: Date; ufOrigin: string; regime: FiscalProfileVersion['regime'] }):
+  Promise<RuleRef[] | null> {
+  const refs: RuleRef[] = [];
+  for (const taxKind of ['pis', 'cofins'] as const) {
+    const outcome = await resolve({ taxKind, factDate: query.factDate, knownAt: query.knownAt, match: { regime: query.regime }, jurisdiction: { uf: query.ufOrigin } });
+    if (!outcome.ok || outcome.rule.ratePpm !== null || !outcome.rule.scenarios.includes(RULE_EFFECT_TAGS.ended)) return null;
+    refs.push(refOf(outcome.rule));
+  }
+  return refs;
+}
 
 /** O perfil destaca PIS/COFINS na nota? (Simples recolhe no DAS.) */
 export function pisCofinsHighlighted(profile: Pick<FiscalProfileVersion, 'pisCofinsRegime' | 'crt'>): boolean {

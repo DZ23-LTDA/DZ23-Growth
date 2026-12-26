@@ -413,9 +413,9 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     const difal = await resolver.resolve(companyA, { taxKind: 'icms_difal', factDate: '2026-12-10', knownAt,
       match: { recipientIcmsTaxpayer: '9', finalConsumer: true, ufDestination: 'BA' }, jurisdiction: { uf: 'BA' } });
     expect(difal).toMatchObject({ ok: false, code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE' });
-    // Fim da vigência pela LC 214/2025: em 2027 a regra de PIS não vale mais.
+    // LC 214/2025, art. 542: em 2027 a regra de PIS acabou e a que vale diz que o tributo está extinto, sem alíquota (R27-B1).
     const pis2027 = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2027-01-05', knownAt, match: { regime: 'lucro_real' } });
-    expect(pis2027).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND' });
+    expect(pis2027).toMatchObject({ ok: true, rule: { id: 'nacional.pis.extinto-desde-2027', ratePpm: null, scenarios: expect.arrayContaining(['efeito:tributo-extinto']) } });
   }
 
   it('nacionais.json real (originais sintéticos) carrega, o resolvedor recusa o que ainda não tem fonte e sem o arquivo a carga é recusada', async () => {

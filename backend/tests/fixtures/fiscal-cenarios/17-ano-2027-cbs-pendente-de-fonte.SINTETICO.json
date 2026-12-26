@@ -1,12 +1,17 @@
 {
   "rotulo": "SINTETICO",
   "id": "17",
-  "titulo": "Ano 2027: CBS sem ato publicado — o cálculo recusa (pendente de fonte)",
-  "porque": "A alíquota da CBS de 2027 depende de resolução do Senado ainda não publicada (PEND-36): a regra nasce pendente_fonte e a nota com fato gerador em 2027 é recusada com o que falta, nunca com alíquota de notícia.",
+  "titulo": "Ano 2027: a CBS tem ato publicado e a nota calcula, com a base do ICMS decidida pelo contador",
+  "porque": "Antes recusava (PEND-36: resolução do Senado não publicada). A Resolução 61/2026 fixou a alíquota e a LC 214 acabou com PIS e COFINS. Em São Paulo só há respostas a consultas sobre a base do ICMS: quem decide é a regra da empresa, aqui com CBS e IBS dentro.",
   "fonte": [
     {
+      "act": "Resolução do Senado Federal nº 61, de 2026",
+      "article": "art. 1º (CBS de referência de 2027: 10,5%), com a redução de 0,1 ponto do art. 347 da LC 214/2025",
+      "url": "https://legis.senado.leg.br/sdleg-getter/documento/download/7f4d3873-8d5d-4886-9fa6-c94f650ae982"
+    },
+    {
       "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
-      "article": "art. 347 e art. 349, I (CBS de 2027 depende de resolução do Senado ainda não publicada — PEND-36); art. 344 (IBS de 0,05% em 2027)",
+      "article": "art. 12, § 2º, V (base sem o ICMS); art. 344 (IBS de 0,05% + 0,05%); art. 542 (fim do PIS e da COFINS)",
       "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
     }
   ],
@@ -22,10 +27,22 @@
       "ratePpm": 180000
     },
     {
+      "id": "empresa.icms.base-com-cbs-ibs.sp.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "operationId": "base-do-icms:cbs-ibs"
+      },
+      "ratePpm": null,
+      "etiquetas": [
+        "efeito:cbs-ibs-na-base-do-icms"
+      ]
+    },
+    {
       "id": "nacional.cbs.referencia-2027",
       "oficial": true,
       "taxKind": "cbs",
-      "ratePpm": null
+      "ratePpm": 104000
     },
     {
       "id": "nacional.ibs-uf.transicao-2027-2028",
@@ -38,6 +55,18 @@
       "oficial": true,
       "taxKind": "ibs_mun",
       "ratePpm": 500
+    },
+    {
+      "id": "nacional.pis.extinto-desde-2027",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.cofins.extinto-desde-2027",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": null
     }
   ],
   "perfil": {
@@ -78,24 +107,69 @@
       }
     ]
   },
-  "recusa": [
-    {
-      "code": "TAX_RULE_NOT_FOUND",
-      "taxKind": "pis",
-      "itemId": "mesa",
-      "contem": "PIS"
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "5102",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 108450,
+            "aliquotaPpm": 180000,
+            "valor": 19521,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 80479,
+            "aliquotaPpm": 104000,
+            "valor": 8370,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cbs.referencia-2027@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 80479,
+            "aliquotaPpm": 500,
+            "valor": 40,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.ibs-uf.transicao-2027-2028@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 80479,
+            "aliquotaPpm": 500,
+            "valor": 40,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.ibs-mun.transicao-2027-2028@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 100000,
+      "documento": 100000,
+      "porFora": 8450,
+      "aPagar": 108450,
+      "retido": 0,
+      "liquidoEsperado": 108450,
+      "impostos": {
+        "icms": 19521,
+        "cbs": 8370,
+        "ibs_uf": 40,
+        "ibs_mun": 40
+      }
     },
-    {
-      "code": "TAX_RULE_NOT_FOUND",
-      "taxKind": "cofins",
-      "itemId": "mesa",
-      "contem": "COFINS"
-    },
-    {
-      "code": "TAX_RULE_PENDING_OFFICIAL_SOURCE",
-      "taxKind": "cbs",
-      "itemId": "mesa",
-      "contem": "o contador pode cadastrar a regra quando o ato sair"
-    }
-  ]
+    "motor": "fiscal-engine:v2"
+  }
 }

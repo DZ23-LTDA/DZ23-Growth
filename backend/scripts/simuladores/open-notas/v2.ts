@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { problemasDaResposta } from './contrato/validar.js';
 import { EVENTOS_POR_MODELO, conferirEvento, type DefinicaoEvento } from './eventos.js';
 import { Recusa, RecusaDeFormato, conferir, conferirContrato, hashCanonico, pegar, referenciaValida } from './envelope.js';
+import { PIS_COFINS_EXTINTOS } from './modelos/nfe.js';
 import { MODELOS_SEM_MOTOR, MODELOS_SIMULADOS, modeloPorRota, type ModeloSimulado } from './modelos/index.js';
 import {
   chave44Sintetica,
@@ -171,7 +172,11 @@ function capacidades(tenant: TenantSimulado): Record<string, unknown> {
     modelos: [
       ...MODELOS_SIMULADOS.map((modelo) => ({
         modelo: modelo.rota, codigo: modelo.mod, motor_v2: true, motor_v1: true, ambientes: ['simulacao', 'homologacao'], producao_habilitada: false, leiaute: modelo.leiaute,
-        servicos: servicos(modelo.servicosDeNumero), conteudo_fiscal: null, eventos: Object.entries(EVENTOS_POR_MODELO[modelo.rota] ?? {}).map(evento),
+        servicos: servicos(modelo.servicosDeNumero),
+        // Pedido ONB-R27-12, em aberto no emissor: só quando o teste liga.
+        conteudo_fiscal: modelo.tipo === 'nfe' && tenant.pedidosEmAberto.has('pis_cofins_opcional')
+          ? { pis_cofins_opcional: { disponivel: true, desde: PIS_COFINS_EXTINTOS, fonte: 'NT 2025.002 v1.61, Q01-20 e S01-20, exceção 2' } } : null,
+        eventos: Object.entries(EVENTOS_POR_MODELO[modelo.rota] ?? {}).map(evento),
         // Pedido ONB-181, em aberto no emissor: só quando o teste liga.
         ...(modelo.tipo === 'dce' && tenant.dcePapeis ? { papeis: [...tenant.dcePapeis] } : {}),
       })),
@@ -343,7 +348,7 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
         throw new Recusa(409, 'CAPACIDADE_INDISPONIVEL', `a página oficial de serviços do modelo ${modelo.rota} não diz qual autorizador atende a UF do município ${municipio}: emissão recusada em vez de supor a SEFAZ virtual`);
       }
     }
-    conferir(pedido.corpo, modelo.conferencias);
+    conferir(pedido.corpo, modelo.conferencias, tenant.pedidosEmAberto);
     const regra = regraDaReferencia(pedido.referencia, opcoes.regrasForcadas);
     if (regra === 'PERDIDO' && !perdidos.has(chave)) {
       perdidos.add(chave);

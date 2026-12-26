@@ -5,7 +5,7 @@
  * Os outros modelos chegam no envelope do contrato e seguem os tradutores de `focus/models/*`. Recusa com
  * `FiscalTranslationError` — nunca corpo incompleto.
  */
-import { invalidDocument, readDz23Document } from '../../translation/dz23-document.js';
+import { invalidDocument, readDz23Document, unsupported } from '../../translation/dz23-document.js';
 import { nfeViewOf } from '../../translation/nfe-view.js';
 import { nfseViewOf } from '../../translation/nfse-view.js';
 import { toFocusPayload } from '../focus-payload.mapper.js';
@@ -17,6 +17,10 @@ import type { FocusTranslationContext } from '../focus-envelope.js';
 
 export async function translateDz23ToFocus(raw: unknown, model: DocumentKind, ctx: FocusTranslationContext): Promise<Record<string, unknown>> {
   const doc = readDz23Document(raw, model);
+  // R27: vItem, vNFTot e a nota sem PIS e COFINS não estão ligados na ponte da Focus.
+  if (doc.totais.aPagarCents !== undefined || doc.tributosExtintos !== undefined) {
+    unsupported('totais.aPagarCents', 'A Focus ainda não leva a nota com CBS e IBS cobrados e sem PIS e COFINS. Emita pelo open_notas_br.');
+  }
   switch (doc.modelo) {
     case 'nfe':
     case 'nfce':
