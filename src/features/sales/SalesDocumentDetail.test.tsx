@@ -124,6 +124,26 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     expect(within(panel).getByText("Impostos por fora").nextElementSibling).toHaveTextContent("R$ 86,10");
   });
 
+  it("R-R27-B6-04: preço do serviço sem conta exata: o aviso e o detalhe falam em ajuste de centavo, não em imposto", async () => {
+    server.overrides.set("POST /api/sales/documents/doc-orc-1/convert", () => {
+      throw apiError(409, "SALES_TOTAL_CHANGED", "Confira o total com o cliente antes de confirmar.", { agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 });
+    });
+    const user = userEvent.setup();
+    const { unmount } = renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
+    const alert = await within(panel).findByRole("alert");
+    expect(alert).toHaveTextContent(/Preço combinadoR\$\s32,00Ajuste de centavo da nota-R\$\s0,01Total a cobrarR\$\s31,99/u);
+    expect(alert).not.toHaveTextContent("Impostos por fora");
+    unmount();
+    server = newServer({ docs: [makeDoc({ id: "orc-centavo", number: 22, totals: { itemsCents: 3_200, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: -1, totalCents: 3_199 } })] });
+    routeApi(mockedApi, salesRoutes(server));
+    renderDetail("orc-centavo");
+    const detalhe = await screen.findByRole("dialog", { name: "Orçamento nº 22" });
+    expect(within(detalhe).getByText("Ajuste de centavo da nota").nextElementSibling).toHaveTextContent(/-R\$\s0,01/u);
+    expect(within(detalhe).queryByText("Impostos por fora")).toBeNull();
+  });
+
   it("desconto já aprovado aparece no detalhe", async () => {
     renderDetail("orc-desconto");
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 15" });

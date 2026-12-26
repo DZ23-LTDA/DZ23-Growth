@@ -222,6 +222,7 @@ const FORWARD_MIGRATIONS = [
   '20261228000300_r27_tributos_cobrados.sql', // R27-B6 (P4): r27-tributos-cobrados-migration.test.ts, migration-cycle.integration.test.ts
   '20261228000310_r27_base_da_comissao.sql', // R27-B6 (D3): r27-comissao.test.ts, migration-cycle.integration.test.ts
   '20261228000320_r27_tipo_de_comprador.sql', // R27-B6 (P9): r27-comprador-publico.test.ts, r27-comprador-publico.integration.test.ts, migration-cycle.integration.test.ts
+  '20261228000330_r27_ajuste_de_centavo.sql', // R27 (R-R27-B6-04): r27-ajuste-de-centavo-migration.test.ts, r27-ajuste-de-centavo.integration.test.ts, migration-cycle.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

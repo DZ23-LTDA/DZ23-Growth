@@ -251,6 +251,27 @@ describe('mudar o contrato para "mais impostos"', () => {
     expect((await service.activate(contexto(), comum.id)).status).toBe('ativo');
   });
 
+  it('R-R27-B6-04: mensalidade de R$ 32,00 com imposto dentro e sem conta exata: ativar avisa R$ 31,99, e a rotina cobra isso', async () => {
+    const service = cadastro('2026-12-15');
+    const mensal = (unitPriceCents: number) => service.create(contexto(), { idempotencyKey: `chave-contrato-${unitPriceCents}`, partyId: h.cliente.id,
+      items: [{ itemId: h.suporte.id, description: 'Suporte mensal SINTETICO', quantity: '1', unitPriceCents }],
+      billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2027-01-10', end: { mode: 'sem_fim' }, paymentMethod: 'boleto', generateDaysBefore: 0 } });
+    const novo = await mensal(3_200);
+    const recusa = await erro(service.activate(contexto(), novo.id));
+    expect(recusa).toMatchObject({ code: 'CONTRACT_TOTAL_CHANGED', statusCode: 409, details: { competence: '2027-01', agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 } });
+    expect(recusa.message).toMatch(/R\$\s32,00.*R\$\s31,99/u);
+    expect(recusa.message).not.toMatch(/por fora/u);
+    expect((await service.activate(contexto(), novo.id, { expectedTotalCents: 3_199 })).status).toBe('ativo');
+    await rotina('2027-01-10');
+    expect(await cobrado(novo.id)).toEqual([['2027-01', 3_199]]);
+    // Preço com conta exata ativa sem pergunta; o ativo que passa a R$ 32,00 pergunta.
+    const exato = await mensal(3_199);
+    const ativo = await service.activate(contexto(), exato.id);
+    const troca = { version: ativo.version, items: [{ itemId: h.suporte.id, description: 'Suporte mensal SINTETICO', quantity: '1', unitPriceCents: 3_200 }] };
+    expect(await erro(service.update(contexto(), exato.id, troca))).toMatchObject({ code: 'CONTRACT_TOTAL_CHANGED', details: { totalCents: 3_199 } });
+    expect((await service.update(contexto(), exato.id, { ...troca, expectedTotalCents: 3_199 })).status).toBe('ativo');
+  });
+
   it('com a nota travada, avisa que a cobrança ficaria parada', async () => {
     const atual = await contrato();
     const recusa = await erro(cadastro('2026-12-15', productionReleaseGates).update(contexto(), atual.id, { version: atual.version, priceTaxMode: 'sem' }));

@@ -8,19 +8,28 @@
  * - Validar: grava VERSÃO NOVA com o mesmo conteúdo e `validatedBy` = quem validou (correção nunca edita a linha; C1). Só
  *   regra `configurada_empresa` (oficial já tem ato; `pendente_fonte` não vira válida sem ato). Versão esperada diferente →
  *   409 TAX_RULE_VERSION_CONFLICT. Trilha `fiscal_rule.version.validate` na mesma transação.
+ * - PEND-257: a escolha, por estado, sobre a CBS e o IBS na base do ICMS (`chooseIcmsBase`). O plano está em `icms-base-choice.ts`; aqui ele
+ *   é gravado inteiro numa transação, com uma trilha por versão (`fiscal_rule.version.create`).
  *
  * Sem relógio próprio: o instante vem do banco (gatilho) ou do relógio injetado (memória).
  */
 
+import { randomUUID } from 'node:crypto';
+
 import { sql } from 'drizzle-orm';
 
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { ACCOUNTANT_CONFIRMED_TAG, icmsBaseActOf, icmsBaseAnswerOf, isIcmsBaseChoice, planIcmsBaseChoice } from './icms-base-choice.js';
 import { CATALOG_COLUMNS, COMPANY_COLUMNS, recordCompanyTaxRuleVersion, ruleFromRow } from './tax-rule.repository.js';
-import { instantKey } from './tax-rule.model.js';
+import { instantKey, normalizeRuleContent } from './tax-rule.model.js';
 import { assertIcmsBaseChoice, assertTaxNotEnded } from './tax-rule.resolver.js';
-import { TaxRuleError } from './tax-rule.types.js';
+import { ICMS_BASE_DECISION_CRITERION, TaxRuleError } from './tax-rule.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { IcmsBaseAct, IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { IcmsBaseChoiceInput } from './icms-base-choice.js';
 import type { RuleRow } from './tax-rule.repository.js';
 import type { TaxClock, TaxRule } from './tax-rule.types.js';
 
@@ -34,7 +43,14 @@ export interface CompanyTaxRulesBackend<Tx = unknown> {
   listPendingCatalogRules(tx: Tx): Promise<TaxRule[]>;
   /** A versão corrente de uma regra da empresa (travada até o fim da transação). */
   findCurrentCompanyRule(tx: Tx, scope: CompanyTaxRulesScope, ruleId: string): Promise<TaxRule | null>;
-  recordVersion(tx: Tx, scope: CompanyTaxRulesScope, rule: TaxRule, content: unknown, actorId: string): Promise<TaxRule>;
+  /** Versão seguinte de `rule`, ou regra nova (`null`). */
+  recordVersion(tx: Tx, scope: CompanyTaxRulesScope, rule: TaxRule | null, content: unknown, actorId: string): Promise<TaxRule>;
+  /** Atos publicados pelos estados sobre a base do ICMS (versões correntes do catálogo). */
+  listIcmsBaseActs(tx: Tx): Promise<IcmsBaseAct[]>;
+  /** Duas escolhas da mesma empresa ao mesmo tempo entram em fila até o fim da transação. */
+  lockIcmsBase(tx: Tx, scope: CompanyTaxRulesScope): Promise<void>;
+  /** O dia de agora no fuso da empresa. */
+  today(tx: Tx, scope: CompanyTaxRulesScope): Promise<string>;
 }
 
 export type CompanyTaxRuleAudit = (event: {
@@ -50,6 +66,12 @@ export interface CompanyTaxRuleView extends TaxRule {
   awaitingValidation: boolean;
 }
 
+export interface IcmsBaseChoiceView extends CompanyTaxRuleView {
+  answer: IcmsBaseAnswer;
+  /** A empresa disse que já confirmou a escolha com o contador. */
+  accountantConfirmed: boolean;
+}
+
 export interface CompanyTaxRulesList {
   companyRules: CompanyTaxRuleView[];
   pendingSource: CompanyTaxRuleView[];
@@ -58,6 +80,10 @@ export interface CompanyTaxRulesList {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function explanationOf(rule: TaxRule): string {
+  if (isIcmsBaseChoice(rule) && rule.source.validatedBy) {
+    return `A CBS e o IBS ${icmsBaseAnswerOf(rule) === 'dentro' ? 'entram' : 'não entram'} na base do ICMS em ${rule.match.ufOrigin}. Motivo: ${rule.notes ?? ''} `
+      + `Escolha registrada por ${rule.source.validatedBy}. ${rule.scenarios.includes(ACCOUNTANT_CONFIRMED_TAG) ? 'Confirmada com o contador.' : 'Ainda não confirmada com o contador.'}`;
+  }
   switch (rule.source.status) {
     case 'pendente_fonte':
       return 'Aguardando ato oficial: sem fonte publicada, o cálculo recusa (TAX_RULE_PENDING_OFFICIAL_SOURCE) e a nota não sai com este imposto. '
@@ -74,6 +100,8 @@ function explanationOf(rule: TaxRule): string {
 function viewOf(rule: TaxRule, origin: CompanyTaxRuleView['origin']): CompanyTaxRuleView {
   return { ...rule, origin, explanation: explanationOf(rule), awaitingValidation: rule.source.status === 'configurada_empresa' && rule.source.validatedBy === null };
 }
+
+const choiceViewOf = (rule: TaxRule): IcmsBaseChoiceView => ({ ...viewOf(rule, 'empresa'), answer: icmsBaseAnswerOf(rule), accountantConfirmed: rule.scenarios.includes(ACCOUNTANT_CONFIRMED_TAG) });
 
 /** Conteúdo da versão nova (o mesmo da corrente, com quem validou). */
 function contentOf(rule: TaxRule, validatedBy: string): Record<string, unknown> {
@@ -118,6 +146,41 @@ export class CompanyTaxRulesService<Tx = unknown> {
       return { rule: viewOf(saved, 'empresa'), replayed: false };
     });
   }
+
+  /** PEND-257: o dia da empresa, os atos dos estados e as escolhas correntes. */
+  async icmsBase(scope: CompanyTaxRulesScope): Promise<{ today: string; acts: IcmsBaseAct[]; choices: IcmsBaseChoiceView[] }> {
+    return this.backend.transaction(scope, async (tx) => ({
+      today: await this.backend.today(tx, scope),
+      acts: await this.backend.listIcmsBaseActs(tx),
+      choices: await this.icmsBaseChoices(tx, scope),
+    }));
+  }
+
+  /** PEND-257: grava a escolha do estado de `validFrom` em diante. Pedido igual ao que já está gravado não cria versão. */
+  async chooseIcmsBase(ctx: { scope: CompanyTaxRulesScope; actorId: string; audit: CompanyTaxRuleAudit }, input: IcmsBaseChoiceInput):
+    Promise<{ choices: IcmsBaseChoiceView[]; replayed: boolean }> {
+    return this.backend.transaction(ctx.scope, async (tx) => {
+      await this.backend.lockIcmsBase(tx, ctx.scope);
+      const steps = planIcmsBaseChoice(await this.backend.listCompanyRules(tx, ctx.scope), await this.backend.listIcmsBaseActs(tx), input,
+        { companyId: ctx.scope.companyId, actorId: ctx.actorId, today: await this.backend.today(tx, ctx.scope) });
+      const described = (rule: TaxRule) => ({ version: rule.version, uf: input.uf, answer: icmsBaseAnswerOf(rule), validFrom: rule.validFrom, validTo: rule.validTo, reason: rule.notes });
+      for (const { rule, content } of steps) {
+        const saved = await this.backend.recordVersion(tx, ctx.scope, rule, content, ctx.actorId);
+        await ctx.audit({
+          action: 'fiscal_rule.version.create', resource: 'fiscal_company_tax_rules', recordId: saved.id,
+          summary: `CBS e IBS ${icmsBaseAnswerOf(saved)} da base do ICMS em ${input.uf} (versão ${saved.version}).`,
+          ...(rule ? { before: described(rule) } : {}), after: described(saved),
+        }, tx);
+      }
+      return { choices: (await this.icmsBaseChoices(tx, ctx.scope)).filter((choice) => choice.match.ufOrigin === input.uf), replayed: steps.length === 0 };
+    });
+  }
+
+  private async icmsBaseChoices(tx: Tx, scope: CompanyTaxRulesScope): Promise<IcmsBaseChoiceView[]> {
+    const rules = (await this.backend.listCompanyRules(tx, scope)).filter(isIcmsBaseChoice);
+    const order = (rule: TaxRule) => `${rule.match.ufOrigin} ${rule.validFrom}`;
+    return rules.sort((a, b) => (order(a) < order(b) ? -1 : 1)).map(choiceViewOf);
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -126,7 +189,7 @@ export class CompanyTaxRulesService<Tx = unknown> {
 
 type Executor = { execute(query: SQL): Promise<{ rows: unknown[] }> };
 
-export function postgresCompanyTaxRulesBackend(database: Pick<DatabaseService, 'withTenantScope'>): CompanyTaxRulesBackend<DatabaseTransaction> {
+export function postgresCompanyTaxRulesBackend(database: Pick<DatabaseService, 'withTenantScope'>, clock: TaxClock): CompanyTaxRulesBackend<DatabaseTransaction> {
   const run = (tx: DatabaseTransaction, query: SQL) => (tx as unknown as Executor).execute(query);
   return {
     transaction: (scope, work) => database.withTenantScope(scope, work),
@@ -148,7 +211,18 @@ export function postgresCompanyTaxRulesBackend(database: Pick<DatabaseService, '
       const row = result.rows[0] as RuleRow | undefined;
       return row ? ruleFromRow(row) : null;
     },
-    recordVersion: (tx, scope, rule, content, actorId) => recordCompanyTaxRuleVersion(tx, scope, { ruleId: rule.id, expectedVersion: rule.version, content }, actorId),
+    recordVersion: (tx, scope, rule, content, actorId) =>
+      recordCompanyTaxRuleVersion(tx, scope, { ruleId: rule?.id ?? randomUUID(), expectedVersion: rule?.version ?? null, content }, actorId),
+    async listIcmsBaseActs(tx) {
+      const result = await run(tx, sql`SELECT ${CATALOG_COLUMNS} FROM public.fiscal_tax_rules AS r
+        WHERE r.superseded_at IS NULL AND r.source_status = 'oficial' AND r.tax_kind = 'icms' AND r.scope_kind = 'uf'
+          AND r.match ->> 'operationId' = ${ICMS_BASE_DECISION_CRITERION} ORDER BY r.scope_uf, r.valid_from`);
+      return (result.rows as RuleRow[]).map(ruleFromRow).map(icmsBaseActOf).filter((act) => act !== null);
+    },
+    async lockIcmsBase(tx, scope) {
+      await run(tx, sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`fiscal-icms-base:${scope.tenantId}:${scope.companyId}`}, 0))`);
+    },
+    today: async (tx, scope) => businessToday(clock.now(), await readCompanyTimeZone(tx as unknown as Executor, scope)),
   };
 }
 
@@ -178,16 +252,22 @@ export function inMemoryCompanyTaxRulesBackend(clock: TaxClock): InMemoryCompany
       return row ? copy(row.rule) : null;
     },
     async recordVersion(_tx, scope, rule, content, _actorId) {
-      const current = rows.find((item) => same(item.owner, scope) && item.rule.id === rule.id && item.rule.supersededAt === null);
-      if (!current || current.rule.version !== rule.version) throw new TaxRuleError('TAX_RULE_VERSION_CONFLICT');
+      const current = rule && rows.find((item) => same(item.owner, scope) && item.rule.id === rule.id && item.rule.supersededAt === null);
+      if (rule && (!current || current.rule.version !== rule.version)) throw new TaxRuleError('TAX_RULE_VERSION_CONFLICT');
       const catalog = rows.filter((item) => item.owner === null && item.rule.supersededAt === null).map((item) => item.rule);
       assertTaxNotEnded(content as TaxRule, catalog);
       assertIcmsBaseChoice(content as TaxRule, catalog);
       const at = instantKey(clock.now());
-      current.rule = { ...current.rule, supersededAt: at };
-      const next: TaxRule = { ...(content as Omit<TaxRule, 'id' | 'version' | 'recordedAt' | 'supersededAt'>), id: rule.id, version: rule.version + 1, recordedAt: at, supersededAt: null };
+      if (current) current.rule = { ...current.rule, supersededAt: at };
+      const next: TaxRule = { ...(rule ? content as Omit<TaxRule, 'id' | 'version' | 'recordedAt' | 'supersededAt'> : normalizeRuleContent(content, { catalog: false })),
+        id: rule?.id ?? randomUUID(), version: (rule?.version ?? 0) + 1, recordedAt: at, supersededAt: null };
       rows.push({ owner: { ...scope }, rule: next });
       return copy(next);
     },
+    async listIcmsBaseActs() {
+      return rows.filter((row) => row.owner === null && row.rule.supersededAt === null).map((row) => icmsBaseActOf(row.rule)).filter((act) => act !== null);
+    },
+    lockIcmsBase: async () => undefined,
+    today: async () => businessToday(clock.now(), DEFAULT_BUSINESS_TIME_ZONE),
   };
 }

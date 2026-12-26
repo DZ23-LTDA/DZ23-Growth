@@ -426,7 +426,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       if (editingDoc) {
         const patchBody = changedSalesPatch(values, totals, initial, { isQuote: editingDoc.kind === "orcamento", defaultValidityDays });
         try {
-          const updated = await updateDocument.mutateAsync({ id: editingDoc.id, patch: { ...patchBody, version: (seenDoc ?? editingDoc).version } });
+          const updated = await updateDocument.mutateAsync({ id: editingDoc.id, patch: { ...patchBody, version: (seenDoc ?? editingDoc).version, ...(approval.expectedTotalCents === undefined ? {} : { expectedTotalCents: approval.expectedTotalCents }) } });
           const reopened = seenDoc?.status === "aprovado" && updated.status === "enviado";
           finish(updated, { andNew: false, send: false }, reopened
             ? "Alterações salvas. O orçamento voltou a aguardar a aprovação do cliente e o link antigo não vale mais: envie de novo."

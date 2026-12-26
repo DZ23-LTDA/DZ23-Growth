@@ -99,6 +99,43 @@ describe('todos os preços de R$ 0,01 a R$ 2.000,00', () => {
   }, 120_000);
 });
 
+/** R-R27-B6-04: o serviço cobra o maior total exato que não passa do preço combinado, para QUALQUER preço. */
+describe('serviço: todos os preços de R$ 0,01 a R$ 4.000,00, por alíquota de ISS', () => {
+  const LIMITE = 400_000;
+  it.each([20_000, 25_000, 30_000, 35_000, 40_000, 50_000])('ISS de %i ppm: o total exato mais próximo sem passar, até 3 centavos a menos, e ele mesmo fecha', (iss) => {
+    const evaluate = regra({ dentro: [iss], cbs: 104_000, ibs: 500 });
+    // Os totais que alguma nota dá, calculados de trás para a frente, sem o motor.
+    const exato = new Uint8Array(LIMITE + 1);
+    for (let net = 1; net <= LIMITE; net += 1) {
+      const t = evaluate(net);
+      const total = net + t.cbs.amountCents + t.ibs_uf.amountCents + t.ibs_mun.amountCents;
+      if (total <= LIMITE) exato[total] = 1;
+    }
+    let maisProximo = 0;
+    let semConta = 0;
+    for (let combinado = 1; combinado <= LIMITE; combinado += 1) {
+      if (exato[combinado]) maisProximo = combinado;
+      else if (combinado >= 100) semConta += 1;
+      const { payableCents, unadjustedCents } = solveInclusive(combinado, evaluate, 'desconta');
+      if (payableCents !== maisProximo || unadjustedCents !== combinado - maisProximo || unadjustedCents > 3) expect.fail(`combinado ${combinado}: cobra ${payableCents}, o mais próximo é ${maisProximo}`);
+      if (unadjustedCents > 0 && solveInclusive(payableCents, evaluate, 'desconta').payableCents !== payableCents) expect.fail(`${payableCents} não fecha sozinho`);
+    }
+    // Conferido à parte na revisão: 36.272 preços de R$ 1,00 a R$ 4.000,00 não têm conta com ISS de 5 %.
+    if (iss === 50_000) expect(semConta).toBe(36_272);
+    expect(semConta).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('mercadoria (NF-e e NFC-e do caixa): todos os preços de R$ 0,01 a R$ 4.000,00, por alíquota de ICMS', () => {
+  it.each([0, 40_000, 70_000, 120_000, 170_000, 180_000, 195_000, 205_000, 220_000, 250_000])('ICMS de %i ppm: o cliente paga exatamente o preço da prateleira', (icms) => {
+    const evaluate = regra({ dentro: icms === 0 ? [] : [icms], cbs: 104_000, ibs: 500 });
+    for (let combinado = 1; combinado <= 400_000; combinado += 1) {
+      const erro = defeito(solveInclusive(combinado, evaluate, 'tributo'), combinado, evaluate, 'tributo');
+      if (erro) expect.fail(`combinado ${combinado}: ${erro}`);
+    }
+  }, 120_000);
+});
+
 describe('a busca acha o mesmo que a força bruta', () => {
   it('em toda configuração: menor sobra possível e, no empate, o maior valor sem imposto', () => {
     const dado = sorteio(2701);

@@ -332,7 +332,7 @@ describe('CBS e IBS na base do ICMS: a resposta é do estado, por ato com vigên
     const gaps = await lacunas({ uf, rules: [icms(uf, 180_000)] });
     expect(resumo(gaps)).toEqual([code]);
     expect(gaps[0]!.message).toContain(`base do ICMS em ${uf}`);
-    expect(gaps[0]!.message).toMatch(/contador confirma/u);
+    expect(gaps[0]!.message).toMatch(/Configurações fiscais, na parte "CBS e IBS na base do ICMS".*Confirme antes com o seu contador/u);
   });
 
   it('só pergunta quando os dois lados existem: em 2026, sem ICMS e sem CBS a cobrar não há pergunta', async () => {

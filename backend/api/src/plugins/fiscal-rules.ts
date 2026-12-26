@@ -1,25 +1,34 @@
 import { z } from 'zod';
 
+import { ICMS_BASE_ANSWERS, ICMS_BASE_REASON_MAX, ICMS_BASE_REASON_MIN } from '../../../shared/src/icms-base-choice.js';
+import { isUf } from '../../../shared/src/state-registration.js';
 import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { fiscalActorNames } from '../fiscal/actor-names.js';
-import { CompanyTaxRulesService, postgresCompanyTaxRulesBackend } from '../fiscal/tax-rules/index.js';
+import { postgresOriginDraftDependencies } from '../fiscal/origins/index.js';
+import { createIcmsBaseGuide, postgresCompanyStates } from '../fiscal/readiness/icms-base-guide.js';
+import { productionReleaseGates } from '../fiscal/release-gates/index.js';
+import { CompanyTaxRulesService, PostgresTaxRuleRepository, createTaxRuleResolver, postgresCompanyTaxRulesBackend } from '../fiscal/tax-rules/index.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { IcmsBaseContext } from '../../../shared/src/icms-base-choice.js';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { FiscalActorNameResolver } from '../fiscal/actor-names.js';
-import type { CompanyTaxRuleView, CompanyTaxRulesBackend, CompanyTaxRulesScope } from '../fiscal/tax-rules/index.js';
+import type { CompanyTaxRuleAudit, CompanyTaxRuleView, CompanyTaxRulesBackend, CompanyTaxRulesScope } from '../fiscal/tax-rules/index.js';
 
 /**
  * F4-C1 + I5 (lacuna de servidor da tela de Configurações fiscais): regras tributárias da empresa com a fonte e quem validou,
  * e as regras `pendente_fonte` com a explicação.
  *
  *   GET  /api/fiscal/v2/tax-rules                      fiscal_setup: ver      { companyRules, pendingSource }
+ *   GET  /api/fiscal/v2/tax-rules/icms-base            fiscal_setup: ver      PEND-257: { today, startsOn, applies, companyStates, acts, choices, example }
+ *   POST /api/fiscal/v2/tax-rules/icms-base            fiscal_setup: editar   PEND-257: { uf, answer, validFrom, reason, accountantConfirmed, seen }
  *   POST /api/fiscal/v2/tax-rules/:ruleId/validate     fiscal_setup: editar   { expectedVersion } — o contador valida (versão nova)
  *
  * Ordem (padrão F2/F3/F4): sessão (401) → empresa da sessão → RBAC → perfil (403 ACCESS_*) no `preValidation`, antes do corpo →
@@ -32,14 +41,21 @@ export type FiscalRulesPluginDependencies = {
   audit?: AuditSink;
   /** FIX-O8 (item 15): nome de exibição de quem validou (o mesmo resolvedor da linha do tempo da nota; nunca e-mail). Padrão: perfis dos usuários. */
   actorNames?: FiscalActorNameResolver;
+  /** PEND-257: estados da empresa e o exemplo de preço. Padrão: Postgres; com `backend` de teste, sem estados e sem exemplo. */
+  icmsBaseContext?: (scope: CompanyTaxRulesScope) => Promise<IcmsBaseContext>;
 };
-
-/** Regra com o nome de quem validou (só acrescenta o campo; `source.validatedBy` continua). */
-export type CompanyTaxRuleWithName = CompanyTaxRuleView & { validatedByName: string | null };
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
 const ruleParams = z.object({ ruleId: UUID }).strict();
 const listQuery = z.object({}).strict();
+const icmsBaseBody = z.object({
+  uf: z.string().refine(isUf, 'Escolha o estado.'),
+  answer: z.enum(ICMS_BASE_ANSWERS),
+  validFrom: z.iso.date('Use uma data válida (AAAA-MM-DD).'),
+  reason: z.string().trim().min(ICMS_BASE_REASON_MIN, `Escreva o motivo da escolha (pelo menos ${ICMS_BASE_REASON_MIN} letras).`).max(ICMS_BASE_REASON_MAX),
+  accountantConfirmed: z.boolean(),
+  seen: z.array(z.string().max(80)).max(100),
+}).strict();
 const validateBody = z.object({ expectedVersion: z.number().int().min(1) }).strict();
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
@@ -77,6 +93,18 @@ const schemas = {
       + 'catálogo e da empresa sem ato oficial publicado — o cálculo recusa — com a explicação). Exige configurações fiscais: ver.',
     response: { 200: ok('{ companyRules, pendingSource }'), 400: E400, 401: E401, 403: E403 },
   },
+  icmsBase: {
+    tags, security, summary: 'CBS e IBS na base do ICMS: atos dos estados, escolhas da empresa e exemplo de preço',
+    description: 'acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência. example: uma venda de R$ 1.000,00 dos dois jeitos '
+      + '(null sem alíquota publicada). Exige configurações fiscais: ver.',
+    response: { 200: ok('{ today, startsOn, applies, companyStates, acts, choices, example }'), 400: E400, 401: E401, 403: E403 },
+  },
+  chooseIcmsBase: {
+    tags, security, summary: 'Escolhe se a CBS e o IBS entram na base do ICMS de um estado',
+    description: 'Corpo { uf, answer: dentro | fora, validFrom, reason, accountantConfirmed, seen }. Vale de validFrom em diante (hoje ou depois, no fuso da empresa); nota emitida não muda. '
+      + 'seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com ato publicado no período, 422. Exige configurações fiscais: editar.',
+    response: { 200: ok('A mesma escolha de antes'), 201: ok('{ choices } do estado'), 400: E400, 401: E401, 403: E403, 409: E409, 422: E422, 503: E503 },
+  },
   validate: {
     tags, security, params: { type: 'object', properties: { ruleId: { type: 'string', format: 'uuid' } } },
     summary: 'O contador valida uma regra configurada pela empresa (grava versão nova com quem validou)',
@@ -99,12 +127,28 @@ const accessFirst = (action: Extract<AccessAction, 'view' | 'edit'>) => async (r
   await requireCompanyWideAccess(request, { resource: 'fiscal_setup', action }); // FIX-O9: configuração não tem dono
 };
 
+const clock = { now: () => new Date() };
+
+function postgresIcmsBaseContext(app: FastifyInstance) {
+  return createIcmsBaseGuide({ headOffice: postgresOriginDraftDependencies(app.database, clock).headOffice, profileAt: postgresFiscalPreviewContext(app, clock).profileAt,
+    resolve: createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(app.database), clock }).resolve, companyStates: postgresCompanyStates(app.database), clock });
+}
+
 export async function registerFiscalRulesRoutes(app: FastifyInstance, dependencies: FiscalRulesPluginDependencies = {}): Promise<void> {
-  const service = new CompanyTaxRulesService(dependencies.backend ?? (postgresCompanyTaxRulesBackend(app.database) as CompanyTaxRulesBackend<unknown>));
+  const service = new CompanyTaxRulesService(dependencies.backend ?? (postgresCompanyTaxRulesBackend(app.database, clock) as CompanyTaxRulesBackend<unknown>));
   const sink = dependencies.audit ?? auditSinkOf(app);
   const actorNames: FiscalActorNameResolver = dependencies.actorNames
     ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
-  const withNames = async (rules: CompanyTaxRuleView[]): Promise<CompanyTaxRuleWithName[]> => {
+  const icmsBaseContext = dependencies.icmsBaseContext
+    ?? (dependencies.backend ? async (): Promise<IcmsBaseContext> => ({ startsOn: productionReleaseGates.startsOn, applies: true, companyStates: [], example: null }) : postgresIcmsBaseContext(app));
+  const auditFor = (request: FastifyRequest): CompanyTaxRuleAudit => {
+    const hook = auditHook(request, sink);
+    return async (event, transaction) => {
+      if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+      await hook([event], transaction as Parameters<typeof hook>[1]);
+    };
+  };
+  const withNames = async <T extends CompanyTaxRuleView>(rules: T[]): Promise<Array<T & { validatedByName: string | null }>> => {
     const nameOf = await fiscalActorNames(actorNames, rules.flatMap((rule) => (rule.source.validatedBy ? [{ actorId: rule.source.validatedBy }] : [])));
     return rules.map((rule) => ({ ...rule, validatedByName: rule.source.validatedBy ? nameOf({ actorId: rule.source.validatedBy }) : null }));
   };
@@ -116,18 +160,25 @@ export async function registerFiscalRulesRoutes(app: FastifyInstance, dependenci
     return successResponse({ companyRules: await withNames(list.companyRules), pendingSource: await withNames(list.pendingSource) }, request.id);
   });
 
+  app.get('/api/fiscal/v2/tax-rules/icms-base', { schema: schemas.icmsBase, preValidation: accessFirst('view') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    listQuery.parse(request.query ?? {});
+    const [view, context] = await Promise.all([service.icmsBase(session.scope), icmsBaseContext(session.scope)]);
+    return successResponse({ ...context, ...view, choices: await withNames(view.choices) }, request.id);
+  });
+
+  app.post('/api/fiscal/v2/tax-rules/icms-base', { schema: schemas.chooseIcmsBase, preValidation: accessFirst('edit') }, async (request, reply) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const body = icmsBaseBody.parse(request.body ?? {});
+    const result = await service.chooseIcmsBase({ ...session, audit: auditFor(request) }, body);
+    return reply.status(result.replayed ? 200 : 201).send(successResponse({ choices: await withNames(result.choices) }, request.id));
+  });
+
   app.post('/api/fiscal/v2/tax-rules/:ruleId/validate', { schema: schemas.validate, preValidation: accessFirst('edit') }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { ruleId } = ruleParams.parse(request.params ?? {});
     const body = validateBody.parse(request.body ?? {});
-    const hook = auditHook(request, sink);
-    const result = await service.validate({
-      ...session,
-      audit: async (event, transaction) => {
-        if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
-        await hook([event], transaction as Parameters<typeof hook>[1]);
-      },
-    }, ruleId, { expectedVersion: body.expectedVersion });
+    const result = await service.validate({ ...session, audit: auditFor(request) }, ruleId, { expectedVersion: body.expectedVersion });
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ rule: (await withNames([result.rule]))[0] }, request.id));
   });
 }

@@ -112,6 +112,20 @@ describe('faturar a ordem de serviço cobra o valor da nota', () => {
     expect(composicoes.rows.get(`ordem_servico:${order.id}`)!.lines.map((line) => line.payableCents)).toEqual([32_582, 21_996]);
   });
 
+  it('R-R27-B6-04: serviço de R$ 32,00 sem conta exata: a prévia mostra R$ 31,99, e a venda e o título cobram isso', async () => {
+    const ctx = env.ctx();
+    const { order } = await env.module.orders.open(ctx, { customerPartyId: h.cliente.id, technicianMemberId: 'tecnico-1', reportedIssue: 'Não liga SINTETICO',
+      items: [{ kind: 'servico', productId: h.suporte.id, description: 'Revisão SINTETICO', qtyMilli: 1000, unitPriceCents: 3_200 }] }, chave('abrir'));
+    env.linkOrder(order);
+    for (const to of ['em_execucao', 'aguardando_aceite', 'concluida'] as const) await env.module.orders.transition(ctx, order.id, to);
+    const billing = faturamento('2027-01-05');
+    const previa = await billing.preview(ctx, order.id);
+    expect(previa).toMatchObject({ agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199, fiscalBlock: null });
+    const { sale } = await billing.bill(ctx, order.id, { previewHash: previa.previewHash, idempotencyKey: chave('faturar') });
+    expect(sale.totalCents).toBe(3_199);
+    expect((await env.receivables.statusForSale(SCOPE, sale.id)).map((item) => item.amountCents)).toEqual([3_199]);
+  });
+
   it('P9: cliente órgão público recusa já na prévia de 2027 e não grava venda; em 2026 fatura como sempre', async () => {
     const order = await ordemConcluida();
     await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'municipio' }, 'dono-1');

@@ -21,6 +21,8 @@ import type {
   DeliverySettings,
   EmissionEnvironment,
   FiscalProfileVersion,
+  IcmsBaseChoice,
+  IcmsBaseView,
   OperationRule,
   ReleaseStatus,
   SettingsEstablishment,
@@ -198,6 +200,30 @@ export function makeValidatedTaxRule(overrides: Partial<CompanyTaxRule> = {}): C
   });
 }
 
+export function makeIcmsBaseChoice(overrides: Partial<IcmsBaseChoice> = {}): IcmsBaseChoice {
+  return {
+    ...makeValidatedTaxRule({ id: "99999999-0000-4000-8000-0000000000b1", version: 1, ratePpm: null, match: { operationId: "base-do-icms:cbs-ibs", ufOrigin: "SP" }, validFrom: "2026-12-26", notes: "Orientação SINTETICA do contador" }),
+    validatedByName: "Dona SINTETICA",
+    answer: "fora",
+    accountantConfirmed: false,
+    ...overrides,
+  };
+}
+
+/** Exemplo com ICMS de 18%, CBS de 8,8% e IBS de 0,1% (os números vêm do servidor; aqui só para mostrar). */
+export function makeIcmsBase(overrides: Partial<IcmsBaseView> = {}): IcmsBaseView {
+  return {
+    today: "2026-12-26",
+    startsOn: "2027-01-01",
+    applies: true,
+    companyStates: ["SP"],
+    acts: [{ uf: "PR", answer: "dentro", act: "Boletim SINTETICO do estado", validFrom: "2027-01-01", validTo: null }],
+    choices: [],
+    example: { priceCents: 100_000, icmsPercent: 18, dentro: { icmsCents: 18_000, cbsIbsCents: 6_702, keepsCents: 75_298 }, fora: { icmsCents: 16_776, cbsIbsCents: 6_802, keepsCents: 76_422 } },
+    ...overrides,
+  };
+}
+
 export function makePendingSourceRule(overrides: Partial<CompanyTaxRule> = {}): CompanyTaxRule {
   return makeTaxRule({
     id: "99999999-0000-4000-8000-000000000003",
@@ -234,6 +260,8 @@ export interface FakeSettings {
   /** Perfil que só vê as notas que criou: a lista vem vazia com `restricted: true`. */
   pendingsRestricted: boolean;
   taxRules: CompanyTaxRules;
+  /** PEND-257: CBS e IBS na base do ICMS, por estado. */
+  icmsBase: IcmsBaseView;
   /** Tabela oficial de códigos fiscais para a busca (GET /api/lookups/fiscal-codes?type=&q=). */
   fiscalCodes: Array<{ type: string; code: string; description: string }>;
   /** Pessoas da empresa (`GET /api/users`); `null` = o perfil não tem acesso à lista (403). */
@@ -258,6 +286,7 @@ export function newSettingsFake(partial: Partial<FakeSettings> = {}): FakeSettin
     pendings: partial.pendings ?? [],
     pendingsRestricted: partial.pendingsRestricted ?? false,
     taxRules: partial.taxRules ?? { companyRules: [], pendingSource: [] },
+    icmsBase: partial.icmsBase ?? makeIcmsBase(),
     fiscalCodes: partial.fiscalCodes ?? [],
     members: partial.members ?? null,
     releaseOpen: partial.releaseOpen ?? false,
@@ -393,6 +422,7 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
     const auto = /^\/api\/fiscal\/v2\/auto-issue\/([^/]+)$/u;
     if (auto.test(path)) return ok({ settings: autoOf(estabOf(path, auto)) });
     if (path === "/api/fiscal/v2/tax-rules") return ok(fake.taxRules);
+    if (path === "/api/fiscal/v2/tax-rules/icms-base") return ok(fake.icmsBase);
     if (path === "/api/users") {
       if (fake.members === null) throw apiError(403, "ACCESS_ACTION_DENIED", "Sem acesso à lista de pessoas.");
       return ok({ items: fake.members.map((member) => ({ ...member, email: `${member.id}@exemplo.test`, role: "user", membershipRole: "company_admin", membershipStatus: "active" })), total: fake.members.length });
@@ -498,6 +528,11 @@ export function settingsRoutes(fake: FakeSettings): { get: Handler; post: Handle
       const saved: AutoIssuePending = { ...found, status: "resolvida", resolution: text, resolvedBy: "pessoa-1", resolvedAt: "2026-12-10T15:00:00.000Z" };
       fake.pendings = fake.pendings.map((pending) => (pending.id === id ? saved : pending));
       return ok({ pending: saved });
+    }
+    if (path === "/api/fiscal/v2/tax-rules/icms-base") {
+      const saved = makeIcmsBaseChoice({ version: 2, answer: body.answer as IcmsBaseChoice["answer"], match: { ufOrigin: String(body.uf) }, notes: String(body.reason), validFrom: String(body.validFrom), accountantConfirmed: body.accountantConfirmed === true });
+      fake.icmsBase = { ...fake.icmsBase, choices: [saved] };
+      return ok({ choices: [saved] });
     }
     const validate = /^\/api\/fiscal\/v2\/tax-rules\/([^/]+)\/validate$/u;
     if (validate.test(path)) {

@@ -195,7 +195,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         <MetricBox label="Descontos"><Money cents={totals.discountCents} /></MetricBox>
         <MetricBox label="A receber em aberto"><Money cents={totals.receivableOpenCents} /></MetricBox>
         <MetricBox label="Recebido"><Money cents={totals.receivedCents} /></MetricBox>
-        {totals.taxesOnTopCents ? <MetricBox label="Impostos cobrados à parte"><Money cents={totals.taxesOnTopCents} /></MetricBox> : null}
+        {totals.taxesOnTopCents ? <MetricBox label={totals.taxesOnTopCents > 0 ? "Impostos cobrados à parte" : "Ajustes de centavo das notas"}><Money cents={totals.taxesOnTopCents} /></MetricBox> : null}
       </div>
 
       <Reconciliation report={report} />

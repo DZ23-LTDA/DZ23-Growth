@@ -18,11 +18,14 @@
  *   GET      /api/fiscal/v2/auto-issue/pendings               pendências da emissão automática (notas fiscais: ver)
  *   POST     /api/fiscal/v2/auto-issue/pendings/:id/resolve   resolver a pendência (notas fiscais: editar)
  *   GET      /api/fiscal/v2/tax-rules                         regras tributárias da empresa e as sem fonte oficial (ver)
+ *   GET/POST /api/fiscal/v2/tax-rules/icms-base               CBS e IBS na base do ICMS, por estado (ver; escolher = editar)
  *   POST     /api/fiscal/v2/tax-rules/:ruleId/validate        o contador valida a regra da empresa (editar)
  *   POST/PATCH /api/establishments                            estabelecimentos (editar)
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
+
+import type { IcmsBaseAct, IcmsBaseAnswer, IcmsBaseContext } from "../../../../backend/shared/src/icms-base-choice";
 
 import { unwrap } from "../api";
 
@@ -677,6 +680,38 @@ export interface CompanyTaxRules {
 export async function listCompanyTaxRules(): Promise<CompanyTaxRules> {
   const data = unwrap<Partial<CompanyTaxRules>>(await api.get("/api/fiscal/v2/tax-rules", { skipGlobalErrorHandler: true }));
   return { companyRules: Array.isArray(data?.companyRules) ? data.companyRules : [], pendingSource: Array.isArray(data?.pendingSource) ? data.pendingSource : [] };
+}
+
+/** PEND-257: escolha da empresa, por estado, sobre a CBS e o IBS na base do ICMS. */
+export interface IcmsBaseChoice extends CompanyTaxRule {
+  answer: IcmsBaseAnswer;
+  accountantConfirmed: boolean;
+}
+
+export interface IcmsBaseView extends IcmsBaseContext {
+  today: string;
+  acts: IcmsBaseAct[];
+  choices: IcmsBaseChoice[];
+}
+
+export interface IcmsBaseSave {
+  uf: string;
+  answer: IcmsBaseAnswer;
+  validFrom: string;
+  reason: string;
+  accountantConfirmed: boolean;
+  /** As escolhas do estado que a pessoa via (`id@vN`). */
+  seen: string[];
+}
+
+export async function getIcmsBase(): Promise<IcmsBaseView> {
+  return unwrap<IcmsBaseView>(await api.get("/api/fiscal/v2/tax-rules/icms-base", { skipGlobalErrorHandler: true }));
+}
+
+export async function saveIcmsBase(input: IcmsBaseSave): Promise<IcmsBaseChoice[]> {
+  const data = unwrap<{ choices?: IcmsBaseChoice[] }>(await api.post("/api/fiscal/v2/tax-rules/icms-base", input, { skipGlobalErrorHandler: true }));
+  if (!Array.isArray(data?.choices)) throw unconfirmedWrite("a escolha do estado");
+  return data.choices;
 }
 
 export async function validateCompanyTaxRule(ruleId: string, expectedVersion: number): Promise<CompanyTaxRule> {

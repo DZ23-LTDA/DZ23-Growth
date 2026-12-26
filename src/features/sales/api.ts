@@ -135,6 +135,8 @@ export type SalesDocumentPatch = {
 } & {
   /** FIX-REV-E: a versão do documento que a pessoa leu; sem ela o servidor recusa mudança de valor (400). */
   version?: string;
+  /** R27: o total que a pessoa conferiu depois do aviso. */
+  expectedTotalCents?: number;
 };
 
 /** A tela que chama mostra a recusa no lugar certo (com o que vale agora): sem o segundo aviso, geral, no canto (J2-D12). */

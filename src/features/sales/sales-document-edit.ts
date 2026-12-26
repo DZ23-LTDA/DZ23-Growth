@@ -158,7 +158,7 @@ export function salesDifferences(current: SalesDocument, currentPartyName: strin
   const day = (value: string | null | undefined) => (value ? dateBr(value) : "em branco");
   const text = (value: string | null | undefined) => value?.trim() || "em branco";
   if ("partyId" in patch && patch.partyId !== current.partyId) rows.push({ label: "Cliente", now: currentPartyName, typed: values.partyName });
-  add("items", current.totals.taxesOnTopCents ? "Total sem os impostos por fora" : "Total", brl(agreedCentsOf(current.totals)), brl(totals.totals.totalCents));
+  add("items", (current.totals.taxesOnTopCents ?? 0) > 0 ? "Total sem os impostos por fora" : current.totals.taxesOnTopCents ? "Total sem o ajuste de centavo" : "Total", brl(agreedCentsOf(current.totals)), brl(totals.totals.totalCents));
   add("items", "Itens", items(current.items), items((patch.items ?? []).map((item) => ({ ...item, description: item.description ?? "item", unitPriceCents: item.unitPriceCents ?? 0 }))));
   add("discount", "Desconto", brl(current.totals.discountCents), brl(totals.totals.discountCents));
   add("freightCents", "Frete", brl(current.freightCents), brl(patch.freightCents ?? 0));

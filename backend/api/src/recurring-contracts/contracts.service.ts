@@ -14,7 +14,7 @@ import { accumulatePercents, lastMonths } from '../integrations/index-rates/inde
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { SalesError } from '../sales/sales.errors.js';
-import { computeTotals } from '../sales/sales-totals.js';
+import { computeTotals, totalSumText } from '../sales/sales-totals.js';
 import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
 import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
 import { applyAccumulatedPercent } from './adjustment.js';
@@ -664,19 +664,31 @@ export class ContractsService<Tx = unknown> {
   }
 
   /**
-   * R27: com imposto por fora (ou ao trocar o modo do preço), a pessoa confere o total por cobrança antes de gravar. O total é o da próxima
-   * competência em que os impostos novos valem; se o contrato acaba antes, o da próxima. `previous` nulo = ativação.
+   * R27: a pessoa confere o total por cobrança antes de gravar quando ele é diferente do combinado (imposto por fora ou ajuste de centavo) ou ao
+   * trocar o modo do preço. O total é o da próxima competência em que os impostos novos valem; se o contrato acaba antes, o da próxima.
+   * `previous` nulo = ativação. Com o imposto dentro do preço, o que falta para calcular não segura o contrato: a cobrança avisa na hora dela.
    */
   private async confirmCharge(scope: ContractsScope, previous: RecurringContract | null, contract: RecurringContract, expected: number | undefined, modeChanged: boolean): Promise<void> {
-    if ((contract.priceTaxMode !== 'sem' && !modeChanged) || contract.items.length === 0) return;
+    const included = contract.priceTaxMode !== 'sem' && !modeChanged;
+    if (contract.items.length === 0 || (included && !this.charges)) return;
     if (!this.charges) throw apiError(422, 'CONTRACT_TAX_UNKNOWN');
     const cycle = chargedCycleOf(contract);
     if (!cycle) return;
-    const charge = await this.charges.charge(scope, contract, cycle);
-    if (expected === charge.totalCents) return;
+    const charge = await (included ? this.chargeOrNull(scope, contract, cycle) : this.charges.charge(scope, contract, cycle));
+    if (charge === null || expected === charge.totalCents) return;
     const known = previous && modeChanged && previous.priceTaxMode === 'sem' ? null : charge.agreedCents;
     if (expected === undefined && charge.totalCents === known) return;
     throw totalChanged(charge, contract.priceTaxMode === 'sem');
+  }
+
+  private async chargeOrNull(scope: ContractsScope, contract: RecurringContract, cycle: { competence: string; dueDate: string }): Promise<ContractCharge | null> {
+    try {
+      return await this.charges!.charge(scope, contract, cycle);
+    } catch (error) {
+      const { statusCode } = error as { statusCode?: number };
+      if (typeof statusCode === 'number' && statusCode < 500) return null;
+      throw error;
+    }
   }
 
   /** A próxima cobrança com os impostos, quando ela difere do combinado ou a nota não vai sair. Falta de dado fiscal não derruba o contrato aberto. */
@@ -891,8 +903,8 @@ function chargedCycleOf(contract: RecurringContract): { competence: string; dueD
 
 function totalChanged(charge: ContractCharge, taxesOnTop: boolean): ContractApiError {
   const month = charge.competence.split('-').reverse().join('/');
-  const sum = charge.taxesOnTopCents > 0
-    ? `${formatBRL(charge.agreedCents)} do preço + ${formatBRL(charge.taxesOnTopCents)} de impostos por fora = ${formatBRL(charge.totalCents)}` : formatBRL(charge.totalCents);
+  const sum = totalSumText(charge.agreedCents, charge.totalCents);
+
   const stopped = taxesOnTop && charge.fiscalBlock
     ? ` A cobrança deste contrato não é gerada enquanto a nota não puder sair. ${charge.fiscalBlock.reasons.map((reason) => `Motivo: ${reason.message}`).join(' ')}` : '';
   return new ContractApiError(409, 'CONTRACT_TOTAL_CHANGED',

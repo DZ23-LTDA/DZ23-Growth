@@ -189,3 +189,11 @@ function money<T>(work: () => T): T {
     throw error;
   }
 }
+
+/** A soma que a pessoa confere, com o nome do que muda o preço combinado. */
+export function totalSumText(agreedCents: number, totalCents: number): string {
+  const difference = totalCents - agreedCents;
+  if (difference === 0) return `o total é ${formatBRL(totalCents)}`;
+  return difference > 0 ? `${formatBRL(agreedCents)} do preço + ${formatBRL(difference)} de impostos por fora = ${formatBRL(totalCents)}`
+    : `${formatBRL(agreedCents)} do preço - ${formatBRL(-difference)} de ajuste de centavo = ${formatBRL(totalCents)} (o imposto já está no preço, e a nota não fecha no valor exato)`;
+}

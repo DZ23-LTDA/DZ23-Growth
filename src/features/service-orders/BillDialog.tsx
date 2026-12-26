@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { PAYMENT_METHOD_LABELS } from "@/features/sales/sales-form.schema";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
+import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import { PAYMENT_METHODS } from "../../../backend/shared/src/sales";
 
 import { serviceOrderErrorInfo, type BillResult, type PaymentMethod, type PaymentTerms, type ServiceOrder, type ServiceOrderErrorInfo } from "./api";
@@ -170,7 +171,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
               {data.agreedCents !== undefined && (data.taxesOnTopCents ?? 0) !== 0 ? (
                 <>
                   <p className="flex justify-between gap-3"><span>Preço combinado</span><span className="tabular-nums">{brl(data.agreedCents)}</span></p>
-                  <p className="flex justify-between gap-3"><span>Impostos por fora</span><span className="tabular-nums">{brl(data.taxesOnTopCents!)}</span></p>
+                  <p className="flex justify-between gap-3"><span>{totalDifferenceLabel(data.taxesOnTopCents!)}</span><span className="tabular-nums">{brl(data.taxesOnTopCents!)}</span></p>
                 </>
               ) : null}
               <p className="flex justify-between gap-3 font-semibold"><span>Total da venda</span><span className="tabular-nums">{brl(data.totalCents)}</span></p>

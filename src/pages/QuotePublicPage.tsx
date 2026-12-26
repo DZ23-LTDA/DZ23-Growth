@@ -14,6 +14,8 @@ import {
 } from "@/features/quotes/public-api";
 import { cn } from "@/lib/utils";
 
+import { totalDifferenceLabel } from "../../backend/shared/src/price-tax";
+
 /**
  * F2-G9 — página pública do orçamento (`/orcamento/:token`, QUOTE_PUBLIC_PATH da C9).
  *
@@ -167,7 +169,7 @@ function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps)
   if (quote.totals.discountCents > 0) totals.push(["Desconto", `-${formatMoney(quote.totals.discountCents)}`]);
   if (quote.totals.freightCents > 0) totals.push(["Frete", formatMoney(quote.totals.freightCents)]);
   if (quote.totals.otherCostsCents > 0) totals.push(["Outros custos", formatMoney(quote.totals.otherCostsCents)]);
-  if (quote.totals.taxesOnTopCents) totals.push(["Impostos por fora", formatMoney(quote.totals.taxesOnTopCents)]);
+  if (quote.totals.taxesOnTopCents) totals.push([totalDifferenceLabel(quote.totals.taxesOnTopCents), formatMoney(quote.totals.taxesOnTopCents)]);
   const statusLabel = view.decision ? DECISION_COPY[view.decision.decision].past : STATUS_LABEL[quote.status] ?? "Em análise";
   const tone = view.decision?.decision ?? quote.status;
   const statusDot = tone === "aprovado" ? "bg-success" : tone === "recusado" ? "bg-destructive" : "bg-primary";

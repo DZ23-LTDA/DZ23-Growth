@@ -30,7 +30,7 @@ export function chargedOnTopCents(lines: readonly ItemTaxLine[]): number {
 
 async function stateDecision(resolve: BoundTaxRuleResolve, uf: string, query: { itemId: string; factDate: string; knownAt: Date }, log: CalculationLog): Promise<boolean | null> {
   const outcome = await resolve({ taxKind: 'icms', factDate: query.factDate, knownAt: query.knownAt, match: { operationId: ICMS_BASE_DECISION_CRITERION, ufOrigin: uf }, jurisdiction: { uf } });
-  const next = `Nada foi calculado. O contador confirma e registra a escolha da empresa para ${uf}, com o motivo.`;
+  const next = `Nada foi calculado. Em Configurações fiscais, na parte "CBS e IBS na base do ICMS", escolha a resposta para ${uf} e escreva o motivo. Confirme antes com o seu contador.`;
   const doubt = `${itemLabel(query.itemId)}: não há regra que diga se a CBS e o IBS entram na base do ICMS em ${uf}.`;
   if (!outcome.ok) return log.gap(outcome.code, query.itemId, 'icms', `${doubt} ${next}`, outcome.ruleIds);
   const { rule } = outcome;

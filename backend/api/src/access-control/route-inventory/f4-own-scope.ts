@@ -25,6 +25,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/fiscal/v2/delivery-settings/:establishmentId': 'empresa',
   'GET /api/fiscal/v2/auto-issue/:establishmentId': 'empresa',
   'GET /api/fiscal/v2/tax-rules': 'empresa',
+  'GET /api/fiscal/v2/tax-rules/icms-base': 'empresa',
   'GET /api/fiscal/v2/carrier-settings/:establishmentId': 'empresa',
   // Notas recebidas (chegam pela distribuição DF-e, sem dono na empresa).
   'GET /api/fiscal/v2/received': 'empresa',

@@ -15,6 +15,7 @@ import { AutoIssueSection } from "@/features/fiscal/settings/AutoIssueSection";
 import { AutomationSection } from "@/features/fiscal/settings/AutomationSection";
 import { CertificateSection } from "@/features/fiscal/settings/CertificateSection";
 import { CompanyTaxRulesSection } from "@/features/fiscal/settings/CompanyTaxRulesSection";
+import { IcmsBaseSection } from "@/features/fiscal/settings/IcmsBaseSection";
 import { EstablishmentsSection } from "@/features/fiscal/settings/EstablishmentsSection";
 import { useCertificateView, useSettingsEstablishments } from "@/features/fiscal/settings/hooks";
 import { NfceCscSection } from "@/features/fiscal/settings/NfceCscSection";
@@ -100,6 +101,7 @@ function FiscalSettingsBody() {
         </>
       ) : null}
       <OperationRulesSection />
+      <IcmsBaseSection />
       <CompanyTaxRulesSection />
       {selected ? <AutomationSection key={`envio-${selected.id}`} establishment={selected} /> : null}
       {selected ? <AutoIssueSection key={`emissao-automatica-${selected.id}`} establishment={selected} headOffice={headOffice ? { id: headOffice.id, name: headOffice.name } : null} /> : null}

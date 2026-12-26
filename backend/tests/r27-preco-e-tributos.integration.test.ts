@@ -328,7 +328,9 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
     const venda = (totalCents: number, onTopCents: number, extra: Partial<SaleOptions> = {}) => inScope(A, (tx) => sale(tx, A, { totalCents, onTopCents, mode: 'sem', ...extra }));
     expect(await refusal(venda(108_610, 8_610))).toContain('SALES_TAXES_ON_TOP_WITHOUT_COMPOSITION');
     expect(await refusal(venda(108_610, 8_610, { kind: 'orcamento', status: 'rascunho' }))).toBe('NADA RECUSADO');
-    expect(await refusal(venda(99_999, -1, { kind: 'orcamento', status: 'rascunho' }))).toContain('sales_documents_taxes_on_top_check');
+    // R-R27-B6-04: o orçamento também mostra o ajuste de centavo do serviço; acima do limite recusa.
+    expect(await refusal(venda(99_999, -1, { kind: 'orcamento', status: 'rascunho' }))).toBe('NADA RECUSADO');
+    expect(await refusal(venda(96_999, -3_001, { kind: 'orcamento', status: 'rascunho' }))).toContain('sales_documents_taxes_on_top_check');
     const quote = await inScope(A, (tx) => sale(tx, A, { totalCents: 108_610, onTopCents: 8_610, kind: 'orcamento', status: 'rascunho', mode: 'sem' }));
     expect(await refusal(inScope(A, (tx) => tx.execute(sql`UPDATE public.sales_documents SET taxes_on_top_cents = 8611 WHERE id = ${quote}`)))).toContain('sales_documents_total_check');
   });
@@ -613,6 +615,8 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
       expect(old).toHaveLength(5);
 
       await admin.query(read(MIGRATION));
+      // A 330 alarga a regra do total desta migração: a ida completa são as duas.
+      await admin.query(read('20261228000330_r27_ajuste_de_centavo.sql'));
       const migrated = await snapshot();
       const strip = ({ price_tax_mode: _mode, taxes_on_top_cents: _onTop, payable_cents: _payable, ...rest }: Record<string, unknown>) => rest;
       const byId = (rows: Record<string, unknown>[]) => new Map(rows.map((row) => [row.id as string, row]));
@@ -627,6 +631,7 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
       await admin.query(read(`down/${MIGRATION}`));
       expect(await structure()).toEqual(before);
       await admin.query(read(MIGRATION));
+      await admin.query(read('20261228000330_r27_ajuste_de_centavo.sql'));
       expect(await structure()).toEqual(after);
     } finally {
       await admin.query('ROLLBACK');

@@ -32,5 +32,6 @@ export const fiscalKeys = {
   autoIssuePendings: (companyId: string, query: AutoIssuePendingsQuery) => ["fiscal", companyId, "settings", "auto-issue-pendings", query] as const,
   // Pessoas da empresa (nome de quem ligou, confirmou ou validou); a lista só vale para quem tem acesso a ela.
   members: (companyId: string) => ["fiscal", companyId, "settings", "members"] as const,
+  icmsBase: (companyId: string) => ["fiscal", companyId, "settings", "icms-base"] as const,
   companyTaxRules: (companyId: string) => ["fiscal", companyId, "settings", "tax-rules"] as const,
 };

@@ -1,3 +1,4 @@
+import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import type { SalesTotals } from "../../../backend/shared/src/sales";
 
 import { brl } from "./sales-form.schema";
@@ -22,7 +23,7 @@ export function DocumentTotals({ totals, recurring = false, beforeTaxes = false 
   if (!recurring) {
     rows.push(["Frete", brl(totals.freightCents)], ["Outros", brl(totals.otherCostsCents)]);
   }
-  if ((totals.taxesOnTopCents ?? 0) !== 0) rows.push(["Impostos por fora", brl(totals.taxesOnTopCents!)]);
+  if ((totals.taxesOnTopCents ?? 0) !== 0) rows.push([totalDifferenceLabel(totals.taxesOnTopCents!), brl(totals.taxesOnTopCents!)]);
   return (
     <section aria-label="Totais" className="rounded-lg border border-border bg-muted/30 p-4">
       <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-sm">

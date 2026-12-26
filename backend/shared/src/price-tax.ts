@@ -58,6 +58,14 @@ export type PriceTaxGuide = {
   unchanged: { openQuotes: number; contracts: number; priceLists: number };
 };
 
+/**
+ * O nome da diferença entre o preço combinado e o total. Positiva: impostos que somam. Negativa (R-R27-B6-04): o imposto está dentro do preço do
+ * serviço, nenhuma nota fecha no valor combinado, e o cliente paga o total exato mais próximo, até 3 centavos a menos por item.
+ */
+export function totalDifferenceLabel(cents: number): string {
+  return cents < 0 ? 'Ajuste de centavo da nota' : 'Impostos por fora';
+}
+
 export function isPriceTaxMode(value: unknown): value is PriceTaxMode {
   return typeof value === 'string' && (PRICE_TAX_MODES as readonly string[]).includes(value);
 }

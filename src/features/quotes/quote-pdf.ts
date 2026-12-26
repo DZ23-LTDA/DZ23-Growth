@@ -12,6 +12,7 @@ import type { PDFFont, PDFPage, RGB } from "pdf-lib";
 
 import { documentLabel, formatDate, formatMoney, formatQuantity, installmentLabel, paymentMethodLabel, placeLabel } from "./format";
 import type { PublicQuoteView } from "./public-api";
+import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 
 export interface QuotePdfItem {
@@ -316,7 +317,7 @@ export async function buildQuotePdf(doc: QuotePdfDocument, company: QuotePdfComp
   if (doc.totals.discountCents > 0) totals.push(["Desconto", `-${formatMoney(doc.totals.discountCents)}`]);
   if (doc.totals.freightCents > 0) totals.push(["Frete", formatMoney(doc.totals.freightCents)]);
   if (doc.totals.otherCostsCents > 0) totals.push(["Outros custos", formatMoney(doc.totals.otherCostsCents)]);
-  if (doc.totals.taxesOnTopCents) totals.push(["Impostos por fora", formatMoney(doc.totals.taxesOnTopCents)]);
+  if (doc.totals.taxesOnTopCents) totals.push([totalDifferenceLabel(doc.totals.taxesOnTopCents), formatMoney(doc.totals.taxesOnTopCents)]);
   ensure(totals.length * 15 + 40);
   y -= 4;
   const labelX = PAGE_WIDTH - MARGIN - 230;

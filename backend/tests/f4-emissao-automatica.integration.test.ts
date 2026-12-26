@@ -347,7 +347,7 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
           status: 'configurada_empresa', validatedBy: null },
       },
     }, 'dono-1'));
-    const service = new CompanyTaxRulesService(postgresCompanyTaxRulesBackend(database));
+    const service = new CompanyTaxRulesService(postgresCompanyTaxRulesBackend(database, { now: () => new Date() }));
     const listed = await service.list(companyA);
     expect(listed.companyRules).toEqual([expect.objectContaining({ id: ruleId, version: 1, awaitingValidation: true })]);
     const validated = await service.validate({ scope: companyA, actorId: 'contador-1', audit: async () => undefined }, ruleId, { expectedVersion: 1 });

@@ -81,6 +81,12 @@ describe("PDF do orçamento (F2-G9)", () => {
     expect(text).toContain("R$ 1.340,85");
   });
 
+  it("R-R27-B6-04: o PDF chama a diferença negativa de ajuste de centavo", async () => {
+    const text = await extractPdfText(await buildQuotePdf({ ...quote, totals: { ...quote.totals, taxesOnTopCents: -1, totalCents: 123_455 } }, company));
+    expect(text).toContain("Ajuste de centavo da nota");
+    expect(text).not.toContain("Impostos por fora");
+  });
+
   it("não escreve desconto, outros custos nem condições quando não há", async () => {
     const bytes = await buildQuotePdf(
       { ...quote, totals: { ...quote.totals, freightCents: 0 }, installments: [], notes: undefined },

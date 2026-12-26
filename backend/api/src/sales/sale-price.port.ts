@@ -26,7 +26,7 @@ export interface SaleFiscalBlock {
 export interface SaleTaxesOnTop { cbsCents: number; ibsCents: number; otherOnTopCents: number }
 
 export interface SalePrice {
-  /** Total menos o combinado (na NFS-e com imposto dentro, até -3 centavos por item). `null` = não deu para calcular. */
+  /** Total menos o combinado (na NFS-e com imposto dentro, até -3 centavos por item; no caixa, sempre zero). `null` = não deu para calcular. */
   taxesOnTopCents: number | null;
   taxes?: SaleTaxesOnTop;
   /** `null` = a nota pode sair. */

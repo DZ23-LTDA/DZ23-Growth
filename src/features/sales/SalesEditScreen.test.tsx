@@ -79,6 +79,23 @@ describe("editar orçamento com tela velha (FIX-REV-E)", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("doc-orc-1"));
   });
 
+  it("R-R27-B6-04: preço novo do serviço sem conta exata: avisa antes de gravar, e confirmar manda o total conferido", async () => {
+    server.overrides.set(`PATCH ${PATH}`, () => { throw apiError(409, "SALES_TOTAL_CHANGED", "Confira o total com o cliente antes de confirmar.", { agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 }); });
+    const user = userEvent.setup();
+    const { form } = await open();
+    await changePrice(user, form);
+    await user.click(within(form).getByRole("button", { name: "Salvar alterações" }));
+    const confirmar = await screen.findByRole("button", { name: /^Confirmar por R\$\s31,99$/u });
+    expect(screen.getByText("Ajuste de centavo da nota").nextElementSibling).toHaveTextContent(/-R\$\s0,01/u);
+    expect(onSaved).not.toHaveBeenCalled();
+    server.overrides.clear();
+    await user.click(confirmar);
+    await waitFor(() => expect(patches()).toHaveLength(2));
+    expect(patches()[0]).not.toHaveProperty("expectedTotalCents");
+    expect(patches()[1]).toMatchObject({ version: "v1", expectedTotalCents: 3_199 });
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("doc-orc-1"));
+  });
+
   it("Ficar com o atual recomeça do documento de agora, sem gravar", async () => {
     const user = userEvent.setup();
     const { form } = await open();

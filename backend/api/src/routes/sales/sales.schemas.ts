@@ -112,6 +112,8 @@ export const updateSalesDocumentBodySchema = z.object({
   contractId: ID.nullable().optional(),
   // F3-H3: novo dono da venda confirmada (usuário de vendedor ativo; exige sales.approve).
   ownerId: z.string().trim().min(1).max(200).optional(),
+  // R27: o total que a pessoa conferiu na tela.
+  expectedTotalCents: CENTS.optional(),
   version: VERSION.optional(),
 }).strict();
 
@@ -210,7 +212,7 @@ const E404 = errorEnvelope(404, ['SALES_DOCUMENT_NOT_FOUND'], 'Documento não en
 const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CREDIT_LIMIT_EXCEEDED', 'SALE_HAS_PAYMENTS', 'SALES_IDEMPOTENCY_KEY_REUSED',
   'SALES_NUMBER_DUPLICATE', 'SALES_SOURCE_ALREADY_CONVERTED', 'SALES_ID_DUPLICATE', 'SALES_DOCUMENT_CHANGED',
   'SALES_TOTAL_CHANGED', 'SALES_FISCAL_NOT_READY', 'PRICE_COMPOSITION_STALE'],
-  'Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current)');
+  'Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current)');
 const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
   'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED', 'SALE_OWNER_CHANGE_NOT_ALLOWED', 'SALES_TAX_UNKNOWN', ...PUBLIC_BUYER_CODES],
@@ -224,7 +226,7 @@ const installments = { type: 'array', items: { type: 'object', additionalPropert
 
 const versionDoc = { type: 'string', description: 'A versão que você leu (campo version do documento). Se ele mudou desde então: 409 SALES_DOCUMENT_CHANGED e nada é gravado.' } as const;
 
-const expectedTotalCents = { type: 'integer', description: 'O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda ou o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado.' } as const;
+const expectedTotalCents = { type: 'integer', description: 'O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda, quando a nota de serviço não fecha no preço combinado (até 3 centavos a menos por item) ou quando o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado.' } as const;
 const acknowledgeFiscalBlock = { type: 'object', properties: { readinessHash: { type: 'string' } }, description: 'Confirma ciente de que a nota não vai sair: o readinessHash do 409 SALES_FISCAL_NOT_READY. Fica na trilha.' } as const;
 
 const documentBodyDoc = {

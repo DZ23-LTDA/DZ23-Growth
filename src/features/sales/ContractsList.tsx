@@ -142,8 +142,8 @@ function NextCharge({ next, charge }: { next: NonNullable<ContractDetail["next"]
       <p className="font-medium tabular-nums">
         {unknown ? `Próxima cobrança: ${dateBr(next.dueDate)}. O total ainda não pode ser calculado.` : `Próxima cobrança: ${dateBr(next.dueDate)} · ${brl(charge?.totalCents ?? next.amountCents)}`}
       </p>
-      {charge?.taxesOnTopCents ? <p className="text-muted-foreground tabular-nums">{`Preço combinado ${brl(charge.agreedCents)} + impostos por fora ${brl(charge.taxesOnTopCents)}`}</p> : null}
-      {(charge?.fiscalBlock?.reasons ?? []).map((reason) => <p key={`-`} className="text-muted-foreground">{reason.message}</p>)}
+      {charge?.taxesOnTopCents ? <p className="text-muted-foreground tabular-nums">{`Preço combinado ${brl(charge.agreedCents)} ${charge.taxesOnTopCents > 0 ? "+ impostos por fora" : "− ajuste de centavo da nota"} ${brl(Math.abs(charge.taxesOnTopCents))}`}</p> : null}
+      {(charge?.fiscalBlock?.reasons ?? []).map((reason) => <p key={`${reason.code}-${reason.message}`} className="text-muted-foreground">{reason.message}</p>)}
     </>
   );
 }
@@ -226,7 +226,7 @@ function ContractBody({ contractId }: { contractId: string }) {
             </tbody>
           </table>
         )}
-        {contract.nextCharge && contract.nextCharge.taxesOnTopCents !== 0 ? <p className="text-xs text-muted-foreground">Valores sem os impostos por fora, que entram em cada cobrança.</p> : null}
+        {contract.nextCharge && contract.nextCharge.taxesOnTopCents !== 0 ? <p className="text-xs text-muted-foreground">{(contract.nextCharge.taxesOnTopCents ?? 0) < 0 ? "Valores sem o ajuste de centavo da nota, que entra em cada cobrança." : "Valores sem os impostos por fora, que entram em cada cobrança."}</p> : null}
       </section>
     </div>
   );

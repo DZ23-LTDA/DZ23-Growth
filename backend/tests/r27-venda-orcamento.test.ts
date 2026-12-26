@@ -108,6 +108,73 @@ describe('2027: o total do documento é o que o cliente paga', () => {
   });
 });
 
+/** R-R27-B6-04: serviço com ISS de 5 % e imposto dentro do preço: nenhuma conta de nota dá R$ 32,00; a mais próxima sem passar é R$ 31,99. */
+describe('preço com imposto dentro sem conta exata', () => {
+  const servico = (unitPriceCents = 3_200) => ({ items: [{ itemId: h.suporte.id, quantity: '1', unitPriceCents }] });
+
+  it('orçamento, pedido e venda dele: o mesmo R$ 31,99 em todos, com as parcelas somando isso', async () => {
+    const service = vendas();
+    const orcamento = await service.create(contexto(), pedido('orcamento', { ...servico(), expectedTotalCents: 3_199 }));
+    expect(orcamento.totals).toEqual({ itemsCents: 3_200, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: -1, totalCents: 3_199 });
+    const encomenda = await service.convert(contexto(), orcamento.id, { to: 'pedido', idempotencyKey: `chave-${(seq += 1)}` });
+    expect(encomenda.totals).toEqual(orcamento.totals);
+    const venda = await service.invoiceOrder(contexto(), encomenda.id, { idempotencyKey: `chave-${(seq += 1)}`, issueDate: EM_2027 });
+    expect(venda.totals).toEqual(orcamento.totals);
+    expect(venda.installments.map((row) => row.amountCents)).toEqual([3_199]);
+    expect(composicoes.rows.get(`venda:${venda.id}`)).toMatchObject({ payableCents: 3_199 });
+  });
+
+  it('venda direta: avisa antes, com os dois valores e em português simples; confirmada, cobra R$ 31,99', async () => {
+    const service = vendas();
+    const corpo = pedido('venda', servico());
+    const recusa = await erro(service.create(contexto(), corpo));
+    expect(recusa).toMatchObject({ code: 'SALES_TOTAL_CHANGED', statusCode: 409, details: { agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 } });
+    expect(recusa.message).toMatch(/R\$\s32,00.*R\$\s31,99/u);
+    expect(recusa.message).not.toMatch(/por fora/u);
+    expect((await h.salesRepository.list(SCOPE, { kind: 'venda' })).total).toBe(0);
+    const venda = await service.create(contexto(), { ...corpo, expectedTotalCents: 3_199, installments: parcelas(1_600, 1_600) });
+    expect(venda.totals.totalCents).toBe(3_199);
+    expect(venda.installments.map((row) => row.amountCents)).toEqual([1_600, 1_599]);
+    expect((await service.create(contexto(), { ...corpo, expectedTotalCents: 3_199, installments: parcelas(1_600, 1_600) })).id).toBe(venda.id);
+  });
+
+  it('orçamento e pedido também avisam ao salvar e ao mudar o preço; mudar outra coisa não pergunta de novo', async () => {
+    const service = vendas();
+    for (const kind of ['orcamento', 'pedido'] as const) {
+      const corpo = pedido(kind, servico());
+      const recusa = await erro(service.create(contexto(), corpo));
+      expect(recusa).toMatchObject({ code: 'SALES_TOTAL_CHANGED', statusCode: 409, details: { agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 } });
+      expect((await h.salesRepository.list(SCOPE, { kind })).total).toBe(0);
+      const salvo = await service.create(contexto(), { ...corpo, expectedTotalCents: 3_199 });
+      expect(salvo.totals.totalCents).toBe(3_199);
+      const anotado = await service.update(contexto(), salvo.id, { version: salvo.version, ...servico(), notes: 'Entregar SINTETICO' });
+      expect(anotado.totals.totalCents).toBe(3_199);
+      const mudanca = { version: anotado.version, ...servico(3_400) };
+      expect(await erro(service.update(contexto(), salvo.id, mudanca))).toMatchObject({ code: 'SALES_TOTAL_CHANGED', details: { agreedCents: 3_400, totalCents: 3_399 } });
+      expect((await service.get(SCOPE, salvo.id))?.totals.totalCents).toBe(3_199);
+      expect((await service.update(contexto(), salvo.id, { ...mudanca, expectedTotalCents: 3_399 })).totals.totalCents).toBe(3_399);
+    }
+  });
+
+  it('orçamento do funil abre com o ajuste à vista; o do caixa vale o preço da prateleira, e virar venda em Vendas avisa', async () => {
+    const service = vendas();
+    expect((await service.create(contexto(), { ...pedido('orcamento', servico()), origin: 'funil' })).totals.totalCents).toBe(3_199);
+    const caixa = await service.create(contexto(), { ...pedido('orcamento', servico()), origin: 'pdv' });
+    expect(caixa.totals.totalCents).toBe(3_200);
+    const editado = await service.update(contexto(), caixa.id, { version: caixa.version, ...servico(3_400) });
+    expect(editado.totals.totalCents).toBe(3_400);
+    const chaveDaVenda = `chave-${(seq += 1)}`;
+    expect(await erro(service.convert(contexto(), caixa.id, { to: 'venda', idempotencyKey: chaveDaVenda }))).toMatchObject({ code: 'SALES_TOTAL_CHANGED', details: { previousTotalCents: 3_400, totalCents: 3_399 } });
+    // A venda é de Vendas, e não do caixa: tem baixa de estoque, nota e relatório próprios.
+    expect(await service.convert(contexto(), caixa.id, { to: 'venda', idempotencyKey: chaveDaVenda, expectedTotalCents: 3_399 })).toMatchObject({ origin: 'manual', sourceDocumentId: caixa.id, totals: { totalCents: 3_399 } });
+  });
+
+  it('preço que tem conta exata, e qualquer preço em 2026, seguem sem pergunta', async () => {
+    expect((await vendas().create(contexto(), pedido('venda', servico(3_199)))).totals.totalCents).toBe(3_199);
+    expect((await vendas({ hoje: '2026-12-31' }).create(contexto(), pedido('venda', { ...servico(), issueDate: '2026-12-31' }))).totals.totalCents).toBe(3_200);
+  });
+});
+
 describe('quem confirma vê o total antes', () => {
   it('imposto por fora sem o total conferido: recusa com preço, imposto e total, e nada é gravado', async () => {
     await modo('sem');

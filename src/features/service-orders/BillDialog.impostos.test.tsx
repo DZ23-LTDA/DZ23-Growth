@@ -47,6 +47,12 @@ describe("BillDialog: preço, impostos por fora e total (R27-D1)", () => {
     await expectNoAxeViolations(dialog);
   });
 
+  it("R-R27-B6-04: serviço sem conta exata: mostra o ajuste de centavo", async () => {
+    const { dialog } = await abrir({ agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199 });
+    expect(dialog).toHaveTextContent(/Preço combinado\s*R\$\s32,00\s*Ajuste de centavo da nota\s*-R\$\s0,01\s*Total da venda\s*R\$\s31,99/u);
+    expect(dialog).not.toHaveTextContent("Impostos por fora");
+  });
+
   it("sem imposto por fora, a tela é a de sempre", async () => {
     const { dialog } = await abrir({});
     expect(dialog).not.toHaveTextContent(/Preço combinado|Impostos por fora/u);

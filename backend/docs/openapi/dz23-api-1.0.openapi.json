@@ -41079,7 +41079,7 @@
                   },
                   "expectedTotalCents": {
                     "type": "integer",
-                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda ou o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
+                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda, quando a nota de serviço não fecha no preço combinado (até 3 centavos a menos por item) ou quando o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
                   },
                   "acknowledgeFiscalBlock": {
                     "type": "object",
@@ -41282,11 +41282,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41832,7 +41832,7 @@
                   },
                   "expectedTotalCents": {
                     "type": "integer",
-                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda ou o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
+                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda, quando a nota de serviço não fecha no preço combinado (até 3 centavos a menos por item) ou quando o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
                   },
                   "acknowledgeFiscalBlock": {
                     "type": "object",
@@ -42099,11 +42099,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42341,7 +42341,7 @@
                   },
                   "expectedTotalCents": {
                     "type": "integer",
-                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda ou o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
+                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda, quando a nota de serviço não fecha no preço combinado (até 3 centavos a menos por item) ou quando o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
                   },
                   "acknowledgeFiscalBlock": {
                     "type": "object",
@@ -42612,11 +42612,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42846,7 +42846,7 @@
                   },
                   "expectedTotalCents": {
                     "type": "integer",
-                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda ou o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
+                    "description": "O total que você conferiu, em centavos. Obrigatório quando há imposto por fora na venda, quando a nota de serviço não fecha no preço combinado (até 3 centavos a menos por item) ou quando o total mudou desde a origem; diferente do calculado: 409 SALES_TOTAL_CHANGED e nada é gravado."
                   },
                   "acknowledgeFiscalBlock": {
                     "type": "object",
@@ -43117,11 +43117,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -43603,11 +43603,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44005,11 +44005,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44409,11 +44409,11 @@
             }
           },
           "409": {
-            "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+            "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
+                  "description": "Total diferente do combinado (imposto por fora ou ajuste de centavo) ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -161232,6 +161232,602 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/fiscal/v2/tax-rules/icms-base": {
+      "get": {
+        "summary": "CBS e IBS na base do ICMS: atos dos estados, escolhas da empresa e exemplo de preço",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência. example: uma venda de R$ 1.000,00 dos dois jeitos (null sem alíquota publicada). Exige configurações fiscais: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ today, startsOn, applies, companyStates, acts, choices, example }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ today, startsOn, applies, companyStates, acts, choices, example }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Escolhe se a CBS e o IBS entram na base do ICMS de um estado",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "Corpo { uf, answer: dentro | fora, validFrom, reason, accountantConfirmed, seen }. Vale de validFrom em diante (hoje ou depois, no fuso da empresa); nota emitida não muda. seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com ato publicado no período, 422. Exige configurações fiscais: editar.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A mesma escolha de antes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A mesma escolha de antes",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "{ choices } do estado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ choices } do estado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: A regra mudou enquanto a pessoa validava; recarregue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: A regra mudou enquanto a pessoa validava; recarregue",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "TAX_RULE_VERSION_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra não encontrada, oficial (não precisa) ou pendente de fonte (não vira válida sem ato)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra não encontrada, oficial (não precisa) ou pendente de fonte (não vira válida sem ato)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "TAX_RULE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
                           ]
                         },
                         "message": {

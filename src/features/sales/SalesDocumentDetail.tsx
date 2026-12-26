@@ -23,6 +23,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 
+import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 import { salesErrorInfo, type CreditProblem, type SaleApproval, type SalesDocumentDetail as Detail, type SalesErrorInfo, type SaleToConfirm } from "./api";
 import { ConvertButton, type ConvertTarget } from "./ConvertButton";
@@ -334,7 +335,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           ) : null}
           {(totals.taxesOnTopCents ?? 0) !== 0 ? (
             <>
-              <dt className="text-muted-foreground">Impostos por fora</dt>
+              <dt className="text-muted-foreground">{totalDifferenceLabel(totals.taxesOnTopCents!)}</dt>
               <dd className="text-right">{brl(totals.taxesOnTopCents!)}</dd>
             </>
           ) : null}

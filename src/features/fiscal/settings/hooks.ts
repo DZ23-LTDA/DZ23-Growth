@@ -17,6 +17,7 @@ import {
   getCertificateView,
   getDeliverySettings,
   getFiscalProfile,
+  getIcmsBase,
   getReleaseStatus,
   installDefaultRules,
   listAutoIssuePendings,
@@ -28,6 +29,7 @@ import {
   putDeliverySettings,
   removeCertificate,
   resolveAutoIssuePending,
+  saveIcmsBase,
   saveOperationRule,
   updateEstablishment,
   validateCompanyTaxRule,
@@ -198,6 +200,16 @@ export function useRemoveCertificate(establishmentId: string) {
 export function useCompanyTaxRules() {
   const companyId = useFiscalCompanyId();
   return useQuery({ queryKey: fiscalKeys.companyTaxRules(companyId), queryFn: listCompanyTaxRules, retry: false });
+}
+
+export function useIcmsBase() {
+  const companyId = useFiscalCompanyId();
+  return useQuery({ queryKey: fiscalKeys.icmsBase(companyId), queryFn: getIcmsBase, retry: false });
+}
+
+export function useSaveIcmsBase() {
+  const refresh = useRefreshFiscalSetup();
+  return useMutation({ mutationFn: saveIcmsBase, onSuccess: refresh });
 }
 
 export function useValidateTaxRule() {
