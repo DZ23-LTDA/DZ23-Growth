@@ -3,6 +3,7 @@ import type {
   AiMemorySearchResult,
   AiMemoryVector,
 } from '../documents/ai-memory.types.js';
+import type { AiMemoryOwner } from '../documents/memory-owner.js';
 import type { QdrantDistance } from './qdrant.config.js';
 
 export type QdrantAdapterHealth = {
@@ -22,7 +23,12 @@ export type SearchInput = {
   collectionName: string;
   vector: AiMemoryVector;
   topK: number;
+  /** SEG-13: dono exigido; o filtro vai na consulta do índice, antes do limite de resultados. */
+  owner: AiMemoryOwner;
 };
+
+/** SEG-13: o que apagar de uma coleção. `companyId` ausente = o inquilino inteiro (a coleção é só dele). */
+export type AiMemoryDeleteFilter = { tenantId: string; companyId?: string; documentId?: string; metadata?: Record<string, string> };
 
 export interface QdrantClientAdapter {
   health(): Promise<QdrantAdapterHealth>;
@@ -30,6 +36,10 @@ export interface QdrantClientAdapter {
   createCollection(input: CreateCollectionInput): Promise<void>;
   upsertDocument(collectionName: string, document: AiMemoryDocument): Promise<void>;
   deleteDocument(collectionName: string, documentId: string): Promise<void>;
+  /** Vários de uma vez; sem ele, o serviço apaga um a um. */
+  deleteDocuments?(collectionName: string, documentIds: readonly string[]): Promise<void>;
+  /** Apaga o que casa com o filtro (tudo junto) e devolve quantos eram. Sem ele, o serviço recusa. */
+  deleteWhere?(collectionName: string, filter: AiMemoryDeleteFilter): Promise<number>;
   search(input: SearchInput): Promise<AiMemorySearchResult[]>;
   shutdown(): Promise<void>;
 }

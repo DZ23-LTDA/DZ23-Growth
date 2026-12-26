@@ -12,6 +12,7 @@ import {
   reconcilePaymentSchema,
   requireCheckoutConsent,
   subscriptionActionSchema,
+  trialVerificationSchema,
 } from './billing.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -90,11 +91,35 @@ export async function handleCreatePublicCheckoutSession(
     consentReceivedAt: new Date().toISOString(),
   };
   // `provider` só aceita 'stripe' (D10); não muda o gateway.
-  const { provider: _provider, consents: _consents, ...checkoutBody } = body;
-  await app.billingProvisioning.ensurePublicCheckoutAllowed({ ...checkoutBody, ...consent });
-  const prepared = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent });
+  const { provider: _provider, consents: _consents, trial, document, trialVerification, ...checkoutBody } = body;
+  if (trial === false) {
+    await app.billingProvisioning.ensurePublicCheckoutAllowed({ ...checkoutBody, ...consent });
+    const paid = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent });
+    return successResponse(await app.billing.createPublicCheckoutSession(paid), request.id);
+  }
 
-  return successResponse(await app.billing.createPublicCheckoutSession(prepared), request.id);
+  // A identidade é conferida e reservada ANTES de existir sessão de teste na Stripe.
+  const claims = app.billingProvisioning.trialClaims;
+  const trialClaimId = await claims.reserve({ ownerEmail: body.ownerEmail, document, verification: trialVerification });
+  try {
+    const input = { ...checkoutBody, ...consent, trialClaimId };
+    await app.billingProvisioning.ensurePublicCheckoutAllowed(input);
+    const session = await app.billing.createPublicCheckoutSession(app.billingProvisioning.preparePublicCheckout(input));
+    await claims.bindCheckout(trialClaimId, session.checkoutSessionId);
+    return successResponse(session, request.id);
+  } catch (error) {
+    await claims.release(trialClaimId);
+    throw error;
+  }
+}
+
+/** Manda o código que confirma o e-mail. A resposta não diz se a pessoa já é cliente. */
+export async function handleRequestTrialVerification(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ verificationId: string; expiresAt: string }>> {
+  const body = trialVerificationSchema.parse(request.body);
+  return successResponse(await app.billingProvisioning.trialClaims.requestCode(body), request.id);
 }
 
 export async function handleCreateBillingPortal(

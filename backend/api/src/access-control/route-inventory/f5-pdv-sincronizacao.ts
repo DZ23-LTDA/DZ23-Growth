@@ -12,6 +12,7 @@ import type { RouteAccessFragment } from './index.js';
  *   - ver aparelhos e pendências do caixa: caixa (pos): ver ("só os seus": só as vendas dos turnos que a pessoa abriu);
  *   - prévia da resolução: caixa (pos): editar ou excluir; "baixar agora": editar (custo médio do momento); estornar: excluir
  *     (prévia e previewHash do cancelamento da D3).
+ *   - aprovar ou contestar a venda que ficou abaixo da alçada: vendas (sales): aprovar, da empresa inteira, e nunca quem vendeu.
  * Só a empresa da sessão e as unidades da sessão (RLS + filtro explícito; lista de unidades vazia = só registros sem unidade);
  * aparelho, venda offline ou terminal de outra empresa → 404 igual ao inexistente.
  */
@@ -29,5 +30,7 @@ export const posOfflineSyncRouteAccess: RouteAccessFragment = {
     'GET /api/pos/v2/offline-sales/:id/resolve-preview': deny([['pos', 'edit'], ['pos', 'delete']], `${OWN} Basta editar ou excluir.`),
     'POST /api/pos/v2/offline-sales/:id/stock-now': deny([['pos', 'edit']], `${OWN} Baixa a pendência pelo custo médio do momento; prévia velha → 409 POS_OFFLINE_PREVIEW_STALE.`),
     'POST /api/pos/v2/offline-sales/:id/reverse': deny([['pos', 'delete']], `${OWN} Estorna a venda pendente (prévia e previewHash do cancelamento, motivo de 10 a 500).`),
+    'POST /api/pos/v2/offline-sales/:id/approve': deny([['sales', 'approve']], 'SEG-13: aprova a venda sem internet abaixo da alçada; empresa inteira e outra pessoa que não quem vendeu.'),
+    'POST /api/pos/v2/offline-sales/:id/contest': deny([['sales', 'approve']], 'SEG-13: contesta a venda sem internet abaixo da alçada, com motivo (10–500); a venda não muda.'),
   },
 };

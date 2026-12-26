@@ -12,6 +12,8 @@ import {
   handlePlatformLogs,
   handlePlatformOverview,
   handlePlatformSaveSettings,
+  handlePlatformSecondFactorRequests,
+  handlePlatformSecondFactorResolve,
   handlePlatformSecurityAlerts,
   handlePlatformSecretRotation,
   handlePlatformSecretRotationAttest,
@@ -23,6 +25,8 @@ import {
   handlePlatformWebhookRetry,
   handlePlatformWebhooks,
 } from '../routes/platform/index.js';
+import { requirePlatformAdmin } from '../routes/platform/platform.handlers.js';
+import { secondFactorRequestListSchema, secondFactorResolveSchema } from './second-factor-request.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -77,6 +81,17 @@ export async function registerPublicPlatformRoutes(
     config: rateLimitConfig(config),
     schema: { tags: ['platform'], security: [{ bearerAuth: [] }], summary: 'Append provider secret rotation evidence to the immutable ledger' },
   }, async (request) => handlePlatformSecretRotationAttest(request, app));
+  app.get('/api/platform/second-factor-requests', { schema: secondFactorRequestListSchema }, async (request) => handlePlatformSecondFactorRequests(request, app));
+  app.post(
+    '/api/platform/second-factor-requests/:id/resolve',
+    {
+      config: rateLimitConfig(config),
+      schema: secondFactorResolveSchema,
+      // Quem não é da administração master recebe 403 antes de o corpo ser conferido.
+      preValidation: async (request) => requirePlatformAdmin(request),
+    },
+    async (request) => handlePlatformSecondFactorResolve(request, app),
+  );
   app.get('/api/platform/settings', async (request) => handlePlatformSettings(request, app));
   app.post(
     '/api/platform/settings',

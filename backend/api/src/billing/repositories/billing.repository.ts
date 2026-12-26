@@ -8,6 +8,7 @@ import type {
   PlanFeature,
   SubscriptionStatus,
 } from '../billing.types.js';
+import type { PaymentMovement } from '../payment-movements.js';
 
 export type BillingEventRecord = {
   id: string;
@@ -43,6 +44,14 @@ export type UsageConsumptionInput = {
   periodEnd: string;
   amount: number;
   limit: number;
+};
+
+export type GroupUsageInput = {
+  tenantId: string;
+  companyId: string;
+  payerCompanyId: string;
+  kind: 'users' | 'whatsappNumbers';
+  exemptRoles: readonly string[];
 };
 
 export type UsageConsumptionResult = { allowed: boolean; quantity: number };
@@ -155,6 +164,13 @@ export interface BillingRepository {
    */
   recordSubscriptionTombstone(tombstone: SubscriptionTombstone): Promise<void>;
   getSubscriptionTombstone(stripeSubscriptionId: string): Promise<SubscriptionTombstone | undefined>;
+  /** Guarda o fato mais recente de uma fatura, cobrança ou contestação (regra em payment-movements.ts). Atômico. */
+  recordPaymentMovement(movement: PaymentMovement): Promise<void>;
+  listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]>;
+  /** Empresas do mesmo grupo (inquilino) que têm assinatura própria; a empresa adicional sem assinatura usa a delas. */
+  listSubscribedCompanyIds(input: { tenantId: string; companyId: string }): Promise<string[]>;
+  /** Vagas que as outras empresas cobertas pela mesma assinatura (`payerCompanyId`) já ocupam, além das da empresa do escopo. */
+  groupUsage(input: GroupUsageInput): Promise<number>;
   saveSubscription(subscription: BillingSubscription): Promise<BillingSubscription>;
   updateSubscriptionStatus(input: SubscriptionStatusUpdate): Promise<BillingSubscription | undefined>;
   enableFeature(flag: FeatureFlag): Promise<FeatureFlag>;

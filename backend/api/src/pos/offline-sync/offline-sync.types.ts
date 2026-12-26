@@ -15,8 +15,23 @@ export const GUARD_STALE_MS = 5 * 60_000;
 /** Tolerância do relógio do aparelho em volta da janela do turno (ADR-0008 §2.6). */
 export const CLOCK_TOLERANCE_MS = 5 * 60_000;
 
+/** Quanto tempo o aparelho vende sem internet: o mesmo limite da fila do navegador (`QUEUE_LIMITS`, offline-queue.ts). */
+export const OFFLINE_QUEUE_MAX_AGE_MS = 24 * 60 * 60_000;
+/** Quantas vendas cabem na fila do aparelho (`QUEUE_LIMITS`, offline-queue.ts). */
+export const OFFLINE_QUEUE_MAX_SALES = 500;
+
+/** A venda foi feita antes de a assinatura acabar, com a tolerância de quem estava sem internet? */
+export function isOfflineSaleWithinTolerance(soldAt: unknown, accessLostAt: string): boolean {
+  return typeof soldAt === 'string' && Date.parse(soldAt) <= Date.parse(accessLostAt) + OFFLINE_QUEUE_MAX_AGE_MS;
+}
+
 export type OfflineSaleState = 'aceita' | 'pendencia_estoque' | 'recusada';
 export type OfflineResolution = 'baixada' | 'estornada';
+
+/** SEG-13: aprovação da venda que ficou abaixo da alçada de desconto. diffCents: quanto ficou abaixo do catálogo. */
+export type OfflineApprovalState = 'pendente' | 'aprovada' | 'contestada';
+export interface OfflineSaleApproval { state: OfflineApprovalState; diffCents: number; decidedAt: string | null; decidedBy: string | null; reason: string | null }
+export type OfflineApprovalDecision = { kind: 'aprovar' } | { kind: 'contestar'; reason: string };
 
 export type OfflineConflict =
   | { kind: 'preco'; productId: string; catalogCents: number; chargedCents: number; divergenceCents: number }
@@ -41,6 +56,8 @@ export interface OfflineSubmitResult {
   replayed: boolean;
   lateSync: boolean;
   conflicts: OfflineConflict[];
+  /** Nulo: a venda não precisa de aprovação. */
+  approval: OfflineSaleApproval | null;
   reason?: { code: string; message: string };
 }
 
@@ -79,6 +96,9 @@ export interface OfflineSaleRow {
   resolvedAt: string | null;
   resolvedBy: string | null;
   resolution: OfflineResolution | null;
+  approval: OfflineSaleApproval | null;
+  /** Nome do operador do turno da venda, gravado na abertura do caixa. */
+  operatorName: string | null;
   createdBy: string;
   /** Dono do turno da venda (quem abriu), para "só os seus"; nulo quando o turno é desconhecido. */
   shiftOwnerId: string | null;
@@ -99,6 +119,7 @@ export interface NewOfflineSale {
   conflicts: OfflineConflict[];
   lateSync: boolean;
   payload: Record<string, unknown>;
+  approval: OfflineSaleApproval | null;
   actorId: string;
   shiftOwnerId: string | null;
 }
@@ -107,7 +128,7 @@ export interface OfflineSaleView extends Omit<OfflineSaleRow, 'shiftOwnerId'> {
   productIds: string[];
 }
 
-export interface OfflineSaleListQuery { ownerId: string | null; state?: OfflineSaleState; limit: number; cursor?: { receivedAt: string; id: string } | null }
+export interface OfflineSaleListQuery { ownerId: string | null; state?: OfflineSaleState; approval?: OfflineApprovalState; limit: number; cursor?: { receivedAt: string; id: string } | null }
 
 /** O que a sincronização lê e grava além da venda v2 (D3). Tudo na transação de quem chama; nenhuma conexão própria. */
 export interface OfflineSyncRepository<Tx> {
@@ -123,9 +144,13 @@ export interface OfflineSyncRepository<Tx> {
   /** `INSERT … ON CONFLICT (tenant_id, company_id, device_id, client_sale_id) DO NOTHING`: a outra aba que gravou primeiro vale. */
   insertOfflineSale(tx: Tx, scope: SaleV2Scope, input: NewOfflineSale): Promise<{ inserted: boolean; row: OfflineSaleRow }>;
   resolveOfflineSale(tx: Tx, scope: SaleV2Scope, id: string, input: { state: OfflineSaleState; resolution: OfflineResolution; actorId: string }): Promise<boolean>;
+  /** SEG-13: grava a decisão só se ainda estiver pendente (false = outra pessoa decidiu antes). */
+  decideApproval(tx: Tx, scope: SaleV2Scope, id: string, input: { state: Exclude<OfflineApprovalState, 'pendente'>; reason: string | null; actorId: string }): Promise<boolean>;
   listOfflineSales(tx: Tx, scope: SaleV2Scope, query: OfflineSaleListQuery): Promise<OfflineSaleRow[]>;
   /** Abertura e fechamento do turno (relógio do aparelho), sem trava. */
   shiftWindow(tx: Tx, scope: SaleV2Scope, shiftId: string): Promise<{ openedAt: string; closedAt: string | null } | null>;
+  /** Quantas vendas deste aparelho chegaram depois de `since` (qualquer desfecho). */
+  countReceivedSince(tx: Tx, scope: SaleV2Scope, deviceId: string, since: string): Promise<number>;
   setSoldAt(tx: Tx, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void>;
   /** Evento só-inserção `venda_apos_fechamento` no turno original (o fechamento gravado não muda). */
   insertLateSyncEvent(tx: Tx, scope: SaleV2Scope, input: { registerId: string; saleId: string; payload: Record<string, unknown>; actorId: string }): Promise<void>;
@@ -165,6 +190,8 @@ export type OfflineSyncErrorCode =
   | 'POS_OFFLINE_REASON_REQUIRED'
   | 'POS_OFFLINE_SALE_NOT_FOUND'
   | 'POS_OFFLINE_SALE_NOT_PENDING'
+  | 'POS_OFFLINE_APPROVAL_NOT_PENDING'
+  | 'POS_OFFLINE_APPROVAL_OTHER_PERSON'
   | 'POS_OFFLINE_PREVIEW_STALE'
   | 'POS_OFFLINE_PRODUCT_STILL_MISSING'
   | 'POS_TERMINAL_NOT_FOUND'
@@ -181,6 +208,8 @@ const ERRORS: Record<OfflineSyncErrorCode, { status: number; message: string }> 
   POS_OFFLINE_REASON_REQUIRED: { status: 422, message: 'Informe o motivo, de 10 a 500 caracteres.' },
   POS_OFFLINE_SALE_NOT_FOUND: { status: 404, message: 'Venda offline não encontrada nesta empresa. Atualize a lista de pendências do caixa.' },
   POS_OFFLINE_SALE_NOT_PENDING: { status: 409, message: 'Esta venda offline não tem pendência de estoque (ou já foi resolvida). Atualize a lista de pendências.' },
+  POS_OFFLINE_APPROVAL_NOT_PENDING: { status: 409, message: 'Esta venda não está esperando aprovação (ou já foi decidida). Atualize a lista de pendências do caixa.' },
+  POS_OFFLINE_APPROVAL_OTHER_PERSON: { status: 403, message: 'Quem vendeu não aprova a própria venda. Peça a outra pessoa com permissão de aprovar vendas.' },
   POS_OFFLINE_PREVIEW_STALE: { status: 409, message: 'A pendência mudou depois da prévia. Abra a prévia de novo e confirme.' },
   POS_OFFLINE_PRODUCT_STILL_MISSING: { status: 409, message: 'Um item da venda continua fora do catálogo. Reative o produto no catálogo ou estorne a venda.' },
   POS_TERMINAL_NOT_FOUND: { status: 404, message: 'Terminal de caixa não encontrado nesta empresa. Confira a lista em Caixa → Terminais.' },

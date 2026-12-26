@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { metadataKeys, redactAiMemoryContent, redactAiMemoryMetadata } from '../audit/ai-memory.redaction.js';
+import { belongsToMemoryOwner, memoryOwner } from '../documents/memory-owner.js';
 import { safeSegment } from '../policies/collection-policy.js';
 import { validateAiMemoryPolicy } from '../policies/memory-policy.js';
 import {
@@ -77,11 +78,13 @@ export class SearchMemoryUseCase {
 
     const config = this.memory.getConfig();
     const vector = await this.embeddings.embedText(redactAiMemoryContent(effectiveInput.query));
-    const results = await this.memory.search(tenantId, module, vector, effectiveInput.topK ?? config.defaultTopK);
+    const results = await this.memory.search(tenantId, module, vector, effectiveInput.topK ?? config.defaultTopK, effectiveInput.companyId);
+    const owner = memoryOwner(tenantId, effectiveInput.companyId);
     const threshold = effectiveInput.scoreThreshold ?? config.scoreThreshold;
 
     const filtered = results
-      .filter((result) => result.score >= threshold)
+      // O índice já filtra; confere de novo aqui. Item sem etiqueta de empresa não volta.
+      .filter((result) => result.score >= threshold && belongsToMemoryOwner(result.metadata, owner))
       .map((result) => ({
         ...result,
         content: redactAiMemoryContent(result.content),

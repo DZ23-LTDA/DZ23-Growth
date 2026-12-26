@@ -1,4 +1,5 @@
 import { successResponse } from '../../core/responses.js';
+import { accountChangesFor, breachedPasswordCheckerFor } from '../../auth/index.js';
 import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import {
@@ -22,7 +23,7 @@ export async function handleCompleteBillingOnboarding(
   app: FastifyInstance,
 ): Promise<SuccessResponse<CompleteOnboardingResult>> {
   const body = completeBillingOnboardingSchema.parse(request.body);
-  return successResponse(await app.billingProvisioning.completeOnboarding(body), request.id);
+  return successResponse(await app.billingProvisioning.completeOnboarding(body, accountChangesFor(app), breachedPasswordCheckerFor(app)), request.id);
 }
 
 export async function handleCompleteProfileOnboarding(

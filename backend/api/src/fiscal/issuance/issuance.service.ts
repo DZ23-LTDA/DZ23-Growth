@@ -167,8 +167,11 @@ type IssuePlan = {
 type ResendReason = NonNullable<ReturnType<typeof sameReferenceResendReason>>;
 /** F4-E5: o reenvio com a mesma referência, com o emissor que emitiu e o corpo guardado (decididos no preparo). */
 type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> };
+type QuotaOptions = [] | [{ concludesExisting: true }];
+const CONCLUDES_EXISTING: QuotaOptions = [{ concludesExisting: true }];
 /** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */
 type PreparedIssue = {
+  quotaOptions: QuotaOptions;
   origin: FiscalOriginSnapshot; latest: FiscalDocumentRow | null; knownAt: Date; composition: FiscalDocumentComposition;
   resend: ResendPlan | null; route: ResolvedFiscalProvider | null;
 };
@@ -412,7 +415,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     // (corrida entre dois pedidos com a mesma chave).
     const prepared = await this.prepareIssue(ctx, scope, plan);
     try {
-      await this.deps.quota?.consume(scope);
+      await this.deps.quota?.consume(scope, ...prepared.quotaOptions);
       consumed = true;
       reserved = await this.deps.backend.transaction(scope, async (tx) => {
         const replay = await this.repository.findByIdempotencyKey(tx, scope, plan.keyHash);
@@ -569,12 +572,14 @@ export class FiscalIssuanceService<Tx = unknown> {
       ...(preflight ? { preflight } : {}),
     });
     if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
-    const base = { origin: read.origin, latest: read.latest, knownAt, composition };
+    // Devolução e nova tentativa concluem uma operação que já existe: não dependem de assinatura em dia. Nota nova depende.
+    const quotaOptions: QuotaOptions = plan.retryOf || read.purpose === 'devolucao' ? CONCLUDES_EXISTING : [];
+    const base = { origin: read.origin, latest: read.latest, knownAt, composition, quotaOptions };
     // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
-    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash) : null;
+    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash, quotaOptions) : null;
     if (resend) return { ...base, resend, route: null };
     const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
-    await this.deps.quota?.assertAvailable(scope);
+    await this.deps.quota?.assertAvailable(scope, ...quotaOptions);
     return { ...base, resend: null, route };
   }
 
@@ -607,7 +612,7 @@ export class FiscalIssuanceService<Tx = unknown> {
 
   /** FIX-O17 (M-1): o emissor que emitiu a nota e a cota, conferidos no preparo (fora da transação). */
   private async planSameReferenceResend(
-    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string,
+    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string, quotaOptions: QuotaOptions,
   ): Promise<ResendPlan | null> {
     const reason = this.resendCandidate(latest, previewHash);
     if (reason === null) return null;
@@ -616,7 +621,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     const resolved = await this.deps.providers.forDocument(ctx, latest);
     const connectionRef = resolved.context.credential.connectionRef ?? null;
     if (latest.providerConnectionRef == null || connectionRef !== latest.providerConnectionRef) return null;
-    await this.deps.quota?.assertAvailable(ctx);
+    await this.deps.quota?.assertAvailable(ctx, ...quotaOptions);
     return { reason, resolved, document };
   }
 

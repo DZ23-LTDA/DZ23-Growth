@@ -29,7 +29,7 @@ const code = (text: string) => text.split('\n').filter((line) => !line.trimStart
 const WAVE6 = [
   { task: 'C5', migration: '20261213000900_f5_devolucao_compra.sql', fragment: 'f5-devolucao-compra', routes: 4, integration: 'f5-devolucao-compra',
     guard: 'DZ23_F5_DEVOLUCAO_COMPRA_DOWN_NOT_IN_TRANSACTION' },
-  { task: 'D6', migration: '20261213001000_f5_sincronizacao_offline.sql', fragment: 'f5-pdv-sincronizacao', routes: 9, integration: 'f5-sincronizacao-offline',
+  { task: 'D6', migration: '20261213001000_f5_sincronizacao_offline.sql', fragment: 'f5-pdv-sincronizacao', routes: 11, integration: 'f5-sincronizacao-offline',
     guard: 'DZ23_F5_SINCRONIZACAO_OFFLINE_DOWN_NOT_IN_TRANSACTION' },
   { task: 'E4', migration: '20261213001050_f5_venda_origem_os.sql', fragment: 'f5-os-faturamento', routes: 2, integration: 'f5-venda-origem-os',
     guard: 'DZ23_F5_VENDA_ORIGEM_OS_DOWN_NOT_IN_TRANSACTION' },
@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 describe('junção F5 onda 6: inventário de acesso e rotas no app real', () => {
-  it('os três fragmentos da onda 6 estão no fim da lista, na ordem C5, D6, E4, com 4, 9 e 2 rotas; os da onda 5 logo antes', () => {
+  it('os três fragmentos da onda 6 estão no fim da lista, na ordem C5, D6, E4, com 4, 11 e 2 rotas; os da onda 5 logo antes', () => {
     // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
     const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
     const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
@@ -69,6 +69,7 @@ describe('junção F5 onda 6: inventário de acesso e rotas no app real', () => 
       ['POST', '/api/pos/v2/devices'], ['GET', '/api/pos/v2/devices'], ['POST', '/api/pos/v2/devices/:id/heartbeat'], ['POST', '/api/pos/v2/devices/:id/deactivate'],
       ['POST', '/api/pos/v2/devices/:id/sales'], ['GET', '/api/pos/v2/offline-sales'], ['GET', '/api/pos/v2/offline-sales/:id/resolve-preview'],
       ['POST', '/api/pos/v2/offline-sales/:id/stock-now'], ['POST', '/api/pos/v2/offline-sales/:id/reverse'],
+      ['POST', '/api/pos/v2/offline-sales/:id/approve'], ['POST', '/api/pos/v2/offline-sales/:id/contest'],
       ['GET', '/api/service-orders/:id/billing/preview'], ['POST', '/api/service-orders/:id/billing'],
     ] as const) {
       expect(context.app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);

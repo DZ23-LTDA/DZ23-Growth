@@ -13,6 +13,8 @@ import type {
   IntegrationConnectionService,
 } from "./integration-connection.service.js";
 import { isPublicIpAddress } from "../security/ip-address-policy.js";
+import { smtpSenderAllowed } from "../email/sender-policy.js";
+import type { TxtResolver } from "../email/domain-check.js";
 
 const RESEND_API_ORIGIN = "https://api.resend.com";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -107,6 +109,8 @@ export interface SmtpValidationOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   resolve?: DnsResolver;
+  /** TXT do domínio do remetente, quando a conta SMTP é de outro domínio. Padrão: DNS público. */
+  resolveTxt?: TxtResolver;
   createTransport?: (options: Record<string, unknown>) => MailTransport;
 }
 
@@ -344,6 +348,14 @@ async function createPinnedSmtpTransport(
   credentials: ParsedSmtpCredentials,
   options: SmtpValidationOptions,
 ): Promise<MailTransport> {
+  // Vale ao conectar e em todo envio; a empresa não manda e-mail em nome do domínio de outra.
+  if (!await smtpSenderAllowed({ username: credentials.username, fromEmail: credentials.fromEmail, resolveTxt: options.resolveTxt })) {
+    throw new IntegrationConnectionError(
+      "SMTP_SENDER_DOMAIN_NOT_VERIFIED",
+      "Sender domain must be the SMTP account domain or a domain with valid SPF and DMARC.",
+      400,
+    );
+  }
   const addresses = await resolvePublicAddresses(
     credentials.host,
     options.resolve ?? defaultResolver,

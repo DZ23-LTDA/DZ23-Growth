@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { PlanLicenseRequiredError } from '../../billing/usage/plan-limit.service.js';
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
 import {
@@ -14,14 +15,26 @@ import {
   requireCancelReason,
   saleV2Fingerprint,
 } from '../sales-v2/index.js';
-import { CLOCK_TOLERANCE_MS, OFFLINE_PAYMENT_METHODS, OFFLINE_REFUSAL_MESSAGES, OfflineSyncError } from './offline-sync.types.js';
+import {
+  CLOCK_TOLERANCE_MS,
+  OFFLINE_PAYMENT_METHODS,
+  OFFLINE_QUEUE_MAX_AGE_MS,
+  OFFLINE_QUEUE_MAX_SALES,
+  OFFLINE_REFUSAL_MESSAGES,
+  OfflineSyncError,
+  isOfflineSaleWithinTolerance,
+} from './offline-sync.types.js';
+import { requiredApproval } from './offline-sale-approval.js';
 
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
 import type {
+  OfflineApprovalDecision,
+  OfflineApprovalState,
   OfflineConflict,
   OfflineResolvePreview,
   OfflineResolveAction,
+  OfflineSaleApproval,
   OfflineSaleInput,
   OfflineSaleRow,
   OfflineSaleState,
@@ -121,6 +134,8 @@ interface Prepared {
   roundedToZero: RoundedToZeroComponent[];
   missing: string[];
   conflicts: OfflineConflict[];
+  /** SEG-13: abaixo da alçada de desconto (nulo = não precisa de aprovação). */
+  approval: OfflineSaleApproval | null;
   /** FIX-O14C: o cliente que vale na venda (nulo = consumidor final ou cliente que não existe mais nesta empresa). */
   clientId: string | null;
   businessSoldAt: string;
@@ -240,7 +255,8 @@ export class OfflineSyncService<Tx = unknown> {
    * Sincronização de uma venda
    * ---------------------------------------------------------------------------------------- */
 
-  async submit(ctx: SaleV2ActorContext, deviceId: string, input: OfflineSaleInput): Promise<OfflineSubmitResult> {
+  /** `accessLostAt`: a empresa está sem assinatura desde então; só entra o que já estava na fila do aparelho. */
+  async submit(ctx: SaleV2ActorContext, deviceId: string, input: OfflineSaleInput, options: { accessLostAt?: string | undefined } = {}): Promise<OfflineSubmitResult> {
     requireAuditDecision(ctx);
     if (!isUuid(deviceId) || !isUuid(input.deviceId) || lower(deviceId) !== lower(input.deviceId)) {
       throw new OfflineSyncError('POS_OFFLINE_INVALID', 'O aparelho do corpo (deviceId) tem de ser o mesmo do endereço. Atualize o caixa e tente de novo.');
@@ -261,20 +277,22 @@ export class OfflineSyncService<Tx = unknown> {
       if (existing) return { existing };
       const settings = await offline.settings(tx, ctx.scope);
       const device = await offline.device(tx, ctx.scope, rawEnvelope.deviceId, 'none');
+      if (options.accessLostAt) await this.requireOldQueue(tx, ctx.scope, device, rawEnvelope, options.accessLostAt);
       const terminal = isUuid(input.terminalId) ? await repository.terminal(tx, ctx.scope, input.terminalId) : null;
       const shift = isUuid(input.shiftId) ? await repository.shift(tx, ctx.scope, input.shiftId, 'none') : null;
       const window = shift ? await offline.shiftWindow(tx, ctx.scope, shift.id) : null;
       const prior = shift ? await repository.findClaim(tx, ctx.scope, shift.businessUnitId, key) : null;
       const catalog = await this.readCatalog(tx, ctx.scope, input.items);
+      const maxDiscountBp = await repository.maxDiscountBp(tx, ctx.scope);
       // FIX-O13C (H-01): o cliente é o id de uma pessoa desta empresa (sem cliente = consumidor final).
       const client = normalizedClientId(input.clientId);
       const clientKnown = client === null || (isUuid(client) && await repository.partyExists(tx, ctx.scope, client));
-      return { existing: null, settings, device, terminal, shift, window, prior, catalog, clientKnown };
+      return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown };
     });
 
     // Repetição do mesmo aparelho e venda: a mesma resposta (mesmo conteúdo) ou a recusa da segunda versão (a primeira vale).
     if (read.existing) return this.replayOf(read.existing, rawEnvelope.fingerprint);
-    const { settings, device, terminal, shift, window, prior, catalog, clientKnown } = read;
+    const { settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown } = read;
     // FIX-O15C (R4-B-03, LGPD): em QUALQUER desfecho (aceita, recusada, vínculo com a venda online) o corpo guardado só leva o id de uma
     // pessoa DESTA empresa (minúsculo) ou nulo; o texto digitado (nome, CPF, id de outra empresa) nunca chega ao banco nem às listas.
     const declaredClient = normalizedClientId(input.clientId);
@@ -327,11 +345,14 @@ export class OfflineSyncService<Tx = unknown> {
     const businessSoldAt = this.businessSoldAt(envelope.soldAt, window);
     if (businessSoldAt !== envelope.soldAt) conflicts.push({ kind: 'relogio_divergente', declaredSoldAt: envelope.soldAt, businessSoldAt });
     if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
+    // Quem pode aprovar e vendeu no próprio turno não espera, como na venda com internet. Quem só envia a fila de outra pessoa não a dispensa.
+    const approver = ctx.canApproveDiscount === true && shift.createdBy === ctx.actorId;
+    const approval = approver ? null : requiredApproval(catalog.lines, maxDiscountBp);
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {
       key, fingerprint: envelope.fingerprint, saleId, device, terminal, shift, totals, payments, lines: catalog.lines, physical: catalog.physical,
-      roundedToZero: catalog.roundedToZero(saleId), missing: catalog.missing, conflicts, businessSoldAt, clientId: clientDropped ? null : declaredClient,
+      roundedToZero: catalog.roundedToZero(saleId), missing: catalog.missing, conflicts, approval, businessSoldAt, clientId: clientDropped ? null : declaredClient,
       inventoryKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'inventory' }),
       financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
     };
@@ -342,6 +363,20 @@ export class OfflineSyncService<Tx = unknown> {
       const refusal = businessRefusal(error);
       if (refusal) return refuse(refusal.code, refusal.message, where);
       throw error;
+    }
+  }
+
+  /**
+   * A data da venda vem do aparelho. Sem assinatura, ela sozinha não basta: a fila de antes acaba quando o aparelho avisa que está
+   * vazia (depois da tolerância) ou quando já chegou o tanto que cabe nela. Recusa sem gravar: a venda fica na fila, e entra se a
+   * empresa regularizar.
+   */
+  private async requireOldQueue(tx: Tx, scope: SaleV2Scope, device: PosDeviceRow | null, envelope: Envelope, accessLostAt: string): Promise<void> {
+    const toleranceEndsAt = Date.parse(accessLostAt) + OFFLINE_QUEUE_MAX_AGE_MS;
+    const emptied = device !== null && device.pendingCount === 0 && device.lastHeartbeatAt !== null && Date.parse(device.lastHeartbeatAt) > toleranceEndsAt;
+    if (!isOfflineSaleWithinTolerance(envelope.soldAt, accessLostAt) || emptied
+      || await this.backend.repository.countReceivedSince(tx, scope, envelope.deviceId, accessLostAt) >= OFFLINE_QUEUE_MAX_SALES) {
+      throw new PlanLicenseRequiredError();
     }
   }
 
@@ -433,7 +468,7 @@ export class OfflineSyncService<Tx = unknown> {
     const { row } = await this.backend.repository.insertOfflineSale(tx, scope, {
       deviceId: envelope.deviceId, clientSaleId: envelope.clientSaleId, terminalId: prepared.terminal.id, shiftId: shift.id, businessUnitId: saleUnit,
       saleId: prepared.saleId, fingerprint: envelope.fingerprint, soldAt: envelope.soldAt, state, reasonCode: null, reasonMessage: null, conflicts,
-      lateSync, payload: envelope.payload, actorId: ctx.actorId, shiftOwnerId: shift.createdBy,
+      lateSync, payload: envelope.payload, approval: prepared.approval, actorId: ctx.actorId, shiftOwnerId: shift.createdBy,
     });
     if (row.saleId !== prepared.saleId) throw new SaleV2Error('POS_FINALIZE_IN_PROGRESS');
     if (lateSync) {
@@ -457,7 +492,14 @@ export class OfflineSyncService<Tx = unknown> {
         : `Venda offline aceita${lateSync ? ' depois do fechamento forçado do turno (late_sync)' : ''}`,
       after: { saleId: prepared.saleId, aparelho: envelope.deviceId, operadorDoTurno: shift.createdBy, vendidaEm: envelope.soldAt, conflitos: conflicts.map((conflict) => conflict.kind), lateSync },
     });
-    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts };
+    if (prepared.approval) {
+      await this.audit(ctx, tx, {
+        action: 'pos.offline_sale.approval_requested', resource: 'pos_offline_sales', recordId: row.id,
+        summary: `Venda sem internet abaixo da alçada de desconto: precisa de aprovação do gerente (${prepared.approval.diffCents} centavos abaixo do catálogo)`,
+        after: { saleId: prepared.saleId, diferencaCents: prepared.approval.diffCents, operador: shift.operator, operadorDoTurno: shift.createdBy, aparelho: envelope.deviceId },
+      });
+    }
+    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts, approval: prepared.approval };
   }
 
   /** A venda já existe (online que deu timeout, ou a outra aba gravou primeiro): só a linha offline, apontando para ela. */
@@ -469,7 +511,7 @@ export class OfflineSyncService<Tx = unknown> {
     const { inserted, row } = await this.backend.repository.insertOfflineSale(tx, ctx.scope, {
       deviceId: envelope.deviceId, clientSaleId: envelope.clientSaleId, terminalId: where.terminalId, shiftId: where.shift.id, businessUnitId: where.shift.businessUnitId,
       saleId, fingerprint: envelope.fingerprint, soldAt: envelope.soldAt, state: 'aceita', reasonCode: null, reasonMessage: null, conflicts: [], lateSync: false,
-      payload: envelope.payload, actorId: ctx.actorId, shiftOwnerId: where.shift.createdBy,
+      payload: envelope.payload, approval: null, actorId: ctx.actorId, shiftOwnerId: where.shift.createdBy,
     });
     if (inserted) {
       await this.audit(ctx, tx, { action: 'pos.offline_sale.accepted', resource: 'pos_offline_sales', recordId: row.id,
@@ -485,7 +527,7 @@ export class OfflineSyncService<Tx = unknown> {
       const { inserted, row } = await this.backend.repository.insertOfflineSale(tx, ctx.scope, {
         deviceId: envelope.deviceId, clientSaleId: envelope.clientSaleId, terminalId: where.terminalId, shiftId: where.shiftId, businessUnitId: where.businessUnitId,
         saleId: null, fingerprint: envelope.fingerprint, soldAt: envelope.soldAt, state: 'recusada', reasonCode: code, reasonMessage: message.slice(0, 500),
-        conflicts: [], lateSync: false, payload: envelope.payload, actorId: ctx.actorId, shiftOwnerId: where.shiftOwnerId,
+        conflicts: [], lateSync: false, payload: envelope.payload, approval: null, actorId: ctx.actorId, shiftOwnerId: where.shiftOwnerId,
       });
       if (!inserted) return this.replayOf(row, envelope.fingerprint);
       await this.audit(ctx, tx, { action: 'pos.offline_sale.rejected', resource: 'pos_offline_sales', recordId: row.id,
@@ -497,7 +539,7 @@ export class OfflineSyncService<Tx = unknown> {
   private replayOf(row: OfflineSaleRow, fingerprint: string): OfflineSubmitResult {
     if (row.fingerprint !== fingerprint) {
       return {
-        offlineSaleId: row.id, state: 'recusada', saleId: null, replayed: false, lateSync: false, conflicts: [],
+        offlineSaleId: row.id, state: 'recusada', saleId: null, replayed: false, lateSync: false, conflicts: [], approval: null,
         reason: { code: 'POS_IDEMPOTENCY_CONFLICT', message: OFFLINE_REFUSAL_MESSAGES.POS_IDEMPOTENCY_CONFLICT! },
       };
     }
@@ -506,7 +548,7 @@ export class OfflineSyncService<Tx = unknown> {
 
   private resultOf(row: OfflineSaleRow): OfflineSubmitResult {
     return {
-      offlineSaleId: row.id, state: row.state, saleId: row.saleId, replayed: false, lateSync: row.lateSync, conflicts: row.conflicts,
+      offlineSaleId: row.id, state: row.state, saleId: row.saleId, replayed: false, lateSync: row.lateSync, conflicts: row.conflicts, approval: row.approval,
       ...(row.reasonCode ? { reason: { code: row.reasonCode, message: row.reasonMessage ?? OFFLINE_REFUSAL_MESSAGES[row.reasonCode] ?? 'Venda offline recusada.' } } : {}),
     };
   }
@@ -524,11 +566,11 @@ export class OfflineSyncService<Tx = unknown> {
    * Pendências do caixa
    * ---------------------------------------------------------------------------------------- */
 
-  async listOfflineSales(ctx: SaleV2ActorContext, query: { state?: OfflineSaleState; limit?: number; cursor?: string }): Promise<{ items: OfflineSaleView[]; nextCursor: string | null }> {
+  async listOfflineSales(ctx: SaleV2ActorContext, query: { state?: OfflineSaleState; approval?: OfflineApprovalState; limit?: number; cursor?: string }): Promise<{ items: OfflineSaleView[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(Math.trunc(query.limit ?? 50), 1), 200);
     const cursor = decodeCursor(query.cursor);
     const rows = await this.run(ctx.scope, (tx) => this.backend.repository.listOfflineSales(tx, ctx.scope, {
-      ownerId: ctx.ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), limit: limit + 1, cursor,
+      ownerId: ctx.ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), limit: limit + 1, cursor,
     }));
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
@@ -582,6 +624,31 @@ export class OfflineSyncService<Tx = unknown> {
         after: { state: 'aceita', resolucao: 'baixada', saleId: sale.id } });
       const updated = await this.backend.repository.offlineSaleById(tx, ctx.scope, row.id, 'none');
       return viewOf(updated ?? row);
+    });
+  }
+
+  /**
+   * SEG-13: aprovar ou contestar a venda que ficou abaixo da alçada. Vale para quem pode aprovar vendas e não é quem vendeu nem quem
+   * enviou a venda; uma vez só. A venda continua como está: contestar deixa o registro (quem, quando e por quê) para o acerto.
+   */
+  async decideApproval(ctx: SaleV2ActorContext, offlineSaleId: string, decision: OfflineApprovalDecision): Promise<OfflineSaleView> {
+    requireAuditDecision(ctx);
+    const reason = decision.kind === 'contestar' ? requireReason(decision.reason) : null;
+    return this.run(ctx.scope, async (tx) => {
+      const row = await this.readOwned(tx, ctx, offlineSaleId, 'update');
+      if (row.approval?.state !== 'pendente') throw new OfflineSyncError('POS_OFFLINE_APPROVAL_NOT_PENDING');
+      if (ctx.actorId === row.createdBy || ctx.actorId === row.shiftOwnerId) throw new OfflineSyncError('POS_OFFLINE_APPROVAL_OTHER_PERSON');
+      const state = decision.kind === 'aprovar' ? 'aprovada' : 'contestada';
+      if (!(await this.backend.repository.decideApproval(tx, ctx.scope, row.id, { state, reason, actorId: ctx.actorId }))) {
+        throw new OfflineSyncError('POS_OFFLINE_APPROVAL_NOT_PENDING');
+      }
+      await this.audit(ctx, tx, {
+        action: decision.kind === 'aprovar' ? 'pos.offline_sale.approval_approved' : 'pos.offline_sale.approval_contested', resource: 'pos_offline_sales', recordId: row.id,
+        summary: decision.kind === 'aprovar' ? 'Venda sem internet abaixo da alçada aprovada' : `Venda sem internet abaixo da alçada contestada. Motivo: ${reason}`,
+        before: { aprovacao: 'pendente' },
+        after: { aprovacao: state, diferencaCents: row.approval.diffCents, operador: row.operatorName, operadorDoTurno: row.shiftOwnerId, aparelho: row.deviceId, saleId: row.saleId },
+      });
+      return viewOf(await this.backend.repository.offlineSaleById(tx, ctx.scope, row.id, 'none') ?? row);
     });
   }
 

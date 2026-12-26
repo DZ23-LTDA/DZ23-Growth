@@ -159,6 +159,8 @@ const SESSION_KEY = 'session:';
 
 async function rateLimitKey(request: FastifyRequest, jwtAdapter: JoseJwtAuthAdapter): Promise<string> {
   const ipKey = `ip:${request.ip}`;
+  // Entrada, cadastro e recuperação contam sempre pelo endereço: um token no pedido não abre outra contagem.
+  if (!request.authenticated && matchedRoutePath(request)?.startsWith('/api/auth/')) return ipKey;
   const authorization = request.headers.authorization;
   if (!authorization) return ipKey;
   const match = /^Bearer\s+([^\s]+)$/iu.exec(authorization.trim());

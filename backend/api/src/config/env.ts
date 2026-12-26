@@ -185,6 +185,10 @@ export const envSchema = z.object({
   SMTP_USER: optionalNonEmptyString,
   SMTP_PASSWORD: optionalNonEmptyString,
   SMTP_FROM: optionalNonEmptyString,
+  // Domínio verificado (SPF, DKIM e DMARC) de onde o DZ23 envia; SMTP_FROM de outro domínio não envia. Padrão: dz23.com.br.
+  EMAIL_SENDER_DOMAIN: optionalNonEmptyString,
+  // Chave do HMAC de quem já usou o teste grátis (32+ caracteres). Sem ela, derivada de JWT_SECRET.
+  BILLING_TRIAL_HMAC_KEY: optionalNonEmptyString,
   POSTHOG_KEY: optionalNonEmptyString,
   POSTHOG_PROJECT_ID: optionalNonEmptyString,
   POSTHOG_HOST: optionalNonEmptyString,

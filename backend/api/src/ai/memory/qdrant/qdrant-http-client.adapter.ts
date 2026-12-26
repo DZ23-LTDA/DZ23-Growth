@@ -8,6 +8,7 @@ import type {
 } from '../documents/ai-memory.types.js';
 import type { QdrantMemoryConfig } from './qdrant.config.js';
 import type {
+  AiMemoryDeleteFilter,
   CreateCollectionInput,
   QdrantAdapterHealth,
   QdrantClientAdapter,
@@ -145,15 +146,36 @@ export class QdrantHttpClientAdapter implements QdrantClientAdapter {
   }
 
   async deleteDocument(collectionName: string, documentId: string): Promise<void> {
+    await this.deleteDocuments(collectionName, [documentId]);
+  }
+
+  async deleteDocuments(collectionName: string, documentIds: readonly string[]): Promise<void> {
     await this.request<unknown>(`/collections/${encodeURIComponent(collectionName)}/points/delete?wait=true`, {
       method: 'POST',
       body: JSON.stringify({
         // A mesma conversão da gravação. Sem ela o apagamento procuraria por um
         // identificador que nunca existiu no Qdrant, e o esquecimento pedido
         // pelo titular não removeria nada — falhando calado.
-        points: [identificadorParaQdrant(documentId)],
+        points: documentIds.map(identificadorParaQdrant),
       }),
     }, 'QDRANT_OPERATION_FAILED');
+  }
+
+  async deleteWhere(collectionName: string, input: AiMemoryDeleteFilter): Promise<number> {
+    const filter = {
+      must: [
+        ...(input.companyId === undefined ? [] : [
+          { key: 'metadata.tenantId', match: { value: input.tenantId } },
+          { key: 'metadata.companyId', match: { value: input.companyId } },
+        ]),
+        ...(input.documentId === undefined ? [] : [{ has_id: [identificadorParaQdrant(input.documentId)] }]),
+        ...Object.entries(input.metadata ?? {}).map(([key, value]) => ({ key: `metadata.${key}`, match: { value } })),
+      ],
+    };
+    const points = `/collections/${encodeURIComponent(collectionName)}/points`;
+    const { count } = await this.request<{ count: number }>(`${points}/count`, { method: 'POST', body: JSON.stringify({ filter, exact: true }) }, 'QDRANT_OPERATION_FAILED');
+    if (count > 0) await this.request<unknown>(`${points}/delete?wait=true`, { method: 'POST', body: JSON.stringify({ filter }) }, 'QDRANT_OPERATION_FAILED');
+    return count;
   }
 
   async search(input: SearchInput): Promise<AiMemorySearchResult[]> {
@@ -163,6 +185,12 @@ export class QdrantHttpClientAdapter implements QdrantClientAdapter {
         vector: input.vector,
         limit: input.topK,
         with_payload: true,
+        filter: {
+          must: [
+            { key: 'metadata.tenantId', match: { value: input.owner.tenantId } },
+            { key: 'metadata.companyId', match: { value: input.owner.companyId } },
+          ],
+        },
       }),
     }, 'QDRANT_OPERATION_FAILED');
 
@@ -176,6 +204,24 @@ export class QdrantHttpClientAdapter implements QdrantClientAdapter {
       content: typeof point.payload?.content === 'string' ? point.payload.content : '',
       metadata: isMetadata(point.payload?.metadata) ? point.payload.metadata : {},
     }));
+  }
+
+  /**
+   * SEG-13: itens gravados antes da etiqueta de empresa. A busca não os devolve; aqui são contados e, com `apply`,
+   * apagados. Devolve a contagem por coleção do prefixo.
+   */
+  async forgetUnowned(apply: boolean): Promise<Array<{ collectionName: string; count: number }>> {
+    const { collections } = await this.request<{ collections: Array<{ name: string }> }>('/collections', { method: 'GET' }, 'QDRANT_OPERATION_FAILED');
+    const filter = { must: [{ is_empty: { key: 'metadata.companyId' } }] };
+    const found: Array<{ collectionName: string; count: number }> = [];
+    for (const { name } of collections.filter((item) => item.name.startsWith(`${this.config.collectionPrefix}_`))) {
+      const points = `/collections/${encodeURIComponent(name)}/points`;
+      const { count } = await this.request<{ count: number }>(`${points}/count`, { method: 'POST', body: JSON.stringify({ filter, exact: true }) }, 'QDRANT_OPERATION_FAILED');
+      if (count === 0) continue;
+      if (apply) await this.request<unknown>(`${points}/delete?wait=true`, { method: 'POST', body: JSON.stringify({ filter }) }, 'QDRANT_OPERATION_FAILED');
+      found.push({ collectionName: name, count });
+    }
+    return found;
   }
 
   async shutdown(): Promise<void> {

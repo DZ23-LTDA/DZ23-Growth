@@ -101,6 +101,15 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     await waitFor(() => expect(lastListQuery()).toMatchObject({ status: "concluido" }));
   });
 
+  it("apagamento incompleto avisa em qualquer filtro e abre a lista em andamento", async () => {
+    state.items = [makeSubjectRequest({ id: "r-incompleto", type: "eliminacao", status: "em_andamento", erasePending: true })];
+    renderWithProviders(<PrivacyRequestsPage />);
+    expect(await screen.findByText(/1 apagamento está incompleto/u)).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Pedidos de titulares" })).toHaveTextContent("Incompleto");
+    await userEvent.click(screen.getByRole("button", { name: "Ver" }));
+    await waitFor(() => expect(screen.getByLabelText("Situação")).toHaveValue("em_andamento"));
+  });
+
   it("fila vazia: diz que não há pedidos", async () => {
     state.items = [];
     renderWithProviders(<PrivacyRequestsPage />);

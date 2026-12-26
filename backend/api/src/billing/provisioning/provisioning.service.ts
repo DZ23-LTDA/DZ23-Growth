@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import { DefaultPasswordHashPolicy } from '../../auth/index.js';
+import { DefaultPasswordHashPolicy, RangeBreachedPasswordChecker } from '../../auth/index.js';
 import { TRIAL_DAYS } from '../../../../shared/src/plan-matrix.js';
 import { BillingSubscriptionStripeIdConflictError } from '../repositories/billing.repository.js';
 import { initialSubscriptionStatus } from '../subscription-marker.js';
 
-import type { CredentialsService, PasswordHashPolicy, PasswordVerifier } from '../../auth/index.js';
+import type { AccountChangeService, BreachedPasswordChecker, PasswordHashPolicy, PasswordVerifier } from '../../auth/index.js';
 import type { BillingRepository } from '../repositories/index.js';
 import type { BillingSubscription, SubscriptionStatus } from '../billing.types.js';
 import type {
@@ -22,15 +22,17 @@ import type {
   PublicCheckoutInput,
   PublicCheckoutSessionInput,
 } from './provisioning.types.js';
+import type { TrialClaimService } from '../trial-claims/trial-claim.service.js';
 
 export type BillingProvisioningServiceOptions = {
   repository: BillingProvisioningRepository;
   billingRepository: BillingRepository;
-  credentials: CredentialsService;
   passwordVerifier: PasswordVerifier;
   emailSender: ProvisioningEmailSender;
   appPublicUrl: string;
   passwordPolicy?: PasswordHashPolicy;
+  /** Quem já usou o teste grátis. Sem isto nenhum teste é dado (falha fechada). */
+  trialClaims?: TrialClaimService;
 };
 
 export class BillingProvisioningService {
@@ -38,6 +40,12 @@ export class BillingProvisioningService {
 
   constructor(private readonly options: BillingProvisioningServiceOptions) {
     this.passwordPolicy = options.passwordPolicy ?? new DefaultPasswordHashPolicy();
+  }
+
+  /** Só com e-mail confirmado e documento nunca usado existe teste grátis. */
+  get trialClaims(): TrialClaimService {
+    if (this.options.trialClaims) return this.options.trialClaims;
+    throw new BillingProvisioningError('BILLING_TRIAL_VERIFICATION_UNAVAILABLE', 'Trial verification is unavailable.', 503);
   }
 
   preparePublicCheckout(input: PublicCheckoutInput): PublicCheckoutSessionInput {
@@ -183,6 +191,9 @@ export class BillingProvisioningService {
 
     await this.assertStripeSubscriptionNotTaken(input, repository);
     const existingUser = await this.assertOwnerEmailCanProvision(input, repository, existing);
+    // Só a sessão que ainda tem a reserva vira conta com teste; daqui em diante ele está usado, mesmo que a
+    // conta seja apagada. Reentrega do mesmo checkout passa de novo.
+    if (input.trialClaimId) await this.trialClaims.grant(input.trialClaimId, input.checkoutSessionId);
     const reservationNow = new Date().toISOString();
     const reservation = existing ?? await repository.saveOnboardingRequest({
       id: crypto.randomUUID(),
@@ -272,7 +283,7 @@ export class BillingProvisioningService {
         marker,
         snapshotStatus: stripe.status,
         snapshotReadAt: input.stripeSubscriptionReadAt,
-        fallback: 'trialing',
+        fallback: input.withoutTrial ? 'incomplete' : 'trialing',
       });
       const trialEndsAt = stripe.trialEndsAt
         ?? (subscriptionStatus === 'trialing' ? new Date(subscriptionCreatedAt.getTime() + TRIAL_DAYS * DAY_MS).toISOString() : undefined);
@@ -388,7 +399,11 @@ export class BillingProvisioningService {
     };
   }
 
-  async completeOnboarding(input: CompleteOnboardingInput): Promise<CompleteOnboardingResult> {
+  async completeOnboarding(
+    input: CompleteOnboardingInput,
+    accounts: Pick<AccountChangeService, 'setOwnerPassword'>,
+    breachedPasswords: BreachedPasswordChecker = new RangeBreachedPasswordChecker(),
+  ): Promise<CompleteOnboardingResult> {
     const tokenHash = hashSetupToken(input.token);
     const record = await this.options.repository.getOnboardingBySetupTokenHash(tokenHash);
     if (!record?.userId || !record.tenantId || !record.companyId) {
@@ -409,20 +424,25 @@ export class BillingProvisioningService {
     if (!policy.allowed) {
       throw new BillingProvisioningError('ONBOARDING_PASSWORD_INVALID', policy.message, 400);
     }
+    if (await breachedPasswords.isBreached(input.password)) {
+      throw new BillingProvisioningError('ONBOARDING_PASSWORD_INVALID', 'Esta senha já apareceu em vazamentos conhecidos. Escolha outra.', 400);
+    }
     const passwordHash = await this.options.passwordVerifier.hashPassword(input.password);
-    await this.options.credentials.savePasswordHash({
-      userId: record.userId,
+    const { id, userId, tenantId, companyId } = record;
+    // O link é consumido na mesma transação da senha: dois envios ao mesmo tempo gravam uma senha só.
+    await accounts.setOwnerPassword({
+      userId,
       passwordHash,
-      passwordAlgorithm: 'argon2id',
-      passwordVersion: 1,
-      status: 'active',
-    });
-    await this.options.repository.activateUser(record.userId);
-    await this.options.repository.markOnboardingCompleted({
-      id: record.id,
-      tenantId: record.tenantId,
-      companyId: record.companyId,
-      consumedAt: new Date(),
+      consumeLink: async (database) => {
+        const repository = database ? this.options.repository.inDatabase(database) : this.options.repository;
+        try {
+          await repository.markOnboardingCompleted({ id, tenantId, companyId, consumedAt: new Date() });
+        } catch (error) {
+          if ((error as { code?: unknown } | undefined)?.code !== 'ONBOARDING_COMPLETE_FAILED') throw error;
+          throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Onboarding token was already used.', 400);
+        }
+        await repository.activateUser(userId);
+      },
     });
     await this.options.billingRepository.recordBillingEvent({
       id: crypto.randomUUID(),

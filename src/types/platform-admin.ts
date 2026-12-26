@@ -48,6 +48,24 @@ export interface PlatformCompany {
   createdAt: string;
 }
 
+export interface PlatformSecondFactorRequest {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  phone: string;
+  companies: string[];
+  emailVerified: boolean;
+  origin: "login" | "password_reset";
+  createdAt: string;
+}
+
+export type SecondFactorIdentityCheck = "phone_call" | "video_call" | "in_person";
+/** Liberar exige dizer como quem pediu foi conferido; as duas decisões exigem motivo escrito. */
+export type PlatformSecondFactorResolution =
+  | { decision: "release"; reason: string; identityCheck: SecondFactorIdentityCheck }
+  | { decision: "refuse"; reason: string };
+
 export interface PlatformUser {
   id: string;
   tenantId: string;

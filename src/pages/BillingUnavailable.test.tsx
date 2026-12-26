@@ -10,6 +10,7 @@ import type { CheckoutRepository } from "@/services/billing/CheckoutRepository";
 const repoMock: CheckoutRepository = {
   createSession: vi.fn(),
   createPublicSession: vi.fn(),
+  requestTrialCode: vi.fn(),
 };
 const listPlansMock = vi.fn();
 

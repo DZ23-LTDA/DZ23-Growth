@@ -185,10 +185,11 @@ export const TeamApiClient = {
     return unwrap(result);
   },
 
+  /** Conta nova manda a senha. Quem já tem conta aceita com a própria sessão, sem senha. */
   async acceptInvitation(input: {
     token: string;
     name?: string;
-    password: string;
+    password?: string;
   }): Promise<{
     accepted: true;
     user: {
@@ -214,12 +215,12 @@ export const TeamApiClient = {
       `/api/auth/invitations/${encodeURIComponent(input.token)}/accept`,
       {
         ...(input.name ? { name: input.name } : {}),
-        password: input.password,
+        ...(input.password ? { password: input.password } : {}),
         acceptTerms: true,
       },
       {
         retry: false,
-        skipAuth: true,
+        skipAuth: Boolean(input.password),
         skipGlobalErrorHandler: true,
       },
     );

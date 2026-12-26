@@ -26,6 +26,14 @@ export class CredentialsService {
     return (await this.repository()).savePasswordHash(input);
   }
 
+  async createPasswordHash(input: SavePasswordHashInput): Promise<UserCredential | undefined> {
+    return (await this.repository()).createPasswordHash(input);
+  }
+
+  async retirePassword(userId: string): Promise<void> {
+    return (await this.repository()).retirePassword(userId);
+  }
+
   async markVerified(input: MarkCredentialVerifiedInput): Promise<UserCredential | undefined> {
     return (await this.repository()).markVerified(input);
   }

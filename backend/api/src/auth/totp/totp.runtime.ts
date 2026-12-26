@@ -1,6 +1,7 @@
 import { SelectingTotpRepository } from './totp.repository.js';
 import { TotpService } from './totp.service.js';
 
+import type { DatabaseService } from '../../database/index.js';
 import type { FastifyInstance } from 'fastify';
 
 /*
@@ -25,4 +26,10 @@ export function totpServiceFor(app: FastifyInstance): TotpService {
   });
   services.set(app, created);
   return created;
+}
+
+/** O mesmo serviço, gravando na transação a que `database` está preso; sem transação, o do app. */
+export function totpServiceWithin(app: FastifyInstance, database: DatabaseService | undefined): TotpService {
+  const service = totpServiceFor(app);
+  return database ? service.withRepository(new SelectingTotpRepository(app.config, database)) : service;
 }

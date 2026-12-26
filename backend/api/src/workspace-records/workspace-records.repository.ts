@@ -373,6 +373,8 @@ export class WorkspaceRecordsRepository {
     const queryCondition = input.q?.trim()
       ? sql<boolean>`${workspaceRecords.data}::text ILIKE ${`%${escapeLikePattern(input.q.trim())}%`} ESCAPE '\\'`
       : undefined;
+    const fieldConditions = Object.entries(input.fields ?? {})
+      .map(([field, value]) => sql<boolean>`${workspaceRecords.data}->>${field}::text = ${value}`);
     const unitCondition = businessUnitCondition(input.businessUnitIds);
     return and(
         eq(workspaceRecords.tenantId, input.tenantId),
@@ -382,6 +384,7 @@ export class WorkspaceRecordsRepository {
         notPersonalLayout(),
         recordTypeCondition,
         queryCondition,
+        ...fieldConditions,
         unitCondition,
       );
   }

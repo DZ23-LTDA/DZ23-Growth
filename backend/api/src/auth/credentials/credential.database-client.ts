@@ -40,6 +40,7 @@ type InsertBuilder = {
       target: unknown;
       set: Record<string, unknown>;
     }): ReturningExecutor<UserCredentialRow>;
+    onConflictDoNothing(value: { target: unknown }): ReturningExecutor<UserCredentialRow>;
   };
 };
 
@@ -82,6 +83,7 @@ export class DrizzleCredentialPersistenceClient implements CredentialPersistence
           passwordAlgorithm: input.passwordAlgorithm,
           passwordVersion: input.passwordVersion,
           status: input.status ?? 'active',
+          emailVerified: input.emailVerified ?? true,
           createdAt: now,
           updatedAt: now,
         })
@@ -92,6 +94,7 @@ export class DrizzleCredentialPersistenceClient implements CredentialPersistence
             passwordAlgorithm: input.passwordAlgorithm,
             passwordVersion: input.passwordVersion,
             status: input.status ?? 'active',
+            emailVerified: input.emailVerified ?? true,
             updatedAt: now,
           },
         })
@@ -104,6 +107,41 @@ export class DrizzleCredentialPersistenceClient implements CredentialPersistence
     }
 
     return credentialFromRow(rows[0]);
+  }
+
+  async insertPasswordHash(input: SavePasswordHashInput): Promise<CredentialPersistenceRow | undefined> {
+    const now = new Date();
+    const rows = await this.database.withCredentialUserId(input.userId, async (client) => (
+      (client as unknown as DrizzleCredentialClient)
+        .insert(userCredentials)
+        .values({
+          id: randomUUID(),
+          userId: input.userId,
+          passwordHash: input.passwordHash,
+          passwordAlgorithm: input.passwordAlgorithm,
+          passwordVersion: input.passwordVersion,
+          status: input.status ?? 'active',
+          emailVerified: input.emailVerified ?? true,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing({ target: userCredentials.userId })
+        .returning()
+        .execute()
+    ));
+
+    return rows[0] ? credentialFromRow(rows[0]) : undefined;
+  }
+
+  async retirePassword(userId: string): Promise<void> {
+    await this.database.withCredentialUserId(userId, async (client) => (
+      (client as unknown as DrizzleCredentialClient)
+        .update(userCredentials)
+        .set({ status: 'revoked', emailVerified: true, updatedAt: new Date() })
+        .where(eq(userCredentials.userId, userId))
+        .returning()
+        .execute()
+    ));
   }
 
   async markVerified(input: MarkCredentialVerifiedInput): Promise<CredentialPersistenceRow | undefined> {
@@ -135,6 +173,7 @@ export class DrizzleCredentialPersistenceClient implements CredentialPersistence
           status: 'active',
           rotatedAt: input.rotatedAt ?? now,
           lastVerifiedAt: null,
+          ...(input.emailVerified === undefined ? {} : { emailVerified: input.emailVerified }),
           updatedAt: now,
         })
         .where(eq(userCredentials.userId, input.userId))
@@ -160,6 +199,7 @@ function credentialFromRow(row: UserCredentialRow): CredentialPersistenceRow {
     status: row.status,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    emailVerified: row.emailVerified,
     rotatedAt: row.rotatedAt,
     lastVerifiedAt: row.lastVerifiedAt,
   };

@@ -1,4 +1,5 @@
 import type { BillingInterval, BillingPlanCode } from '../billing.types.js';
+import type { DatabaseService } from '../../database/index.js';
 import type { MembershipRole } from '../../membership/index.js';
 import type { StripeSubscriptionSnapshot } from '../stripe-subscription-snapshot.js';
 
@@ -22,6 +23,8 @@ export type PublicCheckoutInput = SelfServeConsent & {
   successUrl: string;
   cancelUrl: string;
   phone?: string | undefined;
+  /** Reserva do teste grátis (billing/trial-claims). */
+  trialClaimId?: string | undefined;
 };
 
 export type PublicCheckoutSessionInput = PublicCheckoutInput & {
@@ -90,6 +93,8 @@ export type ProvisionTenantSubscriptionInput = Omit<PublicCheckoutSessionInput, 
   /** F0-D6g: instante (ISO) da leitura de `stripeSubscription`, comparado ao marcador. */
   stripeSubscriptionReadAt?: string;
   source?: 'stripe_checkout';
+  /** Contratação sem teste grátis; sem a leitura da Stripe, nasce incompleta, nunca em teste. */
+  withoutTrial?: boolean;
 };
 
 export type ProvisionTenantSubscriptionResult = {
@@ -121,6 +126,8 @@ export interface ProvisioningEmailSender {
 }
 
 export interface BillingProvisioningRepository {
+  /** O mesmo repositório, gravando na transação já aberta em database. */
+  inDatabase(database: DatabaseService): BillingProvisioningRepository;
   withProvisioningLock<T>(
     input: { ownerEmail: string; checkoutSessionId: string },
     handler: (repository: BillingProvisioningRepository) => Promise<T>,

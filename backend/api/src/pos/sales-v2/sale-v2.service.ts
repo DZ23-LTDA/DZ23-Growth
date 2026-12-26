@@ -179,6 +179,7 @@ export class SaleV2Service<Tx = unknown> {
     const totals = computeSaleTotals(input.items, input.discountCents);
     return this.run(ctx.scope, async (tx) => {
       const { terminal, shift } = await this.readTerminalAndShift(tx, ctx, input.terminalId, input.shiftId, 'none');
+      await this.assertDiscountLimit(tx, ctx, input);
       const catalog = await this.readCatalog(tx, ctx.scope, input.items, { offline: false, legacy: false });
       const location = terminal.defaultLocationId ?? (await this.backend.effects.defaultLocation(tx, ctx.scope, ctx.actorId, shift.businessUnitId)).id;
       const keys = catalog.physical.map((line) => ({ productId: line.productId, locationId: location, lotId: line.lotId }));
@@ -293,6 +294,7 @@ export class SaleV2Service<Tx = unknown> {
       // FIX-O13C (H-01): rota nova → o cliente é o id de uma pessoa desta empresa (422). A rota antiga segue aceitando o que
       // aceitava (contrato publicado), gravado aparado e com o UUID minúsculo.
       if (!legacy) await this.assertClient(tx, ctx, input.clientId);
+      await this.assertDiscountLimit(tx, ctx, input);
       const catalog = await this.readCatalog(tx, ctx.scope, input.items, { offline: input.offline !== undefined, legacy });
       const unit = shift.businessUnitId ?? undefined;
       return {
@@ -619,6 +621,18 @@ export class SaleV2Service<Tx = unknown> {
   /* ------------------------------------------------------------------------------------------
    * Apoio
    * ---------------------------------------------------------------------------------------- */
+
+  /**
+   * SEG-13: a mesma alçada das Vendas. Desconto somado (linhas + cabeçalho) acima do limite da empresa, sobre o valor cheio,
+   * exige `sales.approve`. Vale na prévia e ao finalizar; o preço cheio já é conferido com o catálogo.
+   */
+  private async assertDiscountLimit(tx: Tx, ctx: SaleV2ActorContext, input: Pick<PosSaleV2Input, 'items' | 'discountCents'>): Promise<void> {
+    const discount = input.items.reduce((total, item) => total + BigInt(item.discountCents), BigInt(input.discountCents));
+    if (discount === 0n || ctx.canApproveDiscount === true) return;
+    const maxBp = await this.backend.repository.maxDiscountBp(tx, ctx.scope);
+    const gross = BigInt(computeSaleTotals(input.items.map((item) => ({ ...item, discountCents: 0 })), 0).subtotalCents);
+    if (discount * 10_000n > BigInt(maxBp) * gross) throw new SaleV2Error('POS_DISCOUNT_APPROVAL_REQUIRED', undefined, { maxDiscountBp: maxBp });
+  }
 
   /** FIX-O13C (H-01): o cliente informado é o id (UUID) de uma pessoa não excluída desta empresa; senão 422 POS_SALE_INVALID. */
   private async assertClient(tx: Tx, ctx: SaleV2ActorContext, clientId: string | undefined | null): Promise<void> {

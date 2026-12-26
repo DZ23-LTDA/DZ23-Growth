@@ -14,12 +14,14 @@ import { NativeSelect } from "@/features/catalog/fields";
 import { formatDateBR } from "@/features/parties/format";
 import {
   CHANNEL_LABELS,
+  ERASE_PENDING_TEXT,
   STATUS_LABELS,
   SUBJECT_REQUEST_STATUSES,
   SUBJECT_REQUEST_TYPES,
   TYPE_LABELS,
   isAnonymizingRequest,
   isOpenRequest,
+  statusLabel,
   type SubjectRequest,
   type SubjectRequestStatus,
   type SubjectRequestType,
@@ -40,7 +42,7 @@ const columnsFor = (zone: InstantZone): DataTableColumn<SubjectRequest>[] => [
   { id: "tipo", header: "Tipo", cell: (row) => TYPE_LABELS[row.type] },
   { id: "aberto", header: "Aberto em", cell: (row) => formatDateBR(row.openedAt, zone) },
   { id: "prazo", header: "Prazo", cell: (row) => <DueStatus request={row} /> },
-  { id: "situacao", header: "Situação", cell: (row) => STATUS_LABELS[row.status] },
+  { id: "situacao", header: "Situação", cell: (row) => statusLabel(row) },
 ];
 
 function Detail({ request, canApprove, onClose }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void }) {
@@ -51,7 +53,7 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
         <div><dt className="text-muted-foreground">Quem pediu</dt><dd className="break-words text-foreground">{request.requesterName}</dd></div>
         <div><dt className="text-muted-foreground">Tipo</dt><dd className="text-foreground">{TYPE_LABELS[request.type]}</dd></div>
         <div><dt className="text-muted-foreground">Canal</dt><dd className="text-foreground">{CHANNEL_LABELS[request.channel]}</dd></div>
-        <div><dt className="text-muted-foreground">Situação</dt><dd className="text-foreground">{STATUS_LABELS[request.status]}</dd></div>
+        <div><dt className="text-muted-foreground">Situação</dt><dd className="text-foreground">{statusLabel(request)}</dd></div>
         <div><dt className="text-muted-foreground">Aberto em</dt><dd className="text-foreground">{formatDateBR(request.openedAt, companyZone)}</dd></div>
         <div><dt className="text-muted-foreground">Prazo</dt><dd className="text-foreground">{formatDateBR(request.dueAt, companyZone)} · <DueStatus request={request} /></dd></div>
         <div className="sm:col-span-2"><dt className="text-muted-foreground">Cadastro</dt><dd className="text-foreground">{request.partyId ? "Ligado a um cadastro de cliente ou fornecedor" : "Sem cadastro ligado"}</dd></div>
@@ -59,12 +61,16 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
         {request.response ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Resposta</dt><dd className="whitespace-pre-wrap break-words text-foreground">{request.response}</dd></div> : null}
         {request.legalBasis ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Base legal</dt><dd className="break-words text-foreground">{request.legalBasis}</dd></div> : null}
       </dl>
-      {isAnonymizingRequest(request) ? (
+      {request.erasePending ? (
+        <p className="rounded-md border border-warning/50 bg-warning/10 p-3 text-foreground">
+          {ERASE_PENDING_TEXT} Para tentar agora, abra o cadastro da pessoa e use a aba Privacidade.
+        </p>
+      ) : isAnonymizingRequest(request) ? (
         <p className="rounded-md border border-border bg-muted p-3 text-foreground">
           Para anonimizar, abra o cadastro da pessoa (Clientes ou Fornecedores) e use a aba Privacidade: lá aparece o que será apagado e o que a lei manda guardar.
         </p>
       ) : null}
-      {canApprove && isOpenRequest(request) ? (
+      {canApprove && isOpenRequest(request) && !request.erasePending ? (
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" aria-label={`Concluir ${request.protocol}`} onClick={() => onClose("complete")}>Concluir</Button>
           <Button type="button" size="sm" variant="outline" aria-label={`Recusar ${request.protocol}`} onClick={() => onClose("refuse")}>Recusar</Button>
@@ -98,6 +104,9 @@ export function PrivacyRequestsPage() {
   const [closing, setClosing] = useState<{ request: SubjectRequest; outcome: CloseOutcome } | null>(null);
   const [registering, setRegistering] = useState(false);
 
+  // SEG-13: o apagamento que ficou pela metade está em andamento; o aviso aparece em qualquer filtro.
+  const running = useSubjectRequests({ status: "em_andamento", page: 1, pageSize: PAGE_SIZE }, canView);
+  const incomplete = (running.data?.items ?? []).filter((item) => item.erasePending).length;
   const query = useSubjectRequests({
     ...(status !== "todos" ? { status } : {}),
     ...(type !== "todos" ? { type } : {}),
@@ -133,6 +142,13 @@ export function PrivacyRequestsPage() {
   } else {
     content = (
       <div className="space-y-3">
+        {incomplete > 0 ? (
+          <div role="note" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
+            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>{incomplete === 1 ? "1 apagamento está incompleto" : `${incomplete} apagamentos estão incompletos`}. O sistema tenta de novo sozinho.</span>
+            {status !== "em_andamento" ? <Button type="button" size="sm" variant="outline" onClick={() => changeFilter(() => setStatus("em_andamento"))}>Ver</Button> : null}
+          </div>
+        ) : null}
         {dueSoonCount > 0 ? (
           <p role="note" className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />

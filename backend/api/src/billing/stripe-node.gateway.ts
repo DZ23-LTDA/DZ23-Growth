@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 
 import { TRIAL_DAYS } from '../../../shared/src/plan-matrix.js';
-import { stripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
+import { invoicePeriodEnd, invoiceSubscriptionId, stripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 
 import type {
   BillingPlan,
@@ -13,7 +13,7 @@ import type {
   PublicCheckoutSessionResult,
 } from './billing.types.js';
 import type { BillingRepository } from './repositories/index.js';
-import type { BillingCheckoutGateway } from './billing.gateway.js';
+import type { BillingCheckoutGateway, ResolvedPaymentSubscription } from './billing.gateway.js';
 import type { StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 
 /**
@@ -28,6 +28,10 @@ export type StripeNodeBillingGatewayOptions = {
   secretKey: string;
   repository: BillingRepository;
 };
+
+/** Metadata da assinatura: quem parou a renovação foi o servidor (estorno total ou contestação perdida). */
+const RENEWAL_STOP_KEY = 'dz23RenewalStoppedAt';
+const RENEWAL_STOP_PENDING = 'pending';
 
 export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   private readonly stripe: Stripe;
@@ -106,6 +110,8 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
       privacyVersion: input.privacyVersion,
       ...(input.consentReceivedAt ? { consentReceivedAt: input.consentReceivedAt } : {}),
       ...(input.phone ? { phone: input.phone } : {}),
+      // Só a reserva feita no servidor dá teste; sem ela, a sessão é paga desde o primeiro dia.
+      ...(input.trialClaimId ? { trialClaimId: input.trialClaimId } : { trial: 'none' }),
     };
 
     const session = await this.stripe.checkout.sessions.create({
@@ -119,10 +125,11 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
       // D19: 14 dias grátis em qualquer plano, sem exigir cartão. Sem cartão até
       // o fim do teste, o Stripe cancela a assinatura e o webhook encerra a licença.
       // https://docs.stripe.com/payments/checkout/free-trials#free-trials-without-collecting-a-payment-method
-      payment_method_collection: 'if_required',
+      payment_method_collection: input.trialClaimId ? 'if_required' : 'always',
       subscription_data: {
-        trial_period_days: TRIAL_DAYS,
-        trial_settings: { end_behavior: { missing_payment_method: 'cancel' } },
+        ...(input.trialClaimId
+          ? { trial_period_days: TRIAL_DAYS, trial_settings: { end_behavior: { missing_payment_method: 'cancel' as const } } }
+          : {}),
         metadata,
       },
     });
@@ -154,6 +161,58 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   async retrieveSubscriptionSnapshot(stripeSubscriptionId: string): Promise<StripeSubscriptionSnapshot> {
     const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
     return stripeSubscriptionSnapshot(subscription as unknown as Record<string, unknown>);
+  }
+
+  /**
+   * Na versão dahlia a cobrança não traz mais a fatura; o caminho é pagamento → InvoicePayment → fatura →
+   * assinatura. Contestação e estorno chegam com o payment_intent; sem ele, a cobrança é lida para achá-lo.
+   */
+  async resolvePaymentSubscription(payment: { paymentIntentId?: string; chargeId?: string }): Promise<ResolvedPaymentSubscription | undefined> {
+    let intent = payment.paymentIntentId;
+    if (!intent && payment.chargeId) {
+      const charge = await this.stripe.charges.retrieve(payment.chargeId);
+      intent = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
+    }
+    if (!intent) return undefined;
+    const list = await this.stripe.invoicePayments.list({
+      payment: { type: 'payment_intent', payment_intent: intent }, limit: 10, expand: ['data.invoice'],
+    });
+    for (const item of list.data) {
+      const invoice = typeof item.invoice === 'string' ? await this.stripe.invoices.retrieve(item.invoice) : item.invoice;
+      const record = invoice as unknown as Record<string, unknown>;
+      const stripeSubscriptionId = invoiceSubscriptionId(record);
+      if (!stripeSubscriptionId || typeof record.id !== 'string') continue;
+      const periodEnd = invoicePeriodEnd(record);
+      return { stripeSubscriptionId, invoiceId: record.id, ...(periodEnd ? { periodEnd } : {}) };
+    }
+    return undefined;
+  }
+
+  /**
+   * Para a renovação sem cancelar na hora: o cancelamento imediato não tem volta na Stripe. Fica escrito na assinatura que foi o
+   * servidor, com o `canceled_at` DESTA parada: se a pessoa retomar e depois pedir o cancelamento, o instante é outro e a marca
+   * dela não se confunde com a nossa. Assinatura que ela já tinha mandado terminar não é tocada.
+   */
+  async stopSubscriptionRenewal(stripeSubscriptionId: string): Promise<void> {
+    let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
+    if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return;
+    if (!subscription.cancel_at_period_end && !subscription.cancel_at) {
+      subscription = await this.stripe.subscriptions.update(stripeSubscriptionId, {
+        cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: RENEWAL_STOP_PENDING },
+      });
+    }
+    // 'pending' aqui também é a repetição de uma parada que caiu entre as duas gravações.
+    if (subscription.metadata?.[RENEWAL_STOP_KEY] === RENEWAL_STOP_PENDING) {
+      await this.stripe.subscriptions.update(stripeSubscriptionId, { metadata: { [RENEWAL_STOP_KEY]: String(subscription.canceled_at) } });
+    }
+  }
+
+  async resumeSubscriptionRenewal(stripeSubscriptionId: string): Promise<boolean> {
+    const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
+    const ours = Boolean(subscription.canceled_at) && subscription.metadata?.[RENEWAL_STOP_KEY] === String(subscription.canceled_at);
+    if (!ours || !subscription.cancel_at_period_end || subscription.status === 'canceled') return false;
+    await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } });
+    return true;
   }
 
   async createPortalSession(input: PortalSessionInput): Promise<PortalSessionResult> {

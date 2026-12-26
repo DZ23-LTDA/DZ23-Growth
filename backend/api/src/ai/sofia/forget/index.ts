@@ -62,6 +62,7 @@ export type {
   SofiaForgetAuditEvent,
   SofiaForgetAuditPayload,
   SofiaForgetAuditRepository,
+  SofiaForgetExecutor,
   SofiaForgetRequest,
   SofiaForgetResult,
   SofiaForgetScope,

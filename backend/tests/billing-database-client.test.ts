@@ -111,6 +111,7 @@ describe('DrizzleBillingPersistenceClient', () => {
       [flagRow], [flagRow], [webhookRow], [], [], [], [], [],
     );
     fake.rawRows.push(
+      [], // movimentos de pagamento da assinatura ativa: nenhum
       [{ tenant_id: 'tenant-id', company_id: 'company-id' }],
       [],
     );

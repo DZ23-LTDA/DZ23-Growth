@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { selectLicenseSubscription } from '../licenses/subscription-selection.js';
 
 import { createBillingPlanFeatures } from '../plans/billing-plan.catalog.js';
+import { movementReplaces, paymentReversedAt } from '../payment-movements.js';
 import { markerReplaces } from '../subscription-marker.js';
 import { PLAN_DISPLAY_NAMES, PLAN_LIMITS } from '../../../../shared/src/plan-matrix.js';
 
@@ -14,6 +15,7 @@ import type {
   LicenseValidationInput,
   PlanFeature,
 } from '../billing.types.js';
+import type { PaymentMovement } from '../payment-movements.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -65,6 +67,7 @@ export class InMemoryBillingRepository implements BillingRepository {
   /** F0-D6g: token da reserva atual de cada evento (como webhook_events.claim_token). */
   private readonly webhookClaimTokens = new Map<string, string>();
   private readonly tombstones = new Map<string, SubscriptionTombstone>();
+  private readonly movements = new Map<string, PaymentMovement>();
 
   constructor(data: InMemoryBillingRepositoryData = {}) {
     for (const plan of data.plans ?? defaultPlans()) {
@@ -141,7 +144,31 @@ export class InMemoryBillingRepository implements BillingRepository {
       .filter((subscription) =>
         subscription.tenantId === input.tenantId
         && subscription.companyId === input.companyId
-        && !subscription.deletedAt), input.now);
+        && !subscription.deletedAt)
+      .map((subscription) => {
+        const reversedAt = paymentReversedAt([...this.movements.values()]
+          .filter((item) => item.stripeSubscriptionId === subscription.stripeSubscriptionId));
+        return reversedAt ? { ...subscription, paymentReversedAt: reversedAt } : subscription;
+      }), input.now);
+  }
+
+  async recordPaymentMovement(movement: PaymentMovement): Promise<void> {
+    const key = `${movement.kind}|${movement.reference}`;
+    if (movementReplaces(this.movements.get(key), movement)) this.movements.set(key, movement);
+  }
+
+  async listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]> {
+    return [...this.movements.values()].filter((item) => item.stripeSubscriptionId === stripeSubscriptionId);
+  }
+
+  /** Em memória não há empresas nem membros para contar; a soma do grupo é provada no Postgres. */
+  async groupUsage(): Promise<number> {
+    return 0;
+  }
+
+  async listSubscribedCompanyIds(input: { tenantId: string; companyId: string }): Promise<string[]> {
+    return [...new Set([...this.subscriptions.values()]
+      .filter((item) => item.tenantId === input.tenantId && !item.deletedAt).map((item) => item.companyId))].sort();
   }
 
   async getSubscriptionByStripeId(stripeSubscriptionId: string): Promise<BillingSubscription | undefined> {
@@ -177,7 +204,8 @@ export class InMemoryBillingRepository implements BillingRepository {
     }
     // F0-D6e: como no Postgres (GREATEST), o último instante aplicado nunca some nem volta.
     const lastStripeEventAt = latestIso(this.subscriptions.get(subscription.id)?.lastStripeEventAt, subscription.lastStripeEventAt);
-    const saved = { ...subscription, ...(lastStripeEventAt ? { lastStripeEventAt } : {}) };
+    const { paymentReversedAt: _computed, ...stored } = subscription;
+    const saved = { ...stored, ...(lastStripeEventAt ? { lastStripeEventAt } : {}) };
     this.subscriptions.set(subscription.id, saved);
     return saved;
   }

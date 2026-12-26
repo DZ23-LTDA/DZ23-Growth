@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { buildContentDisposition, logQuotaCleanupFailure, ObjectKeyBuilder, reportQuotaReconfirmFailure, STORAGE_RESERVATION_GRACE_SECONDS, StorageError, validateFileContent, validateUpload } from '../storage/index.js';
 import { AssetError } from './asset.types.js';
+import { ERASED_ASSET_FILENAME } from './asset.repository.js';
 import type { AssetRepository } from './asset.repository.js';
 import type { AssetPurpose, AssetScope, TenantAsset } from './asset.types.js';
 import type { QuotaCleanupLogger, StorageQuotaPort, StorageService } from '../storage/index.js';
@@ -121,12 +122,13 @@ export class AssetService {
   }
 
   async downloadUrl(input: AssetScope & { id: string }): Promise<{ asset: TenantAsset; downloadUrl: string; expiresInSeconds: number }> { validateScope(input); const asset = await this.requireAsset(input, input.id); if (asset.status !== 'ready') throw new AssetError('ASSET_NOT_READY', 'Asset is not ready.', 409); const disposition = asset.mimeType.startsWith('image/') ? 'inline' : 'attachment'; return { asset, downloadUrl: await this.storage.createSignedDownloadUrl({ key: asset.objectKey, ttlSeconds: 300, contentType: asset.mimeType, contentDisposition: buildContentDisposition(asset.filename, disposition) }), expiresInSeconds: 300 }; }
-  async remove(input: AssetScope & { id: string; actorId: string; requestId: string }): Promise<TenantAsset> {
+  async remove(input: AssetScope & { id: string; actorId: string; requestId: string; /** SEG-13: a pedido do titular o nome do arquivo também sai, inclusive o do que já tinha sido excluído. */ forgetName?: boolean }): Promise<TenantAsset> {
     validateScope(input); const asset = await this.requireAsset(input, input.id);
     // F0-D6d (Qwen D): já excluído devolve de novo (a devolução é idempotente): se a
     // primeira exclusão caiu depois de marcar e antes de devolver, o retry devolve.
-    if (asset.status === 'deleted') { await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); return asset; }
-    await this.storage.deleteObject(asset.objectKey); const deletedAt = this.now(); const updated = await this.repository.markDeleted({ scope: input, id: asset.id, deletedAt, audit: audit(asset, input.actorId, input.requestId, 'asset.deleted', deletedAt) }); if (!updated) throw new AssetError('ASSET_STATE_CONFLICT', 'Asset state changed before deletion.', 409); await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); return updated; }
+    if (asset.status === 'deleted') { await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); if (!input.forgetName || asset.filename === ERASED_ASSET_FILENAME) return asset; }
+    else await this.storage.deleteObject(asset.objectKey);
+    const deletedAt = this.now(); const updated = await this.repository.markDeleted({ scope: input, id: asset.id, deletedAt, ...(input.forgetName ? { forgetName: true } : {}), audit: audit(asset, input.actorId, input.requestId, 'asset.deleted', deletedAt) }); if (!updated) throw new AssetError('ASSET_STATE_CONFLICT', 'Asset state changed before deletion.', 409); await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); return updated; }
   private async requireAsset(scope: AssetScope, id: string) { const asset = await this.repository.findById(scope, id); if (!asset) throw new AssetError('ASSET_NOT_FOUND', 'Asset was not found.', 404); return asset; }
 }
 function validateScope(scope: AssetScope) { if (!scope.tenantId.trim() || !scope.companyId.trim()) throw new AssetError('ASSET_SCOPE_INVALID', 'Tenant and company are required.', 400); }

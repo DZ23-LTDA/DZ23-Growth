@@ -5,6 +5,7 @@ import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { PosOverviewService, PostgresPosOverviewReader } from '../pos/overview/index.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
@@ -101,6 +102,13 @@ const overviewSchema = {
       additionalProperties: false,
       properties: { count: { type: 'integer', minimum: 0 } },
     },
+    // SEG-13: só para quem pode aprovar vendas (ausente para os outros).
+    offlineApprovals: {
+      type: 'object',
+      required: ['count'],
+      additionalProperties: false,
+      properties: { count: { type: 'integer', minimum: 0 } },
+    },
   },
 } as const;
 
@@ -110,7 +118,7 @@ const schema = {
   summary: 'Visão do caixa para o Início e o sino (turnos abertos, turnos longos, vendas offline pendentes)',
   description: 'Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, '
     + 'terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque '
-    + 'ou recusada, ainda sem resolver. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
+    + 'ou recusada, ainda sem resolver. Para quem pode aprovar vendas, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
   response: {
     200: {
       description: 'Números do caixa',
@@ -154,7 +162,7 @@ export async function registerPosOverviewRoutes(app: FastifyInstance, dependenci
   });
   const requireModule = dependencies.requireModule ?? requirePosModule;
   const ownerBusinessUnitIds = dependencies.ownerBusinessUnitIds ?? ((scope: { tenantId: string; companyId: string }) => companyBusinessUnitIds(app.database, scope));
-  const decided = new WeakMap<FastifyRequest, { ownerOnly: boolean; ownerUnits: string[] | null }>();
+  const decided = new WeakMap<FastifyRequest, { ownerOnly: boolean; ownerUnits: string[] | null; approvals: boolean }>();
 
   /** Barreiras antes de ler a consulta: sessão → empresa → RBAC → perfil → módulo (+ unidades da empresa, só para o dono). */
   const accessFirst = async (request: FastifyRequest): Promise<void> => {
@@ -162,7 +170,7 @@ export async function registerPosOverviewRoutes(app: FastifyInstance, dependenci
     const access = await requireAccess(request, { resource: 'pos', action: 'view' });
     await requireModule(app, session.scope);
     const ownerUnits = access.isOwner === true ? await ownerBusinessUnitIds({ tenantId: session.scope.tenantId, companyId: session.scope.companyId }) : null;
-    decided.set(request, { ownerOnly: ownOnly(session.actorId, access), ownerUnits });
+    decided.set(request, { ownerOnly: ownOnly(session.actorId, access), ownerUnits, approvals: canApproveSales(session.actorId, access) });
   };
 
   app.get('/api/pos/v2/overview', { schema, preValidation: accessFirst }, async (request) => {
@@ -174,6 +182,6 @@ export async function registerPosOverviewRoutes(app: FastifyInstance, dependenci
     const scope = choice.ownerUnits
       ? { ...session.scope, businessUnitIds: [...new Set([...session.scope.businessUnitIds, ...choice.ownerUnits])].sort() }
       : session.scope;
-    return successResponse(await service.overview(scope, { ownerId: choice.ownerOnly ? session.actorId : null }), request.id);
+    return successResponse(await service.overview(scope, { ownerId: choice.ownerOnly ? session.actorId : null, approvals: choice.approvals }), request.id);
   });
 }

@@ -33,6 +33,8 @@ export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
   'nome, documento, e-mail, telefone e endereço nas observações das vendas e pedidos (o texto fica; nome e documento só no registro de guarda)',
   'cópia antiga do cadastro, das oportunidades, dos orçamentos e dos contratos (sistema anterior)',
   'nome no histórico de atividade dessas cópias antigas',
+  'conversas da Caixa de entrada e da Sofia ligadas ao telefone do cadastro, com as mensagens e os arquivos enviados',
+  'o que a memória da Sofia guardou dessas conversas',
 ]);
 
 /**

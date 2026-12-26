@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { buildMailtoGeneral, buildWhatsappLink } from "@/config/company";
+import { formatCpfCnpj, isValidCpfCnpjLength } from "@/lib/input-formatters";
 import { PLANS_CATALOG } from "@/features/billing/catalog";
 import { BillingUnavailableNotice } from "@/features/billing/BillingUnavailableNotice";
 import { isBillingUnavailableError } from "@/features/billing/billing-unavailable";
@@ -106,6 +107,11 @@ export function CheckoutPage() {
   const [ownerEmail, setOwnerEmail] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [phone, setPhone] = useState("");
+  const [companyDocument, setCompanyDocument] = useState("");
+  // Código pedido para ESTE e-mail e documento; mudar qualquer um dos dois volta ao começo.
+  const [verificationId, setVerificationId] = useState<string | null>(null);
+  const [trialCode, setTrialCode] = useState("");
+  const [sendingCode, setSendingCode] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [consentError, setConsentError] = useState(false);
@@ -201,6 +207,85 @@ export function CheckoutPage() {
     }
   }
 
+  /** Confere o formulário; devolve false com a mensagem já na tela. */
+  function publicFormReady(withTrial: boolean): boolean {
+    setErrorMsg(null);
+    if (!parsedCycle) {
+      setStatus("invalid_cycle");
+      return false;
+    }
+    if (!ownerName.trim() || !ownerEmail.trim() || !companyName.trim()) {
+      setErrorMsg("Informe nome, e-mail e empresa para continuar.");
+      return false;
+    }
+    if (withTrial && !isValidCpfCnpjLength(companyDocument)) {
+      setErrorMsg("Informe o CNPJ da empresa ou o seu CPF para o teste grátis.");
+      return false;
+    }
+    if (!termsAccepted || !privacyAccepted) {
+      setConsentError(true);
+      setErrorMsg("Aceite os Termos de Uso e a Política de Privacidade para continuar.");
+      return false;
+    }
+    setConsentError(false);
+    return true;
+  }
+
+  async function sendTrialCode() {
+    if (sendingCode || !publicFormReady(true)) return;
+    setSendingCode(true);
+    try {
+      const sent = await getCheckoutRepository().requestTrialCode({ ownerEmail: ownerEmail.trim(), document: companyDocument.trim() });
+      setTrialCode("");
+      setVerificationId(sent.verificationId);
+    } catch (error) {
+      setErrorMsg(checkoutErrorMessage(error));
+    } finally {
+      setSendingCode(false);
+    }
+  }
+
+  async function beginPublicCheckout(withTrial: boolean) {
+    if (!planId || !publicFormReady(withTrial)) return;
+    if (withTrial && !/^\d{6}$/u.test(trialCode)) {
+      setErrorMsg("Digite o código de 6 números que enviamos ao seu e-mail.");
+      return;
+    }
+    try {
+      startedRef.current = true;
+      setStatus("creating_session");
+      const repo = getCheckoutRepository();
+      const origin = window.location.origin;
+      const billingPlans = await BillingApiClient.listPlans();
+      if (!canStartCheckout(billingPlans, planId, cycle)) {
+        setStatus("invalid_plan");
+        startedRef.current = false;
+        return;
+      }
+      const res = await repo.createPublicSession(buildPublicCheckoutRequest({
+        ownerName,
+        ownerEmail,
+        companyName,
+        phone,
+        planCode: planId,
+        interval: cycle,
+        origin,
+        acceptedAt: new Date().toISOString(),
+        provider: "stripe",
+        trial: withTrial && verificationId ? { document: companyDocument, verificationId, code: trialCode } : false,
+      }));
+      setStatus("redirecting");
+      window.location.assign(res.checkoutUrl);
+    } catch (error) {
+      const raw = checkoutErrorMessage(error);
+      setErrorMsg(raw === "CHECKOUT_UNAVAILABLE"
+        ? "Ativação automática indisponível no momento. Tente novamente em instantes."
+        : raw);
+      startedRef.current = false;
+      setStatus("idle");
+    }
+  }
+
   return (
     <div className="mx-auto flex min-h-[60vh] max-w-xl flex-col items-center justify-center px-6 py-16 text-center">
       {status === "validating" || status === "creating_session" || status === "redirecting" ? (
@@ -261,55 +346,9 @@ export function CheckoutPage() {
           <form
             noValidate
             className="mt-8 space-y-4"
-            onSubmit={async (event) => {
+            onSubmit={(event) => {
               event.preventDefault();
-              setErrorMsg(null);
-              if (!parsedCycle) {
-                setStatus("invalid_cycle");
-                return;
-              }
-              if (!ownerName.trim() || !ownerEmail.trim() || !companyName.trim()) {
-                setErrorMsg("Informe nome, e-mail e empresa para continuar.");
-                return;
-              }
-              if (!termsAccepted || !privacyAccepted) {
-                setConsentError(true);
-                setErrorMsg("Aceite os Termos de Uso e a Política de Privacidade para continuar.");
-                return;
-              }
-              setConsentError(false);
-              try {
-                startedRef.current = true;
-                setStatus("creating_session");
-                const repo = getCheckoutRepository();
-                const origin = window.location.origin;
-                const billingPlans = await BillingApiClient.listPlans();
-                if (!canStartCheckout(billingPlans, planId, cycle)) {
-                  setStatus("invalid_plan");
-                  startedRef.current = false;
-                  return;
-                }
-                const res = await repo.createPublicSession(buildPublicCheckoutRequest({
-                  ownerName,
-                  ownerEmail,
-                  companyName,
-                  phone,
-                  planCode: planId,
-                  interval: cycle,
-                  origin,
-                  acceptedAt: new Date().toISOString(),
-                  provider: "stripe",
-                }));
-                setStatus("redirecting");
-                window.location.assign(res.checkoutUrl);
-              } catch (error) {
-                const raw = checkoutErrorMessage(error);
-                setErrorMsg(raw === "CHECKOUT_UNAVAILABLE"
-                  ? "Ativação automática indisponível no momento. Tente novamente em instantes."
-                  : raw);
-                startedRef.current = false;
-                setStatus("idle");
-              }
+              void (verificationId ? beginPublicCheckout(true) : sendTrialCode());
             }}
           >
             {errorMsg ? (
@@ -328,11 +367,24 @@ export function CheckoutPage() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="ownerEmail">E-mail de acesso</Label>
-              <Input id="ownerEmail" type="email" autoComplete="email" value={ownerEmail} onChange={(event) => setOwnerEmail(event.target.value)} />
+              <Input id="ownerEmail" type="email" autoComplete="email" value={ownerEmail} onChange={(event) => { setOwnerEmail(event.target.value); setVerificationId(null); }} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="companyName">Nome da empresa</Label>
               <Input id="companyName" autoComplete="organization" value={companyName} onChange={(event) => setCompanyName(event.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="companyDocument">CNPJ da empresa ou seu CPF</Label>
+              <Input
+                id="companyDocument"
+                autoComplete="off"
+                aria-describedby="companyDocument-ajuda"
+                value={companyDocument}
+                onChange={(event) => { setCompanyDocument(formatCpfCnpj(event.target.value)); setVerificationId(null); }}
+              />
+              <p id="companyDocument-ajuda" className="text-xs text-muted-foreground">
+                Só para o teste grátis: vale um por empresa. Guardamos apenas um código que não revela o número.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="phone">
@@ -377,8 +429,37 @@ export function CheckoutPage() {
                 </label>
               </div>
             </fieldset>
-            <Button type="submit" className="w-full" disabled={!hasPublishedPrice(backendPlan, cycle)}>
-              Começar teste grátis
+            {verificationId ? (
+              <div className="space-y-1.5 rounded-lg border border-border bg-card p-4">
+                <p role="status" className="text-sm text-muted-foreground">
+                  {`Enviamos um código para ${ownerEmail.trim()}. Ele vale por 15 minutos.`}
+                </p>
+                <Label htmlFor="trialCode">Código de 6 números</Label>
+                <Input
+                  id="trialCode"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  value={trialCode}
+                  onChange={(event) => setTrialCode(event.target.value.replace(/\D/gu, ""))}
+                />
+                <Button type="button" variant="link" className="h-auto p-0" disabled={sendingCode} onClick={() => void sendTrialCode()}>
+                  Enviar outro código
+                </Button>
+              </div>
+            ) : null}
+            <Button type="submit" className="w-full" disabled={sendingCode || !hasPublishedPrice(backendPlan, cycle)}>
+              {verificationId ? "Confirmar código e começar" : "Começar teste grátis"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full"
+              disabled={sendingCode || !hasPublishedPrice(backendPlan, cycle)}
+              onClick={() => void beginPublicCheckout(false)}
+            >
+              Contratar agora, sem teste
             </Button>
             <p className="text-center text-xs text-muted-foreground">
               {planId === "starter"

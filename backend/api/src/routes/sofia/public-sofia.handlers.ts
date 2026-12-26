@@ -55,7 +55,8 @@ export async function handleAuthenticatedSofiaMessage(
     provider,
     channel: 'web',
     channelKey,
-    contactId: body.contactId ?? request.actor?.id ?? request.membershipContext.tenantId,
+    // SEG-13: no chat interno, quem conversa é a pessoa da sessão; o corpo não escolhe outra.
+    contactId: request.actor?.id ?? body.contactId ?? request.membershipContext.tenantId,
     ...(body.contactName ? { contactName: body.contactName } : {}),
     messageId: body.messageId ?? randomUUID(),
     type: body.type,
@@ -792,6 +793,7 @@ function authenticatedRouteForRequest(
     provider,
     channelKey,
     displayName: 'DZ23 Web Chat',
+    ...(request.actor?.id ? { actorId: request.actor.id } : {}),
     tenantId,
     ...(companyId ? { companyId } : {}),
     project,

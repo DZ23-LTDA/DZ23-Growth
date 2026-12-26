@@ -1,3 +1,4 @@
+import { forgetRecordMemory } from '../../ai/sofia/memory/forget-record-memory.js';
 import { successResponse } from '../../core/responses.js';
 import { RbacPolicyEvaluator, requireAuthentication, requirePermission } from '../../security/index.js';
 import {
@@ -342,6 +343,8 @@ export async function handleUpdateWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, body, 'workspace:data:write');
   await assertCalendarAvailability(app, scope, resource, body, id, effectiveBusinessUnitIds(request));
   await assertProductIntegrity(app, scope, resource, body, id);
+  // SEG-13: artigo mudou (texto ou publicação): o treino antigo deixa de valer, no registro e no índice.
+  if (resource === 'knowledge') body = { ...body, trainedAt: null, memoryDocumentId: null };
 
   const audit = recordAudit(request, app);
   let record: WorkspaceRecordData | undefined;
@@ -364,6 +367,7 @@ export async function handleUpdateWorkspaceRecord(
       'Workspace record was not found.',
     );
   }
+  if (resource === 'knowledge') await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
 
   await publishWorkspaceAutomationEvent(app, {
     scope,
@@ -431,7 +435,17 @@ export async function handleDeleteWorkspaceRecord(
     );
   }
 
+  await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
   return successResponse({ deleted: true, id }, request.id);
+}
+
+/** SEG-13: a exclusão ou a edição já valeu; índice fora do ar vira aviso, e a Sofia confere o registro antes de usar o item. */
+async function forgetStaleMemory(request: FastifyRequest, app: FastifyInstance, tenantId: string, resource: WorkspaceRecordResource, record: WorkspaceRecordData): Promise<void> {
+  try {
+    await forgetRecordMemory(app.aiMemory, tenantId, resource, record);
+  } catch (error) {
+    request.log.warn({ event: 'sofia_memory_forget_failed', resource, recordId: record.id, errorType: error instanceof Error ? error.name : typeof error }, 'Changed or deleted record is still in the memory index.');
+  }
 }
 
 export async function handleBulkTaskMutation(

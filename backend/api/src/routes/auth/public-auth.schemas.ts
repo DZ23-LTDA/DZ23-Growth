@@ -10,10 +10,13 @@ import {
 } from '../../auth/index.js';
 import { z } from 'zod';
 
-export const publicAuthLoginSchema = loginInputSchema.omit({ passwordHash: true });
+/** Convite aberto por quem já tem conta e ainda não participa de nenhuma empresa: é aceito ao entrar. */
+const invitationTokenSchema = z.string().trim().min(16).max(512).optional();
+export const publicAuthLoginSchema = loginInputSchema.omit({ passwordHash: true }).extend({ invitationToken: invitationTokenSchema }).strict();
 export const publicGoogleAuthSchema = z.object({
   credential: z.string().trim().min(100).max(16_384),
   acceptTerms: z.boolean().refine((value) => value === true, { message: 'Terms must be accepted.' }),
+  invitationToken: invitationTokenSchema,
 }).strict();
 export const publicAuthRegisterSchema = registerAccountSchema;
 export const publicAuthPasswordResetRequestSchema = passwordResetRequestSchema;
@@ -62,6 +65,11 @@ export const publicAuthLoginTotpSchema = z
     code: z.string().trim().min(6).max(32),
   })
   .strict();
+/** Quem não reconhece o segundo fator mostra o que já provou: a senha (ou Google) do login em andamento, ou o link do e-mail. */
+export const publicSecondFactorRequestSchema = z.union([
+  z.object({ challengeId: z.string().trim().min(1).max(160) }).strict(),
+  z.object({ resetToken: z.string().trim().min(24).max(512) }).strict(),
+]);
 export const publicAuthOtpRequestSchema = otpRequestSchema;
 export const publicAuthOtpVerifySchema = otpVerifySchema;
 export const publicClaimTokenParamsSchema = claimTokenParamsSchema;
@@ -74,7 +82,8 @@ export const publicTeamInvitationTokenParamsSchema = z
 export const publicTeamInvitationAcceptSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
-    password: z.string().min(12).max(256),
+    /** Só para conta nova; com a própria sessão aberta, não é usada. */
+    password: z.string().min(12).max(256).optional(),
     acceptTerms: z.boolean().refine((value) => value === true, {
       message: 'Terms must be accepted.',
     }),

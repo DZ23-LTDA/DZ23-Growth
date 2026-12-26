@@ -14,7 +14,7 @@ vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({ tenant: { company: { id: "company_test" }, workspace: { id: "tenant_test" } } }),
 }));
 vi.mock("@/services/billing/CheckoutRepository", () => ({
-  getCheckoutRepository: () => ({ createSession: vi.fn(), createPublicSession: vi.fn() }),
+  getCheckoutRepository: () => ({ createSession: vi.fn(), createPublicSession: vi.fn(), requestTrialCode: vi.fn() }),
 }));
 vi.mock("@/services/billing/billing-api-client", () => ({
   BillingApiClient: {

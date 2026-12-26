@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { OFFLINE_QUEUE_MAX_AGE_MS, OFFLINE_QUEUE_MAX_SALES } from '../api/src/pos/offline-sync/index.js';
 import { SaleV2Service, deriveSaleIdempotencyKey } from '../api/src/pos/sales-v2/index.js';
 import { NOW, fakeOfflineSync } from './helpers/pos-offline-sync-fake.js';
 import { PRODUTO, shiftId, terminalId } from './helpers/pos-sale-v2-fake.js';
@@ -59,6 +62,50 @@ describe('F5-D6: idempotência da venda offline', () => {
     expect(env.sales.size).toBe(1);
     expect([...env.offline.values()]).toHaveLength(1);
     expect([...env.offline.values()][0]).toMatchObject({ saleId: first.saleId, state: 'aceita' });
+  });
+});
+
+describe('empresa que perdeu a assinatura: só entra o que já estava na fila do aparelho', () => {
+  const LOST = '2026-12-13T12:00:00.000Z'; // a tolerância acaba às 12h do dia 14; o servidor do teste está às 13h
+  const antes = { offline: { soldAt: '2026-12-14T11:30:00.000Z' } };
+  const recusada = { code: 'BILLING_LICENSE_REQUIRED', statusCode: 402 };
+
+  it('venda dentro da tolerância entra; depois dela é recusada sem gravar nada, e entra quando a empresa regulariza', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    expect(await env.service.submit(env.ctx(), env.deviceId, env.sale(antes), { accessLostAt: LOST })).toMatchObject({ state: 'aceita' });
+    const nova = env.sale({ offline: { soldAt: '2026-12-14T12:30:00.000Z' } });
+    expect(await failure(env.service.submit(env.ctx(), env.deviceId, nova, { accessLostAt: LOST }))).toMatchObject(recusada);
+    expect(env.offline.size).toBe(1);
+    expect(await env.service.submit(env.ctx(), env.deviceId, nova)).toMatchObject({ state: 'aceita' });
+  });
+
+  it('data antiga em venda nova não passa: o aparelho já tinha avisado que a fila estava vazia', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    const entregue = env.sale(antes);
+    await env.service.submit(env.ctx(), env.deviceId, entregue, { accessLostAt: LOST });
+    await env.service.heartbeat(env.ctx(), env.deviceId, { terminalId, pendingCount: 0, oldestSoldAt: null });
+    expect(await failure(env.service.submit(env.ctx(), env.deviceId, env.sale(antes), { accessLostAt: LOST }))).toMatchObject(recusada);
+    expect(env.sales.size).toBe(1);
+    // A repetição do que já entrou continua respondendo a mesma venda (o aparelho pode não ter recebido a resposta).
+    expect(await env.service.submit(env.ctx(), env.deviceId, entregue, { accessLostAt: LOST })).toMatchObject({ state: 'aceita', replayed: true });
+  });
+
+  it('não entra mais do que cabe na fila do aparelho', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    const contar = vi.spyOn(env.backend.repository, 'countReceivedSince').mockResolvedValue(499);
+    expect(await env.service.submit(env.ctx(), env.deviceId, env.sale(antes), { accessLostAt: LOST })).toMatchObject({ state: 'aceita' });
+    contar.mockResolvedValue(500);
+    expect(await failure(env.service.submit(env.ctx(), env.deviceId, env.sale(antes), { accessLostAt: LOST }))).toMatchObject(recusada);
+  });
+
+  it('os limites do servidor são os mesmos da fila do navegador', () => {
+    const fila = readFileSync(path.resolve(__dirname, '../../src/features/pos/offline/offline-queue.ts'), 'utf8');
+    expect(fila).toContain(`maxSales: ${OFFLINE_QUEUE_MAX_SALES},`);
+    expect(fila).toContain('maxAgeMs: 24 * 3_600_000,');
+    expect(OFFLINE_QUEUE_MAX_AGE_MS).toBe(24 * 3_600_000);
   });
 });
 

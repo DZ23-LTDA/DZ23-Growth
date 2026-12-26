@@ -2,7 +2,8 @@
  * F5-H3 (REQ-F5-110): visão agregada do caixa para o Início e o sino. Só leitura: nenhum número do caixa é calculado no navegador.
  *
  *   - turnos abertos (abertos ou em fechamento, não apagados) e, entre eles, os abertos há MAIS de 14 h, com as horas de cada um;
- *   - vendas offline com pendência (`pendencia_estoque` ou `recusada`, ainda sem resolver).
+ *   - vendas offline com pendência (`pendencia_estoque` ou `recusada`, ainda sem resolver);
+ *   - SEG-13: vendas offline abaixo da alçada de desconto à espera de aprovação, só para quem pode aprovar vendas.
  *
  * "Só os seus" (operador de caixa, vendedor): só os turnos que a pessoa abriu e as vendas offline do turno dela. Unidade de negócio: a
  * lista da sessão vai SEMPRE como lista (vazia = só registros sem unidade; nunca "sem filtro"). O leitor roda numa transação da empresa.
@@ -31,6 +32,8 @@ export interface PosOverviewData {
   /** Os mais antigos entre os longos, em ordem (`opened_at`, `id`), até `itemLimit`. */
   longOpen: PosOverviewShift[];
   offlinePendingCount: number;
+  /** Só quando a consulta pede (`approvals`). */
+  offlineApprovalCount?: number;
 }
 
 export interface PosOverviewQuery {
@@ -39,6 +42,8 @@ export interface PosOverviewQuery {
   /** Instante (ISO) a partir do qual o turno aberto não é "longo": agora − 14 h. */
   longOpenBefore: string;
   itemLimit: number;
+  /** Contar também as vendas offline à espera de aprovação. */
+  approvals?: true;
 }
 
 export interface PosOverviewReader {
@@ -57,6 +62,8 @@ export interface PosOverview {
     longOpen: { thresholdHours: number; count: number; items: PosOverviewLongShift[] };
   };
   offlinePending: { count: number };
+  /** Ausente para quem não pode aprovar vendas. */
+  offlineApprovals?: { count: number };
 }
 
 export class PosOverviewService {
@@ -68,12 +75,12 @@ export class PosOverviewService {
     this.now = options.now ?? (() => new Date());
   }
 
-  async overview(scope: PosOverviewScope, options: { ownerId: string | null }): Promise<PosOverview> {
+  async overview(scope: PosOverviewScope, options: { ownerId: string | null; approvals?: boolean }): Promise<PosOverview> {
     const now = this.now();
     const longOpenBefore = new Date(now.getTime() - LONG_OPEN_SHIFT_HOURS * HOUR_MS).toISOString();
     // Unidades SEMPRE como lista (cópia ordenada): lista vazia nunca vira "sem filtro".
     const units = [...new Set(scope.businessUnitIds)].sort();
-    const data = await this.reader.read({ ...scope, businessUnitIds: units }, { ownerId: options.ownerId, longOpenBefore, itemLimit: LONG_OPEN_SHIFT_ITEMS });
+    const data = await this.reader.read({ ...scope, businessUnitIds: units }, { ownerId: options.ownerId, longOpenBefore, itemLimit: LONG_OPEN_SHIFT_ITEMS, ...(options.approvals ? { approvals: true as const } : {}) });
     return {
       generatedAt: now.toISOString(),
       openShifts: {
@@ -85,6 +92,7 @@ export class PosOverviewService {
         },
       },
       offlinePending: { count: data.offlinePendingCount },
+      ...(options.approvals ? { offlineApprovals: { count: data.offlineApprovalCount ?? 0 } } : {}),
     };
   }
 }

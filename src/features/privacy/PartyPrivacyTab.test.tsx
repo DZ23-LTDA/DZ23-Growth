@@ -164,6 +164,19 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     expect(screen.queryByRole("button", { name: /Anonimizar/u })).not.toBeInTheDocument();
   });
 
+  it("apagamento incompleto: aparece como incompleto, sem concluir à mão, e tentar agora repete o mesmo pedido", async () => {
+    const pending = makeSubjectRequest({ type: "anonimizacao", status: "em_andamento", erasePending: true });
+    state.items = [pending];
+    const done = { party: { id: PARTY.id, name: "Titular anonimizado", anonymizedAt: "2026-12-25T12:00:00.000Z", retentionUntil: null }, request: makeSubjectRequest({ ...pending, status: "concluido", erasePending: undefined }), erased: [], retained: [] };
+    mockedApi.post.mockResolvedValueOnce(ok(done));
+    renderTab({ anonymized: true });
+    const list = await screen.findByRole("list", { name: "Pedidos deste titular" });
+    expect(list).toHaveTextContent("Incompleto: falta apagar");
+    expect(screen.queryByRole("button", { name: /Concluir|Recusar|Anonimizar/u })).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: `Tentar agora ${pending.protocol}` }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`/api/parties/${PARTY.id}/anonymize`, { requestId: pending.id, confirm: true }, expect.anything()));
+  });
+
   it("concluir um pedido pede a resposta dada ao titular", async () => {
     const user = userEvent.setup();
     state.items = [makeSubjectRequest({ type: "acesso", protocol: "LGPD-2026-000123" })];

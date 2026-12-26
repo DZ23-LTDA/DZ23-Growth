@@ -2,6 +2,10 @@ import { SofiaContextBuilder } from '../context/sofia-context.builder.js';
 import { redactAiMemoryContent } from '../../memory/index.js';
 import { buildSofiaSystemPrompt, buildSofiaUserPrompt } from './sofia-enterprise.prompt.js';
 import { PlanLicenseRequiredError } from '../../../billing/usage/plan-limit.service.js';
+import { conversationMemoryId } from '../memory/forget-record-memory.js';
+import { conversationMarks, isCustomerText } from '../memory/sofia-memory-marks.js';
+import { isStaffRoute } from './sofia-channel-context.js';
+import { guardSofiaOutput } from './sofia-output-guard.js';
 
 import type { ConfigService } from '../../../config/config.service.js';
 import type { FeatureCheckResult, PlanLimitsResult } from '../../../billing/index.js';
@@ -197,7 +201,7 @@ export class SofiaEnterpriseService {
     const intent = classifyIntent(text, input.message.type);
     const confidence = estimateConfidence(text, intent, input.message.type, analysis.provider);
     const context = await this.buildContext(route, text || input.message.type);
-    const actionContext = await this.buildActionContext(route, intent, text || input.message.type);
+    const actionContext = await this.buildActionContext(route, intent, text || input.message.type, senderOf(input));
     const licenseContext = await this.buildLicenseContext(route, input.requestId);
     const enterpriseContext = [...licenseContext, ...context, ...actionContext]
       .sort((left, right) => right.score - left.score)
@@ -217,9 +221,16 @@ export class SofiaEnterpriseService {
       plan,
       history: input.event.conversationHistory ?? [],
     });
-    const replyText = generated.text;
+    // SEG-13: o texto do modelo só sai (e só é lembrado) depois da guarda de saída.
+    const history = input.event.conversationHistory ?? [];
+    const replyText = guardSofiaOutput(generated.text, {
+      platformUrls: [this.config.get('APP_PUBLIC_URL')],
+      ownText: [text, input.event.contactName ?? '', ...history.filter((entry) => entry.role === 'user').map((entry) => entry.content)].join('\n'),
+      // No chat da equipe, o texto que um cliente escreveu não autoriza endereço, telefone nem documento na resposta.
+      companyText: enterpriseContext.filter((item) => !(isStaffRoute(route) && isCustomerText(item))).map((item) => item.content).join('\n'),
+    }) || fallbackReply(intent, enterpriseContext.length > 0);
 
-    await this.rememberConversation(route, input, replyText, text, intent, confidence);
+    await this.rememberConversation(route, input, replyText, text, intent, confidence, enterpriseContext);
     await this.createSalesFollowUp(route, input, intent, text, replyText);
 
     return {
@@ -352,7 +363,10 @@ export class SofiaEnterpriseService {
           topK: 3,
           scoreThreshold: this.options.scoreThreshold ?? this.config.get('AI_MEMORY_SCORE_THRESHOLD'),
         });
-        items.push(...results);
+        for (const item of results) {
+          const current = await this.actions?.currentMemoryItem(route, item);
+          if (current) items.push(current);
+        }
       } catch {
         continue;
       }
@@ -412,6 +426,8 @@ export class SofiaEnterpriseService {
     if (!featurePolicy || !route.companyId) {
       return [];
     }
+    // SEG-13: plano, licença e limites da empresa são assunto dela; no canal vai só a regra de conduta.
+    if (!isStaffRoute(route)) return [channelPolicyContext(route)];
 
     try {
       const featureChecks = await Promise.allSettled(sofiaFeatureKeys.map((featureKey) =>
@@ -522,13 +538,13 @@ export class SofiaEnterpriseService {
     });
   }
 
-  private async buildActionContext(route: SofiaChannelRoute, intent: SofiaEnterpriseIntent, query: string): Promise<SofiaContextItem[]> {
+  private async buildActionContext(route: SofiaChannelRoute, intent: SofiaEnterpriseIntent, query: string, contactWaId: string | undefined): Promise<SofiaContextItem[]> {
     if (!this.actions || !query.trim()) {
       return [];
     }
 
     try {
-      return await this.actions.collectContext({ route, intent, query });
+      return await this.actions.collectContext({ route, intent, query, ...(contactWaId ? { contactWaId } : {}) });
     } catch {
       return [];
     }
@@ -686,8 +702,11 @@ export class SofiaEnterpriseService {
     analyzedText: string | undefined,
     intent: SofiaEnterpriseIntent,
     confidence: number,
+    context: readonly SofiaContextItem[],
   ): Promise<void> {
-    if (!this.memory) {
+    // SEG-13: a memória leva de quem é e o que o leitor precisa ver; sem essas marcas, nada é guardado.
+    const marks = conversationMarks(route, isStaffRoute(route), context);
+    if (!this.memory || !marks) {
       return;
     }
 
@@ -703,6 +722,7 @@ export class SofiaEnterpriseService {
       intent,
       confidence,
       project: route.project,
+      ...marks,
     };
 
     try {
@@ -718,7 +738,7 @@ export class SofiaEnterpriseService {
             direction: 'in',
             contactWaId: contact,
           },
-          id: `sofia:${input.event.provider}:${input.message.messageId}:in`,
+          id: conversationMemoryId(input.event.provider, input.message.messageId, 'in'),
         });
       }
 
@@ -732,7 +752,7 @@ export class SofiaEnterpriseService {
           ...baseMetadata,
           direction: 'out',
         },
-        id: `sofia:${input.event.provider}:${input.message.messageId}:out`,
+        id: conversationMemoryId(input.event.provider, input.message.messageId, 'out'),
       });
 
       if (inboundText) {
@@ -754,7 +774,7 @@ export class SofiaEnterpriseService {
             domainModule,
           },
           sensitivity: 'confidential',
-          id: `sofia:${input.event.provider}:${input.message.messageId}:learning`,
+          id: conversationMemoryId(input.event.provider, input.message.messageId, 'learning'),
         });
       }
     } catch {
@@ -1100,6 +1120,21 @@ function licensePolicyToContext(
       blockedFeatures: blocked.join(','),
     },
   };
+}
+
+function channelPolicyContext(route: SofiaChannelRoute): SofiaContextItem {
+  return {
+    ...policyUnavailableContext(route),
+    content: 'Do not offer, promise or execute paid modules, upgrades, automations or integrations without human review.',
+    score: 0.94,
+    metadata: { origin: 'billing-feature-policy', status: 'channel' },
+  };
+}
+
+/** Quem mandou a mensagem; se o aviso trouxer um contato diferente do remetente, ninguém. */
+function senderOf(input: SofiaEnterpriseInput): string | undefined {
+  const contact = input.event.contactWaId;
+  return !contact || contact === input.message.from ? input.message.from : undefined;
 }
 
 function policyUnavailableContext(route: SofiaChannelRoute): SofiaContextItem {

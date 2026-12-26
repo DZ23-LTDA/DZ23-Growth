@@ -53,6 +53,7 @@
     "security:rotation:verify-stripe": "node dist/scripts/rotation-verifier-stripe-run.js",
     "security:runtime-inventory": "node dist/scripts/secret-runtime-inventory.js",
     "infra:diagnostics": "node dist/scripts/infra-diagnostics.js",
+    "sofia:memoria-sem-empresa": "node dist/scripts/sofia-memoria-sem-empresa.js",
     "sofia:whatsapp:diagnostics": "node dist/scripts/sofia-whatsapp-diagnostics.js",
     "sofia:whatsapp:smoke": "node dist/scripts/sofia-whatsapp-smoke.js",
     "go-live:evidence": "node dist/scripts/go-live-provider-evidence.js",

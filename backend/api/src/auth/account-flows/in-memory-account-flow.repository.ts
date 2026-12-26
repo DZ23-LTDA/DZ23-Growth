@@ -201,6 +201,9 @@ export class InMemoryAccountFlowRepository implements AccountFlowRepository {
 
   async createTeamInvitation(input: CreateTeamInvitationInput): Promise<TeamInvitation> {
     const now = new Date().toISOString();
+    const previous = this.teamInvitations.filter((item) => item.status === 'pending' && item.tokenHash !== input.tokenHash
+      && item.tenantId === input.tenantId && item.companyId === input.companyId && item.userId === input.userId);
+    for (const { tokenHash } of previous) await this.revokeTeamInvitation(tokenHash);
     const existing = await this.getTeamInvitationByHash(input.tokenHash);
     const invitation: TeamInvitation = {
       id: existing?.id ?? randomUUID(),

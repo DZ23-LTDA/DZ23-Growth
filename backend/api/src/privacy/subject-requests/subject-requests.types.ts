@@ -54,6 +54,8 @@ export interface SubjectRequest {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** SEG-13: o cadastro já foi limpo, mas falta apagar a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
+  erasePending?: true;
 }
 
 /** Pedido na fila, com o prazo já calculado para a tela. */
@@ -576,6 +578,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   /** `lock` = FOR UPDATE (dentro de transação). */
   getRequest(tx: Tx | undefined, scope: SubjectScope, id: string, lock?: boolean): Promise<SubjectRequest | null>;
   closeRequest(tx: Tx, scope: SubjectScope, id: string, close: SubjectRequestClose): Promise<SubjectRequest>;
+  /** SEG-13: em andamento, ligado à pessoa: o cadastro já saiu e falta o que fica fora do banco. */
+  startRequest(tx: Tx, scope: SubjectScope, id: string, input: { partyId: string; actorId: string }): Promise<SubjectRequest>;
   listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }>;
   getParty(tx: Tx | undefined, scope: SubjectScope, partyId: string, lock?: boolean): Promise<PrivacyParty | null>;
   loadPersonalData(scope: SubjectScope, partyId: string): Promise<PartyPersonalDataSource | null>;
@@ -607,7 +611,24 @@ export type LinkedPartyAnonymizer<Tx = unknown> = (tx: Tx, input: {
   actorId: string;
   requestId: string;
   audit: (event: AuditEvent) => Promise<void>;
-}) => Promise<{ resource: string; anonymized: number }>;
+}) => Promise<{
+  resource: string;
+  anonymized: number;
+  /** SEG-13: registros que podem ser da pessoa, mas ficaram como estão por não dar para ter certeza. */
+  doubtful?: number;
+  /** SEG-13: a memória da Sofia estava desligada e não pôde ser conferida. */
+  memoryUnchecked?: boolean;
+  /** SEG-13: tarefa que ainda vai apagar o que fica fora do banco; não sai na resposta. */
+  pendingErase?: string;
+}>;
+
+/** SEG-13: o que o pedido espera antes de fechar. */
+export interface PendingErases<Tx = unknown> {
+  /** Guarda o texto e a base legal com que o pedido fecha quando a tarefa acabar (na transação do pedido). */
+  hold(tx: Tx, scope: SubjectScope, jobId: string, close: { response: string; legalBasis: string }): Promise<void>;
+  /** Tenta agora o que falta do pedido. Não lança: o que falhar continua pendente. */
+  resume(scope: SubjectScope, requestId: string): Promise<void>;
+}
 
 /* ------------------------------------------------------------------------------------------------
  * Erros
@@ -626,6 +647,7 @@ export type PrivacySubjectErrorCode =
   | 'PARTY_HAS_ACTIVE_CONTRACTS'
   | 'PARTY_HAS_OPEN_FINANCE'
   | 'PARTY_HAS_PENDING_FISCAL'
+  | 'PRIVACY_ERASE_PENDING'
   | 'PARTY_ALREADY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
@@ -658,6 +680,8 @@ export const privacyErrors = {
   alreadyAnonymized: () => new PrivacySubjectError(409, 'PARTY_ALREADY_ANONYMIZED', 'Este cadastro já foi anonimizado.'),
   /** F3-H1: título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo ou pagamento sem título. */
   openFinance: (summary: OpenFinanceSummary) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_FINANCE', openFinanceMessage(summary), { ...summary }),
+  /** SEG-13: fechar à mão diria ao titular que acabou. */
+  erasePending: () => new PrivacySubjectError(409, 'PRIVACY_ERASE_PENDING', 'Este pedido ainda está incompleto: falta apagar a memória da Sofia ou um arquivo. O sistema tenta de novo sozinho e conclui o pedido quando terminar.'),
   /** F4-H5: nota da pessoa ainda em trânsito (o corpo cifrado pode ser preciso para o reenvio com a mesma referência). */
   pendingFiscal: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_PENDING_FISCAL',
     `Há ${count} nota(s) fiscal(is) desta pessoa ainda em trânsito na autoridade. Espere a resposta da autoridade (ou resolva a nota em Notas fiscais) antes de anonimizar.`,

@@ -9,8 +9,10 @@ import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../pos/pos-sal
 import { POS_PAYMENT_METHODS, SaleV2Service, legacyPosSaleOf } from '../pos/sales-v2/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { licenseLostAtOf } from './license-gate.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -33,6 +35,8 @@ import type { SaleV2ActorContext, SaleV2Scope } from '../pos/sales-v2/index.js';
  *   GET  /api/pos/v2/offline-sales/:id/resolve-preview caixa: editar ou excluir   prévias de "baixar agora" e "estornar"
  *   POST /api/pos/v2/offline-sales/:id/stock-now      caixa: editar   baixa a pendência pelo custo médio do momento
  *   POST /api/pos/v2/offline-sales/:id/reverse        caixa: excluir  estorna a venda pendente (cancelamento da D3)
+ *   POST /api/pos/v2/offline-sales/:id/approve        vendas: aprovar (empresa inteira)  aprova a venda que ficou abaixo da alçada
+ *   POST /api/pos/v2/offline-sales/:id/contest        vendas: aprovar (empresa inteira)  contesta, com motivo; a venda não muda
  *
  * Ordem (padrão de rota da F4): sessão (401) → empresa ativa → RBAC `workspace:data:read|write` → perfil (403 ACCESS_*) → módulo
  * PDV ligado — tudo no `preValidation`, antes do corpo e de qualquer leitura que revele existência — → zod (400; nenhum dado de
@@ -78,10 +82,13 @@ const heartbeatBody = z.object({ terminalId: UUID, pendingCount: z.number().int(
 const deactivateBody = z.object({ reason: z.string().max(500) }).strict();
 const stockNowBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'Use o previewHash da prévia.') }).strict();
 const reverseBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'Use o previewHash da prévia.'), reason: z.string().max(500) }).strict();
+const approveBody = z.object({}).strict();
+const contestBody = z.object({ reason: z.string().max(500) }).strict();
 const idParams = z.object({ id: UUID }).strict();
 const devicesQuery = z.object({ terminalId: UUID }).strict();
 const listQuery = z.object({
-  state: z.enum(['aceita', 'pendencia_estoque', 'recusada']).optional(), limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(400).optional(),
+  state: z.enum(['aceita', 'pendencia_estoque', 'recusada']).optional(), approval: z.enum(['pendente', 'aprovada', 'contestada']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(400).optional(),
 }).strict();
 
 /* ------------------------------------------------------------------------------------------------
@@ -112,8 +119,8 @@ const codesWith = (status: number) => OFFLINE_SYNC_ERROR_CODES.filter((code) => 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'MODULE_DISABLED'],
-  'O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado');
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'MODULE_DISABLED', ...codesWith(403)],
+  'O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado');
 const E404 = errorEnvelope(404, [...codesWith(404), 'POS_SALE_NOT_FOUND'], 'Aparelho, venda offline ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)');
 const E409 = errorEnvelope(409, [...codesWith(409), 'POS_SALE_CONCURRENT_UPDATE', 'POS_FINALIZE_IN_PROGRESS', 'POS_SALE_PREVIEW_STALE', 'INVENTORY_INSUFFICIENT_STOCK',
   'INVENTORY_CONCURRENT_UPDATE', 'SALE_LOCKED_BY_FISCAL_DOCUMENT', 'POS_SHIFT_REQUIRED', 'POS_CASH_INSUFFICIENT'],
@@ -146,7 +153,7 @@ function ownOnly(actorId: string, access: EffectiveAccess, actions: readonly Acc
   return !actions.some((action) => decideAccess(actorId, access, { resource: 'pos', action, record: {} }).allowed);
 }
 
-type Gate = { actions: readonly AccessAction[]; permission: Permission; companyWide?: boolean };
+type Gate = { resource?: 'pos' | 'sales'; actions: readonly AccessAction[]; permission: Permission; companyWide?: boolean };
 
 export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: PosSyncPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresOfflineSyncBackend(app.database) as OfflineSyncBackend<unknown>);
@@ -175,7 +182,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   /** Barreiras antes do corpo: sessão → empresa → RBAC → perfil → módulo. */
   const accessFirst = (gate: Gate) => async (request: FastifyRequest) => {
     const session = sessionOf(request, gate.permission);
-    const target = { resource: 'pos' as const, action: gate.actions[0]! };
+    const target = { resource: gate.resource ?? ('pos' as const), action: gate.actions[0]! };
     const access = gate.companyWide
       ? await requireCompanyWideAccess(request, target)
       : gate.actions.length > 1
@@ -201,6 +208,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       scope,
       ownerOnly: decided.gate.companyWide ? false : ownOnly(session.actorId, decided.access, decided.gate.actions),
       foreignShift: 'not_found',
+      canApproveDiscount: canApproveSales(session.actorId, decided.access),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction);
@@ -227,6 +235,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   const remove: Gate = { actions: ['delete'], permission: 'workspace:data:write' };
   const resolvePreview: Gate = { actions: ['edit', 'delete'], permission: 'workspace:data:read' };
   const approve: Gate = { actions: ['approve'], permission: 'workspace:data:write', companyWide: true };
+  const approveSale: Gate = { resource: 'sales', actions: ['approve'], permission: 'workspace:data:write', companyWide: true };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
   app.post('/api/pos/v2/devices', {
@@ -267,24 +276,24 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   app.post('/api/pos/v2/devices/:id/sales', {
     schema: doc('Envia uma venda da fila offline',
       'Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. '
-      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.', write),
+      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, approval, reason? }. Abaixo da alçada de desconto da empresa a venda entra com approval { state: pendente, diffCents }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.', write),
     preValidation: accessFirst(create),
   }, async (request) => {
     const id = idOf(request);
     const body = offlineSaleBody.parse(request.body);
     const ctx = contextOf(request);
-    const result = await service.submit(ctx, id, body);
+    const result = await service.submit(ctx, id, body, { accessLostAt: licenseLostAtOf(request) });
     if (result.saleId && !result.replayed) await mirror(request, ctx, result.saleId, 'espelhar');
     return successResponse({ result }, request.id);
   });
 
   app.get('/api/pos/v2/offline-sales', {
-    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
+    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, approval? (pendente | aprovada | contestada), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
     preValidation: accessFirst(view),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     return successResponse(await service.listOfflineSales(contextOf(request), {
-      ...(query.state ? { state: query.state } : {}), ...(query.limit ? { limit: query.limit } : {}), ...(query.cursor ? { cursor: query.cursor } : {}),
+      ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), ...(query.limit ? { limit: query.limit } : {}), ...(query.cursor ? { cursor: query.cursor } : {}),
     }), request.id);
   });
 
@@ -313,5 +322,23 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
     // Depois do COMMIT do estorno: a venda e a comissão espelhadas em Vendas caem agora (a repetição já resolvida é 409 e não chega aqui).
     if (offlineSale.resolution === 'estornada' && offlineSale.saleId) await mirror(request, ctx, offlineSale.saleId, 'cancelar');
     return successResponse({ offlineSale }, request.id);
+  });
+
+  app.post('/api/pos/v2/offline-sales/:id/approve', {
+    schema: doc('Aprova a venda sem internet que ficou abaixo da alçada', 'Corpo {}. Exige vendas: aprovar da empresa inteira, e outra pessoa que não quem vendeu (403 POS_OFFLINE_APPROVAL_OTHER_PERSON). Uma vez só; a venda não muda.', write),
+    preValidation: accessFirst(approveSale),
+  }, async (request) => {
+    const id = idOf(request);
+    approveBody.parse(request.body ?? {});
+    return successResponse({ offlineSale: await service.decideApproval(contextOf(request), id, { kind: 'aprovar' }) }, request.id);
+  });
+
+  app.post('/api/pos/v2/offline-sales/:id/contest', {
+    schema: doc('Contesta a venda sem internet que ficou abaixo da alçada', 'Corpo { reason (10–500) }. Exige vendas: aprovar da empresa inteira, e outra pessoa que não quem vendeu. Uma vez só; a venda não muda: fica o registro para o acerto.', write),
+    preValidation: accessFirst(approveSale),
+  }, async (request) => {
+    const id = idOf(request);
+    const body = contestBody.parse(request.body);
+    return successResponse({ offlineSale: await service.decideApproval(contextOf(request), id, { kind: 'contestar', reason: body.reason }) }, request.id);
   });
 }

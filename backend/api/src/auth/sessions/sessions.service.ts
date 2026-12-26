@@ -185,6 +185,43 @@ export class SessionsService implements SessionRepository {
     };
   }
 
+  /**
+   * Depois de uma mudança de senha já confirmada: grava a auditoria das sessões encerradas na transação e
+   * encerra as que nasceram enquanto ela corria. A senha já vale, então falha aqui vai para o log.
+   */
+  async completeUserRevocation(input: {
+    userId: string;
+    /** Só as sessões deste inquilino. */
+    tenantId?: string;
+    revoked: AuthSession[];
+    keepSessionId?: string;
+    reasonCode: string;
+  }): Promise<{ revokedCount: number }> {
+    const { userId, reasonCode } = input;
+    await this.recordAuditAfterCommit({
+      action: 'session_revoke_all_requested', status: 'success', userId, reasonCode,
+      ...(input.tenantId ? { tenantId: input.tenantId } : {}),
+      ...(input.keepSessionId ? { sessionId: input.keepSessionId } : {}),
+    });
+    for (const session of input.revoked) {
+      await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session, reasonCode });
+    }
+    let late = 0;
+    try {
+      const repository = await this.repository();
+      for (const session of await repository.listActiveSessionsByUser(userId, input.tenantId)) {
+        if (session.id === input.keepSessionId || (input.tenantId && session.tenantId !== input.tenantId)) continue;
+        const ended = await repository.revokeSession({ sessionId: session.id });
+        if (!ended) continue;
+        late += 1;
+        await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session: ended, reasonCode });
+      }
+    } catch (error) {
+      this.logger.error({ userId, errorName: error instanceof Error ? error.name : typeof error }, 'segunda passada das sessões falhou depois da mudança de senha');
+    }
+    return { revokedCount: input.revoked.length + late };
+  }
+
   async revokeOtherUserSessions(input: RevokeOtherUserSessionsInput): Promise<RevokeAllUserSessionsResult> {
     const revokedAt = input.revokedAt ?? new Date().toISOString();
     const repository = await this.repository();
@@ -528,7 +565,7 @@ export class SessionsService implements SessionRepository {
    * authentication failed until someone restarted the process by hand — and the
    * container healthcheck would not have noticed either.
    */
-  private async repository(): Promise<SessionRepository> {
+  async repository(): Promise<SessionRepository> {
     if (this.resolvedRepository) {
       return this.resolvedRepository;
     }
@@ -554,6 +591,9 @@ export class SessionsService implements SessionRepository {
     status: Parameters<AuthSessionAuditRepository['record']>[0]['status'];
     session?: AuthSession;
     sessionId?: string;
+    /** Sem sessão: a pessoa e o inquilino do evento. */
+    userId?: string;
+    tenantId?: string;
     reasonCode?: string;
     audit?: {
       requestId?: string;
@@ -569,8 +609,8 @@ export class SessionsService implements SessionRepository {
     await this.audit.record({
       action: input.action,
       status: input.status,
-      ...(session?.userId ? { userId: session.userId } : {}),
-      ...(session?.tenantId ? { tenantId: session.tenantId } : {}),
+      ...(session?.userId ?? input.userId ? { userId: session?.userId ?? input.userId } : {}),
+      ...(session?.tenantId ?? input.tenantId ? { tenantId: session?.tenantId ?? input.tenantId } : {}),
       ...(session?.companyIds[0] ? { companyId: session.companyIds[0] } : {}),
       ...(session?.id ?? input.sessionId ? { sessionId: session?.id ?? input.sessionId } : {}),
       ...(session?.metadata.ipHash ? { ipHash: session.metadata.ipHash } : {}),

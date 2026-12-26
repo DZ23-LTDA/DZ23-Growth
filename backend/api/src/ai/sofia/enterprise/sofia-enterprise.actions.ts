@@ -4,6 +4,9 @@ import { AuditWriteError, auditHook } from '../../../audit-trail/audit-writer.js
 import { auditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
 import { searchCommercialContext } from '../../../commercial-context/commercial-context.js';
 import { listVisibleTitles } from '../../../finance/finance-read-backend.js';
+import { knowledgeArticleText } from '../memory/knowledge-article-text.js';
+import { requiredResources } from '../memory/sofia-memory-marks.js';
+import { collectChannelContext, isPublishedArticle, isStaffRoute } from './sofia-channel-context.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
@@ -12,6 +15,7 @@ import type { AuditedRecordWrites } from '../../../audit-trail/workspace-record-
 import type { AccessResource, EffectiveAccess } from '../../../access-control/access.types.js';
 import type { SofiaContextItem } from '../memory/sofia-memory.types.js';
 import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
+import type { ChannelContextEntry } from './sofia-channel-context.js';
 import type { WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../workspace-records/index.js';
 import type { AiMemoryModule } from '../../memory/index.js';
@@ -152,6 +156,8 @@ export type SofiaEnterpriseActionContextInput = {
   route: SofiaChannelRoute;
   intent: SofiaEnterpriseIntent;
   query: string;
+  /** Contato que o canal autenticou (número do aviso assinado); ausente: só o público. */
+  contactWaId?: string;
 };
 
 export type SofiaEnterpriseHandoffTaskInput = {
@@ -225,10 +231,44 @@ export class SofiaEnterpriseActionsService {
     if (!this.contextAccess) return new Set();
     try {
       const access = await this.contextAccess(route);
-      return access ? allowedSofiaMemoryModules(access) : new Set();
+      const allowed = access ? allowedSofiaMemoryModules(access) : new Set<AiMemoryModule>();
+      // SEG-13: sem pessoa logada, só o módulo onde fica a base de conhecimento.
+      return isStaffRoute(route) ? allowed : new Set([...allowed].filter((module) => module === 'support'));
     } catch {
       return new Set();
     }
+  }
+
+  /**
+   * SEG-13: item da memória como ele pode entrar no contexto, ou nada. O índice só acha; quem decide é o
+   * registro e o acesso de agora.
+   *
+   * Artigo da base: o texto de hoje, do banco (excluído não entra; no canal, só publicado). No canal, nada
+   * além de artigo: o que a Sofia aprendeu com um contato não vai para outro. Na equipe: conversa interna só
+   * volta para a própria pessoa, e toda conversa exige que o leitor veja, agora, as fontes que ela usou.
+   * Sem dono, sem marca ou sem como conferir (inclusive o que foi gravado antes das marcas): fora.
+   */
+  async currentMemoryItem(route: SofiaChannelRoute, item: SofiaContextItem): Promise<SofiaContextItem | undefined> {
+    try {
+      if (item.metadata?.origin === 'workspace-knowledge-base') return await this.currentArticle(route, item);
+      if (!isStaffRoute(route) || !this.contextAccess) return undefined;
+      const { audience, ownerActorId } = item.metadata ?? {};
+      if (audience !== 'customer' && !(audience === 'staff' && route.actorId && ownerActorId === route.actorId)) return undefined;
+      const resources = requiredResources(item.metadata);
+      const access = resources ? await this.contextAccess(route) : null;
+      if (!resources || !access) return undefined;
+      return resources.every((resource) => decideAccess(SOFIA_CONTEXT_ACTOR_ID, access, { resource: resource as AccessResource, action: 'view' }).allowed) ? item : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async currentArticle(route: SofiaChannelRoute, item: SofiaContextItem): Promise<SofiaContextItem | undefined> {
+    const id = item.metadata.articleId;
+    if (!this.workspaceRecords || !route.companyId || typeof id !== 'string') return undefined;
+    const article = await this.workspaceRecords.get({ tenantId: route.tenantId, companyId: route.companyId, resource: 'knowledge', id });
+    if (!article || !(isStaffRoute(route) || isPublishedArticle(article))) return undefined;
+    return { ...item, content: knowledgeArticleText(article), metadata: { origin: 'workspace-knowledge-base', articleId: id, requires: 'sofia' } };
   }
 
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {
@@ -244,6 +284,13 @@ export class SofiaEnterpriseActionsService {
     if (!access) return [];
 
     const query = input.query.trim();
+    if (!isStaffRoute(input.route)) {
+      const entries = await collectChannelContext({
+        route: { ...input.route, companyId: input.route.companyId }, intent: input.intent, query, access, actorId: SOFIA_CONTEXT_ACTOR_ID,
+        contactId: input.contactWaId, records: this.workspaceRecords, commercial: this.commercial,
+      });
+      return entries.slice(0, 6).map((entry) => toChannelContextItem(input.route, entry));
+    }
     const resources = resourcesByIntent[input.intent] ?? resourcesByIntent.unknown;
     const items: SofiaContextItem[] = [];
 
@@ -294,7 +341,8 @@ export class SofiaEnterpriseActionsService {
         });
 
         // F1-FIX3 item 7: só o que o acesso da Sofia pode ver (mesma decisão das telas).
-        const visible = result.items.filter((record) => decideAccess(SOFIA_CONTEXT_ACTOR_ID, access, workspaceAccessTarget(resource, record, 'view')).allowed);
+        // SEG-13: conversa ou tarefa que nasceu no chat interno de um colega não entra.
+        const visible = result.items.filter((record) => decideAccess(SOFIA_CONTEXT_ACTOR_ID, access, workspaceAccessTarget(resource, record, 'view')).allowed && !isColleagueChat(input.route, record));
         for (const record of visible.slice(0, maxWorkspaceRecords)) {
           items.push(toContextItem(input.route, resource, record));
         }
@@ -405,8 +453,10 @@ export class SofiaEnterpriseActionsService {
           sofiaMessageId: input.messageId,
           intent: 'sales',
           nextAction: 'review_and_follow_up',
-          customerSummary: redactText(input.messageText).slice(0, 500),
-          sofiaSummary: redactText(input.replyText).slice(0, 500),
+          // SEG-13: a tarefa é lida por quem vê tarefas; o texto da conversa interna fica com a própria pessoa.
+          ...(isStaffRoute(input.route)
+            ? { ...(input.route.actorId ? { requestedBy: input.route.actorId } : {}) }
+            : { customerSummary: redactText(input.messageText).slice(0, 500), sofiaSummary: redactText(input.replyText).slice(0, 500) }),
           createdByAgent: 'sofia',
         },
       });
@@ -546,6 +596,12 @@ export class SofiaEnterpriseActionsService {
   }
 }
 
+/** SEG-13: registro criado pelo chat interno de outra pessoa (o contato dele é quem conversou). */
+function isColleagueChat(route: SofiaChannelRoute, record: WorkspaceRecordData): boolean {
+  if (record.provider !== 'web_chat') return false;
+  return !route.actorId || typeof record.contactWaId !== 'string' || canonicalWhatsAppId(record.contactWaId) !== canonicalWhatsAppId(route.actorId);
+}
+
 /** F1-FIX6 item 7: nome do contato para o título; sem nome, nunca o número. */
 function contactLabel(contactName: string | undefined): string {
   const name = contactName?.trim();
@@ -597,8 +653,16 @@ function toCommercialContextItem(route: SofiaChannelRoute, item: CommercialConte
     metadata: {
       origin: 'commercial-domain',
       resource: item.kind,
+      requires: item.kind === 'opportunities' ? 'sales' : item.kind,
     },
   };
+}
+
+/** SEG-13: item do contexto de canal, no mesmo formato dos demais. */
+function toChannelContextItem(route: SofiaChannelRoute, entry: ChannelContextEntry): SofiaContextItem {
+  return entry.kind === 'workspace'
+    ? toContextItem(route, entry.resource, { ...entry.summary, id: entry.id } as WorkspaceRecordData)
+    : toCommercialContextItem(route, { kind: entry.kind, id: entry.id, label: String(entry.summary.label), summary: entry.summary });
 }
 
 /** F3-C4: parcela de título do razão no contexto (resumo, sem documento da pessoa nem dado bancário). */
@@ -622,6 +686,7 @@ function toFinanceContextItem(route: SofiaChannelRoute, row: TitleRow): SofiaCon
     metadata: {
       origin: 'finance-ledger',
       resource: 'fin_installments',
+      requires: row.direction === 'pagar' ? 'finance_payables' : 'finance_receivables',
     },
   };
 }
@@ -643,6 +708,9 @@ function toContextItem(route: SofiaChannelRoute, resource: WorkspaceRecordResour
     metadata: {
       origin: 'workspace-records',
       resource,
+      requires: workspaceAccessTarget(resource, record, 'view').resource,
+      // Conversa e tarefa aberta pela Sofia trazem o texto que o cliente escreveu.
+      ...(resource === 'whatsapp' || (resource === 'tasks' && record.createdByAgent === 'sofia') ? { customerText: true } : {}),
     },
   };
 }

@@ -13452,6 +13452,157 @@
         }
       }
     },
+    "/api/auth/second-factor-requests": {
+      "post": {
+        "summary": "Pede a revisão do segundo fator que a pessoa não reconhece",
+        "tags": [
+          "auth"
+        ],
+        "description": "Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "challengeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "resetToken": {
+                    "type": "string",
+                    "minLength": 24,
+                    "maxLength": 512
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "challengeId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "resetToken"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accepted"
+                      ],
+                      "properties": {
+                        "accepted": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou a verificação ou o link não vale mais.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou a verificação ou o link não vale mais.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitos pedidos, ou o último foi recusado há menos de 24 horas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitos pedidos, ou o último foi recusado há menos de 24 horas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/billing/plans": {
       "get": {
         "summary": "Read /api/billing/plans",
@@ -13593,6 +13744,29 @@
     "/api/billing/checkout/public-session": {
       "post": {
         "summary": "Submit to /api/billing/checkout/public-session",
+        "tags": [
+          "billing"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/billing/checkout/trial-verification": {
+      "post": {
+        "summary": "Submit to /api/billing/checkout/trial-verification",
         "tags": [
           "billing"
         ],
@@ -17165,6 +17339,374 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/platform/second-factor-requests": {
+      "get": {
+        "summary": "Lista os pedidos de revisão do segundo fator que ainda valem",
+        "tags": [
+          "platform"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "userId",
+                          "origin",
+                          "createdAt",
+                          "email",
+                          "phone",
+                          "name",
+                          "emailVerified",
+                          "companies"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "userId": {
+                            "type": "string"
+                          },
+                          "origin": {
+                            "type": "string",
+                            "enum": [
+                              "login",
+                              "password_reset"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "phone": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "emailVerified": {
+                            "type": "boolean"
+                          },
+                          "companies": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/platform/second-factor-requests/{id}/resolve": {
+      "post": {
+        "summary": "Recusa ou libera um pedido de revisão do segundo fator",
+        "tags": [
+          "platform"
+        ],
+        "description": "Liberar desliga o segundo fator e aposenta a senha, as chaves de acesso, as chaves de API e as sessões da pessoa.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision",
+                  "reason"
+                ],
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "release",
+                      "refuse"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 500,
+                    "description": "Motivo escrito, sem e-mail, telefone, documento ou código."
+                  },
+                  "identityCheck": {
+                    "type": "string",
+                    "enum": [
+                      "phone_call",
+                      "video_call",
+                      "in_person"
+                    ],
+                    "description": "Como quem pediu foi conferido. Obrigatório para liberar."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "resolved"
+                      ],
+                      "properties": {
+                        "resolved": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Decisão, motivo ou conferência ausente ou inválida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Decisão, motivo ou conferência ausente ou inválida.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master, e nunca sobre o próprio pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master, e nunca sobre o próprio pedido.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Pedido já resolvido, cancelado, vencido, ou anterior à verificação atual.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido já resolvido, cancelado, vencido, ou anterior à verificação atual.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitos pedidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitos pedidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -215283,7 +215825,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -215702,7 +216245,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -216163,7 +216707,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -216581,7 +217126,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -216999,7 +217545,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -217417,7 +217964,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -217847,7 +218395,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -218321,7 +218870,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -218751,7 +219301,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_DISCOUNT_APPROVAL_REQUIRED"
                           ]
                         },
                         "message": {
@@ -219191,11 +219742,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -219226,7 +219777,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -219346,6 +219898,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -219644,11 +220197,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -219679,7 +220232,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -219799,6 +220353,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -220066,11 +220621,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -220101,7 +220656,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -220221,6 +220777,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -220544,11 +221101,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -220579,7 +221136,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -220699,6 +221257,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -220867,7 +221426,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.",
+        "description": "Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, approval, reason? }. Abaixo da alçada de desconto da empresa a venda entra com approval { state: pendente, diffCents }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.",
         "parameters": [
           {
             "schema": {
@@ -221022,11 +221581,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -221057,7 +221616,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -221177,6 +221737,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -221345,7 +221906,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Query state?, limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. \"Só os seus\": só dos turnos que a pessoa abriu. Exige caixa: ver.",
+        "description": "Query state?, approval? (pendente | aprovada | contestada), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. \"Só os seus\": só dos turnos que a pessoa abriu. Exige caixa: ver.",
         "security": [
           {
             "bearerAuth": []
@@ -221477,11 +222038,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -221512,7 +222073,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -221632,6 +222194,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -221887,11 +222450,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -221922,7 +222485,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -222042,6 +222606,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -222309,11 +222874,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -222344,7 +222909,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -222464,6 +223030,7 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -222787,11 +223354,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
                   "type": "object",
                   "required": [
                     "success",
@@ -222822,7 +223389,8 @@
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "MODULE_DISABLED"
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
                           ]
                         },
                         "message": {
@@ -222942,6 +223510,967 @@
                             "POS_DEVICE_TERMINAL_MISMATCH",
                             "POS_DEVICE_QUEUE_NOT_EMPTY",
                             "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
+                            "POS_OFFLINE_PREVIEW_STALE",
+                            "POS_OFFLINE_PRODUCT_STILL_MISSING",
+                            "POS_TERMINAL_INACTIVE",
+                            "POS_OFFLINE_CONCURRENT_UPDATE",
+                            "POS_SALE_CONCURRENT_UPDATE",
+                            "POS_FINALIZE_IN_PROGRESS",
+                            "POS_SALE_PREVIEW_STALE",
+                            "INVENTORY_INSUFFICIENT_STOCK",
+                            "INVENTORY_CONCURRENT_UPDATE",
+                            "SALE_LOCKED_BY_FISCAL_DOCUMENT",
+                            "POS_SHIFT_REQUIRED",
+                            "POS_CASH_INSUFFICIENT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra (formato da venda offline, motivo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra (formato da venda offline, motivo)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_OFFLINE_INVALID",
+                            "POS_OFFLINE_REASON_REQUIRED",
+                            "POS_SALE_CANCEL_REASON_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos/v2/offline-sales/{id}/approve": {
+      "post": {
+        "summary": "Aprova a venda sem internet que ficou abaixo da alçada",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Corpo {}. Exige vendas: aprovar da empresa inteira, e outra pessoa que não quem vendeu (403 POS_OFFLINE_APPROVAL_OTHER_PERSON). Uma vez só; a venda não muda.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gravado (ou o mesmo de antes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gravado (ou o mesmo de antes)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Aparelho registrado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Aparelho registrado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Aparelho, venda offline ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Aparelho, venda offline ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_DEVICE_NOT_REGISTERED",
+                            "POS_OFFLINE_SALE_NOT_FOUND",
+                            "POS_TERMINAL_NOT_FOUND",
+                            "POS_SALE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito: venda offline desligada, aparelho de outro terminal ou com fila, prévia velha, sem saldo para baixar agora, gravação ao mesmo tempo (o aparelho tenta de novo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito: venda offline desligada, aparelho de outro terminal ou com fila, prévia velha, sem saldo para baixar agora, gravação ao mesmo tempo (o aparelho tenta de novo)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_OFFLINE_DISABLED",
+                            "POS_DEVICE_DEACTIVATED",
+                            "POS_DEVICE_TERMINAL_MISMATCH",
+                            "POS_DEVICE_QUEUE_NOT_EMPTY",
+                            "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
+                            "POS_OFFLINE_PREVIEW_STALE",
+                            "POS_OFFLINE_PRODUCT_STILL_MISSING",
+                            "POS_TERMINAL_INACTIVE",
+                            "POS_OFFLINE_CONCURRENT_UPDATE",
+                            "POS_SALE_CONCURRENT_UPDATE",
+                            "POS_FINALIZE_IN_PROGRESS",
+                            "POS_SALE_PREVIEW_STALE",
+                            "INVENTORY_INSUFFICIENT_STOCK",
+                            "INVENTORY_CONCURRENT_UPDATE",
+                            "SALE_LOCKED_BY_FISCAL_DOCUMENT",
+                            "POS_SHIFT_REQUIRED",
+                            "POS_CASH_INSUFFICIENT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra (formato da venda offline, motivo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra (formato da venda offline, motivo)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_OFFLINE_INVALID",
+                            "POS_OFFLINE_REASON_REQUIRED",
+                            "POS_SALE_CANCEL_REASON_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos/v2/offline-sales/{id}/contest": {
+      "post": {
+        "summary": "Contesta a venda sem internet que ficou abaixo da alçada",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Corpo { reason (10–500) }. Exige vendas: aprovar da empresa inteira, e outra pessoa que não quem vendeu. Uma vez só; a venda não muda: fica o registro para o acerto.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gravado (ou o mesmo de antes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Gravado (ou o mesmo de antes)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Aparelho registrado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Aparelho registrado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED; venda do turno de outra pessoa ou desativar sem a empresa inteira: ACCESS_OWN_ONLY), quem vendeu tentou aprovar a própria venda ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED",
+                            "POS_OFFLINE_APPROVAL_OTHER_PERSON"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Aparelho, venda offline ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Aparelho, venda offline ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_DEVICE_NOT_REGISTERED",
+                            "POS_OFFLINE_SALE_NOT_FOUND",
+                            "POS_TERMINAL_NOT_FOUND",
+                            "POS_SALE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito: venda offline desligada, aparelho de outro terminal ou com fila, prévia velha, sem saldo para baixar agora, gravação ao mesmo tempo (o aparelho tenta de novo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito: venda offline desligada, aparelho de outro terminal ou com fila, prévia velha, sem saldo para baixar agora, gravação ao mesmo tempo (o aparelho tenta de novo)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_OFFLINE_DISABLED",
+                            "POS_DEVICE_DEACTIVATED",
+                            "POS_DEVICE_TERMINAL_MISMATCH",
+                            "POS_DEVICE_QUEUE_NOT_EMPTY",
+                            "POS_OFFLINE_SALE_NOT_PENDING",
+                            "POS_OFFLINE_APPROVAL_NOT_PENDING",
                             "POS_OFFLINE_PREVIEW_STALE",
                             "POS_OFFLINE_PRODUCT_STILL_MISSING",
                             "POS_TERMINAL_INACTIVE",
@@ -223110,7 +224639,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque ou recusada, ainda sem resolver. \"Só os seus\": só os turnos que a pessoa abriu e as vendas offline do turno dela.",
+        "description": "Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque ou recusada, ainda sem resolver. Para quem pode aprovar vendas, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação. \"Só os seus\": só os turnos que a pessoa abriu e as vendas offline do turno dela.",
         "security": [
           {
             "bearerAuth": []
@@ -223226,6 +224755,19 @@
                           }
                         },
                         "offlinePending": {
+                          "type": "object",
+                          "required": [
+                            "count"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        },
+                        "offlineApprovals": {
                           "type": "object",
                           "required": [
                             "count"
@@ -245844,11 +247386,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -245873,6 +247415,7 @@
                           "type": "string",
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
+                            "PRIVACY_ERASE_PENDING",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
                             "PARTY_HAS_OPEN_FINANCE",
@@ -246436,11 +247979,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -246465,6 +248008,7 @@
                           "type": "string",
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
+                            "PRIVACY_ERASE_PENDING",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
                             "PARTY_HAS_OPEN_FINANCE",
@@ -246829,11 +248373,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -246858,6 +248402,7 @@
                           "type": "string",
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
+                            "PRIVACY_ERASE_PENDING",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
                             "PARTY_HAS_OPEN_FINANCE",
@@ -247226,7 +248771,7 @@
           "privacy",
           "parties"
         ],
-        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Exige privacy_requests.approve e ver a pessoa.",
+        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Exige privacy_requests.approve e ver a pessoa.",
         "requestBody": {
           "required": true,
           "content": {
@@ -247493,11 +249038,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -247522,6 +249067,7 @@
                           "type": "string",
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
+                            "PRIVACY_ERASE_PENDING",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
                             "PARTY_HAS_OPEN_FINANCE",

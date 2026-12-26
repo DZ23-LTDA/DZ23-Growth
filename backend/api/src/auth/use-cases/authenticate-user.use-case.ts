@@ -1,5 +1,6 @@
 import { createTenantContext } from '../../tenant/index.js';
 import { normalizeUserEmail } from '../../users/index.js';
+import { passwordMark } from '../credentials/credential-mark.js';
 import { loginInputSchema } from '../login/index.js';
 import { DefaultLoginPolicy } from '../policies/index.js';
 
@@ -97,6 +98,7 @@ export class AuthenticateUserUseCase {
     const userValidation = await this.dependencies.users.validateUserActive({ email });
     if (!userValidation.valid) {
       const code = userValidation.code === 'USER_NOT_FOUND' ? 'LOGIN_USER_NOT_FOUND' : 'LOGIN_USER_INACTIVE';
+      await this.spendPasswordCheck(input.password);
       await this.record(email, scope, 'failed', code, true);
       return failure(code, code === 'LOGIN_USER_NOT_FOUND' ? 'User was not found.' : 'User is not active.');
     }
@@ -112,6 +114,7 @@ export class AuthenticateUserUseCase {
       return failure(userDecision.code, userDecision.message);
     }
 
+    let verifiedPasswordVersion: number | undefined;
     if (this.dependencies.credentials && this.dependencies.passwordVerifier) {
       const credentialResult = await this.dependencies.credentials.verifyPassword({
         userId: userValidation.context.userId,
@@ -121,10 +124,12 @@ export class AuthenticateUserUseCase {
 
       if (!credentialResult.valid) {
         const code = loginCredentialFailureCode(credentialResult.code);
+        if (code === 'LOGIN_CREDENTIAL_NOT_FOUND' || code === 'LOGIN_CREDENTIAL_INACTIVE') await this.spendPasswordCheck(input.password);
         await this.record(email, scope, 'failed', code, true);
 
         return failure(code, credentialFailureMessage(code));
       }
+      verifiedPasswordVersion = credentialResult.credential.passwordVersion;
     } else if (this.dependencies.passwordVerifier && input.passwordHash) {
       const passwordResult = await this.dependencies.passwordVerifier.verifyPassword({
         password: input.password,
@@ -207,6 +212,7 @@ export class AuthenticateUserUseCase {
       allowedBusinessUnitIds: [...(membership.context.allowedBusinessUnitIds ?? [])],
       role: tokenRole,
       allowedRoles: tokenAllowedRoles,
+      ...(verifiedPasswordVersion === undefined ? {} : { credential: passwordMark(verifiedPasswordVersion, 'active') }),
       metadata: executionContext.sessionMetadata ?? {},
     };
     const loginUser = {
@@ -240,6 +246,16 @@ export class AuthenticateUserUseCase {
           reason: 'TOKENS_NOT_IMPLEMENTED' as const,
         };
 
+    // A senha conferida pode ter sido trocada enquanto a sessão nascia: nesse caso a sessão não vale.
+    if (session.issued && this.dependencies.credentials && verifiedPasswordVersion !== undefined) {
+      const current = await this.dependencies.credentials.getByUserId(userValidation.context.userId);
+      if (current?.status !== 'active' || current.passwordVersion !== verifiedPasswordVersion) {
+        await this.dependencies.sessionRepository?.revokeSession({ sessionId: session.sessionId });
+        await this.record(email, scope, 'failed', 'LOGIN_PASSWORD_INVALID', true);
+        return failure('LOGIN_PASSWORD_INVALID', 'Password is invalid.');
+      }
+    }
+
     // Só aqui o login está provado: credencial válida, usuário ativo e
     // membership resolvido. Falha de analytics não pode impedir o retorno.
     this.dependencies.analytics?.capture({
@@ -261,6 +277,11 @@ export class AuthenticateUserUseCase {
       membership: loginMembership,
       session,
     };
+  }
+
+  /** Sem senha para conferir, gasta o mesmo cálculo: a demora da resposta não distingue os casos. */
+  private async spendPasswordCheck(password: string): Promise<void> {
+    await this.dependencies.passwordVerifier?.hashPassword(password);
   }
 
   private async record(

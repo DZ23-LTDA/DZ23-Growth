@@ -22,9 +22,10 @@ export const OPENED_AT = '2026-12-14T11:00:00.000Z';
 export const NOW = '2026-12-14T13:00:00.000Z';
 
 export function fakeOfflineSync(options: {
-  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; closedAt?: string | null;
+  enabled?: boolean; stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; closedAt?: string | null; maxDiscountBp?: number;
 } = {}) {
-  const saleOptions: { stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string } = {
+  const saleOptions: { stockError?: Error; shiftUnderLock?: Partial<SaleV2ShiftRow>; shiftOwner?: string; maxDiscountBp?: number } = {
+    ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }),
     ...(options.stockError ? { stockError: options.stockError } : {}),
     ...(options.shiftUnderLock ? { shiftUnderLock: options.shiftUnderLock } : {}),
     ...(options.shiftOwner ? { shiftOwner: options.shiftOwner } : {}),
@@ -87,7 +88,7 @@ export function fakeOfflineSync(options: {
         id: randomUUID(), deviceId: input.deviceId.toLowerCase(), clientSaleId: input.clientSaleId.toLowerCase(), terminalId: input.terminalId, shiftId: input.shiftId,
         saleId: input.saleId, fingerprint: input.fingerprint, soldAt: input.soldAt, receivedAt: NOW, state: input.state, reasonCode: input.reasonCode,
         reasonMessage: input.reasonMessage, conflicts: input.conflicts, lateSync: input.lateSync, payload: input.payload, resolvedAt: null, resolvedBy: null,
-        resolution: null, createdBy: input.actorId, shiftOwnerId: input.shiftOwnerId,
+        resolution: null, approval: input.approval, operatorName: 'Caixa 1', createdBy: input.actorId, shiftOwnerId: input.shiftOwnerId,
       };
       offline.set(row.id, row);
       log.push(`insertOffline:${row.state}`);
@@ -100,11 +101,18 @@ export function fakeOfflineSync(options: {
       log.push(`resolve:${input.resolution}`);
       return true;
     },
+    decideApproval: async (_tx, _scope, id, input) => {
+      const row = offline.get(id);
+      if (row?.approval?.state !== 'pendente') return false;
+      offline.set(id, { ...row, approval: { ...row.approval, state: input.state, reason: input.reason, decidedAt: NOW, decidedBy: input.actorId } });
+      return true;
+    },
     listOfflineSales: async (_tx, _scope, query) => [...offline.values()]
-      .filter((row) => (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId))
+      .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId))
       .sort((left, right) => (left.receivedAt === right.receivedAt ? (left.id < right.id ? 1 : -1) : left.receivedAt < right.receivedAt ? 1 : -1))
       .slice(0, query.limit),
     shiftWindow: async () => ({ ...window }),
+    countReceivedSince: async (_tx, _scope, deviceId, since) => [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since).length,
     setSoldAt: async (_tx, _scope, saleId, at) => { soldAt.set(saleId, at); log.push('setSoldAt'); },
     insertLateSyncEvent: async (_tx, _scope, input) => { events.push(input); log.push('event:venda_apos_fechamento'); },
     markItemsStocked: async (_tx, _scope, saleId) => { stocked.push(saleId); log.push('markItemsStocked'); },

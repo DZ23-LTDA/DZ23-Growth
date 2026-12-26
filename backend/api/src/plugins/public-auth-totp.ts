@@ -4,7 +4,9 @@ import {
   handlePublicAuthTotpDisable,
   handlePublicAuthTotpSetup,
   handlePublicAuthTotpStatus,
+  handlePublicSecondFactorRequest,
 } from '../routes/auth/index.js';
+import { secondFactorRequestSchema } from './second-factor-request.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -40,4 +42,5 @@ export async function registerPublicAuthTotpRoutes(
   app.post('/api/auth/totp/confirm', strict, async (request) => handlePublicAuthTotpConfirm(request, app));
   app.post('/api/auth/totp/disable', strict, async (request) => handlePublicAuthTotpDisable(request, app));
   app.post('/api/auth/login/totp', login, async (request, reply) => handlePublicAuthLoginTotp(request, app, reply));
+  app.post('/api/auth/second-factor-requests', { ...strict, schema: secondFactorRequestSchema }, async (request) => handlePublicSecondFactorRequest(request, app));
 }

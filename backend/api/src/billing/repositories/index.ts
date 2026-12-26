@@ -11,6 +11,7 @@ export type {
   SubscriptionTombstone,
   SubscriptionStatusUpdate,
   UsageConsumptionInput,
+  GroupUsageInput,
   UsageConsumptionResult,
   UsageCounterKey,
   WebhookEventClaim,

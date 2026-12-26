@@ -385,7 +385,7 @@ Cada item traz **decisão**, **motivo**, **alternativa rejeitada** e **como test
 
   | Conflito na sincronização | Decisão | Estado no servidor | Baixa de estoque | Quem resolve |
   |---|---|---|---|---|
-  | Preço cobrado ≠ preço do catálogo no recebimento | vale o **cobrado** (a venda aconteceu); `pos_sale_items.price_divergence_cents = catálogo − cobrado` (com sinal, por unidade); conflito `preco` | `aceita` | sim | gerente vê no relatório; nada a fazer |
+  | Preço cobrado ≠ preço do catálogo no recebimento | vale o **cobrado** (a venda aconteceu); `pos_sale_items.price_divergence_cents = catálogo − cobrado` (com sinal, por unidade); conflito `preco`. Abaixo do limite de desconto da empresa, entra marcada "precisa de aprovação do gerente" (alçada, abaixo) | `aceita` | sim | dentro do limite: gerente vê no relatório; abaixo: outra pessoa com `sales.approve` aprova ou contesta |
   | Sem saldo disponível em algum item | venda **concluída com pendência de estoque**: nada é baixado, nada fica negativo; **todos** os itens da venda ficam `stock_pending = true` (uma chamada ao razão, um efeito, tudo ou nada); conflito `estoque` com os produtos que faltaram | `pendencia_estoque` | não (até resolver) | `pos.edit`: "baixar agora" quando o saldo chegar (custo médio do momento da baixa, registrado); `pos.delete`: estornar a venda (prévia + hash) |
   | Item fora do catálogo (excluído/inativo) | entra com o nome e o preço gravados no aparelho, conflito `catalogo_ausente`, sem baixa | `pendencia_estoque` | não | como acima (reativar o produto ou estornar) |
   | Turno da venda fechado | não acontece pela guarda (§2.9); se aconteceu por fechamento **forçado**, a venda entra no turno original com `late_sync = true`, evento `venda_apos_fechamento` com o esperado recalculado por forma; o fechamento gravado **não muda** | `aceita` (ou `pendencia_estoque`) | conforme o saldo | quem tem `pos.approve` decide reabrir e fechar de novo; nenhuma rotina altera o fechamento sozinha |
@@ -400,6 +400,12 @@ Cada item traz **decisão**, **motivo**, **alternativa rejeitada** e **como test
     T7 gravando a venda com `stock_pending`. A pendência fica no documento do PDV, fora do razão (ADR-0007 §2.11). Venda **online** sem saldo continua `409
     INVENTORY_INSUFFICIENT_STOCK` (decisão 5): só a venda offline pode virar pendência, porque já aconteceu.
   - "Recusada" **nunca** é descartada: o corpo fica em `pos_offline_sales.payload` e aparece em "Pendências do caixa".
+  - **Alçada (SEG-13).** A venda não se perde nem se recusa por preço, mas o servidor confere, item a item, o preço cobrado com o
+    catálogo e com o limite de desconto da empresa. Item abaixo do limite (ou fora do catálogo, quando há limite) → `approval_state =
+    'pendente'` com a diferença em centavos; o que saiu acima do catálogo não compensa. A lista mostra quem vendeu e o aparelho; o sino
+    avisa quem tem `sales.approve`. Aprovar ou contestar (com motivo) exige essa permissão e **outra pessoa**, uma vez só, também no
+    banco; fica na trilha. Contestar registra: não estorna a venda nem mexe no caixa ou no estoque. Quem já pode aprovar e vendeu no
+    próprio turno não gera pendência, como no caixa com internet.
 - **Motivo.** Plano §18.18 ("autoridade do servidor", "resolução de conflitos por domínio"); §4.1 item 14; risco 4;
   REQ-F5-064; ADR-0007 (nunca negativo).
 - **Alternativa rejeitada.** Recusar a venda sem saldo (a mercadoria já saiu; a venda sumiria); baixar e deixar negativo
@@ -551,7 +557,7 @@ antes de qualquer leitura que revele existência.
 | Sem criptografia do IndexedDB (§2.7) | Médio: aparelho roubado expõe catálogo e fila da empresa (sem cartão, sem senha). Mitigação: "sair" apaga catálogo e estado; a fila é curta (≤ 500/24 h). |
 | Offline só dinheiro e Pix, sem desconto manual (§2.7) | Baixo: loja que vende fiado sem internet espera a conexão; a dona pode ampliar depois. |
 | Pendência de estoque "tudo ou nada" por venda (§2.8) | Médio: enquanto a pendência não é resolvida, os outros itens da venda aparecem com saldo maior do que o real (a pendência mostra quais itens); "baixar agora" pode falhar de novo se outro item acabar no meio tempo. |
-| Preço cobrado vence o catálogo (§2.8) | Baixo: venda com preço velho passa; a divergência fica visível para o gerente. |
+| Preço cobrado vence o catálogo (§2.8) | Baixo: venda com preço velho passa; abaixo do limite de desconto ela espera a aprovação de outra pessoa (SEG-13), e a loja que muda preço com o caixa sem internet tem mais itens a conferir. |
 | Aparelho sem heartbeat há mais de 5 min bloqueia o fechamento (§2.9) | Médio: fechamento travado quando o tablet foi desligado sem enviar; o gerente força com motivo (registrado). |
 | NFC-e emitida depois da sincronização, nunca retroativa (§2.11) | **Alto se a regra fiscal não permitir** a emissão posterior fora de contingência: risco fiscal da empresa que ligar a venda offline — por isso ela nasce desligada e depende da PEND-81. |
 
@@ -654,3 +660,6 @@ nenhuma bloqueia a F5 em simulação.
     tela arredondou para cima (T > S) e o pago não passa de T; dinheiro a mais (sem empate, ou acima da tela) volta ao **texto do
     troco** ("no caixa antigo o troco não é lançado"). `fitLegacyPayments` tem saída única: a forma que zera sai da lista também
     no ramo de 1 centavo abaixo.
+- **25/12 — SEG-13 (alçada na venda sem internet).** O servidor passou a consultar o limite de desconto na sincronização: a venda abaixo
+  dele entra e espera a decisão de outra pessoa com `sales.approve` (§2.8). Migração 20261229000210. A venda offline continua
+  desligada por padrão.

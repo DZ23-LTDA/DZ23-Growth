@@ -137,6 +137,7 @@ export type {
   SofiaForgetPermission,
   SofiaForgetPolicyCode,
   SofiaForgetPolicyResult,
+  SofiaForgetExecutor,
   SofiaForgetRequest,
   SofiaForgetResult,
   SofiaForgetScope,

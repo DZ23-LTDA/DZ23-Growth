@@ -116,5 +116,7 @@ function isCriticalEvent(event: AuthSessionAuditEvent): boolean {
     || event.action === 'session_revoked'
     || event.action === 'session_revoke_all_requested'
     || event.action === 'passkey_authentication_failed'
-    || event.action === 'passkey_removed';
+    || event.action === 'passkey_removed'
+    || event.action === 'credential_removed'
+    || event.action === 'second_factor_request';
 }

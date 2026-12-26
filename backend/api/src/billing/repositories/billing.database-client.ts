@@ -14,6 +14,7 @@ import {
 import { UsageLockGate } from './usage-lock-gate.js';
 import { MARKER_CREATING_STATUSES, RESTRICTION } from '../subscription-marker.js';
 import { selectLicenseSubscription } from '../licenses/subscription-selection.js';
+import { paymentReversedAt } from '../payment-movements.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type {
@@ -24,6 +25,7 @@ import type {
   LicenseValidationInput,
   PlanFeature,
 } from '../billing.types.js';
+import type { PaymentMovement } from '../payment-movements.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -37,6 +39,7 @@ import type {
   SubscriptionStatusUpdate,
   SubscriptionTombstone,
   UsageConsumptionInput,
+  GroupUsageInput,
   UsageConsumptionResult,
   UsageCounterKey,
   WebhookEventClaim,
@@ -321,8 +324,8 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
   }
 
   async getActiveSubscription(input: LicenseValidationInput): Promise<BillingSubscription | undefined> {
-    const rows = await this.database.withTenantScope(input, async (transaction) => (
-      this.client(transaction).select()
+    const { rows, movements } = await this.database.withTenantScope(input, async (transaction) => {
+      const found = await (this.client(transaction).select()
         .from(subscriptions)
         .where(and(
           eq(subscriptions.tenantId, input.tenantId),
@@ -330,11 +333,63 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
           isNull(subscriptions.deletedAt),
         ))
         .orderBy(desc(subscriptions.createdAt))
-        .execute() as Promise<SubscriptionRow[]>
-    ));
+        .execute() as Promise<SubscriptionRow[]>);
+      if (!found.some((row) => row.stripeSubscriptionId)) return { rows: found, movements: [] as PaymentMovement[] };
+      // A RLS da tabela só mostra os movimentos das assinaturas desta empresa.
+      const recorded = await transaction.execute(sql`SELECT * FROM public.billing_payment_movements`);
+      return { rows: found, movements: recorded.rows.map((row) => paymentMovementFromRow(row as PaymentMovementRow)) };
+    });
 
     // F0-G (B4): vale a que concede acesso agora (a mais recente entre elas), não só a mais recente.
-    return selectLicenseSubscription(rows.map(subscriptionFromRow), input.now);
+    return selectLicenseSubscription(rows.map((row) => {
+      const subscription = subscriptionFromRow(row);
+      const reversedAt = paymentReversedAt(movements.filter((item) => item.stripeSubscriptionId === subscription.stripeSubscriptionId));
+      return reversedAt ? { ...subscription, paymentReversedAt: reversedAt } : subscription;
+    }), input.now);
+  }
+
+  /** Numa instrução só; a regra de substituição é a de movementReplaces. */
+  async recordPaymentMovement(movement: PaymentMovement): Promise<void> {
+    await this.withTombstoneKey(movement.stripeSubscriptionId, (transaction) => transaction.execute(sql`
+      INSERT INTO public.billing_payment_movements AS movement
+        (kind, reference, stripe_subscription_id, blocks, amount_cents, charge_amount_cents, invoice_id, period_end,
+          billing_reason, occurred_at, stripe_event_id)
+      VALUES (${movement.kind}, ${movement.reference}, ${movement.stripeSubscriptionId}, ${movement.blocks},
+        ${movement.amountCents}::bigint, ${movement.chargeAmountCents}::bigint, ${movement.invoiceId ?? null},
+        ${movement.periodEnd ?? null}::timestamptz, ${movement.billingReason ?? null}, ${movement.occurredAt}::timestamptz,
+        ${movement.stripeEventId})
+      ON CONFLICT (kind, reference) DO UPDATE
+        SET blocks = EXCLUDED.blocks, amount_cents = EXCLUDED.amount_cents, charge_amount_cents = EXCLUDED.charge_amount_cents,
+            invoice_id = EXCLUDED.invoice_id, period_end = EXCLUDED.period_end, billing_reason = EXCLUDED.billing_reason,
+            occurred_at = EXCLUDED.occurred_at, stripe_event_id = EXCLUDED.stripe_event_id, updated_at = now()
+        WHERE movement.occurred_at < EXCLUDED.occurred_at
+          OR (movement.occurred_at = EXCLUDED.occurred_at
+            AND (EXCLUDED.blocks AND NOT movement.blocks
+              OR EXCLUDED.blocks = movement.blocks AND EXCLUDED.amount_cents >= movement.amount_cents))
+    `));
+  }
+
+  async listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]> {
+    const result = await this.withTombstoneKey(stripeSubscriptionId, (transaction) => transaction.execute(sql`
+      SELECT * FROM public.billing_payment_movements WHERE stripe_subscription_id = ${stripeSubscriptionId}
+    `));
+    return result.rows.map((row) => paymentMovementFromRow(row as PaymentMovementRow));
+  }
+
+  /** Só os ids das empresas do grupo com assinatura (a função confere o inquilino da transação). */
+  async listSubscribedCompanyIds(input: { tenantId: string; companyId: string }): Promise<string[]> {
+    const result = await this.database.withTenantScope(input, (transaction) => transaction.execute(sql`
+      SELECT company_id FROM public.billing_subscribed_company_ids()
+    `));
+    return result.rows.map((row) => String((row as { company_id: string }).company_id));
+  }
+
+  /** A função só conta empresas do inquilino da transação e devolve só o número (a RLS mostra uma empresa por vez). */
+  async groupUsage(input: GroupUsageInput): Promise<number> {
+    const result = await this.database.withTenantScope({ tenantId: input.tenantId, companyId: input.companyId }, (transaction) => transaction.execute(sql`
+      SELECT public.billing_group_usage(${input.payerCompanyId}, ${input.kind}, ${`{${input.exemptRoles.join(',')}}`}::text[]) AS used
+    `));
+    return Number((result.rows[0] as { used: number | string }).used);
   }
 
   /**
@@ -1161,6 +1216,36 @@ function subscriptionFromRow(row: SubscriptionRow): BillingSubscription {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...(row.deletedAt ? { deletedAt: row.deletedAt.toISOString() } : {}),
+  };
+}
+
+type PaymentMovementRow = {
+  kind: PaymentMovement['kind'];
+  reference: string;
+  stripe_subscription_id: string;
+  blocks: boolean;
+  amount_cents: string | number;
+  charge_amount_cents: string | number;
+  invoice_id: string | null;
+  period_end: Date | string | null;
+  billing_reason: string | null;
+  occurred_at: Date | string;
+  stripe_event_id: string;
+};
+
+function paymentMovementFromRow(row: PaymentMovementRow): PaymentMovement {
+  return {
+    kind: row.kind,
+    reference: row.reference,
+    stripeSubscriptionId: row.stripe_subscription_id,
+    blocks: row.blocks,
+    amountCents: Number(row.amount_cents),
+    chargeAmountCents: Number(row.charge_amount_cents),
+    ...(row.invoice_id ? { invoiceId: row.invoice_id } : {}),
+    ...(row.period_end ? { periodEnd: new Date(row.period_end).toISOString() } : {}),
+    ...(row.billing_reason ? { billingReason: row.billing_reason } : {}),
+    occurredAt: new Date(row.occurred_at).toISOString(),
+    stripeEventId: row.stripe_event_id,
   };
 }
 

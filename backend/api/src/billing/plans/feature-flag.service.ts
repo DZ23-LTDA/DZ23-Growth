@@ -110,6 +110,14 @@ export class FeatureFlagService {
       };
     }
 
+    return this.checkLicensedFeature(input, featureKey, license);
+  }
+
+  private async checkLicensedFeature(
+    input: FeatureCheckInput,
+    featureKey: string,
+    license: LicenseValidationResult,
+  ): Promise<FeatureCheckResult> {
     const override = await this.findOverride(input.tenantId, input.companyId, featureKey);
     if (override) {
       const result = {
@@ -154,6 +162,20 @@ export class FeatureFlagService {
       throw new BillingFeatureError(result.reasonCode, 'Billing feature is not available for this license.', 403);
     }
     return result;
+  }
+
+  /**
+   * Módulo usado por uma rota HTTP. Ali a licença já foi conferida: gravação sem ela para em plugins/license-gate.ts, e a
+   * leitura e as exceções daquela lista continuam sem ela (DEC-65). Aqui só se decide se o recurso está desligado para a
+   * empresa. Empresa adicional usa o plano do grupo (DEC-67). Fora de rota HTTP (robô, agenda), use requireFeature.
+   */
+  async requireModuleFeature(input: FeatureCheckInput): Promise<void> {
+    const featureKey = sanitizeFeatureKey(input.featureKey);
+    const license = await this.licenses.evaluateWriteAccess(input);
+    const denied = license.allowed
+      ? await this.checkLicensedFeature(input, featureKey, license).then((result) => (result.allowed ? undefined : result.reasonCode))
+      : (await this.findOverride(input.tenantId, input.companyId, featureKey))?.enabled === false ? 'BILLING_FEATURE_OVERRIDE_DISABLED' : undefined;
+    if (denied) throw new BillingFeatureError(denied, 'Billing feature is not available for this license.', 403);
   }
 
   async getPlanLimits(input: {

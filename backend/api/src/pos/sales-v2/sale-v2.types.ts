@@ -120,6 +120,8 @@ export interface SaleV2ActorContext {
   actorId: string;
   ownerOnly: boolean;
   foreignShift: 'not_found' | 'forbidden';
+  /** SEG-13: `sales.approve`: pode dar desconto acima do limite da empresa. Ausente → não pode. */
+  canApproveDiscount?: boolean;
   /**
    * FIX-F5-O4 (B2): OBRIGATÓRIO. A trilha da venda na MESMA transação; `null` só quando quem chama grava a sua própria trilha
    * (a rota antiga do PDV: registro do caixa `pos-audit`). Ausente → a venda é recusada antes de gravar (falha fechada).
@@ -136,6 +138,7 @@ export type SaleV2ErrorCode =
   | 'POS_PAYMENTS_MISMATCH'
   | 'POS_CHANGE_INVALID'
   | 'POS_DISCOUNT_INVALID'
+  | 'POS_DISCOUNT_APPROVAL_REQUIRED'
   | 'POS_TEF_TRANSACTION_REQUIRED'
   | 'POS_IDEMPOTENCY_CONFLICT'
   | 'POS_FINALIZE_IN_PROGRESS'
@@ -158,6 +161,7 @@ const ERRORS: Record<SaleV2ErrorCode, { status: number; message: string }> = {
   POS_SALE_INVALID: { status: 422, message: 'Dados da venda fora do formato. Confira os itens, os valores e tente de novo.' },
   POS_PAYMENTS_MISMATCH: { status: 422, message: 'A soma dos pagamentos menos o troco tem de ser igual ao total da venda. Confira os valores das formas de pagamento.' },
   POS_CHANGE_INVALID: { status: 422, message: 'O troco só sai do dinheiro e não pode passar do dinheiro entregue. Confira o troco e o valor em dinheiro.' },
+  POS_DISCOUNT_APPROVAL_REQUIRED: { status: 403, message: 'O desconto passa do limite que você pode dar. Peça a quem aprova descontos ou reduza o desconto.' },
   POS_DISCOUNT_INVALID: { status: 422, message: 'O desconto é maior que o valor da venda (ou da linha). Reduza o desconto e tente de novo.' },
   POS_TEF_TRANSACTION_REQUIRED: {
     status: 422,

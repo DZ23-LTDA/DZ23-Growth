@@ -406,7 +406,7 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
     if (/^\/api\/pos\/v2\/terminals\/[^/]+\/receipt-header$/u.test(path)) return ok({ header: { timeZone: fake.receipt.timeZone, terminal: fake.receipt.terminal, company: fake.receipt.company } });
     if (path === "/api/pos/v2/tef/connection") return ok({ connection: fake.tefConnection });
     if (path === "/api/pos/v2/tef/transactions") return ok({ items: fake.tef.filter((tx) => (!query.shiftId || tx.shiftId === query.shiftId) && (!query.status || tx.status === query.status)) });
-    if (path === "/api/pos/v2/offline-sales") return ok({ items: fake.offlineSales, nextCursor: null });
+    if (path === "/api/pos/v2/offline-sales") return ok({ items: fake.offlineSales.filter((sale) => !query.approval || sale.approval?.state === query.approval), nextCursor: null });
     found = m(/^\/api\/pos\/v2\/offline-sales\/([^/]+)\/resolve-preview$/u);
     if (found) {
       const offlineSale = fake.offlineSales.find((entry) => entry.id === found![1])!;
@@ -515,6 +515,15 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
     if (found) {
       const tx = fake.tef.find((entry) => entry.id === found![1])!;
       return ok({ transaction: tx, checked: true, message: null });
+    }
+    found = m(/^\/api\/pos\/v2\/offline-sales\/([^/]+)\/(approve|contest)$/u);
+    if (found) {
+      const offlineSale = fake.offlineSales.find((entry) => entry.id === found![1])!;
+      offlineSale.approval = {
+        state: found[2] === "approve" ? "aprovada" : "contestada", diffCents: offlineSale.approval?.diffCents ?? 0,
+        decidedAt: "2026-12-19T14:00:00.000Z", decidedBy: "gerente", reason: typeof body.reason === "string" ? body.reason : null,
+      };
+      return ok({ offlineSale });
     }
     found = m(/^\/api\/pos\/v2\/offline-sales\/([^/]+)\/(stock-now|reverse)$/u);
     if (found) {

@@ -386,8 +386,9 @@ export interface FiscalReturnEffectsPort {
 
 /** Cota de notas do plano (a mesma porta do caminho antigo, `fiscal-focus.service.ts`, D18). */
 export interface FiscalIssueQuotaPort {
-  assertAvailable(scope: FiscalScope): Promise<void>;
-  consume(scope: FiscalScope): Promise<void>;
+  /** `concludesExisting`: devolução ou nova tentativa de nota já criada; segue sem assinatura, dentro da cota do plano que a empresa tinha. */
+  assertAvailable(scope: FiscalScope, options?: { concludesExisting?: boolean }): Promise<void>;
+  consume(scope: FiscalScope, options?: { concludesExisting?: boolean }): Promise<void>;
   refund(scope: FiscalScope): Promise<void>;
 }
 

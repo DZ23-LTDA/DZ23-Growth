@@ -69,6 +69,13 @@ export class BillingService {
       gateway.retrieveSubscriptionSnapshot
         ? { retrieveSubscriptionSnapshot: (id) => gateway.retrieveSubscriptionSnapshot!(id) }
         : undefined,
+      gateway.resolvePaymentSubscription
+        ? {
+          resolvePaymentSubscription: (payment) => gateway.resolvePaymentSubscription!(payment),
+          ...(gateway.stopSubscriptionRenewal ? { stopSubscriptionRenewal: (id: string) => gateway.stopSubscriptionRenewal!(id) } : {}),
+          ...(gateway.resumeSubscriptionRenewal ? { resumeSubscriptionRenewal: (id: string) => gateway.resumeSubscriptionRenewal!(id) } : {}),
+        }
+        : undefined,
     );
     this.connectWebhooks = new StripeConnectWebhookService(
       this.repository,
@@ -236,6 +243,22 @@ export class BillingRepositoryProxy implements BillingRepository {
 
   async getSubscriptionTombstone(...args: Parameters<BillingRepository['getSubscriptionTombstone']>) {
     return (await this.repository()).getSubscriptionTombstone(...args);
+  }
+
+  async recordPaymentMovement(...args: Parameters<BillingRepository['recordPaymentMovement']>) {
+    return (await this.repository()).recordPaymentMovement(...args);
+  }
+
+  async listPaymentMovements(...args: Parameters<BillingRepository['listPaymentMovements']>) {
+    return (await this.repository()).listPaymentMovements(...args);
+  }
+
+  async groupUsage(...args: Parameters<BillingRepository['groupUsage']>) {
+    return (await this.repository()).groupUsage(...args);
+  }
+
+  async listSubscribedCompanyIds(...args: Parameters<BillingRepository['listSubscribedCompanyIds']>) {
+    return (await this.repository()).listSubscribedCompanyIds(...args);
   }
 
   async saveSubscription(...args: Parameters<BillingRepository['saveSubscription']>) {

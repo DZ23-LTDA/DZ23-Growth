@@ -64,12 +64,16 @@ const route: SofiaChannelRoute = {
 function memoryOnlyActions(): SofiaEnterpriseActionsService {
   return {
     allowedMemoryModules: async () => new Set(['support', 'customers', 'products', 'contracts', 'financial', 'appointments', 'documents']),
+    currentMemoryItem: async (_route: unknown, item: unknown) => item,
     collectContext: async () => [],
     syncInboxThread: async () => undefined,
     createHumanHandoffTask: async () => undefined,
     createSalesFollowUpTask: async () => undefined,
   } as unknown as SofiaEnterpriseActionsService;
 }
+
+/** SEG-13: o contexto amplo é da equipe logada (chat interno); o do canal está em seg13-sofia-contexto-do-canal. */
+const staffRoute: SofiaChannelRoute = { ...route, provider: 'web_chat' };
 
 function event(text = 'Quero conhecer o plano Professional'): NormalizedWhatsAppInboundEvent {
   return {
@@ -166,7 +170,7 @@ function memory() {
             module: input.module,
             scope: 'tenant',
           },
-          metadata: {},
+          metadata: { requires: 'sofia' },
         }];
       },
       async remember(input: {
@@ -510,7 +514,7 @@ describe('Sofia Enterprise native pipeline', () => {
   });
 
   it('injects billing feature policy and plan limits before Sofia promises marketplace modules', async () => {
-    const orch = orchestrator();
+    const orch = orchestrator({ route: staffRoute });
     const capturedPrompts: string[] = [];
     const llmSpy: SofiaLlmProvider = {
       async generate(input) {
@@ -1059,7 +1063,7 @@ describe('Sofia Enterprise native pipeline', () => {
   });
 
   it('uses workspace records as a read-only action context and redacts sensitive fields before prompting the LLM', async () => {
-    const orch = orchestrator();
+    const orch = orchestrator({ route: staffRoute });
     const workspace = workspaceRecords();
     const commercial = await commercialReaders();
     const capturedPrompts: string[] = [];
@@ -1097,7 +1101,7 @@ describe('Sofia Enterprise native pipeline', () => {
   });
 
   it('uses operational workspace records for marketplace, modules and integrations questions', async () => {
-    const orch = orchestrator();
+    const orch = orchestrator({ route: staffRoute });
     const workspace = workspaceRecords();
     const capturedPrompts: string[] = [];
     const llmSpy: SofiaLlmProvider = {
@@ -1709,12 +1713,12 @@ describe('F3-FIX5: contexto do financeiro da Sofia', () => {
     const finance = { transaction: async () => { throw Object.assign(new Error('banco fora; cliente maria@cliente.test'), { code: 'DB_UNAVAILABLE' }); } };
     const actions = new SofiaEnterpriseActionsService(undefined, { warn }, async () => SOFIA_CONTEXT_ACCESS, undefined, undefined,
       finance as unknown as ConstructorParameters<typeof SofiaEnterpriseActionsService>[5]);
-    const route = { id: 'rota-1', provider: 'whatsapp_meta', channelKey: 'canal', tenantId: 'tenant-sofia-fix5', companyId: 'company-sofia-fix5', project: 'p',
+    const route = { id: 'rota-1', provider: 'web_chat', channelKey: 'canal', tenantId: 'tenant-sofia-fix5', companyId: 'company-sofia-fix5', project: 'p',
       qdrantCollection: 'c', autoReplyEnabled: true } as unknown as Parameters<SofiaEnterpriseActionsService['collectContext']>[0]['route'];
     expect(await actions.collectContext({ route, intent: 'finance', query: 'boleto' })).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     const [payload, message] = warn.mock.calls[0]!;
-    expect(payload).toMatchObject({ event: 'sofia_finance_context_failed', provider: 'whatsapp_meta', errorCode: 'DB_UNAVAILABLE', errorType: 'Error' });
+    expect(payload).toMatchObject({ event: 'sofia_finance_context_failed', provider: 'web_chat', errorCode: 'DB_UNAVAILABLE', errorType: 'Error' });
     expect(typeof message).toBe('string');
     expect(JSON.stringify(warn.mock.calls)).not.toContain('maria');
     expect(JSON.stringify(warn.mock.calls)).not.toContain('company-sofia-fix5');

@@ -81,8 +81,10 @@ describe("checkout request builders", () => {
         interval: "monthly",
         origin: "https://app.dz23.com.br",
         acceptedAt: "2026-11-28T10:00:00.000Z",
+        trial: false,
       }),
     ).toEqual({
+      trial: false,
       ownerName: "Leandro Prado",
       ownerEmail: "leandro@example.com",
       companyName: "Loja Exemplo",
@@ -109,8 +111,11 @@ describe("checkout request builders", () => {
         interval: "monthly",
         origin: "https://app.dz23.com.br",
         acceptedAt: "2026-11-28T10:00:00.000Z",
+        trial: { document: " 11.222.333/0001-81 ", verificationId: "v-1", code: " 123456 " },
       }),
     ).toEqual({
+      document: "11.222.333/0001-81",
+      trialVerification: { id: "v-1", code: "123456" },
       ownerName: "Enterprise Owner",
       ownerEmail: "enterprise@example.com",
       companyName: "Enterprise Company",

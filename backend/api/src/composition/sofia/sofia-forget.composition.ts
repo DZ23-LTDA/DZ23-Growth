@@ -8,6 +8,7 @@ import { RequestSofiaForgetUseCase } from '../../ai/sofia/index.js';
 import type { FastifyRequest } from 'fastify';
 import type {
   SofiaForgetAuditRepository,
+  SofiaForgetExecutor,
   SofiaForgetIdempotencyRepository,
   SofiaForgetRequest,
   SofiaForgetResult,
@@ -32,6 +33,7 @@ export type SofiaForgetCompositionDependencies =
       auditRepository: SofiaForgetAuditRepository;
       authorization?: AuthorizeSofiaForgetUseCase;
       idempotencyRepository?: SofiaForgetIdempotencyRepository;
+      executor?: SofiaForgetExecutor;
     };
 
 export function createSofiaForgetUseCaseForRequest(
@@ -46,6 +48,7 @@ export function createSofiaForgetUseCaseForRequest(
         dependencies.auditRepository,
         dependencies.authorization,
         dependencies.idempotencyRepository,
+        dependencies.executor,
       );
 
   return {

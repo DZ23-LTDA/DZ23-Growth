@@ -530,7 +530,7 @@ test.describe("DZ23 real API smoke", () => {
       (response) => response.url() === `${apiBaseUrl}/api/billing/checkout/public-session`,
       { timeout: 30_000 },
     );
-    await page.getByRole("button", { name: /começar teste grátis/i }).click({ noWaitAfter: true });
+    await page.getByRole("button", { name: /contratar agora, sem teste/i }).click({ noWaitAfter: true });
     const checkoutResponse = await checkoutResponsePromise;
 
     expect(checkoutResponse.status()).toBe(200);

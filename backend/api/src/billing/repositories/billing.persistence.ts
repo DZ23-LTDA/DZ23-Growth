@@ -6,6 +6,7 @@ import type {
   LicenseValidationInput,
   PlanFeature,
 } from '../billing.types.js';
+import type { PaymentMovement } from '../payment-movements.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -18,6 +19,7 @@ import type {
   SubscriptionStatusUpdate,
   SubscriptionTombstone,
   UsageConsumptionInput,
+  GroupUsageInput,
   UsageConsumptionResult,
   UsageCounterKey,
   WebhookEventClaim,
@@ -233,6 +235,38 @@ export class DrizzleBillingRepository implements BillingRepository {
   async getSubscriptionTombstone(stripeSubscriptionId: string): Promise<SubscriptionTombstone | undefined> {
     try {
       return await this.client.getSubscriptionTombstone(stripeSubscriptionId);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async recordPaymentMovement(movement: PaymentMovement): Promise<void> {
+    try {
+      await this.client.recordPaymentMovement(movement);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]> {
+    try {
+      return await this.client.listPaymentMovements(stripeSubscriptionId);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async groupUsage(input: GroupUsageInput): Promise<number> {
+    try {
+      return await this.client.groupUsage(input);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async listSubscribedCompanyIds(input: { tenantId: string; companyId: string }): Promise<string[]> {
+    try {
+      return await this.client.listSubscribedCompanyIds(input);
     } catch (error) {
       throw normalizeBillingError(error);
     }

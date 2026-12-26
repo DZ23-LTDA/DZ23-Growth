@@ -1,7 +1,8 @@
 import {
   AuthenticateUserUseCase,
   Argon2PasswordVerifier,
-  DefaultPasswordHashPolicy,
+  breachedPasswordCheckerFor,
+  checkNewPassword,
   JwtTokenIssuer,
   clearAuthRefreshCookie,
   hashAuthAttemptValue,
@@ -18,8 +19,10 @@ import {
   reissueSessionForCompany,
   resolveCompanySwitchTarget,
   issueLoginSession,
+  accountChangesFor,
+  AccountChangeRejected,
 } from '../../auth/index.js';
-import { TotpError, totpServiceFor } from '../../auth/totp/index.js';
+import { TotpError, totpServiceFor, totpServiceWithin } from '../../auth/totp/index.js';
 import { randomUUID } from 'node:crypto';
 import {
   eq,
@@ -49,6 +52,7 @@ import {
   publicAuthSessionParamsSchema,
   publicAuthSessionRenameSchema,
   publicAuthSessionCompanySchema,
+  publicSecondFactorRequestSchema,
   publicClaimAcceptSchema,
   publicClaimTokenParamsSchema,
   publicTeamInvitationAcceptSchema,
@@ -71,11 +75,13 @@ import type {
 } from '../../auth/index.js';
 import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
 import type { AuditActorKind } from '../../audit-trail/index.js';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { MembershipContext } from '../../membership/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { PublicAuthErrorCode } from './public-auth.errors.js';
+import type { PublicTeamInvitationAcceptBody } from './public-auth.schemas.js';
 import type { Permission } from '../../security/index.js';
+import type { User } from '../../users/index.js';
 
 export type PublicAuthLoginResult = {
   accessToken: string;
@@ -153,7 +159,7 @@ async function authenticateGoogleCredential(
   session: TokenPair;
   onboarding: { onboardingRequired: boolean; nextRoute: '/onboarding' | null };
 } | { totpRequired: PublicAuthTotpRequiredResult }> {
-  const { credential } = publicGoogleAuthSchema.parse(request.body);
+  const { credential, invitationToken } = publicGoogleAuthSchema.parse(request.body);
   const clientId = googleAuthClientId(app);
   if (!clientId) throw new PublicAuthError('GOOGLE_AUTH_NOT_CONFIGURED', 'Entrar com Google não está configurado.');
 
@@ -189,8 +195,9 @@ async function authenticateGoogleCredential(
     );
   }
 
-  if (user?.status === 'pending') {
-    user = await app.users.activatePendingUser(user.id);
+  // O Google confirmou o e-mail: ativa a conta pendente e derruba o que foi criado antes dessa confirmação.
+  if (user.status === 'pending' || user.status === 'active') {
+    user = await accountChangesFor(app).confirmEmailOwnership(user.id);
   }
 
   if (!user || user.status !== 'active') {
@@ -218,6 +225,7 @@ async function authenticateGoogleCredential(
     throw new PublicAuthError('GOOGLE_IDENTITY_CONFLICT', 'Não foi possível vincular esta identidade Google com segurança.');
   }
 
+  const credentialMark = await accountChangesFor(app).credentialMark(user.id);
   const result = await executeLogin(new AuthenticateUserUseCase({
     analytics: app.analytics,
     users: app.users,
@@ -225,7 +233,7 @@ async function authenticateGoogleCredential(
     attempts: app.authAttempts,
     sessionRepository: app.sessions,
     tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
-    authProvider: createPublicLoginAuthProvider(app),
+    authProvider: createPublicLoginAuthProvider(app, invitationToken),
     secondFactor: totpSecondFactorGate(app),
   }), { email: identity.email, password: 'google-federated-login-validation' }, {
     sessionMetadata: sessionMetadataFromRequest({
@@ -234,9 +242,10 @@ async function authenticateGoogleCredential(
     }),
   });
   if (!result.success) throw publicLoginError(result);
-  const totpRequired = await startTotpChallengeIfRequired(app, result, 'google');
+  const totpRequired = await startTotpChallengeIfRequired(app, result, 'google', credentialMark);
   if (totpRequired) return { totpRequired };
   if (!result.session.issued) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  await assertCredentialUnchanged(app, { userId: user.id, sessionId: result.session.sessionId, credential: credentialMark });
   await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'google'));
   const onboarding = await resolveProfileOnboarding(app, {
     tenantId: result.membership.tenantId,
@@ -353,6 +362,7 @@ export type PublicAuthPasswordChangeResult = {
 export async function handlePublicPasswordChange(
   request: FastifyRequest,
   app: FastifyInstance,
+  reply: FastifyReply,
 ): Promise<SuccessResponse<PublicAuthPasswordChangeResult>> {
   requireAuthentication(request);
   const body = publicAuthPasswordChangeSchema.parse(request.body);
@@ -383,7 +393,7 @@ export async function handlePublicPasswordChange(
   if (!user) {
     throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated user was not found.');
   }
-  const policy = new DefaultPasswordHashPolicy().validate({
+  const policy = await checkNewPassword(breachedPasswordCheckerFor(app), {
     password: body.newPassword,
     email: user.email,
     userName: user.profile.displayName ?? user.email,
@@ -392,23 +402,41 @@ export async function handlePublicPasswordChange(
     throw new PublicAuthError(policy.code, policy.message);
   }
 
+  const session = await app.sessions.getSessionById(authContext.sessionId);
+  if (session?.status !== 'active' || session.userId !== actor.id) {
+    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  }
+  // Mesmo papel do token atual: a troca de senha renova a sessão, não muda o acesso.
+  const renewed = await new JwtTokenIssuer(createJwtAuthConfig(app.config)).issueTokenPair({
+    session,
+    allowedRoles: [session.role],
+  });
+  if (!renewed.success) {
+    throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  }
+
   const passwordHash = await passwordVerifier.hashPassword(body.newPassword);
-  await app.credentials.rotatePasswordHash({
-    userId: actor.id,
-    passwordHash,
-    passwordAlgorithm: 'argon2id',
-    passwordVersion: verification.credential.passwordVersion + 1,
-  });
-  const revoked = await app.sessions.revokeOtherUserSessions({
-    userId: actor.id,
-    currentSessionId: authContext.sessionId,
-    reasonCode: 'PASSWORD_CHANGED',
-  });
+  let revoked;
+  try {
+    revoked = await accountChangesFor(app).changePassword({
+      userId: actor.id,
+      passwordHash,
+      verifiedPasswordVersion: verification.credential.passwordVersion,
+      session: { id: session.id, refreshTokenHash: hashSessionToken(renewed.tokens.refreshToken) },
+    });
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw error;
+    if (error.reason === 'session_ended') {
+      throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+    }
+    throw new PublicAuthError('AUTH_PASSWORD_CURRENT_INVALID', 'A senha atual não confere.');
+  }
+  setAuthRefreshCookie(reply, app.config, renewed.tokens.refreshToken);
 
   return successResponse({
     passwordChanged: true,
     revokedOtherSessions: revoked.revokedCount,
-    preservedSessionId: authContext.sessionId,
+    preservedSessionId: session.id,
   }, request.id);
 }
 
@@ -432,16 +460,19 @@ export async function handlePublicAuthRegister(
     throwPublicAccountFlowError(result.code, result.message);
   }
 
-  // A conta existe: credencial gravada e e-mail reservado. Ainda não há tenant
-  // nesta etapa, então o evento entra só com o usuário.
-  app.analytics.capture({
-    name: 'signup_completed',
-    identity: { userId: result.user.userId },
-    properties: { signup_method: 'password' },
-    dedupeKey: `signup:${result.user.userId}`,
-  });
+  const { created, ...answer } = result;
+  if (created) {
+    // A conta existe: credencial gravada e e-mail reservado. Ainda não há tenant
+    // nesta etapa, então o evento entra só com o usuário.
+    app.analytics.capture({
+      name: 'signup_completed',
+      identity: { userId: result.user.userId },
+      properties: { signup_method: 'password' },
+      dedupeKey: `signup:${result.user.userId}`,
+    });
+  }
 
-  return successResponse(result, request.id);
+  return successResponse(answer, request.id);
 }
 
 export async function handlePublicPasswordResetRequest(
@@ -459,13 +490,45 @@ export async function handlePublicPasswordResetConfirm(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PublicAccountFlowOkResult>> {
   const body = publicAuthPasswordResetConfirmSchema.parse(request.body);
-  const result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app));
+  let result;
+  try {
+    result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app));
+  } catch (error) {
+    throw publicTotpError(error);
+  }
 
   if (!result.ok) {
     throwPublicAccountFlowError(result.code, result.message);
   }
 
   return successResponse(result, request.id);
+}
+
+/**
+ * Quem não reconhece o segundo fator da própria conta: registra o pedido para a administração master e nada mais.
+ * Exige o que a pessoa já provou: o desafio aberto pela senha ou pelo Google, ou o link de recuperação.
+ */
+export async function handlePublicSecondFactorRequest(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ accepted: true }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const body = publicSecondFactorRequestSchema.parse(request.body);
+  try {
+    const userId = 'challengeId' in body
+      ? await totpServiceFor(app).challengeOwner(body.challengeId)
+      : await app.accountFlows.passwordResetOwner(body.resetToken);
+    if (!userId) throw new AccountChangeRejected('request_unavailable');
+    await accountChangesFor(app).requestSecondFactorReview({ userId, origin: 'challengeId' in body ? 'login' : 'password_reset' });
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw publicTotpError(error);
+    if (error.reason === 'request_recently_refused') {
+      throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_RECENT', 'O último pedido foi recusado há menos de 24 horas. Espere esse prazo para pedir de novo.');
+    }
+    throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_INVALID', 'Este pedido não vale mais. Entre de novo ou abra um link de recuperação novo.');
+  }
+  request.log.info({ event: 'auth_second_factor_request_opened' }, 'pedido de revisão do segundo fator registrado');
+  return successResponse({ accepted: true }, request.id);
 }
 
 export async function handlePublicOtpRequest(
@@ -526,132 +589,139 @@ export async function handlePublicTeamInvitationPreview(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PublicAccountFlowOkResult>> {
   const params = publicTeamInvitationTokenParamsSchema.parse(request.params);
-  const result = await app.accountFlows.previewTeamInvitation(params.token);
-
-  if (!result.ok) {
-    throwPublicAccountFlowError(result.code, result.message);
-  }
-
-  const user = await app.users.getUserById(result.invitation.userId);
-  if (!user) {
-    throwPublicAccountFlowError('TEAM_INVITATION_INVALID', 'Convite invalido ou expirado.');
-  }
+  const { invitation, user } = await openTeamInvitation(app, params.token);
 
   return successResponse({
     invitation: {
-      tenantId: result.invitation.tenantId,
-      companyId: result.invitation.companyId,
-      role: result.invitation.role,
-      status: result.invitation.status,
-      expiresAt: result.invitation.expiresAt,
+      tenantId: invitation.tenantId,
+      companyId: invitation.companyId,
+      role: invitation.role,
+      status: invitation.status,
+      expiresAt: invitation.expiresAt,
     },
+    // Só o que quem convidou já sabia. Igual para conta nova e conta que já existe.
     user: {
       email: user.email,
-      name: user.profile.displayName ?? user.email,
-      status: user.status,
+      name: user.email.split('@')[0] ?? user.email,
+      status: 'pending',
     },
   }, request.id);
 }
 
+/**
+ * Aceite do convite. Conta nova (nunca teve senha nem vínculo) cria a senha aqui. Conta que já existe só
+ * aceita com a própria sessão aberta, e a senha dela não é lida nem mudada. Tudo o que não serve recebe a
+ * mesma resposta de convite inválido.
+ */
 export async function handlePublicTeamInvitationAccept(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<PublicAccountFlowOkResult>> {
   const params = publicTeamInvitationTokenParamsSchema.parse(request.params);
   const body = publicTeamInvitationAcceptSchema.parse(request.body);
-  const preview = await app.accountFlows.previewTeamInvitation(params.token);
-
-  if (!preview.ok) {
-    throwPublicAccountFlowError(preview.code, preview.message);
-  }
-
-  const user = await app.users.getUserById(preview.invitation.userId);
-  if (!user) {
-    throwPublicAccountFlowError('TEAM_INVITATION_INVALID', 'Convite invalido ou expirado.');
-  }
-
-  const passwordDecision = new DefaultPasswordHashPolicy().validate({
-    password: body.password,
-    email: user.email,
-    userName: body.name ?? user.profile.displayName ?? user.email,
-  });
-  if (!passwordDecision.allowed) {
-    throwPublicAccountFlowError(passwordDecision.code, passwordDecision.message);
-  }
-
-  const passwordVerifier = new Argon2PasswordVerifier();
-  const credential = await app.credentials.getByUserId(user.id);
-  const passwordHash = await passwordVerifier.hashPassword(body.password);
-  if (credential) {
-    await app.credentials.rotatePasswordHash({
-      userId: user.id,
-      passwordHash,
-      passwordAlgorithm: 'argon2id',
-      passwordVersion: credential.passwordVersion + 1,
-    });
-  } else {
-    await app.credentials.savePasswordHash({
-      userId: user.id,
-      passwordHash,
-      passwordAlgorithm: 'argon2id',
-      passwordVersion: 1,
-      status: 'active',
-    });
-  }
-
-  const activeUser = await app.users.activatePendingUser(user.id);
-  if (!activeUser) {
-    throwPublicAccountFlowError('TEAM_INVITATION_USER_UNAVAILABLE', 'Nao foi possivel ativar o usuario.');
-  }
-
-  const tenantContext = createTenantContext({
-    identity: {
-      tenantId: preview.invitation.tenantId,
-      companyId: preview.invitation.companyId,
-    },
-    scope: 'company',
-    source: 'system_operation',
-    policy: {
-      requireTenant: true,
-      requireCompany: true,
-      allowSystemOperation: true,
-      allowedCompanyIds: [preview.invitation.companyId],
-    },
-    systemOperation: true,
-  });
-  const memberships = await app.membership.activateInvitedMemberships(tenantContext, {
-    tenantId: preview.invitation.tenantId,
-    companyId: preview.invitation.companyId,
-    actorId: user.id,
-  });
-  if (!memberships.tenantMembership || !memberships.companyMembership) {
-    // F0-D6f (BAIXO): convite sem associação na empresa é convite inválido (404); acesso
-    // revogado depois do convite é 403 (não adianta repetir); o resto segue 503.
-    if (memberships.reason === 'company_membership_not_found') {
-      throwPublicAccountFlowError('TEAM_INVITATION_INVALID', 'Convite invalido.');
-    }
-    if (memberships.reason === 'company_membership_inactive') {
-      throwPublicAccountFlowError('TEAM_INVITATION_COMPANY_ACCESS_REVOKED', 'O acesso a esta empresa foi revogado.');
-    }
-    throwPublicAccountFlowError('TEAM_INVITATION_MEMBERSHIP_UNAVAILABLE', 'Nao foi possivel ativar a membership.');
-  }
-
-  const consumed = await app.accountFlows.consumeTeamInvitation(params.token);
-  if (!consumed.ok) {
-    throwPublicAccountFlowError(consumed.code, consumed.message);
-  }
+  const { invitation, user } = await openTeamInvitation(app, params.token);
+  const accepted = request.actor
+    ? await acceptTeamInvitationAsOwner(app, params.token, invitation, request.actor.id)
+    : await acceptTeamInvitationWithPassword(app, params.token, invitation, user, body);
 
   return successResponse({
     accepted: true,
     user: {
-      email: activeUser.email,
-      name: activeUser.profile.displayName ?? activeUser.email,
-      status: activeUser.status,
+      email: accepted.email,
+      name: accepted.profile.displayName ?? accepted.email,
+      status: accepted.status,
     },
-    tenantId: preview.invitation.tenantId,
-    companyId: preview.invitation.companyId,
-    role: preview.invitation.role,
+    tenantId: invitation.tenantId,
+    companyId: invitation.companyId,
+    role: invitation.role,
   }, request.id);
+}
+
+type OpenTeamInvitation = Extract<Awaited<ReturnType<FastifyInstance['accountFlows']['previewTeamInvitation']>>, { ok: true }>['invitation'];
+
+function invalidTeamInvitation(): never {
+  throwPublicAccountFlowError('TEAM_INVITATION_INVALID', 'Convite invalido ou expirado.');
+}
+
+async function openTeamInvitation(app: FastifyInstance, token: string): Promise<{ invitation: OpenTeamInvitation; user: User }> {
+  const preview = await app.accountFlows.previewTeamInvitation(token);
+  const user = preview.ok ? await app.users.getUserById(preview.invitation.userId) : undefined;
+  if (!preview.ok || !user) invalidTeamInvitation();
+  return { invitation: preview.invitation, user };
+}
+
+async function acceptTeamInvitationAsOwner(
+  app: FastifyInstance,
+  token: string,
+  invitation: OpenTeamInvitation,
+  actorId: string,
+): Promise<User> {
+  if (actorId !== invitation.userId) invalidTeamInvitation();
+  return withInvitationErrors(() => accountChangesFor(app).acceptInvitationAsOwner({ token, target: invitation }));
+}
+
+async function acceptTeamInvitationWithPassword(
+  app: FastifyInstance,
+  token: string,
+  invitation: OpenTeamInvitation,
+  user: User,
+  body: PublicTeamInvitationAcceptBody,
+): Promise<User> {
+  if (!body.password) {
+    throwPublicAccountFlowError('TEAM_INVITATION_PASSWORD_REQUIRED', 'Informe a senha ou entre na sua conta para aceitar o convite.');
+  }
+  const passwordDecision = await checkNewPassword(breachedPasswordCheckerFor(app), {
+    password: body.password,
+    email: user.email,
+    ...(body.name ? { userName: body.name } : {}),
+  });
+  if (!passwordDecision.allowed) {
+    throwPublicAccountFlowError(passwordDecision.code, passwordDecision.message);
+  }
+  // O hash vem antes da conferência: a resposta leva o mesmo tempo para conta nova e conta que já existe.
+  const passwordHash = await new Argon2PasswordVerifier().hashPassword(body.password);
+  if (user.status !== 'pending' || await hasActiveMembershipElsewhere(app, invitation)) invalidTeamInvitation();
+  return withInvitationErrors(() => accountChangesFor(app).acceptInvitationWithPassword({ token, target: invitation, passwordHash }));
+}
+
+/** Conta pendente com vínculo ativo em outra empresa (contratação em andamento) só ativa pelo link do próprio e-mail. */
+async function hasActiveMembershipElsewhere(app: FastifyInstance, invitation: OpenTeamInvitation): Promise<boolean> {
+  try {
+    const result = await app.database.getClient().execute(sql`
+      SELECT 1 FROM list_user_tenant_memberships(${invitation.userId}) AS membership
+       WHERE membership.status = 'active' AND membership.tenant_id <> ${invitation.tenantId}
+      UNION ALL
+      SELECT 1 FROM list_user_company_memberships(${invitation.userId}) AS membership
+       WHERE membership.status = 'active'
+         AND (membership.tenant_id <> ${invitation.tenantId} OR membership.company_id <> ${invitation.companyId})
+       LIMIT 1
+    `);
+    return result.rows.length > 0;
+  } catch (error) {
+    // Sem banco só em testes e desenvolvimento; em produção a falha não libera a criação da senha.
+    if (app.config.get('NODE_ENV') !== 'production') return false;
+    app.log.error({ event: 'invitation_memberships_unavailable', err: error }, 'could not list the invited user memberships');
+    throw authTemporarilyUnavailableError();
+  }
+}
+
+async function withInvitationErrors(accept: () => Promise<User>): Promise<User> {
+  try {
+    return await accept();
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw error;
+    // F0-D6f (BAIXO): acesso revogado depois do convite é 403 (não adianta repetir); falha momentânea é 503.
+    if (error.reason === 'company_membership_inactive') {
+      throwPublicAccountFlowError('TEAM_INVITATION_COMPANY_ACCESS_REVOKED', 'O acesso a esta empresa foi revogado.');
+    }
+    if (error.reason === 'membership_unavailable') {
+      throwPublicAccountFlowError('TEAM_INVITATION_MEMBERSHIP_UNAVAILABLE', 'Nao foi possivel ativar a membership.');
+    }
+    if (error.reason === 'user_unavailable') {
+      throwPublicAccountFlowError('TEAM_INVITATION_USER_UNAVAILABLE', 'Nao foi possivel ativar o usuario.');
+    }
+    return invalidTeamInvitation();
+  }
 }
 
 export async function handlePublicAuthLogin(
@@ -670,7 +740,7 @@ export async function handlePublicAuthLogin(
     attempts: app.authAttempts,
     sessionRepository: app.sessions,
     tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
-    authProvider: createPublicLoginAuthProvider(app),
+    authProvider: createPublicLoginAuthProvider(app, body.invitationToken),
     secondFactor: totpSecondFactorGate(app),
   });
   const result = await executeLogin(useCase,
@@ -732,6 +802,7 @@ export async function handlePublicAuthLoginTotp(
     throw publicTotpError(error);
   }
   const context = completed.context;
+  await accountChangesFor(app).cancelSecondFactorRequest(context.user.userId);
 
   // O usuário pode ter sido desativado nos minutos entre a senha e o código.
   const user = await app.users.getUserById(context.user.userId);
@@ -755,6 +826,7 @@ export async function handlePublicAuthLoginTotp(
   if (!session.issued) {
     throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
   }
+  await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
 
   const result: Extract<LoginResult, { success: true }> = {
     success: true,
@@ -814,6 +886,7 @@ export async function handlePublicAuthTotpSetup(
   assertAllowedAuthOrigin(request, app.config);
   const actor = requireAuthentication(request);
   const body = publicAuthTotpSetupSchema.parse(request.body ?? {});
+  await assertEmailProven(app, actor.id);
   await assertTotpSetupReauthentication(request, app, actor.id, body.currentPassword);
   const user = await app.users.getUserById(actor.id);
   try {
@@ -833,11 +906,19 @@ export async function handlePublicAuthTotpConfirm(
   assertAllowedAuthOrigin(request, app.config);
   const actor = requireAuthentication(request);
   const body = publicAuthTotpCodeSchema.parse(request.body);
+  await assertEmailProven(app, actor.id);
   try {
-    // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga.
-    const { recoveryCodes } = await totpServiceFor(app).confirmSetup(actor.id, body.code, {
+    // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga. O código errado volta
+    // como valor: lançar aqui dentro desfaria também a contagem de erros.
+    const confirmed = await enrollCredential(request, app, (database) => totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
       enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
-    });
+    }).catch((error: unknown) => {
+      if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
+      throw error;
+    }));
+    if (confirmed instanceof TotpError) throw confirmed;
+    const { recoveryCodes } = confirmed;
+    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
     request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
     return successResponse({ enabled: true, recoveryCodes }, request.id);
   } catch (error) {
@@ -865,6 +946,7 @@ export async function handlePublicAuthTotpDisable(
       disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
       recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
     });
+    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
     request.log.info({ event: 'auth_totp_disabled', userId: actor.id }, '2FA desligado');
     return successResponse({ enabled: false }, request.id);
   } catch (error) {
@@ -872,10 +954,52 @@ export async function handlePublicAuthTotpDisable(
   }
 }
 
+/** Ligar segundo fator ou chave de acesso só depois de comprovar o e-mail da conta. */
+export async function assertEmailProven(app: FastifyInstance, userId: string): Promise<void> {
+  const credential = await app.credentials.getByUserId(userId).catch(() => {
+    throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
+  });
+  if (credential?.emailVerified === false) throw emailProofRequired();
+}
+
+function emailProofRequired(): PublicAuthError {
+  return new PublicAuthError(
+    'AUTH_EMAIL_PROOF_REQUIRED',
+    'Antes, confirme que o e-mail da conta é seu: redefina a senha pelo link enviado ao e-mail ou entre com o Google.',
+  );
+}
+
+/** Liga a credencial nova na fila da pessoa, conferindo de novo a sessão e o e-mail (os erros já saem públicos). */
+export async function enrollCredential<T>(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  work: (database: DatabaseService | undefined) => Promise<T>,
+): Promise<T> {
+  const actor = requireAuthentication(request);
+  try {
+    return await accountChangesFor(app).enrollCredential({ userId: actor.id, sessionId: request.authContext?.sessionId ?? '' }, work);
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw error;
+    if (error.reason === 'email_unproven') throw emailProofRequired();
+    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  }
+}
+
+/** A conta ou a senha mudou entre a conferência e a sessão nascer: a sessão é encerrada e a pessoa entra de novo. */
+export async function assertCredentialUnchanged(
+  app: FastifyInstance,
+  input: { userId: string; sessionId: string; credential: string | undefined },
+): Promise<void> {
+  if (await accountChangesFor(app).keepSessionIfUnchanged(input)) return;
+  throw new PublicAuthError('TOTP_CHALLENGE_INVALID', 'Os dados de acesso desta conta mudaram agora. Entre de novo.');
+}
+
 /** A conta tem senha? Sem credencial = só Google. Falha ao ler: 503 (nunca libera sem senha). */
 async function totpReauthenticationFor(app: FastifyInstance, userId: string): Promise<TotpReauthentication> {
   try {
-    return (await app.credentials.getByUserId(userId)) ? 'password' : 'recent_login';
+    const credential = await app.credentials.getByUserId(userId);
+    // Senha aposentada quando o e-mail foi comprovado: a conta entra só com o Google até criar outra.
+    return credential && credential.status !== 'revoked' ? 'password' : 'recent_login';
   } catch {
     throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
   }
@@ -943,10 +1067,12 @@ async function startTotpChallengeIfRequired(
   app: FastifyInstance,
   result: Extract<LoginResult, { success: true }>,
   method: TotpLoginContext['method'],
+  credential?: string,
 ): Promise<PublicAuthTotpRequiredResult | null> {
   if (result.session.issued || result.session.reason !== 'SECOND_FACTOR_REQUIRED') return null;
   const pending = result.pendingSession;
   if (!pending) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  const mark = pending.credential ?? credential;
   try {
     const challenge = await totpServiceFor(app).startChallenge(pending.userId, {
       method,
@@ -957,6 +1083,7 @@ async function startTotpChallengeIfRequired(
       role: pending.role,
       allowedRoles: pending.allowedRoles,
       effectiveRole: result.membership.effectiveRole,
+      ...(mark ? { credential: mark } : {}),
       metadata: pending.metadata,
     });
     return { status: 'totp_required', ...challenge };
@@ -1434,6 +1561,18 @@ async function listUserTenants(
   }
 }
 
+/** Nomes das empresas em que a pessoa tem vínculo ativo, em todos os inquilinos dela. */
+export async function listUserCompanyNames(app: FastifyInstance, userId: string, currentTenantId: string): Promise<string[]> {
+  const tenants = await listUserTenants(app, userId, { tenantId: currentTenantId });
+  const names = await Promise.all(tenants.map(async ({ tenantId }) => {
+    const context = tenantSystemContext(tenantId);
+    const memberships = (await app.membership.listCompanies(context, { actorId: userId, tenantId })).filter((membership) => membership.status === 'active');
+    const companies = await Promise.all(memberships.map((membership) => app.companies.getCompanyById(context, membership.companyId)));
+    return companies.flatMap((company) => (company?.tenantId === tenantId ? [company.name] : []));
+  }));
+  return [...new Set(names.flat())].sort((left, right) => left.localeCompare(right, 'pt-BR'));
+}
+
 /** Empresas com vínculo ativo (inquilino e empresa) em todos os inquilinos do usuário. */
 async function listUserCompanies(
   app: FastifyInstance,
@@ -1597,7 +1736,7 @@ export async function handlePublicAuthSecurityEvents(
     throw new PublicAuthError('AUTH_SESSION_FORBIDDEN', 'Authenticated tenant context is invalid.');
   }
   const events = (await app.authSessionAudit.listByUser(actor.id))
-    .filter((event) => event.tenantId === tenantId && isUserVisibleSecurityAction(event.action))
+    .filter((event) => (!event.tenantId || event.tenantId === tenantId) && isUserVisibleSecurityAction(event.action))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
     .slice(0, 50)
     .map((event): PublicAuthSecurityEventSummary => ({
@@ -1622,7 +1761,9 @@ function isUserVisibleSecurityAction(action: AuthSessionAuditAction): boolean {
     || action === 'passkey_registered'
     || action === 'passkey_authenticated'
     || action === 'passkey_authentication_failed'
-    || action === 'passkey_removed';
+    || action === 'passkey_removed'
+    || action === 'credential_removed'
+    || action === 'second_factor_request';
 }
 
 export async function handlePublicAuthOtherSessionsRevoke(
@@ -1808,9 +1949,11 @@ async function resolveOwnedPublicSession(
   return { currentSessionId: authContext.sessionId, session };
 }
 
-function createPublicLoginAuthProvider(app: FastifyInstance): AuthProvider {
+function createPublicLoginAuthProvider(app: FastifyInstance, invitationToken?: string): AuthProvider {
   return {
+    // O login só chama aqui depois de conferir a senha ou a identidade do Google.
     async resolveTenantId(input) {
+      if (invitationToken && input.userId) await acceptInvitationOnLogin(app, invitationToken, input.userId);
       return resolveTenantIdFromSlug(app, input.tenantSlug, input.userId);
     },
     async listSelectableTenants({ userId }) {
@@ -1850,6 +1993,27 @@ function createPublicLoginAuthProvider(app: FastifyInstance): AuthProvider {
       return company?.id;
     },
   };
+}
+
+/**
+ * Quem já participa de alguma empresa aceita o convite depois, com a sessão aberta. Quem não participa de
+ * nenhuma não consegue abrir sessão; por isso o convite dela é aceito no próprio login.
+ */
+async function acceptInvitationOnLogin(app: FastifyInstance, token: string, userId: string): Promise<void> {
+  try {
+    if ((await listLoginTenants(app, userId)).length > 0) return;
+  } catch {
+    // Sem banco (testes e desenvolvimento) o login não consulta os vínculos; em produção ele falha adiante.
+    return;
+  }
+  const preview = await app.accountFlows.previewTeamInvitation(token);
+  if (!preview.ok || preview.invitation.userId !== userId) return;
+  try {
+    await accountChangesFor(app).acceptInvitationAsOwner({ token, target: preview.invitation });
+  } catch (error) {
+    // Convite que deixou de valer: o login segue e responde que não há empresa.
+    if (!(error instanceof AccountChangeRejected)) throw error;
+  }
 }
 
 async function resolveTenantIdFromSlug(
@@ -2088,6 +2252,9 @@ function accountFlowServices(app: FastifyInstance) {
     attempts: app.authAttempts,
     passwordVerifier: new Argon2PasswordVerifier(),
     database: app.database,
+    accounts: accountChangesFor(app),
+    secondFactor: totpServiceFor(app),
+    breachedPasswords: breachedPasswordCheckerFor(app),
   };
 }
 

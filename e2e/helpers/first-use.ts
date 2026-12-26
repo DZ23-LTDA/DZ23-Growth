@@ -22,6 +22,16 @@ export function randomPassword(): string {
   return `J2-${Buffer.from(bytes).toString("base64url")}!9a`;
 }
 
+/** CPF sintético com dígitos válidos: cada jornada pede o próprio teste grátis. */
+function randomCpf(): string {
+  const digits = Array.from(crypto.getRandomValues(new Uint8Array(9)), (value) => value % 10);
+  for (const length of [9, 10]) {
+    const sum = digits.slice(0, length).reduce((total, digit, index) => total + digit * (length + 1 - index), 0);
+    digits.push(((sum * 10) % 11) % 10);
+  }
+  return digits.join("");
+}
+
 /** Nada sai da máquina: pedido a host de fora é abortado e anotado. */
 export async function blockExternalNetwork(context: BrowserContext, blocked: string[]) {
   await context.route("**/*", (route) => {
@@ -40,9 +50,19 @@ export async function signUp(page: Page, email: string, journey: Journey) {
   await page.getByRole("textbox", { name: "Seu nome" }).fill(`Dona ${journey.key}`);
   await page.getByRole("textbox", { name: "E-mail de acesso" }).fill(email);
   await page.getByRole("textbox", { name: "Nome da empresa" }).fill(journey.companyName);
+  await page.getByRole("textbox", { name: "CNPJ da empresa ou seu CPF" }).fill(randomCpf());
   await page.getByRole("checkbox", { name: /Termos de Uso/u }).check();
   await page.getByRole("checkbox", { name: /Política de Privacidade/u }).check();
   await page.getByRole("button", { name: "Começar teste grátis" }).click();
+  let code = "";
+  await expect.poll(async () => {
+    const response = await page.request.get(`${MAILBOX}?to=${encodeURIComponent(email)}`);
+    const messages = (await response.json()) as Array<{ text: string }>;
+    code = /\b\d{6}\b/u.exec(messages.at(-1)?.text ?? "")?.[0] ?? "";
+    return code;
+  }, { timeout: 30_000, message: "e-mail com o código do teste grátis" }).not.toBe("");
+  await page.getByRole("textbox", { name: "Código de 6 números" }).fill(code);
+  await page.getByRole("button", { name: "Confirmar código e começar" }).click();
 
   // Página do Stripe de teste (local): 14 dias grátis, sem cartão.
   await expect(page).toHaveURL(/127\.0\.0\.1:59444|localhost:59444/u);

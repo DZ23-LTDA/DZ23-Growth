@@ -1,5 +1,7 @@
 import { ZodError } from 'zod';
 import { RequestSecurityContextError } from '../security/index.js';
+import { sanitizeErrorText } from './log-error-serializer.js';
+import { maskStructured } from './sensitive-text.js';
 
 import type { FastifyError } from 'fastify';
 
@@ -23,7 +25,17 @@ function hasStatusCode(error: unknown): error is { statusCode: number; message?:
     && typeof error.statusCode === 'number';
 }
 
+/** SEG-13: o que chega à tela passa pelo mesmo filtro do log (o texto pode ter vindo do provedor ou do banco). */
 export function normalizeError(error: unknown): NormalizedError {
+  const normalized = normalize(error);
+  return {
+    ...normalized,
+    message: sanitizeErrorText(normalized.message),
+    details: maskStructured(normalized.details, sanitizeErrorText) as Record<string, unknown>,
+  };
+}
+
+function normalize(error: unknown): NormalizedError {
   if (error instanceof RequestSecurityContextError) {
     return {
       statusCode: 400,

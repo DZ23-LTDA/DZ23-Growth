@@ -1,3 +1,5 @@
+import { maskSensitiveText } from './sensitive-text.js';
+
 /**
  * F0-G (M1 da revisão focada): serializador ÚNICO de erro para log.
  *
@@ -38,8 +40,14 @@ export function serializeLogError(value: unknown): unknown {
   return serialize(value, 0);
 }
 
-/** Mensagem de erro sem consulta, parâmetros nem valores citados pelo Postgres. */
+/** Mensagem de erro sem consulta, parâmetros, valores citados pelo Postgres, segredo nem dado pessoal. */
 export function sanitizeLogErrorMessage(message: string): string {
+  const text = sanitizeErrorText(message);
+  return text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE)}…` : text;
+}
+
+/** SEG-13: o mesmo filtro, sem corte: serve também ao texto que vai na resposta. */
+export function sanitizeErrorText(message: string): string {
   let text = message;
   // DrizzleQueryError: "Failed query: <sql>\nparams: <valores>" — nada disso vai ao log.
   if (/^Failed query:/u.test(text)) text = 'Failed query';
@@ -47,7 +55,7 @@ export function sanitizeLogErrorMessage(message: string): string {
   // Postgres cita valores em detail e às vezes na mensagem: Key (email)=(x), ... "valor".
   text = text.replace(/=\([^)]*\)/gu, '=([redacted])');
   text = text.replace(/(input syntax for type [\w ]+|invalid input value for enum [\w.]+): "[^"]*"/gu, '$1: [redacted]');
-  return text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE)}…` : text;
+  return maskSensitiveText(text);
 }
 
 function serialize(value: unknown, depth: number): unknown {

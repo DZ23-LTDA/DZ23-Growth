@@ -12,11 +12,13 @@ import type {
   CheckoutSessionRequest,
   CheckoutSessionResponse,
   PublicCheckoutSessionRequest,
+  TrialVerificationResponse,
 } from "@/types/checkout";
 
 export interface CheckoutRepository {
   createSession(req: CheckoutSessionRequest): Promise<CheckoutSessionResponse>;
   createPublicSession(req: PublicCheckoutSessionRequest): Promise<CheckoutSessionResponse>;
+  requestTrialCode(req: { ownerEmail: string; document: string }): Promise<TrialVerificationResponse>;
 }
 
 class RestCheckoutRepository implements CheckoutRepository {
@@ -35,6 +37,15 @@ class RestCheckoutRepository implements CheckoutRepository {
         throw error;
       }
 
+      throw new Error("CHECKOUT_UNAVAILABLE");
+    }
+  }
+
+  async requestTrialCode(req: { ownerEmail: string; document: string }): Promise<TrialVerificationResponse> {
+    try {
+      return await BillingApiClient.requestTrialVerification(req);
+    } catch (error) {
+      if (error instanceof ApiError && error.code !== "network" && error.code !== "timeout" && error.code !== "not_found") throw error;
       throw new Error("CHECKOUT_UNAVAILABLE");
     }
   }

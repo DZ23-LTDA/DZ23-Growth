@@ -35,6 +35,10 @@ import {
   DrizzleBillingProvisioningRepository,
   InMemoryBillingRepository,
   ResendProvisioningEmailSender,
+  DrizzleTrialClaimRepository,
+  TrialClaimService,
+  TrialHasher,
+  trialHmacKey,
   StripeNodeBillingGateway,
   createBillingPlansFromEnv,
 } from './billing/index.js';
@@ -283,6 +287,7 @@ import type { AuditRequest, AuditTrailQueryRepository, AuditTrailRepository } fr
 import { registerRequestIdPlugin } from './plugins/request-id.js';
 import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
+import { registerLicenseGatePlugin, type LicenseGateDependencies } from './plugins/license-gate.js';
 import { registerSecurityPlugins } from './plugins/security.js';
 import { registerSessionsPlugin } from './plugins/sessions.js';
 import { registerSofiaOrchestratorPlugin } from './plugins/sofia-orchestrator.js';
@@ -320,7 +325,7 @@ export async function buildApp(
   authSessionAudit = new AuthSessionAuditService(new AuthSessionAuditRepositoryFactory(config, database)),
   sessions = new SessionsService(new SessionRepositoryFactory(config, database), authSessionAudit),
   operationalOnboarding = new OperationalOnboardingService(new OperationalOnboardingRepository(database), undefined, undefined, new DeploymentPlanRepository(database)),
-  billingProvisioning = createBillingProvisioningService(config, database, credentials),
+  billingProvisioning = createBillingProvisioningService(config, database),
   billing = createBillingService(config, database, billingProvisioning),
   developerApiKeys = new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
   agentExecutions?: AgentExecutionService,
@@ -501,6 +506,8 @@ export async function buildApp(
   reportsSchedules: ReportsSchedulesPluginDependencies = {},
   // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
   customerHealth: CustomerHealthPluginDependencies = {},
+  // Conferência da assinatura em toda gravação. Padrão: a assinatura do banco. App de teste: assinatura em dia.
+  licenseGate: LicenseGateDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -542,6 +549,7 @@ export async function buildApp(
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
+  await registerLicenseGatePlugin(app, licenseGate); // depois da sessão, antes de qualquer rota
   await registerAiMemoryPlugin(app, aiMemory, aiMemoryAudit, sofiaForgetAudit, sofiaForgetIdempotency);
   await registerSofiaOrchestratorPlugin(app, sofiaOrchestrator);
   await registerRedisPlugin(app, redis);
@@ -557,7 +565,7 @@ export async function buildApp(
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
-    app.billing.features,
+    { requireFeature: (input) => app.billing.features.requireModuleFeature(input) },
     { list: (scope) => app.integrationConnections.list(scope) },
   );
   app.decorate('workspaceModuleAccess', resolvedModuleAccess);
@@ -1081,15 +1089,19 @@ function createBillingService(
 function createBillingProvisioningService(
   config: ConfigService,
   database: DatabaseService,
-  credentials: CredentialsService,
 ): BillingProvisioningService {
   const repositoryFactory = sharedBillingRepositoryFactory(config, database);
+  const emailSender = new ResendProvisioningEmailSender(config);
   return new BillingProvisioningService({
+    trialClaims: new TrialClaimService({
+      repository: new DrizzleTrialClaimRepository(database),
+      sender: emailSender,
+      hasher: new TrialHasher(trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'))),
+    }),
     repository: new DrizzleBillingProvisioningRepository(database),
     billingRepository: new BillingRepositoryProxy(repositoryFactory),
-    credentials,
     passwordVerifier: new Argon2PasswordVerifier(),
-    emailSender: new ResendProvisioningEmailSender(config),
+    emailSender,
     appPublicUrl: config.get('APP_PUBLIC_URL'),
   });
 }

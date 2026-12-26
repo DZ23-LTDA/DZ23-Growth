@@ -1,4 +1,5 @@
 import { createLlmProvider } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
+import { guardSofiaOutput } from '../ai/sofia/enterprise/sofia-output-guard.js';
 import { z } from 'zod';
 import { successResponse } from '../core/responses.js';
 import { PLAN_CODES, PLAN_DISPLAY_NAMES, PLAN_PRICES_CENTS, PLAN_REVENUE_BANDS, TRIAL_DAYS } from '../../../shared/src/plan-matrix.js';
@@ -38,10 +39,15 @@ export async function registerPublicSofiaRoutes(
     } catch {
       throw marketingSofiaError('MARKETING_SOFIA_UNAVAILABLE', 502);
     }
-    if (result.provider === 'disabled' || !result.text.trim()) {
+    const answer = guardSofiaOutput(result.text, {
+      platformUrls: [config.get('APP_PUBLIC_URL')],
+      ownText: [body.message, ...body.history.filter((entry) => entry.role === 'user').map((entry) => entry.content)].join('\n'),
+      companyText: MARKETING_SOFIA_PROMPT,
+    });
+    if (result.provider === 'disabled' || !answer) {
       throw marketingSofiaError('MARKETING_SOFIA_UNAVAILABLE', 502);
     }
-    return successResponse({ answer: result.text.trim() }, request.id);
+    return successResponse({ answer }, request.id);
   });
   app.post('/api/sofia/message', {
     config: {

@@ -1,0 +1,353 @@
+import { randomUUID } from 'node:crypto';
+
+import { Client } from 'pg';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { AssetService, DrizzleAssetRepository } from '../api/src/assets/index.js';
+import { QdrantMemoryService, memoryOwner } from '../api/src/ai/memory/index.js';
+import { conversationMemoryId } from '../api/src/ai/sofia/memory/forget-record-memory.js';
+import { JwtTokenIssuer, hashSessionToken } from '../api/src/auth/index.js';
+import { conversationErasePorts, sofiaForgetExecutor } from '../api/src/composition/index.js';
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
+import { createJwtAuthConfig } from '../api/src/security/index.js';
+import { MemoryIndex } from './helpers/ai-memory-index.js';
+import { buildTestApp } from './helpers/app.js';
+import { validEnv } from './helpers/env.js';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+import type { FastifyInstance } from 'fastify';
+import type { StorageService } from '../api/src/storage/index.js';
+import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { PrivacyContext } from '../api/src/privacy/subject-requests/index.js';
+
+/*
+ * SEG-13 no Postgres real: o pedido do titular limpa as conversas dele (caixa de entrada, conversas e tarefas da Sofia, fila,
+ * registros e histórico de atividade), os arquivos enviados e a memória da Sofia. Fica a linha sem dado pessoal. Conversa de outra
+ * pessoa, de outra empresa ou em dúvida não muda. Memória ou armazenamento fora do ar: o pedido fica incompleto, à vista, e o que
+ * faltou é tentado de novo sozinho, do ponto em que parou.
+ */
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+const tenantId = randomUUID();
+const A = { tenantId, companyId: randomUUID() };
+const B = { tenantId, companyId: randomUUID() };
+const TRACES = /marina|98877-?6655|988776655|wamid\.marina|segredo da marina/iu;
+type Scope = typeof A;
+
+describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
+  const admin = new Client({ connectionString: process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL });
+  let database: DatabaseService;
+  let index: MemoryIndex;
+  let removed: string[];
+  /** Arquivo que o armazenamento não apaga (fora do ar só para ele). */
+  let stuckFile: string | undefined;
+  let eraser: PrivacyEraseJobs;
+  let service: PrivacySubjectsService<unknown>;
+  let app: FastifyInstance;
+  let ids: Record<'marina' | 'rosa' | 'marinaB' | 'conversation' | 'rosaConversation' | 'chat' | 'conversationB' | 'thread' | 'task' | 'rosaThread' | 'file' | 'sharedFile', string>;
+
+  const context = (scope: Scope): PrivacyContext => ({ scope, actorId: 'dona', authorizeParty: () => undefined, audit: async () => undefined });
+
+  /** As tabelas da caixa de entrada só mostram e aceitam a empresa da sessão, também para quem migra. */
+  const actAs = async (scope: Scope) => { await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [scope.tenantId, scope.companyId]); };
+
+  async function cleanup(): Promise<void> {
+    for (const scope of [B, A]) for (const table of ['privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'party_contacts', 'party_addresses', 'parties', 'document_sequences', 'inbox_channel_outbox',
+      'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log',
+      'sofia_response_evaluations', 'workspace_activity_events', 'workspace_records']) {
+      await actAs(scope);
+      await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]);
+    }
+  }
+
+  async function party(scope: Scope, name: string, phone: string): Promise<string> {
+    const id = randomUUID();
+    await actAs(scope);
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, phone, active, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pf', ARRAY['customer'], $4, $5, true, 'dona', 'dona', 'dona')`, [id, scope.tenantId, scope.companyId, name, phone]);
+    return id;
+  }
+
+  async function conversation(scope: Scope, queueId: string, input: { channel: string; externalId: string; phone?: string; name: string; message: string; body: string; files?: string[] }): Promise<string> {
+    const contact = randomUUID();
+    const id = randomUUID();
+    const own = [scope.tenantId, scope.companyId];
+    await actAs(scope);
+    await admin.query('INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, email, phone) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [contact, ...own, input.channel, input.externalId, input.name, `${input.name.split(' ')[0]}@exemplo.test`, input.phone ?? null]);
+    await admin.query('INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name, unread_count) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 2)',
+      [id, ...own, contact, queueId, input.channel, input.externalId, input.name]);
+    await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, body, idempotency_key) VALUES ($1, $2, $3, $4, 'inbound', $5, $4)",
+      [...own, id, input.message, input.body]);
+    for (const [position, file] of (input.files ?? []).entries()) {
+      const message = randomUUID();
+      await admin.query("INSERT INTO public.inbox_messages (id, tenant_id, company_id, conversation_id, direction, kind, body, delivery_status, idempotency_key, media_asset_id) VALUES ($1, $2, $3, $4, 'outbound', 'document', $5, 'queued', $6, $7)",
+        [message, ...own, id, `Segue, ${input.name}`, `envio-${position}`, file]);
+      await admin.query("INSERT INTO public.inbox_channel_outbox (tenant_id, company_id, message_id, effect, correlation_id) VALUES ($1, $2, $3, 'outbound_send', $4)", [...own, message, randomUUID()]);
+    }
+    return id;
+  }
+
+  async function record(scope: Scope, resource: string, data: Record<string, unknown>): Promise<string> {
+    const id = randomUUID();
+    await actAs(scope);
+    await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, $4, $5::jsonb, 'sofia', 'sofia')",
+      [id, scope.tenantId, scope.companyId, resource, JSON.stringify(data)]);
+    return id;
+  }
+
+  async function asset(scope: Scope, filename: string): Promise<string> {
+    const id = randomUUID();
+    await actAs(scope);
+    await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at, completed_at)
+      VALUES ($1, $2, $3, 'attachment', $4, $5, 'application/pdf', 10, $6, 'ready', 'dona', now(), now())`, [id, scope.tenantId, scope.companyId, `chave/${id}`, filename, 'a'.repeat(64)]);
+    return id;
+  }
+
+  async function remember(scope: Scope, module: string, id: string, content: string, metadata: Record<string, string> = {}): Promise<void> {
+    const name = app.aiMemory.collectionName(scope.tenantId, module);
+    if (!index.documents.has(name)) await index.createCollection({ collectionName: name });
+    await index.upsertDocument(name, { id, tenantId: scope.tenantId, module, content, metadata: { ...metadata, ...memoryOwner(scope.tenantId, scope.companyId) }, vector: [1] });
+  }
+
+  /** Tudo o que ainda está guardado da empresa nas tabelas de conversa, como texto. */
+  async function stored(scope: Scope): Promise<string> {
+    const parts: string[] = [];
+    await actAs(scope);
+    for (const table of ['inbox_contacts', 'inbox_conversations', 'inbox_messages', 'inbox_channel_outbox', 'inbox_channel_delivery_events', 'sofia_human_queue', 'sofia_conversation_log',
+      'sofia_response_evaluations', 'workspace_records', 'workspace_activity_events']) {
+      const { rows } = await admin.query(`SELECT to_jsonb(t) AS row FROM public.${table} AS t WHERE tenant_id::text = $1 AND company_id::text = $2`, [scope.tenantId, scope.companyId]);
+      parts.push(...rows.map((row: { row: unknown }) => `${table} ${JSON.stringify(row.row)}`));
+    }
+    await actAs(A);
+    return parts.join('\n');
+  }
+
+  async function anonymize(scope: Scope, partyId: string) {
+    const { request } = await service.open(context(scope), { requesterName: 'Titular', channel: 'email', type: 'anonimizacao', partyId });
+    return service.anonymize(context(scope), partyId, { requestId: request.id, confirm: true });
+  }
+
+  beforeAll(async () => {
+    await admin.connect();
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino', 'active')", [tenantId, `seg13-${tenantId}`]);
+    for (const { companyId } of [A, B]) await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa', 'active')", [companyId, tenantId, `seg13-${companyId}`]);
+    const config = ConfigService.fromEnv(validEnv({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000', AI_MEMORY_ENABLED: 'true' }));
+    database = new DatabaseService(config);
+    app = { database, aiMemory: undefined, assets: { remove: async (input: { id: string }) => {
+      if (input.id === stuckFile) throw new Error('armazenamento fora do ar');
+      removed.push(input.id);
+    } } } as unknown as FastifyInstance;
+    Object.assign(app, { config });
+  });
+
+  beforeEach(async () => {
+    await cleanup();
+    index = new MemoryIndex();
+    removed = [];
+    stuckFile = undefined;
+    Object.assign(app, { aiMemory: new QdrantMemoryService(app.config, index) });
+    eraser = new PrivacyEraseJobs(database, conversationErasePorts(app));
+    service = new PrivacySubjectsService<unknown>(drizzlePrivacySubjectsStore(database) as never, undefined, [], [partyConversationsEraser(eraser)], eraser);
+
+    const [queueA, queueB] = [randomUUID(), randomUUID()];
+    for (const [id, scope] of [[queueA, A], [queueB, B]] as const) {
+      await actAs(scope);
+      await admin.query("INSERT INTO public.inbox_queues (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Fila')", [id, scope.tenantId, scope.companyId]);
+    }
+    const file = await asset(A, 'contrato-marina.pdf');
+    const sharedFile = await asset(A, 'catalogo.pdf');
+    ids = {
+      file, sharedFile,
+      marina: await party(A, 'Marina Alves', '(11) 98877-6655'), rosa: await party(A, 'Rosa Lima', '(11) 97766-5544'), marinaB: await party(B, 'Marina Alves', '(11) 98877-6655'),
+      conversation: await conversation(A, queueA, { channel: 'meta_whatsapp', externalId: '5511988776655', name: 'Marina Alves', message: 'wamid.marina.1', body: 'segredo da Marina', files: [file, sharedFile] }),
+      rosaConversation: await conversation(A, queueA, { channel: 'meta_whatsapp', externalId: '5511977665544', name: 'Rosa Lima', message: 'wamid.rosa.1', body: 'recado da Rosa', files: [sharedFile] }),
+      chat: await conversation(A, queueA, { channel: 'web_chat', externalId: 'visitante-1', phone: '11988776655', name: 'Visitante', message: 'chat.1', body: 'digitei um numero' }),
+      conversationB: await conversation(B, queueB, { channel: 'meta_whatsapp', externalId: '5511988776655', name: 'Marina Alves', message: 'wamid.marina.b', body: 'segredo da Marina na outra empresa' }),
+      thread: await record(A, 'whatsapp', { recordType: 'inbox_thread', customer: 'Marina Alves', contactName: 'Marina Alves', contactWaId: '5511988776655', provider: 'meta_whatsapp', messages: [{ id: 'wamid.marina.2', body: 'segredo da Marina' }] }),
+      task: await record(A, 'tasks', { type: 'sofia_human_handoff', title: 'Atender Marina Alves', contactName: 'Marina Alves', contactWaId: '5511988776655', messageId: 'wamid.marina.3', customerSummary: 'segredo da Marina' }),
+      rosaThread: await record(A, 'whatsapp', { recordType: 'inbox_thread', customer: 'Rosa Lima', contactWaId: '5511977665544', messages: [{ id: 'wamid.rosa.2', body: 'recado da Rosa' }] }),
+    };
+    await actAs(A);
+    await admin.query("INSERT INTO public.sofia_human_queue (tenant_id, company_id, project, contact_wa_id, contact_name, message_id, message_text, reason) VALUES ($1, $2, 'p', '5511988776655', 'Marina Alves', $3, 'segredo da Marina', 'error')", [tenantId, A.companyId, `wamid.marina.4.${tenantId}`]);
+    await admin.query("INSERT INTO public.sofia_conversation_log (tenant_id, company_id, project, contact_wa_id, direction, message_id, total_tokens) VALUES ($1, $2, 'p', '5511988776655', 'in', $3, 77)", [tenantId, A.companyId, `wamid.marina.5.${tenantId}`]);
+    await admin.query("INSERT INTO public.sofia_response_evaluations (id, tenant_id, company_id, message_id, contact_id, channel, score, note, evaluator_id, request_id, created_at, updated_at) VALUES ($1, $2, $3, 'wamid.marina.1', '5511988776655', 'whatsapp', 1, 'Marina gostou', 'dona', 'r', now(), now())", [randomUUID(), tenantId, A.companyId]);
+    await remember(A, 'conversations', conversationMemoryId('meta_whatsapp', 'wamid.marina.1', 'in'), 'memoria marina caixa');
+    await remember(A, 'services', conversationMemoryId('meta_whatsapp', 'wamid.marina.2', 'learning'), 'memoria marina conversa da Sofia');
+    await remember(A, 'conversations', conversationMemoryId('evolution', `wamid.marina.5.${tenantId}`, 'out'), 'memoria marina registro');
+    await remember(A, 'customers', 'ficha', 'memoria marina ficha', { customerId: ids.marina });
+    await remember(A, 'conversations', conversationMemoryId('meta_whatsapp', 'wamid.rosa.1', 'in'), 'memoria rosa');
+    await remember(B, 'conversations', conversationMemoryId('meta_whatsapp', 'wamid.marina.b', 'in'), 'memoria da outra empresa');
+  });
+
+  afterAll(async () => {
+    await cleanup().catch(() => undefined);
+    await database?.shutdown().catch(() => undefined);
+    await admin.end();
+  });
+
+  it('o pedido do titular não deixa mensagem, nome, telefone, arquivo nem memória; a contagem do atendimento continua', async () => {
+    expect(await stored(A)).toMatch(TRACES);
+    const result = await anonymize(A, ids.marina);
+    const text = (await stored(A)).split('\n');
+    expect(text.filter((row) => TRACES.test(row) && !row.includes(ids.chat) && !row.includes('visitante-1'))).toEqual([]);
+    expect(index.all().split('\n').sort()).toEqual(['memoria da outra empresa', 'memoria rosa']);
+    expect(removed).toEqual([ids.file]);
+    expect((await admin.query('SELECT status, reason_code FROM public.inbox_channel_outbox WHERE tenant_id = $1 AND message_id IN (SELECT id FROM public.inbox_messages WHERE conversation_id = $2)', [tenantId, ids.conversation])).rows)
+      .toEqual([{ status: 'dead_letter', reason_code: 'CONVERSATION_ERASED' }, { status: 'dead_letter', reason_code: 'CONVERSATION_ERASED' }]);
+    expect((await admin.query('SELECT status, customer_name FROM public.inbox_conversations WHERE id = $1', [ids.conversation])).rows).toEqual([{ status: 'resolved', customer_name: 'Titular anonimizado' }]);
+    expect((await admin.query('SELECT count(*)::int AS n FROM public.inbox_messages WHERE conversation_id = $1', [ids.conversation])).rows).toEqual([{ n: 3 }]);
+    expect((await admin.query('SELECT total_tokens FROM public.sofia_conversation_log WHERE tenant_id::text = $1', [tenantId])).rows).toEqual([{ total_tokens: 77 }]);
+    // O chat do site em que alguém digitou o número: em dúvida, fica e é avisado.
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 3, doubtful: 1 }]);
+    expect(result.request.response).toContain('Conversas: 3 apagada(s)');
+    expect(result.request.response).toContain('Outras 1 ficaram como estão');
+  });
+
+  it('a conversa de outra pessoa e a da outra empresa ficam como estavam', async () => {
+    const before = await stored(B);
+    await anonymize(A, ids.marina);
+    expect(await stored(B)).toBe(before);
+    expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1 AND direction = $2', [ids.rosaConversation, 'inbound'])).rows).toEqual([{ body: 'recado da Rosa' }]);
+    expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = $1', [ids.rosaThread])).rows).toEqual([{ deleted_at: null }]);
+  });
+
+  it('número que também é de outro cadastro: nenhuma conversa é apagada e a resposta avisa', async () => {
+    await party(A, 'Irmão da casa', '11 8877-6655');
+    const result = await anonymize(A, ids.marina);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 0, doubtful: 4 }]);
+    expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1 AND direction = $2', [ids.conversation, 'inbound'])).rows).toEqual([{ body: 'segredo da Marina' }]);
+  });
+
+  const later = () => new Date(Date.now() + 24 * 3_600_000);
+
+  it('memória fora do ar: o banco já fica limpo, o pedido fica incompleto e a nova tentativa conclui', async () => {
+    index.down = true;
+    const result = await anonymize(A, ids.marina);
+    expect(result.request).toMatchObject({ status: 'em_andamento', erasePending: true, completedAt: null });
+    expect(await service.get(A, result.request.id)).toMatchObject({ status: 'em_andamento', erasePending: true });
+    expect((await stored(A)).split('\n').filter((row) => TRACES.test(row) && !row.includes(ids.chat) && !row.includes('visitante-1'))).toEqual([]);
+    // Fechar à mão diria ao titular que acabou.
+    await expect(service.close(context(A), result.request.id, 'concluido', 'Pronto')).rejects.toMatchObject({ code: 'PRIVACY_ERASE_PENDING' });
+    expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 0, failed: 1 });
+    index.down = false;
+    // Outra empresa não vê nem executa a tarefa desta.
+    expect(await eraser.runDue(B, { now: later() })).toEqual({ done: 0, failed: 0 });
+    expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 1, failed: 0 });
+    expect(index.all().split('\n').sort()).toEqual(['memoria da outra empresa', 'memoria rosa']);
+    const closed = await service.get(A, result.request.id);
+    expect(closed).toMatchObject({ status: 'concluido' });
+    expect(closed?.erasePending).toBeUndefined();
+    expect(closed?.response).toContain('Conversas: 3 apagada(s)');
+    // Concluída, a tarefa não guarda identificador de mensagem, cliente nem arquivo.
+    await actAs(A);
+    expect((await admin.query('SELECT status, message_ids, customer_id, file_ids FROM public.privacy_erase_jobs WHERE tenant_id = $1', [tenantId])).rows)
+      .toEqual([{ status: 'concluido', message_ids: [], customer_id: null, file_ids: [] }]);
+  });
+
+  it('o segundo arquivo falha: o que já saiu não volta nem se repete, e a tentativa seguinte retoma do ponto em que parou', async () => {
+    await admin.query('UPDATE public.inbox_messages SET media_asset_id = NULL WHERE conversation_id = $1', [ids.rosaConversation]);
+    const [first, second] = [ids.file, ids.sharedFile].sort();
+    stuckFile = second;
+    const { request } = await anonymize(A, ids.marina);
+    expect(request).toMatchObject({ status: 'em_andamento', erasePending: true });
+    expect(removed).toEqual([first]);
+    stuckFile = undefined;
+    // Quem pediu também pode mandar tentar de novo, com o mesmo pedido.
+    await expect(service.anonymize(context(A), ids.marina, { requestId: request.id, confirm: true })).resolves.toMatchObject({ request: { status: 'concluido' } });
+    expect(removed).toEqual([first, second]);
+  });
+
+  it('registro da Sofia sem empresa e conversa em que o número foi só declarado ficam como estão, contados em dúvida', async () => {
+    const loose = `wamid.sem-empresa.${tenantId}`;
+    await admin.query("INSERT INTO public.sofia_human_queue (tenant_id, company_id, project, contact_wa_id, contact_name, message_id, message_text, reason) VALUES ($1, NULL, 'p', '5511988776655', 'Marina de outra empresa', $2, 'recado', 'error')", [tenantId, loose]);
+    const declared = await Promise.all(['public_api', 'web_chat'].map((provider) => record(A, 'whatsapp', { recordType: 'inbox_thread', contactWaId: '5511988776655', provider, messages: [{ id: `${provider}.1`, body: 'digitei um numero' }] })));
+    const result = await anonymize(A, ids.marina);
+    expect((await admin.query('SELECT contact_name, message_text FROM public.sofia_human_queue WHERE message_id = $1', [loose])).rows).toEqual([{ contact_name: 'Marina de outra empresa', message_text: 'recado' }]);
+    expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = ANY ($1::uuid[])', [declared])).rows).toEqual([{ deleted_at: null }, { deleted_at: null }]);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 3, doubtful: 4 }]);
+  });
+
+  it('o arquivo apagado perde também o nome, inclusive o que já tinha sido excluído antes', async () => {
+    const deleted: string[] = [];
+    const storage = { deleteObject: async (key: string) => { deleted.push(key); } } as unknown as StorageService;
+    const before = app.assets;
+    Object.assign(app, { assets: new AssetService(new DrizzleAssetRepository(database), storage) });
+    try {
+      const old = await asset(A, 'rg-marina.pdf');
+      await admin.query('UPDATE public.tenant_assets SET object_key = $2 WHERE id = $1', [ids.file, `chave/${ids.file}-contrato-marina.pdf`]);
+      await admin.query("UPDATE public.inbox_messages SET media_asset_id = $2 WHERE conversation_id = $1 AND idempotency_key = 'envio-1'", [ids.conversation, old]);
+      await admin.query("UPDATE public.tenant_assets SET status = 'deleted', deleted_at = now(), object_key = $2 WHERE id = $1", [old, `chave/${old}-rg-marina.pdf`]);
+      await expect(anonymize(A, ids.marina)).resolves.toMatchObject({ request: { status: 'concluido' } });
+      await actAs(A);
+      const { rows } = await admin.query('SELECT id::text AS id, filename, object_key, status FROM public.tenant_assets WHERE id = ANY ($1::uuid[]) ORDER BY id', [[ids.file, old]]);
+      expect(rows).toEqual([ids.file, old].sort().map((id) => ({ id, filename: 'arquivo-apagado', object_key: `apagado/${id}`, status: 'deleted' })));
+      expect(deleted).toContain(`chave/${ids.file}-contrato-marina.pdf`);
+    } finally {
+      Object.assign(app, { assets: before });
+    }
+  });
+  it('esquecer: uma conversa só leva aquela; o cliente leva todas as dele e o cadastro continua', async () => {
+    const forget = sofiaForgetExecutor(app);
+    await forget({ ...A, scope: 'conversation', conversationId: ids.thread });
+    expect(index.all()).not.toContain('conversa da Sofia');
+    expect(index.all()).toContain('memoria marina caixa');
+    await forget({ ...B, scope: 'conversation', conversationId: ids.conversation });
+    expect(index.all()).toContain('memoria marina caixa');
+    await forget({ ...A, scope: 'customer', customerId: ids.marina });
+    expect(index.all().split('\n').sort()).toEqual(['memoria da outra empresa', 'memoria rosa']);
+    expect((await admin.query('SELECT name FROM public.parties WHERE id = $1', [ids.marina])).rows).toEqual([{ name: 'Marina Alves' }]);
+  });
+
+  it('pela rota da API: a limpeza vem ligada; memória fora do ar responde incompleto, sem detalhe técnico; repetir conclui', async () => {
+    // Sem arquivo: a exclusão no armazenamento está nos outros casos.
+    await admin.query('DELETE FROM public.inbox_channel_outbox WHERE tenant_id = $1', [tenantId]);
+    await admin.query('UPDATE public.inbox_messages SET media_asset_id = NULL WHERE tenant_id = $1', [tenantId]);
+    const user = randomUUID();
+    await admin.query("INSERT INTO public.users (id, email, name, status) VALUES ($1, $2, 'Dona', 'active')", [user, `${user}@example.com`]);
+    await admin.query("INSERT INTO public.tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'manager', 'active')", [randomUUID(), tenantId, user]);
+    await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'manager', 'active')", [randomUUID(), tenantId, A.companyId, user]);
+    const http = await buildTestApp(
+      { DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000', AI_MEMORY_ENABLED: 'true' },
+      { aiMemoryAdapter: index, privacySubjects: {} },
+    );
+    try {
+      const owner = PRESET_PROFILES.dono;
+      vi.spyOn(http.app.access, 'forRequest').mockResolvedValue({ profileId: 'preset:dono', profileName: owner.name, isOwner: owner.isOwner,
+        grants: owner.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })), scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+      const session = await http.sessions.createSession({ userId: user, tenantId, companyIds: [A.companyId], role: 'manager', metadata: {}, expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+      const issued = await new JwtTokenIssuer(createJwtAuthConfig(http.config)).issueTokenPair({ session, allowedRoles: ['manager'] });
+      if (!issued.success) throw new Error('sessão de teste não criada');
+      await http.sessions.markRefreshRotated({ sessionId: session.id, refreshTokenHash: hashSessionToken(issued.tokens.refreshToken), refreshTokenVersion: session.refreshTokenVersion + 1 });
+      const post = (url: string, payload: Record<string, unknown>) => http.app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${issued.tokens.accessToken}` }, payload });
+
+      const opened = await post('/api/privacy/subject-requests', { requesterName: 'Titular', channel: 'email', type: 'anonimizacao', partyId: ids.marina });
+      expect(opened.statusCode, opened.body).toBe(201);
+      const confirm = { requestId: (opened.json() as { data: { id: string } }).data.id, confirm: true };
+      index.down = true;
+      const partial = await post(`/api/parties/${ids.marina}/anonymize`, confirm);
+      expect(partial.statusCode, partial.body).toBe(200);
+      expect((partial.json() as { data: { request: unknown } }).data.request).toMatchObject({ status: 'em_andamento', erasePending: true });
+      expect(partial.body).not.toContain('indice fora do ar');
+      index.down = false;
+      const done = await post(`/api/parties/${ids.marina}/anonymize`, confirm);
+      expect(done.statusCode, done.body).toBe(200);
+      expect((done.json() as { data: { request: unknown } }).data.request).toMatchObject({ status: 'concluido' });
+      expect(index.all().split('\n').sort()).toEqual(['memoria da outra empresa', 'memoria rosa']);
+      expect((await admin.query('SELECT customer_name FROM public.inbox_conversations WHERE id = $1', [ids.conversation])).rows).toEqual([{ customer_name: 'Titular anonimizado' }]);
+    } finally {
+      await http.close();
+    }
+  }, 60_000);
+
+  it('a limpeza da atividade recusa outra empresa e não alcança registro vivo', async () => {
+    const call = (scope: Scope, target: Scope, id: string) => database.withTenantScope(scope, async (tx: DatabaseTransaction) => {
+      const { sql } = await import('drizzle-orm');
+      return (await tx.execute(sql`SELECT dz23_private.privacy_purge_conversation_activity(${target.tenantId}, ${target.companyId}, ARRAY[${id}]::uuid[]) AS cleared`)).rows;
+    });
+    await expect(call(B, A, ids.thread)).rejects.toThrow();
+    expect(await call(A, A, ids.rosaThread)).toEqual([{ cleared: 0 }]);
+  });
+});

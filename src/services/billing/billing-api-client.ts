@@ -5,6 +5,7 @@ import type {
   CheckoutSessionRequest,
   CheckoutSessionResponse,
   PublicCheckoutSessionRequest,
+  TrialVerificationResponse,
 } from "@/types/checkout";
 
 export type LicenseRuntimeStatus =
@@ -188,6 +189,16 @@ export const BillingApiClient = {
       { retry: false, skipAuth: true },
     );
     return mapCheckoutSession(unwrap(result));
+  },
+
+  /** Manda ao e-mail o código que confirma o pedido de teste grátis. */
+  async requestTrialVerification(req: { ownerEmail: string; document: string }): Promise<TrialVerificationResponse> {
+    const result = await api.post<ApiEnvelope<TrialVerificationResponse>>(
+      "/api/billing/checkout/trial-verification",
+      req,
+      { retry: false, skipAuth: true },
+    );
+    return unwrap(result);
   },
 
   async createPortalSession(req: PortalSessionRequest): Promise<PortalSessionResponse> {

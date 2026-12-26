@@ -11,6 +11,7 @@ import type {
 import { TRIAL_DAYS } from '../../../../shared/src/plan-matrix.js';
 import { trialLongerThanPlan } from '../provisioning/provisioning.service.js';
 import { BILLING_SUBSCRIPTION_STRIPE_ID_CONFLICT, BillingSubscriptionStripeIdConflictError } from '../repositories/billing.repository.js';
+import { disputeBlocks, paymentReversedAt } from '../payment-movements.js';
 import { RESTRICTION, TERMINAL_SUBSCRIPTION_STATUSES, initialSubscriptionStatus } from '../subscription-marker.js';
 import {
   invoicePeriodEnd,
@@ -21,10 +22,13 @@ import {
 
 import type { BillingProvisioningService } from '../provisioning/index.js';
 import type { StripeSubscriptionSnapshot } from '../stripe-subscription-snapshot.js';
+import type { PaymentMovement } from '../payment-movements.js';
+import type { ResolvedPaymentSubscription } from '../billing.gateway.js';
 import type { BillingRepository, SubscriptionTombstone, WebhookEventCompletion } from '../repositories/index.js';
 import type { AnalyticsService } from '../../analytics/index.js';
 
-const allowedWebhookTypes = new Set([
+/** Avisos que o servidor trata; o endpoint da Stripe precisa mandar todos (scripts/verificar-avisos-stripe.ts confere). */
+export const STRIPE_WEBHOOK_EVENT_TYPES = [
   'checkout.session.completed',
   'customer.subscription.created',
   'customer.subscription.updated',
@@ -35,7 +39,16 @@ const allowedWebhookTypes = new Set([
   'payment_intent.payment_failed',
   'customer.updated',
   'customer.deleted',
-]);
+  // O dinheiro voltou (ou pode voltar) para o cliente.
+  'charge.refunded',
+  'refund.failed',
+  'charge.dispute.created',
+  'charge.dispute.updated',
+  'charge.dispute.closed',
+  'charge.dispute.funds_withdrawn',
+  'charge.dispute.funds_reinstated',
+] as const;
+const allowedWebhookTypes: ReadonlySet<string> = new Set(STRIPE_WEBHOOK_EVENT_TYPES);
 
 /**
  * Grava tenant e empresa de volta no metadata da assinatura Stripe criada pelo
@@ -49,6 +62,13 @@ export type StripeSubscriptionScopeWriter = {
 /** Lê a assinatura na Stripe (F0-D6c): status, fim do teste e período atual. */
 export type StripeSubscriptionReader = {
   retrieveSubscriptionSnapshot(stripeSubscriptionId: string): Promise<StripeSubscriptionSnapshot>;
+};
+
+/** De qual assinatura e fatura é um pagamento estornado ou contestado. */
+export type StripePaymentResolver = {
+  resolvePaymentSubscription(payment: { paymentIntentId?: string; chargeId?: string }): Promise<ResolvedPaymentSubscription | undefined>;
+  stopSubscriptionRenewal?(stripeSubscriptionId: string): Promise<void>;
+  resumeSubscriptionRenewal?(stripeSubscriptionId: string): Promise<boolean>;
 };
 
 type WebhookScope = { tenantId: string; companyId: string };
@@ -67,6 +87,7 @@ export class StripeWebhookService {
     private analytics?: AnalyticsService,
     private readonly scopeWriter?: StripeSubscriptionScopeWriter,
     private readonly subscriptionReader?: StripeSubscriptionReader,
+    private readonly paymentResolver?: StripePaymentResolver,
   ) {}
 
   setAnalytics(analytics: AnalyticsService): void {
@@ -86,15 +107,20 @@ export class StripeWebhookService {
     }
 
     const parsed = parseWebhookPayload(rawBody);
-    if (!allowedWebhookTypes.has(parsed.type)) {
-      await this.recordWebhookFailure(parsed, rawBody, 'STRIPE_WEBHOOK_UNSUPPORTED_EVENT', input.receivedAt);
+    // `account` só vem em aviso de conta conectada (Connect), que tem endereço e segredo próprios. Aqui é a
+    // assinatura do DZ23: aviso de outra conta não paga, não estorna e não cancela nada.
+    const refused = parsed.account
+      ? 'STRIPE_WEBHOOK_OTHER_ACCOUNT'
+      : allowedWebhookTypes.has(parsed.type) ? undefined : 'STRIPE_WEBHOOK_UNSUPPORTED_EVENT';
+    if (refused) {
+      await this.recordWebhookFailure(parsed, rawBody, refused, input.receivedAt);
       return {
         processed: false,
         duplicate: false,
         eventId: parsed.id,
         eventType: parsed.type,
         status: 'failed',
-        reasonCode: 'STRIPE_WEBHOOK_UNSUPPORTED_EVENT',
+        reasonCode: refused,
       };
     }
 
@@ -285,6 +311,27 @@ export class StripeWebhookService {
       return this.provisionTenantSubscription(event);
     }
 
+    if (event.type.startsWith('charge.') || event.type === 'refund.failed') return this.applyReversal(event);
+    // Todo pagamento real fica registrado com o instante em que foi pago, mesmo fora de ordem; é o que permite dizer
+    // se ele veio antes ou depois de um estorno.
+    if (event.type === 'invoice.paid' && event.stripeSubscriptionId && event.checkoutSessionId && (event.amountPaid ?? 0) > 0) {
+      const amount = event.amountPaid ?? 0;
+      await this.repository.recordPaymentMovement({
+        stripeSubscriptionId: event.stripeSubscriptionId,
+        kind: 'payment',
+        reference: event.checkoutSessionId, // o id do objeto do aviso: a fatura
+        blocks: false,
+        amountCents: amount,
+        chargeAmountCents: amount,
+        ...(event.invoicePeriodEnd ? { periodEnd: event.invoicePeriodEnd } : {}),
+        ...(event.billingReason ? { billingReason: event.billingReason } : {}),
+        // Sem o instante do pagamento não dá para provar que veio depois do estorno: conta como antigo.
+        occurredAt: event.invoicePaidAt ?? event.createdAt ?? new Date(0).toISOString(),
+        stripeEventId: event.id,
+      });
+      await this.resumeRenewal(event.stripeSubscriptionId);
+    }
+
     // D6b: o id da assinatura Stripe é quem diz de quem é a assinatura. O
     // metadata pode faltar (o teste grátis do checkout público nasce antes do
     // tenant) ou apontar para outra empresa; nenhum dos dois vence o id.
@@ -453,6 +500,116 @@ export class StripeWebhookService {
       ...(lastStripeEventAt ? { lastStripeEventAt } : {}),
       updatedAt: nowIso,
     });
+  }
+
+  /**
+   * Estorno, contestação e estorno devolvido pelo banco. A assinatura vem da Stripe (pagamento → fatura →
+   * assinatura), nunca do metadata do aviso. Vale também para assinatura que o DZ23 ainda não conhece: o fato fica guardado
+   * e conta quando ela nascer.
+   */
+  private async applyReversal(event: ParsedStripeWebhookPayload): Promise<WebhookScope | undefined> {
+    const payment = event.reversal;
+    if (!payment || !event.createdAt) {
+      throw new StripeWebhookError('STRIPE_WEBHOOK_INVALID_PAYLOAD', 'Stripe reversal payload is invalid.', 400);
+    }
+    const found = await this.findPaymentSubscription(payment);
+    if (!found) {
+      throw new StripeWebhookError('STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION', 'Payment does not belong to a subscription.', 422);
+    }
+    const base = {
+      stripeSubscriptionId: found.stripeSubscriptionId,
+      invoiceId: found.invoiceId,
+      ...(found.periodEnd ? { periodEnd: found.periodEnd } : {}),
+      occurredAt: event.createdAt,
+      stripeEventId: event.id,
+    };
+    const movement = await this.repository.withSubscriptionLock({ stripeSubscriptionId: found.stripeSubscriptionId }, async () => {
+      const next = event.type === 'refund.failed'
+        ? await this.failedRefund(payment, base)
+        : { ...base, kind: payment.kind, reference: payment.reference, blocks: payment.blocks, amountCents: payment.amountCents, chargeAmountCents: payment.chargeAmountCents };
+      if (next) await this.repository.recordPaymentMovement(next);
+      return next;
+    });
+
+    const known = await this.repository.getSubscriptionByStripeId(found.stripeSubscriptionId);
+    const scope = known ? { tenantId: known.tenantId, companyId: known.companyId } : undefined;
+    // O acesso já caiu acima. Só assinatura que o DZ23 conhece: a mesma conta da Stripe pode cobrar outros produtos.
+    const renewalStopped = known && movement?.blocks && payment.final ? await this.stopRenewal(found.stripeSubscriptionId) : false;
+    if (known && movement && !movement.blocks) await this.resumeRenewal(found.stripeSubscriptionId);
+    if (movement) {
+      await this.repository.recordBillingEvent({
+        id: crypto.randomUUID(),
+        tenantId: scope?.tenantId ?? 'unknown',
+        ...(scope ? { companyId: scope.companyId } : {}),
+        eventType: 'payment_movement_recorded',
+        status: 'recorded',
+        reasonCode: movement.blocks ? 'STRIPE_PAYMENT_REVERSED' : 'STRIPE_PAYMENT_NOT_REVERSED',
+        metadata: {
+          ...webhookEventMetadata(event), kind: movement.kind, stripeSubscriptionId: found.stripeSubscriptionId,
+          amountCents: movement.amountCents, chargeAmountCents: movement.chargeAmountCents, renewalStopped,
+        },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    return scope;
+  }
+
+  /**
+   * Dinheiro devolvido (estorno total ou contestação perdida) do pagamento que sustenta o período: a Stripe continuaria cobrando
+   * o próximo ciclo de quem ficou sem acesso. Se a Stripe não responder, 503: o acesso continua fora e o reenvio tenta de novo.
+   */
+  private async stopRenewal(stripeSubscriptionId: string): Promise<boolean> {
+    if (!this.paymentResolver?.stopSubscriptionRenewal) return false;
+    if (!paymentReversedAt(await this.repository.listPaymentMovements(stripeSubscriptionId))) return false;
+    try {
+      await this.paymentResolver.stopSubscriptionRenewal(stripeSubscriptionId);
+      return true;
+    } catch {
+      throw new StripeWebhookError('STRIPE_RENEWAL_STOP_UNAVAILABLE', 'Stripe subscription renewal could not be stopped; retry later.', 503);
+    }
+  }
+
+  /**
+   * O dinheiro entrou de novo (pagamento novo, estorno devolvido pelo banco, contestação ganha) na MESMA assinatura: quem parou a
+   * renovação foi o servidor, então ele desfaz. A marca que o próprio cliente pediu fica (o gateway confere de quem é).
+   */
+  private async resumeRenewal(stripeSubscriptionId: string): Promise<void> {
+    if (!this.paymentResolver?.resumeSubscriptionRenewal) return;
+    const movements = await this.repository.listPaymentMovements(stripeSubscriptionId);
+    if (!movements.some((item) => item.kind !== 'payment') || paymentReversedAt(movements)) return;
+    if (!await this.repository.getSubscriptionByStripeId(stripeSubscriptionId)) return;
+    try {
+      await this.paymentResolver.resumeSubscriptionRenewal(stripeSubscriptionId);
+    } catch {
+      throw new StripeWebhookError('STRIPE_RENEWAL_RESUME_UNAVAILABLE', 'Stripe subscription renewal could not be resumed; retry later.', 503);
+    }
+  }
+
+  /** O banco devolveu um estorno (refund.failed): o valor sai do total estornado daquela cobrança. */
+  private async failedRefund(
+    payment: ParsedReversal,
+    base: Pick<PaymentMovement, 'stripeSubscriptionId' | 'occurredAt' | 'stripeEventId'>,
+  ): Promise<PaymentMovement | undefined> {
+    const current = (await this.repository.listPaymentMovements(base.stripeSubscriptionId))
+      .find((item) => item.kind === 'refund' && item.reference === payment.reference);
+    if (!current) return undefined;
+    const amountCents = Math.max(0, current.amountCents - payment.amountCents);
+    return { ...current, ...base, amountCents, blocks: amountCents >= current.chargeAmountCents };
+  }
+
+  /** Sem conseguir perguntar à Stripe, 503: o aviso não se perde (ela reenvia por até 3 dias). */
+  private async findPaymentSubscription(payment: ParsedReversal): Promise<ResolvedPaymentSubscription | undefined> {
+    if (this.paymentResolver) {
+      try {
+        return await this.paymentResolver.resolvePaymentSubscription({
+          ...(payment.paymentIntentId ? { paymentIntentId: payment.paymentIntentId } : {}),
+          ...(payment.chargeId ? { chargeId: payment.chargeId } : {}),
+        });
+      } catch {
+        // Cai no 503 abaixo
+      }
+    }
+    throw new StripeWebhookError('STRIPE_PAYMENT_LOOKUP_UNAVAILABLE', 'Stripe payment could not be read; retry later.', 503);
   }
 
   /** F0-B7 (Ruling da D6h): tentativa de checkout com id Stripe de outra empresa (só ids e tipo). */
@@ -728,6 +885,8 @@ export class StripeWebhookService {
       privacyAcceptedAt: event.privacyAcceptedAt,
       privacyVersion: event.privacyVersion,
       ...(event.consentReceivedAt ? { consentReceivedAt: event.consentReceivedAt } : {}),
+      ...(event.trialClaimId ? { trialClaimId: event.trialClaimId } : {}),
+      ...(event.withoutTrial ? { withoutTrial: true } : {}),
     });
 
     if (read.failure && event.stripeSubscriptionId) {
@@ -918,9 +1077,27 @@ function parseSignatureHeader(header: string | undefined): { timestamp: number; 
   return Number.isFinite(timestamp) && signatures.length > 0 ? { timestamp, signatures } : undefined;
 }
 
+type ParsedReversal = {
+  kind: 'refund' | 'dispute';
+  reference: string;
+  blocks: boolean;
+  /** O dinheiro já voltou (estorno total, contestação perdida); contestação aberta ainda pode ser ganha. */
+  final: boolean;
+  amountCents: number;
+  chargeAmountCents: number;
+  chargeId?: string;
+  paymentIntentId?: string;
+};
+
 type ParsedStripeWebhookPayload = {
   id: string;
   type: string;
+  /** Conta conectada (Connect) de onde veio o aviso; o da assinatura do DZ23 nunca traz. */
+  account?: string;
+  /** Estorno ou contestação (charge.refunded, refund.failed, charge.dispute.*). */
+  reversal?: ParsedReversal;
+  /** Fatura: instante em que foi paga (status_transitions.paid_at). */
+  invoicePaidAt?: string;
   /** event.created da Stripe (ISO): ordem dos eventos de assinatura (F0-D6d). */
   createdAt?: string;
   /** metadata.interval como veio (para registrar intervalo desconhecido). */
@@ -944,6 +1121,8 @@ type ParsedStripeWebhookPayload = {
   privacyAcceptedAt?: string;
   privacyVersion?: string;
   consentReceivedAt?: string;
+  trialClaimId?: string;
+  withoutTrial?: boolean;
   currentPeriodStart?: string;
   currentPeriodEnd?: string;
   trialEndsAt?: string;
@@ -971,6 +1150,7 @@ function parseWebhookPayload(payload: Buffer): ParsedStripeWebhookPayload {
     id?: unknown;
     type?: unknown;
     created?: unknown;
+    account?: unknown;
     data?: { object?: Record<string, unknown> & { metadata?: Record<string, unknown> } };
   };
 
@@ -989,9 +1169,14 @@ function parseWebhookPayload(payload: Buffer): ParsedStripeWebhookPayload {
   const created = typeof parsed.created === 'number' && Number.isFinite(parsed.created)
     ? new Date(parsed.created * 1000).toISOString()
     : undefined;
+  const reversal = parseReversal(parsed.type, object);
+  const paidAt = isInvoice ? (object?.status_transitions as { paid_at?: unknown } | undefined)?.paid_at : undefined;
   return {
     id: parsed.id,
     type: parsed.type,
+    ...(stringValue(parsed.account) ? { account: stringValue(parsed.account)! } : {}),
+    ...(reversal ? { reversal } : {}),
+    ...(typeof paidAt === 'number' && Number.isFinite(paidAt) ? { invoicePaidAt: new Date(paidAt * 1000).toISOString() } : {}),
     ...(created ? { createdAt: created } : {}),
     ...(stringValue(metadata?.interval) ? { intervalRaw: stringValue(metadata?.interval)! } : {}),
     ...(stringValue(object?.id) ? { checkoutSessionId: stringValue(object?.id)! } : {}),
@@ -1006,6 +1191,8 @@ function parseWebhookPayload(payload: Buffer): ParsedStripeWebhookPayload {
     ...(stringValue(metadata?.privacyAcceptedAt) ? { privacyAcceptedAt: stringValue(metadata?.privacyAcceptedAt)! } : {}),
     ...(stringValue(metadata?.privacyVersion) ? { privacyVersion: stringValue(metadata?.privacyVersion)! } : {}),
     ...(stringValue(metadata?.consentReceivedAt) ? { consentReceivedAt: stringValue(metadata?.consentReceivedAt)! } : {}),
+    ...(stringValue(metadata?.trialClaimId) ? { trialClaimId: stringValue(metadata?.trialClaimId)! } : {}),
+    ...(metadata?.trial === 'none' ? { withoutTrial: true } : {}),
     ...(typeof metadata?.tenantId === 'string' ? { tenantId: metadata.tenantId } : {}),
     ...(typeof metadata?.companyId === 'string' ? { companyId: metadata.companyId } : {}),
     ...(planCodeValue(metadata?.planCode) ? { planCode: planCodeValue(metadata?.planCode)! } : {}),
@@ -1021,6 +1208,30 @@ function parseWebhookPayload(payload: Buffer): ParsedStripeWebhookPayload {
     ...(isInvoice && stringValue(object?.billing_reason) ? { billingReason: stringValue(object?.billing_reason)! } : {}),
     ...(periodEnd ? { invoicePeriodEnd: periodEnd } : {}),
     ...(stringValue(object?.payment_status) ? { paymentStatus: stringValue(object?.payment_status)! } : {}),
+  };
+}
+
+/** Valores em centavos inteiros, como a Stripe manda; valor que não é inteiro invalida o aviso. */
+function parseReversal(type: string, object: Record<string, unknown> | undefined): ParsedReversal | undefined {
+  const id = stringValue(object?.id);
+  const amount = object?.amount;
+  if (!object || !id || typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 0) return undefined;
+  const paymentIntentId = stripeObjectId(object.payment_intent);
+  const intent = paymentIntentId ? { paymentIntentId } : {};
+  if (type === 'charge.refunded') {
+    const refunded = object.amount_refunded;
+    if (typeof refunded !== 'number' || !Number.isSafeInteger(refunded)) return undefined;
+    const full = object.refunded === true || refunded >= amount;
+    return { kind: 'refund', reference: id, chargeId: id, ...intent, amountCents: refunded, chargeAmountCents: amount, blocks: full, final: full };
+  }
+  const chargeId = stripeObjectId(object.charge);
+  if (type === 'refund.failed') {
+    return chargeId ? { kind: 'refund', reference: chargeId, chargeId, ...intent, amountCents: amount, chargeAmountCents: amount, blocks: false, final: false } : undefined;
+  }
+  if (!type.startsWith('charge.dispute.')) return undefined;
+  return {
+    kind: 'dispute', reference: id, ...(chargeId ? { chargeId } : {}), ...intent,
+    amountCents: amount, chargeAmountCents: amount, blocks: disputeBlocks(stringValue(object.status)), final: object.status === 'lost',
   };
 }
 

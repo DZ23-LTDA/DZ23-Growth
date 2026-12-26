@@ -145,7 +145,8 @@ export async function registerPublicDeveloperRoutes(
       request.membershipContext,
       listQuerySchema.parse(request.query).companyId,
     );
-    await app.billing.features.requireFeature({
+    // A licença é conferida em plugins/license-gate.ts; aqui, só se a API está ligada para a empresa.
+    await app.billing.features.requireModuleFeature({
       tenantId: scope.tenantId,
       companyId: scope.companyId,
       featureKey: 'api.public',

@@ -67,6 +67,8 @@ export function buildPublicCheckoutRequest(input: {
   /** Momento em que o cliente marcou os dois aceites (ISO 8601). */
   acceptedAt: string;
   provider?: "stripe";
+  /** Com teste: documento e código do e-mail. `false`: contratar sem teste. */
+  trial: false | { document: string; verificationId: string; code: string };
 }): PublicCheckoutSessionRequest {
   const phone = input.phone.trim();
   return {
@@ -82,6 +84,9 @@ export function buildPublicCheckoutRequest(input: {
       acceptedAt: input.acceptedAt,
     },
     ...(input.provider ? { provider: input.provider } : {}),
+    ...(input.trial
+      ? { document: input.trial.document.trim(), trialVerification: { id: input.trial.verificationId, code: input.trial.code.trim() } }
+      : { trial: false }),
     ...buildCheckoutUrls({
       origin: input.origin,
       planCode: input.planCode,
@@ -102,8 +107,21 @@ export function canStartCheckout(
   return hasConfiguredCheckoutPrice(billingPlans, planCode, interval);
 }
 
+/** O texto do teste indisponível é um só: não diz se foi o e-mail, o CNPJ ou o CPF, nem se já existe cadastro. */
+const TRIAL_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  BILLING_TRIAL_NOT_AVAILABLE:
+    "O teste grátis não está disponível para estes dados. Você pode contratar agora, sem teste, ou falar com o suporte: contato@dz23.com.br.",
+  BILLING_TRIAL_CODE_INVALID: "Código incorreto ou vencido. Confira o e-mail ou peça outro código.",
+  BILLING_TRIAL_DOCUMENT_INVALID: "Confira o CNPJ ou CPF informado.",
+  BILLING_TRIAL_VERIFICATION_REQUIRED: "Para o teste grátis, informe o CNPJ ou CPF e o código que enviamos ao seu e-mail.",
+  BILLING_TRIAL_EMAIL_UNAVAILABLE: "Não conseguimos enviar o código agora. Tente de novo em instantes ou contrate sem teste.",
+  BILLING_TRIAL_VERIFICATION_UNAVAILABLE: "O teste grátis está indisponível no momento. Tente de novo em instantes ou contrate sem teste.",
+};
+
 export function checkoutErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    const trialMessage = TRIAL_ERROR_MESSAGES[String(error.details?.serverCode ?? "")];
+    if (trialMessage) return trialMessage;
     const backendCode = typeof error.details?.code === "string" ? error.details.code : undefined;
     if (error.httpStatus === 409 || backendCode === "BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED") {
       return "Este e-mail já possui acesso ao DZ23. Entre com sua conta ou use recuperar senha antes de alterar o plano.";

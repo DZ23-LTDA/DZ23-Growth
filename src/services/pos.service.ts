@@ -262,6 +262,7 @@ async function sendQueue(): Promise<SyncRound> {
     const failure = ApiError.from(error, { code: "network" });
     if (failure.code === "unauthorized") return "sessao";
     if (failure.code === "forbidden") return "permissao";
+    if (failure.httpStatus === 402) return "licenca";
     if (failure.isTransient) connection.markDown();
     return failure.isTransient ? "rede" : null;
   };

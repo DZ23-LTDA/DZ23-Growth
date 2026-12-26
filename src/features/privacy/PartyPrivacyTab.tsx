@@ -12,8 +12,8 @@ import { formatDateBR } from "@/features/parties/format";
 import { AnonymizeDialog } from "./AnonymizeDialog";
 import { CloseRequestDialog, type CloseOutcome } from "./CloseRequestDialog";
 import { DueStatus } from "./DueStatus";
-import { STATUS_LABELS, TYPE_LABELS, isAnonymizingRequest, isOpenRequest, privacyErrorMessage, type SubjectRequest } from "./api";
-import { useSubjectRequests } from "./hooks";
+import { ERASE_PENDING_TEXT, TYPE_LABELS, isAnonymizingRequest, isOpenRequest, privacyErrorMessage, statusLabel, type SubjectRequest } from "./api";
+import { useAnonymizeParty, useSubjectRequests } from "./hooks";
 import { SubjectRequestForm } from "./SubjectRequestForm";
 
 export interface PartyPrivacyTabProps {
@@ -51,6 +51,7 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
   const [exporting, setExporting] = useState(false);
   const [anonymizeTarget, setAnonymizeTarget] = useState<SubjectRequest | null>(null);
   const [closeTarget, setCloseTarget] = useState<{ request: SubjectRequest; outcome: CloseOutcome } | null>(null);
+  const resume = useAnonymizeParty();
   const items = requests.data?.items ?? [];
   const canAnonymizeHere = canApprove && !anonymized;
   const hasEligible = items.some(isAnonymizingRequest);
@@ -68,6 +69,15 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
       setExporting(false);
     }
   };
+
+  // SEG-13: repetir o mesmo pedido só retoma o que falta apagar.
+  const tryAgain = (request: SubjectRequest) => resume.mutate({ partyId: party.id, requestId: request.id }, {
+    onSuccess: (result) => {
+      if (result.request?.erasePending) toast.warning("Ainda incompleto", { description: "A memória da Sofia ou os arquivos ainda não responderam. O sistema tenta de novo sozinho." });
+      else toast.success("Apagamento concluído", { description: `Pedido ${request.protocol} concluído.` });
+    },
+    onError: (error) => toast.error("Não foi possível tentar agora", { description: privacyErrorMessage(error, "Tente de novo em instantes.") }),
+  });
 
   return (
     <div className="space-y-4">
@@ -117,12 +127,22 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
                 <li key={request.id} className="space-y-2 rounded-md border border-border p-3 text-sm">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="font-medium tabular-nums text-foreground">{request.protocol}</span>
-                    <span className="text-muted-foreground">{STATUS_LABELS[request.status]}</span>
+                    <span className="text-muted-foreground">{statusLabel(request)}</span>
                   </div>
                   <p className="text-foreground">{TYPE_LABELS[request.type]} · aberto em {formatDateBR(request.openedAt, companyZone)}</p>
                   <p><DueStatus request={request} /></p>
                   {request.response ? <p className="break-words text-muted-foreground">Resposta: {request.response}</p> : null}
-                  {canApprove && open ? (
+                  {request.erasePending ? (
+                    <div className="space-y-2">
+                      <p className="text-foreground">{ERASE_PENDING_TEXT}</p>
+                      {canApprove ? (
+                        <Button type="button" size="sm" variant="outline" disabled={resume.isPending} aria-label={`Tentar agora ${request.protocol}`} onClick={() => tryAgain(request)}>
+                          {resume.isPending ? "Tentando…" : "Tentar agora"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {canApprove && open && !request.erasePending ? (
                     <div className="flex flex-wrap gap-2">
                       {canAnonymizeHere && isAnonymizingRequest(request) ? (
                         <Button type="button" size="sm" variant="destructive" aria-label={`Anonimizar pelo pedido ${request.protocol}`} onClick={() => setAnonymizeTarget(request)}>

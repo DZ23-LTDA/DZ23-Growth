@@ -63,6 +63,10 @@ export class InMemoryTotpRepository implements TotpRepository {
     for (const [id, challenge] of this.challenges) if (challenge.userId === userId) this.challenges.delete(id);
   }
 
+  async cancelChallenges(userId: string): Promise<void> {
+    for (const [id, challenge] of this.challenges) if (challenge.userId === userId) this.challenges.delete(id);
+  }
+
   async advanceStep(userId: string, step: number): Promise<boolean> {
     const current = this.records.get(userId);
     if (!current || (current.lastUsedStep !== null && current.lastUsedStep >= step)) return false;
@@ -217,6 +221,10 @@ export class PostgresTotpRepository implements TotpRepository {
     });
   }
 
+  async cancelChallenges(userId: string): Promise<void> {
+    await this.run(userId, sql`DELETE FROM public.user_totp_challenges WHERE user_id = ${userId}::uuid`);
+  }
+
   async advanceStep(userId: string, step: number): Promise<boolean> {
     const rows = await this.run(userId, sql`
       UPDATE public.user_totp
@@ -363,6 +371,7 @@ export class SelectingTotpRepository implements TotpRepository {
     return this.with((repository) => repository.confirm(userId, input, afterWrite));
   }
   remove(userId: string, afterWrite?: TotpAfterWrite) { return this.with((repository) => repository.remove(userId, afterWrite)); }
+  cancelChallenges(userId: string) { return this.with((repository) => repository.cancelChallenges(userId)); }
   advanceStep(userId: string, step: number) { return this.with((repository) => repository.advanceStep(userId, step)); }
   consumeRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite) {
     return this.with((repository) => repository.consumeRecoveryCode(userId, codeHash, afterWrite));

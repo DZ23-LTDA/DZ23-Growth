@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAccess } from "@/features/access/useAccess";
 
-import { posErrorInfo, type OfflineConflict, type OfflineSaleView } from "./api";
+import { posErrorInfo, type OfflineConflict, type OfflineSaleApproval, type OfflineSaleView } from "./api";
 import { formatCents, formatDateTimeBR, plural } from "./format";
-import { useLocalQueue, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow, type ReceiptSource } from "./hooks";
+import { useDecideOfflineApproval, useLocalQueue, useOfflineApprovals, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow, type ReceiptSource } from "./hooks";
 import { isUnsyncedRejected, type QueuedSale, type QueueState } from "./offline/offline-queue";
 import { ReasonDialog } from "./ReasonDialog";
 
@@ -26,6 +26,17 @@ const SERVER_LABEL: Record<OfflineSaleView["state"], string> = {
   pendencia_estoque: "Pendência de estoque",
   recusada: "Recusada",
 };
+
+const APPROVAL_LABEL: Record<OfflineSaleApproval["state"], string> = {
+  pendente: "Precisa de aprovação do gerente",
+  aprovada: "Desconto aprovado",
+  contestada: "Desconto contestado",
+};
+
+function approvalText(approval: OfflineSaleApproval): string {
+  const reason = approval.reason ? ` Motivo: ${approval.reason}` : "";
+  return `${APPROVAL_LABEL[approval.state]}: ${formatCents(approval.diffCents)} abaixo do catálogo.${reason}`;
+}
 
 function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
   switch (conflict.kind) {
@@ -58,13 +69,15 @@ function localRejectionNote(sale: QueuedSale, currentShiftId: string | null): st
  * F5-D7 (ADR-0008 §2.8–§2.10) — "Pendências do caixa": a fila deste aparelho (IndexedDB, da D6: na fila, enviando, aceita,
  * pendência de estoque, recusada com o motivo) e o que chegou ao servidor da venda offline. Pendência de estoque: "Baixar agora"
  * (`pos.edit`, custo médio do momento, prévia + hash) ou "Estornar" (`pos.delete`, motivo, prévia do cancelamento). Recusada
- * nunca some: fica guardada no servidor com o motivo.
+ * nunca some: fica guardada no servidor com o motivo. SEG-13: a venda abaixo da alçada de desconto já aconteceu; quem pode aprovar
+ * vendas (e não vendeu) aprova ou contesta aqui.
  */
 export function PendingSyncPanel() {
   const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("pos", "edit");
   const canDelete = can("pos", "delete");
+  const canApprove = can("sales", "approve");
   const local = useLocalQueue();
   const remote = useOfflineSales();
   const sync = useSyncNow();
@@ -81,6 +94,7 @@ export function PendingSyncPanel() {
         ? "Sem internet: as vendas continuam na fila e o envio tenta de novo sozinho."
         : outcome.stopped === "sessao" ? "Sessão vencida: entre de novo para enviar a fila."
           : outcome.stopped === "permissao" ? "Seu perfil não envia a fila: peça a alguém com acesso ao caixa."
+          : outcome.stopped === "licenca" ? "A assinatura do DZ23 está vencida: as vendas continuam guardadas na fila e serão enviadas quando ela for regularizada."
             : `${plural(outcome.synced, "venda enviada", "vendas enviadas")}.`),
       onError: (failure) => setSyncMessage(posErrorInfo(failure).message),
     });
@@ -124,6 +138,8 @@ export function PendingSyncPanel() {
         )}
       </section>
 
+      {canApprove ? <OfflineApprovals /> : null}
+
       <section aria-label="Pendências no servidor" className="space-y-2">
         <h2 className="text-base font-semibold">Vendas que chegaram da fila</h2>
         {remote.isError ? <p role="alert" className="text-sm text-destructive">{posErrorInfo(remote.error).message}</p> : null}
@@ -139,6 +155,7 @@ export function PendingSyncPanel() {
                 </div>
                 {sale.reasonMessage ? <p className="text-xs text-destructive">{sale.reasonMessage}</p> : null}
                 {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict, companyZone)}</p>)}
+                {sale.approval ? <p className="text-xs text-amber-800">{approvalText(sale.approval)}</p> : null}
                 {sale.lateSync ? <p className="text-xs text-muted-foreground">Chegou depois do fechamento do turno: o fechamento gravado não mudou.</p> : null}
                 {sale.resolution ? <p className="text-xs">{sale.resolution === "baixada" ? "Estoque baixado." : "Venda estornada."}</p> : null}
                 {sale.state === "pendencia_estoque" && !sale.resolution ? (
@@ -157,6 +174,60 @@ export function PendingSyncPanel() {
       {stockTarget ? <StockNowDialog sale={stockTarget} onClose={() => setStockTarget(null)} /> : null}
       {reverseTarget ? <ReverseDialog sale={reverseTarget} onClose={() => setReverseTarget(null)} /> : null}
     </div>
+  );
+}
+
+/** Só aparece quando há venda esperando: quem não aprova, ou empresa sem pendência, não vê nada a mais. */
+function OfflineApprovals() {
+  const companyZone = useCompanyZone();
+  const waiting = useOfflineApprovals(true);
+  const decide = useDecideOfflineApproval();
+  const [contested, setContested] = useState<OfflineSaleView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const items = waiting.data ?? [];
+  if (!waiting.isError && items.length === 0) return null;
+  const send = (sale: OfflineSaleView, reason: string | null) => {
+    setError(null);
+    decide.mutate({ id: sale.id, reason }, { onSuccess: () => setContested(null), onError: (failure) => setError(posErrorInfo(failure).message) });
+  };
+  return (
+    <section aria-label="Precisa de aprovação do gerente" className="space-y-2">
+      <h2 className="text-base font-semibold">Precisa de aprovação do gerente</h2>
+      <p className="text-xs text-muted-foreground">Vendas feitas sem internet por menos do que o limite de desconto permite. A venda já aconteceu e não muda.</p>
+      {waiting.isError ? <p role="alert" className="text-sm text-destructive">{posErrorInfo(waiting.error).message}</p> : null}
+      {error && !contested ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+      <ul aria-label="Vendas esperando aprovação" className="space-y-2">
+        {items.map((sale) => {
+          const when = formatDateTimeBR(sale.soldAt, companyZone);
+          return (
+            <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
+              <p>{`Vendida em ${when} por ${sale.operatorName ?? "operador não informado"} · aparelho ${sale.deviceId.slice(0, 8)}`}</p>
+              <p className="text-amber-800">{sale.approval ? `${formatCents(sale.approval.diffCents)} abaixo do catálogo.` : null}</p>
+              {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict, companyZone)}</p>)}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" disabled={decide.isPending} aria-label={`Aprovar a venda das ${when}`} onClick={() => send(sale, null)}>Aprovar</Button>
+                <Button type="button" size="sm" variant="outline" disabled={decide.isPending} aria-label={`Contestar a venda das ${when}`}
+                  onClick={() => { setError(null); setContested(sale); }}>
+                  Contestar
+                </Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {contested ? (
+        <ReasonDialog
+          open
+          onOpenChange={(open) => { if (!open) setContested(null); }}
+          title="Contestar a venda"
+          description="Registra que o desconto não foi aceito. A venda, o caixa e o estoque não mudam."
+          confirmLabel="Contestar a venda"
+          busy={decide.isPending}
+          error={error}
+          onConfirm={(reason) => send(contested, reason)}
+        />
+      ) : null}
+    </section>
   );
 }
 

@@ -201,7 +201,7 @@ describe('F5-R1: fragmento de acesso e junção', () => {
     }
     // Fecha a lista de fragmentos da F5, logo depois da visão do caixa (H3); JUNCAO-F6-W2: a biblioteca de relatórios da F6 (B2) vem depois.
     // JUNCAO-F6-W4: depois da biblioteca, os fragmentos da onda 4 (I1, D1, D2) e da onda 5 (E1, I2).
-    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-8)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio', 'f6-relatorios-biblioteca', 'f6-indicadores', 'f6-relatorios-construtor', 'f6-relatorios-exportacoes', 'f6-relatorios-envios', 'f6-saude-cliente']);
+    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-10)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio', 'f6-relatorios-biblioteca', 'f6-indicadores', 'f6-relatorios-construtor', 'f6-relatorios-exportacoes', 'f6-relatorios-envios', 'f6-saude-cliente', 'f7-segundo-fator', 'f7-teste-gratis']);
   });
 
   it('o app de teste (app.ts real) registra GET e HEAD das duas rotas; o leitor padrão do app de teste é neutro (zero)', async () => {

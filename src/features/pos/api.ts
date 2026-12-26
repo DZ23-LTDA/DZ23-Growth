@@ -265,6 +265,15 @@ export type OfflineConflict =
   | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string }
   | { kind: "cliente_removido" };
 
+/** SEG-13: aprovação da venda que ficou abaixo da alçada de desconto (diffCents = quanto abaixo do catálogo). */
+export interface OfflineSaleApproval {
+  state: "pendente" | "aprovada" | "contestada";
+  diffCents: number;
+  decidedAt: string | null;
+  decidedBy: string | null;
+  reason: string | null;
+}
+
 export interface OfflineSaleView {
   id: string;
   deviceId: string;
@@ -281,6 +290,9 @@ export interface OfflineSaleView {
   lateSync: boolean;
   resolvedAt: string | null;
   resolution: "baixada" | "estornada" | null;
+  approval?: OfflineSaleApproval | null;
+  /** Operador do turno em que a venda foi feita. */
+  operatorName?: string | null;
   productIds: string[];
 }
 
@@ -501,6 +513,20 @@ export async function updatePosSettings(input: PosSettingsInput): Promise<{ sett
 export async function listOfflineSales(): Promise<OfflineSaleView[]> {
   const data = await call<{ items?: OfflineSaleView[] }>(() => api.get("/api/pos/v2/offline-sales", { query: { limit: 100 }, ...quiet }));
   return Array.isArray(data?.items) ? data.items : [];
+}
+
+/** Vendas abaixo da alçada à espera de aprovação (só para quem pode aprovar vendas). */
+export async function listOfflineApprovals(): Promise<OfflineSaleView[]> {
+  const data = await call<{ items?: OfflineSaleView[] }>(() => api.get("/api/pos/v2/offline-sales", { query: { approval: "pendente", limit: 200 }, ...quiet }));
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function approveOfflineSale(id: string): Promise<OfflineSaleView> {
+  return (await call<{ offlineSale: OfflineSaleView }>(() => api.post(`/api/pos/v2/offline-sales/${enc(id)}/approve`, {}, quiet))).offlineSale;
+}
+
+export async function contestOfflineSale(id: string, reason: string): Promise<OfflineSaleView> {
+  return (await call<{ offlineSale: OfflineSaleView }>(() => api.post(`/api/pos/v2/offline-sales/${enc(id)}/contest`, { reason }, quiet))).offlineSale;
 }
 
 export async function getOfflineResolvePreview(id: string): Promise<OfflineResolvePreview> {

@@ -283,7 +283,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const signIn = useCallback(async (email: string, password: string, tenantSlug?: string) => {
+  const signIn = useCallback(async (email: string, password: string, tenantSlug?: string, invitationToken?: string) => {
     const operation = beginInteractiveAuthOperation();
     try {
       if (!email || !password) throw new Error("E-mail e senha são obrigatórios");
@@ -326,6 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email,
         password,
         ...(tenantSlug ? { tenantSlug } : {}),
+        ...(invitationToken ? { invitationToken } : {}),
       });
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
 
@@ -359,12 +360,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signInWithGoogleCredential = useCallback(async (credential: string) => {
+  const signInWithGoogleCredential = useCallback(async (credential: string, invitationToken?: string) => {
     const operation = beginInteractiveAuthOperation();
     try {
       if (!runtime.USE_REST_API) throw new Error("Entrar com Google exige o backend real.");
       assertApiModeConfigured();
-      const authPayload = await AuthApiClient.loginWithGoogle(credential);
+      const authPayload = await AuthApiClient.loginWithGoogle(credential, ...(invitationToken ? [invitationToken] : []));
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       const normalized = await completeLoginSession(authPayload);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AuthShell, Field } from "./LoginPage";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { TeamApiClient } from "@/services/team.service";
+import { useAuthStore } from "@/stores/authStore";
+import { openWithFreshSession } from "./loginRedirect";
 import { ApiError } from "@/lib/api";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { EXPIRED_LINK_ACTION, EXPIRED_LINK_TITLE, isExpiredLinkError } from "@/components/ds/useScreenState";
@@ -24,6 +26,9 @@ export function AcceptInvitePage() {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const signedIn = useAuthStore((state) => state.isAuthenticated());
+  const signedInEmail = useAuthStore((state) => state.user?.email ?? "");
+  const loginRoute = `/auth/login?from=${encodeURIComponent(`/auth/accept-invite?token=${encodeURIComponent(token)}`)}`;
 
   useEffect(() => {
     let active = true;
@@ -52,9 +57,34 @@ export function AcceptInvitePage() {
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
+  async function acceptWithSession() {
+    try {
+      setSubmitting(true);
+      await TeamApiClient.acceptInvitation({ token });
+      toast.success("Convite aceito. A nova empresa já aparece na sua lista.");
+      openWithFreshSession("/select-company");
+    } catch (error) {
+      toast.error(invitationErrorMessage(error));
+      if (isExpiredLinkError(error)) setStatus("expired");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
-    <AuthShell title="Aceitar convite" subtitle="Crie sua senha para entrar na empresa.">
-      {status === "expired" ? (
+    <AuthShell
+      title="Aceitar convite"
+      subtitle={signedIn ? "Confirme para participar da empresa." : "Crie sua senha para entrar na empresa."}
+    >
+      {status === "expired" && signedIn && token ? (
+        <ScreenState
+          kind="empty"
+          title="Este convite já foi usado ou venceu"
+          description="Se você acabou de entrar por ele, está tudo certo: a empresa já está na sua conta."
+          action={{ label: "Ir para o sistema", to: "/dashboard" }}
+          className="mt-4"
+        />
+      ) : status === "expired" ? (
         <ScreenState
           kind="error"
           title={EXPIRED_LINK_TITLE}
@@ -72,6 +102,21 @@ export function AcceptInvitePage() {
           action={{ label: "Tentar de novo", onClick: retry }}
           className="mt-4"
         />
+      ) : signedIn ? (
+        <div className="space-y-4">
+          <p className="text-sm">
+            Convite para <strong>{preview.user.email}</strong>.
+          </p>
+          {signedInEmail.toLowerCase() === preview.user.email.toLowerCase() ? (
+            <Button type="button" className="w-full" disabled={submitting} onClick={() => void acceptWithSession()}>
+              {submitting ? "Aceitando..." : "Aceitar convite"}
+            </Button>
+          ) : (
+            <p role="alert" className="text-sm text-muted-foreground">
+              Você está com outra conta aberta ({signedInEmail}). Saia dela e abra o link de novo para aceitar.
+            </p>
+          )}
+        </div>
       ) : (
         <form
           onSubmit={async (e) => {
@@ -119,6 +164,14 @@ export function AcceptInvitePage() {
           </Button>
         </form>
       )}
+      {!signedIn && token && (status === "ready" || status === "expired") ? (
+        <p className="mt-4 text-center text-sm text-muted-foreground">
+          Já tem conta?{" "}
+          <Link to={loginRoute} className="font-medium text-foreground hover:underline">
+            Entrar para aceitar
+          </Link>
+        </p>
+      ) : null}
     </AuthShell>
   );
 }

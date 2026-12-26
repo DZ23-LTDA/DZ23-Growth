@@ -64,6 +64,8 @@ export type WorkspaceRecordListInput = {
   page: number;
   pageSize: number;
   recordTypes?: string[];
+  /** SEG-13: igualdade exata em campo de texto do registro (o filtro vai na consulta, antes do limite). */
+  fields?: Readonly<Record<string, string>>;
   businessUnitIds?: string[];
 };
 

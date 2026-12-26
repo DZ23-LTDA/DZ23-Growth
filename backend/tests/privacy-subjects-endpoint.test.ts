@@ -72,7 +72,9 @@ async function buildFixture(options: { profiles?: Record<string, EffectiveAccess
     contracts: async (_scope, partyId) => contracts.get(partyId) ?? [],
     finance: async (_scope, partyId) => finance.get(partyId) ?? { documents: [], activeCharges: 0, activePixMandates: 0, pendingUnappliedPayments: 0, bankTransactions: [], pixMandates: [] },
   });
-  const privacySubjects = { store, now: () => new Date(clock.now) };
+  // SEG-13: as conversas saem no mesmo pedido (aqui o resultado é fixo; a limpeza no banco tem teste próprio).
+  const erasersBeforeParty = [async () => ({ resource: 'conversations', anonymized: 1, doubtful: 0 })];
+  const privacySubjects = { store, now: () => new Date(clock.now), erasersBeforeParty };
   // Depois da junção, `buildTestApp` liga as rotas com `privacySubjects`; antes, o teste as liga aqui.
   const appOptions = { ...accessTestMemberData(), parties: { store: partiesStore } } as AppOptions;
   Object.assign(appOptions, { privacySubjects });
@@ -319,7 +321,8 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
     const data = body(response).data;
     expect(data.party).toMatchObject({ id: fixture.maria.id, name: 'Titular anonimizado LGPD-2026-000001', retentionUntil: '2031-12-31' });
     expect(data.request).toMatchObject({ status: 'concluido', legalBasis: expect.stringMatching(/art\. 16, I/u) });
-    expect(data.request.response).toMatch(/Caixa de entrada e memória da Sofia/u);
+    expect(data.request.response).toMatch(/Conversas: 1 apagada\(s\), com as mensagens, os arquivos enviados e o que a Sofia guardou delas\./u);
+    expect(data.request.response).not.toMatch(/ainda não são limpas/u);
     expect(data.retention).toEqual({ count: 1 });
 
     const party = await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id);

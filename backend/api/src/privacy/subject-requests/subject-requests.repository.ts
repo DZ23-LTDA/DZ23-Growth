@@ -92,10 +92,13 @@ type RequestRow = {
   created_by: string;
   created_at: Date | string;
   updated_at: Date | string;
+  erase_pending: boolean;
 };
 
 const REQUEST_COLUMNS = sql.raw(`id::text AS id, protocol, party_id::text AS party_id, requester_name, channel, type, status, details,
-  opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at`);
+  opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at,
+  EXISTS (SELECT 1 FROM public.privacy_erase_jobs AS job WHERE job.tenant_id = privacy_subject_requests.tenant_id AND job.company_id = privacy_subject_requests.company_id
+    AND job.request_id = privacy_subject_requests.id AND job.status = 'incompleto') AS erase_pending`);
 
 function iso(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
@@ -124,6 +127,7 @@ function toRequest(row: RequestRow): SubjectRequest {
     createdBy: row.created_by,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    ...(row.erase_pending ? { erasePending: true as const } : {}),
   };
 }
 
@@ -213,6 +217,17 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
              legal_basis = COALESCE(${close.legalBasis ?? null}::text, legal_basis),
              party_id = COALESCE(party_id, ${close.partyId ?? null}::uuid),
              completed_at = ${close.at.toISOString()}::timestamptz, completed_by = ${close.actorId}, updated_by = ${close.actorId}
+       WHERE ${by(scope)} AND id = ${id}::uuid AND status IN ('aberto', 'em_andamento')
+      RETURNING ${REQUEST_COLUMNS}
+    `);
+    const row = result.rows[0] as RequestRow | undefined;
+    if (!row) throw privacyErrors.requestClosed();
+    return toRequest(row);
+  }
+
+  async startRequest(tx: DatabaseTransaction, scope: SubjectScope, id: string, input: { partyId: string; actorId: string }): Promise<SubjectRequest> {
+    const result = await tx.execute(sql`
+      UPDATE public.privacy_subject_requests SET status = 'em_andamento', party_id = COALESCE(party_id, ${input.partyId}::uuid), updated_by = ${input.actorId}
        WHERE ${by(scope)} AND id = ${id}::uuid AND status IN ('aberto', 'em_andamento')
       RETURNING ${REQUEST_COLUMNS}
     `);
@@ -1188,6 +1203,13 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
       completedBy: close.actorId,
       updatedAt: close.at.toISOString(),
     };
+    return structuredClone(row.request);
+  }
+
+  async startRequest(_tx: unknown, scope: SubjectScope, id: string, input: { partyId: string; actorId: string }): Promise<SubjectRequest> {
+    const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.request.id === id);
+    if (!row || isClosed(row.request)) throw privacyErrors.requestClosed();
+    row.request = { ...row.request, status: 'em_andamento', partyId: row.request.partyId ?? input.partyId };
     return structuredClone(row.request);
   }
 

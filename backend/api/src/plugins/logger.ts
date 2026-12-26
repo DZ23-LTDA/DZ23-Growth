@@ -1,4 +1,4 @@
-import { createChildLogger } from '../core/logger.js';
+import { createChildLogger, maskLogUrl } from '../core/logger.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { FastifyRequest } from 'fastify';
@@ -10,7 +10,8 @@ export function resolveLogRoute(request: Pick<FastifyRequest, 'url' | 'routeOpti
   if (routeTemplate && routeTemplate !== '*') return routeTemplate;
 
   try {
-    return new URL(request.url, 'http://dz23.invalid').pathname;
+    // Rota desconhecida: o caminho é texto de quem chamou.
+    return maskLogUrl(new URL(request.url, 'http://dz23.invalid').pathname);
   } catch {
     return '[invalid-route]';
   }

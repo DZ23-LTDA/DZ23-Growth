@@ -18,6 +18,7 @@ import {
 import type {
   SofiaForgetAuditPayload,
   SofiaForgetAuditRepository,
+  SofiaForgetExecutor,
   SofiaForgetRequest,
   SofiaForgetResult,
 } from './sofia-forget.types.js';
@@ -29,6 +30,8 @@ export class RequestSofiaForgetUseCase {
     private readonly audit: SofiaForgetAuditRepository,
     private readonly authorization = new AuthorizeSofiaForgetUseCase(),
     private readonly idempotency: SofiaForgetIdempotencyRepository = new InMemorySofiaForgetIdempotencyRepository(),
+    /** Sem ele o pedido só é registrado (`scheduled`): nada foi apagado. */
+    private readonly executor?: SofiaForgetExecutor,
   ) {}
 
   async execute(input: SofiaForgetRequest): Promise<SofiaForgetResult> {
@@ -91,19 +94,19 @@ export class RequestSofiaForgetUseCase {
       status: 'validated',
       payload,
     }));
-    await this.audit.record(tenantContext, createSofiaForgetAuditEvent({
-      action: 'forget_scheduled',
-      status: 'scheduled',
-      payload,
-    }));
+    const executed = this.executor ? await this.run(this.executor, effectiveInput, tenantContext, payload) : undefined;
+    await this.audit.record(tenantContext, createSofiaForgetAuditEvent(executed
+      ? { action: 'forget_completed', status: 'completed', payload: { ...payload, physicalDeleteExecuted: true } }
+      : { action: 'forget_scheduled', status: 'scheduled', payload }));
 
     const result: SofiaForgetResult = {
       success: true,
-      status: 'scheduled',
+      status: executed ? 'completed' : 'scheduled',
       scope: effectiveInput.scope,
       tenantId: effectiveInput.tenantId,
       retentionDays: policy.retentionDays,
-      physicalDeleteExecuted: false,
+      physicalDeleteExecuted: executed !== undefined,
+      ...(executed ? { erasedItems: executed.erasedItems } : {}),
       ...optionalIdentifiers(effectiveInput),
       dryRun: effectiveInput.dryRun,
     };
@@ -124,6 +127,17 @@ export class RequestSofiaForgetUseCase {
     });
 
     return result;
+  }
+
+  private async run(executor: SofiaForgetExecutor, input: SofiaForgetRequest, tenantContext: TenantContext, payload: SofiaForgetAuditPayload): Promise<{ erasedItems: number }> {
+    try {
+      return await executor(input);
+    } catch (error) {
+      await this.audit.record(tenantContext, createSofiaForgetAuditEvent({
+        action: 'forget_failed', status: 'failed', payload: { ...payload, code: 'SOFIA_FORGET_EXECUTION_FAILED' },
+      }));
+      throw error;
+    }
   }
 
   private async deny(

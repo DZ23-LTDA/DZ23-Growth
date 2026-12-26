@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDateBR } from "@/features/parties/format";
 
-import { ANONYMIZATION_ERASED_ITEMS, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
+import { ANONYMIZATION_ERASED_ITEMS, ERASE_PENDING_TEXT, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
 import { useAnonymizeParty } from "./hooks";
 
 export interface AnonymizeDialogProps {
@@ -65,7 +65,8 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
       {
         onSuccess: (data) => {
           setResult(data);
-          toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
+          if (data.request?.erasePending) toast.warning("Cadastro anonimizado, pedido incompleto", { description: ERASE_PENDING_TEXT });
+          else toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
           onDone?.(data);
         },
         onError: (failure) => setError(privacyErrorMessage(failure, "Não foi possível anonimizar agora. Tente de novo em instantes.")),
@@ -99,6 +100,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
             ) : (
               <p>Não havia vendas nem títulos: nada precisou ser guardado.</p>
             )}
+            {result.request?.erasePending ? <p>{ERASE_PENDING_TEXT}</p> : null}
             {result.erased.length > 0 ? <p>Apagado: {result.erased.join(", ")}.</p> : null}
           </div>
         ) : (
@@ -116,7 +118,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>Nome e documento ligados às vendas, pedidos e contas a receber, por 5 anos (guarda fiscal e contábil, LGPD art. 16, I).</li>
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
-              <p className="text-muted-foreground">Ainda não são limpas por aqui: caixa de entrada e memória da Sofia (fica anotado no pedido).</p>
+              <p className="text-muted-foreground">Conversa em dúvida fica como está: número que também é de outro cadastro, ou só digitado no chat do site. A resposta do pedido diz quantas foram.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

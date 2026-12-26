@@ -6,6 +6,9 @@ import { anonymizationResponseText, planPartyAnonymization } from './party-anony
 import { buildPartyPersonalDataExport } from './party-personal-data.export.js';
 import {
   ANONYMIZING_REQUEST_TYPES,
+  EMPTY_FINANCE_COUNTS,
+  EMPTY_FISCAL_COUNTS,
+  EMPTY_POS_COUNTS,
   SUBJECT_REQUEST_DUE_DAYS,
   SUBJECT_REQUEST_DUE_SOON_DAYS,
   privacyErrors,
@@ -17,6 +20,7 @@ import type { PartyPersonalDataExport } from './party-personal-data.export.js';
 import type {
   AnonymizationOutcome,
   LinkedPartyAnonymizer,
+  PendingErases,
   PrivacyParty,
   PrivacySubjectsStore,
   SubjectRequest,
@@ -89,7 +93,14 @@ export interface AnonymizationResult {
   linked: LinkedAnonymizationResult[];
 }
 
-export type LinkedAnonymizationResult = Awaited<ReturnType<LinkedPartyAnonymizer>>;
+export type LinkedAnonymizationResult = Omit<Awaited<ReturnType<LinkedPartyAnonymizer>>, 'pendingErase'>;
+
+/** Nova tentativa do que faltava: o cadastro já tinha saído antes, então esta chamada não limpou mais nada nele. */
+const NOTHING_CLEARED: AnonymizationOutcome['cleared'] = Object.freeze({
+  addresses: 0, contacts: 0, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0,
+  stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0,
+  finance: EMPTY_FINANCE_COUNTS, fiscal: EMPTY_FISCAL_COUNTS, pos: EMPTY_POS_COUNTS,
+});
 
 /**
  * Nome legível de cada recurso que um módulo ligado anonimiza (FIX-F5-O2: o texto ao titular nunca mostra nome interno de
@@ -102,7 +113,12 @@ const LINKED_RESOURCE_NAMES: Readonly<Record<string, string>> = {
 
 /** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). */
 export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymizationResult[]): string[] {
-  return linked.filter((item) => item.anonymized > 0).map((item) => {
+  return linked.filter((item) => item.anonymized > 0 || (item.doubtful ?? 0) > 0).map((item) => {
+    if (item.resource === 'conversations') {
+      const erased = `Conversas: ${item.anonymized} apagada(s), ${item.memoryUnchecked ? 'com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.' : 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas.'}`;
+      return (item.doubtful ?? 0) === 0 ? erased
+        : `${erased} Outras ${item.doubtful} ficaram como estão, porque o número também é de outro cadastro ou foi só digitado no chat do site; confira na Caixa de entrada.`;
+    }
     if (item.resource === 'service_orders') {
       return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço e o resumo aceito ficam guardados; as fotos e o traço da assinatura ficam guardados por 5 anos depois do fechamento da ordem de serviço (CDC art. 27) e então são apagados.`;
     }
@@ -119,6 +135,10 @@ export class PrivacySubjectsService<Tx = unknown> {
     private readonly now: () => Date = () => new Date(),
     /** Junção F5 onda 1: anonimizações de outros módulos (aceite da OS), na MESMA transação do pedido. */
     private readonly linkedAnonymizers: readonly LinkedPartyAnonymizer<Tx>[] = [],
+    /** SEG-13: o que é achado pelos dados do cadastro (conversas, pelo telefone) sai ANTES de o cadastro ser limpo. */
+    private readonly erasersBeforeParty: readonly LinkedPartyAnonymizer<Tx>[] = [],
+    /** SEG-13: o que é apagado fora do banco depois do COMMIT; o pedido só fecha quando acabar. */
+    private readonly pendingErases?: PendingErases<Tx>,
   ) {}
 
   /** FUSO-3: o fuso da empresa, na transação aberta (memória sem fuso: o padrão do produto). */
@@ -213,6 +233,7 @@ export class PrivacySubjectsService<Tx = unknown> {
       const current = await this.store.getRequest(tx, scope, id, true);
       if (!current) throw privacyErrors.requestNotFound();
       if (current.status === 'concluido' || current.status === 'recusado') throw privacyErrors.requestClosed();
+      if (current.erasePending) throw privacyErrors.erasePending();
       if (current.partyId) {
         const party = await this.store.getParty(tx, scope, current.partyId);
         if (party) context.authorizeParty(party);
@@ -256,6 +277,8 @@ export class PrivacySubjectsService<Tx = unknown> {
    * ativa, Pix Automático vivo, pagamento sem título): 409 PARTY_HAS_OPEN_FINANCE (F3-H1); com contrato
    * recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS (F2-FIX12). Tudo numa
    * transação: cadastro, guarda legal, limpeza do rastro (inclusive do financeiro), pedido concluído e auditoria.
+   * SEG-13: com algo a apagar fora do banco, o pedido fica em andamento (`erasePending`) até a tarefa acabar; ela roda logo
+   * depois do COMMIT e, se falhar, sozinha mais tarde. Repetir a chamada com o mesmo pedido tenta de novo na hora.
    */
   async anonymize(context: PrivacyContext, partyId: string, command: { requestId: string; confirm?: boolean }): Promise<AnonymizationResult> {
     if (command.confirm !== true) throw privacyErrors.confirmationRequired();
@@ -263,8 +286,15 @@ export class PrivacySubjectsService<Tx = unknown> {
     const party = await this.store.getParty(undefined, scope, partyId);
     if (!party) throw privacyErrors.partyNotFound();
     context.authorizeParty(party);
+    const waiting = await this.store.getRequest(undefined, scope, command.requestId);
+    if (waiting?.erasePending && waiting.partyId === partyId) {
+      return {
+        party: { id: party.id, name: party.name, anonymizedAt: party.anonymizedAt ?? waiting.updatedAt, retentionUntil: null },
+        request: await this.resumeErase(scope, waiting), erased: [], retained: [], retention: { count: 0 }, cleared: NOTHING_CLEARED, linked: [],
+      };
+    }
 
-    return this.store.transaction(scope, async (tx) => {
+    const result = await this.store.transaction(scope, async (tx) => {
       const request = await this.store.getRequest(tx, scope, command.requestId, true);
       if (!request) throw privacyErrors.requestNotFound();
       if (request.status === 'concluido' || request.status === 'recusado') throw privacyErrors.requestClosed();
@@ -292,6 +322,17 @@ export class PrivacySubjectsService<Tx = unknown> {
         now: at,
         timeZone: await this.timeZone(tx, scope),
       });
+      const linkedInput: Parameters<LinkedPartyAnonymizer<Tx>>[1] = {
+        scope, partyId, actorId, requestId: request.id,
+        audit: (event) => context.audit(event, this.store.auditTransaction(tx)),
+      };
+      const linked: LinkedAnonymizationResult[] = [];
+      let pendingErase: string | undefined;
+      for (const erase of this.erasersBeforeParty) {
+        const { pendingErase: jobId, ...erased } = await erase(tx, linkedInput);
+        pendingErase ??= jobId;
+        linked.push(erased);
+      }
       const outcome = await this.store.anonymize(tx, scope, {
         partyId,
         previousName: locked.name,
@@ -306,22 +347,18 @@ export class PrivacySubjectsService<Tx = unknown> {
         actorId,
       });
       // Junção F5 onda 1: o que outros módulos guardam do titular (aceite da OS) sai no mesmo COMMIT; falha desfaz tudo.
-      const linked: LinkedAnonymizationResult[] = [];
-      for (const anonymizeLinked of this.linkedAnonymizers) {
-        linked.push(await anonymizeLinked(tx, {
-          scope, partyId, actorId, requestId: request.id,
-          audit: (event) => context.audit(event, this.store.auditTransaction(tx)),
-        }));
+      for (const anonymizeLinked of this.linkedAnonymizers) linked.push(await anonymizeLinked(tx, linkedInput));
+      // FIX-F5-O1: a resposta ao titular também cita o que os outros módulos anonimizaram (aceite da OS).
+      const response = [anonymizationResponseText(plan), ...linkedAnonymizationResponseText(linked)].join(' ');
+      let closed: SubjectRequest;
+      if (pendingErase !== undefined && this.pendingErases) {
+        await this.pendingErases.hold(tx, scope, pendingErase, { response, legalBasis: plan.legalBasis });
+        closed = await this.store.startRequest(tx, scope, request.id, { partyId, actorId });
+      } else {
+        closed = await this.store.closeRequest(tx, scope, request.id, {
+          status: 'concluido', response, legalBasis: plan.legalBasis, ...(request.partyId === null ? { partyId } : {}), at, actorId,
+        });
       }
-      const closed = await this.store.closeRequest(tx, scope, request.id, {
-        status: 'concluido',
-        // FIX-F5-O1: a resposta ao titular também cita o que os outros módulos anonimizaram (aceite da OS).
-        response: [anonymizationResponseText(plan), ...linkedAnonymizationResponseText(linked)].join(' '),
-        legalBasis: plan.legalBasis,
-        ...(request.partyId === null ? { partyId } : {}),
-        at,
-        actorId,
-      });
       const finance = outcome.cleared.finance;
       await context.audit({
         action: 'privacy.subject.anonymize',
@@ -350,6 +387,12 @@ export class PrivacySubjectsService<Tx = unknown> {
         linked,
       };
     });
+    return result.request.erasePending ? { ...result, request: await this.resumeErase(scope, result.request) } : result;
+  }
+
+  private async resumeErase(scope: SubjectScope, request: SubjectRequest): Promise<SubjectRequest> {
+    await this.pendingErases?.resume(scope, request.id);
+    return (await this.store.getRequest(undefined, scope, request.id)) ?? request;
   }
 
   private assertReplay(replay: SubjectRequest, command: OpenSubjectRequestCommand): SubjectRequest {

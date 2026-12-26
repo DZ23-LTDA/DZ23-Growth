@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   FiscalIssuanceError,
@@ -378,6 +378,18 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect(retry.document).toMatchObject({ status: 'autorizada', attempt: 2, replacesReference: first.document.reference, replacesDocumentId: first.document.id });
     expect(retry.document.reference).not.toBe(first.document.reference);
     expect(retry.document.origin).toEqual(first.document.origin);
+  });
+
+  it('a cota sabe o que conclui uma nota já criada: nota nova não, nova tentativa sim', async () => {
+    const env = setup();
+    const consumir = vi.spyOn(env.quota, 'consume');
+    const conferir = vi.spyOn(env.quota, 'assertAvailable');
+    env.provider.issueScript = () => rejectedOutcome();
+    const first = await env.service.issue(env.actor(), issueInput(env));
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[], []]);
+    env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
+    await env.service.retryAfterRejection(env.actor(), first.document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() });
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
   });
 
   it('tentativa 2 envia substitui_referencia da tentativa 1', async () => {

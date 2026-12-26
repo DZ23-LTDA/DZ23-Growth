@@ -30,6 +30,8 @@ export function fakeSaleV2Backend(options: {
   shiftUnderLock?: Partial<SaleV2ShiftRow>; tefFails?: boolean; stockError?: Error; shiftOwner?: string; cancelConflict?: boolean;
   /** FIX-F5-O4 (B1): unidade do turno (a reivindicação da chave fica nela, como no banco). */
   shiftUnit?: string;
+  /** SEG-13: limite de desconto da empresa (pontos-base); padrão 10 000, sem limite. */
+  maxDiscountBp?: number;
 } = {}) {
   const log: Log = [];
   const catalog = new Map<string, SaleV2CatalogProduct>([
@@ -66,6 +68,7 @@ export function fakeSaleV2Backend(options: {
       catalog: async (_tx, _scope, ids) => { log.push('catalog'); return new Map(ids.map((id) => [id.toLowerCase(), catalog.get(id.toLowerCase())!]).filter(([, row]) => row !== undefined) as Array<[string, SaleV2CatalogProduct]>); },
       kitComponents: async () => new Map([[KIT, [{ productId: PARTE, factor4: 20_000 }, { productId: PARTE_ZERO, factor4: 1 }]]]),
       partyExists: async (_tx, _scope, id) => { log.push('partyExists'); return id.toLowerCase() === CLIENTE; },
+      maxDiscountBp: async () => options.maxDiscountBp ?? 10_000,
       terminal: async (_tx, _scope, id) => (id === terminalId ? { id: terminalId, businessUnitId: null, defaultLocationId: locationId, active: true } : null),
       shift: async (_tx, _scope, id, lock) => {
         log.push(`shift:${lock}`);

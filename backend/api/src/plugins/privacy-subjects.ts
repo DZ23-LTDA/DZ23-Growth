@@ -3,15 +3,20 @@ import { z } from 'zod';
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
 import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
+import { conversationErasePorts } from '../composition/index.js';
 import { successResponse } from '../core/responses.js';
 import {
+  PrivacyEraseJobs,
+  PRIVACY_ERASE_SYSTEM_ACTOR,
   PrivacySubjectsService,
   SUBJECT_REQUEST_CHANNELS,
   SUBJECT_REQUEST_STATUSES,
   SUBJECT_REQUEST_TYPES,
   drizzlePrivacySubjectsStore,
+  partyConversationsEraser,
 } from '../privacy/subject-requests/index.js';
 import { decidePartyView } from '../routes/parties/party-access.js';
+import { workerAuditRequest } from '../scheduler/operations-worker.runtime.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -48,6 +53,8 @@ export type PrivacySubjectsPluginDependencies = {
    * O `app.ts` liga o padrão do Postgres; o app de teste liga o da memória.
    */
   linkedAnonymizers?: readonly LinkedPartyAnonymizer<unknown>[];
+  /** SEG-13: o que sai antes do cadastro. Sem ela e com o Postgres: as conversas e a memória da Sofia. */
+  erasersBeforeParty?: readonly LinkedPartyAnonymizer<unknown>[];
 };
 
 const companyQuerySchema = z.object({ companyId: z.string().trim().min(1).max(200).optional() }).strict();
@@ -140,7 +147,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRIVACY_CONFIRMATION_REQUI
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa');
 const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND'], 'Pessoa ou pedido não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
+const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_ERASE_PENDING', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
 const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH'], 'O pedido não é de anonimização/eliminação ou é de outra pessoa');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi gravado');
 
@@ -201,15 +208,31 @@ export const anonymizePartyRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Anonimiza o titular pelo pedido (irreversível), guardando o mínimo que a lei exige',
   description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. '
-    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Exige privacy_requests.approve e ver a pessoa.',
+    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
   body: { type: 'object', properties: { requestId: { type: 'string' }, confirm: { type: 'boolean', description: 'Precisa ser true: não dá para desfazer.' } } },
   response: { 200: ok('{ party, request, erased, retained, retention, cleared }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
+/** O que sai fora do banco (memória da Sofia e arquivos), com a trilha da app; o erro técnico fica só no registro do servidor. */
+function eraseJobs(app: FastifyInstance, sink: () => AuditSink | undefined): PrivacyEraseJobs {
+  return new PrivacyEraseJobs(app.database, conversationErasePorts(app), {
+    audit: async (event, transaction) => {
+      const target = sink();
+      if (!target) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+      await recordAuditMaybeInForeignTransaction(target, workerAuditRequest('privacidade:apagamento'), { ...event, actorKind: 'system', actorId: PRIVACY_ERASE_SYSTEM_ACTOR }, transaction);
+    },
+    onError: (error) => app.log.error({ err: error }, 'privacy_erase_unavailable'),
+  });
+}
+
 export async function registerPrivacySubjectsRoutes(app: FastifyInstance, dependencies: PrivacySubjectsPluginDependencies = {}): Promise<void> {
-  const service = new PrivacySubjectsService(dependencies.store ?? drizzlePrivacySubjectsStore(app.database), dependencies.now, dependencies.linkedAnonymizers ?? []);
   const sink = (): AuditSink | undefined => dependencies.audit ?? auditSinkOf(app);
+  const jobs = dependencies.store ? undefined : eraseJobs(app, sink);
+  const erasersBeforeParty = dependencies.erasersBeforeParty ?? (jobs ? [partyConversationsEraser(jobs)] : []);
+  const service = new PrivacySubjectsService<unknown>(
+    dependencies.store ?? drizzlePrivacySubjectsStore(app.database) as PrivacySubjectsStore<unknown>, dependencies.now, dependencies.linkedAnonymizers ?? [], erasersBeforeParty, jobs,
+  );
 
   async function contextFor(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): Promise<PrivacyContext> {
     const scope = sessionScope(request, permission);

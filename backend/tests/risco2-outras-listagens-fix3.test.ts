@@ -146,7 +146,8 @@ describe('F1-FIX3 item 7: busca de contexto da caixa de entrada (public-inbox)',
 });
 
 describe('F1-FIX3 item 7: contexto das ações da Sofia (sofia-enterprise.actions)', () => {
-  const route = { tenantId: tenant, companyId: company } as never;
+  const route = { tenantId: tenant, companyId: company, provider: 'web_chat' } as never;
+  const channelRoute = { tenantId: tenant, companyId: company, provider: 'meta_whatsapp' } as never;
 
   it('a Sofia responde cliente no WhatsApp com o acesso de atendimento: nunca financeiro, contrato nem relatório', async () => {
     const service = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, async () => SOFIA_CONTEXT_ACCESS, undefined, await commercialReaders());
@@ -162,6 +163,10 @@ describe('F1-FIX3 item 7: contexto das ações da Sofia (sofia-enterprise.action
     expect(JSON.stringify(sales)).not.toContain('antig');
     const support = await service.collectContext({ route, intent: 'support', query: 'alfa' });
     expect(JSON.stringify(support)).toContain('Política de trocas');
+    // SEG-13: no canal sem pessoa logada, só o público.
+    const channel = JSON.stringify(await service.collectContext({ route: channelRoute, intent: 'sales', query: 'alfa' }));
+    expect(channel).toContain('Produto Alfa');
+    expect(channel).not.toMatch(/Cliente Alfa|Oportunidade Alfa/u);
   });
 
   it('sem acesso definido (ou erro ao obter): nenhum registro no contexto (falha fechada)', async () => {

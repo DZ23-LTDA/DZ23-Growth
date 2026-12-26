@@ -11,6 +11,7 @@ const redactions: Array<[RegExp, string]> = [
 
 const sensitiveMetadataFragments = ['password', 'secret', 'token', 'apiKey', 'api_key', 'authorization', 'cookie'];
 const maxUserAgentLength = 240;
+const UUID_VALUE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 export function redactAiMemoryContent(content: string): string {
   return redactions.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), content);
@@ -23,7 +24,8 @@ export function redactAiMemoryMetadata(metadata: AiMemoryMetadata = {}): AiMemor
         return [key, '[redacted]'];
       }
 
-      if (typeof value === 'string') {
+      // UUID é identificador: a máscara de telefone comia trechos como 4222-8222.
+      if (typeof value === 'string' && !UUID_VALUE.test(value)) {
         return [key, redactAiMemoryContent(value)];
       }
 

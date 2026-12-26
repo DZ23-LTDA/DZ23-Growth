@@ -18,6 +18,7 @@ export type SofiaForgetStatus =
   | 'validated'
   | 'denied'
   | 'scheduled'
+  | 'completed'
   | 'failed';
 
 export type SofiaForgetAuditAction =
@@ -25,6 +26,7 @@ export type SofiaForgetAuditAction =
   | 'forget_validated'
   | 'forget_denied'
   | 'forget_scheduled'
+  | 'forget_completed'
   | 'forget_failed';
 
 export type SofiaForgetRequest = {
@@ -51,11 +53,13 @@ export type SofiaForgetRequest = {
 
 export type SofiaForgetResult = {
   success: boolean;
-  status: Extract<SofiaForgetStatus, 'scheduled' | 'denied'>;
+  status: Extract<SofiaForgetStatus, 'scheduled' | 'completed' | 'denied'>;
   scope: SofiaForgetScope;
   tenantId: string;
   retentionDays: number;
-  physicalDeleteExecuted: false;
+  physicalDeleteExecuted: boolean;
+  /** Só no pedido executado: itens da memória e mensagens apagados. */
+  erasedItems?: number;
   code?: string;
   documentId?: string;
   companyId?: string;
@@ -65,11 +69,17 @@ export type SofiaForgetResult = {
   dryRun?: SofiaForgetDryRunResult;
 };
 
+/**
+ * SEG-13: apaga de verdade o que o pedido (já autorizado) alcança e devolve quantos itens saíram. Lança se algum lugar não
+ * confirmar: o pedido fica como `failed` na trilha e pode ser repetido com a mesma chave.
+ */
+export type SofiaForgetExecutor = (input: SofiaForgetRequest) => Promise<{ erasedItems: number }>;
+
 export type SofiaForgetAuditPayload = {
   tenantId: string;
   scope: SofiaForgetScope;
   retentionDays: number;
-  physicalDeleteExecuted: false;
+  physicalDeleteExecuted: boolean;
   metadataKeys: string[];
   documentId?: string;
   companyId?: string;

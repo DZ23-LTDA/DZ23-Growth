@@ -31,7 +31,7 @@ export type SofiaForgetAuditPersistenceRow = {
   sensitivity: AiMemorySensitivity | null;
   explicitAllowTenantWide: boolean;
   physicalDeleteRequested: boolean;
-  physicalDeleteExecuted: false;
+  physicalDeleteExecuted: boolean;
   reasonCode: string | null;
   errorCode: string | null;
   metadataKeys: string[];
@@ -200,7 +200,7 @@ function toPersistenceRow(event: SofiaForgetAuditEvent): SofiaForgetAuditPersist
     sensitivity: event.payload.sensitivity ?? null,
     explicitAllowTenantWide: event.payload.explicitAllowTenantWide ?? false,
     physicalDeleteRequested: event.payload.physicalDeleteRequested ?? false,
-    physicalDeleteExecuted: false,
+    physicalDeleteExecuted: event.payload.physicalDeleteExecuted,
     reasonCode: event.payload.code ?? null,
     errorCode: event.status === 'failed' ? event.payload.code ?? 'SOFIA_FORGET_FAILED' : null,
     metadataKeys: event.payload.metadataKeys,
@@ -218,7 +218,7 @@ function toAuditEvent(row: SofiaForgetAuditPersistenceRow): SofiaForgetAuditEven
       tenantId: row.tenantId,
       scope: row.scope,
       retentionDays: 0,
-      physicalDeleteExecuted: false,
+      physicalDeleteExecuted: row.physicalDeleteExecuted,
       metadataKeys: row.metadataKeys,
       ...(row.companyId ? { companyId: row.companyId } : {}),
       ...(row.userId ? { requestedBy: row.userId } : {}),
@@ -298,6 +298,10 @@ function actionFromStatus(status: SofiaForgetStatus): SofiaForgetAuditEvent['act
 
   if (status === 'scheduled') {
     return 'forget_scheduled';
+  }
+
+  if (status === 'completed') {
+    return 'forget_completed';
   }
 
   return 'forget_failed';

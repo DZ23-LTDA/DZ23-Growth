@@ -106,9 +106,6 @@ export interface AnonymizationPlan {
 /** O que a anonimização apaga — a MESMA lista da tela (backend/shared/src/privacy-anonymization.ts). */
 export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = SHARED_ANONYMIZATION_ERASED_ITEMS;
 
-/** Pendência anotada na resposta do pedido: a F7 cuida destes lugares. */
-export const ANONYMIZATION_PENDING_NOTE = 'Pendência (F7): Caixa de entrada e memória da Sofia ainda não são limpas por este pedido.';
-
 const RETAINED_SALE_KINDS: ReadonlySet<SaleSnapshot['kind']> = new Set(['venda', 'pedido']);
 
 export function anonymizedPartyName(protocol: string): string {
@@ -478,7 +475,7 @@ export function anonymizedLostReason(reason: string | null): string | null {
   return KEPT_LOST_REASONS.has(reason.trim().toLocaleLowerCase('pt-BR')) ? reason : CRM_LOST_REASON_REMOVED;
 }
 
-/** Texto gravado na resposta do pedido (sem dado pessoal: só o que saiu, o que ficou e a pendência). */
+/** Texto gravado na resposta do pedido (sem dado pessoal: só o que saiu e o que ficou). */
 export function anonymizationResponseText(plan: AnonymizationPlan): string {
   const parts = [
     `Cadastro anonimizado. Apagado: ${plan.erased.join(', ')}.`,
@@ -488,7 +485,6 @@ export function anonymizationResponseText(plan: AnonymizationPlan): string {
     ...(plan.ambiguousBankTransactions > 0 ? [
       `Extrato: ${plan.ambiguousBankTransactions} linha(s) de extrato só com o nome, sem documento, ficaram como estão porque há outra pessoa com o mesmo nome na empresa (homônimo); não dá para saber de quem são. Confira pela conciliação.`,
     ] : []),
-    ANONYMIZATION_PENDING_NOTE,
   ];
   return parts.join(' ');
 }

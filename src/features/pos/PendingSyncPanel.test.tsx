@@ -63,6 +63,27 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     expect(mocks.service!.posService.offline.deviceReceipt).toHaveBeenCalledWith("11110000-0000-4000-8000-000000000001");
   });
 
+  it("SEG-13: quem aprova vendas aprova ou contesta a venda abaixo do limite de desconto; quem não aprova não vê", async () => {
+    const user = userEvent.setup();
+    server.offlineSales.push(makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", conflicts: [], operatorName: "Caixa 1", approval: { state: "pendente", diffCents: 1250, decidedAt: null, decidedBy: null, reason: null } }));
+    const first = renderPos(<PendingSyncPanel />);
+    const waiting = await screen.findByRole("list", { name: "Vendas esperando aprovação" });
+    expect(waiting).toHaveTextContent(/por Caixa 1/u);
+    expect(waiting).toHaveTextContent(/12,50 abaixo do catálogo/u);
+    await expectNoAxeViolations(first.container);
+    await user.click(within(waiting).getByRole("button", { name: /^Contestar a venda/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Contestar a venda" });
+    await user.type(within(dialog).getByLabelText("Motivo"), "Desconto sem autorização");
+    await user.click(within(dialog).getByRole("button", { name: "Contestar a venda" }));
+    await waitFor(() => expect(server.last("POST", /\/contest$/u)?.arg).toEqual({ reason: "Desconto sem autorização" }));
+    first.unmount();
+
+    mocks.access.options = { denyActions: [["sales", "approve"]] };
+    renderPos(<PendingSyncPanel />);
+    await screen.findByRole("list", { name: "Vendas que chegaram da fila" });
+    expect(screen.queryByRole("list", { name: "Vendas esperando aprovação" })).not.toBeInTheDocument();
+  });
+
   it("baixar agora usa a prévia do servidor", async () => {
     const user = userEvent.setup();
     renderPos(<PendingSyncPanel />);

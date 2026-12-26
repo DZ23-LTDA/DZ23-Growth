@@ -77,6 +77,8 @@ export interface SubjectRequest {
   daysToDue: number;
   /** Em aberto e com prazo em até 3 dias (inclui vencidos). */
   dueSoon: boolean;
+  /** SEG-13: o cadastro já foi limpo, mas falta a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
+  erasePending?: true;
 }
 
 export interface SubjectRequestListParams {
@@ -167,6 +169,13 @@ export async function anonymizeParty(partyId: string, requestId: string): Promis
 export function isOpenRequest(request: Pick<SubjectRequest, "status">): boolean {
   return request.status === "aberto" || request.status === "em_andamento";
 }
+
+/** Situação como a tela mostra: o apagamento que ficou pela metade aparece como "Incompleto". */
+export function statusLabel(request: Pick<SubjectRequest, "status" | "erasePending">): string {
+  return request.erasePending ? "Incompleto" : STATUS_LABELS[request.status];
+}
+
+export const ERASE_PENDING_TEXT = "Incompleto: falta apagar a memória da Sofia ou arquivos das conversas. O sistema tenta de novo sozinho e conclui o pedido quando terminar.";
 
 /** Pedido em aberto de anonimização ou eliminação: o único que autoriza anonimizar (H3). */
 export function isAnonymizingRequest(request: Pick<SubjectRequest, "status" | "type">): boolean {

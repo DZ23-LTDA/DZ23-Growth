@@ -10,14 +10,71 @@ export class LicenseService {
   constructor(private readonly repository: BillingRepository) {}
 
   async validateLicense(input: LicenseValidationInput): Promise<LicenseValidationResult> {
+    return (await this.validateGroupLicense(input)).license;
+  }
+
+  /**
+   * A licença que vale para a empresa e de quem é a assinatura. A empresa adicional do mesmo grupo não tem assinatura própria
+   * (DEC-67) e usa a de outra empresa dele, com a cota do plano COMPARTILHADA; quem tem assinatura própria responde por ela.
+   */
+  async validateGroupLicense(input: LicenseValidationInput): Promise<{ license: LicenseValidationResult; payerCompanyId: string }> {
+    const resolved = await this.resolveGroupLicense(input);
+    await this.recordValidation(input, resolved.license);
+    return resolved;
+  }
+
+  /** Quem paga a assinatura que vale para a empresa (ela mesma, se não houver outra). Não é uma conferência: não vai para a trilha. */
+  async payerCompanyId(input: LicenseValidationInput): Promise<string> {
+    return (await this.resolveGroupLicense(input)).payerCompanyId;
+  }
+
+  /** A empresa que cobre as adicionais do grupo (a primeira com assinatura em dia). */
+  async coveringCompanyId(input: LicenseValidationInput): Promise<string | undefined> {
+    for (const companyId of await this.repository.listSubscribedCompanyIds({ tenantId: input.tenantId, companyId: input.companyId })) {
+      if ((await this.evaluateLicense({ ...input, companyId })).allowed) return companyId;
+    }
+    return undefined;
+  }
+
+  /** Quando a empresa perdeu o acesso (nunca no futuro). undefined = tem acesso, ou não dá para saber: quem chama recusa. */
+  async accessLostAt(input: LicenseValidationInput): Promise<string | undefined> {
+    const { license, payerCompanyId } = await this.resolveGroupLicense(input);
+    if (license.allowed) return undefined;
+    const subscription = await this.repository.getActiveSubscription({ ...input, companyId: payerCompanyId });
+    const lostAt = subscription && lossInstant(subscription);
+    if (!lostAt || Number.isNaN(Date.parse(lostAt))) return undefined;
+    return new Date(Math.min(Date.parse(lostAt), (input.now ?? new Date()).getTime())).toISOString();
+  }
+
+  /**
+   * A conferência feita em toda gravação (plugins/license-gate.ts). Sempre lê o banco (sem cache: o estorno
+   * vale no pedido seguinte) e só a NEGAÇÃO vai para a trilha.
+   */
+  async evaluateWriteAccess(input: { tenantId: string; companyId?: string | undefined }): Promise<LicenseValidationResult> {
+    const { license } = await this.resolveGroupLicense(input);
+    if (!license.allowed) await this.recordValidation({ tenantId: input.tenantId, companyId: input.companyId ?? 'sem-empresa' }, license);
+    return license;
+  }
+
+  private async resolveGroupLicense(input: { tenantId: string; companyId?: string | undefined; now?: Date }): Promise<{ license: LicenseValidationResult; payerCompanyId: string }> {
+    const now = input.now ? { now: input.now } : {};
+    const own = input.companyId
+      ? await this.evaluateLicense({ tenantId: input.tenantId, companyId: input.companyId, ...now })
+      : denied('suspended', 'BILLING_LICENSE_NOT_FOUND');
+    let resolved = { license: own, payerCompanyId: input.companyId ?? '-' };
+    if (own.allowed || own.reasonCode !== 'BILLING_LICENSE_NOT_FOUND') return resolved;
+    for (const companyId of await this.repository.listSubscribedCompanyIds({ tenantId: input.tenantId, companyId: input.companyId ?? '-' })) {
+      resolved = { license: await this.evaluateLicense({ tenantId: input.tenantId, companyId, ...now }), payerCompanyId: companyId };
+      if (resolved.license.allowed) break;
+    }
+    return resolved;
+  }
+
+  private async evaluateLicense(input: LicenseValidationInput): Promise<LicenseValidationResult> {
     const now = input.now ?? new Date();
     const subscription = await this.repository.getActiveSubscription(input);
 
-    if (!subscription) {
-      const result = denied('suspended', 'BILLING_LICENSE_NOT_FOUND');
-      await this.recordValidation(input, result);
-      return result;
-    }
+    if (!subscription) return denied('suspended', 'BILLING_LICENSE_NOT_FOUND');
 
     const plan = await this.repository.getPlanById(subscription.planId);
     const planCode = plan?.code;
@@ -25,7 +82,10 @@ export class LicenseService {
 
     let result: LicenseValidationResult;
 
-    if (subscription.status === 'canceled') {
+    if (subscription.paymentReversedAt && subscription.status !== 'canceled') {
+      // O dinheiro voltou para o cliente. O status da Stripe segue 'active'; o acesso, não.
+      result = denied('suspended', 'BILLING_LICENSE_PAYMENT_REVERSED', subscription, planCode);
+    } else if (subscription.status === 'canceled') {
       result = denied('canceled', 'BILLING_LICENSE_CANCELED', subscription, planCode);
     } else if (subscription.status === 'paused') {
       result = denied('suspended', 'BILLING_LICENSE_SUSPENDED', subscription, planCode);
@@ -65,7 +125,6 @@ export class LicenseService {
       result = denied('suspended', 'BILLING_LICENSE_SUSPENDED', subscription, planCode);
     }
 
-    await this.recordValidation(input, result);
     return result;
   }
 
@@ -87,6 +146,22 @@ export class LicenseService {
       createdAt: new Date().toISOString(),
     });
   }
+}
+
+/** O instante em que esta assinatura, já sem acesso, deixou de dar acesso. */
+function lossInstant(subscription: BillingSubscription): string | undefined {
+  if (subscription.paymentReversedAt && subscription.status !== 'canceled') return subscription.paymentReversedAt;
+  if (subscription.status === 'canceled') {
+    // Cancelamento marcado para o fim do período: `canceledAt` é o dia do pedido, e o acesso seguiu até o fim.
+    const ends = subscription.cancelAtPeriodEnd
+      ? [subscription.currentPeriodEnd, subscription.lastStripeEventAt]
+      : [subscription.canceledAt ?? subscription.lastStripeEventAt];
+    return ends.filter((value): value is string => Boolean(value)).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  }
+  if (subscription.status === 'trialing') return subscription.trialEndsAt;
+  if (subscription.status === 'active') return subscription.currentPeriodEnd;
+  if (subscription.status === 'past_due' || subscription.status === 'unpaid') return subscription.gracePeriodEndsAt ?? subscription.lastStripeEventAt;
+  return subscription.lastStripeEventAt;
 }
 
 function allowed(

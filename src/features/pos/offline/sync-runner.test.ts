@@ -135,6 +135,15 @@ describe("F5-D6: executor da sincronização", () => {
     expect((await queue.list())[0]).toMatchObject({ state: "na_fila" });
   });
 
+  it("402 (assinatura do DZ23 vencida): a rodada para e a venda feita sem internet continua na fila", async () => {
+    const queue = createOfflineQueue(db, scope, now);
+    const a = sale("2026-12-14T10:00:00.000Z");
+    await queue.enqueue(a);
+    const unpaid = fakeServer({ [a.clientSaleId]: new ApiError({ code: "unknown", httpStatus: 402, message: "Assinatura vencida" }) });
+    expect(await runSync(queue, unpaid.api)).toMatchObject({ stopped: "licenca", accepted: 0, rejected: 0, retryInMs: null });
+    expect((await queue.list())[0]).toMatchObject({ state: "na_fila" });
+  });
+
   it("registros de outra empresa não são enviados com esta sessão", async () => {
     const mine = createOfflineQueue(db, scope, now);
     const other = createOfflineQueue(db, { tenantId: "tenant-sintetico", companyId: "empresa-b" }, now);
