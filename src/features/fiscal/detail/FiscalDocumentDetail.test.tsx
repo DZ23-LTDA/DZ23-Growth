@@ -117,6 +117,14 @@ describe("FiscalDocumentDetail — cabeçalho e dados (F4-I2)", () => {
     expect(within(values).getByText("Líquido esperado").nextSibling).toHaveTextContent(/R\$\s*1\.453,50/u);
   });
 
+  it("CBS e IBS por fora: valor sem eles e o total que o cliente paga (R27-D2)", async () => {
+    renderDetail({ doc: makeDetail({ totals: { documentCents: 100_000, withheldCents: 0, expectedNetCents: 108_610, payableCents: 108_610 } }) });
+    const values = await screen.findByRole("region", { name: "Valores" });
+    expect(within(values).getByText("Valor sem CBS e IBS").nextSibling).toHaveTextContent(/1\.000,00/u);
+    expect(within(values).getByText("Total que o cliente paga").nextSibling).toHaveTextContent(/1\.086,10/u);
+    expect(within(values).queryByText("Valor da nota")).toBeNull();
+  });
+
   it("sem retenção não mostra a linha de retenções", async () => {
     renderDetail();
     const values = await screen.findByRole("region", { name: "Valores" });

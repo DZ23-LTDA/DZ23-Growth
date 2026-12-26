@@ -40,6 +40,16 @@ export interface SalesReportTotals {
   averageTicketCents: number;
   receivableOpenCents: number | null;
   receivedCents: number | null;
+  /** R27: impostos cobrados por fora do preço; não entram no líquido. Ausente = não houve. */
+  taxesOnTopCents?: number;
+}
+
+/** R27: juros e multas recebidos em vendas com CBS e IBS, para o contador (só leitura). */
+export interface LateCharges {
+  items: Array<{ receivedOn: string; documentId: string; documentNumber: string | null; description: string; amountCents: number }>;
+  count: number;
+  totalCents: number;
+  next: number | null;
 }
 
 export interface SalesReportGroup {
@@ -90,9 +100,14 @@ function isSalesReport(value: unknown): value is SalesReport {
   return !!totals && !!rec && Array.isArray(report.groups)
     && typeof report.from === "string" && typeof report.to === "string"
     && [totals.count, totals.grossCents, totals.discountCents, totals.netCents, totals.averageTicketCents].every(isInt)
+    && (totals.taxesOnTopCents === undefined || isInt(totals.taxesOnTopCents))
     && isIntOrNull(totals.receivableOpenCents) && isIntOrNull(totals.receivedCents)
     && isInt(rec.salesNetCents) && isIntOrNull(rec.receivablesCents) && isIntOrNull(rec.differenceCents)
     && report.groups.every((group) => !!group && typeof group.key === "string" && typeof group.label === "string" && isInt(group.count) && isInt(group.netCents));
+}
+
+export async function getLateCharges(params: { from: string; to: string; offset: number }): Promise<LateCharges> {
+  return unwrap<LateCharges>(await api.get("/api/sales/late-charges", { query: params, skipGlobalErrorHandler: true }));
 }
 
 export async function getSalesReport(params: SalesReportParams): Promise<SalesReport> {
@@ -123,6 +138,7 @@ export function monthToDate(now: Date, timeZone: string): { from: string; to: st
 export const salesReportKeys = {
   all: (companyId: string) => ["sales-reports", companyId] as const,
   summary: (companyId: string, params: SalesReportParams) => ["sales-reports", companyId, "summary", params] as const,
+  lateCharges: (companyId: string, from: string, to: string) => ["sales-reports", companyId, "late-charges", from, to] as const,
   partyReceivables: (companyId: string, partyId: string) => ["sales-reports", companyId, "party-receivables", partyId] as const,
 };
 

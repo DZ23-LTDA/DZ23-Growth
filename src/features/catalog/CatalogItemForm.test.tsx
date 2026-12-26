@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   get: vi.fn(),
   search: vi.fn(),
+  priceMode: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock("./api", async (original) => ({
@@ -25,6 +26,7 @@ vi.mock("./api", async (original) => ({
   updateCatalogItem: mocks.update,
   getCatalogItem: mocks.get,
   searchFiscalCodes: mocks.search,
+  getPriceTaxMode: mocks.priceMode,
 }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
@@ -45,11 +47,22 @@ beforeEach(() => {
   mocks.update.mockReset();
   mocks.get.mockReset();
   mocks.search.mockReset();
+  mocks.priceMode.mockReset().mockResolvedValue("inclui");
   Object.values(mocks.toast).forEach((fn) => fn.mockReset());
   window.localStorage.clear();
 });
 
 describe("CatalogItemForm (F2-G2)", () => {
+  it("preço cadastrado sem CBS e IBS: o campo diz isso; no padrão, nada muda (R27)", async () => {
+    const { unmount } = renderNew();
+    await waitFor(() => expect(mocks.priceMode).toHaveBeenCalled());
+    expect(screen.getByLabelText("Preço de venda *")).toBeInTheDocument();
+    unmount();
+    mocks.priceMode.mockResolvedValue("sem");
+    renderNew();
+    expect(await screen.findByLabelText("Preço de venda (sem CBS e IBS) *")).toBeInTheDocument();
+  });
+
   it("sem NCM mostra o aviso, não bloqueia e envia em centavos com chave de idempotência", async () => {
     mocks.create.mockResolvedValue({ item: SAVED, warnings: [{ code: "NCM_MISSING", severity: "warning", field: "fiscal.ncm", message: "Sem NCM: a nota fiscal vai pedir." }] });
     const onOpenChange = vi.fn();

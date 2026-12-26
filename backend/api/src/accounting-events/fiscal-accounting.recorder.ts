@@ -36,9 +36,12 @@ import type { FiscalAccountingActor, FiscalDocumentFact, FiscalReceivedFact } fr
 
 export type FiscalAccountingRecordResult = { recorded: boolean; eventId: string | null };
 
+/** `titleDates`: competência dos títulos da venda da nota, informada por quem conhece o financeiro (R-DIN-06). */
+export type FiscalCancelledDocument = FiscalDocumentFact & { cancelledAt?: string | null; titleDates?: readonly string[] };
+
 export interface FiscalAccountingPort {
   onDocumentAuthorized(tx: unknown, scope: AccountingScope, document: FiscalDocumentFact, actor: FiscalAccountingActor): Promise<FiscalAccountingRecordResult>;
-  onDocumentCancelled(tx: unknown, scope: AccountingScope, document: FiscalDocumentFact & { cancelledAt?: string | null }, actor: FiscalAccountingActor):
+  onDocumentCancelled(tx: unknown, scope: AccountingScope, document: FiscalCancelledDocument, actor: FiscalAccountingActor):
     Promise<FiscalAccountingRecordResult>;
   onReceivedRegistered(tx: unknown, scope: AccountingScope, received: FiscalReceivedFact, actor: FiscalAccountingActor): Promise<FiscalAccountingRecordResult>;
 }
@@ -122,7 +125,7 @@ export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingP
     return this.record(tx, event);
   }
 
-  async onDocumentCancelled(tx: Tx, scope: AccountingScope, document: FiscalDocumentFact & { cancelledAt?: string | null }, actor: FiscalAccountingActor):
+  async onDocumentCancelled(tx: Tx, scope: AccountingScope, document: FiscalCancelledDocument, actor: FiscalAccountingActor):
     Promise<FiscalAccountingRecordResult> {
     if (!fiscalModelHasAccountingEvent(document.type)) return NONE;
     const existing = await this.events.findBySource(tx, scope, 'fiscal', fiscalAccountingFactId.cancellation(document.id));
@@ -136,7 +139,7 @@ export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingP
     const timeZone = await this.timeZones.of(tx, scope, document.establishmentId);
     const reversedOn = original.type === 'fiscal.document.returned'
       ? await this.reversedOn(tx, scope, original.occurredOn, dateOfInstant(document.cancelledAt, timeZone, 'Registro do cancelamento'))
-      : await this.cancelledOn(tx, scope, original.occurredOn);
+      : await this.cancelledOn(tx, scope, original.occurredOn, document.titleDates ?? []);
     return this.record(tx, fiscalCancellationAccountingEvent(scope, { document, original, cancelledAt: document.cancelledAt, timeZone, actor, reversedOn }));
   }
 
@@ -148,9 +151,9 @@ export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingP
   }
 
   /** R-DIN-06: a nota de venda cancelada sai da contabilidade pela mesma regra de data da parcela cancelada no financeiro. */
-  private async cancelledOn(tx: Tx, scope: AccountingScope, originalDate: string): Promise<string> {
+  private async cancelledOn(tx: Tx, scope: AccountingScope, originalDate: string, titleDates: readonly string[]): Promise<string> {
     const { closedThrough, timeZone } = await this.periods.read(tx, scope);
-    return cancellationDate({ originalDate, closedThrough, today: businessDateOf(this.deps.now?.() ?? new Date(), timeZone),
+    return cancellationDate({ originalDate, titleDates, closedThrough, today: businessDateOf(this.deps.now?.() ?? new Date(), timeZone),
       ...(this.deps.cancellationDateRule ? { rule: this.deps.cancellationDateRule } : {}) });
   }
 

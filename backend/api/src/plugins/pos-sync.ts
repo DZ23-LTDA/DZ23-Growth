@@ -9,6 +9,7 @@ import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../pos/pos-sal
 import { POS_PAYMENT_METHODS, SaleV2Service, legacyPosSaleOf } from '../pos/sales-v2/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { posSaleTaxesOf } from '../routes/pos/pos-sale-taxes.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
@@ -150,7 +151,7 @@ type Gate = { actions: readonly AccessAction[]; permission: Permission; companyW
 
 export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: PosSyncPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresOfflineSyncBackend(app.database) as OfflineSyncBackend<unknown>);
-  const service = new OfflineSyncService<unknown>(backend, { ...(dependencies.now ? { now: dependencies.now } : {}) });
+  const service = new OfflineSyncService<unknown>(backend, { taxes: posSaleTaxesOf(app), ...(dependencies.now ? { now: dependencies.now } : {}) });
   const sales = new SaleV2Service<unknown>(backend.sales, { ...(dependencies.now ? { now: dependencies.now } : {}) });
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;

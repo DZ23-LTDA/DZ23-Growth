@@ -6,12 +6,14 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { DrizzleCatalogRepository } from '../api/src/catalog/catalog.repository.js';
+import { computeCommissionEntries, drizzleCommissionStore } from '../api/src/commissions/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DreService, postgresDreBackend } from '../api/src/finance/dre/dre.service.js';
 import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { createSalePricePort, postgresFiscalOriginSources, postgresOriginDraftDependencies } from '../api/src/fiscal/origins/index.js';
+import { postgresPriceTaxCounts } from '../api/src/fiscal/readiness/price-tax-guide.js';
 import { PostgresPriceCompositionRepository } from '../api/src/fiscal/price-composition/index.js';
 import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
@@ -23,6 +25,7 @@ import { validEnv } from './helpers/env.js';
 import { cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { catalogRepository, fakePreviewContext, MATRIZ, officialCodeLookup, OPERATION_ID, operationFor, profileFor, recordScenarioRules, resolverOf } from './helpers/fiscal-cenarios.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { revenueEverywhere } from './helpers/r27-faturamento.js';
 import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -176,6 +179,54 @@ describeWithDatabase('R27-B6: orçamento, pedido e venda com imposto por fora no
     await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
     const depois = await janeiro();
     expect(depois).toEqual({ receita: antes.receita + 100_000, resultado: antes.resultado + 100_000, impostos: antes.impostos + 8_610, semLinha: 0, diferenca: 0 });
+  });
+
+  it('P7: o faturamento é a receita do DRE nos dois modos: 1.000,00 com imposto por fora, 920,72 com ele dentro do preço', async () => {
+    const janeiro = () => revenueEverywhere(database, A, { from: '2027-01-01', to: '2027-01-31' }, new Date('2027-02-01T15:00:00.000Z'));
+    const modo = (priceTaxMode: 'inclui' | 'sem') => database.withTenantScope(A, (tx) => postgresSalesStore(database).repository.saveSettings(tx, A, { priceTaxMode }, 'dono'));
+    const antes = await janeiro();
+    await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
+    const porFora = await janeiro();
+    await modo('inclui');
+    try { await sales.create(contexto(), corpo('venda')); } finally { await modo('sem'); }
+    const dentro = await janeiro();
+    for (const caminho of ['report', 'reference', 'raw'] as const) {
+      const soma = (de: typeof antes, faturamento: number, cobrado: number) => ({ faturamento: de[caminho].faturamento + faturamento, cobrado: de[caminho].cobrado + cobrado, vendas: de[caminho].vendas + 1 });
+      expect(porFora[caminho], caminho).toEqual(soma(antes, 100_000, 108_610));
+      expect(dentro[caminho], caminho).toEqual(soma(porFora, 92_072, 100_000));
+    }
+    expect(dentro.built.faturamento - antes.built.faturamento).toBe(192_072);
+    expect([...antes.differences, ...dentro.differences].every((cents) => cents === 0)).toBe(true);
+  });
+
+  it('comissão: 50,00 pelo combinado e 46,04 sem CBS e IBS; com o imposto por fora, 50,00 nas duas; outra empresa não lê a conta', async () => {
+    const salvar = (patch: { priceTaxMode?: 'inclui' | 'sem'; commissionTaxBase?: 'combinado' | 'sem_cbs_ibs' }) =>
+      database.withTenantScope(A, (tx) => postgresSalesStore(database).repository.saveSettings(tx, A, patch, 'dono'));
+    const { directory } = drizzleCommissionStore(database);
+    const salesperson = { id: randomUUID(), name: 'Vendedora SINTETICO', active: true };
+    const comissao = async (venda: Awaited<ReturnType<typeof sales.create>>, empresa: EstoqueScope = A) => {
+      const taxes = await database.withTenantScope(empresa, (tx) => directory.saleTaxesOf(empresa, venda, tx));
+      const drafts = computeCommissionEntries({ ...venda, salespersonId: salesperson.id }, { salesperson, categoriesByItem: new Map(), ...(taxes ? { taxes } : {}),
+        rules: [{ id: randomUUID(), scope: 'geral', salespersonId: salesperson.id, percentBp: 500, base: 'faturamento', active: true }] });
+      return drafts.reduce((sum, row) => sum + row.amountCents, 0);
+    };
+    const porFora = await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
+    await salvar({ priceTaxMode: 'inclui' });
+    try {
+      const dentro = await sales.create(contexto(), corpo('venda'));
+      expect([await comissao(porFora), await comissao(dentro)]).toEqual([5_000, 5_000]);
+      await salvar({ commissionTaxBase: 'sem_cbs_ibs' });
+      expect([await comissao(porFora), await comissao(dentro)]).toEqual([5_000, 4_604]);
+      expect(await comissao(dentro, B)).toBe(5_000);
+    } finally { await salvar({ priceTaxMode: 'sem', commissionTaxBase: 'combinado' }); }
+  });
+
+  it('configuração do preço: conta os orçamentos abertos que não mudam, só da própria empresa', async () => {
+    const contar = postgresPriceTaxCounts(database);
+    const antes = await contar(A);
+    await sales.create(contexto(), corpo('orcamento'));
+    expect(await contar(A)).toEqual({ ...antes, openQuotes: antes.openQuotes + 1 });
+    expect(await contar(B)).toEqual({ openQuotes: 0, contracts: 0, priceLists: 0 });
   });
 
   it('P4 (D5): Pix, boleto e link de cartão pedem ao provedor o total com imposto, nunca o preço sem ele', async () => {

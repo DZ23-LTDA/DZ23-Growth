@@ -1,4 +1,5 @@
 import { MAX_MONEY_CENTS } from '../../../shared/src/money.js';
+import { isPriceTaxMode } from '../../../shared/src/price-tax.js';
 import { BILLING_FREQUENCIES, MAX_BILLING_DATES, isValidCompetence, isValidIsoDate } from '../../../shared/src/recurrence.js';
 
 import {
@@ -112,6 +113,7 @@ export function validateContract(contract: Omit<RecurringContract, 'items' | 'cr
   check(isUuid(contract.partyId), 'CONTRACT_INVALID');
   check(contract.salespersonId === undefined || isUuid(contract.salespersonId), 'CONTRACT_INVALID');
   check(oneOf(CONTRACT_STATUSES, contract.status), 'CONTRACT_INVALID');
+  check(contract.priceTaxMode === undefined || isPriceTaxMode(contract.priceTaxMode), 'CONTRACT_INVALID');
 
   const discount = contract.discount;
   check(discount !== null && typeof discount === 'object' && oneOf(CONTRACT_DISCOUNT_TYPES, discount.type), 'CONTRACT_INVALID');

@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { businessDateOf } from '../../../shared/src/business-date.js';
+import { productionReleaseGates } from '../fiscal/release-gates/index.js';
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
-import { posSaleToCommissionInput, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
+import { posMirrorMarker, posSaleToCommissionInput, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
 import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import { createSalesInventoryWithReservations } from '../inventory/sales-inventory.wiring.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
@@ -14,12 +15,17 @@ import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore, salesTimeZoneOf } from '../sales/sales.service.js';
 import { DrizzlePosCatalogPort } from './pos-catalog.port.js';
 import { withPosLedgerReceivables } from './pos-ledger-receivables.js';
+import { bestEffort } from './best-effort.js';
 import { POS_SYSTEM_ACTOR, posMirrorSaleId } from './pos-mirror-id.js';
+import { buildPosOutboxEffectKey } from './pos.integration-outbox.js';
 
+import type { PublicBuyerRefusal } from '../../../shared/src/public-buyer.js';
 import type { PosSalespersonWarning } from '../commissions/pos-commission.bridge.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { Salesperson } from '../pricing/index.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleReceivableStatus, Scope } from '../sales/sales.ports.js';
+import type { PosFinanceLedgerService } from '../finance/pos-finance-ledger.service.js';
+import type { SaleFiscalBlock, SalePricePort, SaleReadinessPort, SaleTaxesOnTop } from '../sales/sale-price.port.js';
 import type { SalesAuditWriter, SalesContext, SalesLookups, SalesStore } from '../sales/sales.service.js';
 import type { PosCatalogPort, PosSellable } from './pos-catalog.port.js';
 import type { PosSale, PosScope } from './pos.types.js';
@@ -79,6 +85,14 @@ export interface PosSalesBridgeOptions<Tx> {
   salespeople: PosSalespeopleReader;
   consumers: PosConsumerParties;
   catalog: PosCatalogPort<never>;
+  /** R27: a conta única do preço. Sem ela (memória), o espelho não tem composição. */
+  price?: SalePricePort<Tx> & Partial<SaleReadinessPort>;
+  /** R27: acerta os títulos da venda quando a conta não ficou pronta na hora. */
+  finance?: Pick<PosFinanceLedgerService<Tx>, 'splitSaleTaxes'>;
+  /** R27: a hora em que a venda foi feita sem internet (`pos_sales.sold_at`); `null` = com internet. */
+  offlineSoldAt?(scope: PosScope, posSaleId: string): Promise<string | null>;
+  /** Quanto o caixa espera pela conta antes de concluir sem ela. */
+  taxesTimeoutMs?: number;
 }
 
 
@@ -119,7 +133,27 @@ export class PosSalesBridge<Tx = unknown> {
       receivables: new PosRecordedReceivablesPort(options.receivables),
       commissions: options.commissions,
       inventory: options.inventory ?? new NoopInventoryPort<Tx>(),
+      ...(options.price ? { price: options.price } : {}),
     });
+  }
+
+  /**
+   * R27: quanto do que o cliente vai pagar é CBS e IBS, para o título já nascer separado. `null` = nada a separar ou a conta não ficou pronta a
+   * tempo: a venda conclui, e a sincronização com Vendas refaz a conta, grava a composição e acerta o título. Nunca lança.
+   */
+  async taxesOf(input: { scope: PosScope; sale: PosSale; actorId: string; audit: SalesAuditWriter }): Promise<SaleTaxesOnTop | null> {
+    if (!this.options.price) return null;
+    return bestEffort(async () => (await this.prepareMirror(input, true))?.sale.taxes ?? null, this.options.taxesTimeoutMs);
+  }
+
+  /** R27: o que impede a nota do caixa hoje (`null` = nada, ou a empresa não emite pelo DZ23). */
+  async fiscalReadiness(scope: Scope): Promise<SaleFiscalBlock | null> {
+    return await this.options.price?.readiness?.({ tenantId: scope.tenantId, companyId: scope.companyId }, 'nfce') ?? null;
+  }
+
+  /** R27: dá para vender hoje a este cliente? `null` = dá. */
+  async buyerRefusal(scope: Scope, partyId: string): Promise<PublicBuyerRefusal | null> {
+    return await this.options.price?.buyerRefusal?.({ tenantId: scope.tenantId, companyId: scope.companyId }, partyId) ?? null;
   }
 
   async recordSale(input: { scope: PosScope; sale: PosSale; actorId: string; audit: SalesAuditWriter }): Promise<PosSalesBridgeResult> {
@@ -139,26 +173,19 @@ export class PosSalesBridge<Tx = unknown> {
       return { created: false, salesDocumentId: existing.id, salespersonId: attached?.salespersonId ?? null, warning: null };
     }
 
-    const sellables = new Map<string, PosSellable>();
-    for (const item of sale.items) {
-      if (sellables.has(item.productId)) continue;
-      const sellable = await this.options.catalog.getSellable(scope, item.productId);
-      if (!sellable) return { created: false, salesDocumentId: null, salespersonId: null, warning: null, skipped: 'item_fora_do_catalogo' };
-      sellables.set(item.productId, sellable);
-    }
-
-    const match = resolvePosSalesperson({ vendor: sale.vendor, operatorUserId: input.actorId, salespeople: await this.options.salespeople.list(scope) });
-    const partyId = await this.partyFor(scope, sale.clientId, input);
-    const command = posSaleToCommissionInput(sale, {
-      partyId,
-      salespersonId: match.salesperson?.id,
-      // FUSO-EMPRESA: o dia da venda é o da empresa, o mesmo do relatório do caixa: o gravado na venda (FIX-F6-RISCO). Sem ele (memória), calcula.
-      issueDate: sale.businessDate ?? businessDateOf(soldAt(sale), await salesTimeZoneOf(this.options.store, scope)),
-      sellables,
-    });
-    const context = this.context(scope, input.audit);
+    const mirror = await this.prepareMirror(input);
+    if (!mirror) return { created: false, salesDocumentId: null, salespersonId: null, warning: null, skipped: 'item_fora_do_catalogo' };
+    const { match } = mirror;
     try {
-      const doc = await this.options.store.transaction(scope, (tx) => this.service.createConfirmedSaleInTransaction(tx, context, { ...command, overrideCreditLimit: true }));
+      const doc = await this.options.store.transaction(scope, async (tx) => {
+        const saved = await this.service.confirmPreparedSaleInTransaction(tx, this.context(scope, input.audit), mirror.sale);
+        const { taxes } = mirror.sale;
+        if (taxes && this.options.finance) {
+          await this.options.finance.splitSaleTaxes({ db: tx, ...scope, saleId: sale.id, actorId: input.actorId, taxes,
+            effectKey: buildPosOutboxEffectKey({ ...scope, ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}), saleId: sale.id, integration: 'finance' }) });
+        }
+        return saved;
+      });
       return { created: doc.id === id, salesDocumentId: doc.id, salespersonId: doc.salespersonId ?? null, warning: match.salesperson ? null : match.warning };
     } catch (error) {
       // Corrida (duas sincronizações da mesma venda): quem perdeu devolve o documento de quem ganhou.
@@ -166,6 +193,32 @@ export class PosSalesBridge<Tx = unknown> {
       if (winner) return { created: false, salesDocumentId: winner.id, salespersonId: winner.salespersonId ?? null, warning: null };
       throw error;
     }
+  }
+
+  /**
+   * O espelho pronto para gravar, com a conta do preço (só leitura, fora de transação); `null` = item fora do catálogo. `taxesOnly`: só interessa o
+   * tributo, então a venda de antes da Reforma nem é lida.
+   */
+  private async prepareMirror(input: { scope: PosScope; sale: PosSale; actorId: string; audit: SalesAuditWriter }, taxesOnly = false) {
+    const scope = { tenantId: input.scope.tenantId, companyId: input.scope.companyId };
+    const { sale } = input;
+    // FUSO-EMPRESA: o dia da venda é o da empresa, o mesmo do relatório do caixa: o gravado na venda (FIX-F6-RISCO). Sem ele (memória), calcula.
+    const zone = await salesTimeZoneOf(this.options.store, scope);
+    const issueDate = sale.businessDate ?? businessDateOf(soldAt(sale), zone);
+    const offlineAt = taxesOnly ? null : await this.options.offlineSoldAt?.(input.scope, sale.id) ?? null;
+    const soldOn = offlineAt === null ? issueDate : businessDateOf(new Date(offlineAt), zone);
+    if (taxesOnly && issueDate < productionReleaseGates.startsOn) return null;
+    const sellables = new Map<string, PosSellable>();
+    for (const item of sale.items) {
+      if (sellables.has(item.productId)) continue;
+      const sellable = await this.options.catalog.getSellable(scope, item.productId);
+      if (!sellable) return null;
+      sellables.set(item.productId, sellable);
+    }
+    const match = resolvePosSalesperson({ vendor: sale.vendor, operatorUserId: input.actorId, salespeople: await this.options.salespeople.list(scope) });
+    const command = posSaleToCommissionInput(sale, { partyId: await this.partyFor(scope, sale.clientId, input), salespersonId: match.salesperson?.id, issueDate, sellables });
+    if (soldOn !== issueDate) command.internalNotes = posMirrorMarker(sale.id, soldOn);
+    return { match, sale: await this.service.prepareConfirmedSale(this.context(scope, input.audit), { ...command, overrideCreditLimit: true }) };
   }
 
   /** Venda cancelada no caixa → espelho cancelado e comissão estornada (C6). Sem espelho: nada. */
@@ -262,7 +315,7 @@ export class DrizzlePosConsumerParties implements PosConsumerParties {
  * numeração A3, recebíveis no razão (F3-C1) só para cancelar/ler/trocar o dono, comissões C6 com a leitura
  * das parcelas do PDV).
  */
-export function createPostgresPosSalesBridge(database: DatabaseService): PosSalesBridge<DatabaseTransaction> {
+export function createPostgresPosSalesBridge(database: DatabaseService, money: Pick<PosSalesBridgeOptions<DatabaseTransaction>, 'price' | 'finance'> = {}): PosSalesBridge<DatabaseTransaction> {
   // F3-C1: o espelho do PDV cancela, lê e troca o dono das parcelas no razão.
   const receivables = createLedgerReceivablesAdapter(database);
   const pricing = new DrizzlePricingRepository(database);
@@ -278,5 +331,12 @@ export function createPostgresPosSalesBridge(database: DatabaseService): PosSale
     salespeople: { list: (scope) => pricing.listSalespeople({ tenantId: scope.tenantId, companyId: scope.companyId }) },
     consumers: new DrizzlePosConsumerParties(database),
     catalog: new DrizzlePosCatalogPort(database),
+    offlineSoldAt: async (scope, posSaleId) => {
+      const result = await database.withTenantScope({ ...scope, businessUnitIds: [...(scope.businessUnitIds ?? [])] }, (tx) => tx.execute(sql`SELECT sold_at FROM public.pos_sales
+        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${posSaleId}::uuid`));
+      const value = (result.rows[0] as { sold_at?: unknown } | undefined)?.sold_at;
+      return value instanceof Date || typeof value === 'string' ? new Date(value).toISOString() : null;
+    },
+    ...money,
   });
 }

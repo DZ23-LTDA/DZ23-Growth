@@ -23,7 +23,10 @@ import type { ChannelGrouping } from './sales-channel.aggregates.js';
  * R27 DIN-1: a nota de devolução cancelada é desfeita no financeiro no dia do cancelamento (abatimento estornado, crédito cancelado ou, se já
  * usado em parte, o resto abatido). São linhas do mesmo razão com o sinal contrário: o mês da devolução não muda.
  *
- * Conferência: a mesma soma pelas notas de devolução (`document_cents`) e, nas canceladas, pelos eventos contábeis do que foi desfeito,
+ * R27-B6: a devolução desconta o mesmo que a venda somou. O imposto cobrado volta ao cliente, mas nunca foi faturamento: fica de fora. Só o IPI
+ * e o ICMS-ST da nota de uma venda que não os separou continuam no valor.
+ *
+ * Conferência: a mesma soma pelas notas de devolução (o que o cliente recebe de volta, com o imposto pelo cálculo gravado da nota) e, nas canceladas, pelos eventos contábeis do que foi desfeito,
  * sem passar pelo razão do financeiro.
  */
 
@@ -49,39 +52,50 @@ export interface SalesReturnsFacts {
 const ID = sql.raw("'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'");
 const uuidOf = (value: SQL): SQL => sql`(CASE WHEN ${value} ~ ${ID} THEN pg_catalog.lower(${value})::uuid END)`;
 
-/** Linhas (nota, dia, valor) do financeiro: as que a DRE por competência deduz. */
+/** O tributo da linha do razão ou do evento, pela categoria (`c`). */
+const TAX_OF = sql`CASE WHEN c.system_key IN ('cbs_ibs_cobrados', 'cbs_ibs_recolhidos') THEN 'cbs_ibs' WHEN c.system_key IN ('ipi_st_cobrados', 'ipi_st_recolhidos') THEN 'ipi_st' END`;
+
+/** Linhas (nota, dia, tributo, valor) do financeiro: as que a DRE por competência deduz. */
 function ledgerLines(scope: SalesScope, { from, to }: { from: string; to: string }): SQL {
   const entry = sql`e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.basis = 'competencia' AND e.entry_date BETWEEN ${from}::date AND ${to}::date`;
   return sql`
-    SELECT st.source_ref AS note_ref, e.entry_date AS day, -e.amount_cents AS cents
+    SELECT st.source_ref AS note_ref, e.entry_date AS day, ${TAX_OF} AS tax, -e.amount_cents AS cents
       FROM public.fin_settlements AS st JOIN public.fin_ledger_entries AS e ON e.settlement_id = st.id
       JOIN public.fin_documents AS d ON d.id = e.document_id AND d.tenant_id = e.tenant_id AND d.company_id = e.company_id
+      LEFT JOIN public.fin_categories AS c ON c.id = e.category_id AND c.tenant_id = e.tenant_id AND c.company_id = e.company_id
      WHERE st.tenant_id = ${scope.tenantId} AND st.company_id = ${scope.companyId} AND st.source = 'devolucao' AND (d.direction = 'receber' OR d.origin = 'nota_fiscal') AND ${entry}
     UNION ALL
-    SELECT d.origin_ref, e.entry_date, -e.amount_cents
+    SELECT d.origin_ref, e.entry_date, ${TAX_OF}, -e.amount_cents
       FROM public.fin_documents AS d JOIN public.fin_ledger_entries AS e ON e.document_id = d.id
+      LEFT JOIN public.fin_categories AS c ON c.id = e.category_id AND c.tenant_id = e.tenant_id AND c.company_id = e.company_id
      WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.origin = 'nota_fiscal' AND d.direction = 'pagar' AND e.settlement_id IS NULL AND ${entry}`;
 }
 
-/** Linhas (nota, dia, valor) das próprias notas de devolução, menos o que o cancelamento desfez (evento contábil do financeiro, no dia dele). */
+/** Linhas (nota, dia, tributo, valor) das próprias notas de devolução, menos o que o cancelamento desfez (evento contábil do financeiro, no dia dele). */
 function noteLines(scope: SalesScope, { from, to }: { from: string; to: string }): SQL {
-  return sql`SELECT f.id::text AS note_ref, f.fact_date AS day, f.document_cents AS cents FROM public.fiscal_documents AS f
+  return sql`SELECT f.id::text AS note_ref, f.fact_date AS day, part.tax, part.cents FROM public.fiscal_documents AS f
+      LEFT JOIN public.fiscal_tax_calculations AS k ON k.id = f.calculation_id AND k.tenant_id = f.tenant_key AND k.company_id = f.company_key
+     CROSS JOIN LATERAL (SELECT COALESCE(pg_catalog.sum((t.line ->> 'amountCents')::bigint), 0)::bigint AS cents
+        FROM pg_catalog.jsonb_array_elements(COALESCE(k.result -> 'items', '[]'::jsonb)) AS i(item) CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(i.item -> 'taxes', '[]'::jsonb)) AS t(line)
+       WHERE t.line ->> 'taxKind' IN ('ipi', 'icms_st') AND (t.line ->> 'informative') IS DISTINCT FROM 'true') AS other
+     CROSS JOIN LATERAL (VALUES (NULL::text, f.document_cents - other.cents), ('cbs_ibs', COALESCE(f.payable_cents, f.document_cents) - f.document_cents), ('ipi_st', other.cents)) AS part(tax, cents)
      WHERE f.tenant_key = ${scope.tenantId} AND f.company_key = ${scope.companyId} AND f.origin_kind = 'devolucao' AND f.environment <> 'homologacao'
        AND f.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND f.fact_date BETWEEN ${from}::date AND ${to}::date
     UNION ALL
-    SELECT c.id::text, undone.day, -undone.cents
-      FROM (SELECT COALESCE(v.payload #>> '{refs,fiscalDocumentId}', t.origin_ref) AS note_ref, v.occurred_on AS day, (line.item ->> 'amountCents')::bigint AS cents
+    SELECT note.id::text, undone.day, undone.tax, -undone.cents
+      FROM (SELECT COALESCE(v.payload #>> '{refs,fiscalDocumentId}', t.origin_ref) AS note_ref, v.occurred_on AS day, ${TAX_OF} AS tax, (line.item ->> 'amountCents')::bigint AS cents
               FROM public.accounting_events AS v
              CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(v.payload -> 'lines') AS line(item)
               LEFT JOIN public.fin_documents AS t ON v.event_type = 'finance.installment.cancelled' AND t.id = (v.payload #>> '{refs,documentId}')::uuid
                AND t.tenant_id = v.tenant_id AND t.company_id = v.company_id AND t.origin = 'nota_fiscal' AND t.direction = 'pagar'
+              LEFT JOIN public.fin_categories AS c ON c.id::text = pg_catalog.lower(line.item ->> 'categoryId') AND c.tenant_id = v.tenant_id AND c.company_id = v.company_id
              WHERE v.tenant_id = ${scope.tenantId} AND v.company_id = ${scope.companyId} AND v.source_domain = 'finance' AND v.occurred_on BETWEEN ${from}::date AND ${to}::date
                AND line.item ->> 'basis' = 'competencia'
                AND (v.event_type = 'finance.installment.cancelled'
                  OR (v.payload #>> '{refs,origin}' = 'devolucao' AND (v.event_type = 'finance.settlement.reversed' OR (v.event_type = 'finance.settlement.created' AND v.payload ->> 'direction' = 'pagar'))))
            ) AS undone
-      JOIN public.fiscal_documents AS c ON c.id::text = undone.note_ref AND c.tenant_key = ${scope.tenantId} AND c.company_key = ${scope.companyId}
-     WHERE c.origin_kind = 'devolucao' AND c.environment <> 'homologacao' AND c.canonical_status = 'cancelada'`;
+      JOIN public.fiscal_documents AS note ON note.id::text = undone.note_ref AND note.tenant_key = ${scope.tenantId} AND note.company_key = ${scope.companyId}
+     WHERE note.origin_kind = 'devolucao' AND note.environment <> 'homologacao' AND note.canonical_status = 'cancelada'`;
 }
 
 /**
@@ -94,7 +108,7 @@ function resolved(lines: SQL, query: SalesReturnsQuery): SQL {
   const posRules = pos === null ? sql`FALSE` : sql`(p.id IS NOT NULL OR ${pos.complete}) AND (p.id IS NULL OR (p.status = 'concluida' AND p.deleted_at IS NULL AND ${unitFilter(sql`p.business_unit_id`, pos)}))
     ${pos.ownerId === null ? sql`` : sql` AND r.created_by = ${pos.ownerId}`}`;
   const salesRules = sales === null ? sql`FALSE` : sql`s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL${sales.ownerId === null ? sql`` : sql` AND s.owner_id = ${sales.ownerId}`}`;
-  return sql`(SELECT ${uuidOf(sql`raw.note_ref`)} AS note_id, raw.day, raw.cents FROM (${lines}) AS raw OFFSET 0) AS line
+  return sql`(SELECT ${uuidOf(sql`raw.note_ref`)} AS note_id, raw.day, raw.tax, raw.cents FROM (${lines}) AS raw OFFSET 0) AS line
       JOIN public.fiscal_documents AS n ON n.id = line.note_id AND n.tenant_key = ${scope.tenantId} AND n.company_key = ${scope.companyId} AND n.origin_kind = 'devolucao'
       JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_id = n.tenant_id AND o.company_id = n.company_id
       LEFT JOIN public.fiscal_document_origins AS fo ON fo.fiscal_document_id = o.id AND fo.tenant_id = o.tenant_id AND fo.company_id = o.company_id
@@ -106,7 +120,9 @@ function resolved(lines: SQL, query: SalesReturnsQuery): SQL {
      CROSS JOIN LATERAL (SELECT (k.sale_id IS NOT NULL OR s.origin = ${POS_MIRROR_ORIGIN} OR o.origin_kind = 'pdv') IS TRUE AS yes) AS from_pos
       LEFT JOIN public.pos_sales AS p ON p.id = k.sale_id AND p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId}
       LEFT JOIN public.pos_cash_registers AS r ON r.id = p.register_id AND r.tenant_id = p.tenant_id AND r.company_id = p.company_id
-     WHERE CASE WHEN from_pos.yes THEN ${posRules} ELSE ${salesRules} END`;
+     WHERE (line.tax IS NULL OR (line.tax = 'ipi_st' AND COALESCE(s.taxes_on_top_cents, 0) = 0 AND NOT EXISTS (SELECT 1 FROM public.fin_documents AS extra
+           WHERE extra.tenant_id = ${scope.tenantId} AND extra.company_id = ${scope.companyId} AND extra.idempotency_key = 'venda-tributos:' || s.id::text AND extra.status = 'ativo')))
+       AND CASE WHEN from_pos.yes THEN ${posRules} ELSE ${salesRules} END`;
 }
 
 export async function postgresSalesReturns(tx: DatabaseTransaction, query: SalesReturnsQuery): Promise<SalesReturnsFacts> {

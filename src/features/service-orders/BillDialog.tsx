@@ -75,6 +75,8 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   const [keeper] = useState(() => createIdempotencyKeeper("faturar-os"));
   const [problem, setProblem] = useState<ServiceOrderErrorInfo | null>(null);
   const [result, setResult] = useState<BillResult | null>(null);
+  /** R27: o motivo que a pessoa disse ter lido; outro motivo pede outra confirmação. */
+  const [awareOf, setAwareOf] = useState<string | null>(null);
 
   const formTerms = useMemo(() => termsOf(form), [form]);
   const dirty = JSON.stringify(form) !== JSON.stringify(applied.form);
@@ -85,6 +87,8 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   const fiscalMissing = fiscal !== null && fiscal.required && fiscal.chosen === null;
   const appliedRule = applied.form.fiscalOperationRuleId;
   const showFiscalHelp = fiscalMissing && !dirty;
+  const block = data?.fiscalBlock ?? null;
+  const unaware = block !== null && awareOf !== block.readinessHash;
 
   const refresh = () => {
     if (formTerms === null) return;
@@ -93,14 +97,15 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   };
 
   const confirm = async () => {
-    if (!data || dirty || fiscalMissing || bill.isPending) return;
+    if (!data || dirty || fiscalMissing || unaware || bill.isPending) return;
     setProblem(null);
     try {
       const done = await bill.mutateAsync({
         previewHash: data.previewHash,
-        idempotencyKey: keeper.keyFor(`${data.previewHash}|${JSON.stringify(applied.terms)}|${appliedRule}`),
+        idempotencyKey: keeper.keyFor(`${data.previewHash}|${JSON.stringify(applied.terms)}|${appliedRule}|${block?.readinessHash ?? ""}`),
         ...(Object.keys(applied.terms).length > 0 ? { paymentTerms: applied.terms } : {}),
         ...(appliedRule ? { fiscalOperationRuleId: appliedRule } : {}),
+        ...(block ? { acknowledgeFiscalBlock: { readinessHash: block.readinessHash } } : {}),
       });
       setResult(done);
     } catch (error) {
@@ -162,6 +167,12 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
                   </li>
                 ))}
               </ul>
+              {data.agreedCents !== undefined && (data.taxesOnTopCents ?? 0) !== 0 ? (
+                <>
+                  <p className="flex justify-between gap-3"><span>Preço combinado</span><span className="tabular-nums">{brl(data.agreedCents)}</span></p>
+                  <p className="flex justify-between gap-3"><span>Impostos por fora</span><span className="tabular-nums">{brl(data.taxesOnTopCents!)}</span></p>
+                </>
+              ) : null}
               <p className="flex justify-between gap-3 font-semibold"><span>Total da venda</span><span className="tabular-nums">{brl(data.totalCents)}</span></p>
             </div>
             <div className="space-y-1">
@@ -224,6 +235,17 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
           ) : null}
         </fieldset>
 
+        {data?.totalPending ? <p className="text-foreground">O total ainda pode mudar com os impostos da nota. O DZ23 mostra o valor final antes de criar a venda.</p> : null}
+        {block ? (
+          <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+            {block.reasons.map((reason) => <p key={`${reason.code}-${reason.model ?? "venda"}`}>{reason.message} {reason.nextStep}</p>)}
+            <label className="flex cursor-pointer items-start gap-2">
+              <input type="checkbox" className="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary" checked={!unaware} onChange={(event) => setAwareOf(event.target.checked ? block.readinessHash : null)} />
+              Entendi: faturar sem emitir a nota pelo DZ23
+            </label>
+          </div>
+        ) : null}
+
         {problem ? (
           <ErrorNote>
             <p>{problem.message}</p>
@@ -236,7 +258,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
-        <Button type="button" disabled={!data || dirty || fiscalMissing || bill.isPending} aria-busy={bill.isPending} onClick={() => void confirm()}>
+        <Button type="button" disabled={!data || dirty || fiscalMissing || unaware || bill.isPending} aria-busy={bill.isPending} onClick={() => void confirm()}>
           {bill.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Confirmar faturamento
         </Button>

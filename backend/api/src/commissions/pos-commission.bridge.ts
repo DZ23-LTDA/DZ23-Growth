@@ -94,9 +94,19 @@ export function posQuantity(value: number): string {
   return fixed.includes('.') ? fixed.replace(/0+$/u, '').replace(/\.$/u, '') : fixed;
 }
 
-/** Marca estruturada nas observações internas do documento espelho (de qual venda do PDV ele veio). */
-export function posMirrorMarker(posSaleId: string): string {
-  return JSON.stringify({ pdvSaleId: posSaleId });
+/**
+ * Marca estruturada nas observações internas do documento espelho (de qual venda do PDV ele veio). R27: `soldOn` é o dia em que a venda foi
+ * feita sem internet, quando não é o dia em que ela chegou: os livros seguem a chegada, o imposto segue a venda.
+ */
+export function posMirrorMarker(posSaleId: string, soldOn?: string | null): string {
+  return JSON.stringify({ pdvSaleId: posSaleId, ...(soldOn ? { soldOn } : {}) });
+}
+
+/** O dia do fato para o imposto: o da venda feita sem internet, ou a data do documento. */
+export function posFactDateOf(sale: { issueDate: string; internalNotes?: string | null | undefined }): string {
+  if (readPosMirrorMarker(sale.internalNotes) === null) return sale.issueDate;
+  const { soldOn } = JSON.parse(sale.internalNotes!) as { soldOn?: unknown };
+  return typeof soldOn === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(soldOn) ? soldOn : sale.issueDate;
 }
 
 /** Lê a marca do espelho (`null` se o documento não veio do PDV). */

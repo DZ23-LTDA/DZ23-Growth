@@ -198,6 +198,12 @@ export async function listCatalogItems(params: CatalogListParams = {}): Promise<
   return unwrap<CatalogListResult>(response);
 }
 
+/** R27-C6: "sem" quando a empresa cadastra o preço sem CBS e IBS. É só o rótulo do campo: sem acesso às vendas, ele fica como sempre. */
+export async function getPriceTaxMode(): Promise<"inclui" | "sem"> {
+  const { rules } = unwrap<{ rules?: { priceTaxMode?: string } }>(await api.get("/api/sales/rules", { skipGlobalErrorHandler: true }));
+  return rules?.priceTaxMode === "sem" ? "sem" : "inclui";
+}
+
 export async function getCatalogItem(id: string): Promise<CatalogItemResult> {
   return unwrap<CatalogItemResult>(await api.get(`/api/catalog/items/${encodeURIComponent(id)}`));
 }

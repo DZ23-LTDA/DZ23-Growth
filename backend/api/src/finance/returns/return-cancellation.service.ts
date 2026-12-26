@@ -1,15 +1,17 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { allocateProportionally } from '../../../../shared/src/money.js';
 
 import { accountingEventId, buildAccountingEvent } from '../../accounting-events/index.js';
 import { isLedgerUuid } from '../ledger/ledger.types.js';
 import { lockTitles } from '../ledger/lock-titles.js';
-import { FINANCE_SYSTEM_CATEGORIES } from '../setup/system-categories.js';
+import { FINANCE_SYSTEM_CATEGORIES, SALE_TAX_CATEGORIES } from '../setup/system-categories.js';
 import { FISCAL_FINANCE_ACTOR, FinanceContractError } from '../withholding/withholding.service.js';
 import { RETURN_ID_INFO, returnAbatementDraft, returnAbatementEvent } from './return.service.js';
 
 import type { FinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import type { FinanceActor, FinanceLedgerService } from '../ledger/ledger.service.js';
 import type { DocumentAggregate, FinanceScope, InstallmentRow, LateFactKind, LateFactSubject, SettlementRow } from '../ledger/ledger.types.js';
+import type { FinanceSetupRepository } from '../setup/setup.repository.js';
 import type { FiscalTitleResolver } from './return.service.js';
 
 /**
@@ -48,6 +50,7 @@ export interface FinanceReturnCancellationServiceDeps<Tx> {
   ledger: FinanceLedgerService<Tx>;
   repository: FinanceLedgerRepository<Tx>;
   titles: FiscalTitleResolver<Tx>;
+  setup: Pick<FinanceSetupRepository<Tx>, 'listCategories'>;
   actor?: FinanceActor;
 }
 
@@ -152,11 +155,22 @@ export class FinanceReturnCancellationService<Tx = unknown> {
     // Crédito usado em parte: o que resta sai sem caixa, no dia em que o estorno entra.
     const posting = await ledger.reversalPosting(tx, scope, step.aggregate.document.competenceDate, happenedOn);
     const sequence = step.aggregate.settlements.filter((row) => row.installmentId === step.installment.id && row.source === 'devolucao' && row.kind === 'baixa').length;
+    const split = await this.unusedTaxes(tx, scope, step.aggregate, step.amountCents);
     await ledger.recordNoCashSettlement(tx, this.actor, scope, {
       id: deterministicUuid(RETURN_ID_INFO, [scope.tenantId, scope.companyId, ref, step.installment.id.toLowerCase(), 'desfeita', String(sequence)]), installmentId: step.installment.id,
-      source: 'devolucao', sourceRef: ref, amountCents: step.amountCents, paidOn: posting.factDate ?? posting.date, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key,
+      source: 'devolucao', sourceRef: ref, amountCents: step.amountCents, paidOn: posting.factDate ?? posting.date, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key, split,
       event: (facts) => returnAbatementEvent(scope, this.actor, facts, ref, originalDocumentId),
     });
+  }
+
+  /** R27-B6: do crédito que não foi usado, a parte de tributo (o rateio do crédito menos o que o pagamento já levou de cada linha). */
+  private async unusedTaxes(tx: Tx, scope: FinanceScope, credit: DocumentAggregate, unusedCents: number) {
+    const weights = credit.allocations.map((line) => line.amountCents);
+    const total = weights.reduce((sum, cents) => sum + cents, 0);
+    const used = allocateProportionally(total - unusedCents, weights);
+    const keys = new Map((await this.deps.setup.listCategories(tx, scope)).map((category) => [category.id.toLowerCase(), category.systemKey]));
+    return [SALE_TAX_CATEGORIES.paid.key, SALE_TAX_CATEGORIES.otherPaid.key].map((categoryKey) => ({ categoryKey,
+      amountCents: credit.allocations.reduce((sum, line, index) => sum + (keys.get(line.categoryId.toLowerCase()) === categoryKey ? line.amountCents - used[index]! : 0), 0) }));
   }
 
   /** O que falta, pelo estado atual. O que já virou pendência (aberta ou resolvida por uma pessoa) não entra de novo. */

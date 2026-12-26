@@ -2,11 +2,11 @@
  * R27-B6 (C1): da composição do preço para a nota. A nota não refaz a conta: leva ao motor as partes que a composição separou, e o
  * resultado tem de dar o mesmo valor, em centavos.
  */
-import { formatBRL, multiplyQuantity } from '../../../../shared/src/money.js';
+import { formatBRL, multiplyQuantity, sumCents } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
-import { PriceCompositionError } from './composition.types.js';
+import { OTHER_ON_TOP_TAXES, PriceCompositionError } from './composition.types.js';
 
-import type { SaleTaxSplit } from '../../../../shared/src/price-tax.js';
+import type { CollectedTaxes, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { TaxCalculationInput, TaxCalculationResult } from '../tax-engine/calculation.types.js';
 import type { ComposedAmounts } from './composition.types.js';
 
@@ -21,6 +21,15 @@ export function withComposedPrice(input: TaxCalculationInput, amounts: ComposedA
 
 /** O que o cliente paga pela nota calculada: o total do documento mais CBS e IBS cobrados por fora. */
 export const payableOf = (totals: Pick<TaxCalculationResult['totals'], 'documentCents' | 'payableCents'>): number => totals.payableCents ?? totals.documentCents;
+
+const ON_TOP_KINDS = { cbsIbsCents: ['cbs', 'ibs_uf', 'ibs_mun'], otherOnTopCents: OTHER_ON_TOP_TAXES as readonly string[] } as const;
+
+/** Quanto do valor da nota calculada é tributo cobrado do cliente. Linha informativa é só destaque. */
+export function collectedTaxesOf(items: ReadonlyArray<{ taxes: ReadonlyArray<{ taxKind: string; amountCents: number; informative: boolean }> }>): CollectedTaxes {
+  const lines = items.flatMap((item) => item.taxes).filter((line) => !line.informative);
+  const total = (kinds: readonly string[]) => sumCents(lines.filter((line) => kinds.includes(line.taxKind)).map((line) => line.amountCents));
+  return { cbsIbsCents: total(ON_TOP_KINDS.cbsIbsCents), otherOnTopCents: total(ON_TOP_KINDS.otherOnTopCents) };
+}
 
 /**
  * A conta de agora é a que foi gravada quando a pessoa confirmou? Confere só as linhas desta nota (a venda com produto e serviço tem duas).

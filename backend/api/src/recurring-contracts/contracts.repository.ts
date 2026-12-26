@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lte, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { nextUpdatedAt, versionOf } from '../database/row-version.js';
+import { shownPriceTaxMode } from '../sales/sales-prepare.js';
 
 import {
   applyPatch,
@@ -99,6 +101,7 @@ export function contractHeaderFromInput(input: ContractInput): ContractHeader {
     status: rest.status ?? 'rascunho',
     discount: rest.discount ?? { type: 'valor', value: 0 },
     adjustment: rest.adjustment ?? null,
+    priceTaxMode: shownPriceTaxMode(rest.priceTaxMode ?? undefined),
     billingsGenerated: rest.billingsGenerated ?? 0,
   }, ['adjustment']);
 }
@@ -120,7 +123,8 @@ export function prepareContractItems(items: readonly ContractItemInput[]): Recur
 /** Aplica o patch ao cabeçalho (`adjustment: null` = sem reajuste). Número, id e itens ficam fora. */
 export function patchContractHeader(header: ContractHeader, patch: ContractPatch): ContractHeader {
   const { items: _items, ...rest } = patch;
-  return applyPatch(header, rest, ['adjustment']);
+  // O padrão não aparece no contrato: voltar a ele é tirar o campo.
+  return applyPatch(header, rest.priceTaxMode === undefined ? rest : { ...rest, priceTaxMode: shownPriceTaxMode(rest.priceTaxMode ?? undefined) ?? null }, ['adjustment']);
 }
 
 export function billingFromInput(input: ContractBillingInput): Omit<ContractBilling, 'createdAt' | 'updatedAt'> {
@@ -476,6 +480,7 @@ function contractColumns(contract: ContractHeader) {
     paymentMethod: billing.paymentMethod,
     generateDaysBefore: billing.generateDaysBefore,
     installmentsPerBilling: billing.installmentsPerBilling,
+    priceTaxMode: contract.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE,
     adjustmentMode: adjustment?.mode ?? null,
     adjustmentIndex: adjustment?.mode === 'indice' ? adjustment.index : null,
     adjustmentPercentBp: adjustment?.mode === 'percentual_fixo' ? adjustment.percentBp : null,
@@ -536,6 +541,7 @@ function contractFromRows(row: SalesContractRow & { version: string }, items: re
       installmentsPerBilling: 1,
     }),
     adjustment,
+    priceTaxMode: shownPriceTaxMode(row.priceTaxMode),
     financeCategoryId: row.financeCategoryId,
     costCenterId: row.costCenterId,
     bankAccountId: row.bankAccountId,

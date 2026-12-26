@@ -10,6 +10,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import type { AccessResource } from "@/features/access/useAccess";
 
 import type { ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
+import type { BuyerType } from "../../../backend/shared/src/public-buyer";
 
 export const PARTY_ROLES = ["customer", "supplier", "carrier"] as const;
 export type PartyRole = (typeof PARTY_ROLES)[number];
@@ -61,6 +62,8 @@ export interface Party {
   stateRegistration?: string;
   stateRegistrationUf?: string;
   municipalRegistration?: string;
+  /** R27 (P9): particular ou o ente público (só empresa); ausente = ninguém respondeu. */
+  buyerType?: BuyerType;
   /** F4 (ONB-T16): NIF de quem mora no exterior (só `kind` estrangeiro; até 40 caracteres). Nunca junto do motivo. */
   foreignTaxId?: string;
   /** F4 (ONB-T16): motivo de não ter o NIF (0 não informado na nota de origem, 1 dispensado, 2 não exigência). */

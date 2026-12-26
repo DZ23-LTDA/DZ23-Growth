@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { FOREIGN_TAX_ID_ABSENCE_REASONS } from '../../../../shared/src/pais-bacen.js';
+import { BUYER_TYPES } from '../../../../shared/src/public-buyer.js';
 import type { PartyAddressInput, PartyContactInput } from '../../parties/index.js';
 import {
   PARTY_ADDRESS_KINDS,
@@ -62,6 +63,8 @@ const editableFields = {
   // F4 (ONB-T16): NIF do estrangeiro ou o motivo de não ter (DPS cNaoNIF 0, 1 ou 2); só pessoa estrangeira.
   foreignTaxId: text(40),
   foreignTaxIdAbsenceReason: z.enum(FOREIGN_TAX_ID_ABSENCE_REASONS),
+  // R27: órgão público ou particular; só pessoa jurídica.
+  buyerType: z.enum(BUYER_TYPES),
   email: z.string().email().max(320),
   phone: text(40),
   mobile: text(40),
@@ -90,6 +93,7 @@ export const createPartyBodySchema = z.object({
   municipalRegistration: editableFields.municipalRegistration.optional(),
   foreignTaxId: editableFields.foreignTaxId.optional(),
   foreignTaxIdAbsenceReason: editableFields.foreignTaxIdAbsenceReason.optional(),
+  buyerType: editableFields.buyerType.optional(),
   email: editableFields.email.optional(),
   phone: editableFields.phone.optional(),
   mobile: editableFields.mobile.optional(),
@@ -120,6 +124,7 @@ export const updatePartyBodySchema = z.object({
   municipalRegistration: editableFields.municipalRegistration.nullable().optional(),
   foreignTaxId: editableFields.foreignTaxId.nullable().optional(),
   foreignTaxIdAbsenceReason: editableFields.foreignTaxIdAbsenceReason.nullable().optional(),
+  buyerType: editableFields.buyerType.nullable().optional(),
   email: editableFields.email.nullable().optional(),
   phone: editableFields.phone.nullable().optional(),
   mobile: editableFields.mobile.nullable().optional(),
@@ -218,6 +223,7 @@ const partyBodyDoc = {
     municipalRegistration: { type: 'string' },
     foreignTaxId: { type: 'string', nullable: true, description: 'NIF do estrangeiro (até 40; só pessoa estrangeira). Nunca junto de foreignTaxIdAbsenceReason.' },
     foreignTaxIdAbsenceReason: { type: 'string', nullable: true, enum: ['0', '1', '2', null], description: 'Motivo de não ter NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência.' },
+    buyerType: { type: 'string', nullable: true, enum: [...BUYER_TYPES, null], description: 'Tipo de comprador (só pessoa jurídica): particular ou o ente público. null = não respondido. Da Reforma em diante, vender para órgão público é recusado enquanto o DZ23 não calcula a redução.' },
     taxpayerIndicator: { type: 'string', enum: [...TAXPAYER_INDICATORS] },
     email: { type: 'string' },
     phone: { type: 'string' },

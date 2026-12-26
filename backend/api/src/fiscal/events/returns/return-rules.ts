@@ -144,9 +144,13 @@ export function buildReturnDraft(original: ReturnOriginal, lines: readonly Retur
       : mirroredReturnPart(original.accessKey, item.ibsCbs, units, returned.flatMap((entry) => (entry.mirrored ? [{ units: entry.units, part: entry.mirrored }] : [])), mirror.beforeStart);
     // PIS e COFINS acabam na virada: a partir dela a devolução não os leva.
     const source = item.taxes && mirror ? { pisCofins: false, lines: item.taxes.lines.filter((entry) => entry.taxKind !== 'pis' && entry.taxKind !== 'cofins') } : item.taxes;
+    const share = (cents: number) => cumulativeShare(cents, already + requested, invoiced) - cumulativeShare(cents, already, invoiced);
+    const { composed } = item;
+    const parts = composed && { productCents: share(composed.productCents), discountCents: share(composed.discountCents), freightCents: share(composed.freightCents),
+      insuranceCents: share(composed.insuranceCents), otherCents: share(composed.otherCents), adjusted: [] as [] };
     const taxes = source && mirroredTaxesPart(original.accessKey, source, units,
       returned.flatMap((entry) => (entry.mirroredTaxes ? [{ units: entry.units, taxes: entry.mirroredTaxes }] : [])));
-    return draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes);
+    return { ...draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes), ...(parts ? { composedPrice: parts } : {}) };
   });
   return {
     operationRuleId,

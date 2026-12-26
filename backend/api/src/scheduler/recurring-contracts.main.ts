@@ -19,16 +19,13 @@
  * garante uma cobrança por competência. O log não leva nome, documento nem valor de cliente.
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
-import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { ConfigService } from '../config/config.service.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
 import { DatabaseService } from '../database/index.js';
-import { createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
-import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import { IndexRatesService, SchedulerIndexRatesStore, createIndexRateProvider } from '../integrations/index-rates/index.js';
 import { postgresRecurringBillingJob } from '../recurring-contracts/billing.job.js';
+import { postgresContractSales } from '../recurring-contracts/contract-charges.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
-import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -68,15 +65,8 @@ const auditTrail = new AuditTrailService({ repository: new DrizzleAuditTrailRepo
 // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
 const systemRequest = { id: 'worker:contratos', ip: undefined, authenticated: false } as unknown as FastifyRequest;
 // F3-C1: a venda de contrato lança as parcelas no razão (trilha na transação da venda) e confere
-// categoria, centro de custo e conta nos cadastros do razão.
-const receivables = createLedgerReceivablesAdapter(database, { audit: auditTrail });
-const sales = new SalesService<DatabaseTransaction>({
-  store: postgresSalesStore(database),
-  lookups: { ...postgresSalesLookups(database), finance: createLedgerFinanceRefs(database) },
-  receivables,
-  commissions: new CommissionsService(drizzleCommissionStore(database), { receivables }),
-  inventory: new NoopInventoryPort<DatabaseTransaction>(),
-});
+// categoria, centro de custo e conta nos cadastros do razão. R27: o valor é o da nota do ciclo.
+const sales = postgresContractSales(database, auditTrail, new NoopInventoryPort<DatabaseTransaction>());
 const { provider, source } = createIndexRateProvider(config.env);
 const indexRates = new IndexRatesService({ store: new SchedulerIndexRatesStore(schedulerClient), provider, source });
 

@@ -39,13 +39,16 @@ import {
   updateStageRouteSchema,
   winOpportunityRouteSchema,
 } from '../routes/crm/crm.schemas.js';
+import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
 import type { CrmLookups, CrmQuoteGateway, CrmStore } from '../crm/crm.service.js';
 import type { SalesPluginDependencies } from './sales.js';
+import type { SalePricePort } from '../sales/sale-price.port.js';
 import type { SalesStore } from '../sales/sales.service.js';
 
 export type CrmPluginDependencies = {
@@ -54,7 +57,7 @@ export type CrmPluginDependencies = {
    * nasce pelo `SalesService` com as mesmas portas e o mesmo armazenamento. Portas obrigatórias;
    * sem `store`/`lookups`: Postgres.
    */
-  sales: Pick<SalesPluginDependencies, 'receivables' | 'commissions'> & Partial<Pick<SalesPluginDependencies, 'inventory' | 'store' | 'lookups' | 'today'>>;
+  sales: Pick<SalesPluginDependencies, 'receivables' | 'commissions'> & Partial<Pick<SalesPluginDependencies, 'inventory' | 'store' | 'lookups' | 'today' | 'price'>>;
   /** Sem ele: Postgres (`app.database`, Drizzle, RLS por empresa). App de teste: `inMemoryCrmStore()`. */
   store?: CrmStore<unknown>;
   /** Pessoa e vendedor. Sem elas: Postgres. */
@@ -94,6 +97,10 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
   if (!dependencies?.quotes && (!dependencies?.sales?.receivables || !dependencies.sales.commissions)) throw new Error('CRM_SALES_PORTS_REQUIRED');
   const quotes = dependencies.quotes ?? (() => {
     const store = dependencies.sales.store ?? (postgresSalesStore(app.database) as SalesStore<unknown>);
+    // R27: o orçamento do funil soma o imposto por fora pela mesma conta da tela de Vendas; com `store` informado (app de teste), nenhuma.
+    const clock = { now: () => new Date() };
+    const price = dependencies.sales.price
+      ?? (dependencies.sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
     const sales = new SalesService<unknown>({
       store,
       lookups: dependencies.sales.lookups ?? postgresSalesLookups(app.database),
@@ -101,6 +108,7 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
       commissions: dependencies.sales.commissions,
       inventory: dependencies.sales.inventory ?? new NoopInventoryPort(),
       ...(dependencies.sales.today ? { today: dependencies.sales.today } : {}),
+      ...(price ? { price } : {}),
     });
     return salesQuoteGateway(sales, store.repository);
   })();

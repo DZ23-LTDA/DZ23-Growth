@@ -542,7 +542,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       UPDATE public.parties
          SET name = ${apply.anonymizedName}, trade_name = NULL, document_kind = NULL, document_value = NULL,
              state_registration = NULL, state_registration_uf = NULL, municipal_registration = NULL,
-             foreign_tax_id = NULL, foreign_tax_id_absence_reason = NULL,
+             foreign_tax_id = NULL, foreign_tax_id_absence_reason = NULL, buyer_type = NULL,
              taxpayer_indicator = 'nao_contribuinte', email = NULL, phone = NULL, mobile = NULL, birth_date = NULL,
              notes = NULL, tags = '{}'::text[], credit_limit = NULL, credit_status = 'sem_consulta', active = false,
              anonymized_at = ${apply.at.toISOString()}::timestamptz, retention_until = ${apply.partyRetentionUntil}::date,
@@ -1260,7 +1260,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     if (!before) throw privacyErrors.partyNotFound();
     await this.options.parties.update(undefined, scope, apply.partyId, {
       name: apply.anonymizedName, tradeName: null, document: null, stateRegistration: null, stateRegistrationUf: null,
-      municipalRegistration: null, foreignTaxId: null, foreignTaxIdAbsenceReason: null, taxpayerIndicator: 'nao_contribuinte', email: null, phone: null, mobile: null, birthDate: null,
+      municipalRegistration: null, foreignTaxId: null, foreignTaxIdAbsenceReason: null, buyerType: null, taxpayerIndicator: 'nao_contribuinte', email: null, phone: null, mobile: null, birthDate: null,
       notes: null, tags: [], addresses: [], contacts: [], creditLimitCents: null, creditStatus: 'sem_consulta', active: false,
     }, apply.actorId);
     const at = apply.at.toISOString();

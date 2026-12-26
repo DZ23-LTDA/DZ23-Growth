@@ -11,6 +11,7 @@
  */
 import { PAYMENT_METHODS } from '../../../shared/src/sales.js';
 
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { BillingFrequency, ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
 import type { PaymentMethod } from '../../../shared/src/sales.js';
 
@@ -111,6 +112,8 @@ export interface RecurringContract {
   discount: ContractDiscount;
   billing: ContractBillingSettings;
   adjustment: ContractAdjustment;
+  /** R27: preço combinado sem imposto (CBS, IBS e o que mais for por fora somam na cobrança). Ausente = já está no preço. */
+  priceTaxMode?: PriceTaxMode;
   financeCategoryId?: string;
   costCenterId?: string;
   bankAccountId?: string;
@@ -136,7 +139,7 @@ export type RecurringContractSummary = Omit<RecurringContract, 'items' | 'terms'
 
 type Nullable<T> = { [K in keyof T]?: T[K] | null };
 
-type ContractOptional = 'salespersonId' | 'financeCategoryId' | 'costCenterId' | 'bankAccountId' | 'terms' | 'notes'
+type ContractOptional = 'priceTaxMode' | 'salespersonId' | 'financeCategoryId' | 'costCenterId' | 'bankAccountId' | 'terms' | 'notes'
   | 'nextBillingDate' | 'activatedAt' | 'suspendedAt' | 'endedOn' | 'legacySource';
 
 export type ContractInput = Pick<RecurringContract, 'number' | 'partyId' | 'billing' | 'ownerId'>

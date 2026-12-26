@@ -13,7 +13,7 @@
  */
 
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
-import type { PriceTaxMode } from '../../../../shared/src/price-tax.js';
+import type { CollectedTaxes, PriceTaxMode } from '../../../../shared/src/price-tax.js';
 import type { EmitterDeclaration, EmitterUnavailable } from '../providers/capability-error-code.js';
 import type {
   CanonicalFiscalStatus,
@@ -344,6 +344,8 @@ export interface FiscalDocumentComposer {
 
 /** Repositório do snapshot do cálculo (C1). */
 export interface FiscalCalculationSink {
+  /** O cálculo gravado (a devolução autorizada lê dele quanto é tributo). */
+  get?(tx: unknown, scope: FiscalScope, id: string): Promise<{ result: { items: ReadonlyArray<{ taxes: ReadonlyArray<{ taxKind: string; amountCents: number; informative: boolean }> }> } } | null>;
   insert(tx: unknown, snapshot: TaxCalculationSnapshotInput): Promise<{ id: string; replay: boolean }>;
 }
 
@@ -386,7 +388,8 @@ export interface FiscalCancellationEffectsPort {
  * que grava o estado. Chamado uma vez por nota (só na entrada em `autorizada`); a H4 liga o financeiro (`recordReturn`).
  */
 export interface FiscalReturnEffectsPort {
-  onReturnAuthorized(tx: unknown, scope: FiscalScope, document: FiscalDocumentV2): Promise<void>;
+  /** `taxes`: quanto do valor da nota é tributo cobrado do cliente, pelo cálculo gravado dela. */
+  onReturnAuthorized(tx: unknown, scope: FiscalScope, document: FiscalDocumentV2, taxes?: CollectedTaxes): Promise<void>;
 }
 
 /** Cota de notas do plano (a mesma porta do caminho antigo, `fiscal-focus.service.ts`, D18). */

@@ -43,6 +43,21 @@ export type SaleTaxSplit = {
   lines: SaleTaxSplitLine[];
 };
 
+/** Quanto do que o cliente pagou (ou recebeu de volta) é tributo a repassar: CBS e IBS; IPI e ICMS-ST. */
+export type CollectedTaxes = { cbsIbsCents: number; otherOnTopCents: number };
+
+/** R27-C6: o que o servidor diz antes de a pessoa escolher se o preço cadastrado já tem CBS e IBS. */
+export type PriceTaxGuide = {
+  /** `false`: a empresa não cobra CBS e IBS fora do preço (Simples na guia única, MEI, imune); não há o que escolher. */
+  applies: boolean;
+  /** Se dá para escolher "somar na cobrança"; fechado, o motivo para mostrar. */
+  onTop: { available: true; reason: null } | { available: false; reason: string };
+  /** Uma venda de exemplo, com o ICMS dito em `icmsPercent`. `null`: falta alíquota ou regime, e nenhum número é inventado. */
+  example: { priceCents: number; icmsPercent: number; includedTaxesCents: number; includedNetCents: number; onTopPayableCents: number } | null;
+  /** Continuam como estão quando a escolha muda (tabela de preço: só a que tem escolha própria). */
+  unchanged: { openQuotes: number; contracts: number; priceLists: number };
+};
+
 export function isPriceTaxMode(value: unknown): value is PriceTaxMode {
   return typeof value === 'string' && (PRICE_TAX_MODES as readonly string[]).includes(value);
 }

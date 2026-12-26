@@ -93,7 +93,8 @@ const CHANNEL_LABEL: Readonly<Record<'vendas' | 'pdv', string>> = Object.freeze(
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Faturamento = vendas confirmadas pela data de emissão (não é receita da DRE nem dinheiro recebido).',
-  'Os impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
+  'CBS, IBS, IPI e ICMS-ST cobrados do cliente ficam fora do faturamento, dentro ou por fora do preço: a empresa só repassa. O total cobrado mostra o valor com eles. Venda sem essa separação fica pelo total.',
+  'Os outros impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
   'A venda do PDV também aparece em Vendas: aqui ela conta uma vez, no canal PDV; o canal Vendas exclui esses espelhos.',
   'Canal PDV pelo dia da venda no fuso da empresa (regra do relatório do caixa); canal Vendas pela data de emissão.',
   OFFLINE_NOTE,
@@ -217,6 +218,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       const anyChannel = sales !== null || pos !== null;
       const totalCents = anyChannel ? add(salesCents ?? 0, posCents ?? 0) : null;
       const totalCount = anyChannel ? (salesCount ?? 0) + (posCount ?? 0) : null;
+      const chargedCents = totalCents === null ? null : add(totalCents, add(sales?.taxesCents ?? 0, pos?.taxesCents ?? 0));
       const returnedCents = anyChannel ? add(returns?.salesCents ?? 0, returns?.posCents ?? 0) : null;
       const netCents = totalCents === null || returnedCents === null ? null : assertSafeCents(totalCents - returnedCents);
       const ticket = netCents !== null && totalCount !== null && totalCount > 0 ? divideCentsNbr5891(netCents, totalCount) : null;
@@ -224,14 +226,14 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       // Conferência.
       const reconciliation: ReconciliationLine[] = [];
       const fullView = !salesOwn && !posOwnOnly && posUnitsComplete;
-      if (sales && pos && fullView && totalCents !== null) {
+      if (sales && pos && fullView && chargedCents !== null) {
         const sourceCents = add(sales.allCents, await reader.posMirrorShiftCents(ctx.tx, scope, { from: period.from, to: period.to }));
         reconciliation.push({
           label: 'Faturamento consolidado × relatório de vendas (com as vendas do PDV espelhadas em Vendas)',
-          reportCents: totalCents,
+          reportCents: chargedCents,
           sourceCents,
-          differenceCents: assertSafeCents(totalCents - sourceCents),
-          source: 'Relatório de vendas: vendas confirmadas de Vendas, de todas as origens, no período; o espelho da venda do caixa conta no dia gravado na venda do caixa',
+          differenceCents: assertSafeCents(chargedCents - sourceCents),
+          source: 'Pelo total cobrado, com os impostos. Relatório de vendas: vendas confirmadas de Vendas, de todas as origens, no período; o espelho da venda do caixa conta no dia gravado na venda do caixa',
         });
       }
       if (pos) {
@@ -244,13 +246,13 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         });
       }
       if (sales) {
-        const source = assertSafeCents(sales.allCents - sales.mirrorCents);
+        const source = assertSafeCents(sales.allCents - sales.mirrorCents - (sales.taxesCents ?? 0));
         reconciliation.push({
           label: 'Canal Vendas × relatório de vendas menos as vendas do PDV espelhadas',
           reportCents: sales.cents,
           sourceCents: source,
           differenceCents: assertSafeCents(sales.cents - source),
-          source: 'Relatório de vendas (todas as origens) − vendas do PDV espelhadas, no período',
+          source: 'Relatório de vendas (todas as origens) − vendas do PDV espelhadas − impostos cobrados do cliente, no período',
         });
       }
       if (returns && returnedCents !== null) {
@@ -259,7 +261,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
           reportCents: returnedCents,
           sourceCents: returns.notesCents,
           differenceCents: assertSafeCents(returnedCents - returns.notesCents),
-          source: 'Notas de devolução autorizadas, pela data da nota: soma do valor das notas',
+          source: 'Notas de devolução autorizadas, pela data da nota: soma do valor das notas, sem os impostos que a venda separou',
         });
       }
 
@@ -284,6 +286,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         page: { page: filters.page, pageSize: filters.pageSize, total: allRows.length },
         totals: {
           faturamentoCents: totalCents,
+          totalCobradoCents: chargedCents,
           devolucoesCents: returnedCents,
           faturamentoLiquidoCents: netCents,
           vendas: totalCount,

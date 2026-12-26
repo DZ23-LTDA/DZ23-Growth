@@ -54,7 +54,8 @@ export interface FiscalDocument {
   authorizedAt: string | null;
   /** Data do fato gerador (AAAA-MM-DD, no fuso do estabelecimento). */
   factDate: string;
-  totals: { documentCents: number; withheldCents: number; expectedNetCents: number };
+  /** `payableCents` (R27): o que o cliente paga quando CBS e IBS são cobrados por fora de `documentCents`. */
+  totals: { documentCents: number; withheldCents: number; expectedNetCents: number; payableCents?: number };
   recipientPartyId: string | null;
   rejection: FiscalRejection | null;
   /** Só simulação e homologação deixam isto falso: a nota nunca vale como nota fiscal. */

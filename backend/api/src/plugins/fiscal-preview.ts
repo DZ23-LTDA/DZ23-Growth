@@ -141,7 +141,7 @@ const accessFirst = (resource: AccessResource, action: AccessAction) => async (r
 const processClock: TaxClock = { now: () => new Date() };
 
 /** Contexto padrão (Postgres): estabelecimento (A3), perfil e regra de operação (C2). */
-export function postgresFiscalPreviewContext(app: FastifyInstance, clock: TaxClock): FiscalPreviewContext {
+export function postgresFiscalPreviewContext(app: Pick<FastifyInstance, 'database'>, clock: TaxClock): FiscalPreviewContext {
   const establishments = new EstablishmentService(postgresEstablishmentBackend(app.database));
   const profiles = new FiscalProfileService({ backend: postgresFiscalProfileBackend(app.database), clock });
   return {
@@ -160,7 +160,7 @@ export function postgresFiscalPreviewContext(app: FastifyInstance, clock: TaxClo
 }
 
 /** Serviço da prévia com as dependências do banco (também usado pelo compositor da emissão, na junção). */
-export function defaultFiscalPreviewService(app: FastifyInstance, clock: TaxClock = processClock): FiscalPreviewService {
+export function defaultFiscalPreviewService(app: Pick<FastifyInstance, 'database'>, clock: TaxClock = processClock): FiscalPreviewService {
   const references = new PostgresFiscalReferenceRepository(app.database);
   return new FiscalPreviewService({
     context: postgresFiscalPreviewContext(app, clock),

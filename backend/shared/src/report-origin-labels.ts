@@ -12,6 +12,7 @@ const AREAS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Contas bancárias', ['fin_bank_accounts']],
   ['Categorias e modelos de DRE', ['fin_categories', 'fin_dre_layouts', 'fin_dre_lines']],
   ['Notas fiscais', ['fiscal_documents', 'fiscal_document_origins']],
+  ['Conta do preço e dos impostos', ['fiscal_price_compositions', 'fiscal_price_composition_lines', 'fiscal_tax_calculations']],
   ['Estoque', ['inventory_stock_movements', 'inventory_item_stock', 'inventory_locations', 'inventory_lots']],
   ['Compras', ['purchase_orders', 'purchase_order_lines', 'purchase_receipts', 'purchase_receipt_lines', 'purchase_returns', 'purchase_return_lines']],
   ['Produtos e serviços', ['catalog_items']],

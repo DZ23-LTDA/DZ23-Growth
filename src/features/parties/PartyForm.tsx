@@ -16,6 +16,7 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 import { useCepLookup } from "@/services/hooks/useCepLookup";
 import type { CnpjLookupResult } from "@/types/publicApis";
+import { BUYER_TYPES, BUYER_TYPE_LABELS, buyerTypeFromLegalNature, needsBuyerType, type BuyerType } from "../../../backend/shared/src/public-buyer";
 import { FOREIGN_TAX_ID_ABSENCE_REASONS, type ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
 import { UFS } from "../../../backend/shared/src/state-registration";
 import { FiscalCodeField } from "../catalog/FiscalCodeField";
@@ -84,12 +85,12 @@ const NEW_TITLES: Record<PartyRole, string> = {
 
 /** Ordem dos campos para levar o foco ao primeiro erro. */
 const FIELD_ORDER = [
-  "roles", "name", "document", "foreignTaxId", "foreignTaxIdAbsenceReason", "email", "creditLimit", "paymentTermsDays", "stateRegistration", "stateRegistrationUf",
+  "roles", "name", "document", "foreignTaxId", "foreignTaxIdAbsenceReason", "email", "creditLimit", "paymentTermsDays", "stateRegistration", "stateRegistrationUf", "buyerType",
 ] as const;
 
 /** Campo de uma pessoa que o servidor recusou (`PARTY_INVALID`, `details.field`), na chave de erro do formulário. */
 function partyFieldKeyOf(field: unknown, values: PartyFormValues): string | null {
-  if (field === "foreignTaxId" || field === "foreignTaxIdAbsenceReason") return field;
+  if (field === "foreignTaxId" || field === "foreignTaxIdAbsenceReason" || field === "buyerType") return field;
   const match = typeof field === "string" ? /^addresses\[(\d+)\]\.(country|countryBacen|cityIbge)$/u.exec(field) : null;
   if (!match) return null;
   const index = formIndexOfSentAddress(values, Number(match[1]));
@@ -141,13 +142,14 @@ function TextField({ id, label, value, onChange, error, hint, type = "text", inp
   );
 }
 
-function SelectField({ id, label, value, onChange, children, error, disabled }: {
+function SelectField({ id, label, value, onChange, children, error, hint, disabled }: {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   children: ReactNode;
   error?: string;
+  hint?: string;
   disabled?: boolean;
 }) {
   return (
@@ -159,11 +161,12 @@ function SelectField({ id, label, value, onChange, children, error, disabled }: 
         value={value}
         disabled={disabled}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-erro` : undefined}
+        aria-describedby={[hint ? `${id}-ajuda` : null, error ? `${id}-erro` : null].filter(Boolean).join(" ") || undefined}
         onChange={(event) => onChange(event.target.value)}
       >
         {children}
       </select>
+      {hint ? <p id={`${id}-ajuda`} className="text-xs text-muted-foreground">{hint}</p> : null}
       {error ? <p id={`${id}-erro`} className="text-sm text-destructive">{error}</p> : null}
     </div>
   );
@@ -368,6 +371,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     stateRegistration: `${baseId}-ie`,
     stateRegistrationUf: `${baseId}-ie-uf`,
     municipalRegistration: `${baseId}-im`,
+    buyerType: `${baseId}-comprador`,
   };
   const { can } = useAccess();
   const initial = useMemo(() => (party ? partyToForm(party) : emptyPartyForm(role)), [party, role]);
@@ -465,6 +469,8 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
         tradeName: found.nomeFantasia ?? current.tradeName,
         email: current.email || found.email || "",
         phone: current.phone || found.telefone || "",
+        // R27 (P9): a natureza jurídica do CNPJ responde sozinha; a escolha da pessoa vale mais.
+        buyerType: current.buyerType || (buyerTypeFromLegalNature(found.naturezaJuridica ?? found.legalNature, found.uf) ?? ""),
         addresses,
       };
     });
@@ -560,6 +566,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
 
   const title = party ? `Editar ${party.name}` : NEW_TITLES[role];
   const formId = `${baseId}-form`;
+  const askBuyerType = needsBuyerType({ kind: values.kind, name: values.name, buyerType: values.buyerType || null });
   const documentLabel = values.kind === "pj" ? "CNPJ" : "CPF";
 
   return (
@@ -642,7 +649,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
             </fieldset>
 
             <TextField id={ids.name} label="Nome" value={values.name} onChange={(value) => update("name", value)} error={errors.name}
-              hint={values.kind === "pj" ? "Razão social, como no CNPJ." : undefined} autoComplete="off" />
+              hint={askBuyerType ? "Parece um órgão público: responda o tipo de comprador na parte Fiscal." : values.kind === "pj" ? "Razão social, como no CNPJ." : undefined} autoComplete="off" />
             {values.kind !== "pf" ? (
               <TextField id={ids.tradeName} label="Nome fantasia" value={values.tradeName} onChange={(value) => update("tradeName", value)} />
             ) : null}
@@ -806,6 +813,15 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
             </div>
             <TextField id={ids.municipalRegistration} label="Inscrição municipal" value={values.municipalRegistration}
               onChange={(value) => update("municipalRegistration", value)} />
+            {values.kind === "pj" ? (
+              <SelectField id={ids.buyerType} label="Tipo de comprador" value={values.buyerType} onChange={(value) => update("buyerType", value as "" | BuyerType)} error={errors.buyerType}
+                hint={askBuyerType
+                  ? "É um órgão público? De 2027 em diante o imposto da venda depende desta resposta. Escolha o tipo para poder vender."
+                  : "De 2027 em diante, a venda para órgão público tem imposto diferente. A busca pelo CNPJ preenche quando dá."}>
+                <option value="">Não respondido</option>
+                {BUYER_TYPES.map((item) => <option key={item} value={item}>{BUYER_TYPE_LABELS[item]}</option>)}
+              </SelectField>
+            ) : null}
           </FormSection>
         </form>
       </SidePanel>

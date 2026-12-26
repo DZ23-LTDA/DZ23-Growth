@@ -95,11 +95,13 @@ export interface FinanceWithholdingPort<Tx> {
   recordWithholding(tx: Tx, scope: FinanceScope, input: RecordWithholdingInput): Promise<WithholdingResult>;
   /** Todas as retenções de uma nota de uma vez: confere o aberto de todas antes de gravar a primeira. */
   recordWithholdings(tx: Tx, scope: FinanceScope, inputs: readonly RecordWithholdingInput[]): Promise<WithholdingResult[]>;
-  /** A nota foi cancelada: o abatimento sai no mesmo mês da nota e do título (`cancellationDate`). */
+  /** A nota foi cancelada: o abatimento sai na mesma data da nota; com o título em mês fechado, os três saem no dia aberto (`cancellationDate`). */
   reverseWithholding(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }>;
   /** Títulos a receber da venda (direta ou de contrato) ou da venda do PDV que originou a nota. */
   titlesForSale(tx: Tx, scope: FinanceScope, input: { salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
   titleState(tx: Tx, scope: FinanceScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<TitleSettlementState | null>;
+  /** Competência dos títulos da nota: o da venda (o mesmo que recebe a retenção) e os que têm retenção dela. */
+  titleDates(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
 }
 
 export function withholdingSettlementId(scope: FinanceScope, fiscalDocumentId: string, installmentId: string, kind: WithholdingKind): string {
@@ -228,6 +230,18 @@ export class FinanceWithholdingService<Tx = unknown> implements FinanceWithholdi
   async titleState(tx: Tx, scope: FinanceScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<TitleSettlementState | null> {
     const aggregate = isLedgerUuid(input.financeDocumentId) ? await this.deps.repository.findDocument(tx, scope, input.financeDocumentId) : null;
     return aggregate ? titleStateOf(scope, aggregate, input.fiscalDocumentId.toLowerCase()) : null;
+  }
+
+  async titleDates(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]> {
+    const withheld = await this.deps.repository.listSettlementsBySource(tx, scope, 'retencao', input.fiscalDocumentId.toLowerCase());
+    const installments = withheld.length === 0 ? [] : await this.deps.repository.readInstallments(tx, scope, [...new Set(withheld.map((row) => row.installmentId))]);
+    const ids = new Set([...(await this.titlesForSale(tx, scope, input)).slice(0, 1), ...installments.map((row) => row.documentId)]);
+    const dates = new Set<string>();
+    for (const id of ids) {
+      const aggregate = await this.deps.repository.findDocument(tx, scope, id);
+      if (aggregate) dates.add(aggregate.document.competenceDate);
+    }
+    return [...dates];
   }
 }
 

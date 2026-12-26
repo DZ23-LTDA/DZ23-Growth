@@ -1,7 +1,8 @@
 import { quantityToDecimalString } from '../../../../shared/src/quantity.js';
 
 import type { PosSale } from '../pos.types.js';
-import type { PosSaleV2 } from './sale-v2.types.js';
+import type { SaleV2CatalogProduct } from './sale-v2.repository.js';
+import type { PosSaleV2, PosSaleV2ItemInput } from './sale-v2.types.js';
 
 /**
  * F5-D3: venda v2 (centavos e milésimos) → formato da rota antiga e da ponte com Vendas (reais em número). `cents / 100` divide
@@ -33,6 +34,34 @@ export function legacyPosSaleOf(sale: PosSaleV2): PosSale {
     ...(sale.cancelReason ? { cancelReason: sale.cancelReason } : {}),
     ...(sale.canceledAt ? { canceledAt: sale.canceledAt } : {}),
     ...(sale.canceledBy ? { canceledBy: sale.canceledBy } : {}),
+    synced: true,
+  };
+}
+
+/** R27: a venda que ainda vai ser gravada, no formato da ponte, só para calcular o tributo antes da transação. Nada dela é guardado. */
+export function unsavedPosSale(
+  prepared: { saleId: string; shift: { id: string; businessUnitId: string | null }; totals: { subtotalCents: number; discountCents: number; totalCents: number };
+    lines: ReadonlyArray<{ item: PosSaleV2ItemInput; product: Pick<SaleV2CatalogProduct, 'name'> }> },
+  sale: { clientId: string | null; vendor?: string | null | undefined; createdAt: string },
+): PosSale {
+  const reais = (cents: number): number => cents / 100;
+  const vendor = sale.vendor?.trim();
+  return {
+    id: prepared.saleId,
+    registerId: prepared.shift.id,
+    ...(prepared.shift.businessUnitId ? { businessUnitId: prepared.shift.businessUnitId } : {}),
+    ...(sale.clientId ? { clientId: sale.clientId } : {}),
+    ...(vendor ? { vendor } : {}),
+    items: prepared.lines.map(({ item, product }) => ({
+      productId: item.productId.toLowerCase(), name: product.name, unitPrice: reais(item.unitPriceCents), quantity: Number(quantityToDecimalString(item.qtyMilli)),
+      ...(item.discountCents > 0 ? { discount: reais(item.discountCents) } : {}),
+    })),
+    discount: reais(prepared.totals.discountCents),
+    subtotal: reais(prepared.totals.subtotalCents),
+    total: reais(prepared.totals.totalCents),
+    payments: [],
+    createdAt: sale.createdAt,
+    status: 'concluida',
     synced: true,
   };
 }

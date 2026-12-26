@@ -22,11 +22,12 @@ const CHANNELS = 'Canal Vendas: vendas confirmadas de Vendas pela data de emiss�
   + 'A venda do PDV espelhada em Vendas conta UMA vez, no canal PDV.';
 const NO_UNIT = 'Vendas de Vendas não têm unidade de negócio (somam a empresa inteira); as do caixa respeitam a unidade de quem vê (sem unidade sempre; com unidade, só as suas; o dono vê todas).';
 const ACCESS = 'Respeita o "só os seus" de cada canal (Vendas: o dono da venda; caixa: quem abriu o turno). Sem acesso ao caixa, o canal PDV fica restrito e o total é só do canal Vendas.';
+const NO_COLLECTED = 'CBS, IBS, IPI e ICMS-ST cobrados do cliente são repassados e ficam fora do faturamento, dentro ou por fora do preço, como na DRE. Vale para as vendas que gravaram essa separação (CBS e IBS a partir de 2027); as outras ficam pelo total. O Total cobrado mostra o valor com eles.';
 const COMPANY = 'Relatório da empresa ativa; outras empresas do grupo ficam de fora.';
 // FIX-REV-A (R-F6-61): devolução de venda, pela mesma linha do razão financeiro que a DRE por competência deduz.
-const RETURN_TABLES = ['fin_ledger_entries', 'fin_settlements', 'fin_documents', 'fiscal_documents', 'fiscal_document_origins'] as const;
+const RETURN_TABLES = ['fin_ledger_entries', 'fin_settlements', 'fin_documents', 'fin_categories', 'fiscal_documents', 'fiscal_document_origins', 'fiscal_tax_calculations'] as const;
 const RETURN_COLUMNS = ['fin_ledger_entries.amount_cents', 'fin_ledger_entries.entry_date', 'fin_ledger_entries.basis', 'fin_settlements.source', 'fin_settlements.source_ref',
-  'fin_documents.origin', 'fin_documents.origin_ref', 'fiscal_documents.referenced_document_id', 'fiscal_document_origins.sales_document_id', 'fiscal_document_origins.pos_sale_id'] as const;
+  'fin_documents.origin', 'fin_documents.origin_ref', 'fin_categories.system_key', 'fiscal_tax_calculations.result', 'fiscal_documents.payable_cents', 'fiscal_documents.referenced_document_id', 'fiscal_document_origins.sales_document_id', 'fiscal_document_origins.pos_sale_id'] as const;
 const RETURN_DAY = 'Devolução conta no dia em que a nota de devolução foi lançada no financeiro (a base da DRE por competência), mesmo quando a venda é de outro período.';
 const RETURN_SCOPE = 'Só entra a devolução feita por nota de devolução de uma venda registrada aqui: dinheiro devolvido sem nota, ou nota avulsa sem venda, não aparece.';
 const RETURN_ONCE = 'Venda cancelada e estorno do caixa já ficam fora do faturamento e não são descontados de novo; a devolução de uma venda cancelada depois também não.';
@@ -39,21 +40,44 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     unit: 'centavos',
     basis: 'emissao',
     origin: {
-      tables: ['sales_documents', 'pos_sales'],
-      columns: ['sales_documents.total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sales.total_cents', 'pos_sales.business_date', 'pos_sales.status'],
+      tables: ['sales_documents', 'pos_sales', 'fiscal_price_compositions'],
+      columns: ['sales_documents.total', 'fiscal_price_compositions.net_cents', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sales.total_cents', 'pos_sales.business_date', 'pos_sales.status'],
     },
-    formula: 'Σ total das vendas confirmadas de Vendas (líquido de desconto, com frete e outros custos, como o relatório de vendas) sem as vendas do PDV espelhadas + Σ total das vendas concluídas do caixa, no período.',
+    formula: 'Σ total das vendas confirmadas de Vendas (líquido de desconto, com frete e outros custos, como o relatório de vendas) sem as vendas do PDV espelhadas + Σ total das vendas concluídas do caixa, no período, menos CBS, IBS, IPI e ICMS-ST cobrados do cliente (pela composição de preço gravada na venda).',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       CHANNELS,
       OFFLINE_NOTE,
-      'Os impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
+      NO_COLLECTED,
+      'Os outros impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
       'É o faturamento bruto: a devolução aparece à parte (Devoluções de vendas) e é descontada no Faturamento líquido de devoluções.',
       'Venda cancelada não entra (nem a de Vendas, nem a do caixa); orçamento e pedido não são venda.',
-      'O total de cada venda de Vendas é o do relatório de vendas (itens − desconto + frete + outros custos); o do caixa é o total cobrado (sem troco).',
+      'O total de cada venda de Vendas é o do relatório de vendas (itens − desconto + frete + outros custos) e o do caixa é o total cobrado (sem troco), os dois sem os impostos cobrados do cliente.',
       NO_UNIT,
       ACCESS,
       COMPANY,
+    ],
+    revealedBy: REVEALED_BY,
+    estimate: false,
+    domain: 'vendas',
+  },
+  {
+    key: 'total_cobrado',
+    label: 'Total cobrado nas vendas',
+    unit: 'centavos',
+    basis: 'emissao',
+    origin: {
+      tables: ['sales_documents', 'pos_sales'],
+      columns: ['sales_documents.total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sales.total_cents', 'pos_sales.business_date', 'pos_sales.status'],
+    },
+    formula: 'Σ do que o cliente paga nas vendas do período, com CBS, IBS, IPI e ICMS-ST: total das vendas confirmadas de Vendas, sem as vendas do PDV espelhadas, + total das vendas concluídas do caixa.',
+    refresh: 'tempo_real_na_consulta',
+    limitations: [
+      CHANNELS, OFFLINE_NOTE,
+      'Não é dinheiro recebido (a venda pode ser a prazo) nem receita da empresa: os impostos cobrados do cliente estão dentro e são repassados.',
+      'Sem CBS, IBS, IPI nem ICMS-ST cobrados à parte, é igual ao faturamento.',
+      'Venda cancelada não entra; as devoluções não são descontadas.',
+      NO_UNIT, ACCESS, COMPANY,
     ],
     revealedBy: REVEALED_BY,
     estimate: false,
@@ -65,7 +89,7 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     unit: 'centavos',
     basis: 'emissao',
     origin: { tables: [...RETURN_TABLES, 'sales_documents', 'pos_sales'], columns: [...RETURN_COLUMNS, 'sales_documents.status', 'pos_sales.status'] },
-    formula: 'Σ das deduções que as notas de devolução de venda lançaram no razão financeiro por competência no período: abatimento do título aberto + crédito ao cliente, com o sinal trocado.',
+    formula: 'Σ das deduções que as notas de devolução de venda lançaram no razão financeiro por competência no período: abatimento do título aberto + crédito ao cliente, com o sinal trocado e sem CBS, IBS, IPI e ICMS-ST que tinham sido cobrados à parte da receita.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       RETURN_DAY, RETURN_SCOPE, RETURN_ONCE, RETURN_CANCELLED,
@@ -83,14 +107,15 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     unit: 'centavos',
     basis: 'emissao',
     origin: {
-      tables: ['sales_documents', 'pos_sales', ...RETURN_TABLES],
-      columns: ['sales_documents.total', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.business_date', ...RETURN_COLUMNS],
+      tables: ['sales_documents', 'pos_sales', 'fiscal_price_compositions', ...RETURN_TABLES],
+      columns: ['sales_documents.total', 'fiscal_price_compositions.net_cents', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.business_date', ...RETURN_COLUMNS],
     },
     formula: 'Faturamento do período − devoluções de vendas do período. Pode ficar negativo quando as devoluções de vendas antigas passam das vendas do período.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       RETURN_DAY, RETURN_SCOPE, RETURN_ONCE, RETURN_CANCELLED, CHANNELS, OFFLINE_NOTE,
-      '"Líquido" aqui quer dizer só sem as devoluções: os impostos da venda e a taxa do cartão continuam dentro do valor.',
+      NO_COLLECTED,
+      '"Líquido" aqui quer dizer só sem as devoluções: os outros impostos da venda e a taxa do cartão continuam dentro do valor.',
       NO_UNIT, ACCESS, COMPANY,
     ],
     revealedBy: REVEALED_BY,
@@ -119,8 +144,8 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     unit: 'centavos',
     basis: 'emissao',
     origin: {
-      tables: ['sales_documents', 'pos_sales', ...RETURN_TABLES],
-      columns: ['sales_documents.total', 'sales_documents.status', 'pos_sales.total_cents', 'pos_sales.status', ...RETURN_COLUMNS],
+      tables: ['sales_documents', 'pos_sales', 'fiscal_price_compositions', ...RETURN_TABLES],
+      columns: ['sales_documents.total', 'fiscal_price_compositions.net_cents', 'sales_documents.status', 'pos_sales.total_cents', 'pos_sales.status', ...RETURN_COLUMNS],
     },
     formula: 'Faturamento líquido de devoluções ÷ quantidade de vendas não canceladas do período, arredondado ao centavo por NBR 5891 (meio-par). Sem venda no período: vazio ("sem base"), nunca 0 inventado.',
     refresh: 'tempo_real_na_consulta',

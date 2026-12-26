@@ -67,6 +67,21 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+describe("IssuePreviewDialog: CBS e IBS por fora (R27-D2)", () => {
+  it.each([1280, 390])("em %i px o total é o que o cliente paga, e o valor sem CBS e IBS aparece com esse nome", async (width) => {
+    setViewport(width);
+    const base = makePreview();
+    server = newIssueServer({ preview: makePreview({ preview: { ...base.preview, totals: { ...base.preview.totals, documentCents: 100_000, taxesOnTopCents: 8_610, payableCents: 108_610, expectedNetCents: 108_610, cbs: { baseCents: 82_000, amountCents: 8_528 }, ibs_uf: { baseCents: 82_000, amountCents: 41 }, ibs_mun: { baseCents: 82_000, amountCents: 41 } } } }) });
+    routeApi(mockedApi, issueRoutes(server));
+    renderDialog();
+    const totals = await screen.findByRole("group", { name: "Totais da nota" });
+    expect(within(totals).getByText("Valor sem CBS e IBS").nextSibling).toHaveTextContent(/1\.000,00/u);
+    expect(within(totals).getByText("Total que o cliente paga").nextSibling).toHaveTextContent(/1\.086,10/u);
+    expect(within(totals).queryByText("Valor da nota")).not.toBeInTheDocument();
+    await expectNoAxeViolations(totals);
+  });
+});
+
 describe("IssuePreviewDialog — prévia (F4-I3)", () => {
   it("prévia mostra impostos do servidor e nada é calculado no navegador", async () => {
     renderDialog();

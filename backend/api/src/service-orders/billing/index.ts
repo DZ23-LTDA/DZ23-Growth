@@ -42,24 +42,33 @@ export function salesServiceBillingPort<Tx>(sales: SalesService<Tx>): ServiceOrd
 export function salesServiceBillingPort<Tx, SalesTx>(sales: SalesService<SalesTx>, options: { salesTx: (tx: Tx) => SalesTx }): ServiceOrderBillingSalePort<Tx>;
 export function salesServiceBillingPort(sales: SalesService<unknown>, options: { salesTx?: (tx: unknown) => unknown } = {}): ServiceOrderBillingSalePort<unknown> {
   const salesTx = options.salesTx ?? ((tx: unknown) => tx);
+  const prepareSale = (ctx: ServiceOrderContext, request: BillingSaleRequest) => sales.prepareConfirmedSale(salesContextOf(ctx), {
+    // R27: a nota que não vai sair volta na prévia; a venda só é gravada com a ciência de quem fatura.
+    onFiscalBlock: 'report',
+    ...(request.acknowledgeFiscalBlock ? { acknowledgeFiscalBlock: request.acknowledgeFiscalBlock } : {}),
+    partyId: request.customerPartyId,
+    issueDate: request.issueDate,
+    items: request.lines.map((line) => ({
+      itemId: line.itemId, description: line.description, quantity: line.quantity, unitPriceCents: line.unitPriceCents,
+      ...(line.discountCents > 0 ? { discountCents: line.discountCents } : {}),
+    })),
+    installments: request.installments.map((installment): SalesInstallment => ({ ...installment })),
+    internalNotes: `Faturamento da ordem de serviço ${request.serviceOrderNumber}`,
+    origin: 'ordem_servico',
+    serviceOrderId: request.serviceOrderId,
+    idempotencyKey: request.idempotencyKey,
+    // F5-J2-FIX: a natureza da operação escolhida no faturamento (a mesma coluna que a tela de Vendas preenche).
+    ...(request.fiscalOperation ? { fiscalOperationNature: request.fiscalOperation.nature } : {}),
+    ...(request.fiscalOperation?.ruleId ? { fiscalOperationRuleId: request.fiscalOperation.ruleId } : {}),
+  });
   return {
-    async prepare(ctx: ServiceOrderContext, request: BillingSaleRequest) {
-      return sales.prepareConfirmedSale(salesContextOf(ctx), {
-        partyId: request.customerPartyId,
-        issueDate: request.issueDate,
-        items: request.lines.map((line) => ({
-          itemId: line.itemId, description: line.description, quantity: line.quantity, unitPriceCents: line.unitPriceCents,
-          ...(line.discountCents > 0 ? { discountCents: line.discountCents } : {}),
-        })),
-        installments: request.installments.map((installment): SalesInstallment => ({ ...installment })),
-        internalNotes: `Faturamento da ordem de serviço ${request.serviceOrderNumber}`,
-        origin: 'ordem_servico',
-        serviceOrderId: request.serviceOrderId,
-        idempotencyKey: request.idempotencyKey,
-        // F5-J2-FIX: a natureza da operação escolhida no faturamento (a mesma coluna que a tela de Vendas preenche).
-        ...(request.fiscalOperation ? { fiscalOperationNature: request.fiscalOperation.nature } : {}),
-        ...(request.fiscalOperation?.ruleId ? { fiscalOperationRuleId: request.fiscalOperation.ruleId } : {}),
-      });
+    prepare: prepareSale,
+    async price(ctx: ServiceOrderContext, request: BillingSaleRequest) {
+      const prepared = await prepareSale(ctx, request);
+      return {
+        agreedCents: prepared.agreedCents, taxesOnTopCents: prepared.taxesOnTopCents, ...(prepared.taxes ? { taxes: prepared.taxes } : {}), totalCents: prepared.totalCents,
+        installments: (prepared.prepared.draft.installments ?? []).map((item): SalesInstallment => ({ ...item })), fiscalBlock: prepared.fiscalBlock, prepared,
+      };
     },
     async confirm(tx: unknown, ctx: ServiceOrderContext, prepared: unknown) {
       if (!isPrepared(prepared)) throw new TypeError('SERVICE_ORDER_BILLING_PREPARED_SALE_INVALID');

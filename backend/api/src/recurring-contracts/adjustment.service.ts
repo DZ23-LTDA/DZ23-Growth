@@ -125,7 +125,7 @@ export function adjustmentPendingFor(
  * Aviso na caixa de tarefas
  * ---------------------------------------------------------------------------------------------- */
 
-export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada';
+export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada' | 'nota_travada';
 
 export interface ContractNotice {
   kind: ContractNoticeKind;
@@ -172,7 +172,7 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
       title: notice.title,
       description: notice.message,
       status: 'open',
-      priority: notice.kind === 'cobranca_falhou' || notice.kind === 'proxima_cobranca_acertada' ? 'alta' : 'media',
+      priority: notice.kind === 'cobranca_falhou' || notice.kind === 'proxima_cobranca_acertada' || notice.kind === 'nota_travada' ? 'alta' : 'media',
       source: 'contratos',
       ownerId: notice.ownerId,
       contractId: notice.contractId,

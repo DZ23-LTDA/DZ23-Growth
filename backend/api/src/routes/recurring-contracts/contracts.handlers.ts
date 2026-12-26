@@ -6,6 +6,7 @@ import { contractNotFound } from '../../recurring-contracts/contracts.service.js
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
+  activateBodySchema,
   companyQuerySchema,
   contractIdParamsSchema,
   createContractBodySchema,
@@ -188,7 +189,7 @@ export function transitionHandler(action: TransitionAction) {
   return async (request: FastifyRequest, dependencies: ContractsRouteDependencies) => {
     const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
     const id = idOf(request);
-    const body = exact(transitionBodySchema.parse(request.body ?? {}));
+    const body = exact((action === 'activate' ? activateBodySchema : transitionBodySchema).parse(request.body ?? {}));
     await visibleContract(dependencies, scope, id, actorId, access);
     return successResponse(await dependencies.service[action](contractsContext, id, body), request.id);
   };

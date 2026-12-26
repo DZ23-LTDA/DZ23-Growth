@@ -9,11 +9,12 @@ import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
-import { defaultBankAccountId, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { DrizzleFinanceSetupRepository, defaultBankAccountId, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { FiscalCancellationService } from '../api/src/fiscal/events/index.js';
 import { FiscalReturnService, postgresFiscalReturnBackend, returnFinanceEffects, withFiscalReturns } from '../api/src/fiscal/events/returns/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { CancelledReturnsService, postgresCancelledReturnsBackend, postgresFiscalFinanceContract, withSettlementEffects } from '../api/src/fiscal/settlement/index.js';
+import { PostgresPriceCompositionRepository } from '../api/src/fiscal/price-composition/composition.repository.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { VENDAS_ITENS_DATASET } from '../api/src/reports/builder/datasets/vendas-itens.dataset.js';
@@ -86,6 +87,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let cancelOnlyNote: (documentId: string) => Promise<string>;
   let routine: CancelledReturnsService<DatabaseTransaction>;
   let olderReturn = '';
+  /** R27-B6: venda com imposto somado por fora, a nota dela e a devolução inteira; devolve a nota de devolução. */
+  let soldWithTaxesAndReturned: () => Promise<string>;
   const party = { ana: randomUUID(), bia: randomUUID() };
   const seller = randomUUID();
   const sold: Record<'aberta' | 'novembro' | 'cancelada', string> = { aberta: randomUUID(), novembro: randomUUID(), cancelada: randomUUID() };
@@ -179,8 +182,16 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     // 03/01/2027 é de nota de 2026: sai pela liberação publicada (R-27-35), sem trocar a trava.
     const emitter = { profile: profileFor(establishmentId) };
     const plain = fakeComposer();
+    // Nota de 100,00 (IPI de 5,00 dentro) mais 8,61 de CBS e IBS: o cliente paga 108,61.
+    let taxed = false;
+    const withTaxes = (row: Awaited<ReturnType<typeof plain.compose>>): typeof row => {
+      const line = (taxKind: string, amountCents: number) => ({ taxKind, cst: '00', baseCents: 9_500, ratePpm: 1_000, amountCents, ruleId: 'regra-sintetico', ruleVersion: 1, informative: false, withheld: false });
+      return { ...row, totals: { documentCents: NOTE, withheldCents: 0, expectedNetCents: NOTE + 861, payableCents: NOTE + 861 }, calculation: { ...row.calculation, totalCents: 1_361,
+        result: { items: [{ itemId: '1', taxes: [line('ipi', 500), line('cbs', 852), line('ibs_uf', 9)] }], totals: { ipi: { amountCents: 500 }, cbs: { amountCents: 852 }, ibs_uf: { amountCents: 9 } } } } } as typeof row;
+    };
     const composer: typeof plain = { ...plain, compose: async (tx, input) => {
-      const composed = await plain.compose(tx, input);
+      const plainly = await plain.compose(tx, input);
+      const composed = taxed ? withTaxes(plainly) : plainly;
       return { ...composed, calculation: { ...composed.calculation, input: { ...(composed.calculation.input as object), emitter } } };
     } };
     const documents = postgresFiscalIssuanceBackend(database);
@@ -227,6 +238,30 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       day = '2026-12-10';
       return document.id;
     };
+    soldWithTaxesAndReturned = async () => {
+      const id = randomUUID();
+      const sale = venda(id, 40, '2026-12-11', 9_500, 'u-ana');
+      await gravarVendas(admin, A, { vendas: [sale] }, [unit]);
+      await untriggered('sales_documents', "UPDATE public.sales_documents SET price_tax_mode = 'sem', taxes_on_top_cents = 1361, total = total + 13.61 WHERE id = $1", [id]);
+      // A conta gravada junto da venda, como a venda real grava: 95,00 sem imposto, 8,61 de CBS e IBS e 5,00 de IPI.
+      await database.withTenantScope(A, (tx) => new PostgresPriceCompositionRepository().record(tx, A, { kind: 'venda', id }, { mode: 'sem', factDate: '2026-12-11', knownAt: NOW, establishmentId, compositionHash: 'a'.repeat(64),
+        engineVersion: 'fiscal-engine:v2', rules: [{ id: 'nacional.cbs.SINTETICO', version: 1 }], input: { SINTETICO: true }, createdBy: 'teste', lines: [{ lineIndex: 0, itemId: sale.lines[0]!.id, documentModel: 'nfe', agreedCents: 9_500,
+          net: { productCents: 9_500, discountCents: 0, freightCents: 0, insuranceCents: 0, otherCents: 0, totalCents: 9_500 }, taxes: { cbsCents: 853, ibsUfCents: 4, ibsMunCents: 4 }, adjusted: [], payableCents: 10_861, unadjustedCents: 0,
+          otherOnTop: [{ taxKind: 'ipi', amountCents: 500 }] }] }));
+      const parts = await database.withTenantScope(A, async (tx) => {
+        const setup = new DrizzleFinanceSetupRepository();
+        return [{ categoryId: defaultCategoryId(A, 'servicos'), amountCents: 9_500 }, { categoryId: (await setup.ensureSystemCategory(tx, A, 'cbs_ibs_cobrados')).id, amountCents: 861 },
+          { categoryId: (await setup.ensureSystemCategory(tx, A, 'ipi_st_cobrados')).id, amountCents: 500 }];
+      });
+      await database.withTenantScope(A, (tx) => ledger.createDocument(tx, { actorId: 'sistema:venda', access: 'system', via: 'venda' }, A, { direction: 'receber', description: 'Venda com imposto SINTETICO', competenceDate: '2026-12-11', origin: 'venda',
+        originRef: id, ownerId: 'u-ana', allocations: parts, installments: [{ dueDate: '2027-01-20', amountCents: NOTE + 861 }], idempotencyKey: `venda-${id}` }));
+      taxed = true;
+      try {
+        return await giveBack(await note({ kind: 'venda', sale: id }), '2026-12-15', '5');
+      } finally {
+        taxed = false;
+      }
+    };
     const aberta = await note({ kind: 'venda', sale: sold.aberta });
     returned = await giveBack(aberta, '2026-12-15');
     olderReturn = await giveBack(aberta, '2026-12-20');
@@ -247,7 +282,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   afterAll(async () => {
     vi.restoreAllMocks();
     if (tenantId) {
-      const tables = ['fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events'];
+      const tables = ['fiscal_price_composition_lines', 'fiscal_price_compositions', 'fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events'];
       await admin.query('BEGIN');
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]);
@@ -444,6 +479,24 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     }
   });
 
+  it('R27-B6: com imposto por fora, o faturamento e a devolução são o preço combinado; o cliente recebe de volta o que pagou; cancelar a nota devolve os dois', async () => {
+    const month = async (agruparPor = 'canal') => {
+      const result = await open(salesReport, DECEMBER, { agruparPor });
+      for (const line of result.reconciliation) expect(line.differenceCents, line.label).toBe(0);
+      return { sold: Number(result.totals.faturamentoCents), returned: Number(result.totals.devolucoesCents) };
+    };
+    const start = await month();
+    const noteId = await soldWithTaxesAndReturned();
+    const { rows } = await admin.query<{ key: string; cents: string }>(`SELECT c.system_key AS key, SUM(e.amount_cents)::text AS cents FROM public.fin_settlements AS s
+      JOIN public.fin_ledger_entries AS e ON e.settlement_id = s.id JOIN public.fin_categories AS c ON c.id = e.category_id WHERE s.source_ref = $1 AND s.kind = 'baixa' GROUP BY 1`, [noteId]);
+    expect(Object.fromEntries(rows.map((row) => [row.key, Number(row.cents)]))).toEqual({ devolucoes_notas: -9_500, cbs_ibs_cobrados: -861, ipi_st_cobrados: -500 });
+    const sold = { sold: start.sold + 9_500, returned: start.returned + 9_500 };
+    for (const agruparPor of ['canal', 'dia', 'mes', 'vendedor', 'cliente']) expect(await month(agruparPor), agruparPor).toEqual(sold);
+    expect(await raw('vendas', DECEMBER)).toMatchObject({ faturamentoCents: sold.sold, devolucoesCents: sold.returned });
+    expect(await cancelNote(noteId)).toBe('cancelada');
+    expect(await month()).toEqual({ sold: sold.sold, returned: start.returned });
+    expect(await raw('vendas', DECEMBER)).toMatchObject({ faturamentoCents: sold.sold, devolucoesCents: start.returned });
+  });
   it('FIX-PERF-2: o CMV da margem é o mesmo da consulta antiga, com saída do caixa sem venda gravada, volta da mercadoria e venda que chegou depois', async () => {
     await move('2026-12-09', { kind: 'pos_sale', qtyMilli: 3_000 });
     const orphan = await move('2026-12-11', { kind: 'pos_sale', qtyMilli: 5_000 });

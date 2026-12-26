@@ -5,6 +5,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, formatBRL, multiplyQuantity } from '../../../shared/src/money.js';
 import { agreedCentsOf, installmentsWithTaxes, rescaleInstallments } from '../../../shared/src/price-installments.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
@@ -30,6 +31,7 @@ import { postgresSaleFiscalView } from './sales-fiscal-view.js';
 import { addDays, canonicalQuantity, computeTotals, defaultInstallments } from './sales-totals.js';
 
 import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
+import type { PublicBuyerCode } from '../../../shared/src/public-buyer.js';
 import type {
   SalesDiscount,
   SalesDocument,
@@ -47,7 +49,7 @@ import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
 import type { InMemorySalesTransaction } from './in-memory-sales.repository.js';
-import type { SaleFiscalBlock, SalePrice, SalePricePort } from './sale-price.port.js';
+import type { SaleContractCycle, SaleFiscalBlock, SalePrice, SalePricePort, SaleTaxesOnTop } from './sale-price.port.js';
 import type { PreparedSalesDocument } from './sales-prepare.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleFiscalDocumentSummary, SaleFiscalView, SaleReceivableStatus } from './sales.ports.js';
 import type {
@@ -108,7 +110,8 @@ export type SalesApiErrorCode =
   // R27-B6: total com imposto por fora a conferir, nota que não vai sair e preço sem imposto sem como calcular.
   | 'SALES_TOTAL_CHANGED'
   | 'SALES_FISCAL_NOT_READY'
-  | 'SALES_TAX_UNKNOWN';
+  | 'SALES_TAX_UNKNOWN'
+  | PublicBuyerCode;
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -432,12 +435,36 @@ type Prepared = {
   totalCents: number;
   /** R27: a conta do preço, a gravar com a venda. */
   price?: SalePrice;
-  /** R27: a pessoa confirmou ciente deste bloqueio da nota. */
+  /** R27: a pessoa confirmou ciente deste bloqueio da nota (ou a rotina seguiu com o preço que não depende dela). */
   acknowledged?: SaleFiscalBlock;
+  acceptedByRoutine?: true;
 };
 
-/** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`); só o serviço lê o conteúdo. */
-export type PreparedConfirmedSale = Readonly<{ id: string; totalCents: number; overrideCreditLimit: boolean; prepared: Readonly<Prepared> }>;
+/** R27: o que fazer quando a nota da venda não vai sair: recusar sem ciência (padrão), seguir (rotina, preço com imposto dentro) ou só informar (prévia). */
+export type FiscalBlockPolicy = 'refuse' | 'accept' | 'report';
+
+/** O que quem fatura (contrato, ordem de serviço) pode pedir ao preparar a venda. */
+export type ConfirmedSaleCommand = SalesDocumentCommand & {
+  idempotencyKey: string;
+  origin?: SalesOrigin;
+  serviceOrderId?: string;
+  /** R27 (C3): a competência do contrato, com o modo de preço combinado nele (vale mais que o da empresa). */
+  contractCycle?: SaleContractCycle & { priceTaxMode?: PriceTaxMode };
+  onFiscalBlock?: FiscalBlockPolicy;
+};
+
+/** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`). `prepared` só o serviço lê. */
+export type PreparedConfirmedSale = Readonly<{
+  id: string;
+  /** R27: o combinado (itens, desconto, frete) e o que soma por cima; `totalCents` é o que o cliente paga. */
+  agreedCents: number;
+  taxesOnTopCents: number;
+  taxes?: SaleTaxesOnTop;
+  totalCents: number;
+  fiscalBlock: SaleFiscalBlock | null;
+  overrideCreditLimit: boolean;
+  prepared: Readonly<Prepared>;
+}>;
 
 type CreditDecision = { overridden: false } | { overridden: true; details: Record<string, unknown> };
 
@@ -558,18 +585,21 @@ export class SalesService<Tx = unknown> {
    * (nenhuma segunda conexão com transação aberta). `confirmPreparedSaleInTransaction` grava na transação de quem chama
    * (crédito com a pessoa travada, número, venda, recebíveis, comissão, estoque e trilha), com o mesmo id derivado da chave.
    */
-  async prepareConfirmedSale(
-    context: SalesContext,
-    input: SalesDocumentCommand & { idempotencyKey: string; origin?: SalesOrigin; serviceOrderId?: string },
-  ): Promise<PreparedConfirmedSale> {
+  async prepareConfirmedSale(context: SalesContext, input: ConfirmedSaleCommand): Promise<PreparedConfirmedSale> {
     const { scope, actorId } = context;
     const id = idempotentSalesId(scope, actorId, 'confirmed', input.idempotencyKey);
     try {
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareNew(context, 'venda', input, settings, {
         id, origin: input.origin ?? 'manual', ...(input.serviceOrderId ? { serviceOrderId: input.serviceOrderId } : {}),
+        ...(input.contractCycle ? { cycle: input.contractCycle, priceTaxMode: input.contractCycle.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE } : {}),
+        ...(input.onFiscalBlock ? { onFiscalBlock: input.onFiscalBlock } : {}),
       });
-      return Object.freeze({ id, totalCents: prepared.totalCents, overrideCreditLimit: input.overrideCreditLimit === true, prepared });
+      const taxesOnTopCents = prepared.draft.taxesOnTopCents ?? 0;
+      return Object.freeze({
+        id, agreedCents: prepared.totalCents - taxesOnTopCents, taxesOnTopCents, ...(prepared.price?.taxes ? { taxes: prepared.price.taxes } : {}),
+        totalCents: prepared.totalCents, fiscalBlock: prepared.price?.block ?? null, overrideCreditLimit: input.overrideCreditLimit === true, prepared,
+      });
     } catch (error) {
       throw translateSalesError(error);
     }
@@ -580,6 +610,9 @@ export class SalesService<Tx = unknown> {
     try {
       const existing = await this.store.repository.get(context.scope, prepared.id, tx);
       if (existing) return existing;
+      if (prepared.fiscalBlock && !prepared.prepared.acknowledged) {
+        throw fiscalNotReady(prepared.fiscalBlock, amounts(prepared.agreedCents, prepared.totalCents, prepared.prepared.price));
+      }
       return await this.confirmSale(tx, context, prepared.prepared, prepared.overrideCreditLimit);
     } catch (error) {
       throw translateSalesError(error);
@@ -1061,7 +1094,9 @@ export class SalesService<Tx = unknown> {
         action: 'sales.fiscal_block.acknowledge',
         resource: 'sales_documents',
         recordId: sale.id,
-        summary: `Venda nº ${sale.number} confirmada com ciência de que a nota não vai sair pelo DZ23`,
+        summary: sale.origin === 'pdv' ? `Venda nº ${sale.number} feita no caixa; a nota não vai sair pelo DZ23`
+          : prepared.acceptedByRoutine ? `Venda nº ${sale.number} gerada pela rotina de cobrança; a nota não vai sair pelo DZ23`
+          : `Venda nº ${sale.number} confirmada com ciência de que a nota não vai sair pelo DZ23`,
         after: { ...prepared.acknowledged },
         scope,
       }, this.store.auditTransaction(tx));
@@ -1116,7 +1151,8 @@ export class SalesService<Tx = unknown> {
       /** R27: quem pede é uma pessoa: com imposto por fora (ou total diferente da origem) ela confere o total antes. */
       confirmTotal?: boolean;
       /** R27: as parcelas vieram de outro documento: acompanham o total novo. */
-      copiedInstallments?: boolean },
+      copiedInstallments?: boolean;
+      cycle?: SaleContractCycle; onFiscalBlock?: FiscalBlockPolicy },
     /** A transação aberta de quem chama (o fuso é lido nela). */
     tx?: Tx,
   ): Promise<Prepared> {
@@ -1169,14 +1205,18 @@ export class SalesService<Tx = unknown> {
       contractId: command.contractId,
       ownerId,
       approvedDiscountBy,
-      priceTaxMode: shownPriceTaxMode(extra.priceTaxMode ?? settings.priceTaxMode),
+      // R27: no caixa o preço da prateleira é o que o cliente paga, qualquer que seja a configuração de Vendas.
+      priceTaxMode: shownPriceTaxMode(extra.origin === 'pdv' ? DEFAULT_PRICE_TAX_MODE : extra.priceTaxMode ?? settings.priceTaxMode),
     }) as Omit<SalesDocumentDraft, 'number'>;
-    const price = await this.priceOf(scope, agreed.priceTaxMode, () => prepareSalesDocument({ ...agreed, number: 1 }));
+    const price = await this.priceOf(scope, agreed.priceTaxMode, () => prepareSalesDocument({ ...agreed, number: 1 }), extra.cycle);
     const taxesOnTopCents = price?.taxesOnTopCents ?? 0;
     const totalCents = computed.totals.totalCents + taxesOnTopCents;
     if (extra.confirmTotal) assertTotalSeen({ kind, items: items.length, agreedCents: computed.totals.totalCents, totalCents, price }, command.expectedTotalCents, extra.previousTotalCents);
     const block = kind === 'venda' ? price?.block ?? null : null;
-    if (block && command.acknowledgeFiscalBlock?.readinessHash !== block.readinessHash) throw fiscalNotReady(block, amounts(computed.totals.totalCents, totalCents, price));
+    // Com o imposto por fora, a rotina não cobra um valor que a nota ainda não pode confirmar.
+    const acceptedByRoutine = (extra.onFiscalBlock === 'accept' || extra.origin === 'pdv') && agreed.priceTaxMode !== 'sem';
+    const acknowledged = block !== null && (acceptedByRoutine || command.acknowledgeFiscalBlock?.readinessHash === block.readinessHash);
+    if (block && !acknowledged && extra.onFiscalBlock !== 'report') throw fiscalNotReady(block, amounts(computed.totals.totalCents, totalCents, price));
 
     let installments = command.installments;
     if (installments !== undefined) {
@@ -1187,7 +1227,7 @@ export class SalesService<Tx = unknown> {
         addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
     }
     const draft: Omit<SalesDocumentDraft, 'number'> = { ...agreed, taxesOnTopCents, ...(installments !== undefined ? { installments } : {}) };
-    return { draft, party, totalCents, ...(price ? { price } : {}), ...(block ? { acknowledged: block } : {}) };
+    return { draft, party, totalCents, ...(price ? { price } : {}), ...(block && acknowledged ? { acknowledged: block, ...(acceptedByRoutine ? { acceptedByRoutine } : {}) } : {}) };
   }
 
   /** R27: na alteração, as parcelas acompanham o imposto: as que somam o combinado e as gravadas quando só o imposto mudou. */
@@ -1204,7 +1244,7 @@ export class SalesService<Tx = unknown> {
    * R27-B6: o preço pela conta única, com o documento montado como vai ser gravado. Preço sem imposto que não dá para calcular não tem
    * total certo: recusa (nunca cobra um valor e emite outro).
    */
-  private async priceOf(scope: SalesScope, mode: PriceTaxMode | undefined, build: () => PreparedSalesDocument): Promise<SalePrice | undefined> {
+  private async priceOf(scope: SalesScope, mode: PriceTaxMode | undefined, build: () => PreparedSalesDocument, cycle?: SaleContractCycle): Promise<SalePrice | undefined> {
     if (!this.options.price) {
       if (mode === 'sem') throw taxUnknown([]);
       return undefined;
@@ -1213,7 +1253,12 @@ export class SalesService<Tx = unknown> {
     const at = new Date(0).toISOString();
     const price = await this.options.price.price(scope, {
       ...doc, id: doc.id!, items: doc.items.map((item) => ({ ...item, id: item.id ?? randomUUID() })), createdAt: at, updatedAt: at, version: at,
-    }, mode ?? 'inclui');
+    }, mode ?? DEFAULT_PRICE_TAX_MODE, cycle);
+    if (price.refusal) {
+      const { code, message, nextStep } = price.refusal;
+      const reasons: SaleFiscalBlock['reasons'] = [{ code, model: null, message, nextStep }];
+      throw new SalesApiError(422, code, `${message} O que fazer: ${nextStep} Nada foi gravado nem cobrado.`, { reasons });
+    }
     if (price.taxesOnTopCents === null && mode === 'sem') throw taxUnknown(price.block?.reasons ?? []);
     return price;
   }

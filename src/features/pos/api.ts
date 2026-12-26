@@ -387,7 +387,18 @@ export function getClosingPreview(id: string): Promise<ClosingPreview> {
   return call<ClosingPreview>(() => api.get(`/api/pos/v2/shifts/${enc(id)}/closing-preview`, quiet));
 }
 
-export async function openShift(input: { idempotencyKey: string; terminalId: string; initialAmountCents: number; operator: string }): Promise<Shift> {
+export interface FiscalBlock {
+  readinessHash: string;
+  reasons: Array<{ code: string; model?: string | null; message: string; nextStep: string }>;
+}
+
+/** R27: a abertura recusada porque as notas do caixa não estão saindo traz os motivos e a chave da ciência. */
+export function shiftFiscalBlock(info: PosErrorInfo): FiscalBlock | null {
+  const { readinessHash, reasons } = info.details as Partial<FiscalBlock>;
+  return info.serverCode === "POS_SHIFT_FISCAL_NOT_READY" && typeof readinessHash === "string" ? { readinessHash, reasons: Array.isArray(reasons) ? reasons : [] } : null;
+}
+
+export async function openShift(input: { idempotencyKey: string; terminalId: string; initialAmountCents: number; operator: string; acknowledgeFiscalBlock?: { readinessHash: string } }): Promise<Shift> {
   return (await call<{ shift: Shift }>(() => api.post("/api/pos/v2/shifts", input, quiet))).shift;
 }
 
@@ -421,7 +432,7 @@ export async function acceptDivergence(shiftId: string, input: { idempotencyKey:
 
 /* Venda */
 
-export async function previewSale(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }): Promise<SalePreview> {
+export async function previewSale(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number; clientId?: string }): Promise<SalePreview> {
   return (await call<{ preview: SalePreview }>(() => api.post("/api/pos/v2/sales/preview", input, quiet))).preview;
 }
 

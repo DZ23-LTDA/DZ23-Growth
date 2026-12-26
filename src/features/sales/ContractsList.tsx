@@ -134,6 +134,20 @@ function ContractPanel({ contractId, onClose }: { contractId: string | null; onC
   );
 }
 
+/** R27-D1: com imposto por fora, a próxima cobrança é o total que o cliente paga, com o preço e o imposto ao lado. */
+function NextCharge({ next, charge }: { next: NonNullable<ContractDetail["next"]>; charge: ContractDetail["nextCharge"] }) {
+  const unknown = charge !== undefined && charge.totalCents === null;
+  return (
+    <>
+      <p className="font-medium tabular-nums">
+        {unknown ? `Próxima cobrança: ${dateBr(next.dueDate)}. O total ainda não pode ser calculado.` : `Próxima cobrança: ${dateBr(next.dueDate)} · ${brl(charge?.totalCents ?? next.amountCents)}`}
+      </p>
+      {charge?.taxesOnTopCents ? <p className="text-muted-foreground tabular-nums">{`Preço combinado ${brl(charge.agreedCents)} + impostos por fora ${brl(charge.taxesOnTopCents)}`}</p> : null}
+      {(charge?.fiscalBlock?.reasons ?? []).map((reason) => <p key={`-`} className="text-muted-foreground">{reason.message}</p>)}
+    </>
+  );
+}
+
 function ContractBody({ contractId }: { contractId: string }) {
   const baseId = useId();
   const { can } = useAccess();
@@ -158,7 +172,7 @@ function ContractBody({ contractId }: { contractId: string }) {
         </p>
         <p>Valor de cada cobrança: <span className="font-medium tabular-nums">{brl(contract.amountCents)}</span></p>
         {contract.next ? (
-          <p className="font-medium tabular-nums">Próxima cobrança: {dateBr(contract.next.dueDate)} · {brl(contract.next.amountCents)}</p>
+          <NextCharge next={contract.next} charge={contract.nextCharge} />
         ) : contract.status === "ativo" ? null : (
           <p className="text-muted-foreground">Sem próxima cobrança: o contrato está {CONTRACT_STATUS_LABELS[contract.status].toLowerCase()}.</p>
         )}
@@ -212,6 +226,7 @@ function ContractBody({ contractId }: { contractId: string }) {
             </tbody>
           </table>
         )}
+        {contract.nextCharge && contract.nextCharge.taxesOnTopCents !== 0 ? <p className="text-xs text-muted-foreground">Valores sem os impostos por fora, que entram em cada cobrança.</p> : null}
       </section>
     </div>
   );

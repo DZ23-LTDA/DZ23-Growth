@@ -36,6 +36,7 @@ const PERIOD_TEXTS: Readonly<Record<string, string>> = {
   faturamento_liquido_devolucoes: NET,
   vendas_quantidade: SALE,
   ticket_medio: NET,
+  total_cobrado: SALE,
   vendas_itens_faturamento: SALE,
   vendas_itens_quantidade: SALE,
   cmv: 'Data do movimento: o dia em que a mercadoria saiu do estoque. O estorno ou a devolução conta no dia em que aconteceu.',

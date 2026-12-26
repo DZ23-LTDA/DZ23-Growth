@@ -66,8 +66,11 @@ export interface PreviewTotals {
   documentCents: number;
   withheldCents: number;
   expectedNetCents: number;
+  /** R27: o que o cliente paga quando CBS e IBS são cobrados por fora de `documentCents`. Ausente = `documentCents`. */
+  payableCents?: number;
+  taxesOnTopCents?: number;
   /** Por imposto (`icms`, `pis`, `ibs_uf`…): base e valor. */
-  [taxKind: string]: number | { baseCents: number; amountCents: number };
+  [taxKind: string]: number | undefined | { baseCents: number; amountCents: number };
 }
 
 /** Emissor que vai atender a nota (escolha do servidor por estabelecimento e por modelo) e o ambiente. */

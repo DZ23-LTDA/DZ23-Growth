@@ -29,13 +29,13 @@ export type FaturamentoMemoria = Awaited<ReturnType<typeof createFaturamentoMemo
 
 const SALES_TX: InMemorySalesTransaction = Object.freeze({ id: 0 });
 
-/** OS + execução + venda + faturamento em memória para uma empresa (escopo fixo). Data de negócio: 14/12/2026. */
-export async function createFaturamentoMemoria(scope: InventoryScope) {
+/** OS + execução + venda + faturamento em memória para uma empresa (escopo fixo). Data de negócio: 14/12/2026. `cadastro`: pessoas, itens e vendas de outra bancada (R27: a fiscal). */
+export async function createFaturamentoMemoria(scope: InventoryScope, cadastro?: { parties: InMemoryPartiesRepository; catalog: InMemoryCatalogRepository; salesRepository: InMemorySalesRepository }) {
   const env = createExecucaoMemoria(scope);
-  const parties = new InMemoryPartiesRepository();
-  const catalog = new InMemoryCatalogRepository();
+  const parties = cadastro?.parties ?? new InMemoryPartiesRepository();
+  const catalog = cadastro?.catalog ?? new InMemoryCatalogRepository();
   const pricing = new InMemoryPricingRepository();
-  const salesRepository = new InMemorySalesRepository();
+  const salesRepository = cadastro?.salesRepository ?? new InMemorySalesRepository();
   const store = inMemorySalesStore(salesRepository);
   const receivables = new RecordingReceivablesPort<InMemorySalesTransaction>(scope);
   const commissions = new RecordingCommissionsPort<InMemorySalesTransaction>();

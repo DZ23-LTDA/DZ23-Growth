@@ -206,7 +206,10 @@ export interface SalesSettings {
 }
 
 /** R-F6-73: a parte das configurações que o formulário de venda e o PDF do orçamento usam, aberta a quem vê vendas (sem a numeração). */
-export type SalesRules = Pick<SalesSettings, 'maxDiscountBp' | 'defaultValidityDays' | 'quoteFooter'>;
+export type SalesRules = Pick<SalesSettings, 'maxDiscountBp' | 'defaultValidityDays' | 'quoteFooter'> & {
+  /** R27-C6: só vem quando o preço é cadastrado sem CBS e IBS. */
+  priceTaxMode?: 'sem';
+};
 
 export const DEFAULT_SALES_SETTINGS: Readonly<SalesSettings> = Object.freeze({
   maxDiscountBp: 10000,

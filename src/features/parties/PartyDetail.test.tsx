@@ -72,6 +72,16 @@ describe("PartyDetail — ficha 360° (F2-G1)", () => {
     defaultRoutes();
   });
 
+  it("R27 (P9): a ficha mostra o tipo de comprador do órgão público e, sem resposta, pede para completar", async () => {
+    state.party = { ...PARTY, kind: "pj", name: "Prefeitura Municipal SINTETICO", buyerType: "municipio" };
+    const { unmount } = renderDetail();
+    expect(await screen.findByText("Tipo de comprador")).toBeInTheDocument();
+    expect(screen.getByText("Prefeitura, órgão, autarquia ou fundação municipal")).toBeInTheDocument();
+    unmount();
+    state.party = { ...PARTY, kind: "pj", name: "Prefeitura Municipal SINTETICO" };
+    renderDetail();
+    expect(await screen.findByText(/Falta responder/u)).toBeInTheDocument();
+  });
   it("cliente sem vendas: \"R$ 0,00\" e \"Nenhuma venda\" no Resumo (zero real, não erro)", async () => {
     renderDetail();
     const panel = await screen.findByRole("dialog", { name: "Maria Souza" });

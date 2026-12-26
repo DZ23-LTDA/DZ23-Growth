@@ -200,12 +200,22 @@ async function cogs(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
   return { saidasCents: int(ledger.outflows), estornosCents: int(ledger.returns), cmvCents: safe(await cogsByEvents(tx, query)) };
 }
 
-type SalesFacts = { salesCents: bigint; salesCount: bigint; posCents: bigint; posCount: bigint };
+type SalesFacts = { salesCents: bigint; salesCount: bigint; posCents: bigint; posCount: bigint; chargedCents: bigint };
+
+/** R27-B6: impostos cobrados do cliente, somados pelas LINHAS da última versão da composição (o relatório usa o cabeçalho). */
+const collectedTaxes = (query: RawTotalsQuery, sales: SQL): SQL => sql`(SELECT COALESCE(SUM(l.cbs_cents + l.ibs_uf_cents + l.ibs_mun_cents + l.ipi_cents + l.icms_st_cents), 0)
+     FROM public.fiscal_price_composition_lines AS l JOIN public.fiscal_price_compositions AS c ON c.id = l.composition_id AND ${mine('c', query)}
+    WHERE ${mine('l', query)} AND ${sales}
+      AND c.version = (SELECT MAX(o.version) FROM public.fiscal_price_compositions AS o WHERE ${mine('o', query)} AND o.origin_kind = c.origin_kind AND o.origin_id = c.origin_id))`;
 
 /** Vendas confirmadas sem o espelho do caixa + vendas do caixa (com ou sem espelho), pelo dia da empresa. */
 async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<SalesFacts> {
+  const confirmed = sql`${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)}`;
+  const till = sql`${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)}`;
   const row = await one(tx, sql`
-    SELECT (SELECT COUNT(*) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada'
+    SELECT ${collectedTaxes(query, sql`c.sales_document_id IN (SELECT s.id FROM public.sales_documents AS s WHERE ${confirmed})`)}::text AS sales_taxes,
+           ${collectedTaxes(query, sql`c.pos_sale_id IN (SELECT p.id FROM public.pos_sales AS p WHERE ${till})`)}::text AS pos_taxes,
+           (SELECT COUNT(*) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada'
               AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_count,
            (SELECT COALESCE(SUM((s.total * 100)::bigint), 0) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda'
               AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_cents,
@@ -213,41 +223,55 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
               AND ${onDays('p.business_date', query)})::text AS pos_count,
            (SELECT COALESCE(SUM(p.total_cents), 0) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada'
               AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)})::text AS pos_cents`);
-  return { salesCents: big(row.sales_cents), salesCount: big(row.sales_count), posCents: big(row.pos_cents), posCount: big(row.pos_count) };
+  return { salesCents: big(row.sales_cents) - big(row.sales_taxes), salesCount: big(row.sales_count), posCents: big(row.pos_cents) - big(row.pos_taxes), posCount: big(row.pos_count),
+    chargedCents: big(row.sales_cents) + big(row.pos_cents) };
 }
 
 /**
- * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor do documento,
- * no dia do fato. Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
+ * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor da nota,
+ * no dia do fato, menos o imposto cobrado do cliente (R27-B6: CBS e IBS sempre; IPI e ICMS-ST, pelo cálculo da nota, quando a venda os separou). Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
  * R27 DIN-1: nota de devolução cancelada volta, no dia em que foi desfeita, pelos eventos contábeis do financeiro (nunca pelo razão).
  */
 async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
   const row = await one(tx, sql`
     WITH reverted AS (
       SELECT e.occurred_on, e.payload, e.event_type,
-             (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item) WHERE l.item ->> 'basis' = 'competencia') AS cents
+             (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item) WHERE l.item ->> 'basis' = 'competencia') AS cents,
+             (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item)
+                JOIN public.fin_categories AS c ON c.id::text = lower(l.item ->> 'categoryId') AND ${mine('c', query)}
+               WHERE l.item ->> 'basis' = 'competencia' AND c.system_key IN ('cbs_ibs_cobrados', 'cbs_ibs_recolhidos')) AS cbs_ibs,
+             (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item)
+                JOIN public.fin_categories AS c ON c.id::text = lower(l.item ->> 'categoryId') AND ${mine('c', query)}
+               WHERE l.item ->> 'basis' = 'competencia' AND c.system_key IN ('ipi_st_cobrados', 'ipi_st_recolhidos')) AS ipi_st
         FROM public.accounting_events AS e
        WHERE ${mine('e', query)} AND e.source_domain = 'finance' AND ${onDays('e.occurred_on', query)}
          AND e.event_type IN ('finance.settlement.reversed', 'finance.settlement.created', 'finance.installment.cancelled')
     ), moves AS (
-      SELECT f.id AS note_id, f.document_cents AS cents FROM public.fiscal_documents AS f
+      SELECT f.id AS note_id, COALESCE(f.payable_cents, f.document_cents) AS cents, COALESCE(f.payable_cents, f.document_cents) - f.document_cents AS cbs_ibs,
+             (SELECT COALESCE(SUM((t.line ->> 'amountCents')::bigint), 0) FROM public.fiscal_tax_calculations AS k CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(k.result -> 'items') AS i(item)
+               CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(i.item -> 'taxes') AS t(line)
+               WHERE k.id = f.calculation_id AND ${mine('k', query)} AND t.line ->> 'taxKind' IN ('ipi', 'icms_st') AND (t.line ->> 'informative') IS DISTINCT FROM 'true') AS ipi_st
+        FROM public.fiscal_documents AS f
        WHERE f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId} AND f.origin_kind = 'devolucao'
          AND f.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('f.fact_date', query)}
       UNION ALL
-      SELECT f.id, -r.cents FROM reverted AS r
+      SELECT f.id, -r.cents, -r.cbs_ibs, -r.ipi_st FROM reverted AS r
         JOIN public.fiscal_documents AS f ON f.id::text = r.payload -> 'refs' ->> 'fiscalDocumentId' AND f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId}
        WHERE f.origin_kind = 'devolucao' AND f.canonical_status = 'cancelada' AND r.payload -> 'refs' ->> 'origin' = 'devolucao'
          AND (r.event_type = 'finance.settlement.reversed' OR (r.event_type = 'finance.settlement.created' AND r.payload ->> 'direction' = 'pagar'))
       UNION ALL
-      SELECT f.id, -r.cents FROM reverted AS r
+      SELECT f.id, -r.cents, -r.cbs_ibs, -r.ipi_st FROM reverted AS r
         JOIN public.fin_documents AS d ON ${mine('d', query)} AND d.id::text = r.payload -> 'refs' ->> 'documentId' AND d.origin = 'nota_fiscal' AND d.direction = 'pagar'
         JOIN public.fiscal_documents AS f ON f.id::text = d.origin_ref AND f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId}
        WHERE f.origin_kind = 'devolucao' AND f.canonical_status = 'cancelada' AND r.event_type = 'finance.installment.cancelled'
     )
-    SELECT COALESCE(SUM(m.cents), 0)::text AS cents
+    SELECT COALESCE(SUM(m.cents - CASE WHEN sold.other THEN m.ipi_st ELSE 0 END - m.cbs_ibs), 0)::text AS cents
       FROM moves AS m
       JOIN public.fiscal_documents AS n ON n.id = m.note_id AND n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId}
       JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+     CROSS JOIN LATERAL (SELECT COALESCE(bool_or(v.taxes_on_top_cents > 0 OR EXISTS (SELECT 1 FROM public.fin_documents AS x WHERE ${mine('x', query)} AND x.status = 'ativo' AND x.idempotency_key = 'venda-tributos:' || v.id::text)), FALSE) AS other
+        FROM public.sales_documents AS v WHERE ${mine('v', query)} AND (v.id::text = lower(o.origin_id)
+          OR v.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))) AS sold
      WHERE n.environment <> 'homologacao'
        AND (EXISTS (SELECT 1 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
                       AND (s.id::text = lower(o.origin_id)
@@ -263,7 +287,7 @@ async function sales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Ra
   const returned = await returnedByNotes(tx, query);
   return {
     devolucoesCents: safe(returned), faturamentoLiquidoCents: safe(facts.salesCents + facts.posCents - returned),
-    faturamentoCents: safe(facts.salesCents + facts.posCents), vendas: safe(facts.salesCount + facts.posCount),
+    faturamentoCents: safe(facts.salesCents + facts.posCents), totalCobradoCents: safe(facts.chargedCents), vendas: safe(facts.salesCount + facts.posCount),
     faturamentoVendasCents: safe(facts.salesCents), vendasVendas: safe(facts.salesCount),
     faturamentoPdvCents: safe(facts.posCents), vendasPdv: safe(facts.posCount),
   };
@@ -300,7 +324,7 @@ function ledgerResult(query: RawTotalsQuery, basis: 'competencia' | 'caixa', amo
 }
 /** O grupo que valia no mês do lançamento: o guardado na troca com mês fechado, ou o atual (R-DIN-05). */
 const GROUP = sql`COALESCE(v.dre_group, c.dre_group)`;
-const IN_RESULT = sql`${GROUP} NOT IN ('investimentos', 'retiradas')`;
+const IN_RESULT = sql`${GROUP} NOT IN ('investimentos', 'retiradas', 'tributos_cobrados')`;
 
 async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const row = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, IN_RESULT)}) AS result`);
@@ -531,6 +555,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       name: 'padrao', query: {}, read: sales,
       totals: [
         cents('faturamentoCents', 'Faturamento', `${SALES} + ${POS}`),
+        cents('totalCobradoCents', 'Total cobrado nas vendas', `${SALES} + ${POS}`),
         cents('devolucoesCents', 'Devoluções de vendas', RETURNS),
         cents('faturamentoLiquidoCents', 'Faturamento líquido de devoluções', `${SALES} + ${POS} − ${RETURNS}`),
         cents('faturamentoVendasCents', 'Faturamento do canal Vendas', SALES),

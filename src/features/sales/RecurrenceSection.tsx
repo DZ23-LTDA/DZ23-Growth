@@ -23,6 +23,8 @@ export interface RecurrenceSectionProps {
   errors: Record<string, string>;
   preview: readonly RecurrencePreviewEntry[];
   onChange: (patch: Partial<RecurrenceValues>) => void;
+  /** R27-D1: os valores da prévia ainda não têm os impostos por fora. */
+  beforeTaxes?: boolean;
 }
 
 /**
@@ -30,7 +32,7 @@ export interface RecurrenceSectionProps {
  * até uma data ou N vezes), reajuste por índice ou percentual fixo no mês de aniversário e a prévia
  * das próximas cobranças, com o mesmo calendário do servidor (`billingDates`, F2-D1).
  */
-export function RecurrenceSection({ value, errors, preview, onChange }: RecurrenceSectionProps) {
+export function RecurrenceSection({ value, errors, preview, onChange, beforeTaxes = false }: RecurrenceSectionProps) {
   const baseId = useId();
   const e = (key: string) => errors[`recurrence.${key}`];
   const eid = (key: string) => `${baseId}-${key}-erro`;
@@ -149,6 +151,7 @@ export function RecurrenceSection({ value, errors, preview, onChange }: Recurren
         ) : (
           <p className="text-sm text-muted-foreground">Informe o dia do vencimento e o início para ver as próximas cobranças.</p>
         )}
+        {beforeTaxes && preview.length > 0 ? <p className="text-xs text-muted-foreground">Valores sem os impostos por fora, que entram em cada cobrança.</p> : null}
         {value.adjustmentMode !== "nenhum" && preview.length > 0 ? (
           <p className="text-xs text-muted-foreground">Valores sem o reajuste, que depende do índice da época.</p>
         ) : null}

@@ -38,13 +38,14 @@ const scopeA = { tenantId: tenant, companyId: companyA };
 const config = ConfigService.fromEnv(validEnv());
 const TODAY = '2026-12-02';
 
-const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' }> = {
+const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' | 'restrito' }> = {
   dono: { id: 'user-dono', companyRole: 'company_owner', tenantRole: 'tenant_owner', preset: 'dono' },
   admin: { id: 'user-admin', companyRole: 'operator', tenantRole: 'operator', preset: 'administrador' },
   vendedor: { id: 'user-vendedor', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   vendedor2: { id: 'user-vendedor-2', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   atendente: { id: 'user-atendente', companyRole: 'operator', tenantRole: 'operator', preset: 'atendente' },
   contador: { id: 'user-contador', companyRole: 'operator', tenantRole: 'operator', preset: 'contador' },
+  restrito: { id: 'user-restrito', companyRole: 'operator', tenantRole: 'operator', preset: 'restrito' },
   vazio: { id: 'user-vazio', companyRole: 'operator', tenantRole: 'operator', preset: 'vazio' },
 };
 
@@ -57,8 +58,9 @@ async function buildFixture(options: { audit?: AuditSink; price?: SalePricePort<
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
+  const restricted = access.addProfile(scopeA, { name: 'Um centro', grants: [{ resource: 'reports', actions: ['view'], ownOnly: false }, { resource: 'finance_receivables', actions: ['view'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: [uuid(7)] } });
   for (const actor of Object.values(actors)) {
-    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : presets[actor.preset] });
+    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : actor.preset === 'restrito' ? restricted : presets[actor.preset] });
   }
   const parties = new InMemoryPartiesRepository();
   const catalog = new InMemoryCatalogRepository();
@@ -414,5 +416,26 @@ describe('F2-FIX6: empresa da query, filtro vazio e cancelamento repetido', () =
     const again = await call(f.app, 'vendedor', 'POST', `/api/sales/documents/${sale.id}/cancel`, { reason: 'Repetição' });
     expect(again.status).toBe(200);
     expect(again.body.data).toMatchObject({ id: sale.id, status: 'cancelada' });
+  });
+});
+
+describe('R27-B6 (D5): juros e multas recebidos em vendas com CBS e IBS', () => {
+  const LISTA = '/api/sales/late-charges?from=2027-01-01&to=2027-01-31';
+
+  it('o contador vê a lista; sem relatórios e contas a receber da empresa inteira, 403; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', LISTA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente', 'vazio']) expect((await call(f.app, actor, 'GET', LISTA)).body.error?.code, actor).toMatch(/^ACCESS_/u);
+    expect((await call(f.app, 'restrito', 'GET', LISTA)).body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    for (const actor of ['dono', 'contador']) {
+      expect(await call(f.app, actor, 'GET', LISTA), actor).toMatchObject({ status: 200, body: { data: { items: [], totalCents: 0, count: 0, next: null } } });
+    }
+  });
+
+  it('período fora do formato, invertido ou ausente → 400', async () => {
+    const f = await buildFixture();
+    for (const query of ['', '?from=2027-01-01', '?from=2027-02-01&to=2027-01-01', '?from=01/01/2027&to=2027-01-31', '?from=2027-01-01&to=2027-01-31&page=x']) {
+      expect(await call(f.app, 'dono', 'GET', `/api/sales/late-charges${query}`), query).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
   });
 });

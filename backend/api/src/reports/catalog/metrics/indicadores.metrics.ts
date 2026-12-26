@@ -37,9 +37,9 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
       { metricKey: 'cmv', basis: 'movimento' },
     ],
     origin: {
-      tables: ['sales_documents', 'pos_sales', 'fin_ledger_entries', 'fin_settlements', 'fin_documents', 'fiscal_documents', 'fiscal_document_origins',
+      tables: ['sales_documents', 'pos_sales', 'fin_ledger_entries', 'fin_settlements', 'fin_documents', 'fin_categories', 'fiscal_documents', 'fiscal_document_origins', 'fiscal_tax_calculations', 'fiscal_price_compositions',
         'inventory_stock_movements', 'inventory_locations'],
-      columns: ['sales_documents.total', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.business_date', 'fin_ledger_entries.amount_cents', 'fin_ledger_entries.entry_date',
+      columns: ['sales_documents.total', 'fiscal_price_compositions.net_cents', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.business_date', 'fin_ledger_entries.amount_cents', 'fin_ledger_entries.entry_date',
         'inventory_stock_movements.value_cents', 'inventory_stock_movements.created_at', 'inventory_stock_movements.sale_id'],
     },
     formula: '(faturamento líquido − CMV) ÷ faturamento líquido, em pontos-base inteiros (1 % = 100 bp) arredondados pela NBR 5891, com faturamento líquido = faturamento − devoluções do período. '

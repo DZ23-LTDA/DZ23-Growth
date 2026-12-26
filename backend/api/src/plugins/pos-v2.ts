@@ -12,6 +12,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { SaleFiscalBlock } from '../sales/sale-price.port.js';
 import type { PosActorContext, ShiftBackend, ShiftCloseGuard, ShiftScope } from '../pos/shifts/index.js';
 
 /**
@@ -45,6 +46,8 @@ export type PosV2PluginDependencies = {
   /** Guarda de pendência offline (padrão: sempre libera; a D6 liga a real). */
   guard?: ShiftCloseGuard<unknown>;
   now?: () => Date;
+  /** R27: o que impede a nota do caixa hoje. Padrão: a ponte do caixa com Vendas (`app.posSales`). */
+  fiscalReadiness?: (scope: ShiftScope) => Promise<SaleFiscalBlock | null>;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   /** Módulo PDV ligado na empresa e na licença. Padrão: `requirePosModule`. */
@@ -66,7 +69,9 @@ const REASON = z.string().max(500);
 const idParams = z.object({ id: UUID }).strict();
 const currentQuery = z.object({ terminalId: UUID });
 const informed = z.array(z.object({ method: z.enum(SHIFT_CLOSING_METHODS), informedCents: CENTS, justification: z.string().max(500).optional() }).strict()).min(1).max(SHIFT_CLOSING_METHODS.length);
-const openBody = z.object({ idempotencyKey: KEY, terminalId: UUID, initialAmountCents: CENTS, operator: z.string().trim().min(1).max(160) }).strict();
+const openBody = z.object({ idempotencyKey: KEY, terminalId: UUID, initialAmountCents: CENTS, operator: z.string().trim().min(1).max(160),
+  /** R27: a pessoa viu que as notas do caixa não estão saindo e quer abrir assim mesmo. */
+  acknowledgeFiscalBlock: z.object({ readinessHash: HASH }).strict().optional() }).strict();
 const keyBody = z.object({ idempotencyKey: KEY }).strict();
 const movementBody = z.object({ idempotencyKey: KEY, type: z.enum(['sangria', 'suprimento']), amountCents: CENTS, reason: z.string().trim().min(1).max(500) }).strict();
 const closeBody = z.object({ idempotencyKey: KEY, previewHash: HASH, informed }).strict();
@@ -140,6 +145,7 @@ export async function registerPosV2Routes(app: FastifyInstance, dependencies: Po
   const service = new ShiftService(backend, {
     ...(dependencies.guard ? { guard: dependencies.guard } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
+    fiscalReadiness: dependencies.fiscalReadiness ?? ((scope) => app.posSales.fiscalReadiness(scope)),
   });
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;
@@ -180,7 +186,7 @@ export async function registerPosV2Routes(app: FastifyInstance, dependencies: Po
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
   app.post('/api/pos/v2/shifts', { schema: doc('Abre turno no terminal do PDV (idempotente)',
-    'Corpo { idempotencyKey (16–128), terminalId, initialAmountCents, operator }. Exige caixa: criar. Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN.', write, false),
+    'Corpo { idempotencyKey (16–128), terminalId, initialAmountCents, operator, acknowledgeFiscalBlock? }. Exige caixa: criar. Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN. Notas do caixa travadas → 409 POS_SHIFT_FISCAL_NOT_READY com os motivos e o readinessHash; repita com acknowledgeFiscalBlock { readinessHash } para abrir ciente.', write, false),
   preValidation: accessFirst(create) }, async (request, reply) => {
     const { idempotencyKey, ...body } = openBody.parse(request.body);
     const result = await service.open(contextOf(request, create.permission), body, idempotencyKey);

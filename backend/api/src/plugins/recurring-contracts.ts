@@ -20,15 +20,18 @@ import {
   suspendContractRouteSchema,
   updateContractRouteSchema,
 } from '../routes/recurring-contracts/contracts.schemas.js';
+import { postgresContractSales, salesServiceChargePort } from '../recurring-contracts/contract-charges.js';
 import {
   ContractsService,
   postgresContractLookups,
   postgresContractsStore,
   postgresIndexProjection,
 } from '../recurring-contracts/contracts.service.js';
+import { postgresSalesStore } from '../sales/sales.service.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
+import type { ContractChargePort } from '../recurring-contracts/contract-charges.js';
 import type { ContractIndexProjection, ContractLookups, ContractsStore } from '../recurring-contracts/contracts.service.js';
 
 export type RecurringContractsPluginDependencies = {
@@ -40,6 +43,8 @@ export type RecurringContractsPluginDependencies = {
   indexProjection?: ContractIndexProjection;
   /** Sem ela: a trilha da app (`app.auditTrail`). Sem nenhuma, toda escrita responde 503 (falha fechada). */
   audit?: AuditSink;
+  /** R27: o que o cliente paga por cobrança. Sem ela: a conta do Postgres; com `store` informado (app de teste), nenhuma. */
+  charges?: ContractChargePort;
   /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da empresa. */
   today?: () => string;
   /** Instante dos carimbos de ativação e suspensão. */
@@ -65,10 +70,13 @@ export type RecurringContractsPluginDependencies = {
  * acesso e de `registerAuditTrailRoutes` (usa `app.database`, `app.access` e `app.auditTrail`).
  */
 export async function registerRecurringContractsRoutes(app: FastifyInstance, dependencies: RecurringContractsPluginDependencies = {}): Promise<void> {
+  const charges = dependencies.charges
+    ?? (dependencies.store ? undefined : salesServiceChargePort(postgresContractSales(app.database, auditSinkOf(app)), postgresSalesStore(app.database).repository));
   const service = new ContractsService<unknown>({
     store: dependencies.store ?? (postgresContractsStore(app.database) as ContractsStore<unknown>),
     lookups: dependencies.lookups ?? postgresContractLookups(app.database),
     indexProjection: dependencies.indexProjection ?? postgresIndexProjection(app.database),
+    ...(charges ? { charges } : {}),
     ...(dependencies.today ? { today: dependencies.today } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
   });

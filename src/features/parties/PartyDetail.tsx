@@ -26,6 +26,8 @@ import { PartyPrivacyTab } from "@/features/privacy/PartyPrivacyTab";
 import { PartyReceivablesList } from "@/features/sales-reports/PartyReceivablesList";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { BUYER_TYPE_LABELS, needsBuyerType } from "../../../backend/shared/src/public-buyer";
+
 import { resourceOfRole, serverCodeOf, type Party, type PartySummary } from "./api";
 import { CreditCheckCard } from "./CreditCheckCard";
 import {
@@ -245,6 +247,9 @@ export function PartyDetail({ partyId, open, onOpenChange, onEdit, onDeleted }: 
           <div><dt className="text-muted-foreground">Cidade</dt><dd className="text-foreground">{partyCity(party)}</dd></div>
           <div><dt className="text-muted-foreground">E-mail</dt><dd className="break-words text-foreground">{party.email ?? "—"}</dd></div>
           <div><dt className="text-muted-foreground">Telefone</dt><dd className="text-foreground">{party.phone ?? party.mobile ?? "—"}</dd></div>
+          {party.buyerType || needsBuyerType(party) ? (
+            <div><dt className="text-muted-foreground">Tipo de comprador</dt><dd className="text-foreground">{party.buyerType ? BUYER_TYPE_LABELS[party.buyerType] : "Falta responder: parece um órgão público. Edite o cadastro, na parte Fiscal."}</dd></div>
+          ) : null}
         </dl>
 
         {canEdit || canDelete ? (

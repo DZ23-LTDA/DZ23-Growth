@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { SALES_ORIGINS } from '../../../../../shared/src/sales.js';
 import { decideAccess } from '../../../access-control/access-policy.js';
 import { salesBaseExcludingMirrors } from '../../library/sales-channel.reader.js';
+import { SALE_ITEM_NET, collectedTaxJoin, posItemTaxes, saleItemTaxJoin } from '../../library/sales-channel.sql.js';
 import { accessWithOwnerFilter, isOwnOnly, milliHalfEven, textContainsFilter, textInFilter, unitScopeCondition, uuidInFilter } from '../compile.js';
 import { productOrVariantFilter, variantNameJoin } from './variant-name.js';
 
@@ -18,7 +19,7 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetS
  *     (`salesBaseExcludingMirrors` da C5): cancelada não entra; valor do item líquido de desconto (o da linha e o rateado do
  *     cabeçalho), sem frete nem outros custos — a regra da F2-C8 por item;
  *   - canal PDV = itens das vendas CONCLUÍDAS do caixa (`pos_sales`/`pos_sale_items`), pelo dia da venda no fuso da empresa (a regra
- *     do relatório do caixa, F5-R1); valor do item = arredondamento NBR 5891 de quantidade × preço − desconto do item − a
+ *     do relatório do caixa, F5-R1; R27-B6: sem CBS, IBS, IPI e ICMS-ST cobrados, pela composição da venda, nos dois canais); valor do item = arredondamento NBR 5891 de quantidade × preço − desconto do item − a
  *     parte do desconto da venda, rateado pelo MAIOR RESTO na ordem dos itens (o mesmo `allocateProportionally` do relatório
  *     do caixa, aqui em SQL). A venda do PDV conta UMA vez, aqui; o espelho dela em Vendas fica fora.
  * Assim a soma do construtor por produto é o faturamento consolidado da biblioteca (prova no Postgres em
@@ -86,9 +87,10 @@ function soldItems(scope: DatasetScope, period: Period, selection?: DatasetSelec
   const sales = block(sql`SELECT d.tenant_id, d.company_id, d.id, 'vendas'::text AS canal, d.origin, d.party_id, 'Cliente sem cadastro'::text AS cliente_rotulo,
       d.salesperson_id, 'Sem vendedor'::text AS vendedor_rotulo, d.issue_date,
       COALESCE(i.variant_id, i.item_id) AS item_id, i.description, NULL::text AS nome_item, ${milliHalfEven(sql`i.quantity`)} AS quantidade_milli,
-      ((i.line_total - i.allocated_discount) * 100)::bigint AS valor_cents
+      (${SALE_ITEM_NET} * 100)::bigint AS valor_cents
     FROM public.sales_documents AS d
     JOIN public.sales_document_items AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+    ${collectedTaxJoin(scope, 'vendas', sql`d.id`)} ${saleItemTaxJoin(scope)}
     WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${sql.join(salesConditions, sql` AND `)}`);
   if (!posVisible(scope)) return sales;
 
@@ -130,7 +132,12 @@ function soldItems(scope: DatasetScope, period: Period, selection?: DatasetSelec
             FROM (SELECT p.*, p.valor_cents AS linha_cents, (SUM(p.valor_cents) OVER (PARTITION BY p.id))::bigint AS soma_linhas FROM (${posLines(sql`ps.discount_cents > 0`)}) AS p) AS b
         ) AS w
     ) AS k`);
-  return sql`${sales} UNION ALL ${whole} UNION ALL ${shared}`;
+  // R27-B6: o imposto cobrado sai do valor do item numa linha sem quantidade, presa à primeira linha do mesmo produto na venda.
+  const taxes = block(sql`SELECT DISTINCT ON (x.id, t.product_id) x.tenant_id, x.company_id, x.id, x.canal, x.origin, x.party_id, x.cliente_rotulo, x.salesperson_id, x.vendedor_rotulo, x.issue_date,
+      x.item_id, x.description, x.nome_item, 0::bigint AS quantidade_milli, -t.cents AS valor_cents
+    FROM (${posLines(sql`TRUE`)}) AS x JOIN (${posItemTaxes(scope)}) AS t ON t.sale_id = x.id AND t.product_id = x.item_id::text
+   ORDER BY x.id, t.product_id, x.created_at, x.item`);
+  return sql`${sales} UNION ALL ${whole} UNION ALL ${shared} UNION ALL ${taxes}`;
 }
 
 export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
@@ -179,7 +186,7 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
   limitations: Object.freeze<string[]>([
     'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia em que a venda chegou ao servidor); cancelada, orçamento e pedido não entram.',
     'A venda do PDV conta UMA vez, pelo caixa; a cópia dela em Vendas fica fora (a mesma regra do relatório de vendas por canal).',
-    'Faturamento após descontos: as devoluções NÃO estão descontadas. Para ver o faturamento já sem as devoluções, use o relatório Vendas por canal da biblioteca.',
+    'Faturamento após descontos: as devoluções NÃO estão descontadas; CBS, IBS, IPI e ICMS-ST cobrados do cliente já ficam de fora. Para ver o faturamento já sem as devoluções, use o relatório Vendas por canal da biblioteca.',
     'Valor do item já com os descontos (no caixa, com o desconto da venda rateado pelo maior resto), sem frete nem outros custos: o total por canal da biblioteca inclui o frete de Vendas.',
     'Canal PDV só para quem vê o caixa; "só os seus" do caixa = os turnos que você abriu; unidade do caixa: só sem unidade e as suas (o dono vê todas).',
     'Vendas de Vendas não têm unidade de negócio: somam a empresa inteira (ou só as vendas de quem vê, no perfil "só os seus").',

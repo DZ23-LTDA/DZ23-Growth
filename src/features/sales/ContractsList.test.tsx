@@ -82,6 +82,23 @@ describe("ContractsList (F2-G5)", () => {
     expect(callsTo(server, "POST", /\/edit$/u)[0]?.body).toEqual({ percentBp: 350, version: makeContract().version, adjustmentVersion: PROPOSTO.version });
   });
 
+  it("contrato com imposto por fora: a próxima cobrança mostra preço, imposto e o total que o cliente paga (R27-D1)", async () => {
+    server.contracts = [{ ...makeContract(), nextCharge: { competence: "2027-01", agreedCents: 25_000, taxesOnTopCents: 2_153, totalCents: 27_153, fiscalBlock: null } }];
+    renderList("contrato-1");
+    const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · R\$\s271,53/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/Preço combinado R\$\s250,00 \+ impostos por fora R\$\s21,53/u)).toBeInTheDocument();
+    expect(await within(panel).findByText("Valores sem os impostos por fora, que entram em cada cobrança.")).toBeInTheDocument();
+  });
+
+  it("sem dado para calcular o imposto, a próxima cobrança diz o que falta e não promete total (R27-D1)", async () => {
+    server.contracts = [{ ...makeContract(), nextCharge: { competence: "2027-01", agreedCents: 25_000, taxesOnTopCents: null, totalCents: null, fiscalBlock: { reasons: [{ code: "X", message: "Falta o tipo de comprador do cliente." }] } } }];
+    renderList("contrato-1");
+    const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027\. O total ainda não pode ser calculado\./u)).toBeInTheDocument();
+    expect(within(panel).getByText("Falta o tipo de comprador do cliente.")).toBeInTheDocument();
+  });
+
   describe("tela velha (FIX-REV-D): o 409 não perde o que a pessoa digitou", () => {
     const EDIT = "POST /api/sales/contracts/contrato-1/adjustments/aj-1/edit";
     const REJECT = "POST /api/sales/contracts/contrato-1/adjustments/aj-1/reject";

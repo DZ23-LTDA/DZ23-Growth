@@ -45,16 +45,26 @@ export const reversalDate = (input: ReversalDateInput): string => reversalPostin
  * R-DIN-06 e R-DIN-07: a data em que sai um valor que nunca foi pago (parcela cancelada, nota de venda cancelada). O financeiro e o evento
  * contábil usam ESTA função, para o mesmo número estar no mesmo mês nos dois. Não validada por contador (PEND-255); trocar é mudar
  * `CANCELLATION_DATE_RULE`:
- * - `mes_proprio_se_aberto` (vale hoje): com o mês do original aberto, corrige o próprio mês; fechado, entra no dia aberto;
+ * - `mes_proprio_se_aberto` (vale hoje). A parcela olha só o próprio mês: aberto, sai nele; fechado, sai hoje. A nota e a retenção olham também
+ *   o mês do título da venda (`titleDates`):
+ *     venda aberta,  nota aberta  → cada uma sai no próprio mês;
+ *     venda aberta,  nota fechada → tudo na data do título (com vários títulos, a mais nova);
+ *     venda fechada, nota aberta  → tudo hoje;
+ *     venda fechada, nota fechada → tudo hoje.
+ *   "Hoje" é o dia do cancelamento ou, se ele também está fechado, o primeiro dia aberto; nunca antes do original;
  * - `dia_em_que_acontece`: sempre no dia em que se cancela, como o estorno de uma baixa.
  */
 export const CANCELLATION_DATE_RULES = ['mes_proprio_se_aberto', 'dia_em_que_acontece'] as const;
 export type CancellationDateRule = (typeof CANCELLATION_DATE_RULES)[number];
 export const CANCELLATION_DATE_RULE: CancellationDateRule = 'mes_proprio_se_aberto';
 
-export function cancellationDate(input: { originalDate: string; today: string; closedThrough: string | null; rule?: CancellationDateRule }): string {
-  const closed = input.closedThrough !== null && input.originalDate <= input.closedThrough;
-  if ((input.rule ?? CANCELLATION_DATE_RULE) === 'mes_proprio_se_aberto' && !closed) return input.originalDate;
+export function cancellationDate(input: { originalDate: string; titleDates?: readonly string[]; today: string; closedThrough: string | null; rule?: CancellationDateRule }): string {
+  const isClosed = (day: string) => input.closedThrough !== null && day <= input.closedThrough;
+  const titleDates = input.titleDates ?? [];
+  if ((input.rule ?? CANCELLATION_DATE_RULE) === 'mes_proprio_se_aberto' && !titleDates.some(isClosed)) {
+    if (!isClosed(input.originalDate)) return input.originalDate;
+    if (titleDates.length > 0) return [...titleDates].sort().at(-1)!;
+  }
   const day = openDay(input.today, input.closedThrough);
   return day > input.originalDate ? day : input.originalDate;
 }

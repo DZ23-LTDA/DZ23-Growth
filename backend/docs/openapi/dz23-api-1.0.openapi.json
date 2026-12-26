@@ -29211,6 +29211,21 @@
                     ],
                     "description": "Motivo de não ter NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência."
                   },
+                  "buyerType": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "particular",
+                      "uniao",
+                      "estado",
+                      "distrito_federal",
+                      "municipio",
+                      "consorcio_publico",
+                      "comite_gestor",
+                      null
+                    ],
+                    "description": "Tipo de comprador (só pessoa jurídica): particular ou o ente público. null = não respondido. Da Reforma em diante, vender para órgão público é recusado enquanto o DZ23 não calcula a redução."
+                  },
                   "taxpayerIndicator": {
                     "type": "string",
                     "enum": [
@@ -30186,6 +30201,21 @@
                       null
                     ],
                     "description": "Motivo de não ter NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência."
+                  },
+                  "buyerType": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "particular",
+                      "uniao",
+                      "estado",
+                      "distrito_federal",
+                      "municipio",
+                      "consorcio_publico",
+                      "comite_gestor",
+                      null
+                    ],
+                    "description": "Tipo de comprador (só pessoa jurídica): particular ou o ente público. null = não respondido. Da Reforma em diante, vender para órgão público é recusado enquanto o DZ23 não calcula a redução."
                   },
                   "taxpayerIndicator": {
                     "type": "string",
@@ -38146,7 +38176,7 @@
         "tags": [
           "Pricing"
         ],
-        "description": "Resposta { maxDiscountBp, defaultValidityDays, defaultInstallments, defaultIntervalDays, quoteFooter?, nextNumbers: { orcamento, pedido, venda, contrato } }. Exige configurações: editar.",
+        "description": "Resposta { maxDiscountBp, defaultValidityDays, defaultInstallments, defaultIntervalDays, quoteFooter?, priceTaxMode, commissionTaxBase, nextNumbers: { orcamento, pedido, venda, contrato } }. Exige configurações: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -38413,7 +38443,7 @@
         "tags": [
           "Pricing"
         ],
-        "description": "Corpo { maxDiscountBp? (0 a 10 000), defaultValidityDays? (1 a 3 650), defaultInstallments? (1 a 120), defaultIntervalDays? (0 a 365), quoteFooter? (null limpa), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. Exige configurações: editar.",
+        "description": "Corpo { maxDiscountBp? (0 a 10 000), defaultValidityDays? (1 a 3 650), defaultInstallments? (1 a 120), defaultIntervalDays? (0 a 365), quoteFooter? (null limpa), priceTaxMode? (inclui = o preço cadastrado já tem CBS e IBS; sem = eles somam na cobrança), commissionTaxBase? (combinado | sem_cbs_ibs), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. priceTaxMode sem, enquanto não estiver liberado para o regime da empresa → 409 SALES_PRICE_MODE_LOCKED com o motivo; venda, orçamento e contrato que já existem não mudam. Exige configurações: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -38883,7 +38913,276 @@
         "tags": [
           "Pricing"
         ],
-        "description": "Resposta { rules: { maxDiscountBp, defaultValidityDays, quoteFooter? } }. Não traz a numeração nem as outras configurações. Exige vendas: ver.",
+        "description": "Resposta { rules: { maxDiscountBp, defaultValidityDays, quoteFooter?, priceTaxMode? } }; priceTaxMode só vem (\"sem\") quando o preço é cadastrado sem CBS e IBS. Não traz a numeração nem as outras configurações. Exige vendas: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (campo fora do formato, campo desconhecido, nada para alterar ou preço de tabela sem a versão lida)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (campo fora do formato, campo desconhecido, nada para alterar ou preço de tabela sem a versão lida)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "PRICING_PATCH_EMPTY",
+                            "PRICE_LIST_VERSION_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Registro não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Registro não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PRICE_LIST_NOT_FOUND",
+                            "SALESPERSON_NOT_FOUND",
+                            "COMMISSION_RULE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sales/settings/price-tax": {
+      "get": {
+        "summary": "O preço cadastrado já tem CBS e IBS? O que muda com cada resposta",
+        "tags": [
+          "Pricing"
+        ],
+        "description": "Resposta { applies, onTop: { available, reason }, example: { priceCents, icmsPercent, includedTaxesCents, includedNetCents, onTopPayableCents } | null, unchanged: { openQuotes, contracts, priceLists } }, em centavos. applies = false: nada muda para o regime da empresa. Só leitura; a escolha é gravada em PUT /api/sales/settings (priceTaxMode). Exige configurações: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -41047,11 +41346,11 @@
             }
           },
           "422": {
-            "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+            "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+                  "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41093,7 +41392,9 @@
                             "SALES_TOO_MANY_ITEMS",
                             "IDEMPOTENCY_KEY_REUSED",
                             "SALE_OWNER_CHANGE_NOT_ALLOWED",
-                            "SALES_TAX_UNKNOWN"
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -41862,11 +42163,11 @@
             }
           },
           "422": {
-            "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+            "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+                  "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41908,7 +42209,9 @@
                             "SALES_TOO_MANY_ITEMS",
                             "IDEMPOTENCY_KEY_REUSED",
                             "SALE_OWNER_CHANGE_NOT_ALLOWED",
-                            "SALES_TAX_UNKNOWN"
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -42373,11 +42676,11 @@
             }
           },
           "422": {
-            "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+            "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+                  "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42419,7 +42722,9 @@
                             "SALES_TOO_MANY_ITEMS",
                             "IDEMPOTENCY_KEY_REUSED",
                             "SALE_OWNER_CHANGE_NOT_ALLOWED",
-                            "SALES_TAX_UNKNOWN"
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -42876,11 +43181,11 @@
             }
           },
           "422": {
-            "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+            "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+                  "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42922,7 +43227,9 @@
                             "SALES_TOO_MANY_ITEMS",
                             "IDEMPOTENCY_KEY_REUSED",
                             "SALE_OWNER_CHANGE_NOT_ALLOWED",
-                            "SALES_TAX_UNKNOWN"
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -44166,11 +44473,11 @@
             }
           },
           "422": {
-            "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+            "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
+                  "description": "Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44212,7 +44519,9 @@
                             "SALES_TOO_MANY_ITEMS",
                             "IDEMPOTENCY_KEY_REUSED",
                             "SALE_OWNER_CHANGE_NOT_ALLOWED",
-                            "SALES_TAX_UNKNOWN"
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -44857,6 +45166,248 @@
                           "type": "string",
                           "enum": [
                             "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sales/late-charges": {
+      "get": {
+        "summary": "Juros e multas recebidos em vendas com CBS e IBS (para o contador; só leitura)",
+        "tags": [
+          "sales"
+        ],
+        "description": "Acréscimo sujeito a CBS e IBS, sem nota de débito emitida. Em centavos, pelo dia do recebimento; estorno aparece negativo. count e totalCents são do período inteiro; 100 linhas por vez: com next, peça de novo com offset=next. Exige relatórios: ver e contas a receber: ver, da empresa inteira.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "description": "Primeiro dia"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "description": "Último dia"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "description": "next da página anterior"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "items, count, totalCents e next",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "items, count, totalCents e next",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
                           ]
                         },
                         "message": {
@@ -50983,7 +51534,7 @@
         "tags": [
           "sales"
         ],
-        "description": "Só vendas confirmadas do período (data de emissão; sem período, o mês corrente até hoje). totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents; groups: { key, label, count, netCents } por dia, mês, vendedor, cliente ou item (item: linha − desconto rateado, sem frete); reconciliation: { salesNetCents, receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). Exige sales.view; \"só os seus\" soma só as vendas do dono. Recebíveis só com finance_receivables.view livre; senão null e restricted: true.",
+        "description": "Só vendas confirmadas do período (data de emissão; sem período, o mês corrente até hoje). totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents e, só quando houve imposto cobrado por fora do preço, taxesOnTopCents (não entra na venda); groups: { key, label, count, netCents } por dia, mês, vendedor, cliente ou item (item: linha − desconto rateado, sem frete); reconciliation: { salesNetCents (líquido + imposto por fora), receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). Exige sales.view; \"só os seus\" soma só as vendas do dono. Recebíveis só com finance_receivables.view livre; senão null e restricted: true.",
         "parameters": [
           {
             "schema": {
@@ -51292,7 +51843,7 @@
         "tags": [
           "sales"
         ],
-        "description": "Mesma consulta e mesmo acesso de /api/sales/reports/summary. Só vendas confirmadas do período (data de emissão; sem período, o mês corrente até hoje). totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents; groups: { key, label, count, netCents } por dia, mês, vendedor, cliente ou item (item: linha − desconto rateado, sem frete); reconciliation: { salesNetCents, receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). Exige sales.view; \"só os seus\" soma só as vendas do dono. Recebíveis só com finance_receivables.view livre; senão null e restricted: true.",
+        "description": "Mesma consulta e mesmo acesso de /api/sales/reports/summary. Só vendas confirmadas do período (data de emissão; sem período, o mês corrente até hoje). totals: count, grossCents (líquido + desconto), discountCents, netCents, averageTicketCents, receivableOpenCents, receivedCents e, só quando houve imposto cobrado por fora do preço, taxesOnTopCents (não entra na venda); groups: { key, label, count, netCents } por dia, mês, vendedor, cliente ou item (item: linha − desconto rateado, sem frete); reconciliation: { salesNetCents (líquido + imposto por fora), receivablesCents, differenceCents } (deve ser 0; diferente de 0 é alerta). Exige sales.view; \"só os seus\" soma só as vendas do dono. Recebíveis só com finance_receivables.view livre; senão null e restricted: true.",
         "parameters": [
           {
             "schema": {
@@ -54103,6 +54654,10 @@
                     "additionalProperties": true,
                     "description": "{ mode: indice, index: ipca | igpm | inpc, month } | { mode: percentual_fixo, percentBp, month } | null (sem reajuste). Aplica no mês de aniversário a partir do 2º ano."
                   },
+                  "priceTaxMode": {
+                    "type": "string",
+                    "description": "inclui: o preço já tem CBS e IBS. sem: eles somam na cobrança. Sem o campo, o modo da empresa (só no POST). Muda só as cobranças ainda não geradas."
+                  },
                   "financeCategoryId": {
                     "type": "string",
                     "nullable": true
@@ -54526,11 +55081,11 @@
         ],
         "responses": {
           "200": {
-            "description": "O contrato com amountCents, billings (competência, vencimento, valor, venda) e next ({ dueDate, competence, amountCents, projected } ou null)",
+            "description": "O contrato com amountCents, billings (competência, vencimento, valor, venda) , next ({ dueDate, competence, amountCents, projected } ou null) e, quando a cobrança não é o preço combinado ou a nota não vai sair, nextCharge ({ competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }; nulos = ainda não dá para calcular)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O contrato com amountCents, billings (competência, vencimento, valor, venda) e next ({ dueDate, competence, amountCents, projected } ou null)",
+                  "description": "O contrato com amountCents, billings (competência, vencimento, valor, venda) , next ({ dueDate, competence, amountCents, projected } ou null) e, quando a cobrança não é o preço combinado ou a nota não vai sair, nextCharge ({ competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }; nulos = ainda não dá para calcular)",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -54726,7 +55281,11 @@
                 "properties": {
                   "version": {
                     "type": "string",
-                    "description": "A versão que você leu (campo version do contrato). Se o contrato mudou desde então: 409 CONTRACT_CHANGED. Obrigatória com items ou discount."
+                    "description": "A versão que você leu (campo version do contrato). Se o contrato mudou desde então: 409 CONTRACT_CHANGED. Obrigatória com items, discount ou priceTaxMode."
+                  },
+                  "expectedTotalCents": {
+                    "type": "integer",
+                    "description": "O total por cobrança, em centavos, que a pessoa conferiu. Com imposto por fora, sem ele ou diferente do calculado: 409 CONTRACT_TOTAL_CHANGED com { competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }."
                   },
                   "idempotencyKey": {
                     "type": "string",
@@ -54764,6 +55323,10 @@
                     "nullable": true,
                     "additionalProperties": true,
                     "description": "{ mode: indice, index: ipca | igpm | inpc, month } | { mode: percentual_fixo, percentBp, month } | null (sem reajuste). Aplica no mês de aniversário a partir do 2º ano."
+                  },
+                  "priceTaxMode": {
+                    "type": "string",
+                    "description": "inclui: o preço já tem CBS e IBS. sem: eles somam na cobrança. Sem o campo, o modo da empresa (só no POST). Muda só as cobranças ainda não geradas."
                   },
                   "financeCategoryId": {
                     "type": "string",
@@ -55568,7 +56131,7 @@
         "tags": [
           "sales"
         ],
-        "description": "Confere pessoa (cliente ativo), itens ativos, vendedor, valor maior que zero, dia de vencimento (422 CONTRACT_DAY_REQUIRED) e que o fim deixa ao menos uma cobrança. Grava a primeira data de cobrança.",
+        "description": "Confere pessoa (cliente ativo), itens ativos, vendedor, valor maior que zero, dia de vencimento (422 CONTRACT_DAY_REQUIRED) e que o fim deixa ao menos uma cobrança. Grava a primeira data de cobrança. Preço sem imposto: exige expectedTotalCents igual ao total por cobrança.",
         "requestBody": {
           "required": true,
           "content": {
@@ -55581,6 +56144,10 @@
                   "version": {
                     "type": "string",
                     "description": "A versão que você leu (campo version do contrato). Se o contrato mudou desde então: 409 CONTRACT_CHANGED."
+                  },
+                  "expectedTotalCents": {
+                    "type": "integer",
+                    "description": "O total por cobrança, em centavos, que a pessoa conferiu. Com imposto por fora, sem ele ou diferente do calculado: 409 CONTRACT_TOTAL_CHANGED com { competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }."
                   }
                 }
               }
@@ -120425,6 +120992,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
@@ -121733,6 +122302,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
@@ -122214,6 +122785,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
@@ -122688,6 +123261,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -123113,6 +123688,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -123810,6 +124387,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -124243,6 +124822,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -124940,6 +125521,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -125365,6 +125948,8 @@
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_OPERATION_RULE_NOT_FOUND",
@@ -144633,6 +145218,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -145107,6 +145694,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -145581,6 +146170,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -146055,6 +146646,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -146529,6 +147122,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -147003,6 +147598,8 @@
                             "FISCAL_TRANSITION_FORBIDDEN",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_RELEASE_BLOCKED",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
                         },
@@ -211480,7 +212077,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Corpo { idempotencyKey (16–128), terminalId, initialAmountCents, operator }. Exige caixa: criar. Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN.",
+        "description": "Corpo { idempotencyKey (16–128), terminalId, initialAmountCents, operator, acknowledgeFiscalBlock? }. Exige caixa: criar. Terminal com turno aberto ou em fechamento → 409 POS_SHIFT_ALREADY_OPEN. Notas do caixa travadas → 409 POS_SHIFT_FISCAL_NOT_READY com os motivos e o readinessHash; repita com acknowledgeFiscalBlock { readinessHash } para abrir ciente.",
         "security": [
           {
             "bearerAuth": []
@@ -211774,6 +212371,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -212227,6 +212825,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -212576,6 +213175,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -212925,6 +213525,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -213274,6 +213875,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -213635,6 +214237,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -214111,6 +214714,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -214587,6 +215191,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -215063,6 +215668,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -215539,6 +216145,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -216015,6 +216622,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -216491,6 +217099,7 @@
                           "enum": [
                             "POS_TERMINAL_INACTIVE",
                             "POS_SHIFT_ALREADY_OPEN",
+                            "POS_SHIFT_FISCAL_NOT_READY",
                             "POS_SHIFT_CLOSING",
                             "POS_SHIFT_CLOSED",
                             "POS_SHIFT_REQUIRED",
@@ -219146,7 +219755,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Corpo { terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents }], discountCents }. Exige caixa: criar. Nada é gravado.",
+        "description": "Corpo { terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents }], discountCents, clientId? }. Com clientId, confere também se dá para vender a esse cliente. Exige caixa: criar. Nada é gravado.",
         "security": [
           {
             "bearerAuth": []
@@ -219507,6 +220116,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -219926,6 +220536,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -220387,6 +220998,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -220805,6 +221417,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -221223,6 +221836,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -221641,6 +222255,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -222071,6 +222686,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -222545,6 +223161,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -222975,6 +223592,7 @@
                             "POS_CHANGE_INVALID",
                             "POS_DISCOUNT_INVALID",
                             "POS_TEF_TRANSACTION_REQUIRED",
+                            "POS_PUBLIC_BUYER",
                             "POS_PRODUCT_NOT_FOUND",
                             "POS_SALE_CANCEL_REASON_REQUIRED",
                             "INVENTORY_LOT_NOT_FOUND",
@@ -248709,7 +249327,7 @@
         "tags": [
           "Ordens de serviço"
         ],
-        "description": "Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.",
+        "description": "Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID. Quando a nota tem valor diferente do preço ou não vai sair, vêm também agreedCents, taxesOnTopCents, taxes e fiscalBlock ({ readinessHash, reasons } ou null), e totalCents é o que o cliente paga; totalPending: true = o total ainda depende da natureza da peça ou de um cadastro. Preço sem imposto que não dá para calcular → 422 SALES_TAX_UNKNOWN.",
         "security": [
           {
             "bearerAuth": []
@@ -248967,11 +249585,11 @@
             }
           },
           "409": {
-            "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito",
+            "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido, limite de crédito ou nota que não vai sair sem a ciência de quem fatura",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito",
+                  "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido, limite de crédito ou nota que não vai sair sem a ciência de quem fatura",
                   "type": "object",
                   "required": [
                     "success",
@@ -249025,11 +249643,11 @@
             }
           },
           "422": {
-            "description": "422: Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes",
+            "description": "422: Item sem catálogo, OS sem itens natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes",
+                  "description": "422: Item sem catálogo, OS sem itens natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante",
                   "type": "object",
                   "required": [
                     "success",
@@ -249058,7 +249676,10 @@
                           "enum": [
                             "SERVICE_ORDER_BILLING_EMPTY",
                             "SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT",
-                            "SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID"
+                            "SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID",
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED"
                           ]
                         },
                         "message": {
@@ -249101,7 +249722,7 @@
         "tags": [
           "Ordens de serviço"
         ],
-        "description": "Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed). Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID) }. Natureza da operação da peça ausente com mais de uma regra de NF-e → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED; fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.",
+        "description": "Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed). Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID), acknowledgeFiscalBlock? { readinessHash } }. Nota que não vai sair, sem a ciência (fiscalBlock.readinessHash da prévia) → 409 SALES_FISCAL_NOT_READY. Natureza da operação da peça ausente com mais de uma regra de NF-e → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED; fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.",
         "security": [
           {
             "bearerAuth": []
@@ -249372,11 +249993,11 @@
             }
           },
           "409": {
-            "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito",
+            "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido, limite de crédito ou nota que não vai sair sem a ciência de quem fatura",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito",
+                  "description": "409: OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido, limite de crédito ou nota que não vai sair sem a ciência de quem fatura",
                   "type": "object",
                   "required": [
                     "success",
@@ -249411,7 +250032,8 @@
                             "SERVICE_ORDER_CONCURRENT_UPDATE",
                             "SERVICE_ORDER_INVALID_TRANSITION",
                             "CREDIT_LIMIT_EXCEEDED",
-                            "SALES_SERVICE_ORDER_ALREADY_BILLED"
+                            "SALES_SERVICE_ORDER_ALREADY_BILLED",
+                            "SALES_FISCAL_NOT_READY"
                           ]
                         },
                         "message": {
@@ -249436,11 +250058,11 @@
             }
           },
           "422": {
-            "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
+            "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
+                  "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante",
                   "type": "object",
                   "required": [
                     "success",
@@ -249470,6 +250092,9 @@
                             "SERVICE_ORDER_BILLING_EMPTY",
                             "SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT",
                             "SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID",
+                            "SALES_TAX_UNKNOWN",
+                            "PUBLIC_BUYER_UNCONFIRMED",
+                            "PUBLIC_BUYER_UNSUPPORTED",
                             "SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED",
                             "SALES_PARTY_NOT_FOUND",
                             "SALES_PARTY_NOT_CUSTOMER",

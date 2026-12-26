@@ -247,8 +247,14 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
       <section aria-labelledby="valores-da-nota" className="space-y-3">
         <h2 id="valores-da-nota" className="text-lg font-semibold">Valores</h2>
         <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-sm tabular-nums">
-          <dt className="font-medium">Valor da nota</dt>
+          <dt className="font-medium">{note.totals.payableCents === undefined ? "Valor da nota" : "Valor sem CBS e IBS"}</dt>
           <dd className="text-right font-medium">{brl(note.totals.documentCents)}</dd>
+          {note.totals.payableCents === undefined ? null : (
+            <>
+              <dt className="font-medium">Total que o cliente paga</dt>
+              <dd className="text-right font-medium">{brl(note.totals.payableCents)}</dd>
+            </>
+          )}
           {note.totals.withheldCents > 0 ? (
             <>
               <dt className="text-muted-foreground">Retenções</dt>

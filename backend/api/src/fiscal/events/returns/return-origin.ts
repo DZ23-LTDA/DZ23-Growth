@@ -17,11 +17,13 @@
 import { allocateProportionally } from '../../../../../shared/src/money.js';
 import { generatesFinancialEffect } from '../../issuance/financial-effects.js';
 import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
+import { payableOf } from '../../price-composition/composition-input.js';
 import { identificationFor } from '../../origins/origin-identification.js';
 import { productionReleaseGates } from '../../release-gates/index.js';
 import { FiscalReturnError } from './return.types.js';
 import { assertWithinInvoiced, buildComplementaryDraft, buildReturnDraft, directionOfCfop } from './return-rules.js';
 
+import type { PriceTaxMode } from '../../../../../shared/src/price-tax.js';
 import type { FiscalDocumentComposer, FiscalOriginReader, FiscalOriginSnapshot, FiscalReturnEffectsPort } from '../../issuance/fiscal-document.types.js';
 import type { OriginDraftDependencies } from '../../origins/origin-composer.js';
 import type { Dz23Identification } from '../../providers/translation/dz23-document.js';
@@ -41,6 +43,7 @@ interface ReturnPayloadInfo {
   reason: string | null;
   /** ONB-T18: identificação da original congelada no pedido (`null` = pedido anterior: a tradução recusa com o motivo). */
   identity: ReturnIdentity | null;
+  priceMode?: PriceTaxMode;
 }
 
 /**
@@ -73,6 +76,7 @@ export function fiscalReturnOriginReader(backend: FiscalReturnBackend<unknown>, 
       const info: ReturnPayloadInfo = {
         accessKey: request.originalAccessKey, model: request.original.model === 'nfce' ? '65' : '55', counterpart: request.original.counterpart,
         reason: request.complement?.reason ?? null, identity: request.original.identity ?? null,
+        ...(request.original.priceMode ? { priceMode: request.original.priceMode } : {}),
       };
       return {
         kind: request.kind, id: request.id, ownerUserId: request.ownerUserId, factDate: request.factDate,
@@ -107,6 +111,7 @@ export function fiscalReturnComposer(base: FiscalDocumentComposer, establishment
       }
       return {
         ...composition,
+        ...(info.priceMode ? { priceMode: info.priceMode } : {}),
         document: {
           ...composition.document,
           ...(identificacao ? { identificacao } : {}),
@@ -134,10 +139,11 @@ export function withFiscalReturns<T extends { origins: FiscalOriginReader; compo
  */
 export function returnFinanceEffects(finance: FinanceReturnPort<unknown>): FiscalReturnEffectsPort {
   return {
-    async onReturnAuthorized(tx, scope, document) {
+    async onReturnAuthorized(tx, scope, document, taxes) {
       if (document.origin.kind !== 'devolucao' || document.referencedDocumentId === null || !generatesFinancialEffect(document.environment)) return;
       await finance.recordReturn(tx, scope, {
-        fiscalDocumentId: document.id, originalDocumentId: document.referencedDocumentId, amountCents: document.totals.documentCents, factDate: document.factDate,
+        fiscalDocumentId: document.id, originalDocumentId: document.referencedDocumentId, amountCents: payableOf(document.totals), factDate: document.factDate,
+        ...(taxes && taxes.cbsIbsCents + taxes.otherOnTopCents > 0 ? { taxes } : {}),
       });
     },
   };

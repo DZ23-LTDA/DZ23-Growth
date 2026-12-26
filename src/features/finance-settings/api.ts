@@ -313,6 +313,28 @@ export async function fixCancelledReturns(previewHash: string): Promise<{ notes:
   return unwrap<{ notes: number; totals: CancelledReturnTotals }>(await api.post("/api/finance/cancelled-returns/fix", { previewHash }, OPTIONS));
 }
 
+/** R27 (PEND-146): venda já confirmada cobrada sem o IPI e o ICMS-ST da nota. */
+export interface UncollectedTax {
+  saleId: string; number: number; issueDate: string; customerName: string;
+  chargedCents: number; noteCents: number; differenceCents: number; receivedCents: number; noteIssued: boolean;
+}
+export interface UncollectedTaxesPreview { items: UncollectedTax[]; totals: { sales: number; differenceCents: number }; next: string | null; previewHash: string }
+/** A página com o que cobrar e o `after` com que ela foi pedida (volta na cobrança). */
+export type UncollectedTaxesPage = UncollectedTaxesPreview & { after: string | null };
+
+/** O servidor confere 50 vendas por vez; página sem diferença segue para a próxima. */
+export async function findUncollectedTaxes(from: string | null): Promise<UncollectedTaxesPage> {
+  let after = from;
+  for (;;) {
+    const page = unwrap<UncollectedTaxesPreview>(await api.get(`/api/sales/uncollected-taxes${after ? `?after=${enc(after)}` : ""}`, OPTIONS));
+    if (page.items.length > 0 || page.next === null) return { ...page, after };
+    after = page.next;
+  }
+}
+export async function chargeUncollectedTaxes(body: { previewHash: string; after: string | null; saleIds: string[]; dueDate: string }): Promise<{ sales: number; differenceCents: number }> {
+  return unwrap<{ sales: number; differenceCents: number }>(await api.post("/api/sales/uncollected-taxes/charge", body, OPTIONS));
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Relatório do financeiro antigo (C3)
  * ---------------------------------------------------------------------------------------------- */

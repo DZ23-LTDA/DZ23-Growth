@@ -133,6 +133,8 @@ export const returnCalculationDraftSchema = fiscalCalculationDraftSchema.extend(
       lines: z.array(z.object({ taxKind: z.enum(['icms', 'icms_difal', 'fcp', 'pis', 'cofins']), baseCents: CENTS, ratePpm: PPM, amountCents: CENTS, informative: z.boolean(),
         detail: z.object({ baseReductionPpm: PPM.optional(), interstateRatePpm: PPM.optional() }).strict().optional() }).strict()).max(5),
     }).strict().nullable().optional(),
+    /** R27-B6: as partes da linha da nota original que saiu com o preço composto (já sem CBS e IBS), na proporção devolvida. */
+    composedPrice: z.object({ productCents: CENTS, discountCents: CENTS, freightCents: CENTS, insuranceCents: CENTS, otherCents: CENTS, adjusted: z.tuple([]) }).strict().optional(),
   })).min(1).max(990),
 });
 
@@ -447,8 +449,8 @@ export class FiscalPreviewService {
         ...(draft.header.serviceCityIbge !== undefined ? { serviceCityIbge: draft.header.serviceCityIbge } : {}),
         ...(draft.header.withholding ? { withholding: draft.header.withholding } : {}),
       },
-      items: draft.items.map(({ selectiveTaxTrigger: _trigger, originalIbsCbs, originalTaxes, ...item }) => ({
-        ...item, ...(originalIbsCbs === undefined ? {} : { originalIbsCbs: originalIbsCbs as OriginalIbsCbs | null }),
+      items: draft.items.map(({ selectiveTaxTrigger: _trigger, originalIbsCbs, originalTaxes, composedPrice, ...item }) => ({
+        ...item, ...(composedPrice ? { composedPrice } : {}), ...(originalIbsCbs === undefined ? {} : { originalIbsCbs: originalIbsCbs as OriginalIbsCbs | null }),
         ...(originalTaxes === undefined ? {} : { originalTaxes: originalTaxes as OriginalTaxes | null }) })),
     };
     const triggers = Object.fromEntries(draft.items.map((item) => [item.itemId, item.selectiveTaxTrigger]));

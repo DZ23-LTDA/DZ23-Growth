@@ -42,7 +42,7 @@ import type { FiscalScope } from '../issuance/fiscal-document.types.js';
  * identificação que o emissor exige no destinatário (`origin-identification.ts`).
  */
 export type OriginParty = Pick<Party, 'id' | 'kind' | 'name' | 'document' | 'stateRegistration' | 'taxpayerIndicator'>
-  & Partial<Pick<Party, 'municipalRegistration' | 'email' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'>> & {
+  & Partial<Pick<Party, 'municipalRegistration' | 'email' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason' | 'buyerType'>> & {
     addresses: Array<Pick<PartyAddress, 'kind' | 'state' | 'cityIbge'> & Partial<Pick<PartyAddress, 'street' | 'number' | 'complement' | 'district'
       | 'postalCode' | 'city' | 'country' | 'countryBacen'>> & {
       /** F4 (ONB-T16): nome do país na tabela `pais_bacen` vigente (xPais da NF-e), lido junto do endereço. */
@@ -113,6 +113,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         id: parties.id, kind: parties.kind, name: parties.name, documentKind: parties.documentKind, documentValue: parties.documentValue,
         stateRegistration: parties.stateRegistration, taxpayerIndicator: parties.taxpayerIndicator, municipalRegistration: parties.municipalRegistration,
         email: parties.email, foreignTaxId: parties.foreignTaxId, foreignTaxIdAbsenceReason: parties.foreignTaxIdAbsenceReason,
+        buyerType: parties.buyerType,
       }).from(parties)
         .where(and(eq(parties.tenantId, scope.tenantId), eq(parties.companyId, scope.companyId), eq(parties.id, id), isNull(parties.deletedAt),
           isNull(parties.anonymizedAt)));
@@ -141,6 +142,7 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
         ...(row.email ? { email: row.email } : {}),
         ...(row.foreignTaxId ? { foreignTaxId: row.foreignTaxId } : {}),
         ...(row.foreignTaxIdAbsenceReason ? { foreignTaxIdAbsenceReason: row.foreignTaxIdAbsenceReason } : {}),
+        ...(row.buyerType ? { buyerType: row.buyerType } : {}),
         taxpayerIndicator: row.taxpayerIndicator,
         addresses: addresses.map((address) => ({
           kind: address.kind, country: address.country, ...(address.state ? { state: address.state } : {}), ...(address.cityIbge ? { cityIbge: address.cityIbge } : {}),

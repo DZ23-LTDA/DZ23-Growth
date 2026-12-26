@@ -215,6 +215,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const plan = useMemo(() => planInstallments(values, totals.totals.totalCents), [values, totals.totals.totalCents]);
   const preview = useMemo(() => (recurring ? recurrencePreview(values, 12) : []), [values, recurring]);
   const maxDiscountBp = settings.data?.maxDiscountBp ?? 10_000;
+  const priceWithoutTaxes = settings.data?.priceTaxMode === "sem";
   const defaultValidityDays = settings.data?.defaultValidityDays ?? 30;
 
   const canKind = useCallback((option: SalesFormKind) => (option === "recorrente" ? can("contracts", "create") : can("sales", "create")), [can]);
@@ -446,9 +447,13 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         }
         if (dated.recurrence.activateNow && contract.status !== "ativo") {
           try {
-            contract = await activateContract.mutateAsync({ id: contract.id, version: contract.version });
+            contract = await activateContract.mutateAsync({ id: contract.id, version: contract.version, ...(approval.expectedTotalCents === undefined ? {} : { expectedTotalCents: approval.expectedTotalCents }) });
           } catch (error) {
             const info = salesErrorInfo(error);
+            if (info.confirm) {
+              setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho. ${info.message}`, confirm: info.confirm });
+              return;
+            }
             // O contrato mudou desde que foi criado aqui: mostrar como está e só ativar se a pessoa salvar de novo.
             const current = info.serverCode === "CONTRACT_CHANGED" ? await reloadContract.contract(contract.id).catch(() => null) : null;
             if (current?.status === "ativo") {
@@ -521,6 +526,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     return null;
   };
 
+  const beforeTaxes = priceWithoutTaxes && !totals.totals.taxesOnTopCents;
   const discountOverLimit = maxDiscountBp < 10_000 && totals.discountBp > maxDiscountBp;
   const validityHint = kind === "orcamento" && !values.validUntil
     ? `Em branco: vale ${defaultValidityDays} dias (até ${dateBr(addDaysIso(values.issueDate, defaultValidityDays))}).`
@@ -740,7 +746,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               </>
             ) : null}
           </div>
-          <DocumentTotals totals={totals.totals} recurring={recurring} />
+          <DocumentTotals totals={totals.totals} recurring={recurring} beforeTaxes={beforeTaxes} />
         </FormSection>
 
         {recurring ? (
@@ -749,6 +755,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               value={values.recurrence}
               errors={errors}
               preview={preview}
+              beforeTaxes={beforeTaxes}
               onChange={(next) => {
                 setValues((current) => ({ ...current, recurrence: { ...current.recurrence, ...next } }));
                 clearError(...Object.keys(next).map((field) => `recurrence.${field}`));
@@ -804,7 +811,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
 
         <div className="flex select-none flex-col-reverse gap-2 border-t border-border pt-4 sm:sticky sm:bottom-0 sm:z-10 sm:-mx-4 sm:flex-row sm:items-center sm:justify-end sm:bg-background/95 sm:px-4 sm:py-3 sm:backdrop-blur">
           <p className="text-sm sm:mr-auto">
-            {recurring ? "Cada cobrança: " : "Total: "}
+            {recurring ? "Cada cobrança" : "Total"}{beforeTaxes ? " sem os impostos: " : ": "}
             <span className="font-semibold tabular-nums">{brl(totals.totals.totalCents)}</span>
           </p>
           <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar</Button>

@@ -89,6 +89,7 @@ const METRICS: Readonly<Record<string, MetricFallback>> = {
   saude_cliente_pontuacao: { label: "Saúde do cliente (pontuação de 0 a 100)", unit: "contagem", estimate: true },
   vendas_itens_faturamento: { label: "Faturamento após descontos", unit: "centavos" },
   vendas_itens_quantidade: { label: "Quantidade vendida dos itens", unit: "milesimos" },
+  total_cobrado: { label: "Total cobrado nas vendas", unit: "centavos" },
   titulos_valor: { label: "Valor das parcelas", unit: "centavos" },
   titulos_em_aberto: { label: "Em aberto das parcelas", unit: "centavos" },
   titulos_quantidade: { label: "Quantidade de parcelas", unit: "contagem" },

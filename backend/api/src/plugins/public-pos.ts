@@ -1,3 +1,5 @@
+import { PosFinanceLedgerService } from '../finance/pos-finance-ledger.service.js';
+import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { PosRepository } from '../pos/index.js';
 import { createPostgresPosQuotesFacade } from '../pos/pos-quotes.facade.js';
 import { createPostgresPosSalesBridge } from '../pos/pos-sales.bridge.js';
@@ -30,9 +32,11 @@ import {
   handleVerifyOperator,
   handleCreateAudit,
 } from '../routes/pos/index.js';
+import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
+import type { DatabaseTransaction } from '../database/index.js';
 import type { PosQuotesFacade } from '../pos/pos-quotes.facade.js';
 import type { PosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { unitScopedPolicy, unitScopedRouteOptions } from './public-workspace-records.js';
@@ -60,8 +64,13 @@ export async function registerPublicPosRoutes(
   config: ConfigService,
   dependencies: PosPluginDependencies = {},
 ): Promise<void> {
+  const clock = { now: () => new Date() };
   app.decorate('pos', new PosRepository(app.database));
-  app.decorate('posSales', dependencies.sales ?? createPostgresPosSalesBridge(app.database));
+  app.decorate('posSales', dependencies.sales ?? createPostgresPosSalesBridge(app.database, {
+    // R27: a conta única do preço, a mesma da tela de Vendas, e o acerto dos títulos quando ela só ficou pronta depois.
+    price: postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock),
+    finance: new PosFinanceLedgerService<DatabaseTransaction>(),
+  }));
   app.decorate('posQuotes', dependencies.quotes ?? (createPostgresPosQuotesFacade(app.database) as unknown as PosQuotesFacade<unknown>));
   app.decorate('inventoryStock', new InventoryStockService(app.database));
 

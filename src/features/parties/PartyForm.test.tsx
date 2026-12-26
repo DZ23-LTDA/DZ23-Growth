@@ -85,6 +85,58 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     expect(screen.getByLabelText("CEP")).toHaveValue("01001-000");
   });
 
+  it("R27 (P9): pelo CNPJ de uma prefeitura, o tipo de comprador vem da natureza jurídica e vai na gravação", async () => {
+    const user = userEvent.setup();
+    lookups.cnpj.mockResolvedValue({ cnpj: "11222333000181", razaoSocial: "Município SINTETICO", naturezaJuridica: "Município", uf: "SP", provider: "dz23" });
+    mockedApi.post.mockResolvedValue(ok(makeParty({ kind: "pj" })));
+    renderForm();
+    await user.click(screen.getByRole("radio", { name: "Empresa" }));
+    await preencher(user, screen.getByLabelText("CNPJ"), CNPJ_VALIDO);
+    await user.click(screen.getByRole("button", { name: "Buscar dados pelo CNPJ" }));
+    await waitFor(() => expect(screen.getByLabelText("Tipo de comprador")).toHaveValue("municipio"));
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalled());
+    expect(mockedApi.post.mock.calls[0]![1]).toMatchObject({ kind: "pj", buyerType: "municipio" });
+  });
+
+  it("R27 (P9): a busca por CNPJ nunca troca o tipo que a pessoa escolheu", async () => {
+    const user = userEvent.setup();
+    lookups.cnpj.mockResolvedValue({ cnpj: "11222333000181", razaoSocial: "Município SINTETICO", naturezaJuridica: "Município", uf: "SP", provider: "dz23" });
+    renderForm();
+    await user.click(screen.getByRole("radio", { name: "Empresa" }));
+    await user.selectOptions(screen.getByLabelText("Tipo de comprador"), "consorcio_publico");
+    await preencher(user, screen.getByLabelText("CNPJ"), CNPJ_VALIDO);
+    await user.click(screen.getByRole("button", { name: "Buscar dados pelo CNPJ" }));
+    await waitFor(() => expect(screen.getByLabelText("Nome")).toHaveValue("Município SINTETICO"));
+    expect(screen.getByLabelText("Tipo de comprador")).toHaveValue("consorcio_publico");
+  });
+
+  it("R27 (P9): nome que lembra órgão público pergunta o tipo; respondido, a pergunta sai. Pessoa física não tem o campo", async () => {
+    const user = userEvent.setup();
+    const { container } = renderForm();
+    expect(screen.queryByLabelText("Tipo de comprador")).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "Empresa" }));
+    const campo = screen.getByLabelText("Tipo de comprador");
+    expect(campo).not.toHaveAccessibleDescription(/órgão público\?/u);
+    await preencher(user, screen.getByLabelText("Nome"), "Prefeitura Municipal SINTETICO");
+    expect(screen.getByLabelText("Nome")).toHaveAccessibleDescription(/tipo de comprador/u);
+    expect(campo).toHaveAccessibleDescription(/É um órgão público\?.*2027/u);
+    await expectNoAxeViolations(container);
+    await user.selectOptions(campo, "particular");
+    expect(screen.getByLabelText("Nome")).not.toHaveAccessibleDescription(/tipo de comprador/u);
+    expect(campo).not.toHaveAccessibleDescription(/É um órgão público\?/u);
+  });
+
+  it("R27 (P9): a recusa do servidor no tipo de comprador aparece no campo, com o foco", async () => {
+    const user = userEvent.setup();
+    mockedApi.post.mockRejectedValue(apiError(400, "PARTY_INVALID", "Tipo de comprador inválido.", { field: "buyerType" }));
+    renderForm();
+    await user.click(screen.getByRole("radio", { name: "Empresa" }));
+    await preencher(user, screen.getByLabelText("Nome"), "Empresa SINTETICO Ltda");
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(screen.getByLabelText("Tipo de comprador")).toHaveFocus());
+    expect(screen.getByLabelText("Tipo de comprador")).toHaveAccessibleDescription(/Tipo de comprador inválido/u);
+  });
   it("409 de documento duplicado mostra \"Já existe\" e o link para abrir o cadastro", async () => {
     const user = userEvent.setup();
     mockedApi.post.mockRejectedValue(apiError(409, "PARTY_DOCUMENT_DUPLICATE", "Já existe um cadastro com este CNPJ. Abrir cadastro?", {

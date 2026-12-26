@@ -12,6 +12,7 @@
  * - Quantidade em texto decimal de até 4 casas; dinheiro em centavos inteiros.
  */
 
+import type { CollectedTaxes, PriceTaxMode } from '../../../../../shared/src/price-tax.js';
 import type { OriginalTaxes, OriginalTaxLine } from '../../tax-engine/calculation.types.js';
 import type { FiscalCalculationDraft } from '../../tax-engine/preview.service.js';
 import type { FiscalDocumentV2, FiscalScope } from '../../issuance/fiscal-document.types.js';
@@ -49,6 +50,8 @@ export interface ReturnOriginalItem {
   discountCents: number;
   /** Valor bruto faturado (preço × quantidade, NBR 5891). */
   grossCents: number;
+  /** R27-B6: a nota original saiu com o preço composto; são as partes da linha como foram nela. O cabeçalho da original fica zerado. */
+  composed?: { productCents: number; discountCents: number; freightCents: number; insuranceCents: number; otherCents: number };
   /**
    * R27-JAN: CBS e IBS do item na original. `null` = a original não traz base e alíquota que se possa copiar; ausente = pedido gravado
    * antes desta versão (tratado como `null`).
@@ -86,6 +89,8 @@ export interface MirroredPart {
 export type MirroredTaxes = Array<Pick<OriginalTaxLine, 'taxKind' | 'baseCents'>>;
 
 export interface ReturnOriginal {
+  /** R27-B6: como o preço da venda foi combinado (a trava de 2027 é por modo). Ausente: venda sem composição. */
+  priceMode?: PriceTaxMode;
   source: ReturnSource;
   /** Nota emitida pelo DZ23 (`fiscal_documents.id`); null na recebida. */
   documentId: string | null;
@@ -193,7 +198,7 @@ export interface FiscalReturnBackend<Tx = unknown> {
  * `deterministicUuid('dz23:fin-return:v1', [tenant, empresa, fiscalDocumentId])`.
  */
 export interface FinanceReturnPort<Tx = unknown> {
-  recordReturn(tx: Tx, scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string }):
+  recordReturn(tx: Tx, scope: FiscalScope, input: { fiscalDocumentId: string; originalDocumentId: string; amountCents: number; factDate: string; taxes?: CollectedTaxes }):
     Promise<{ outcome: 'abatimento' | 'credito_cliente' | 'misto' | 'sem_efeito'; replayed: boolean }>;
 }
 

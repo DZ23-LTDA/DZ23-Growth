@@ -49,6 +49,13 @@ export function reformOfSnapshot(item: SnapshotItem, discountCents: number, ccla
   };
 }
 
+/** As partes da linha que saiu com o preço composto (o desconto é o que falta para o líquido gravado na composição) e o que o cliente pagou por ela. */
+export function composedOfSnapshot(item: SnapshotItem & { payableCents?: unknown }, netCents: number): { parts: NonNullable<ReturnOriginalItem['composed']>; payableCents: number } {
+  const allocated = (item.allocated ?? {}) as Record<string, unknown>;
+  const [productCents, freightCents, insuranceCents, otherCents] = [cents(item.grossCents), cents(allocated.freightCents), cents(allocated.insuranceCents), cents(allocated.otherCents)];
+  return { parts: { productCents, freightCents, insuranceCents, otherCents, discountCents: productCents + freightCents + insuranceCents + otherCents - netCents }, payableCents: cents(item.payableCents) };
+}
+
 /** ICMS, PIS e COFINS do item da nota emitida pelo DZ23, como o cálculo dela gravou. Imposto repetido no item: `null`. */
 export function taxesOfSnapshot(item: Pick<SnapshotItem, 'taxes'>): NonNullable<ReturnOriginalItem['taxes']> | null {
   const found = item.taxes.filter((line) => COPIED_TAX_KINDS.includes(line.taxKind));

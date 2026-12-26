@@ -5,18 +5,23 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { FiscalProfileService, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { SERVICE_ORDER_BILLING_ERROR_CODES, createServiceOrderBillingService, salesServiceBillingPort, serviceOrderBillingErrorStatus } from '../service-orders/billing/index.js';
 import { SERVICE_ORDER_ERROR_CODES, createServiceOrderModule, postgresServiceOrderBackend, serviceOrderErrorStatus } from '../service-orders/index.js';
+import { PUBLIC_BUYER_CODES } from '../../../shared/src/public-buyer.js';
 import { PAYMENT_METHODS } from '../../../shared/src/sales.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PublicBuyerCode } from '../../../shared/src/public-buyer.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { SalePricePort } from '../sales/sale-price.port.js';
 import type { SalesStore } from '../sales/sales.service.js';
 import type { SalesPluginDependencies } from './sales.js';
 import type { ServiceOrderBillingErrorCode, ServiceOrderBillingOperationRulesPort, ServiceOrderBillingSalePort } from '../service-orders/billing/index.js';
@@ -45,7 +50,7 @@ export type ServiceOrderBillingPluginDependencies = {
   /** Padrão: Postgres (`app.database`). */
   backend?: ServiceOrderBackend<unknown>;
   /** As MESMAS dependências de vendas ligadas em `registerSalesRoutes` (recebíveis do razão, comissões, estoque). */
-  sales?: Pick<SalesPluginDependencies, 'receivables' | 'commissions'> & Partial<Pick<SalesPluginDependencies, 'inventory' | 'store' | 'lookups' | 'today'>>;
+  sales?: Pick<SalesPluginDependencies, 'receivables' | 'commissions'> & Partial<Pick<SalesPluginDependencies, 'inventory' | 'store' | 'lookups' | 'today' | 'price'>>;
   /** Troca a porta de vendas inteira (testes); sem ela, monta o `SalesService` sobre `sales`. */
   port?: ServiceOrderBillingSalePort<unknown>;
   clock?: ServiceOrderClock;
@@ -93,6 +98,7 @@ const previewQuery = z.object({
 }).strict();
 const billBody = z.object({
   previewHash: z.string().regex(/^[0-9a-f]{64}$/u), idempotencyKey: KEY, paymentTerms: termsBody.optional(), fiscalOperationRuleId: UUID.optional(),
+  acknowledgeFiscalBlock: z.object({ readinessHash: z.string().regex(/^[0-9a-f]{64}$/u) }).strict().optional(),
 }).strict();
 
 /* ------------------------------------------------------------------------------------------------
@@ -100,9 +106,10 @@ const billBody = z.object({
  * ---------------------------------------------------------------------------------------------- */
 
 type AnyCode = ServiceOrderErrorCode | ServiceOrderBillingErrorCode | 'SALES_PARTY_NOT_FOUND' | 'SALES_PARTY_NOT_CUSTOMER' | 'SALES_ITEM_NOT_FOUND' | 'SALES_ITEM_INACTIVE'
-  | 'CREDIT_LIMIT_EXCEEDED' | 'SALES_SERVICE_ORDER_ALREADY_BILLED';
+  | 'CREDIT_LIMIT_EXCEEDED' | 'SALES_SERVICE_ORDER_ALREADY_BILLED' | 'SALES_TAX_UNKNOWN' | 'SALES_FISCAL_NOT_READY' | PublicBuyerCode;
 const SALES_STATUS: Record<string, number> = {
   SALES_PARTY_NOT_FOUND: 422, SALES_PARTY_NOT_CUSTOMER: 422, SALES_ITEM_NOT_FOUND: 422, SALES_ITEM_INACTIVE: 422, CREDIT_LIMIT_EXCEEDED: 409, SALES_SERVICE_ORDER_ALREADY_BILLED: 409,
+  SALES_TAX_UNKNOWN: 422, SALES_FISCAL_NOT_READY: 409, PUBLIC_BUYER_UNCONFIRMED: 422, PUBLIC_BUYER_UNSUPPORTED: 422,
 };
 const serviceOrderCodes = new Set<string>(SERVICE_ORDER_ERROR_CODES);
 const billingCodes = new Set<string>(SERVICE_ORDER_BILLING_ERROR_CODES);
@@ -133,17 +140,17 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 
 const NOT_FOUND = 'Ordem de serviço não encontrada nesta empresa (ou fora dos seus, ou de unidade fora do seu alcance)';
 const PREVIEW_CODES: readonly AnyCode[] = ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_ACCEPTANCE_REQUIRED', 'SERVICE_ORDER_NOT_BILLABLE', 'SERVICE_ORDER_BILLING_EMPTY',
-  'SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', 'SERVICE_ORDER_BILLING_TOTAL_MISMATCH', 'SERVICE_ORDER_BILLING_TERMS_INVALID', 'SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID'];
+  'SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', 'SERVICE_ORDER_BILLING_TOTAL_MISMATCH', 'SERVICE_ORDER_BILLING_TERMS_INVALID', 'SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID', 'SALES_TAX_UNKNOWN', ...PUBLIC_BUYER_CODES];
 const BILL_CODES: readonly AnyCode[] = [...PREVIEW_CODES, 'SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED', 'SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_PREVIEW_STALE',
   'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_INVALID_TRANSITION', 'SALES_PARTY_NOT_FOUND', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_ITEM_NOT_FOUND', 'SALES_ITEM_INACTIVE',
-  'CREDIT_LIMIT_EXCEEDED', 'SALES_SERVICE_ORDER_ALREADY_BILLED'];
+  'CREDIT_LIMIT_EXCEEDED', 'SALES_SERVICE_ORDER_ALREADY_BILLED', 'SALES_FISCAL_NOT_READY'];
 
 /**
  * F5-J2D (triagem T2): o texto do 422 separa a prévia (a regra escolhida fora da lista) do faturar (também a regra ausente com
  * mais de uma candidata), porque a prévia nunca devolve SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED (devolve `required: true`).
  */
-const PREVIEW_422 = 'Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes';
-const BILL_422 = 'Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista';
+const PREVIEW_422 = 'Item sem catálogo, OS sem itens natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante';
+const BILL_422 = 'Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista, preço sem imposto que ainda não dá para calcular, ou cliente órgão público em venda da Reforma em diante';
 
 function responsesFor(codes: readonly AnyCode[], write: boolean) {
   const codesWith = (status: number) => codes.filter((code) => statusOf(code) === status);
@@ -154,7 +161,7 @@ function responsesFor(codes: readonly AnyCode[], write: boolean) {
     403: errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
       'O perfil de acesso não permite faturar ordens de serviço (aprovar), ou só as suas'),
     404: errorEnvelope(404, codesWith(404), NOT_FOUND),
-    409: errorEnvelope(409, codesWith(409), 'OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito'),
+    409: errorEnvelope(409, codesWith(409), 'OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido, limite de crédito ou nota que não vai sair sem a ciência de quem fatura'),
     422: errorEnvelope(422, codesWith(422), write ? BILL_422 : PREVIEW_422),
   };
   if (write) {
@@ -218,6 +225,9 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
   });
   const port = dependencies.port ?? (() => {
     const sales = dependencies.sales!;
+    // R27: a mesma conta do preço da tela de Vendas; com `store` informado (app de teste), nenhuma.
+    const price = sales.price
+      ?? (sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
     const service = new SalesService<unknown>({
       store: sales.store ?? (postgresSalesStore(app.database) as SalesStore<unknown>),
       lookups: sales.lookups ?? postgresSalesLookups(app.database),
@@ -225,6 +235,7 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
       commissions: sales.commissions,
       inventory: sales.inventory ?? new NoopInventoryPort(),
       ...(sales.today ? { today: sales.today } : {}),
+      ...(price ? { price } : {}),
     });
     return salesServiceBillingPort<unknown>(service);
   })();
@@ -256,7 +267,9 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
       'Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. '
         + 'Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). '
         + 'Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), '
-        + 'options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.',
+        + 'options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID. '
+        + 'Quando a nota tem valor diferente do preço ou não vai sair, vêm também agreedCents, taxesOnTopCents, taxes e fiscalBlock ({ readinessHash, reasons } ou null), e totalCents é o que o cliente paga; '
+        + 'totalPending: true = o total ainda depende da natureza da peça ou de um cadastro. Preço sem imposto que não dá para calcular → 422 SALES_TAX_UNKNOWN.',
       PREVIEW_CODES, false),
     preValidation: gate('workspace:data:read'),
   }, async (request) => {
@@ -269,7 +282,8 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
   app.post('/api/service-orders/:id/billing', {
     schema: schema('Faturar a ordem de serviço',
       'Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed). '
-        + 'Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID) }. '
+        + 'Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID), acknowledgeFiscalBlock? { readinessHash } }. '
+        + 'Nota que não vai sair, sem a ciência (fiscalBlock.readinessHash da prévia) → 409 SALES_FISCAL_NOT_READY. '
         + 'Natureza da operação da peça ausente com mais de uma regra de NF-e → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED; fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.',
       BILL_CODES, true),
     preValidation: gate('workspace:data:write'),

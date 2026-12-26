@@ -17,6 +17,7 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { originPriceOf } from '../issuance/tax-composer.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
+import { buyerRefusalFor, issueBuyers, readIssueBuyer } from '../issuance/issue-buyer.js';
 import { issueDayOf } from '../issuance/issue-day.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
 import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../release-gates/index.js';
@@ -29,6 +30,7 @@ import type {
   FiscalActorContext, FiscalDocumentType, FiscalDocumentV2, FiscalOriginReader, FiscalOriginSnapshot, FiscalScope,
 } from '../issuance/fiscal-document.types.js';
 import type { FiscalIssueInput, FiscalIssueResult } from '../issuance/issuance.service.js';
+import type { IssueBuyerReader } from '../issuance/issue-buyer.js';
 import type { FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
 import type { OriginDraftDependencies } from './origin-composer.js';
 import type { FiscalOriginLinkRepository } from './origin-links.repository.js';
@@ -66,6 +68,8 @@ export interface OriginFiscalServiceDependencies<Tx = unknown> {
   links: FiscalOriginLinkRepository<Tx>;
   /** R-27-25: o dia em que a nota sairia, para o aviso da trava na prévia. */
   clock: { now: () => Date };
+  /** R27: quem compra, para o aviso da venda a órgão público. Padrão: Postgres → o cadastro. */
+  buyers?: IssueBuyerReader<Tx>;
   logger?: { error(context: Record<string, unknown>, message: string): void };
   /** F4-SRV-TELAS (D): emissor e ambiente da prévia. Ausente: a prévia diz `null` (nunca inventa). */
   issuer?: OriginIssuerDescriber;
@@ -142,7 +146,10 @@ export class OriginFiscalService<Tx = unknown> {
     this.assertType(input.type);
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const establishmentId = await this.establishmentFor(scope, input.establishmentId);
-    const snapshot = await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId }));
+    const { snapshot, buyer } = await this.deps.backend.transaction(scope, async (tx) => {
+      const read = await this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId });
+      return { snapshot: read, buyer: await readIssueBuyer(this.deps.buyers ?? issueBuyers, productionReleaseGates.startsOn, tx, scope, read, input.type) };
+    });
     this.assertOwner(ctx, snapshot);
     const establishment = await this.deps.drafts.establishment(scope, establishmentId);
     const issuedOn = issueDayOf(this.deps.clock.now(), establishment?.timeZone);
@@ -159,8 +166,9 @@ export class OriginFiscalService<Tx = unknown> {
       throw error;
     });
     // R27-A1: nota que a trava vai recusar avisa já na prévia, antes do botão de confirmar.
-    const release = productionReleaseGates.screen({ factDate: gateFactDateOf(snapshot), issuedOn, model: input.type, purpose: 'normal',
-      taxpayer: gateTaxpayerOf(preview.input.emitter.profile) });
+    const taxpayer = gateTaxpayerOf(preview.input.emitter.profile);
+    const release = productionReleaseGates.screen({ factDate: gateFactDateOf(snapshot), issuedOn, model: input.type, purpose: 'normal', taxpayer });
+    const notices = [release.open ? null : release, buyerRefusalFor(buyer, taxpayer)].flatMap((notice) => (notice ? [`${notice.message} ${notice.nextStep}`] : []));
     const payload = originPayloadOf(snapshot);
     const issuer = await this.describeIssuer(scope, input.type as OriginDocumentType, establishmentId);
     const descriptions = new Map(payload.items.map((item) => [item.itemId, item.description]));
@@ -173,13 +181,13 @@ export class OriginFiscalService<Tx = unknown> {
       issuer,
       factDate: snapshot.factDate,
       previewHash: preview.previewHash,
-      ...(release.open ? {} : { blocked: true as const }),
+      ...(notices.length > 0 ? { blocked: true as const } : {}),
       recipient: { partyId: payload.recipient?.partyId ?? null, name: payload.recipient?.name ?? null, identified: payload.recipient !== null },
       installments: payload.installments,
       serviceCompetenceDate: payload.serviceCompetenceDate,
       preview: {
         model: preview.model, purpose: preview.purpose, rules: preview.rules,
-        warnings: release.open ? preview.warnings : [`${release.message} ${release.nextStep}`, ...preview.warnings], totals: preview.result.totals,
+        warnings: [...notices, ...preview.warnings], totals: preview.result.totals,
         items: preview.items.map((item) => ({ ...item, description: descriptions.get(item.itemId) ?? null })),
       },
     };

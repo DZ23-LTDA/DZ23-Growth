@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 
 import { businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, formatBRL } from '../../../shared/src/money.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
+import { isPublicBuyerCode } from '../../../shared/src/public-buyer.js';
 import { RecurrenceError, adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
+import { productionReleaseGates } from '../fiscal/release-gates/index.js';
 import { TenantIndexRatesReader } from '../integrations/index-rates/index-rates.repository.js';
 import { accumulatePercents, lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
@@ -20,12 +23,15 @@ import { DrizzleContractsRepository } from './contracts.repository.js';
 import { ContractError, RECURRING_BILLING_ACTOR } from './contracts.types.js';
 import { InMemoryContractsRepository } from './in-memory-contracts.repository.js';
 
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { PartiesRepository } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
+import type { SaleFiscalBlock } from '../sales/sale-price.port.js';
+import type { ContractCharge, ContractChargePort } from './contract-charges.js';
 import type { ContractQuery, ContractsRepository, ContractsScope } from './contracts.repository.js';
 import type {
   AdjustmentIndex,
@@ -79,6 +85,8 @@ export type ContractApiErrorCode =
   | 'CONTRACT_CHANGED'
   | 'CONTRACT_VERSION_REQUIRED'
   | 'CONTRACT_PATCH_EMPTY'
+  | 'CONTRACT_TOTAL_CHANGED'
+  | 'CONTRACT_TAX_UNKNOWN'
   | 'SEQUENCE_CANNOT_GO_BACK'
   | 'SEQUENCE_INVALID_VALUE'
   | 'SEQUENCE_INVALID_KIND'
@@ -123,6 +131,7 @@ const MESSAGES = {
   CONTRACT_VERSION_REQUIRED: 'Para mudar itens, preço, desconto ou o percentual do reajuste, envie a versão que você leu (os campos listados em details.fields; ela vem em "version" ao abrir o contrato e os reajustes). '
     + 'Sem ela, a mudança poderia apagar um reajuste já aplicado. Abra o contrato de novo e refaça a mudança.',
   CONTRACT_PATCH_EMPTY: 'Nada para alterar: envie ao menos um campo.',
+  CONTRACT_TAX_UNKNOWN: 'Não dá para calcular agora o que soma por fora do preço. Deixe o contrato com o imposto já no preço e tente de novo pela tela de Contratos.',
 } as const;
 
 function apiError(statusCode: number, code: keyof typeof MESSAGES, details: Record<string, unknown> = {}): ContractApiError {
@@ -314,6 +323,8 @@ export interface ContractCreateCommand {
   discount?: ContractDiscount;
   billing: ContractBillingCommand;
   adjustment?: ContractAdjustment;
+  /** R27: `sem` = CBS, IBS e o que mais for por fora somam na cobrança. Sem ele, o modo da empresa. */
+  priceTaxMode?: PriceTaxMode;
   financeCategoryId?: string;
   costCenterId?: string;
   bankAccountId?: string;
@@ -326,9 +337,12 @@ type Clearable = 'salespersonId' | 'financeCategoryId' | 'costCenterId' | 'bankA
 /** FIX-REV-D: a versão do contrato que quem pede leu; se ele andou desde então, 409. */
 export interface ContractVersion { version?: string }
 
+/** R27: o total por cobrança que a pessoa conferiu, quando soma imposto por fora. */
+export interface ContractExpectedTotal { expectedTotalCents?: number }
+
 /** Alteração: campo ausente mantém; `null` limpa (opcionais); `adjustment: null` = sem reajuste. `version` não é campo do contrato. */
-export type ContractPatchCommand = ContractVersion &
-  Partial<Pick<ContractCreateCommand, 'partyId' | 'items' | 'discount'>>
+export type ContractPatchCommand = ContractVersion & ContractExpectedTotal &
+  Partial<Pick<ContractCreateCommand, 'partyId' | 'items' | 'discount' | 'priceTaxMode'>>
   & { billing?: Partial<Omit<ContractBillingCommand, 'dayOfMonth'>> & { dayOfMonth?: number | null } }
   & { adjustment?: ContractAdjustment }
   & { [K in Clearable]?: ContractCreateCommand[K] | null };
@@ -355,12 +369,20 @@ export type ContractPreviewEntry = {
   adjustment?: Record<string, unknown>;
 };
 
-export type ContractDetail = ContractWithAmount & { billings: ContractBilling[]; next: ContractPreviewEntry | null };
+/** R27: a próxima cobrança com o que soma por fora; `taxesOnTopCents` e `totalCents` nulos = ainda não dá para calcular. */
+export type ContractNextCharge = ContractCharge
+  | { competence: string; agreedCents: number; taxesOnTopCents: null; totalCents: null; fiscalBlock: Pick<SaleFiscalBlock, 'reasons'> };
+
+export type ContractDetail = ContractWithAmount & { billings: ContractBilling[]; next: ContractPreviewEntry | null;
+  /** Só quando a cobrança não é o preço combinado ou a nota não vai sair. */
+  nextCharge?: ContractNextCharge };
 
 export type ContractsServiceOptions<Tx> = {
   store: ContractsStore<Tx>;
   lookups: ContractLookups;
   indexProjection: ContractIndexProjection;
+  /** R27: quanto o cliente paga por cobrança. Sem ela, o contrato não passa a "mais impostos". */
+  charges?: ContractChargePort;
   /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
   /** Instante dos carimbos activatedAt/suspendedAt. */
@@ -406,6 +428,7 @@ export class ContractsService<Tx = unknown> {
   private readonly store: ContractsStore<Tx>;
   private readonly lookups: ContractLookups;
   private readonly indexProjection: ContractIndexProjection;
+  private readonly charges: ContractChargePort | undefined;
   private readonly fixedToday: (() => string) | undefined;
   private readonly now: () => Date;
 
@@ -413,6 +436,7 @@ export class ContractsService<Tx = unknown> {
     this.store = options.store;
     this.lookups = options.lookups;
     this.indexProjection = options.indexProjection;
+    this.charges = options.charges;
     this.fixedToday = options.today;
     this.now = options.now ?? (() => new Date());
   }
@@ -439,7 +463,8 @@ export class ContractsService<Tx = unknown> {
     try {
       const billings = await this.store.repository.listBillings(scope, contract.id);
       const next = contract.status === 'ativo' ? (await this.previewOf(scope, contract, 1))[0] ?? null : null;
-      return { ...this.withAmount(contract), billings, next };
+      const nextCharge = next && contract.status === 'ativo' ? await this.nextChargeOf(scope, contract, next) : undefined;
+      return { ...this.withAmount(contract), billings, next, ...(nextCharge ? { nextCharge } : {}) };
     } catch (error) {
       throw translateContractError(error);
     }
@@ -456,6 +481,7 @@ export class ContractsService<Tx = unknown> {
       const items = await this.lines(scope, command.items);
       const ownerId = salesperson?.userId ?? actorId;
       context.authorize(ownerId, 'create');
+      const priceTaxMode = command.priceTaxMode ?? await this.charges?.defaultPriceTaxMode(scope);
       return await this.store.transaction(scope, async (tx) => {
         const number = await this.store.nextNumber(tx, scope);
         const created = await this.store.repository.create(tx, scope, withoutUndefined({
@@ -468,6 +494,7 @@ export class ContractsService<Tx = unknown> {
           discount: command.discount ?? { type: 'valor' as const, value: 0 },
           billing: billingFrom(command.billing),
           adjustment: command.adjustment ?? null,
+          priceTaxMode,
           financeCategoryId: command.financeCategoryId,
           costCenterId: command.costCenterId,
           bankAccountId: command.bankAccountId,
@@ -496,16 +523,20 @@ export class ContractsService<Tx = unknown> {
   }
 
   async update(context: ContractsContext, id: string, command: ContractPatchCommand): Promise<ContractWithAmount> {
-    const fields = Object.keys(command).filter((key) => key !== 'version' && (command as Record<string, unknown>)[key] !== undefined);
+    const fields = Object.keys(command).filter((key) => key !== 'version' && key !== 'expectedTotalCents' && (command as Record<string, unknown>)[key] !== undefined);
     if (fields.length === 0) throw apiError(400, 'CONTRACT_PATCH_EMPTY');
     const { scope, actorId } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
-      if (command.items !== undefined || command.discount !== undefined) requireVersions({ version: command.version });
+      const modeChanged = command.priceTaxMode !== undefined && command.priceTaxMode !== (seen.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE);
+      const valueChanged = command.items !== undefined || command.discount !== undefined || modeChanged;
+      if (valueChanged) requireVersions({ version: command.version });
       assertVersion(seen, command.version, actorId);
       assertEditable(seen, command);
       const patch = await this.preparePatch(scope, seen, command);
+      // O rascunho é conferido na ativação.
+      if (seen.status !== 'rascunho' && valueChanged) await this.confirmCharge(scope, seen, contractWith(seen, patch), command.expectedTotalCents, modeChanged);
       return await this.store.transaction(scope, async (tx) => {
         const { before, after } = await this.store.repository.update(tx, scope, seen.id, patch, actorId);
         // FIX-F6-RISCO e FIX-REV-C: a edição foi montada sobre o contrato lido fora da trava. Se ele andou desde então (reajuste ou
@@ -516,7 +547,6 @@ export class ContractsService<Tx = unknown> {
         assertEditable(before, command);
         const previous = this.withAmount(before);
         const result = this.withAmount(after);
-        const valueChanged = command.items !== undefined || command.discount !== undefined;
         const effective = before.status !== 'rascunho' && valueChanged && after.nextBillingDate
           ? { effectiveFromCompetence: competenceOf(after.nextBillingDate) }
           : {};
@@ -538,7 +568,7 @@ export class ContractsService<Tx = unknown> {
     }
   }
 
-  async activate(context: ContractsContext, id: string, input: ContractVersion = {}): Promise<ContractWithAmount> {
+  async activate(context: ContractsContext, id: string, input: ContractVersion & ContractExpectedTotal = {}): Promise<ContractWithAmount> {
     const { scope } = context;
     try {
       const seen = await this.requireContract(scope, id);
@@ -554,6 +584,7 @@ export class ContractsService<Tx = unknown> {
       if (contractAmountCents(seen) <= 0) throw apiError(422, 'CONTRACT_AMOUNT_INVALID');
       const [first] = billingDates({ ...seen.billing, dayOfMonth, alreadyGenerated: 0 }, seen.billing.startDate, 1);
       if (!first) throw apiError(422, 'CONTRACT_END_INVALID');
+      await this.confirmCharge(scope, null, { ...seen, nextBillingDate: first }, input.expectedTotalCents, false);
       return await this.transition(context, seen, 'ativo', 'contract.activate', 'ativado', {
         status: 'ativo', activatedAt: this.now().toISOString(), nextBillingDate: first,
       });
@@ -629,6 +660,39 @@ export class ContractsService<Tx = unknown> {
       });
     } catch (error) {
       throw translateContractError(error);
+    }
+  }
+
+  /**
+   * R27: com imposto por fora (ou ao trocar o modo do preço), a pessoa confere o total por cobrança antes de gravar. O total é o da próxima
+   * competência em que os impostos novos valem; se o contrato acaba antes, o da próxima. `previous` nulo = ativação.
+   */
+  private async confirmCharge(scope: ContractsScope, previous: RecurringContract | null, contract: RecurringContract, expected: number | undefined, modeChanged: boolean): Promise<void> {
+    if ((contract.priceTaxMode !== 'sem' && !modeChanged) || contract.items.length === 0) return;
+    if (!this.charges) throw apiError(422, 'CONTRACT_TAX_UNKNOWN');
+    const cycle = chargedCycleOf(contract);
+    if (!cycle) return;
+    const charge = await this.charges.charge(scope, contract, cycle);
+    if (expected === charge.totalCents) return;
+    const known = previous && modeChanged && previous.priceTaxMode === 'sem' ? null : charge.agreedCents;
+    if (expected === undefined && charge.totalCents === known) return;
+    throw totalChanged(charge, contract.priceTaxMode === 'sem');
+  }
+
+  /** A próxima cobrança com os impostos, quando ela difere do combinado ou a nota não vai sair. Falta de dado fiscal não derruba o contrato aberto. */
+  private async nextChargeOf(scope: ContractsScope, contract: RecurringContract, next: ContractPreviewEntry): Promise<ContractNextCharge | undefined> {
+    if (!this.charges || contract.items.length === 0) return undefined;
+    try {
+      const charge = await this.charges.charge(scope, contract, next);
+      return charge.taxesOnTopCents !== 0 || charge.fiscalBlock ? charge : undefined;
+    } catch (error) {
+      const { code, details, statusCode } = error as { code?: string; details?: { reasons?: SaleFiscalBlock['reasons'] }; statusCode?: number };
+      if (code !== 'SALES_TAX_UNKNOWN' && !isPublicBuyerCode(code)) {
+        // Item inativo, vendedor fora e afins: a cobrança avisa quando chegar a hora; a tela continua abrindo.
+        if (typeof statusCode === 'number' && statusCode < 500) return undefined;
+        throw error;
+      }
+      return { competence: next.competence, agreedCents: contractAmountCents(contract), taxesOnTopCents: null, totalCents: null, fiscalBlock: { reasons: details?.reasons ?? [] } };
     }
   }
 
@@ -747,6 +811,7 @@ export class ContractsService<Tx = unknown> {
     }
     if (command.items !== undefined) patch.items = await this.lines(scope, command.items);
     if (command.discount !== undefined) patch.discount = command.discount;
+    if (command.priceTaxMode !== undefined) patch.priceTaxMode = command.priceTaxMode;
     if (command.billing !== undefined) {
       const { dayOfMonth, ...rest } = command.billing;
       const billing: ContractBillingSettings = { ...seen.billing, ...withoutUndefined(rest) };
@@ -804,6 +869,35 @@ export class ContractsService<Tx = unknown> {
 /* ------------------------------------------------------------------------------------------------
  * Regras auxiliares
  * ---------------------------------------------------------------------------------------------- */
+
+/** O contrato como vai ficar, para calcular a cobrança antes de gravar. */
+function contractWith(contract: RecurringContract, patch: ContractPatch): RecurringContract {
+  return {
+    ...contract,
+    ...(patch.items ? { items: patch.items.map((item) => ({ ...item, id: item.id ?? contract.id, discountCents: item.discountCents ?? 0 })) } : {}),
+    ...(patch.discount ? { discount: patch.discount } : {}),
+    ...(patch.priceTaxMode ? { priceTaxMode: patch.priceTaxMode } : {}),
+  };
+}
+
+/** A primeira competência com os impostos novos ou, se o contrato acaba antes, a próxima. */
+function chargedCycleOf(contract: RecurringContract): { competence: string; dueDate: string } | null {
+  const { dayOfMonth } = contract.billing;
+  if (dayOfMonth === undefined || !contract.nextBillingDate) return null;
+  const dates = billingDates({ ...contract.billing, dayOfMonth, alreadyGenerated: contract.billingsGenerated }, contract.nextBillingDate, MAX_PREVIEW_COUNT);
+  const dueDate = dates.find((date) => `${competenceOf(date)}-01` >= productionReleaseGates.startsOn) ?? dates[0];
+  return dueDate === undefined ? null : { competence: competenceOf(dueDate), dueDate };
+}
+
+function totalChanged(charge: ContractCharge, taxesOnTop: boolean): ContractApiError {
+  const month = charge.competence.split('-').reverse().join('/');
+  const sum = charge.taxesOnTopCents > 0
+    ? `${formatBRL(charge.agreedCents)} do preço + ${formatBRL(charge.taxesOnTopCents)} de impostos por fora = ${formatBRL(charge.totalCents)}` : formatBRL(charge.totalCents);
+  const stopped = taxesOnTop && charge.fiscalBlock
+    ? ` A cobrança deste contrato não é gerada enquanto a nota não puder sair. ${charge.fiscalBlock.reasons.map((reason) => `Motivo: ${reason.message}`).join(' ')}` : '';
+  return new ContractApiError(409, 'CONTRACT_TOTAL_CHANGED',
+    `Confira com o cliente quanto ele vai pagar por cobrança em ${month}: ${sum}.${stopped} Nada foi gravado: se estiver certo, confirme de novo.`, { ...charge });
+}
 
 /** 409 quando o contrato já não é o da versão lida (por igualdade; sem versão, nada a conferir). */
 export function assertVersion(current: RecurringContract, version: string | undefined, actorId: string): void {
@@ -867,6 +961,7 @@ function snapshot(contract: ContractWithAmount): Record<string, unknown> {
     discount: contract.discount,
     billing: contract.billing,
     adjustment: contract.adjustment,
+    priceTaxMode: contract.priceTaxMode,
     nextBillingDate: contract.nextBillingDate,
     activatedAt: contract.activatedAt,
     suspendedAt: contract.suspendedAt,

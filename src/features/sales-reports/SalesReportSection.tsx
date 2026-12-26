@@ -29,6 +29,7 @@ import {
   type SalesReportParams,
 } from "./api";
 import { useSalesReportQuery } from "./hooks";
+import { LateChargesList } from "./LateChargesList";
 
 const brl = (cents: number) => formatBRL(fromCents(cents));
 const INT = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
@@ -194,6 +195,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         <MetricBox label="Descontos"><Money cents={totals.discountCents} /></MetricBox>
         <MetricBox label="A receber em aberto"><Money cents={totals.receivableOpenCents} /></MetricBox>
         <MetricBox label="Recebido"><Money cents={totals.receivedCents} /></MetricBox>
+        {totals.taxesOnTopCents ? <MetricBox label="Impostos cobrados à parte"><Money cents={totals.taxesOnTopCents} /></MetricBox> : null}
       </div>
 
       <Reconciliation report={report} />
@@ -211,6 +213,7 @@ function ReportBody({ report }: { report: SalesReport }) {
           <GroupsTable report={report} />
         </div>
       )}
+      <LateChargesList from={report.from} to={report.to} />
       <p className="text-xs text-muted-foreground">
         Período {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}{generatedAtText(report.generatedAt, timeZone)}
       </p>

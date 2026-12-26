@@ -123,7 +123,7 @@ function validateInput(input: TaxCalculationInput): void {
       if (!Object.values(parts).every(isCents) || new Set(adjusted).size !== adjusted.length || !adjusted.every((kind) => ADJUSTABLE.has(kind))) {
         throw invalid(`item ${item.itemId}: composição do preço em centavos inteiros, sem sinal, e no máximo 1 centavo em cada tributo.`);
       }
-      if (item.originalIbsCbs !== undefined || item.originalTaxes !== undefined) throw invalid(`item ${item.itemId}: devolução e complementar copiam a nota original, sem composição do preço.`);
+      if (adjusted.length > 0 && (item.originalIbsCbs !== undefined || item.originalTaxes !== undefined)) throw invalid(`item ${item.itemId}: devolução e complementar copiam a nota original, sem acertar centavo.`);
     }
   }
 }

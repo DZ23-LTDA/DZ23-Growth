@@ -9,6 +9,7 @@
 import { parseBrazilianNumber, toCents } from "@/lib/money";
 import { validateCpfOrCnpj } from "@/services/public-apis/validators.service";
 
+import type { BuyerType } from "../../../backend/shared/src/public-buyer";
 import { BACEN_COUNTRY_PATTERN, FOREIGN_TAX_ID_PATTERN, type ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
 
 import type { Party, PartyAddressKind, PartyKind, PartyRole, PartyWriteBody, TaxpayerIndicator } from "./api";
@@ -64,6 +65,8 @@ export interface PartyFormValues {
   stateRegistration: string;
   stateRegistrationUf: string;
   municipalRegistration: string;
+  /** Só empresa: é particular ou de qual ente público; vazio = não respondido. */
+  buyerType: "" | BuyerType;
   /** NIF de quem mora no exterior (só pessoa estrangeira); nunca junto do motivo. */
   foreignTaxId: string;
   /** Motivo de não ter o NIF; vazio = tem o NIF (ou não é estrangeiro). */
@@ -105,6 +108,7 @@ export function emptyPartyForm(role: PartyRole): PartyFormValues {
     stateRegistration: "",
     stateRegistrationUf: "",
     municipalRegistration: "",
+    buyerType: "",
     foreignTaxId: "",
     foreignTaxIdAbsenceReason: "",
   };
@@ -177,6 +181,7 @@ export function partyToForm(party: Party): PartyFormValues {
     stateRegistration: party.stateRegistration ?? "",
     stateRegistrationUf: party.stateRegistrationUf ?? "",
     municipalRegistration: party.municipalRegistration ?? "",
+    buyerType: party.buyerType ?? "",
     foreignTaxId: party.foreignTaxId ?? "",
     foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? "",
   };
@@ -328,6 +333,8 @@ function commonBody(values: PartyFormValues, clear: boolean): PartyWriteBody {
     else if (clear) body.document = null;
   }
   body.taxpayerIndicator = values.taxpayerIndicator;
+  if (values.kind === "pj" && values.buyerType) body.buyerType = values.buyerType;
+  else if (clear) body.buyerType = null;
   // ONB-T16: NIF OU o motivo de não ter (nunca os dois), só de pessoa estrangeira; nos outros, o PATCH limpa os dois.
   const foreignTaxId = values.kind === "estrangeiro" ? trimmed(values.foreignTaxId) : undefined;
   const absenceReason = values.kind === "estrangeiro" && !foreignTaxId && values.foreignTaxIdAbsenceReason ? values.foreignTaxIdAbsenceReason : undefined;

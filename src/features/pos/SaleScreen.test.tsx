@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/http/ApiError";
 import type { FakeAccessOptions } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 import { setViewport } from "@/test/parties";
@@ -110,6 +111,16 @@ describe("SaleScreen — venda rápida por teclado com a prévia do servidor (F5
     expect(await screen.findByRole("article", { name: "Comprovante da venda" })).toBeInTheDocument();
   });
 
+  it("R27 (P9): a prévia leva o cliente, e a recusa dele aparece antes do pagamento", async () => {
+    const user = userEvent.setup();
+    server.failures.push({ method: "POST", path: /\/api\/pos\/v2\/sales\/preview$/u, error: new ApiError({ httpStatus: 422, code: "validation", message: "O cliente é órgão público. SINTETICO", details: { serverCode: "POS_PUBLIC_BUYER", field: "clientId" } }) });
+    renderPos(<SaleScreen terminalId={TERMINAL} shift={makeShift()} initialDetails={{ clientId: "c1c1c1c1-0000-4000-8000-000000000101", clientName: "Prefeitura SINTETICO" }} />);
+    await addPao(user);
+    expect(await screen.findByText(/O cliente é órgão público/u)).toBeInTheDocument();
+    expect(server.last("POST", /\/api\/pos\/v2\/sales\/preview$/u)?.arg).toMatchObject({ clientId: "c1c1c1c1-0000-4000-8000-000000000101" });
+    await user.keyboard("{F4}");
+    expect(screen.queryByRole("dialog", { name: "Pagamento" })).toBeNull();
+  });
   it("F2 leva à busca, F8 tira o último item e Esc fecha o pagamento", async () => {
     const user = userEvent.setup();
     renderSale();

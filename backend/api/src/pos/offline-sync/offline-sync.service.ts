@@ -4,6 +4,7 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
 import {
+  unsavedPosSale,
   SaleV2Error,
   SaleV2Service,
   canonicalJson,
@@ -17,7 +18,8 @@ import {
 import { CLOCK_TOLERANCE_MS, OFFLINE_PAYMENT_METHODS, OFFLINE_REFUSAL_MESSAGES, OfflineSyncError } from './offline-sync.types.js';
 
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
-import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
+import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
+import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ServiceOptions, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
 import type {
   OfflineConflict,
   OfflineResolvePreview,
@@ -51,6 +53,8 @@ import type {
 
 export interface OfflineSyncServiceOptions {
   now?: () => Date;
+  /** R27: o mesmo da venda com internet (`SaleV2ServiceOptions.taxes`). */
+  taxes?: SaleV2ServiceOptions['taxes'];
 }
 
 /** Conflitos de estoque que viram pendência (a venda já aconteceu; ADR-0008 §2.8). */
@@ -140,7 +144,7 @@ export class OfflineSyncService<Tx = unknown> {
   private readonly now: () => Date;
   private readonly sales: SaleV2Service<Tx>;
 
-  constructor(private readonly backend: OfflineSyncBackend<Tx>, options: OfflineSyncServiceOptions = {}) {
+  constructor(private readonly backend: OfflineSyncBackend<Tx>, private readonly options: OfflineSyncServiceOptions = {}) {
     this.now = options.now ?? (() => new Date());
     this.sales = new SaleV2Service<Tx>(backend.sales, { now: this.now });
   }
@@ -335,8 +339,11 @@ export class OfflineSyncService<Tx = unknown> {
       inventoryKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'inventory' }),
       financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
     };
+    // R27: vale o dia em que a venda aconteceu, não o dia em que ela chegou.
+    const taxes = catalog.missing.length > 0 ? null
+      : await this.options.taxes?.(ctx, unsavedPosSale(prepared, { clientId: prepared.clientId, vendor: input.vendor, createdAt: businessSoldAt })) ?? null;
     try {
-      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared));
+      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared, taxes));
     } catch (error) {
       if (error instanceof Refusal) return refuse(error.code, error.message, where);
       const refusal = businessRefusal(error);
@@ -345,7 +352,8 @@ export class OfflineSyncService<Tx = unknown> {
     }
   }
 
-  private async writeSale(tx: Tx, ctx: SaleV2ActorContext, input: OfflineSaleInput, envelope: Envelope, prepared: Prepared): Promise<OfflineSubmitResult> {
+  private async writeSale(tx: Tx, ctx: SaleV2ActorContext, input: OfflineSaleInput, envelope: Envelope, prepared: Prepared,
+    taxes: SaleTaxesOnTop | null): Promise<OfflineSubmitResult> {
     const { repository, effects } = this.backend.sales;
     const scope = ctx.scope;
     // T1 — reivindicação da chave (a mesma da venda online).
@@ -412,7 +420,7 @@ export class OfflineSyncService<Tx = unknown> {
     await effects.recordFinance(tx, {
       scope, businessUnitId: saleUnit, saleId: prepared.saleId, effectKey: prepared.financeKey,
       payments: prepared.payments.net.map((payment) => ({ method: payment.method, amount: reais(payment.amountCents) })),
-      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: prepared.clientId,
+      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: prepared.clientId, taxes,
     });
     await repository.insertOutbox(tx, scope, [
       {

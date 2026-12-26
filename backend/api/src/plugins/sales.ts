@@ -23,11 +23,13 @@ import {
   updateSalesDocumentRouteSchema,
 } from '../routes/sales/sales.schemas.js';
 import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
+import { postgresLateChargesReader } from '../fiscal/readiness/late-charges.reader.js';
 import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 import { UncollectedTaxesService, postgresUncollectedTaxesBackend } from '../sales/uncollected-taxes.service.js';
 import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
+import { registerLateChargesRoute } from './sales-late-charges.js';
 import { registerUncollectedTaxesRoutes } from './sales-uncollected-taxes.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -69,6 +71,7 @@ export type SalesPluginDependencies = {
  *   POST   /api/sales/documents/:id/status     { status: enviado | aprovado | recusado }              sales: editar
  *   POST   /api/sales/documents/:id/cancel     { reason }                                             sales: editar
  *   POST   /api/sales/documents/:id/duplicate  → 201                                                  sales: criar
+ *   GET   /api/sales/late-charges               (R27: `sales-late-charges.ts`)                         reports e finance_receivables: ver, empresa inteira
  *   GET e POST /api/sales/uncollected-taxes    (R27: `sales-uncollected-taxes.ts`)                    finance_setup: aprovar
  *
  * Acesso: fragmento `f2-vendas` do inventário de rotas; regras em `sales/sales-access.ts`.
@@ -120,4 +123,5 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
   registerUncollectedTaxesRoutes(app, { audit: routeDependencies.audit, service: price && !dependencies.store && typeof ledger.createTaxSupplement === 'function'
     ? new UncollectedTaxesService<DatabaseTransaction>(postgresUncollectedTaxesBackend(app.database, postgresSalesStore(app.database), ledger), price as SalePricePort<DatabaseTransaction>) as UncollectedTaxesService<unknown>
     : null });
+  registerLateChargesRoute(app, dependencies.store ? null : postgresLateChargesReader(app.database));
 }

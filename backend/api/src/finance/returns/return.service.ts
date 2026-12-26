@@ -1,13 +1,15 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 
 import { buildAccountingEvent, competenceOf } from '../../accounting-events/index.js';
 import { isLedgerUuid } from '../ledger/ledger.types.js';
 import { lockTitles } from '../ledger/lock-titles.js';
-import { FINANCE_SYSTEM_CATEGORIES } from '../setup/system-categories.js';
+import { FINANCE_SYSTEM_CATEGORIES, SALE_TAX_CATEGORIES } from '../setup/system-categories.js';
 import { FISCAL_FINANCE_ACTOR, FinanceContractError } from '../withholding/withholding.service.js';
 
+import type { CollectedTaxes } from '../../../../shared/src/price-tax.js';
 import type { AccountingEventDraft } from '../../accounting-events/index.js';
 import type { FinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import type { FinanceActor, FinanceLedgerService, NoCashSettlementFacts } from '../ledger/ledger.service.js';
@@ -26,6 +28,9 @@ import type { FinanceSetupRepository } from '../setup/setup.repository.js';
  *    ou usa depois. Não é "pagamento sem título" (`payment.unapplied.received` registra dinheiro que ENTROU numa conta).
  *    `outcome = 'misto'` quando há as duas partes.
  *
+ * 3. R27-B6: o que a nota devolve de CBS e IBS (e de IPI e ICMS-ST) sai dos tributos cobrados do cliente, não da receita. Só quando o título
+ *    da venda separou o tributo; título de antes, sem a separação, volta inteiro pela devolução.
+ *
  * Idempotente pela nota de devolução (`deterministicUuid('dz23:fin-return:v1', [inquilino, empresa, nota])`): repetir
  * devolve `replayed: true` e não lança de novo. Nota de devolução já cancelada não tem efeito (`sem_efeito`). Nenhuma linha de caixa.
  */
@@ -36,8 +41,11 @@ export type ReturnOutcome = 'abatimento' | 'credito_cliente' | 'misto' | 'sem_ef
 export interface FinanceReturnInput {
   fiscalDocumentId: string;
   originalDocumentId: string;
+  /** O que o cliente recebe de volta: o valor da nota com os tributos por fora. */
   amountCents: number;
   factDate: string;
+  /** Quanto de `amountCents` é tributo cobrado do cliente. */
+  taxes?: CollectedTaxes;
 }
 
 /** A F4 diz quais títulos são da nota original (pela origem da nota); a F3 não lê o fiscal. */
@@ -94,15 +102,20 @@ export class FinanceReturnService<Tx = unknown> {
       .filter((row) => row.status === 'aberta' || row.status === 'parcial')
       .sort((left, right) => left.number - right.number)
       .map((row) => ({ installmentId: row.id, openCents: row.amountCents - row.paidCents })));
+    const taxes = await this.separatedTaxes(tx, scope, input, aggregates);
     const totalOpen = opens.reduce((sum, row) => sum + row.openCents, 0);
     const abated = Math.min(input.amountCents, totalOpen);
     const shares = abated > 0 ? allocateProportionally(abated, opens.map((row) => row.openCents)) : [];
+    let done = 0;
+    const take = (amount: number) => { done += amount; return returnedTaxes(taxes, input.amountCents, done - amount, done); };
     for (const [index, open] of opens.entries()) {
       const amount = shares[index] ?? 0;
       if (amount <= 0) continue;
+      const part = take(amount);
       await this.deps.ledger.recordNoCashSettlement(tx, this.actor, scope, {
         id: deterministicUuid(RETURN_ID_INFO, [scope.tenantId, scope.companyId, ref, open.installmentId]), installmentId: open.installmentId, source: 'devolucao',
         sourceRef: ref, amountCents: amount, paidOn: input.factDate, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key,
+        split: [{ categoryKey: SALE_TAX_CATEGORIES.collected.key, amountCents: part.cbsIbsCents }, { categoryKey: SALE_TAX_CATEGORIES.otherCollected.key, amountCents: part.otherOnTopCents }],
         event: (facts) => returnAbatementEvent(scope, this.actor, facts, ref, input.originalDocumentId.toLowerCase()),
       });
     }
@@ -110,17 +123,45 @@ export class FinanceReturnService<Tx = unknown> {
     // 2. O resto vira crédito do cliente (título a pagar).
     const rest = input.amountCents - abated;
     if (rest > 0) {
-      const category = await this.deps.setup.ensureSystemCategory(tx, scope, FINANCE_SYSTEM_CATEGORIES.returns.key);
+      const part = take(rest);
+      const allocations: Array<{ categoryId: string; amountCents: number }> = [];
+      for (const [key, amountCents] of [[FINANCE_SYSTEM_CATEGORIES.returns.key, rest - part.cbsIbsCents - part.otherOnTopCents], [SALE_TAX_CATEGORIES.paid.key, part.cbsIbsCents],
+        [SALE_TAX_CATEGORIES.otherPaid.key, part.otherOnTopCents]] as const) {
+        if (amountCents > 0) allocations.push({ categoryId: (await this.deps.setup.ensureSystemCategory(tx, scope, key)).id, amountCents });
+      }
       const partyId = aggregates[0]?.document.partyId ?? null;
       await this.deps.ledger.createDocument(tx, this.actor, scope, {
         direction: 'pagar', ...(partyId ? { partyId } : {}), description: 'Crédito do cliente por devolução (nota fiscal)', competenceDate: input.factDate,
-        origin: 'nota_fiscal', originRef: ref, ownerId: this.actor.actorId, allocations: [{ categoryId: category.id, amountCents: rest }],
+        origin: 'nota_fiscal', originRef: ref, ownerId: this.actor.actorId, allocations,
         installments: [{ dueDate: input.factDate, amountCents: rest }], fineBp: 0, interestMonthlyBp: 0, idempotencyKey: `fin-return-credit:${id}`,
         notes: 'Crédito gerado pela nota de devolução: quite devolvendo o dinheiro ao cliente ou use numa venda futura.',
       });
     }
     return { outcome: outcomeOf(abated > 0, rest > 0), replayed: false };
   }
+
+  /** O tributo da nota de devolução, até o que o título da venda separou. Sem título ativo ou sem separação: nada a separar. */
+  private async separatedTaxes(tx: Tx, scope: FinanceScope, input: FinanceReturnInput, aggregates: readonly DocumentAggregate[]): Promise<CollectedTaxes> {
+    const none = { cbsIbsCents: 0, otherOnTopCents: 0 };
+    if (!input.taxes || aggregates.length === 0) return none;
+    const { cbsIbsCents, otherOnTopCents } = input.taxes;
+    if (![cbsIbsCents, otherOnTopCents].every((cents) => Number.isSafeInteger(cents) && cents >= 0) || cbsIbsCents + otherOnTopCents > input.amountCents) {
+      throw invalid('Tributos da devolução: centavos inteiros que caibam no valor da nota.');
+    }
+    const keys = new Map((await this.deps.setup.listCategories(tx, scope)).map((category) => [category.id.toLowerCase(), category.systemKey]));
+    const separated = (key: string) => aggregates.flatMap((aggregate) => aggregate.allocations)
+      .filter((line) => keys.get(line.categoryId.toLowerCase()) === key).reduce((sum, line) => sum + line.amountCents, 0);
+    return { cbsIbsCents: Math.min(cbsIbsCents, separated(SALE_TAX_CATEGORIES.collected.key)), otherOnTopCents: Math.min(otherOnTopCents, separated(SALE_TAX_CATEGORIES.otherCollected.key)) };
+  }
+}
+
+/** A parte de tributo entre dois acumulados do valor devolvido: somadas, as partes dão o tributo da nota, sem centavo perdido. */
+function returnedTaxes(taxes: CollectedTaxes, totalCents: number, fromCents: number, toCents: number): CollectedTaxes {
+  const share = (cents: number, at: number, of: number) => of === 0 ? 0 : Number(divideRoundHalfEven(BigInt(cents) * BigInt(at), BigInt(of)));
+  const all = taxes.cbsIbsCents + taxes.otherOnTopCents;
+  const [from, to] = [share(all, fromCents, totalCents), share(all, toCents, totalCents)];
+  const cbsIbsCents = share(taxes.cbsIbsCents, to, all) - share(taxes.cbsIbsCents, from, all);
+  return { cbsIbsCents, otherOnTopCents: to - from - cbsIbsCents };
 }
 
 type AbatementEntry = Pick<NewLedgerEntry, 'id' | 'basis' | 'amountCents' | 'categoryId' | 'costCenterId'>;

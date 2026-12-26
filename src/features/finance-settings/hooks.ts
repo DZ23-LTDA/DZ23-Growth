@@ -14,10 +14,12 @@ import { queryKeys } from "@/services/queryKeys";
 
 import {
   changePeriod,
+  chargeUncollectedTaxes,
   createCategory,
   createCostCenter,
   deactivateCategory,
   deactivateCostCenter,
+  findUncollectedTaxes,
   fixCancelledReturns,
   getApprovalPolicies,
   getCancelledReturns,
@@ -281,6 +283,18 @@ export function useFixCancelledReturns() {
     mutationFn: (previewHash: string) => fixCancelledReturns(previewHash),
     onSettled: refreshNumbers,
   });
+}
+
+/** R27 (PEND-146): só procura quando a pessoa pede (`enabled`). */
+export function useUncollectedTaxes(after: string | null, enabled: boolean) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "uncollected-taxes", after], queryFn: () => findUncollectedTaxes(after), enabled, staleTime: 0 });
+}
+
+/** Com ou sem sucesso, a prévia é lida de novo. */
+export function useChargeUncollectedTaxes() {
+  const refreshNumbers = useRefreshNumbers();
+  return useMutation({ mutationFn: chargeUncollectedTaxes, onSettled: refreshNumbers });
 }
 
 export function useResolveLateFact() {

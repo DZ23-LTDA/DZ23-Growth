@@ -206,6 +206,7 @@ export type ShiftErrorCode =
   | 'POS_TERMINAL_NOT_FOUND'
   | 'POS_TERMINAL_INACTIVE'
   | 'POS_SHIFT_ALREADY_OPEN'
+  | 'POS_SHIFT_FISCAL_NOT_READY'
   | 'POS_SHIFT_CLOSING'
   | 'POS_SHIFT_CLOSED'
   | 'POS_SHIFT_REQUIRED'
@@ -231,6 +232,7 @@ const ERRORS: Record<ShiftErrorCode, { status: number; message: string }> = {
   POS_TERMINAL_NOT_FOUND: { status: 404, message: 'Terminal de caixa não encontrado nesta empresa. Confira a lista em Caixa → Terminais.' },
   POS_TERMINAL_INACTIVE: { status: 409, message: 'Este terminal está desativado. Escolha outro caixa ou peça a um gerente para reativá-lo.' },
   POS_SHIFT_ALREADY_OPEN: { status: 409, message: 'Este terminal já tem um turno aberto ou em fechamento. Feche o turno atual ou use outro caixa.' },
+  POS_SHIFT_FISCAL_NOT_READY: { status: 409, message: 'As notas do caixa não estão saindo pelo DZ23. Dá para vender assim mesmo: confirme que está ciente para abrir o turno.' },
   POS_SHIFT_CLOSING: { status: 409, message: 'O caixa está em fechamento. Cancele o fechamento para continuar.' },
   POS_SHIFT_CLOSED: { status: 409, message: 'O turno já foi fechado. Abra um turno para continuar.' },
   POS_SHIFT_REQUIRED: { status: 409, message: 'Abra um turno no caixa para devolver o dinheiro e depois cancele a venda.' },

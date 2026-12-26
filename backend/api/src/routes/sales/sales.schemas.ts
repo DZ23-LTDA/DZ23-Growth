@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { PUBLIC_BUYER_CODES } from '../../../../shared/src/public-buyer.js';
 import { versionSchema } from '../../database/row-version.js';
 import {
   PAYMENT_METHODS,
@@ -212,8 +213,8 @@ const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CRE
   'Total com imposto por fora ainda não conferido (details.agreedCents/taxesOnTopCents/totalCents: repita com expectedTotalCents), nota que não vai sair (details.readinessHash/reasons: repita com acknowledgeFiscalBlock), documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason), venda com parcela recebida ou documento que mudou desde a versão lida (details.changedBy e details.current)');
 const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
-  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED', 'SALE_OWNER_CHANGE_NOT_ALLOWED', 'SALES_TAX_UNKNOWN'],
-  'Preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido');
+  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED', 'SALE_OWNER_CHANGE_NOT_ALLOWED', 'SALES_TAX_UNKNOWN', ...PUBLIC_BUYER_CODES],
+  'Cliente órgão público (ou que parece ser) em venda da Reforma em diante, preço sem imposto sem como calcular o que soma por fora (details.reasons), cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 
 const security = [{ bearerAuth: [] }];

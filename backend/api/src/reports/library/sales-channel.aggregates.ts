@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { assertSafeCents } from '../../../../shared/src/money.js';
-import { POS_MIRROR_ORIGIN, UUID, rowsOf, safeInt, unitFilter } from './sales-channel.sql.js';
+import { POS_MIRROR_ORIGIN, SALE_ITEM_NET, UUID, collectedTaxJoin, posItemTaxes, rowsOf, safeInt, saleItemTaxJoin, unitFilter } from './sales-channel.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
@@ -16,6 +16,7 @@ import type { SalesScope } from '../../sales/sales.types.js';
  *   menos o desconto rateado gravado; rótulo = descrição na venda mais antiga.
  * - Canal PDV: venda concluída pelo dia gravado nela. Por item: linha pela NBR 5891 (meio-par) menos o desconto da linha e a parte do
  *   desconto da venda (maior resto; empate = a primeira linha), como `allocateProportionally`; rótulo = nome na venda mais antiga.
+ * - R27-B6: faturamento sem os impostos cobrados do cliente, pela composição da venda (`collectedTaxJoin`); `taxesCents` guarda o que saiu.
  * Não há limite por quantidade de vendas: vale o tempo-limite da consulta (`REPORT_TIMEOUT`, que pede um período menor).
  */
 
@@ -29,7 +30,9 @@ export interface SalesChannelFacts {
   count: number;
   cents: number;
   groups: ChannelGroup[];
-  /** Todas as origens e só os espelhos, para a conferência. */
+  /** CBS, IBS, IPI e ICMS-ST cobrados nestas vendas e fora de `cents`; ausente = nenhum. */
+  taxesCents?: number;
+  /** Todas as origens e só os espelhos, para a conferência: o total cobrado, com os impostos. */
   allCents: number;
   mirrorCents: number;
 }
@@ -37,6 +40,8 @@ export interface SalesChannelFacts {
 export interface PosChannelFacts {
   count: number;
   cents: number;
+  /** Como em `SalesChannelFacts`. */
+  taxesCents?: number;
   groups: ChannelGroup[];
   /** Σ das vendas somadas grupo a grupo, comparada com `cents` na conferência. */
   groupedCents: number;
@@ -104,10 +109,11 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
       const key = grouping === 'dia' ? sql`s.issue_date` : grouping === 'vendedor' ? sql`s.salesperson_id` : grouping === 'cliente' ? sql`s.party_id` : sql`pg_catalog.date_trunc('month', s.issue_date::timestamp)::date`;
       const rows = rowsOf(await tx.execute(sql`
         SELECT ${key}::text AS key, pg_catalog.count(*) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN})::text AS n,
-               COALESCE(pg_catalog.sum(s.total) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}) * 100, 0)::bigint::text AS cents,
+               (COALESCE(pg_catalog.sum(s.total) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}) * 100, 0) - COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}), 0))::bigint::text AS cents,
+               COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}), 0)::bigint::text AS tax_cents,
                COALESCE(pg_catalog.sum(s.total) * 100, 0)::bigint::text AS all_cents,
                COALESCE(pg_catalog.sum(s.total) FILTER (WHERE s.origin = ${POS_MIRROR_ORIGIN}) * 100, 0)::bigint::text AS mirror_cents
-          FROM public.sales_documents AS s WHERE ${where} GROUP BY 1`));
+          FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)} WHERE ${where} GROUP BY 1`));
       const own = rows.map((row) => ({ key: text(row.key) ?? NO_SELLER_KEY, count: safeInt(row.n, 'sales_count'), cents: safeInt(row.cents, 'sales_cents') })).filter((row) => row.count > 0);
       let groups: ChannelGroup[] = [];
       const count = own.reduce((sum, row) => sum + row.count, 0);
@@ -119,25 +125,26 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
         groups = own.map((row) => ({ ...row, key: grouping === 'mes' ? row.key.slice(0, 7) : row.key })).map((row) => ({ ...row, label: periodKeyLabel(row.key) }));
       }
       return {
-        count, cents: sumOf(own.map((row) => row.cents)), groups,
+        count, cents: sumOf(own.map((row) => row.cents)), groups, taxesCents: sumOf(rows.map((row) => safeInt(row.tax_cents, 'sales_taxes'))),
         allCents: sumOf(rows.map((row) => safeInt(row.all_cents, 'sales_all'))), mirrorCents: sumOf(rows.map((row) => safeInt(row.mirror_cents, 'sales_mirror'))),
       };
     },
     async pos({ scope, period, grouping, ownerId, businessUnitIds }) {
       const register = sql`LEFT JOIN public.pos_cash_registers AS r ON r.id = s.register_id AND r.tenant_id = s.tenant_id AND r.company_id = s.company_id`;
-      const from = sql`FROM public.pos_sales AS s ${ownerId === null ? sql`` : register}`;
+      const from = sql`FROM public.pos_sales AS s ${collectedTaxJoin(scope, 'pdv', sql`s.id`)} ${ownerId === null ? sql`` : register}`;
+      const net = sql`(s.total_cents - COALESCE(tax.cents, 0))`;
       const where = sql`s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.deleted_at IS NULL AND ${unitFilter(sql`s.business_unit_id`, { businessUnitIds })}
         AND s.business_date BETWEEN ${period.from}::date AND ${period.to}::date${ownerId === null ? sql`` : sql` AND r.created_by = ${ownerId}`}`;
       const valid = sql`${where} AND s.status = 'concluida'`;
-      const [total] = rowsOf(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS n, COALESCE(pg_catalog.sum(s.total_cents), 0)::text AS cents ${from} WHERE ${valid}`));
-      const totals = { count: safeInt(total?.n ?? '0', 'pos_count'), cents: safeInt(total?.cents ?? '0', 'pos_total') };
+      const [total] = rowsOf(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS n, COALESCE(pg_catalog.sum(${net}), 0)::text AS cents, COALESCE(pg_catalog.sum(tax.cents), 0)::text AS tax_cents ${from} WHERE ${valid}`));
+      const totals = { count: safeInt(total?.n ?? '0', 'pos_count'), cents: safeInt(total?.cents ?? '0', 'pos_total'), taxesCents: safeInt(total?.tax_cents ?? '0', 'pos_taxes') };
 
       let groups: ChannelGroup[];
       if (grouping === 'vendedor') {
         // Nome do vendedor = operador do turno da venda mais recente dele, contando as canceladas (regra da F5-R1): a maior chave instante+id.
         const rows = rowsOf(await tx.execute(sql`
           WITH shift AS (
-            SELECT s.register_id, pg_catalog.count(*) FILTER (WHERE s.status = 'concluida') AS n, COALESCE(pg_catalog.sum(s.total_cents) FILTER (WHERE s.status = 'concluida'), 0) AS cents,
+            SELECT s.register_id, pg_catalog.count(*) FILTER (WHERE s.status = 'concluida') AS n, COALESCE(pg_catalog.sum(${net}) FILTER (WHERE s.status = 'concluida'), 0) AS cents,
                    pg_catalog.max((pg_catalog.lpad(pg_catalog.floor(EXTRACT(EPOCH FROM s.created_at) * 1000)::bigint::text, 15, '0') || s.id::text) COLLATE "C") AS last_sale
               ${from} WHERE ${where} GROUP BY 1
           )
@@ -147,11 +154,11 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
         groups = rows.map((row) => ({ key: text(row.key) ?? NO_SELLER_KEY, label: posSellerLabel(text(row.key), text(row.operator)), count: safeInt(row.n, 'pos_count'), cents: safeInt(row.cents, 'pos_cents') }))
           .filter((row) => row.count > 0);
       } else if (grouping === 'cliente') {
-        const rows = rowsOf(await tx.execute(sql`SELECT s.client_id AS key, pg_catalog.count(*)::text AS n, pg_catalog.sum(s.total_cents)::text AS cents ${from} WHERE ${valid} GROUP BY 1`));
+        const rows = rowsOf(await tx.execute(sql`SELECT s.client_id AS key, pg_catalog.count(*)::text AS n, pg_catalog.sum(${net})::text AS cents ${from} WHERE ${valid} GROUP BY 1`));
         const labels = await posClientLabels(tx, scope, rows.map((row) => text(row.key)));
         groups = rows.map((row) => ({ key: text(row.key) ?? NO_CLIENT_KEY, label: labels.get(text(row.key))!, count: safeInt(row.n, 'pos_count'), cents: safeInt(row.cents, 'pos_cents') }));
       } else {
-        const rows = rowsOf(await tx.execute(sql`SELECT s.business_date::text AS key, pg_catalog.count(*)::text AS n, pg_catalog.sum(s.total_cents)::text AS cents ${from} WHERE ${valid} GROUP BY s.business_date`));
+        const rows = rowsOf(await tx.execute(sql`SELECT s.business_date::text AS key, pg_catalog.count(*)::text AS n, pg_catalog.sum(${net})::text AS cents ${from} WHERE ${valid} GROUP BY s.business_date`));
         const byKey = new Map<string, ChannelGroup>();
         for (const row of rows) {
           const key = grouping === 'mes' ? String(row.key).slice(0, 7) : String(row.key);
@@ -177,11 +184,12 @@ const itemGroup = (row: Record<string, unknown>, labels?: ReadonlyMap<string, st
 /** Por item do canal Vendas: cada venda conta uma vez por item. O nome só é procurado venda a venda para o item que mudou de nome no período. */
 async function salesItems(tx: DatabaseTransaction, scope: SalesScope, where: SQL): Promise<ChannelGroup[]> {
   const from = sql`FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.document_id = s.id
+    ${collectedTaxJoin(scope, 'vendas', sql`s.id`)} ${saleItemTaxJoin(scope)}
     WHERE ${where} AND s.origin <> ${POS_MIRROR_ORIGIN}`;
   const rows = rowsOf(await tx.execute(sql`
     SELECT d.item_id::text AS key, pg_catalog.count(*)::text AS n, (pg_catalog.sum(d.net) * 100)::bigint::text AS cents, pg_catalog.min(d.first_name) AS label,
            pg_catalog.min(d.first_name) = pg_catalog.max(d.last_name) AS one_name
-      FROM (SELECT i.item_id, i.document_id, pg_catalog.sum(i.line_total - i.allocated_discount) AS net,
+      FROM (SELECT i.item_id, i.document_id, pg_catalog.sum(${SALE_ITEM_NET}) AS net,
                    pg_catalog.min(i.description COLLATE "C") AS first_name, pg_catalog.max(i.description COLLATE "C") AS last_name ${from} GROUP BY 1, 2) AS d
      GROUP BY 1`));
   const renamed = rows.filter((row) => row.one_name !== true).map((row) => String(row.key));
@@ -250,6 +258,9 @@ async function posItems(tx: DatabaseTransaction, scope: SalesScope, from: SQL, v
         SELECT l.product_id, l.sale_id, pg_catalog.count(*) AS n FROM lines AS l WHERE l.sale_id IN (SELECT r.sale_id FROM repeated AS r) GROUP BY 1, 2) AS p WHERE p.n > 1
       UNION ALL
       SELECT r.product_id, 0, -pg_catalog.sum(r.share) - pg_catalog.count(*) FILTER (WHERE r.place <= r.left_over), NULL FROM ranked AS r GROUP BY 1
+      UNION ALL
+      SELECT (SELECT pg_catalog.min(p.product_id) FROM products AS p WHERE pg_catalog.lower(p.product_id) = t.product_id), 0, -pg_catalog.sum(t.cents), NULL
+        FROM (${posItemTaxes(scope)}) AS t WHERE t.sale_id IN (SELECT v.id FROM v) AND t.product_id IN (SELECT pg_catalog.lower(p.product_id) FROM products AS p) GROUP BY t.product_id
       UNION ALL
       SELECT o.product_id, 0, 0, o.name FROM (
         SELECT DISTINCT ON (l.product_id) l.product_id, l.name FROM lines AS l WHERE l.product_id IN (SELECT p.product_id FROM products AS p WHERE p.first_name <> p.last_name)

@@ -47,12 +47,14 @@ import {
 } from '../../../../shared/src/fiscal-document-models.js';
 import { cancellationProofFromOutcome } from '../events/cancellation-proof.js';
 import { contingencyTransitionEvent, keepsProviderRequest, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
+import { collectedTaxesOf } from '../price-composition/composition-input.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
 import { assertReleased, gateConditionsOf, gateTaxpayerOfCalculation, productionReleaseGates, screenRelease } from '../release-gates/index.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
+import { PublicBuyerError, buyerRefusalFor, issueBuyers, readIssueBuyer } from './issue-buyer.js';
 import { issueDayMatters, issueDayOf, issueTimeZones } from './issue-day.js';
 import { manualFiscalOriginReader } from './manual-origin.js';
 import {
@@ -108,6 +110,7 @@ import type {
 import type { CancellationEventProof } from '../events/cancellation-proof.js';
 import type { GateAnswer, ReleaseGates } from '../release-gates/index.js';
 import type { ProviderRequestVault } from './provider-request-vault.js';
+import type { IssueBuyerReader } from './issue-buyer.js';
 import type { IssueTimeZoneReader } from './issue-day.js';
 import type { FiscalOriginRef, ManualFiscalDraft } from './manual-origin.js';
 import type { ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
@@ -148,6 +151,8 @@ export interface FiscalIssuanceServiceDeps<Tx = unknown> {
   releaseGates?: ReleaseGates;
   /** R-27-25: fuso do estabelecimento para o dia da emissão. Padrão: Postgres → a coluna do estabelecimento; em memória → o fuso padrão. */
   timeZones?: IssueTimeZoneReader<Tx>;
+  /** R27: quem compra (órgão público ou não). Padrão: Postgres → o cadastro; em memória → ninguém. */
+  buyers?: IssueBuyerReader<Tx>;
 }
 
 export interface FiscalIssueInput {
@@ -580,7 +585,8 @@ export class FiscalIssuanceService<Tx = unknown> {
         ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
       const timeZone = issueDayMatters(this.releaseGates.startsOn, this.now())
         ? await (this.deps.timeZones ?? issueTimeZones).of(tx, scope, plan.establishmentId) : undefined;
-      return { origin, purpose, latest, sealed, timeZone };
+      const buyer = await readIssueBuyer(this.deps.buyers ?? issueBuyers, this.releaseGates.startsOn, tx, scope, origin, plan.type);
+      return { origin, purpose, latest, sealed, timeZone, buyer };
     });
     // R27-A1: antes de qualquer pergunta ao emissor e do cálculo (a pessoa lê o motivo da trava, não a lista de regras que faltam).
     screenRelease(this.releaseGates, { origin: read.origin, issuedOn: issueDayOf(this.now(), read.timeZone), model: plan.type, purpose: read.purpose });
@@ -599,6 +605,8 @@ export class FiscalIssuanceService<Tx = unknown> {
     // R-27-25: daqui em diante vale `knownAt`, a hora que vai na nota (o ano pode ter virado durante as perguntas ao emissor).
     const issuedOn = issueDayOf(knownAt, read.timeZone);
     screenRelease(this.releaseGates, { origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer });
+    const publicBuyer = buyerRefusalFor(read.buyer, taxpayer);
+    if (publicBuyer) throw new PublicBuyerError(publicBuyer);
     /** Decisão final, com o emissor que vai receber a nota. O modo de preço é o da composição gravada; sem ela, `null`. */
     const releaseFor = (provider: ResolvedFiscalProvider) => assertReleased(this.releaseGates, {
       origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer, priceMode: composition.priceMode ?? null, provider: provider.providerId,
@@ -886,7 +894,8 @@ export class FiscalIssuanceService<Tx = unknown> {
     }
     // F4-E4: devolução que ACABA de ser autorizada (nunca a volta de cancelamento_pendente) avisa a F3 na mesma transação.
     if (updated.status === 'autorizada' && !AUTHORIZED_FAMILY.includes(row.status) && updated.purpose === 'devolucao') {
-      await this.deps.returnEffects?.onReturnAuthorized(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, toFiscalDocumentView(updated));
+      const calculation = this.deps.returnEffects ? await this.deps.calculations.get?.(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, updated.calculationId) : null;
+      await this.deps.returnEffects?.onReturnAuthorized(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, toFiscalDocumentView(updated), calculation ? collectedTaxesOf(calculation.result.items) : undefined);
     }
     // F4-H3: o fato fiscal vira AccountingEvent na MESMA transação (autorizada — a devolução também — e cancelada).
     if (updated.status === 'autorizada' && !AUTHORIZED_FAMILY.includes(row.status)) {

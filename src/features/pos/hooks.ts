@@ -77,7 +77,7 @@ export function useClosingPreview(shiftId: string, enabled: boolean, nonce: numb
 }
 
 /** Prévia da venda a cada mudança do carrinho (só com internet; sem ela, a tela mostra a estimativa offline). */
-export function useSalePreview(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }, enabled: boolean) {
+export function useSalePreview(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number; clientId?: string }, enabled: boolean) {
   const companyId = usePosCompanyId();
   return useQuery({
     queryKey: posKeys.salePreview(companyId, input),

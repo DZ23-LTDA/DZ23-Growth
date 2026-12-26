@@ -23,7 +23,7 @@ export const posKeys = {
   // F5-R1: relatório de vendas do caixa (servidor), por filtros.
   salesReport: (companyId: string, params: PosSalesReportParams) => ["pos", companyId, "reports", "sales", params] as const,
   // Prévias: fora do prefixo `pos`.
-  salePreview: (companyId: string, input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }) =>
+  salePreview: (companyId: string, input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number; clientId?: string }) =>
     ["pos-preview", companyId, "sale", input] as const,
   closingPreview: (companyId: string, shiftId: string, nonce: number) => ["pos-preview", companyId, "closing", shiftId, nonce] as const,
   cancelPreview: (companyId: string, saleId: string, nonce: number) => ["pos-preview", companyId, "cancel", saleId, nonce] as const,

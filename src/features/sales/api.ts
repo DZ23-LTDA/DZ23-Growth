@@ -313,6 +313,8 @@ export type ContractDetail = ContractSummary & {
   items: Array<{ id: string; description: string; quantity: string; unitPriceCents: number; discountCents: number }>;
   billings: ContractBillingRow[];
   next: ContractPreviewEntry | null;
+  /** R27: só quando a próxima cobrança não é o preço combinado; valores nulos = ainda não dá para calcular. */
+  nextCharge?: { competence: string; agreedCents: number; taxesOnTopCents: number | null; totalCents: number | null; fiscalBlock: { reasons: Array<{ code: string; message: string }> } | null };
   notes?: string;
 };
 
@@ -376,8 +378,9 @@ export async function createContract(body: ContractBody, idempotencyKey: string)
   return unwrap<RecurringContractResult>(await api.post("/api/sales/contracts", { ...body, idempotencyKey }, { idempotencyKey }));
 }
 
-export async function activateContract(id: string, version: string): Promise<RecurringContractResult> {
-  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, { version }, OWN_NOTICE));
+/** `expectedTotalCents` (R27): o total por cobrança que a pessoa conferiu, quando o preço do contrato soma impostos por fora. */
+export async function activateContract(id: string, version: string, expectedTotalCents?: number): Promise<RecurringContractResult> {
+  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, { version, ...(expectedTotalCents === undefined ? {} : { expectedTotalCents }) }, OWN_NOTICE));
 }
 
 /* ---------------------------------- preços e configurações ---------------------------------- */
@@ -501,7 +504,7 @@ const NEXT_ACTION: Record<string, string> = {
   SALE_HAS_PAYMENTS: "Estorne o recebimento no Financeiro e depois cancele a venda.",
 };
 
-const CONFIRM_CODES = new Set(["SALES_TOTAL_CHANGED", "SALES_FISCAL_NOT_READY"]);
+const CONFIRM_CODES = new Set(["SALES_TOTAL_CHANGED", "SALES_FISCAL_NOT_READY", "CONTRACT_TOTAL_CHANGED"]);
 
 function saleToConfirm(details: Record<string, unknown>): SaleToConfirm | undefined {
   const { agreedCents, taxesOnTopCents, totalCents, readinessHash, reasons } = details;

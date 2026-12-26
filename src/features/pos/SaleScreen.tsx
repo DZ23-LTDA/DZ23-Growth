@@ -157,7 +157,7 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
     () => lines.map((line) => ({ productId: line.productId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents, discountCents: 0 })),
     [lines],
   );
-  const previewInput = useMemo(() => ({ terminalId, shiftId: shift.id, items, discountCents }), [terminalId, shift.id, items, discountCents]);
+  const previewInput = useMemo(() => ({ terminalId, shiftId: shift.id, items, discountCents, ...(details.clientId ? { clientId: details.clientId } : {}) }), [terminalId, shift.id, items, discountCents, details.clientId]);
   const previewQuery = useSalePreview(previewInput, canSell && !offline);
   // A prévia que vale é a DESTE carrinho (a chave da consulta é o carrinho); sem ela e sem internet, o total é estimado.
   const preview = items.length > 0 ? (previewQuery.data ?? null) : null;

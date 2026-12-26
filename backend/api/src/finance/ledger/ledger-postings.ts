@@ -160,7 +160,9 @@ export function settlementEntries(input: {
  */
 export function deductionEntries(input: {
   document: PostingDocument; allocations: readonly PostingAllocation[]; installmentId: string;
-  settlement: { id: string; paidOn: string; principalCents: number }; source: 'retencao' | 'devolucao'; categoryId: string; actorId: string;
+  settlement: { id: string; paidOn: string; principalCents: number }; source: 'retencao' | 'devolucao'; actorId: string;
+  /** Quanto vai em cada categoria; a soma é o principal da baixa. */
+  parts: ReadonlyArray<{ categoryId: string; amountCents: number }>;
 }): NewLedgerEntry[] {
   const { document, settlement } = input;
   const sign = directionSign(document.direction);
@@ -168,11 +170,11 @@ export function deductionEntries(input: {
   const base: EntryBase = { partyId: lowerOrNull(document.partyId), documentId: document.id.toLowerCase(), installmentId: input.installmentId.toLowerCase(),
     settlementId, transferId: null, createdBy: input.actorId };
   const description = describe(input.source === 'retencao' ? 'Retenção na fonte: ' : 'Devolução: ', document.description);
-  return byCostCenter(settlement.principalCents, input.allocations).map((share, index) => entry(base, {
-    id: entryId([settlementId, input.source, 'competencia', String(index)]), basis: 'competencia', entryDate: settlement.paidOn,
-    amountCents: -sign * share.amountCents, categoryId: input.categoryId.toLowerCase(), costCenterId: share.costCenterId, bankAccountId: null,
+  return input.parts.flatMap((part, at) => byCostCenter(part.amountCents, input.allocations).map((share, index) => entry(base, {
+    id: entryId([settlementId, input.source, 'competencia', at === 0 ? String(index) : `${at}:${index}`]), basis: 'competencia', entryDate: settlement.paidOn,
+    amountCents: -sign * share.amountCents, categoryId: part.categoryId.toLowerCase(), costCenterId: share.costCenterId, bankAccountId: null,
     sourceKind: input.source, description,
-  }));
+  })));
 }
 
 /**

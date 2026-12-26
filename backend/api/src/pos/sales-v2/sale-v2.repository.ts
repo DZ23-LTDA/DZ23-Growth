@@ -17,6 +17,7 @@ import type { DatabaseService, DatabaseTransaction } from '../../database/index.
 import type { LedgerSqlClient, PostOptions, PostedMovement, StockMovementRequest, StoredMovementRow } from '../../inventory/ledger/index.js';
 import type { CardMethod, CardTransactionRow } from '../tef/index.js';
 import type { PosPaymentMethod } from '../pos.types.js';
+import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
 import type { PosSaleV2Line, PosSaleV2Payment, PosSaleV2Status, SaleV2Scope } from './sale-v2.types.js';
 
 /**
@@ -134,6 +135,8 @@ export interface FinanceInput {
   total: number;
   actorId: string;
   clientId: string | null;
+  /** R27: tributo dentro do preço, para o título já nascer separado (`null` = nada a separar, ou a conta não ficou pronta a tempo). */
+  taxes?: SaleTaxesOnTop | null;
 }
 
 export interface SaleV2Repository<Tx> {
@@ -469,6 +472,7 @@ export function postgresSaleV2Effects(database: DatabaseService): SaleV2Effects<
     recordFinance: (tx, input) => finance.recordSale({
       db: tx, tenantId: input.scope.tenantId, companyId: input.scope.companyId, ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
       saleId: input.saleId, effectKey: input.effectKey, payments: input.payments, total: input.total, actorId: input.actorId, clientId: input.clientId ?? undefined,
+      taxes: input.taxes ?? null,
     }),
     reverseFinance: (tx, input) => finance.reverseSale({
       db: tx, tenantId: input.scope.tenantId, companyId: input.scope.companyId, ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),

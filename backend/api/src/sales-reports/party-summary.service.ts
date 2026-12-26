@@ -1,3 +1,4 @@
+import { agreedCentsOf } from '../../../shared/src/price-installments.js';
 import { mapInBatches, openCentsOf } from './sales-report.service.js';
 
 import type { PartyCreditStatus } from '../parties/index.js';
@@ -25,6 +26,7 @@ export interface PartySalesSummary {
   salesCount: number | null;
   /** AAAA-MM-DD da venda confirmada mais recente. */
   lastSaleAt: string | null;
+  /** Σ do preço combinado, sem o imposto somado por fora (o em aberto é o que o cliente deve, com ele). */
   totalSoldCents: number | null;
   openReceivablesCents: number | null;
   overdueReceivablesCents: number | null;
@@ -87,7 +89,7 @@ export class PartySummaryService {
       const ownerIds = viewer.sales.mode === 'own' ? [viewer.sales.ownerId] : undefined;
       const sales = ownerIds ? await this.confirmedSales(scope, party.id, ownerIds) : await allSales();
       result.salesCount = sales.length;
-      result.totalSoldCents = sales.reduce((total, sale) => total + sale.totals.totalCents, 0);
+      result.totalSoldCents = sales.reduce((total, sale) => total + agreedCentsOf(sale.totals), 0);
       result.lastSaleAt = sales.reduce<string | null>((latest, sale) => (latest === null || sale.issueDate > latest ? sale.issueDate : latest), null);
       const quotes = await this.readers.sales.list(scope, {
         kind: 'orcamento', status: OPEN_QUOTE_STATUSES, partyId: party.id, ...(ownerIds ? { ownerIds } : {}), pageSize: 1,

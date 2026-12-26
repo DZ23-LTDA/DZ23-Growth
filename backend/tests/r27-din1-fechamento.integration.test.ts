@@ -139,6 +139,41 @@ describeWithDatabase('R27 DIN-1: retenção cancelada, pendências e modelo de D
       await settledIn(scope, closed);
     }, 60_000);
 
+    it.each([['aberto', false], ['fechado', true]] as const)('venda de novembro, nota e retenção de dezembro, novembro %s: uma data só quando a venda é de mês fechado', async (_name, closed) => {
+      const scope = await company();
+      const view = await title(scope, 100_000, { origin: 'venda', originRef: randomUUID(), competenceDate: '2025-11-28' }, SALE);
+      const note: FiscalDocumentFact = { id: randomUUID(), establishmentId: scope.establishmentId, environment: 'simulacao', type: 'nfse', purpose: 'normal', origin: { kind: 'manual', id: randomUUID() }, accessKey: null,
+        factDate: '2025-12-05', calculationId: randomUUID(), totals: { documentCents: 100_000 }, referencedDocumentId: null };
+      await inCompany(scope, (tx) => port.onDocumentAuthorized(tx, scope, note, CANCELLER));
+      const installmentId = view.installments[0]!.id;
+      await inCompany(scope, (tx) => contract.withholding.recordWithholdings(tx, scope, [{ fiscalDocumentId: note.id, installmentId, kind: 'iss', amountCents: 6_500, factDate: '2025-12-05', fiscalEnvironment: 'simulacao' }]));
+      if (closed) await change(scope, 'fechar', '2025-11-30');
+      await inCompany(scope, (tx) => port.onDocumentCancelled(tx, scope, { ...note, cancelledAt: '2026-01-08T15:00:00.000Z' }, CANCELLER));
+      await cancelSale(scope, installmentId);
+      // Novembro fechado: título, retenção e nota saem juntos em janeiro. Tudo aberto: cada um corrige o próprio mês, que fica zerado.
+      expect(await byMonth(scope)).toEqual(closed ? { '2025-11': 100_000, '2025-12': -6_500, '2026-01': -93_500 } : { '2025-11': 0, '2025-12': 0 });
+      const month = closed ? '2026-01' : '2025-12';
+      expect(await eventMonths(scope)).toEqual({ 'fiscal.document.cancelled': month, 'finance.withholding.reversed': month });
+      expect(await openFacts(scope)).toEqual([]);
+    }, 60_000);
+
+    it('nota e retenção de novembro, fechado, com venda de dezembro, aberto: título, retenção e nota saem juntos em dezembro', async () => {
+      const scope = await company();
+      const view = await title(scope, 100_000, { origin: 'venda', originRef: randomUUID(), competenceDate: '2025-12-05' }, SALE);
+      const note: FiscalDocumentFact = { id: randomUUID(), establishmentId: scope.establishmentId, environment: 'simulacao', type: 'nfse', purpose: 'normal', origin: { kind: 'manual', id: randomUUID() }, accessKey: null,
+        factDate: '2025-11-28', calculationId: randomUUID(), totals: { documentCents: 100_000 }, referencedDocumentId: null };
+      await inCompany(scope, (tx) => port.onDocumentAuthorized(tx, scope, note, CANCELLER));
+      const installmentId = view.installments[0]!.id;
+      await inCompany(scope, (tx) => contract.withholding.recordWithholdings(tx, scope, [{ fiscalDocumentId: note.id, installmentId, kind: 'iss', amountCents: 6_500, factDate: '2025-11-28', fiscalEnvironment: 'simulacao' }]));
+      await change(scope, 'fechar', '2025-11-30');
+      await inCompany(scope, (tx) => port.onDocumentCancelled(tx, scope, { ...note, cancelledAt: '2026-01-08T15:00:00.000Z' }, CANCELLER));
+      await cancelSale(scope, installmentId);
+      // Novembro não muda (fechado). Dezembro devolve a retenção e zera a venda; janeiro, o dia de hoje, não recebe nada.
+      expect(await byMonth(scope)).toEqual({ '2025-11': -6_500, '2025-12': 6_500 });
+      expect(await eventMonths(scope)).toEqual({ 'fiscal.document.cancelled': '2025-12', 'finance.withholding.reversed': '2025-12' });
+      expect(await openFacts(scope)).toEqual([]);
+    }, 60_000);
+
     it.each([['aberto', false], ['fechado', true]] as const)('rota do cancelamento da NFS-e, dezembro %s: a nota homologada desfaz tudo na mesma gravação', async (_name, closed) => {
       const scope = await company();
       const stamp = '2025-12-01T00:00:00.000Z';

@@ -167,6 +167,8 @@ export interface NoCashSettlementInput {
   /** Data do fato (competência da dedução). */
   paidOn: string;
   categoryKey: FinanceSystemCategoryKey;
+  /** R27-B6: a parte do valor que não é da `categoryKey` (tributo devolvido junto com a venda). Soma até `amountCents`. */
+  split?: ReadonlyArray<{ categoryKey: FinanceSystemCategoryKey; amountCents: number }>;
   event: (facts: NoCashSettlementFacts) => AccountingEventPayload;
 }
 
@@ -175,7 +177,7 @@ export interface NoCashReversalInput {
   reason: string;
   /** O dia do fato que desfaz a baixa (cancelamento homologado). Padrão: hoje. */
   happenedOn?: string;
-  /** O abatimento cai junto com a nota de venda cancelada: sai no mesmo mês dela e do título (`cancellationDate`). */
+  /** O abatimento cai junto com a nota de venda cancelada: com o título em mês fechado, sai no dia aberto; senão, corrige o próprio mês (`cancellationDate`). */
   withCancelledSale?: true;
   event: (facts: NoCashReversalFacts) => AccountingEventPayload;
 }
@@ -1121,12 +1123,18 @@ export class FinanceLedgerService<Tx = unknown> {
     if (input.amountCents > installment.amountCents - installment.paidCents) throw new FinanceLedgerError('SETTLEMENT_EXCEEDS_OPEN');
 
     const posting = await this.postingDate(tx, actor, scope, paidOn);
-    const category = await this.deps.setup.ensureSystemCategory(tx, scope, input.categoryKey);
+    const split = (input.split ?? []).filter((part) => part.amountCents !== 0);
+    const splitCents = split.reduce((sum, part) => sum + part.amountCents, 0);
+    if (split.some((part) => !Number.isSafeInteger(part.amountCents) || part.amountCents < 0) || splitCents > input.amountCents) throw invalid('Separação do valor: centavos inteiros que somem até o valor da baixa.');
+    const parts: Array<{ categoryId: string; amountCents: number }> = [];
+    for (const part of [{ categoryKey: input.categoryKey, amountCents: input.amountCents - splitCents }, ...split]) {
+      parts.push({ categoryId: (await this.deps.setup.ensureSystemCategory(tx, scope, part.categoryKey)).id, amountCents: part.amountCents });
+    }
     const row: NewSettlement = { id, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn: posting.date, bankAccountId: null, principalCents: input.amountCents,
       fineCents: 0, interestCents: 0, discountCents: 0, totalCents: input.amountCents, method: 'outro', source, sourceRef, idempotencyKey: null, reason: null,
       createdBy: actor.actorId, ownFineCents: 0, ownInterestCents: 0, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
     const entries = deductionEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: installment.id, settlement: row, source,
-      categoryId: category.id, actorId: actor.actorId });
+      parts, actorId: actor.actorId });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertSettlement(inner, scope, row);
@@ -1162,7 +1170,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (done) return this.noCashView(tx, scope, done, true);
 
     const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, `fin-nocash-reversal:${original.id}`]);
-    const posting = input.withCancelledSale ? await this.cancellationPosting(tx, scope, original.paidOn) : await this.reversalPosting(tx, scope, original.paidOn, input.happenedOn);
+    const posting = input.withCancelledSale ? await this.cancellationPosting(tx, scope, original.paidOn, [aggregate.document.competenceDate]) : await this.reversalPosting(tx, scope, original.paidOn, input.happenedOn);
     const reversedOn = posting.date;
     const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: reversedOn, bankAccountId: null,
       principalCents: original.principalCents, fineCents: 0, interestCents: 0, discountCents: 0, totalCents: original.totalCents, method: original.method,
@@ -1328,8 +1336,8 @@ export class FinanceLedgerService<Tx = unknown> {
   }
 
   /** O dia em que sai o que nunca foi pago: parcela cancelada e abatimento de nota de venda cancelada (R-DIN-06 e 07, `cancellationDate`). */
-  private async cancellationPosting(tx: Tx, scope: FinanceScope, originalDate: string): Promise<PostingDate> {
-    return { date: cancellationDate({ originalDate, today: await this.today(tx, scope), closedThrough: await this.deps.ledger.closedThrough(tx, scope),
+  private async cancellationPosting(tx: Tx, scope: FinanceScope, originalDate: string, titleDates: readonly string[] = []): Promise<PostingDate> {
+    return { date: cancellationDate({ originalDate, titleDates, today: await this.today(tx, scope), closedThrough: await this.deps.ledger.closedThrough(tx, scope),
       ...(this.deps.cancellationDateRule ? { rule: this.deps.cancellationDateRule } : {}) }), factDate: null };
   }
 
@@ -1372,7 +1380,8 @@ export class FinanceLedgerService<Tx = unknown> {
 
   /**
    * Título e baixa do mesmo dinheiro, trazidos juntos por quem gravou os dois (linha do extrato, tarifa): a pendência é uma só, a do título, também com
-   * o pagamento em partes (cada parte está dentro do valor do título). Baixa com juros, multa ou desconto tem valor próprio e fica à parte.
+   * o pagamento em partes (cada parte está dentro do valor do título). Só a baixa cujo total recebido difere do principal (juros, multa ou desconto
+   * que não se compensam) fica com pendência própria; quitada toda por desconto, ou com acréscimo igual ao desconto, fica na do título.
    */
   private async keepOneLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate, document: DocumentAggregate['document'], settlementId: string): Promise<void> {
     if (posting.factDate === null || document.createdBy !== actor.actorId) return;

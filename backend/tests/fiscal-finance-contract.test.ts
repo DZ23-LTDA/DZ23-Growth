@@ -121,6 +121,19 @@ describe('F4-H4: contrato F3↔F4 na autorização e no cancelamento', () => {
     expect(h.fx.events.all(scope).filter((event) => event.type === 'finance.withholding.reversed')).toHaveLength(1);
   });
 
+  it('a porta contábil recebe a data do título da venda, com ou sem retenção, para tudo sair no mesmo mês (R-DIN-06)', async () => {
+    const h = harness();
+    const scope = await h.fx.freshScope();
+    const received: unknown[] = [];
+    const accounting = withSettlementEffects({ ...noopRecorder, onDocumentCancelled: async (_tx, _scope, document) => { received.push(document.titleDates); return { recorded: true, eventId: null }; } }, h.service);
+    for (const amountCents of [0, 5_000]) {
+      const { fact } = await h.note(scope, { installments: [100_000], taxes: amountCents > 0 ? [{ taxKind: 'iss', amountCents, withheld: true }] : [] });
+      await accounting.onDocumentAuthorized(undefined, scope, fact, { actorId: 'pessoa-SINTETICO', actorKind: 'pessoa' });
+      await accounting.onDocumentCancelled(undefined, scope, { ...fact, cancelledAt: '2026-12-21T12:00:00.000Z' }, { actorId: 'pessoa-SINTETICO', actorKind: 'pessoa' });
+    }
+    expect(received).toEqual([['2026-12-20'], ['2026-12-20']]);
+  });
+
   it('cancelar a nota não cancela o título e deixa o vínculo divergente', async () => {
     const h = harness();
     const scope = await h.fx.freshScope();

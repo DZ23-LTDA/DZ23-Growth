@@ -13,6 +13,7 @@
  */
 
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { posFactDateOf } from '../../commissions/pos-commission.bridge.js';
 import { posConsumerPartyId, posMirrorSaleId } from '../../pos/pos-sales.bridge.js';
 import { ORIGIN_UUID, assertConfirmedSale, originNotFound, payloadFromSale } from './sale-origin.reader.js';
 import { FiscalOriginError } from './origin.types.js';
@@ -33,14 +34,15 @@ export function createPosOriginReader<Tx>(sources: FiscalOriginSources<Tx>): Fis
       if ((await sources.posSaleStatus(tx as Tx, scope, posSaleId)) === 'cancelada') {
         throw new FiscalOriginError('SALE_NOT_CONFIRMED', 'Esta venda foi cancelada no caixa. Venda cancelada não emite NFC-e.', { kind: sale.kind, status: 'cancelada', source: 'caixa' });
       }
+      const factDate = posFactDateOf(sale);
       const consumer = sale.partyId === posConsumerPartyId(scope);
       const changeCents = await sources.posSaleChange(tx as Tx, scope, posSaleId);
-      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: 'Venda do PDV', posSaleId, consumer, factDate: sale.issueDate, priceOrigin: { kind: 'pdv', id: posSaleId } });
+      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: 'Venda do PDV', posSaleId, consumer, factDate, priceOrigin: { kind: 'pdv', id: posSaleId } });
       return {
         kind: 'pdv',
         id: posSaleId,
         ownerUserId: sale.ownerId,
-        factDate: sale.issueDate,
+        factDate,
         recipientPartyId: consumer ? null : sale.partyId,
         referencedDocumentId: null,
         payload: { origin: { ...payload, ...(changeCents > 0 ? { changeCents } : {}) } },

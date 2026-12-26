@@ -315,9 +315,15 @@ function Totals({ data }: { data: OriginPreview }) {
           </div>
         ))}
         <div className="contents">
-          <dt className="font-semibold">Valor da nota</dt>
+          <dt className="font-semibold">{totals.payableCents === undefined ? "Valor da nota" : "Valor sem CBS e IBS"}</dt>
           <dd className="text-right font-semibold">{brl(totals.documentCents)}</dd>
         </div>
+        {totals.payableCents === undefined ? null : (
+          <div className="contents">
+            <dt className="font-semibold">Total que o cliente paga</dt>
+            <dd className="text-right font-semibold">{brl(totals.payableCents)}</dd>
+          </div>
+        )}
         {totals.withheldCents > 0 ? (
           <div className="contents">
             <dt className="text-muted-foreground">Retenções</dt>

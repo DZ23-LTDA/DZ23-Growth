@@ -23,6 +23,9 @@
  * Preparar fora, conferir dentro (ADR-0007 §2.9): leitura da OS numa transação curta; as leituras de Vendas (pessoa, itens,
  * tabela) SEM transação aberta (`prepare` da porta); depois UMA transação: a OS `FOR UPDATE` primeiro (T1 do faturamento,
  * reconfere versão e estado), depois o fluxo da venda nova da F2 (pessoa travada no crédito, numeração), a mudança de
+ * R27 (C5): a prévia já traz o que o cliente paga na nota — preço, o que soma por fora e o total — pela conta única da venda; a nota que
+ * não vai sair (`fiscalBlock`) pede a ciência de quem fatura.
+ *
  * estado da OS (versão + 1, evento, trilha) e a chave de repetição. Nenhum estoque é travado (a B8 ignora a origem) e
  * nenhum caminho trava a venda antes da OS.
  */
@@ -33,10 +36,12 @@ import { ServiceOrderError } from '../service-order.errors.js';
 import { businessToday } from '../../../../shared/src/business-date.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { addDays, computeTotals, defaultInstallments, isIsoDate } from '../../sales/sales-totals.js';
+import { isPublicBuyerCode } from '../../../../shared/src/public-buyer.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { PAYMENT_METHODS } from '../../../../shared/src/sales.js';
 
 import type { PaymentMethod, SalesInstallment } from '../../../../shared/src/sales.js';
+import type { SaleFiscalBlock, SaleTaxesOnTop } from '../../sales/sale-price.port.js';
 import type { OrderRow } from '../orders/order.repository.js';
 import type { ServiceOrderModule } from '../index.js';
 import type { ServiceOrder, ServiceOrderClock, ServiceOrderContent, ServiceOrderContext, ServiceOrderItemKind } from '../service-order.types.js';
@@ -154,8 +159,16 @@ export interface ServiceOrderBillingPreview {
   status: ServiceOrder['status'];
   customerPartyId: string;
   lines: ServiceOrderBillingLine[];
-  /** Total FATURADO (o da venda): o da OS menos as peças devolvidas depois da conclusão (FIX-O10C, 1B-M-01). */
+  /** Total FATURADO (o da venda): o da OS menos as peças devolvidas depois da conclusão (FIX-O10C, 1B-M-01), mais o que soma por fora. */
   totalCents: number;
+  /** R27: preço sem o que soma por fora; com `taxesOnTopCents`, só quando a nota tem valor diferente do preço. */
+  agreedCents?: number;
+  taxesOnTopCents?: number;
+  taxes?: SaleTaxesOnTop;
+  /** R27: por que a nota não vai sair pelo DZ23 (com `readinessHash` para confirmar ciente). Vem junto de `agreedCents`. */
+  fiscalBlock?: SaleFiscalBlock | null;
+  /** R27: ainda não deu para fechar o total (falta escolher a natureza da peça, ou a venda vai ser recusada por outro motivo). */
+  totalPending?: true;
   /** Total da OS como está (soma dos itens da OS); igual a `totalCents` quando nada foi devolvido. */
   serviceOrderTotalCents: number;
   paymentTerms: NormalizedTerms;
@@ -179,6 +192,8 @@ export interface ServiceOrderBillInput {
   paymentTerms?: ServiceOrderPaymentTerms | undefined;
   /** F5-J2-FIX: a mesma regra escolhida na prévia (obrigatória com peça e mais de uma regra de NF-e). */
   fiscalOperationRuleId?: string | undefined;
+  /** R27: ciente de que a nota não vai sair (o `readinessHash` da prévia). */
+  acknowledgeFiscalBlock?: { readinessHash: string } | undefined;
 }
 
 export interface ServiceOrderBillResult {
@@ -202,6 +217,22 @@ export interface BillingSaleRequest {
    * `fiscalOperationNature`, como a tela de Vendas); `ruleId` só quando a venda não tem serviço (ver `saleFiscalOperation`).
    */
   fiscalOperation: { nature: string; ruleId: string | null } | null;
+  /** R27: a ciência de quem fatura quando a nota não vai sair. */
+  acknowledgeFiscalBlock?: { readinessHash: string };
+}
+
+/** R27: a venda preparada, com o valor da nota. */
+export interface BillingSalePrice {
+  agreedCents: number;
+  /** Total menos o combinado (na NFS-e com imposto dentro, até -3 centavos por item). */
+  taxesOnTopCents: number;
+  taxes?: SaleTaxesOnTop;
+  totalCents: number;
+  /** As parcelas do pedido, já sobre o total. */
+  installments: SalesInstallment[];
+  fiscalBlock: SaleFiscalBlock | null;
+  /** O que `confirm` recebe. */
+  prepared: unknown;
 }
 
 /**
@@ -210,6 +241,8 @@ export interface BillingSaleRequest {
  */
 export interface ServiceOrderBillingSalePort<Tx> {
   prepare(ctx: ServiceOrderContext, request: BillingSaleRequest): Promise<unknown>;
+  /** R27: o mesmo que `prepare`, dizendo quanto o cliente paga. Sem ela, o total é o da OS. */
+  price?(ctx: ServiceOrderContext, request: BillingSaleRequest): Promise<BillingSalePrice>;
   confirm(tx: Tx, ctx: ServiceOrderContext, prepared: unknown): Promise<BilledSale>;
   findByServiceOrder(tx: Tx, ctx: ServiceOrderContext, serviceOrderId: string): Promise<BilledSale | null>;
 }
@@ -327,7 +360,7 @@ function installmentsFor(totalCents: number, terms: NormalizedTerms, today: stri
  * peça escolhida (id e nome) — tudo o que a pessoa decide (HKDF-SHA256).
  */
 function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[], totalCents: number, terms: NormalizedTerms,
-  fiscal: ProductFiscalOperation | null): string {
+  fiscal: ProductFiscalOperation | null, price: BillingSalePrice | null): string {
   return fingerprintText(canonicalServiceOrderJson({
     purpose: 'os-faturamento:v1', orderId: row.id, version: row.version, customerPartyId: row.customerPartyId, totalCents,
     lines: lines.map((line) => ({ id: line.serviceOrderItemId, kind: line.kind, itemId: line.itemId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents,
@@ -336,6 +369,8 @@ function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[],
       ...(line.returnedQtyMilli > 0 ? { returnedQtyMilli: line.returnedQtyMilli } : {}) })),
     terms,
     productFiscalOperation: fiscal?.chosen ? { id: fiscal.chosen.id, name: fiscal.chosen.name } : null,
+    // R27: só entra quando a nota tem valor diferente do preço ou não vai sair (sem isso, o hash é o de sempre).
+    ...(price ? { price: { taxesOnTopCents: price.taxesOnTopCents, taxes: price.taxes ?? null, block: price.fiscalBlock?.readinessHash ?? null } } : {}),
   }));
 }
 
@@ -404,6 +439,20 @@ export const serviceOrderSaleKey = (orderId: string): string => `os-faturamento:
 /** `today`: o dia de negócio da empresa na leitura (emissão da venda e vencimentos). */
 type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean; returned: Map<string, number>; today: string };
 
+/** R27: a venda preparada ou a recusa de Vendas (quem chama decide quando ela importa). */
+type PricedSale = { price: BillingSalePrice } | { error: unknown };
+
+/** Recusa que impede a venda desta OS: não há prévia que valha, a pessoa lê o motivo já nela. */
+const blocksBilling = (error: unknown): boolean => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'SALES_TAX_UNKNOWN' || isPublicBuyerCode(code);
+};
+
+const isSalesRefusal = (error: unknown): boolean => {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  return typeof status === 'number' && status < 500;
+};
+
 /** Comparação estável do devolvido (item → milésimos) entre a leitura curta e a transação do faturar. */
 const returnedSignature = (returned: ReadonlyMap<string, number>): string => JSON.stringify([...returned.entries()].filter(([, qty]) => qty > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
@@ -458,13 +507,40 @@ export class ServiceOrderBillingService<Tx> {
     return resolveProductFiscalOperation(lines, rules, requestedId);
   }
 
-  private build(seen: SeenOrder, lines: ServiceOrderBillingLine[], terms: NormalizedTerms, today: string, fiscal: ProductFiscalOperation | null)
+  private build(seen: SeenOrder, lines: ServiceOrderBillingLine[], terms: NormalizedTerms, today: string, fiscal: ProductFiscalOperation | null, sale?: PricedSale)
     : Omit<ServiceOrderBillingPreview, 'billedSale' | 'status'> {
+    const agreedCents = billedTotalOf(lines);
+    const priced = sale && 'price' in sale ? sale.price : null;
+    if (priced && priced.agreedCents !== agreedCents) {
+      throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: agreedCents, saleTotalCents: priced.agreedCents });
+    }
+    // Nota no valor do preço e que pode sair: a prévia é a de sempre.
+    const price = priced && (priced.taxesOnTopCents !== 0 || priced.fiscalBlock) ? priced : null;
     return {
-      orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: billedTotalOf(lines),
-      serviceOrderTotalCents: seen.content.totalCents, paymentTerms: terms, installments: installmentsFor(billedTotalOf(lines), terms, today), productFiscalOperation: fiscal,
-      previewHash: previewHashOf(seen.row, lines, billedTotalOf(lines), terms, fiscal),
+      orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: price?.totalCents ?? agreedCents,
+      ...(price ? { agreedCents, taxesOnTopCents: price.taxesOnTopCents, ...(price.taxes ? { taxes: price.taxes } : {}), fiscalBlock: price.fiscalBlock } : {}),
+      serviceOrderTotalCents: seen.content.totalCents, paymentTerms: terms, installments: price?.installments ?? installmentsFor(agreedCents, terms, today), productFiscalOperation: fiscal,
+      previewHash: previewHashOf(seen.row, lines, agreedCents, terms, fiscal, price),
     };
+  }
+
+  /** O pedido da venda da OS, igual na prévia e no faturar. */
+  private saleRequest(seen: SeenOrder, lines: ServiceOrderBillingLine[], terms: NormalizedTerms, fiscal: ProductFiscalOperation | null,
+    acknowledge?: { readinessHash: string }): BillingSaleRequest {
+    return {
+      serviceOrderId: seen.row.id, serviceOrderNumber: seen.row.number, customerPartyId: seen.row.customerPartyId, issueDate: seen.today, lines,
+      installments: installmentsFor(billedTotalOf(lines), terms, seen.today), idempotencyKey: serviceOrderSaleKey(seen.row.id), fiscalOperation: saleFiscalOperation(lines, fiscal),
+      ...(acknowledge ? { acknowledgeFiscalBlock: acknowledge } : {}),
+    };
+  }
+
+  private async priceSale(ctx: ServiceOrderContext, request: BillingSaleRequest): Promise<PricedSale | undefined> {
+    if (!this.deps.sales.price) return undefined;
+    try {
+      return { price: await this.deps.sales.price(ctx, request) };
+    } catch (error) {
+      return { error };
+    }
   }
 
   /** Prévia do faturamento (sem gravar nada). OS faturada: a prévia traz a venda em `billedSale`. */
@@ -482,7 +558,12 @@ export class ServiceOrderBillingService<Tx> {
     const lines = billingLines(read.content, read.returned);
     // OS já faturada: a natureza já está na venda (nada a escolher).
     const fiscal = read.row.status === 'faturada' ? null : await this.fiscalOperation(ctx, lines, options.fiscalOperationRuleId, today);
-    return { ...this.build(read, lines, terms, today, fiscal), status: read.row.status, billedSale: read.billedSale };
+    const undecided = fiscal?.required === true && fiscal.chosen === null;
+    const sale = read.row.status === 'faturada' || undecided ? undefined : await this.priceSale(ctx, this.saleRequest(read, lines, terms, fiscal));
+    if (sale && 'error' in sale && (blocksBilling(sale.error) || !isSalesRefusal(sale.error))) throw sale.error;
+    // Outra recusa de Vendas (cliente, item): quem fatura vê o motivo ao faturar, como sempre; o total fica por confirmar.
+    const totalPending = this.deps.sales.price !== undefined && (undecided || (sale !== undefined && 'error' in sale));
+    return { ...this.build(read, lines, terms, today, fiscal, sale), ...(totalPending ? { totalPending: true as const } : {}), status: read.row.status, billedSale: read.billedSale };
   }
 
   /** Fatura a OS (service_orders: aprovar, conferido na rota antes do corpo). */
@@ -504,17 +585,17 @@ export class ServiceOrderBillingService<Tx> {
     // Natureza da operação da peça: escolha inválida (422) ou ausente com mais de uma regra de NF-e (422) antes do hash.
     const fiscal = await this.fiscalOperation(ctx, lines, input.fiscalOperationRuleId, today);
     if (fiscal?.required && fiscal.chosen === null) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED', { options: fiscal.options.length });
-    const built = this.build(seen, lines, terms, today, fiscal);
+    // 2. Leituras de Vendas sem transação aberta (pessoa, itens do catálogo, tabela de preço, configuração) e o valor da nota.
+    const request = this.saleRequest(seen, lines, terms, fiscal, input.acknowledgeFiscalBlock);
+    const priced = await this.priceSale(ctx, request);
+    if (priced && 'error' in priced && blocksBilling(priced.error)) throw priced.error;
+    const built = this.build(seen, lines, terms, today, fiscal, priced);
     if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash) || input.previewHash !== built.previewHash) {
       throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: seen.row.version });
     }
     const fingerprint = this.fingerprint(input, terms);
-
-    // 2. Leituras de Vendas sem transação aberta (pessoa, itens do catálogo, tabela de preço, configuração).
-    const prepared = await this.deps.sales.prepare(ctx, {
-      serviceOrderId: seen.row.id, serviceOrderNumber: seen.row.number, customerPartyId: seen.row.customerPartyId, issueDate: today, lines: built.lines,
-      installments: built.installments, idempotencyKey: serviceOrderSaleKey(seen.row.id), fiscalOperation: saleFiscalOperation(built.lines, fiscal),
-    });
+    if (priced && 'error' in priced) throw priced.error;
+    const prepared = priced ? priced.price.prepared : await this.deps.sales.prepare(ctx, request);
 
     // 3. Uma transação: OS (T1) → venda nova da F2 (crédito, número, recebíveis, comissão) → OS faturada → chave.
     const attempt = () => this.core.transaction(ctx, async (tx): Promise<ServiceOrderBillResult> => {
@@ -529,7 +610,7 @@ export class ServiceOrderBillingService<Tx> {
       }
       const sale = await this.deps.sales.confirm(tx, ctx, prepared);
       if (sale.totalCents !== built.totalCents) {
-        throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: row.totalCents, saleTotalCents: sale.totalCents });
+        throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: built.totalCents, saleTotalCents: sale.totalCents });
       }
       const updated = await this.deps.module.orders.transitionInTransaction(tx, ctx, row, 'faturada', {
         allowBilling: true, auditAfter: { saleId: sale.id, saleNumber: sale.number, totalCents: sale.totalCents },
@@ -548,7 +629,8 @@ export class ServiceOrderBillingService<Tx> {
   /** A natureza escolhida entra no corpo comparado só quando informada (a chave antiga, sem ela, continua valendo). */
   private fingerprint(input: ServiceOrderBillInput, terms: NormalizedTerms): string {
     const rule = typeof input.fiscalOperationRuleId === 'string' ? { fiscalOperationRuleId: input.fiscalOperationRuleId.toLowerCase() } : {};
-    return fingerprintText(canonicalServiceOrderJson({ previewHash: input.previewHash, terms, ...rule }));
+    const aware = input.acknowledgeFiscalBlock ? { acknowledgeFiscalBlock: input.acknowledgeFiscalBlock.readinessHash } : {};
+    return fingerprintText(canonicalServiceOrderJson({ previewHash: input.previewHash, terms, ...rule, ...aware }));
   }
 
   /**

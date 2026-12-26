@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { PRICE_TAX_MODES } from '../../../../shared/src/price-tax.js';
 import { BILLING_FREQUENCIES, MAX_BILLING_DATES } from '../../../../shared/src/recurrence.js';
 import { PAYMENT_METHODS, SALES_DISCOUNT_TYPES } from '../../../../shared/src/sales.js';
 import { versionSchema } from '../../database/row-version.js';
@@ -79,6 +80,7 @@ export const createContractBodySchema = z.object({
     generateDaysBefore: billingFields.generateDaysBefore.optional(),
   }).strict(),
   adjustment: adjustmentSchema.optional(),
+  priceTaxMode: z.enum(PRICE_TAX_MODES).optional(),
   financeCategoryId: REFERENCE.optional(),
   costCenterId: REFERENCE.optional(),
   bankAccountId: REFERENCE.optional(),
@@ -101,6 +103,8 @@ export const updateContractBodySchema = z.object({
     generateDaysBefore: billingFields.generateDaysBefore.optional(),
   }).strict().optional(),
   adjustment: adjustmentSchema.optional(),
+  priceTaxMode: z.enum(PRICE_TAX_MODES).optional(),
+  expectedTotalCents: CENTS.optional(),
   financeCategoryId: REFERENCE.nullable().optional(),
   costCenterId: REFERENCE.nullable().optional(),
   bankAccountId: REFERENCE.nullable().optional(),
@@ -111,6 +115,7 @@ export const updateContractBodySchema = z.object({
 export const endContractBodySchema = z.object({ date: DATE, version: VERSION.optional() }).strict();
 /** Ativar, suspender e retomar: só a versão lida (corpo vazio ou ausente vale). */
 export const transitionBodySchema = z.object({ version: VERSION.optional() }).strict();
+export const activateBodySchema = z.object({ version: VERSION.optional(), expectedTotalCents: CENTS.optional() }).strict();
 
 export const listContractsQuerySchema = z.object({
   companyId: z.string().optional(),
@@ -176,6 +181,9 @@ const id = { type: 'object', properties: { id: { type: 'string', description: 'U
 
 const versionDoc = { type: 'string', description: 'A versão que você leu (campo version do contrato). Se o contrato mudou desde então: 409 CONTRACT_CHANGED.' } as const;
 
+const expectedTotalDoc = { type: 'integer', description: 'O total por cobrança, em centavos, que a pessoa conferiu. Com imposto por fora, sem ele ou diferente do calculado: '
+  + '409 CONTRACT_TOTAL_CHANGED com { competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }.' } as const;
+
 const contractBodyDoc = {
   type: 'object',
   properties: {
@@ -191,6 +199,7 @@ const contractBodyDoc = {
         + 'end: { mode: sem_fim } | { mode: ate_data, date } | { mode: n_vezes, count }, paymentMethod, generateDaysBefore (0–60) }. Depois de ativado, frequência, dia, início e fim não mudam.',
     },
     adjustment: { type: 'object', nullable: true, additionalProperties: true, description: '{ mode: indice, index: ipca | igpm | inpc, month } | { mode: percentual_fixo, percentBp, month } | null (sem reajuste). Aplica no mês de aniversário a partir do 2º ano.' },
+    priceTaxMode: { type: 'string', description: 'inclui: o preço já tem CBS e IBS. sem: eles somam na cobrança. Sem o campo, o modo da empresa (só no POST). Muda só as cobranças ainda não geradas.' },
     financeCategoryId: { type: 'string', nullable: true },
     costCenterId: { type: 'string', nullable: true },
     bankAccountId: { type: 'string', nullable: true },
@@ -210,7 +219,8 @@ export const getContractRouteSchema = {
   tags, security,
   summary: 'Lê um contrato com o valor, as cobranças geradas e a próxima cobrança',
   params: id,
-  response: { 200: ok('O contrato com amountCents, billings (competência, vencimento, valor, venda) e next ({ dueDate, competence, amountCents, projected } ou null)'), 401: E401, 403: E403, 404: E404 },
+  response: { 200: ok('O contrato com amountCents, billings (competência, vencimento, valor, venda) , next ({ dueDate, competence, amountCents, projected } ou null) e, quando a cobrança não é o preço combinado ou a nota não vai sair, '
+    + 'nextCharge ({ competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }; nulos = ainda não dá para calcular)'), 401: E401, 403: E403, 404: E404 },
 } as const;
 
 export const previewContractRouteSchema = {
@@ -236,19 +246,20 @@ export const updateContractRouteSchema = {
   description: 'Rascunho: tudo. Ativo ou suspenso: itens, desconto, vendedor, forma de pagamento, antecedência, reajuste, classificação, observações e termos; '
     + 'o novo valor vale da próxima competência ainda não gerada (evento contract.update com effectiveFromCompetence) e nunca muda cobrança já gerada. Encerrado: 409.',
   params: id,
-  body: { ...contractBodyDoc, properties: { version: { ...versionDoc, description: `${versionDoc.description} Obrigatória com items ou discount.` }, ...contractBodyDoc.properties } },
+  body: { ...contractBodyDoc, properties: { version: { ...versionDoc, description: `${versionDoc.description} Obrigatória com items, discount ou priceTaxMode.` }, expectedTotalCents: expectedTotalDoc, ...contractBodyDoc.properties } },
   response: { 200: ok('O contrato alterado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
-const transitionDoc = (summary: string, description: string) => ({
+const transitionDoc = (summary: string, description: string, extra: Record<string, unknown> = {}) => ({
   tags, security, summary, description,
   params: id,
-  body: { type: 'object', nullable: true, description: 'Opcional: { version } (POST sem corpo vale).', properties: { version: versionDoc } },
+  body: { type: 'object', nullable: true, description: 'Opcional: { version } (POST sem corpo vale).', properties: { version: versionDoc, ...extra } },
   response: { 200: ok('O contrato'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const);
 
 export const activateContractRouteSchema = transitionDoc('Ativa o contrato (rascunho → ativo)',
-  'Confere pessoa (cliente ativo), itens ativos, vendedor, valor maior que zero, dia de vencimento (422 CONTRACT_DAY_REQUIRED) e que o fim deixa ao menos uma cobrança. Grava a primeira data de cobrança.');
+  'Confere pessoa (cliente ativo), itens ativos, vendedor, valor maior que zero, dia de vencimento (422 CONTRACT_DAY_REQUIRED) e que o fim deixa ao menos uma cobrança. Grava a primeira data de cobrança. '
+    + 'Preço sem imposto: exige expectedTotalCents igual ao total por cobrança.', { expectedTotalCents: expectedTotalDoc });
 export const suspendContractRouteSchema = transitionDoc('Suspende o contrato (ativo → suspenso)', 'Enquanto suspenso, nenhuma cobrança é gerada.');
 export const resumeContractRouteSchema = transitionDoc('Retoma o contrato (suspenso → ativo)',
   'Sem cobrar o período suspenso: a próxima cobrança é a primeira da série a partir de hoje (no n_vezes, o período suspenso conta na série). Sem cobrança restante: 422 CONTRACT_END_REACHED.');

@@ -297,6 +297,49 @@ describe("SalesDocumentForm (F2-G3)", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
   });
 
+  describe("contrato com imposto por fora (R27-D1)", () => {
+    it("antes de ativar, mostra preço, imposto e total por cobrança; confirmar repete só a ativação com o total conferido", async () => {
+      mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v1" });
+      mocks.activateContract.mockReset().mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message: "Confira com o cliente quanto ele vai pagar por cobrança em 01/2027.",
+        details: { serverCode: "CONTRACT_TOTAL_CHANGED", competence: "2027-01", agreedCents: 100_000, taxesOnTopCents: 8_610, totalCents: 108_610, fiscalBlock: null } }))
+        .mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo", version: "v2" });
+      const user = userEvent.setup();
+      const onDone = vi.fn();
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={onDone} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await escolherCliente(user, form);
+      await adicionarArroz(user, form, "1");
+      await preencher(user, within(form).getByLabelText("Dia do vencimento"), "10");
+      fireEvent.change(within(form).getByLabelText("Início"), { target: { value: "2027-01-01" } });
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      const confirmar = await screen.findByRole("button", { name: /^Confirmar por R\$\s1\.086,10$/u });
+      expect(screen.getByText("Impostos por fora").nextElementSibling).toHaveTextContent(/86,10/u);
+      await user.click(confirmar);
+      await waitFor(() => expect(mocks.activateContract).toHaveBeenLastCalledWith("contrato-1", "v1", 108_610));
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(mocks.createContract).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("preço cadastrado sem os impostos (R27-D1)", () => {
+    it.each([["recorrente", "Nova venda recorrente", "Valor de cada cobrança, sem os impostos por fora"], ["venda", "Nova venda", "Total sem os impostos por fora"]] as const)(
+      "%s: antes de o servidor calcular, o valor da tela diz que está sem os impostos", async (kind, name, label) => {
+        mocks.getSalesSettings.mockResolvedValue({ maxDiscountBp: 1000, defaultValidityDays: 15, known: true, priceTaxMode: "sem" });
+        renderSales(<SalesDocumentForm initialKind={kind} onDone={vi.fn()} />);
+        const form = screen.getByRole("form", { name });
+        expect(await within(form).findByText(label)).toBeInTheDocument();
+        expect(within(form).getByText(/Os impostos entram antes de você confirmar\./u)).toBeInTheDocument();
+      });
+
+    it("no padrão, os nomes são os de sempre", async () => {
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={vi.fn()} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await waitFor(() => expect(mocks.getSalesSettings).toHaveBeenCalled());
+      expect(within(form).getByText("Valor de cada cobrança")).toBeInTheDocument();
+      expect(within(form).queryByText(/impostos por fora|Os impostos entram/u)).toBeNull();
+    });
+  });
+
   describe("contrato que mudou entre criar e ativar (FIX-REV-D)", () => {
     const CHANGED = () => new ApiError({ code: "conflict", httpStatus: 409, message: "Este contrato mudou depois que você abriu a tela.", details: { serverCode: "CONTRACT_CHANGED" } });
     async function preencherRecorrente(user: UserEvent, onDone: () => void) {

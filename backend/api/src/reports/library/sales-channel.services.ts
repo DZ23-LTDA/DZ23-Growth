@@ -12,6 +12,7 @@ import type { SalesChannelReader, SalesOriginMode } from './sales-channel.reader
 /*
  * F6-C5: as somas do relatório de vendas por canal pelos SERVIÇOS da F2 (`SalesReportService`) e da F5-R1 (`PosSalesReportService`), venda a
  * venda, com os limites deles (10 mil e 20 mil vendas). Desde a FIX-REV-A o relatório soma no banco (`sales-channel.aggregates.ts`); este
+ * R27-B6: o imposto cobrado sai do faturamento também aqui, venda a venda; só o agrupamento por item não o separa (a prova é a do banco).
  * caminho é a REFERÊNCIA contra a qual a soma do banco é provada e serve ao leitor em memória dos testes, que não tem SQL.
  */
 
@@ -54,8 +55,9 @@ export function serviceSalesAggregates(reader: SalesChannelReader, tx: DatabaseT
       const own = await summary('sem_pdv', grouping === 'canal' ? 'mes' : grouping);
       const all = await summary('todas', 'mes');
       const mirrors = await summary('so_pdv', 'mes');
+      const charged = ({ totals }: typeof own) => assertSafeCents(totals.netCents + (totals.taxesOnTopCents ?? 0));
       return {
-        count: own.totals.count, cents: own.totals.netCents, allCents: all.totals.netCents, mirrorCents: mirrors.totals.netCents,
+        count: own.totals.count, cents: own.totals.netCents, taxesCents: own.totals.taxesOnTopCents ?? 0, allCents: charged(all), mirrorCents: charged(mirrors),
         groups: grouping === 'canal' ? [] : own.groups.map((group) => ({ key: group.key, label: group.label, count: group.count, cents: group.netCents })),
       };
     },
@@ -64,7 +66,10 @@ export function serviceSalesAggregates(reader: SalesChannelReader, tx: DatabaseT
       const report = await new PosSalesReportService({ reader: captured, now })
         .report({ ...scope, businessUnitIds }, { from: period.from, to: period.to }, { actorId: ownerId ?? '', ownOnly: ownerId !== null });
       const rows: PosRows = captured.last ?? { kind: 'ok', sales: [], items: [], payments: [] };
-      const sales = rows.sales.filter((sale) => sale.status === 'concluida');
+      const done = rows.sales.filter((sale) => sale.status === 'concluida');
+      const taxes = await reader.posTaxes?.(tx, scope, done.map((sale) => sale.id)) ?? new Map<string, number>();
+      const taxesCents = done.reduce((sum, sale) => assertSafeCents(sum + (taxes.get(sale.id) ?? 0)), 0);
+      const sales = done.map((sale) => ({ ...sale, totalCents: assertSafeCents(sale.totalCents - (taxes.get(sale.id) ?? 0)) }));
       const groups: ChannelGroup[] = [];
       if (grouping === 'dia' || grouping === 'mes') {
         for (const sale of sales) {
@@ -75,6 +80,7 @@ export function serviceSalesAggregates(reader: SalesChannelReader, tx: DatabaseT
         for (const seller of report.bySeller) {
           groups.push({ key: seller.sellerId ?? NO_SELLER_KEY, label: posSellerLabel(seller.sellerId, seller.sellerName), count: seller.salesCount, cents: seller.totalCents });
         }
+        for (const sale of done) if (taxes.has(sale.id)) groups.push({ key: sale.ownerId ?? NO_SELLER_KEY, label: '', count: 0, cents: -taxes.get(sale.id)! });
       } else if (grouping === 'cliente') {
         const names = reader.salesReaders(tx, 'todas').parties;
         // FIX-F6-W3: o nome de cada cliente é lido uma vez (antes, uma consulta por venda do caixa).
@@ -93,12 +99,12 @@ export function serviceSalesAggregates(reader: SalesChannelReader, tx: DatabaseT
           if (list) list.push(row);
           else items.set(saleId, [row]);
         }
-        for (const sale of sales) {
+        for (const sale of done) {
           for (const product of posSaleProducts(sale, items.get(sale.id) ?? [])) groups.push({ key: product.productId, label: product.name, count: 1, cents: product.totalCents });
         }
       }
       return {
-        count: report.totals.salesCount, cents: report.totals.totalCents, groups: groupsOf(groups),
+        count: report.totals.salesCount, cents: assertSafeCents(report.totals.totalCents - taxesCents), taxesCents, groups: groupsOf(groups),
         groupedCents: sales.reduce((sum, sale) => assertSafeCents(sum + sale.totalCents), 0),
       };
     },

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { PUBLIC_BUYER_CODES } from '../../../shared/src/public-buyer.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { FiscalAccountingRecorder } from '../accounting-events/index.js';
@@ -188,7 +189,7 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, withStatus(404), 'Venda, contrato, ciclo, venda do PDV ou estabelecimento não encontrado nesta empresa');
-const E409 = errorEnvelope(409, [...withStatus(409), 'FISCAL_RELEASE_BLOCKED', 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_OPERATION_RULE_NOT_FOUND',
+const E409 = errorEnvelope(409, [...withStatus(409), 'FISCAL_RELEASE_BLOCKED', ...PUBLIC_BUYER_CODES, 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_OPERATION_RULE_NOT_FOUND',
   'FISCAL_PROFILE_MISSING'], 'Conflito (venda não confirmada, nota viva da origem, prévia velha, modelo que não serve aos itens, emissor não conectado)');
 const E422 = errorEnvelope(422, [...withStatus(422), 'TAX_CALCULATION_GAPS', 'FISCAL_PROVIDER_REJECTED'],
   'Faltam dados para emitir (details.gaps: o que falta e onde completar) ou o cálculo recusou');

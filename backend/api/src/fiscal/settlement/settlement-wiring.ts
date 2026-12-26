@@ -1,6 +1,7 @@
 import { postgresEstablishmentTimeZones } from '../../accounting-events/index.js';
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/index.js';
+import { saleTaxesKey } from '../../finance/ledger-receivables.adapter.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../../finance/ledger/ledger.service.js';
 import { FinanceReturnCancellationService } from '../../finance/returns/return-cancellation.service.js';
 import { FinanceReturnService } from '../../finance/returns/return.service.js';
@@ -32,12 +33,25 @@ export function postgresFiscalFinanceContract(options: {
   const repository = new DrizzleFinanceLedgerRepository();
   const withholding = new FinanceWithholdingService({ ledger, repository });
   const fiscal = new PostgresSettlementFiscalReader();
-  const titles = options.titles ?? fiscalTitleResolver(fiscal, withholding);
-  const returns = new FinanceReturnService({ ledger, repository, setup: new DrizzleFinanceSetupRepository(), titles });
-  const cancellations = new FinanceReturnCancellationService({ ledger, repository, titles });
+  const titles = options.titles ?? withTaxSupplement(fiscalTitleResolver(fiscal, withholding), fiscal, repository);
+  const setup = new DrizzleFinanceSetupRepository();
+  const returns = new FinanceReturnService({ ledger, repository, setup, titles });
+  const cancellations = new FinanceReturnCancellationService({ ledger, repository, setup, titles });
   const settlement = new SettlementLinkService({ fiscal, links: new PostgresSettlementLinkRepository(), finance: withholding, calculations: options.calculations,
     returns: cancellations, timeZones: postgresEstablishmentTimeZones });
   return { settlement, returns, cancellations, withholding };
+}
+
+/** R27-B6 (PEND-146): o imposto cobrado num título à parte também é da venda; a devolução o devolve junto. A conferência da nota não muda. */
+function withTaxSupplement(base: FiscalTitleResolver<DatabaseTransaction>, fiscal: PostgresSettlementFiscalReader, repository: DrizzleFinanceLedgerRepository): FiscalTitleResolver<DatabaseTransaction> {
+  return {
+    async titlesOf(tx, scope, fiscalDocumentId) {
+      const ids = await base.titlesOf(tx, scope, fiscalDocumentId);
+      const saleId = (await fiscal.document(tx, scope, fiscalDocumentId))?.salesDocumentId;
+      const supplement = saleId ? await repository.findByIdempotencyKey(tx, scope, 'document', saleTaxesKey(saleId)) : null;
+      return supplement && !ids.includes(supplement) ? [...ids, supplement] : ids;
+    },
+  };
 }
 
 /* ------------------------------------------------------------------------------------------------

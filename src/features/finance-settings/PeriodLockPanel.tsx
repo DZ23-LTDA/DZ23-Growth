@@ -19,6 +19,7 @@ import { CancelledReturns } from "./CancelledReturns";
 import { InlineError, NativeSelect, ReadOnlyNote } from "./fields";
 import { useChangePeriod, useFinanceSettingsCompanyId, useLateFacts, usePeriodLock, usePeriodPreview, useResolveLateFact } from "./hooks";
 import { financeSettingsKeys } from "./keys";
+import { UncollectedTaxes } from "./UncollectedTaxes";
 
 const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 const monthLabel = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} de ${day.slice(0, 4)}`;
@@ -68,7 +69,7 @@ export function PeriodLockPanel() {
               </div>
               {canClose && state.closeOptions.length === 0 ? <p className="text-sm text-muted-foreground">Todos os meses que já terminaram estão fechados.</p> : null}
             </section>
-            {canReopen ? <CancelledReturns /> : null}
+            {canReopen ? <><CancelledReturns /><UncollectedTaxes /></> : null}
             <LateFacts canResolve={canClose} />
             <History state={state} />
           </div>

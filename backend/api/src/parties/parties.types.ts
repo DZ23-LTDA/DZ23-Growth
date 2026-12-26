@@ -9,6 +9,7 @@
  */
 
 import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
+import type { BuyerType } from '../../../shared/src/public-buyer.js';
 
 export const PARTY_KINDS = ['pf', 'pj', 'estrangeiro'] as const;
 export type PartyKind = (typeof PARTY_KINDS)[number];
@@ -70,6 +71,8 @@ export interface Party {
   foreignTaxId?: string;
   /** F4 (ONB-T16): motivo de não ter o NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência. */
   foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
+  /** R27: órgão público (de qual ente) ou particular; ausente = ninguém respondeu. Só pessoa jurídica. */
+  buyerType?: BuyerType;
   taxpayerIndicator: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -113,6 +116,7 @@ export interface PartyInput {
   municipalRegistration?: string;
   foreignTaxId?: string;
   foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
+  buyerType?: BuyerType;
   taxpayerIndicator?: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -143,7 +147,7 @@ export interface PartyInput {
  */
 type Clearable<T> = { [K in keyof T]?: T[K] | null };
 export type PartyPatch = Clearable<Pick<PartyInput,
-  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'
+  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason' | 'buyerType'
   | 'email' | 'phone' | 'mobile' | 'birthDate' | 'notes' | 'creditLimitCents' | 'defaultPriceListId'
   | 'defaultSalespersonId' | 'paymentTermsDays'>>
   & Partial<Pick<PartyInput, 'kind' | 'roles' | 'name' | 'taxpayerIndicator' | 'tags' | 'addresses' | 'contacts' | 'creditStatus' | 'active' | 'ownerId'>>;

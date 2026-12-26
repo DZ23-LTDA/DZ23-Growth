@@ -61,6 +61,7 @@ const DATES: ReadonlyArray<readonly [keys: string, columns: readonly string[], t
   // A origem destas não repete a coluna da data: ela está na métrica de que saem.
   ['vendas_quantidade', [], SALE],
   ['ticket_medio', [], NET],
+  ['total_cobrado', ['sales_documents.issue_date', 'pos_sales.business_date'], SALE],
   ['compras_recebido_liquido', [], /entrada da mercadoria.*devolução ao fornecedor/isu],
   ['margem_bruta_gerencial_bp', ['sales_documents.issue_date', 'pos_sales.business_date', 'inventory_stock_movements.created_at'], /cada parte usa a sua data.*dia da venda/isu],
   ['compras_em_aberto contratos_receita_recorrente_mensal contratos_ativos estoque_custo_medio_exibido', [], END],
@@ -113,7 +114,7 @@ describe('F6-FIX-TEXTOS: avisos que a pessoa precisa para não decidir errado', 
     expect(CARD_NOTE).toMatch(/cartão, vale, voucher ou link.*dia da venda.*repasse.*taxa.*conciliação/u);
   });
 
-  it.each(['faturamento', 'faturamento_liquido_devolucoes', 'vendas_quantidade', 'ticket_medio', 'operacional_caixa_vendas', 'operacional_caixa_vendas_quantidade',
+  it.each(['faturamento', 'faturamento_liquido_devolucoes', 'vendas_quantidade', 'ticket_medio', 'total_cobrado', 'operacional_caixa_vendas', 'operacional_caixa_vendas_quantidade',
     'vendas_itens_faturamento', 'vendas_itens_quantidade', 'dre_receita_bruta'])('%s avisa da venda feita sem internet', (key) => {
     expect(metricOf(key).limitations).toContain(OFFLINE_NOTE);
   });
