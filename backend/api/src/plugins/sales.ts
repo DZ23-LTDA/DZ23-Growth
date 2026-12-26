@@ -26,10 +26,14 @@ import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { UncollectedTaxesService, postgresUncollectedTaxesBackend } from '../sales/uncollected-taxes.service.js';
 import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
+import { registerUncollectedTaxesRoutes } from './sales-uncollected-taxes.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
+import type { DatabaseTransaction } from '../database/index.js';
+import type { LedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import type { SalePricePort } from '../sales/sale-price.port.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort } from '../sales/sales.ports.js';
 import type { SalesLookups, SalesStore } from '../sales/sales.service.js';
@@ -65,6 +69,7 @@ export type SalesPluginDependencies = {
  *   POST   /api/sales/documents/:id/status     { status: enviado | aprovado | recusado }              sales: editar
  *   POST   /api/sales/documents/:id/cancel     { reason }                                             sales: editar
  *   POST   /api/sales/documents/:id/duplicate  → 201                                                  sales: criar
+ *   GET e POST /api/sales/uncollected-taxes    (R27: `sales-uncollected-taxes.ts`)                    finance_setup: aprovar
  *
  * Acesso: fragmento `f2-vendas` do inventário de rotas; regras em `sales/sales-access.ts`.
  * Junção: `app.ts` chama `registerSalesRoutes(app, { receivables, commissions })` depois do banco, do
@@ -109,4 +114,10 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
     async (request) => handleCancelSalesDocument(request, routeDependencies));
   app.post('/api/sales/documents/:id/duplicate', { schema: duplicateSalesDocumentRouteSchema, preValidation: salesAccessFirst('create') },
     async (request, reply) => handleDuplicateSalesDocument(request, reply, routeDependencies));
+
+  // Só com o Postgres e o razão da F3: em memória não há a conta do preço para comparar.
+  const ledger = dependencies.receivables as unknown as LedgerReceivablesAdapter<DatabaseTransaction>;
+  registerUncollectedTaxesRoutes(app, { audit: routeDependencies.audit, service: price && !dependencies.store && typeof ledger.createTaxSupplement === 'function'
+    ? new UncollectedTaxesService<DatabaseTransaction>(postgresUncollectedTaxesBackend(app.database, postgresSalesStore(app.database), ledger), price as SalePricePort<DatabaseTransaction>) as UncollectedTaxesService<unknown>
+    : null });
 }

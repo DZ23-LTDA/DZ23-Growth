@@ -186,7 +186,7 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
         FROM public.fin_ledger_entries AS e
         JOIN public.fin_categories AS c ON c.tenant_id = e.tenant_id AND c.company_id = e.company_id AND c.id = e.category_id
         ${CATEGORY_GROUP_JOIN}
-       WHERE ${where} AND NOT (${CATEGORY_GROUP} = ANY (ARRAY['investimentos', 'retiradas']::text[]))`);
+       WHERE ${where} AND NOT (${CATEGORY_GROUP} = ANY (ARRAY['investimentos', 'retiradas', 'tributos_cobrados']::text[]))`);
     const rows = (grouped.rows as Array<{ category_id: string; month: string; dre_group: DreGroup; amount: string }>)
       .map((row) => ({ categoryId: row.category_id, month: row.month, dreGroup: row.dre_group, amountCents: safeCents(row.amount) }))
       .filter((row) => row.amountCents !== 0);

@@ -560,8 +560,16 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
     expect(await refusal(admin.query(down.slice(at)))).toContain('DZ23_R27_PRECO_TRIBUTOS_DOWN_NOT_IN_TRANSACTION');
   });
 
+  /** As escolhas que outro arquivo de teste tenha deixado neste banco (só na transação aberta, desfeita no fim). */
+  async function clearChoices(): Promise<void> {
+    await admin.query("UPDATE public.sales_settings SET price_tax_mode = 'inclui', commission_tax_base = 'combinado'");
+    await admin.query('UPDATE public.price_lists SET price_tax_mode = NULL');
+    await admin.query("UPDATE public.sales_contracts SET price_tax_mode = 'inclui'");
+  }
+
   /** Esvazia, só na transação aberta (desfeita no fim), o que o down recusaria. */
   async function emptyInTransaction(): Promise<void> {
+    await clearChoices();
     for (const table of [...TABLES, 'sales_documents', 'fiscal_documents']) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
     await admin.query('DELETE FROM public.fiscal_price_composition_lines');
     await admin.query('DELETE FROM public.fiscal_price_compositions WHERE version > 1');
@@ -659,6 +667,7 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
         await admin.query('DELETE FROM public.fiscal_price_compositions WHERE version > 1');
         await admin.query('DELETE FROM public.fiscal_price_compositions');
         await admin.query("UPDATE public.sales_documents SET total = total - taxes_on_top_cents::numeric / 100, taxes_on_top_cents = 0, price_tax_mode = 'inclui'");
+        await clearChoices();
         await admin.query(insert);
         expect(await refusal(admin.query(down))).toContain(`DZ23_R27_PRECO_TRIBUTOS_DOWN_COM_DADOS:${table}`);
       } finally {

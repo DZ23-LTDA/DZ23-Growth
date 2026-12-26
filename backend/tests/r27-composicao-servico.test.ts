@@ -61,6 +61,7 @@ function montar(options: { ipi?: boolean } = {}) {
     },
     correct: () => Promise.reject(new Error('não usado')),
     find: async (_tx, _scope, origin) => gravadas.get(`${origin.kind}:${origin.id}`) ?? null,
+    findForSale: () => Promise.reject(new Error('não usado')),
     totalsByPeriod: () => Promise.reject(new Error('não usado')),
   };
   const service = new PriceCompositionService({ preview, repository: banco });

@@ -56,7 +56,7 @@ export type FinancePaymentMethod = (typeof FINANCE_PAYMENT_METHODS)[number];
 
 export const DRE_GROUPS = ['receita_bruta', 'deducoes', 'custos', 'despesas_operacionais',
   'receitas_financeiras', 'despesas_financeiras', 'outras_receitas', 'outras_despesas',
-  'impostos_sobre_lucro', 'investimentos', 'retiradas'] as const;
+  'impostos_sobre_lucro', 'investimentos', 'retiradas', 'tributos_cobrados'] as const;
 export type DreGroup = (typeof DRE_GROUPS)[number];
 
 /** Condições de cobrança: multa (bp, uma vez), juros ao mês (bp, pro rata), desconto até uma data e carência da multa. */

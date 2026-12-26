@@ -19,6 +19,7 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { catalogItems } from '../../catalog/catalog.schema.js';
+import { saleTaxesKey } from '../../finance/ledger-receivables.adapter.js';
 import { posSales } from '../../pos/pos.schema.js';
 import { salesDocuments } from '../../sales/sales.schema.js';
 import { parties, partyAddresses } from '../../parties/parties.schema.js';
@@ -63,6 +64,8 @@ export interface FiscalOriginSources<Tx = unknown> {
   product(tx: Tx, scope: FiscalScope, id: string): Promise<OriginProduct | null>;
   /** R27-B6: composição do preço gravada da operação; `null` = nada é cobrado por fora. */
   priceComposition(tx: Tx, scope: FiscalScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null>;
+  /** PEND-146: o título só com o IPI e o ICMS-ST da venda cobrada sem eles; `null` = não há (ou foi cancelado). */
+  taxSupplement?(tx: Tx, scope: FiscalScope, saleId: string): Promise<{ dueDate: string; amountCents: number; method: string } | null>;
   contract(tx: Tx, scope: FiscalScope, id: string): Promise<RecurringContract | null>;
   contractBillings(tx: Tx, scope: FiscalScope, contractId: string): Promise<ContractBilling[]>;
   /**
@@ -87,6 +90,14 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
   const compositions = new PostgresPriceCompositionRepository();
   return {
     priceComposition: (tx, scope, origin) => compositions.find(tx, scope, origin),
+    async taxSupplement(tx, scope, saleId) {
+      const result = await tx.execute(sql`SELECT i.due_date::text AS due_date, i.amount_cents::text AS amount_cents, i.payment_method
+        FROM public.fin_documents AS d JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+        WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.idempotency_key = ${saleTaxesKey(saleId)} AND i.status <> 'cancelada'
+        ORDER BY i.number LIMIT 1`);
+      const row = result.rows[0] as { due_date: string; amount_cents: string; payment_method: string | null } | undefined;
+      return row ? { dueDate: row.due_date, amountCents: Number(row.amount_cents), method: row.payment_method ?? 'outro' } : null;
+    },
     async sale(tx, scope, id) {
       if (!UUID.test(id)) return null;
       const [held] = await tx.select({ id: salesDocuments.id }).from(salesDocuments)

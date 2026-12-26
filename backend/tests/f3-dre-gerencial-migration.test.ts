@@ -104,7 +104,8 @@ describe(`F3-B7: migração ${name}`, () => {
     expect(create).toContain('CONSTRAINT fin_dre_lines_layout_position_key UNIQUE (layout_id, "position")');
     expect(create).toContain("key ~ '^[a-z0-9_]{1,40}$'::text");
     expect(create).toContain("kind = ANY (ARRAY['grupos'::text, 'categorias'::text, 'formula'::text, 'titulo'::text])");
-    for (const group of DRE_GROUPS) expect(create, group).toContain(`'${group}'::text`);
+    // R27: `tributos_cobrados` entra pela 20261228000300 (r27-tributos-cobrados-migration.test.ts compara a lista inteira).
+    for (const group of DRE_GROUPS.filter((entry) => entry !== 'tributos_cobrados')) expect(create, group).toContain(`'${group}'::text`);
     expect(create).toContain('dre_groups text[]');
     expect(create).toContain('category_ids uuid[]');
     expect(create).toContain('formula jsonb');

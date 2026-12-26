@@ -30,6 +30,7 @@ export class InMemoryPriceCompositions implements PriceCompositionRepository<unk
   }
 
   async correct(): Promise<never> { throw new Error('não usado nos testes'); }
+  async findForSale(_tx: unknown, _scope: unknown, salesDocumentId: string) { return this.rows.get(`venda:${salesDocumentId.toLowerCase()}`) ?? null; }
   async totalsByPeriod(): Promise<never> { throw new Error('não usado nos testes'); }
   async find(_tx: unknown, _scope: unknown, origin: CompositionOriginRef) { return this.rows.get(`${origin.kind}:${origin.id.toLowerCase()}`) ?? null; }
 }

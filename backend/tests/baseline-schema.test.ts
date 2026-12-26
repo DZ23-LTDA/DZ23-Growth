@@ -219,6 +219,7 @@ const FORWARD_MIGRATIONS = [
   '20261228000220_r27_vigencia_do_grupo_do_dre.sql', // R27 DIN-1: r27-din1-vigencia-do-grupo-migration.test.ts, r27-din1-revisao.integration.test.ts
   '20261228000230_r27_vigencia_do_modelo_de_dre.sql', // R27 DIN-1: r27-din1-vigencia-do-modelo-migration.test.ts, r27-din1-fechamento.integration.test.ts
   '20261228000240_r27_fuso_com_mes_fechado.sql', // R27 DIN-1: r27-din1-fuso-migration.test.ts, r27-din1-fuso.integration.test.ts
+  '20261228000300_r27_tributos_cobrados.sql', // R27-B6 (P4): r27-tributos-cobrados-migration.test.ts, migration-cycle.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

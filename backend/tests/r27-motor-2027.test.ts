@@ -64,7 +64,8 @@ function resolverFor({ rules = [], catalog = (rule) => rule }: Pick<Venda, 'rule
 }
 
 function vender(venda: Venda = {}): Promise<TaxCalculationResult> {
-  const { uf = 'MG', service = false, profile = REAL } = venda;
+  const { uf = 'MG', service = false } = venda;
+  const profile: Partial<FiscalProfileVersion> = venda.profile ?? REAL;
   const to = venda.ufDestination ?? uf;
   const simples = profile.crt === '1' || profile.crt === '4';
   const input: TaxCalculationInput = {

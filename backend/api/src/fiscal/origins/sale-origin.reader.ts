@@ -53,6 +53,9 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
     };
   }
   const recorded = await sources.priceComposition(tx, scope, extra.priceOrigin);
+  // PEND-146: a diferença de IPI e ICMS-ST cobrada depois, num título à parte, também paga esta nota.
+  const later = recorded ? null : (await sources.taxSupplement?.(tx, scope, sale.id)) ?? null;
+  const number = Math.max(0, ...sale.installments.map((installment) => installment.number)) + 1;
   return {
     label: extra.label,
     salesDocumentId: sale.id,
@@ -65,10 +68,10 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
     items: sale.items.map((line) => itemFromLine(line, products.get(line.itemId) ?? null)),
     freightCents: sale.freightCents,
     otherCents: sale.otherCostsCents,
-    totalCents: sale.totals.totalCents,
+    totalCents: sale.totals.totalCents + (later?.amountCents ?? 0),
     ...(recorded ? { price: { mode: recorded.mode, recorded } } : {}),
-    installments: installmentsOf(sale),
-    paymentMethods: paymentMethodsOf(sale),
+    installments: [...installmentsOf(sale), ...(later ? [{ number, dueDate: later.dueDate, amountCents: later.amountCents }] : [])],
+    paymentMethods: [...paymentMethodsOf(sale), ...(later ? [later.method] : [])],
     serviceCompetenceDate: extra.serviceCompetenceDate ?? null,
     fiscalNotes: sale.fiscalNotes ?? null,
   };

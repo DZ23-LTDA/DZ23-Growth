@@ -97,7 +97,8 @@ describe(`F3-B1: migração ${name}`, () => {
     expect(accounts).toContain('CHECK ((NOT is_default) OR active)');
     const categories = block(sql, 'CREATE TABLE public.fin_categories (', '\n);');
     expect(categories).toContain("kind = ANY (ARRAY['receita'::text, 'despesa'::text])");
-    expect(categories).toContain(`dre_group = ANY (ARRAY[${DRE_GROUPS.map((group) => `'${group}'::text`).join(', ')}])`);
+    // R27: `tributos_cobrados` entra pela 20261228000300 (r27-tributos-cobrados-migration.test.ts compara a lista inteira).
+    expect(categories).toContain(`dre_group = ANY (ARRAY[${DRE_GROUPS.filter((group) => group !== 'tributos_cobrados').map((group) => `'${group}'::text`).join(', ')}])`);
     expect(categories).toContain('CONSTRAINT fin_categories_parent_fkey FOREIGN KEY (tenant_id, company_id, parent_id) REFERENCES public.fin_categories(tenant_id, company_id, id)');
     expect(categories).toContain('search_text text');
     const settings = block(sql, 'CREATE TABLE public.fin_settings (', '\n);');

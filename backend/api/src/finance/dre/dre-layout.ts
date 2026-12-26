@@ -2,6 +2,7 @@ import { sumCents } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 
 import {
+  DRE_COLLECTED_TAXES_LABEL,
   DRE_RESULT_LINE_KEY,
   DRE_UNCLASSIFIED_KEY,
   DRE_UNCLASSIFIED_LABEL,
@@ -208,6 +209,20 @@ export interface BuildDreReportInput {
   partial: boolean;
 }
 
+/** R27: a linha do imposto cobrado do cliente, para o modelo que não tem lugar para ele. `null`: nada foi cobrado fora das linhas dos modelos. */
+function collectedTaxesLine(input: BuildDreReportInput, parts: ReadonlyArray<{ lines: readonly DreLineDraft[]; months: readonly string[] }>): DreLineDraft | null {
+  const groups = new Map(input.categories.map((category) => [lower(category.id), category.dreGroup]));
+  const missing = parts.some((part) => !hasCollectedTaxesLine(part.lines) && input.rows.some((row) => part.months.includes(row.month)
+    && (row.dreGroup ?? groups.get(lower(row.categoryId))) === 'tributos_cobrados'
+    && !part.lines.some((line) => line.kind === 'categorias' && (line.categoryIds ?? []).map(lower).includes(lower(row.categoryId)))));
+  if (!missing) return null;
+  const used = new Set(parts.flatMap((part) => part.lines.map((line) => line.key)));
+  let key = 'tributos_cobrados';
+  for (let copy = 2; used.has(key); copy += 1) key = `tributos_cobrados_${copy}`;
+  return { key, label: DRE_COLLECTED_TAXES_LABEL, kind: 'grupos', dreGroups: ['tributos_cobrados'], categoryIds: null, formula: null, showPercent: false };
+}
+const hasCollectedTaxesLine = (lines: readonly DreLineDraft[]) => lines.some((line) => line.kind === 'grupos' && (line.dreGroups ?? []).includes('tributos_cobrados'));
+
 export function buildDreReport(input: BuildDreReportInput): DreReport {
   const months = dreMonths(input.from, input.to);
   const parts: Array<{ lines: readonly DreLineDraft[]; months: string[] }> = [];
@@ -218,8 +233,10 @@ export function buildDreReport(input: BuildDreReportInput): DreReport {
   }
   const current = JSON.stringify(input.lines.map(content));
   const older = parts.filter((part) => part.lines !== input.lines && JSON.stringify(part.lines.map(content)) !== current).flatMap((part) => part.months);
-  const reports = parts.map((part) => buildPart({ ...input, lines: part.lines }, part.months));
-  const report = reports.length === 1 ? reports[0]! : joinParts(input, months, parts.map((part) => part.lines), reports);
+  const taxes = collectedTaxesLine(input, parts);
+  const layouts = parts.map(({ lines }) => (taxes && !hasCollectedTaxesLine(lines) ? [...lines, taxes] : lines));
+  const reports = parts.map((part, index) => buildPart({ ...input, lines: layouts[index]! }, part.months));
+  const report = reports.length === 1 ? reports[0]! : joinParts(input, months, layouts, reports);
   return older.length === 0 ? report : { ...report, closedLayoutMonths: older };
 }
 

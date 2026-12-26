@@ -31,6 +31,7 @@ const GROUP_LABELS: Readonly<Record<DreGroup, string>> = {
   impostos_sobre_lucro: "IRPJ e CSLL",
   investimentos: "Investimentos (fora do resultado)",
   retiradas: "Retiradas (fora do resultado)",
+  tributos_cobrados: "Impostos cobrados do cliente (fora do resultado)",
 };
 const GROUPS = Object.keys(GROUP_LABELS) as DreGroup[];
 

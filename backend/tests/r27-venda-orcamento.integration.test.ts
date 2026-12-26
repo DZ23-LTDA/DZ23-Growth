@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
@@ -7,14 +8,17 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { DrizzleCatalogRepository } from '../api/src/catalog/catalog.repository.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { DreService, postgresDreBackend } from '../api/src/finance/dre/dre.service.js';
 import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { createSalePricePort, postgresFiscalOriginSources, postgresOriginDraftDependencies } from '../api/src/fiscal/origins/index.js';
 import { PostgresPriceCompositionRepository } from '../api/src/fiscal/price-composition/index.js';
 import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
+import { ChargesService, DrizzleChargesRepository } from '../api/src/payments/charges/index.js';
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
+import { UncollectedTaxesService, postgresUncollectedTaxesBackend } from '../api/src/sales/uncollected-taxes.service.js';
 import { validEnv } from './helpers/env.js';
 import { cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { catalogRepository, fakePreviewContext, MATRIZ, officialCodeLookup, OPERATION_ID, operationFor, profileFor, recordScenarioRules, resolverOf } from './helpers/fiscal-cenarios.js';
@@ -23,6 +27,8 @@ import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { CreateChargeInput, PaymentProvider } from '../api/src/payments/payment-provider.port.js';
+import type { PaymentProviderRouter, ResolvedPaymentProvider } from '../api/src/payments/payment-router.js';
 import type { SalesContext } from '../api/src/sales/sales.service.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
@@ -94,12 +100,14 @@ describeWithDatabase('R27-B6: orçamento, pedido e venda com imposto por fora no
 
   afterAll(async () => {
     if (tenantId) {
+      for (const table of ['sales_settings', 'price_lists']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
       await admin.query('BEGIN');
       for (const table of TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query('DELETE FROM public.fiscal_price_composition_lines WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM public.fiscal_price_compositions WHERE tenant_id = $1', [tenantId]);
       for (const table of TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
       await admin.query('COMMIT');
+      await admin.query('DELETE FROM public.fin_charges WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
       await cleanupEstoqueTenant(admin, tenantId, [A.companyId, B.companyId]).catch(() => undefined);
     }
     await database?.shutdown().catch(() => undefined);
@@ -146,6 +154,83 @@ describeWithDatabase('R27-B6: orçamento, pedido e venda com imposto por fora no
     const venda = await sales.create(contexto(), corpo('venda'));
     hoje = '2027-01-04';
     expect(await gravada(venda.id)).toEqual({ total: '1000.00', por_fora: 0, modo: 'sem', parcelas: '1000.00', composicao: null, linhas: 0 });
+  });
+
+  const rateio = async (documentKey: string) => Object.fromEntries((await admin.query<{ chave: string; centavos: number }>(`SELECT c.system_key AS chave, a.amount_cents::int AS centavos
+      FROM public.fin_documents d JOIN public.fin_allocations a ON a.document_id = d.id JOIN public.fin_categories c ON c.id = a.category_id
+     WHERE d.tenant_id = $1 AND d.idempotency_key = $2`, [tenantId, documentKey])).rows.map((row) => [row.chave, row.centavos]));
+
+  it('P4: o título separa a receita do imposto', async () => {
+    const venda = await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
+    expect(await rateio(`venda:${venda.id}`)).toEqual({ vendas_produtos: 100_000, cbs_ibs_cobrados: 8_610 });
+  });
+
+  it('P4: o DRE mostra 1.000,00 de receita por venda, com o imposto fora do resultado', async () => {
+    const dre = new DreService<DatabaseTransaction>(postgresDreBackend(database));
+    const janeiro = async () => {
+      const report = await dre.report(A, { costCenterIds: 'all', bankAccountIds: 'all' }, { from: '2027-01', to: '2027-01', basis: 'competencia' });
+      const linha = (key: string) => report.lines.find((row) => row.key === key)?.totalCents ?? 0;
+      return { receita: linha('receita_bruta'), resultado: linha('lucro_liquido'), impostos: linha('tributos_cobrados'), semLinha: report.unclassified.totalCents, diferenca: report.ledgerCheck.differenceCents };
+    };
+    const antes = await janeiro();
+    await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
+    const depois = await janeiro();
+    expect(depois).toEqual({ receita: antes.receita + 100_000, resultado: antes.resultado + 100_000, impostos: antes.impostos + 8_610, semLinha: 0, diferenca: 0 });
+  });
+
+  it('P4 (D5): Pix, boleto e link de cartão pedem ao provedor o total com imposto, nunca o preço sem ele', async () => {
+    const pedidos: CreateChargeInput[] = [];
+    const provider = { id: 'simulador', supports: ['pix', 'boleto_pix', 'cartao_link'], createCharge: async (input: CreateChargeInput) => {
+      pedidos.push(input);
+      return { providerChargeId: `sim_${input.chargeId}`, status: 'ativa' };
+    } } as unknown as PaymentProvider;
+    const resolved = async (): Promise<ResolvedPaymentProvider> => ({ key: 'parceiro_asaas', simulated: true, provider, release: async () => undefined });
+    const router = { resolve: resolved, resolveByKey: resolved, forKind: async () => provider, byId: async () => provider } as unknown as PaymentProviderRouter;
+    const repository = new DrizzleChargesRepository(database);
+    const charges = new ChargesService<DatabaseTransaction>({ backend: { repository, publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) }, router,
+      publicBaseUrl: 'https://app.dz23.test', tokenSecret: 'segredo-SINTETICO-de-teste-com-32-bytes', now: () => new Date('2027-01-04T15:00:00.000Z') });
+    for (const kind of ['pix', 'boleto_pix', 'cartao_link'] as const) {
+      const venda = await sales.create(contexto(), corpo('venda', { expectedTotalCents: 108_610 }));
+      const parcela = (await admin.query<{ id: string }>('SELECT i.id::text AS id FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.tenant_id = $1 AND d.idempotency_key = $2',
+        [tenantId, `venda:${venda.id}`])).rows[0]!.id;
+      const { charge } = await charges.create({ actorId: 'dono', audit: async () => undefined, authorize: () => undefined }, A, { installmentId: parcela, kind, idempotencyKey: `cobranca-${randomUUID()}` });
+      expect(charge.amountCents, kind).toBe(108_610);
+    }
+    expect(pedidos.map((pedido) => [pedido.kind, pedido.amountCents])).toEqual([['pix', 108_610], ['boleto_pix', 108_610], ['cartao_link', 108_610]]);
+  });
+
+  it('P4 (PEND-146): venda de 2026 cobrada sem o IPI aparece na prévia; a diferença vira um título à parte e a venda não muda', async () => {
+    hoje = '2026-12-31';
+    const venda = await sales.create(contexto(), corpo('venda'));
+    hoje = '2027-01-04';
+    const antes = await gravada(venda.id);
+    const price = { price: async () => ({ taxesOnTopCents: 5_000, taxes: { cbsCents: 0, ibsCents: 0, otherOnTopCents: 5_000 }, block: null }) };
+    const service = new UncollectedTaxesService<DatabaseTransaction>(postgresUncollectedTaxesBackend(database, postgresSalesStore(database), receivables), price);
+    const preview = await service.preview(A, null);
+    expect(preview.items.find((item) => item.saleId === venda.id)).toMatchObject({ customerName: 'Cliente SINTETICO', chargedCents: 100_000, noteCents: 105_000, differenceCents: 5_000, receivedCents: 0, noteIssued: false });
+    expect((await service.preview(B, null)).items).toEqual([]);
+
+    const cobrar = () => service.charge(contexto(), { previewHash: preview.previewHash, after: null, saleIds: [venda.id], dueDate: '2027-01-15' });
+    const resultados = await Promise.allSettled([cobrar(), cobrar()]);
+    expect(resultados.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await rateio(`venda-tributos:${venda.id}`)).toEqual({ ipi_st_cobrados: 5_000 });
+    expect(await gravada(venda.id)).toEqual(antes);
+    expect(await database.withTenantScope(A, (tx) => postgresFiscalOriginSources(database).taxSupplement!(tx, A, venda.id))).toEqual({ dueDate: '2027-01-15', amountCents: 5_000, method: expect.any(String) });
+    expect((await service.preview(A, null)).items.map((item) => item.saleId)).not.toContain(venda.id);
+
+    await sales.cancel(contexto(), venda.id, { reason: 'desistência SINTETICO' });
+    expect(await database.withTenantScope(A, (tx) => postgresFiscalOriginSources(database).taxSupplement!(tx, A, venda.id))).toBeNull();
+  });
+
+  it('P4: o banco só cria a categoria do imposto para a empresa da transação, e a volta da migração recusa com o grupo em uso', async () => {
+    await expect(database.withTenantScope(B, (tx) => tx.execute(sql`SELECT dz23_private.f4_finance_system_category(${tenantId}, ${A.companyId}, 'cbs_ibs_cobrados')`))).rejects.toThrow();
+    const down = readFileSync(new URL('../api/src/database/migration/scripts/down/20261228000300_r27_tributos_cobrados.sql', import.meta.url), 'utf8');
+    await admin.query('BEGIN');
+    try {
+      await expect(admin.query(down)).rejects.toThrow('DZ23_R27_TRIBUTOS_COBRADOS_DOWN_COM_DADOS');
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   it('o banco recusa a venda confirmada com imposto por fora e sem a conta gravada', async () => {

@@ -69,6 +69,8 @@ export interface PriceCompositionRepository<Tx = DatabaseTransaction> {
     correction: { supersedesId: string; reason: string }): Promise<RecordedComposition>;
   /** Composição vigente da origem. */
   find(tx: Tx, scope: FiscalPreviewScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null>;
+  /** Composição vigente de uma venda, seja a origem a própria venda, o ciclo do contrato ou a OS. */
+  findForSale(tx: Tx, scope: FiscalPreviewScope, salesDocumentId: string): Promise<SaleTaxSplit | null>;
   /** Soma das composições vigentes pela data do fato. Venda cancelada continua gravada: quem relata exclui pela situação da venda. */
   totalsByPeriod(tx: Tx, scope: FiscalPreviewScope, period: { from: string; to: string }): Promise<CompositionTotals>;
 }
@@ -168,6 +170,13 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
 
   async find(tx: DatabaseTransaction, scope: FiscalPreviewScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null> {
     return (await this.current(tx, scope, { kind: origin.kind, id: origin.id.toLowerCase() }))?.split ?? null;
+  }
+
+  async findForSale(tx: DatabaseTransaction, scope: FiscalPreviewScope, salesDocumentId: string): Promise<SaleTaxSplit | null> {
+    const found = await tx.execute(sql`SELECT origin_kind AS kind, origin_id AS id FROM public.fiscal_price_compositions
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sales_document_id = ${salesDocumentId}::uuid ORDER BY version DESC LIMIT 1`);
+    const origin = found.rows[0] as CompositionOriginRef | undefined;
+    return origin ? this.find(tx, scope, origin) : null;
   }
 
   async totalsByPeriod(tx: DatabaseTransaction, scope: FiscalPreviewScope, period: { from: string; to: string }): Promise<CompositionTotals> {

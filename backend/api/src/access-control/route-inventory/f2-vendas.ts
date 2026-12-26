@@ -24,5 +24,7 @@ export const salesRouteAccess: RouteAccessFragment = {
     'POST /api/sales/documents/:id/status': deny([['sales', 'edit']], OWN),
     'POST /api/sales/documents/:id/cancel': deny([['sales', 'edit']], OWN),
     'POST /api/sales/documents/:id/duplicate': deny([['sales', 'create']], `${OWN} Também precisa ver o documento de origem.`),
+    'GET /api/sales/uncollected-taxes': deny([['finance_setup', 'approve']], 'R27-B6: prévia das vendas da empresa inteira cobradas sem o IPI e o ICMS-ST; não grava.'),
+    'POST /api/sales/uncollected-taxes/charge': deny([['finance_setup', 'approve']], 'R27-B6: cobra a diferença das vendas escolhidas; prévia velha → 409.'),
   },
 };

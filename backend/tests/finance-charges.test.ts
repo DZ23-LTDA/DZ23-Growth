@@ -46,7 +46,8 @@ describe('constantes do financeiro', () => {
     for (const origin of LOCKED_ORIGINS) expect(FINANCE_ORIGINS).toContain(origin);
     expect(FINANCE_PAYMENT_METHODS).toHaveLength(22);
     expect(new Set(FINANCE_PAYMENT_METHODS).size).toBe(22);
-    expect(DRE_GROUPS).toHaveLength(11);
+    // R27: o imposto cobrado do cliente (tributos_cobrados) é o décimo segundo.
+    expect(DRE_GROUPS).toHaveLength(12);
   });
 
   it('condições padrão: multa 2 %, juros 1 % ao mês, sem desconto nem carência', () => {

@@ -144,6 +144,30 @@ async function create(f: Fixture, actor: string, overrides: Record<string, unkno
   return response.body.data as { id: string; number: number; ownerId: string; status: string; kind: string; approvedDiscountBy?: string };
 }
 
+describe('R27-B6 (PEND-146): vendas cobradas sem o IPI e o ICMS-ST', () => {
+  const URL_PREVIA = '/api/sales/uncollected-taxes';
+  const pedido = { previewHash: 'a'.repeat(64), saleIds: [uuid(1)], dueDate: '2027-01-15' };
+
+  it('só quem aprova nas configurações do financeiro vê a prévia e cobra; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', URL_PREVIA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente']) {
+      expect((await call(f.app, actor, 'GET', URL_PREVIA)).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+      expect((await call(f.app, actor, 'POST', `${URL_PREVIA}/charge`, {})).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+    }
+    expect(await call(f.app, 'dono', 'GET', URL_PREVIA)).toMatchObject({ status: 200, body: { data: { items: [], totals: { sales: 0, differenceCents: 0 }, next: null } } });
+  });
+
+  it('corpo fora do formato → 400; prévia que não vale mais → 409', async () => {
+    const f = await buildFixture();
+    for (const errado of [{}, { ...pedido, dueDate: '15/01/2027' }, { ...pedido, saleIds: [] }, { ...pedido, amountCents: 1 }]) {
+      expect(await call(f.app, 'dono', 'POST', `${URL_PREVIA}/charge`, errado), JSON.stringify(errado)).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
+    expect(await call(f.app, 'dono', 'GET', `${URL_PREVIA}?after=x`)).toMatchObject({ status: 400 });
+    expect(await call(f.app, 'dono', 'POST', `${URL_PREVIA}/charge`, pedido)).toMatchObject({ status: 409, body: { error: { code: 'SALES_UNCOLLECTED_TAXES_CHANGED' } } });
+  });
+});
+
 describe('F2-C4: acesso decidido pelo perfil antes do corpo', () => {
   it('sem sessão: 401', async () => {
     const f = await buildFixture();

@@ -26,7 +26,7 @@ export const DRE_LINE_KINDS = ['grupos', 'categorias', 'formula', 'titulo'] as c
 export type DreLineKind = (typeof DRE_LINE_KINDS)[number];
 
 /** Grupos que não entram no resultado (aparecem "Fora do resultado" e fora da conferência). */
-export const DRE_NON_RESULT_GROUPS: readonly DreGroup[] = Object.freeze(['investimentos', 'retiradas'] as DreGroup[]);
+export const DRE_NON_RESULT_GROUPS: readonly DreGroup[] = Object.freeze(['investimentos', 'retiradas', 'tributos_cobrados'] as DreGroup[]);
 export const isResultGroup = (group: DreGroup): boolean => !DRE_NON_RESULT_GROUPS.includes(group);
 
 export const MAX_DRE_MONTHS = 24;
@@ -42,6 +42,8 @@ export const DRE_RESULT_LINE_KEY = 'lucro_liquido';
 /** Linha extra do relatório: categorias que não caem em nenhuma linha do layout. */
 export const DRE_UNCLASSIFIED_KEY = 'nao_classificado';
 export const DRE_UNCLASSIFIED_LABEL = 'Não classificado';
+/** Linha extra quando há imposto cobrado do cliente e o modelo não tem linha para ele (R27): não é receita nem despesa da empresa. */
+export const DRE_COLLECTED_TAXES_LABEL = 'Impostos cobrados do cliente (fora do resultado)';
 
 export interface DreFormulaTerm { key: string; sign: 1 | -1 }
 export interface DreFormula { op: 'soma'; terms: DreFormulaTerm[] }
