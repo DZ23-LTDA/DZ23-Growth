@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { enrichOpenApiRouteSchema } from '../api/src/plugins/openapi-metadata.js';
-import { documentBody } from '../api/src/plugins/openapi-request-body.js';
+import { documentBody, documentResponse } from '../api/src/plugins/openapi-request-body.js';
 
 /*
  * PONTOS-W2 (achado F23): as rotas de escrita da onda 2 da F7 diziam o corpo só no texto. Agora ele sai do mesmo schema que a rota
@@ -32,6 +32,12 @@ describe('PONTOS-W2: corpo declarado na documentação da API', () => {
     expect(Object.keys(file.responses!['200']!.content!)).toEqual(['application/octet-stream']);
     expect(bodyOf('post /api/connection-operations/{id}/confirm')?.required?.sort()).toEqual(['previewHash', 'resumo', 'valorCents']);
     expect(bodyOf('post /api/connection-operations/{id}/resolve')?.required?.sort()).toEqual(['aconteceu', 'motivo']);
+    // F7-FIX-K4F: e a resposta, para quem monta a tela não adivinhar.
+    type Answer = { responses: Record<string, { content: Record<string, { schema: { properties: Record<string, { properties: Record<string, unknown> }> } }> }> };
+    const answerOf = (path: string, method: string, status = '200') => (artifact.paths[path]![method] as unknown as Answer).responses[status]!.content['application/json']!.schema.properties;
+    for (const [path, method] of [['/api/connection-operations/{id}', 'get'], ['/api/connection-operations/{id}/resolve', 'post']] as const) expect(Object.keys(answerOf(path, method).data!.properties), path).toEqual(expect.arrayContaining(['pedido', 'situacao', 'mensagem', 'conferir', 'naoAconteceuApos', 'conferencia']));
+    expect(Object.keys((answerOf('/api/connection-operations/{id}/resolve', 'post', '409').error!.properties.details as { properties: object }).properties)).toEqual(['liberaEm']);
+    expect(Object.keys(answerOf('/api/connection-operations', 'get').data!.properties)).toEqual(['itens', 'haMais']);
     const limited = Object.values(artifact.paths).flatMap((item) => Object.values(item)).flatMap((operation) => (operation as { responses?: Record<string, { headers?: object }> }).responses?.['429'] ?? []);
     expect(limited.length).toBeGreaterThan(20);
     expect(limited.filter(({ headers }) => !headers || !('Retry-After' in headers))).toEqual([]);
@@ -69,14 +75,15 @@ describe('PONTOS-W2: corpo declarado na documentação da API', () => {
   it('documentar não muda a rota: quem confere o corpo continua sendo ela, com a mesma resposta', async () => {
     const app = Fastify();
     await app.register(swagger, { openapi: {}, transform: ({ schema, url, route }) => ({ schema: enrichOpenApiRouteSchema(schema as Record<string, unknown>, url, route.method), url }) });
-    app.post('/x', { schema: { tags: ['x'], ...documentBody(z.object({ nome: z.string().trim().min(1), prazo: z.number().int().default(30) }).strict()) } }, async (request) => ({ recebido: request.body }));
+    app.post('/x', { schema: { tags: ['x'], ...documentBody(z.object({ nome: z.string().trim().min(1), prazo: z.number().int().default(30) }).strict()), ...documentResponse({ 200: { description: 'Feito.', schema: z.object({ numero: z.number() }) } }) } }, async (request) => ({ recebido: request.body }));
     await app.ready();
     try {
       const reply = await app.inject({ method: 'POST', url: '/x', payload: { outro: 1 } });
       expect([reply.statusCode, reply.json()]).toEqual([200, { recebido: { outro: 1 } }]);
       const document = app.swagger() as unknown as Document;
       expect(document.paths['/x']!.post!.requestBody!.content!['application/json']!.schema).toMatchObject({ type: 'object', required: ['nome'], properties: { nome: { type: 'string' }, prazo: { default: 30 } } });
-      expect(JSON.stringify(document)).not.toContain('documentedBody');
+      expect(JSON.stringify(document)).toContain('"numero"');
+      expect(JSON.stringify(document)).not.toMatch(/documented(?:Body|Response)/u);
     } finally {
       await app.close();
     }

@@ -284,6 +284,7 @@ const REASONS: readonly { reason: string; routes: readonly string[] }[] = [
     'POST /api/connections/:id/resume',
   ] },
   { reason: 'Só a sessão de uma pessoa abre, confirma e resolve na tela o que uma IA preparou.', routes: [
+    'GET /api/connection-operations',
     'GET /api/connection-operations/:id',
     'POST /api/connection-operations/:id/confirm',
     'POST /api/connection-operations/:id/resolve',

@@ -32,8 +32,36 @@ const dateOf = (value: unknown): Date | null => (value === null || value === und
 
 /** `lock`: trava a conexão até o fim da transação, e a autorização ou chave contra ser desfeita no meio. `undefined` = não existe nesta empresa. */
 export async function readConnection(tx: DatabaseTransaction, scope: ConnectionScope, id: string, lock: boolean): Promise<ConnectionState | undefined> {
-  const row = await first(tx, sql`SELECT ${PERMISSION} FROM public.connection_permissions WHERE ${inScope(scope)} AND id = ${id}::uuid ${lock ? sql`FOR UPDATE` : sql``}`);
-  const origin = await readOrigin(tx, scope, id, lock);
+  const row = await first(tx, sql`${permissionQuery(scope, id)} ${lock ? sql`FOR UPDATE` : sql``}`);
+  const share = lock ? sql`FOR SHARE` : sql``;
+  const grant = await first(tx, sql`${grantQuery(scope, id)} ${share}`);
+  const key = grant ? undefined : await first(tx, sql`${keyQuery(scope, id)} ${share}`);
+  return stateOf(scope, id, row, grant, key);
+}
+
+const permissionQuery = (scope: ConnectionScope, id: string): SQL => sql`SELECT ${PERMISSION} FROM public.connection_permissions WHERE ${inScope(scope)} AND id = ${id}::uuid`;
+const grantQuery = (scope: ConnectionScope, id: string): SQL => sql`SELECT user_id, scopes, resource, revoked_at IS NOT NULL AS closed,
+      (SELECT client.name FROM public.oauth_clients AS client WHERE client.tenant_id = oauth_grants.tenant_id AND client.company_id = oauth_grants.company_id AND client.id = oauth_grants.client_ref) AS name
+    FROM public.oauth_grants WHERE ${inScope(scope)} AND id = ${id}::uuid`;
+const keyQuery = (scope: ConnectionScope, id: string): SQL => sql`SELECT name, created_by, NOT active OR (expires_at IS NOT NULL AND expires_at <= pg_catalog.clock_timestamp()) AS closed
+    FROM public.developer_api_keys WHERE ${inScope(scope)} AND id = ${id}::uuid`;
+const settingsQuery = (scope: ConnectionScope): SQL => sql`SELECT mcp_enabled, day_cents FROM public.connection_company_settings WHERE ${inScope(scope)}`;
+const stoppedQuery = (scope: ConnectionScope): SQL => sql`SELECT disabled FROM public.agent_tool_kill_switches WHERE ${inScope(scope)}`;
+
+/**
+ * F7-FIX-K4F: tudo o que diz se a conexão pode, num comando só e no mesmo retrato do banco. É lido duas vezes em cada consulta; em cinco comandos, a ida e
+ * volta era quase todo o tempo que o despacho somava à tela. São as mesmas consultas de `readConnection` e das vizinhas, sem trava.
+ */
+export async function readConnectionNow(tx: DatabaseTransaction, scope: ConnectionScope, id: string): Promise<{ state: ConnectionState | undefined; company: CompanySettings; stopped: boolean }> {
+  const one = (query: SQL): SQL => sql`(SELECT pg_catalog.to_jsonb(found) FROM (${query}) AS found)`;
+  const row = await first(tx, sql`SELECT ${one(permissionQuery(scope, id))} AS permission, ${one(grantQuery(scope, id))} AS grant_row, ${one(keyQuery(scope, id))} AS key_row, ${one(settingsQuery(scope))} AS settings, ${one(stoppedQuery(scope))} AS stop`);
+  if (!row) throw new Error('CONNECTION_ROW_INVALID');
+  const [permission, grant, key, settings, stop] = [row.permission, row.grant_row, row.key_row, row.settings, row.stop].map((value) => (value ?? undefined) as Row | undefined);
+  return { state: stateOf(scope, id, permission, grant, key), company: toSettings(settings), stopped: stop?.disabled === true };
+}
+
+function stateOf(scope: ConnectionScope, id: string, row: Row | undefined, grant: Row | undefined, key: Row | undefined): ConnectionState | undefined {
+  const origin = originOf(grant, key);
   if (!origin) return undefined;
   const base = { tenantId: scope.tenantId, companyId: scope.companyId, id, ...origin };
   if (!row) return { ...base, configured: false, allowed: [], catalogVersion: 1, limits: { ...DEFAULT_LIMITS }, pausedAt: null, pausedBy: null };
@@ -49,11 +77,7 @@ export async function readConnection(tx: DatabaseTransaction, scope: ConnectionS
   };
 }
 
-async function readOrigin(tx: DatabaseTransaction, scope: ConnectionScope, id: string, lock: boolean): Promise<Pick<ConnectionState, 'kind' | 'name' | 'ownerId' | 'closed' | 'resource' | 'grantGroups'> | undefined> {
-  const share = lock ? sql`FOR SHARE` : sql``;
-  const grant = await first(tx, sql`SELECT user_id, scopes, resource, revoked_at IS NOT NULL AS closed,
-      (SELECT client.name FROM public.oauth_clients AS client WHERE client.tenant_id = oauth_grants.tenant_id AND client.company_id = oauth_grants.company_id AND client.id = oauth_grants.client_ref) AS name
-    FROM public.oauth_grants WHERE ${inScope(scope)} AND id = ${id}::uuid ${share}`);
+function originOf(grant: Row | undefined, key: Row | undefined): Pick<ConnectionState, 'kind' | 'name' | 'ownerId' | 'closed' | 'resource' | 'grantGroups'> | undefined {
   if (grant) {
     const scopes = Array.isArray(grant.scopes) ? grant.scopes.map(String).filter(isPublicScope) : [];
     return {
@@ -61,8 +85,6 @@ async function readOrigin(tx: DatabaseTransaction, scope: ConnectionScope, id: s
       grantGroups: scopes.flatMap((item) => groupOfScope(item) ?? []),
     };
   }
-  const key = await first(tx, sql`SELECT name, created_by, NOT active OR (expires_at IS NOT NULL AND expires_at <= pg_catalog.clock_timestamp()) AS closed
-    FROM public.developer_api_keys WHERE ${inScope(scope)} AND id = ${id}::uuid ${share}`);
   return key && { kind: 'chave', name: String(key.name), ownerId: String(key.created_by), closed: key.closed !== false, resource: 'api', grantGroups: [] };
 }
 
@@ -111,7 +133,7 @@ const toSettings = (row: Row | undefined): CompanySettings => (row ? { mcpEnable
 /** `lock`: a linha da empresa é a fila única das reservas, em todas as instâncias. */
 export async function readCompanySettings(tx: DatabaseTransaction, scope: ConnectionScope, lock: boolean): Promise<CompanySettings> {
   if (lock) await tx.execute(sql`INSERT INTO public.connection_company_settings (tenant_id, company_id) VALUES (${scope.tenantId}, ${scope.companyId}) ON CONFLICT (tenant_id, company_id) DO NOTHING`);
-  return toSettings(await first(tx, sql`SELECT mcp_enabled, day_cents FROM public.connection_company_settings WHERE ${inScope(scope)} ${lock ? sql`FOR UPDATE` : sql``}`));
+  return toSettings(await first(tx, sql`${settingsQuery(scope)} ${lock ? sql`FOR UPDATE` : sql``}`));
 }
 
 export async function saveCompanySettings(tx: DatabaseTransaction, scope: ConnectionScope, next: CompanySettings, actorId: string): Promise<void> {
@@ -121,7 +143,7 @@ export async function saveCompanySettings(tx: DatabaseTransaction, scope: Connec
 
 /** O desligamento geral das ações automáticas (F7-C5), que vale também para as conexões. */
 export async function isCompanyStopped(tx: DatabaseTransaction, scope: ConnectionScope): Promise<boolean> {
-  return (await first(tx, sql`SELECT disabled FROM public.agent_tool_kill_switches WHERE ${inScope(scope)}`))?.disabled === true;
+  return (await first(tx, stoppedQuery(scope)))?.disabled === true;
 }
 
 /** Pausada agora? Só esta coluna: é lido em toda chamada de aplicativo e de chave. */

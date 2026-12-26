@@ -17,8 +17,17 @@ declare module 'fastify' {
     documentedBody?: z.ZodType;
     documentedQuery?: z.ZodType;
     documentedParams?: z.ZodType;
+    documentedResponse?: DocumentedResponses;
     'x-sem-filtros'?: boolean;
   }
+}
+
+/** Código HTTP → o que volta em `data` (sucesso) ou em `error.details` (recusa), com a frase que explica quando. */
+export type DocumentedResponses = Readonly<Record<number, { description: string; schema: z.ZodType }>>;
+
+/** Como os outros: só no documento. A resposta da rota não passa a ser cortada pelo schema. */
+export function documentResponse(responses: DocumentedResponses): { documentedResponse: DocumentedResponses } {
+  return { documentedResponse: responses };
 }
 
 export function documentBody(schema: z.ZodType): { documentedBody: z.ZodType } {
@@ -156,9 +165,9 @@ function formatHint(field: Json): string {
 
 type Json = Record<string, unknown>;
 
-/** Troca os `documented*` por `body`, `querystring` e `params` em JSON Schema, só na cópia que vai para o documento. */
+/** Troca os `documented*` por `body`, `querystring`, `params` e `response` em JSON Schema, só na cópia que vai para o documento. */
 export function withDocumentedBody(schema: Json): Json {
-  const { documentedBody, documentedQuery, documentedParams, ...rest } = schema;
+  const { documentedBody, documentedQuery, documentedParams, documentedResponse, ...rest } = schema;
   const out: Json = { ...rest };
   if (documentedBody instanceof z.ZodType) out.body = jsonOf(documentedBody);
   if (documentedQuery instanceof z.ZodType) {
@@ -167,7 +176,17 @@ export function withDocumentedBody(schema: Json): Json {
     if (Object.keys(propertiesOf(query)).length === 0) out['x-sem-filtros'] = true;
   }
   if (documentedParams instanceof z.ZodType) out.params = described(jsonOf(documentedParams), rest.params);
-  return documentedBody || documentedQuery || documentedParams ? out : schema;
+  if (documentedResponse) out.response = { ...(rest.response as Json | undefined), ...Object.fromEntries(Object.entries(documentedResponse as DocumentedResponses).map(([status, { description, schema: answer }]) => [status, enveloped(Number(status), description, jsonOf(answer))])) };
+  return documentedBody || documentedQuery || documentedParams || documentedResponse ? out : schema;
+}
+
+/** O envelope de `core/responses.ts`. */
+function enveloped(status: number, description: string, content: Json): Json {
+  const text = { type: 'string' };
+  const common = { requestId: text, timestamp: { type: 'string', format: 'date-time' } };
+  return status < 400
+    ? { description, type: 'object', required: ['success', 'data', 'requestId', 'timestamp'], properties: { success: { type: 'boolean', enum: [true] }, data: content, ...common } }
+    : { description, type: 'object', required: ['success', 'error', 'requestId', 'timestamp'], properties: { success: { type: 'boolean', enum: [false] }, error: { type: 'object', required: ['code', 'message'], properties: { code: text, message: text, details: content } }, ...common } };
 }
 
 function jsonOf(schema: z.ZodType): Json {

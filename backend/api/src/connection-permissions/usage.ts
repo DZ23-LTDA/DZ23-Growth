@@ -36,7 +36,7 @@ import { sql } from 'drizzle-orm';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { isRead } from '../function-catalog/index.js';
-import { isCompanyStopped, integerOf, readCompanySettings, readConnection, readDayUsage, rowsOf } from './connection-permissions.repository.js';
+import { isCompanyStopped, integerOf, readCompanySettings, readConnection, readConnectionNow, readDayUsage, rowsOf } from './connection-permissions.repository.js';
 import { checkUse, limitReason, usageOf, withdrawnGroups } from './policy.js';
 import { ConnectionUsageError, needsTouch, refused, type ConnectionCard, type ConnectionScope, type UseCheck, type UseNeedsTouch, type UseRefused } from './types.js';
 
@@ -70,10 +70,9 @@ export type OperationState = 'aconteceu' | 'nao_aconteceu' | 'em_andamento' | 'i
 const RUNNING_MINUTES = 10;
 
 export async function checkConnection(tx: DatabaseTransaction, connection: ConnectionRef, card: ConnectionCard): Promise<UseCheck> {
-  const state = await readConnection(tx, connection, connection.connectionId, false);
+  const { state, company, stopped } = await readConnectionNow(tx, connection, connection.connectionId);
   if (!state) return refused('conexao_encerrada');
-  const company = await readCompanySettings(tx, connection, false);
-  const answer = checkUse(state, card, { mcpEnabled: company.mcpEnabled, stopped: await isCompanyStopped(tx, connection) }, withdrawnGroups(state.grantGroups, connection.tokenScopes));
+  const answer = checkUse(state, card, { mcpEnabled: company.mcpEnabled, stopped }, withdrawnGroups(state.grantGroups, connection.tokenScopes));
   return answer.status === 'ok' ? { ...answer, connectionName: state.name } : answer;
 }
 

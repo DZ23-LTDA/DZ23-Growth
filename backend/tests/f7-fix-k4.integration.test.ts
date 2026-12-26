@@ -389,7 +389,9 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   });
 
   it('8d: a migração vai, volta e vai de novo; o pedido já esvaziado continua esvaziado, e a aplicação não esvazia por fora da função', async () => {
-    const sql = (path: string) => readFileSync(new URL(`../api/src/database/migration/scripts/${path}20270101001220_f7_guarda_pedidos.sql`, import.meta.url), 'utf8');
+    const sql = (path: string, name = '20270101001220_f7_guarda_pedidos') => readFileSync(new URL(`../api/src/database/migration/scripts/${path}${name}.sql`, import.meta.url), 'utf8');
+    // F7-FIX-K4F: a 001250 refaz o gatilho e a limpeza da 001220; por isso sai antes e volta depois.
+    const later = '20270101001250_f7_resolver_duvida_antiga';
     const old = await prepare(CADASTRAR, person('Ciclo SINTETICO'));
     await operations.cancel(principal(), old.pedido, caller());
     await expect(database.withTenantScope(A, (tx) => tx.execute(sqlTag`UPDATE public.agent_tool_operations SET payload_envelope = '{}'::jsonb, preview_envelope = '{}'::jsonb, purged_at = now() WHERE id = ${old.pedido}::uuid`))).rejects.toMatchObject({ cause: { code: '23514' } });
@@ -406,6 +408,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER');
       await admin.query('SELECT dz23_private.connection_operations_purge($1, $2, 100)', [A.tenantId, A.companyId]);
       const before = await shape();
+      await admin.query(sql('down/', later));
       await admin.query(sql('down/'));
       const middle = await shape();
       expect([middle.limpeza, middle.leituras, middle.motivo]).toEqual([null, null, null]);
@@ -416,6 +419,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       // A ida roda sem empresa na transação, como no motor de migração.
       await admin.query("SELECT set_config('dz23.tenant_id', '', true), set_config('dz23.company_id', '', true)");
       await admin.query(sql(''));
+      await admin.query(sql('', later));
       expect(await shape()).toEqual(before);
       expect((await admin.query("SELECT relforcerowsecurity AS forcada FROM pg_class WHERE oid = 'public.agent_tool_operations'::regclass")).rows).toEqual([{ forcada: true }]);
       await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [A.tenantId, A.companyId]);

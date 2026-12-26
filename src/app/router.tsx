@@ -58,6 +58,7 @@ const FiscalSettingsPage = lazyNamed(() => import("@/pages/settings/FiscalSettin
 const SalesFormScreen = lazyNamed(() => import("@/features/sales/SalesFormScreen"), "SalesFormScreen");
 const SalesSettingsPage = lazyNamed(() => import("@/pages/settings/SalesSettingsPage"), "SalesSettingsPage");
 const FinanceSettingsPage = lazyNamed(() => import("@/pages/settings/FinanceSettingsPage"), "FinanceSettingsPage");
+const AiRequestsPage = lazyNamed(() => import("@/pages/AiRequestsPage"), "AiRequestsPage");
 const PrivacyRequestsPage = lazyNamed(() => import("@/pages/settings/PrivacyRequestsPage"), "PrivacyRequestsPage");
 const ImportDataPage = lazyNamed(() => import("@/pages/settings/ImportDataPage"), "ImportDataPage");
 const InventorySettingsPage = lazyNamed(() => import("@/pages/settings/InventorySettingsPage"), "InventorySettingsPage");
@@ -222,6 +223,8 @@ export const router = createBrowserRouter([
       // F3-I2: volta do banco (Open Finance); conclui a conexão e abre o passo de ligar as contas.
       protectedRoute("dashboard/bancos/retorno", <BankAccountsReturnPage />, { access: { resource: "bank_accounts", action: "create" } }),
       ...migratedProtectedRoute("developers", "dashboard/desenvolvedores", <DevelopersPage />, { access: { resource: "settings" } }),
+      // F7-FIX-K4F: aberta a qualquer sessão; o servidor só devolve o que a pessoa pediu ou poderia fazer.
+      protectedRoute("dashboard/desenvolvedores/pedidos-das-ias", <AiRequestsPage />),
       ...migratedProtectedRoute("health-score", "dashboard/saude-negocio", <HealthScorePage />, { access: { resource: "reports" } }),
       ...migratedProtectedRoute("monitoring", "dashboard/monitoramento", <MonitoringPage />, { access: { resource: "settings" } }),
       ...migratedProtectedRoute("operational-intelligence", "dashboard/inteligencia", <OperationalIntelligencePage />, { access: { resource: "reports" } }),

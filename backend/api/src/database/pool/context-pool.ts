@@ -15,8 +15,10 @@ import { Pool } from 'pg';
 import { currentAuditOrigin, currentRecordGuard } from '../../audit-trail/audit-origin.js';
 import { READ_ONLY_VIOLATION, isDatabaseReadOnly, readOnlyMode, reportBlockedWrite, writableTables } from '../read-only.js';
 import { LOCK_TIMEOUT_MS, RecordGuardError, TooManyLinkedError, codeOf, isLockFailure, isUndone } from '../record-guard.js';
+import { transactionCommand } from './transaction-text.js';
 
 import type { PoolClient } from 'pg';
+import type { TransactionCommand } from './transaction-text.js';
 import type { CommitAnswer, RecordGuard, TableWrites } from '../record-guard.js';
 
 type Query = (...args: unknown[]) => Promise<unknown>;
@@ -38,17 +40,6 @@ const add = (counts: Counts, more: ReadonlyMap<string, string>): void => { for (
 function writesBetween(base: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Map<string, TableWrites> {
   return new Map([...between(base, now)].filter(([name]) => !NOT_THE_ACTION.has(name)).map(([name, rows]) => { const [inserted, updated, deleted] = rows.split(' ').map(Number) as [number, number, number]; return [name, { inserted, updated, deleted }]; }));
 }
-
-const BEGIN = /^\s*(?:begin|start\s+transaction)\b/iu;
-const END = /^\s*(?:commit|rollback|end)\s*;?\s*$/iu;
-/** `savepoint x`, `release x` e `rollback to x`: o verbo e, quando dá para ler, o nome. */
-const POINT = /^\s*(savepoint|release|rollback(?:\s+(?:work|transaction))?\s+to)\b(?:\s+savepoint\b)?(?:\s+("(?:[^"]|"")+"|[a-z_]\w*)\s*;?\s*$)?/iu;
-/** `x`, `X` e `"x"` são o mesmo ponto no Postgres; `"X"` é outro. O driver e o projeto só usam nomes simples em minúsculas. */
-const pointIn = (text: string): { verb: 'savepoint' | 'release' | 'rollback'; name: string | undefined } | undefined => {
-  const [, verb, name] = POINT.exec(text) ?? [];
-  if (verb === undefined) return undefined;
-  return { verb: verb.toLowerCase().split(/\s/u)[0] as 'savepoint' | 'release' | 'rollback', name: name?.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name?.toLowerCase() };
-};
 
 /**
  * A trava de linha no fim de uma leitura (`… for update of x`). Numa transação que não grava ela não protege nada, e o Postgres a recusa: a consulta
@@ -176,8 +167,8 @@ function scopedClient(client: PoolClient): PoolClient {
    * Pedaço desfeito (`rollback to`) não gravou nada, e o banco continua contando: sai da conta, senão uma linha criada ali esconderia outra alterada fora.
    * Ponto que o banco conhece e aqui não se achou: a conta não vale mais, e a transação não pode ser gravada.
    */
-  const forget = async (current: NonNullable<typeof guarding>, name: string | undefined): Promise<void> => {
-    const at = current.points.map((point) => point.name as string | undefined).lastIndexOf(name);
+  const forget = async (current: NonNullable<typeof guarding>, name: string): Promise<void> => {
+    const at = current.points.map((point) => point.name).lastIndexOf(name);
     if (at === -1) { current.denied = new Error('SAVEPOINT_UNKNOWN: a transação voltou a um ponto que o servidor não acompanhou'); return; }
     const undone = between(current.points[at]!.counts, await written());
     current.points.length = at + 1;
@@ -201,13 +192,12 @@ function scopedClient(client: PoolClient): PoolClient {
     return answer;
   };
 
-  const run = async (args: unknown[], text: string): Promise<unknown> => {
+  const run = async (args: unknown[], text: string, point?: TransactionCommand): Promise<unknown> => {
     const current = guarding;
     if (!current) return guarded(() => send(...args), text);
     if (current.denied !== undefined) throw current.denied;
     if (current.guard.refused !== undefined) throw new RecordGuardError(current.guard.refused);
-    const point = pointIn(text);
-    if (point?.verb === 'savepoint' && point.name !== undefined) current.points.push({ name: point.name, counts: await written() });
+    if (point?.kind === 'savepoint') current.points.push({ name: point.name, counts: await written() });
     let answer: unknown;
     try {
       answer = await guarded(() => send(...args), text);
@@ -215,9 +205,9 @@ function scopedClient(client: PoolClient): PoolClient {
       if (isLockFailure(error)) current.guard.blocked = true;
       throw error;
     }
-    if (point?.verb === 'rollback') await forget(current, point.name);
+    if (point?.kind === 'rollback_to') await forget(current, point.name);
     // Solto, o ponto deixa de existir, com os abertos depois dele: o nome volta a ser o de fora.
-    if (point?.verb === 'release') current.points.length = Math.max(0, current.points.map(({ name }) => name as string | undefined).lastIndexOf(point.name));
+    if (point?.kind === 'release') current.points.length = Math.max(0, current.points.map(({ name }) => name).lastIndexOf(point.name));
     return answer;
   };
 
@@ -225,12 +215,19 @@ function scopedClient(client: PoolClient): PoolClient {
     const [statement, ...rest] = args;
     const text = textOf(statement);
     if (readOnlyMode() === 'estrito' && /^\s*(?:select|with)\b/iu.test(text) && ROW_LOCK.test(text)) return query(withText(statement, text.replace(ROW_LOCK, '')), ...rest);
-    if (BEGIN.test(text)) return begin(statement, rest);
-    if (END.test(text)) {
-      if (open && !/^\s*rollback/iu.test(text)) await onlyTrail();
-      return end(args, !/^\s*rollback/iu.test(text));
+    const command = transactionCommand(text);
+    if (command?.kind === 'desconhecido') {
+      // Sem saber o que ele faz com a transação, a conta do que foi gravado não vale: não roda, e o que já foi feito não é gravado.
+      const unknown = new Error('TRANSACTION_COMMAND_UNKNOWN: o servidor não reconheceu o comando de transação');
+      if (guarding) guarding.denied ??= unknown;
+      throw unknown;
     }
-    if (open) return run(args, text);
+    if (command?.kind === 'begin') return begin(statement, rest);
+    if (command?.kind === 'commit' || command?.kind === 'rollback') {
+      if (open && command.kind === 'commit') await onlyTrail();
+      return end(args, command.kind === 'commit');
+    }
+    if (open) return run(args, text, command);
     await begin('begin', []);
     try {
       const answer = await run(args, text);

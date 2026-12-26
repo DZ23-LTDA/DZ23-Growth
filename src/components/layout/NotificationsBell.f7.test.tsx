@@ -20,6 +20,8 @@ vi.mock("@/features/access/useAccess", async () => {
 /* F7-B7 (R-F7-48 e R-F7-52): prazo da autorização e webhook pausado no sino, só a partir da F7 e só para quem resolve. */
 const CONSENT = "/api/finance/dunning/whatsapp-consent/alerts";
 const WEBHOOKS = "/api/developer/webhooks/alerts";
+const REQUESTS = "/api/connection-operations";
+const aiRequest = (pedido: string) => ({ pedido, titulo: "Enviar a proposta por e-mail", situacao: "incerto" });
 const mocked = apiMock(api);
 let calls: string[];
 let answers: Record<string, () => unknown>;
@@ -37,6 +39,7 @@ beforeEach(() => {
   answers = {
     [CONSENT]: () => ok({ items: [{ id: "whatsapp-autorizacao:2027-02-01:7", deadline: "2027-02-01", daysLeft: 7, withoutConsent: 12 }] }),
     [WEBHOOKS]: () => ok({ items: [{ id: "webhook-pausado:w1:2027-01-20T10:00:00.000Z", webhookId: "w1", name: "Destino SINTETICO", pausedAt: "2027-01-20T10:00:00.000Z", code: "HTTP_500" }] }),
+    [REQUESTS]: () => ok({ itens: [], haMais: false }),
   };
   routeApi(mocked, { get: (path) => {
     // O fuso da empresa é lido por outros avisos; não é fonte daqui.
@@ -71,7 +74,7 @@ describe("sino — autorização na cobrança por WhatsApp e webhook pausado (F7
     accessState.options = { allow: ["finance_setup", "settings"], denyActions: [["settings", "edit"]] };
     renderOperations(<NotificationsBell phase="F7" />);
     await screen.findByRole("button", { name: "Notificações, 1 aviso" });
-    expect(calls).toEqual([CONSENT]);
+    expect([...calls].sort()).toEqual([REQUESTS, CONSENT]);
   });
 
   it("plano sem webhooks (403) não é falha; erro do servidor é, e tentar de novo resolve", async () => {
@@ -87,5 +90,23 @@ describe("sino — autorização na cobrança por WhatsApp e webhook pausado (F7
     answers[WEBHOOKS] = () => ok({ items: [] });
     await user.click(within(menu).getByRole("menuitem", { name: "Tentar de novo" }));
     await waitFor(() => expect(within(menu).getByText("Nenhum aviso agora.")).toBeInTheDocument());
+  });
+
+  it("F7-FIX-K4F: pedido de IA sem resultado aparece para quem o servidor diz que pode resolver, e leva ao lugar certo", async () => {
+    accessState.options = { allow: [] };
+    answers[REQUESTS] = () => ok({ itens: [aiRequest("p1")], haMais: false });
+    const one = renderOperations(<NotificationsBell phase="F7" />);
+    await screen.findByRole("button", { name: "Notificações, 1 aviso" });
+    expect(within((await open()).menu).getByRole("menuitem", { name: /Pedido de IA sem resultado: Enviar a proposta por e-mail/u })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias?pedido=p1");
+    expect(mocked.get).toHaveBeenCalledWith(REQUESTS, expect.objectContaining({ query: { situacao: "duvida", limit: 5 } }));
+    one.unmount();
+    answers[REQUESTS] = () => ok({ itens: ["p1", "p2", "p3", "p4", "p5"].map(aiRequest), haMais: true });
+    const many = renderOperations(<NotificationsBell phase="F7" />);
+    await screen.findByRole("button", { name: "Notificações, 1 aviso" });
+    expect(within((await open()).menu).getByRole("menuitem", { name: /Mais de 5 pedidos de IA sem resultado/u })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias");
+    many.unmount();
+    answers[REQUESTS] = () => { throw apiError(500, "INTERNAL", "Falhou."); };
+    renderOperations(<NotificationsBell phase="F7" />);
+    expect(await within((await open()).menu).findByText("Não foi possível ler os avisos de pedidos de IA. Tente de novo.")).toBeInTheDocument();
   });
 });

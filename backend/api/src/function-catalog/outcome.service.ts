@@ -24,6 +24,7 @@ const ERRORS = {
   OPERATION_SAME_REQUEST: [409, 'Preparar e confirmar não podem ir no mesmo envio. Mostre a prévia para a pessoa e confirme depois.'],
   OPERATION_SESSION_NOT_RECENT: [403, 'Por segurança, entre de novo no DZ23 para confirmar esta ação.'],
   OPERATION_NOT_IN_DOUBT: [409, 'Este pedido já tem resultado, ou ainda está em andamento. Não há o que resolver.'],
+  OPERATION_STILL_RUNNING: [409, 'A ação ainda pode estar rodando. Espere alguns minutos e confira de novo antes de dizer que não aconteceu.'],
   OPERATION_UNAVAILABLE: [503, 'Não foi possível conferir o pedido agora. Tente de novo em instantes.'],
 } as const satisfies Record<string, readonly [number, string]>;
 export type OperationErrorCode = keyof typeof ERRORS;
@@ -66,6 +67,20 @@ export interface OperationView {
   /** Só em `mudou`. */
   mudancas?: string[];
   novoPedido?: OperationView;
+}
+
+/** O que só a tela mostra (F7-FIX-K4F). A conexão não recebe nada disto. */
+export interface OperationScreenView extends OperationView {
+  /** O nome da conexão que pediu. */
+  conexao: string;
+  /** Quando a ação começou. */
+  quando: string | null;
+  /** Só no pedido sem resultado: onde olhar antes de responder. */
+  conferir: { /** Quem está fora do DZ23 e pode ter recebido. */ deFora: string | null; /** O endereço da tela do DZ23. */ tela: string | null } | null;
+  /** Até esta hora a ação ainda pode estar rodando, e "não aconteceu" não é aceito. */
+  naoAconteceuApos: string | null;
+  /** A pessoa que conferiu por fora e respondeu. O motivo está em `mensagem`. */
+  conferencia: { quando: string; quem: string; aconteceu: boolean } | null;
 }
 
 const MESSAGES: Readonly<Record<OperationSituation, string>> = {

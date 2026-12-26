@@ -741,7 +741,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       lines.push(`${key} | tela p50 ${middle(viaScreen).toFixed(1)} p95 ${middle(viaScreen, 0.95).toFixed(1)} | despacho p50 ${middle(viaDispatch).toFixed(1)} p95 ${middle(viaDispatch, 0.95).toFixed(1)} | a mais ${extras.at(-1)!.toFixed(1)} ms`);
     }
     console.info(`CUSTO\n${lines.join('\n')}`);
-    // Os 15 ms do ADR-0012 valem para a medição, com a máquina livre; na esteira, disputada, só pega um salto de ordem de grandeza.
-    expect(middle(extras)).toBeLessThanOrEqual(process.env.DZ23_MEDIR_CUSTO === '1' ? 15 : 150);
+    // A meta do ADR-0012 é 15 ms. O teto é 25 ms na medição, com a máquina livre, e 60 ms na esteira, disputada (R-F7-86).
+    expect(middle(extras)).toBeLessThanOrEqual(process.env.DZ23_MEDIR_CUSTO === '1' ? 25 : 60);
   });
 });

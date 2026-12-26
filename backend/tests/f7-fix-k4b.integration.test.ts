@@ -924,7 +924,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     return { view, again: () => prepare(ENVIAR, input, sender) };
   };
   /** A pessoa na tela, com a ficha do teste. */
-  const onPersonScreen = (card: FunctionCard) => { const service = using(card); for (const name of ['show', 'resolve'] as const) vi.spyOn(app.connectionOperations, name).mockImplementation(((...args: Json[]) => (service[name] as Json)(...args)) as never); };
+  const onPersonScreen = (card: FunctionCard, service = using(card)) => { for (const name of ['show', 'resolve', 'list'] as const) vi.spyOn(app.connectionOperations, name).mockImplementation(((...args: Json[]) => (service[name] as Json)(...args)) as never); };
   const resolve = (pedido: string, aconteceu: boolean, motivo = 'o cliente confirmou por telefone', token = session) => app.inject({ method: 'POST', url: `/api/connection-operations/${pedido}/resolve`, headers: { authorization: `Bearer ${token}` }, payload: { aconteceu, motivo } });
   const trail = (pedido: string) => rows("SELECT action, actor_id::text AS actor FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action LIKE 'connection.operation.resolve%'", pedido);
 
@@ -956,6 +956,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     // A conexão não resolve a própria dúvida.
     expect((await resolve(view.pedido, false, undefined, main.token)).statusCode).toBe(401);
     expect(await trail(view.pedido)).toEqual([]);
+    await age(view, 1);
     const answer = await resolve(view.pedido, false);
     expect(answer.json().data, answer.body).toMatchObject({ situacao: 'falhou' });
     expect(answer.json().data.mensagem).toContain('o cliente confirmou por telefone');
@@ -1030,8 +1031,10 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
         return answer;
       }) as never);
       const name = `Resposta perdida ${randomUUID().slice(0, 8)} SINTETICO`;
-      const answer = await underGuard(guard, (tx) => tx.execute(sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${randomUUID()}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, ${name}, ${ana}, ${ana})`));
-      cut.mockRestore();
+      let answer: string;
+      try {
+        answer = await underGuard(guard, (tx) => tx.execute(sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${randomUUID()}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, ${name}, ${ana}, ${ana})`));
+      } finally { cut.mockRestore(); }
       expect([lost, answer === 'gravou', await people(name)]).toEqual([1, false, 1]);
       expect(guardedStatus(guard, status), String(status)).toMatchObject({ status: 500, body: { error: { code: 'OPERATION_WRITE_UNKNOWN' } } });
     }
@@ -1050,5 +1053,174 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       for (const step of ['SAVEPOINT p', newParty(), 'SAVEPOINT p', 'RELEASE SAVEPOINT p', 'ROLLBACK TO SAVEPOINT p', setNotes(stranger)]) await tx.execute(typeof step === 'string' ? sqlTag.raw(step) : step);
     })).not.toBe('gravou');
     expect(await notes(stranger)).toBeNull();
+  });
+
+  /* ------------------------------------------------------------------------------------------------ F7-FIX-K4F */
+
+  const viewer = (path: string, token = session) => app.inject({ method: 'GET', url: `/api/connection-operations${path}`, headers: { authorization: `Bearer ${token}` } });
+  /** O primeiro envio fica preso até `soltar`; `entregues` conta o que saiu de verdade. */
+  const heldMail = () => {
+    let [soltar, chegou] = [() => undefined as void, () => undefined as void];
+    const [free, arrived] = [new Promise<void>((done) => { soltar = done; }), new Promise<void>((done) => { chegou = done; })];
+    const entregues: number[] = [];
+    let calls = 0;
+    vi.spyOn(mail, 'send').mockImplementation(async () => { calls += 1; const turn = calls; if (turn === 1) { chegou(); await free; } entregues.push(turn); return { messageId: randomUUID() }; });
+    return { soltar: () => soltar(), arrived, entregues };
+  };
+  /** Mexe na reserva do limite como o relógio, ou uma queda do servidor, faria. */
+  const reservation = async ({ pedido }: { pedido: string }, change: string) => {
+    await admin.query('ALTER TABLE public.connection_daily_usage DISABLE TRIGGER USER');
+    try { expect(await rows(`UPDATE public.connection_daily_usage SET ${change} WHERE operation_id::text = $1 RETURNING 1`, pedido)).toHaveLength(1); } finally { await admin.query('ALTER TABLE public.connection_daily_usage ENABLE TRIGGER USER'); }
+  };
+
+  it('K4F-N1: com a ação ainda rodando, "não aconteceu" é recusado e diz a hora; ela termina, e nada sai duas vezes', async () => {
+    const { input } = await proposal();
+    const service = new ConnectionOperations(app, { cardOf: () => ENVIAR, keyedRoutes: COM_CHAVE, timeoutMs: 2_500 });
+    onPersonScreen(ENVIAR, service);
+    const sending = heldMail();
+    const view = await prepare(ENVIAR, input, service);
+    expect(await confirm(view, service)).toMatchObject({ situacao: 'incerto' });
+    await sending.arrived;
+    try {
+      const shown = (await viewer(`/${view.pedido}`)).json().data;
+      expect(shown).toMatchObject({ situacao: 'incerto', conexao: 'Assistente SINTETICO', conferencia: null, conferir: { deFora: ENVIAR.sendsOut ?? null } });
+      expect(Date.parse(shown.naoAconteceuApos) - Date.parse(shown.quando)).toBe(600_000);
+      const refused = await resolve(view.pedido, false);
+      expect([refused.statusCode, refused.json().error.code, refused.json().error.details], refused.body).toEqual([409, 'OPERATION_STILL_RUNNING', { liberaEm: shown.naoAconteceuApos }]);
+      expect(refused.json().error.message).toMatch(/depois das \d{2}:\d{2}:\d{2}/u);
+      expect(await trail(view.pedido)).toEqual([]);
+      expect(await prepare(ENVIAR, input, service)).toMatchObject({ situacao: 'precisa_toque' });
+    } finally { sending.soltar(); }
+    await vi.waitFor(() => { expect(sending.entregues).toEqual([1]); }, { timeout: 10_000 });
+    expect(await prepare(ENVIAR, input, service)).toMatchObject({ situacao: 'precisa_toque' });
+    // Passado o prazo, vale, e a tela diz que já pode.
+    await age(view, 1);
+    expect((await viewer(`/${view.pedido}`)).json().data.naoAconteceuApos).toBeNull();
+    expect((await resolve(view.pedido, false)).statusCode).toBe(200);
+  });
+
+  it('K4F-N1: "aconteceu" vale na hora; e a reserva ainda aberta também segura o "não aconteceu"', async () => {
+    onPersonScreen(ENVIAR);
+    const first = await lostMail();
+    expect((await resolve(first.view.pedido, true)).json().data).toMatchObject({ situacao: 'concluida', conferencia: { quem: ana, aconteceu: true } });
+    const second = await lostMail();
+    await age(second.view, 1);
+    await reservation(second.view, "status = 'reservada', settled_at = NULL, created_at = clock_timestamp()");
+    expect((await resolve(second.view.pedido, false)).json().error).toMatchObject({ code: 'OPERATION_STILL_RUNNING' });
+    await reservation(second.view, "created_at = clock_timestamp() - interval '11 minutes'");
+    expect((await resolve(second.view.pedido, false)).statusCode).toBe(200);
+  });
+
+  it('K4F-N1: doze respostas contrárias juntas: uma vale, e uma linha na trilha', async () => {
+    onPersonScreen(ENVIAR);
+    const { view } = await lostMail();
+    await age(view, 1);
+    const answers = await Promise.all(Array.from({ length: 12 }, (_, turn) => resolve(view.pedido, turn % 2 === 0)));
+    expect(answers.map(({ statusCode }) => statusCode).sort()).toEqual([200, ...Array(11).fill(409)]);
+    expect(await trail(view.pedido)).toHaveLength(1);
+  });
+
+  it('K4F-N1: se mesmo assim a ação terminar depois, a trilha guarda, o registro de erros avisa e quem pediu recebe a verdade', async () => {
+    const { input } = await proposal();
+    const service = new ConnectionOperations(app, { cardOf: () => ENVIAR, keyedRoutes: COM_CHAVE, timeoutMs: 60_000 });
+    onPersonScreen(ENVIAR, service);
+    const sending = heldMail();
+    const view = await prepare(ENVIAR, input, service);
+    const waiting = confirm(view, service);
+    await sending.arrived;
+    const errors = vi.spyOn(app.log, 'error');
+    try {
+      await age(view, 1);
+      await reservation(view, "created_at = clock_timestamp() - interval '11 minutes'");
+      expect((await resolve(view.pedido, false)).json().data).toMatchObject({ situacao: 'falhou' });
+    } finally { sending.soltar(); }
+    expect(await waiting).toMatchObject({ situacao: 'concluida' });
+    expect(await rows("SELECT outcome FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.late_result'", view.pedido)).toEqual([{ outcome: 'success' }]);
+    expect(errors.mock.calls.filter(([entry]) => (entry as Json)?.event === 'connection_operation_late_result')).toHaveLength(1);
+  });
+
+  it('K4F-N2: a dúvida com o conteúdo já apagado ainda se resolve; o conteúdo não volta, e o motivo também tem prazo', async () => {
+    onPersonScreen(ENVIAR);
+    const purge = async () => Number((await rows('SELECT dz23_private.connection_operations_purge($1, $2, 5000) AS n', A.tenantId, A.companyId))[0].n);
+    const stored = async (pedido: string) => (await rows("SELECT status, payload_envelope = '{}'::jsonb AND preview_envelope = '{}'::jsonb AS vazio, output_envelope IS NOT NULL AS motivo FROM public.agent_tool_operations WHERE id::text = $1", pedido))[0];
+    const { view, again } = await lostMail();
+    await age(view, 400);
+    expect(await purge()).toBeGreaterThan(0);
+    expect(await stored(view.pedido)).toEqual({ status: 'uncertain', vazio: true, motivo: false });
+    // O pedido igual aponta para ele, e a tela o abre sem o que foi apagado.
+    const held = await again();
+    expect((await viewer(`/${held.pedido}`)).json().data).toMatchObject({ situacao: 'precisa_toque', pedidoEmDuvida: view.pedido });
+    expect((await viewer(`/${view.pedido}`)).json().data).toMatchObject({ situacao: 'incerto', resumo: 'O conteúdo deste pedido já passou do prazo de guarda.', destinatarios: [], naoAconteceuApos: null });
+    // Outra pessoa: só com alcance em todos os registros, porque não dá mais para saber de qual era.
+    const token = await openSession(beto);
+    await asRole('viewer', null, async () => { expect([(await viewer(`/${view.pedido}`, token)).statusCode, (await resolve(view.pedido, false, undefined, token)).statusCode]).toEqual([404, 404]); }, [beto, 'sales']);
+    const answer = await resolve(view.pedido, false);
+    expect(answer.json().data, answer.body).toMatchObject({ situacao: 'falhou', conferencia: { quem: ana, aconteceu: false } });
+    expect(answer.json().data.mensagem).toContain('o cliente confirmou por telefone');
+    expect(await stored(view.pedido)).toEqual({ status: 'failed', vazio: true, motivo: true });
+    expect(await again()).toMatchObject({ situacao: 'aguardando' });
+    // O banco não deixa pôr conteúdo de volta, nem trocar a resposta, nem com o papel da aplicação apagar o motivo.
+    for (const change of ["payload_envelope = '{\"a\":1}'::jsonb", "status = 'completed'", 'purged_at = NULL', "output_hash = repeat('a', 64)"]) await expect(rows(`UPDATE public.agent_tool_operations SET ${change} WHERE id::text = $1`, view.pedido), change).rejects.toMatchObject({ code: '23514' });
+    await expect(database.withTenantScope(A, (tx) => tx.execute(sqlTag`UPDATE public.agent_tool_operations SET output_envelope = NULL WHERE id = ${view.pedido}::uuid`))).rejects.toBeTruthy();
+    await purge();
+    expect(await stored(view.pedido)).toMatchObject({ motivo: true });
+    await age(view, 91);
+    expect(await purge()).toBeGreaterThan(0);
+    expect(await stored(view.pedido)).toEqual({ status: 'failed', vazio: true, motivo: false });
+  });
+
+  it('K4F-N2: "aconteceu" num pedido já esvaziado: o igual avisa que acabou de acontecer', async () => {
+    onPersonScreen(ENVIAR);
+    const { view, again } = await lostMail();
+    await age(view, 400);
+    await rows('SELECT dz23_private.connection_operations_purge($1, $2, 5000) AS n', A.tenantId, A.companyId);
+    expect((await resolve(view.pedido, true)).json().data).toMatchObject({ situacao: 'concluida' });
+    expect((await again()).resumo).toMatch(/^Atenção: igual ao que foi feito/u);
+  });
+
+  it('K4F: a lista traz só o que a pessoa pode resolver; depois de resolvido vai para o histórico, com quem, quando e por quê', async () => {
+    onPersonScreen(ENVIAR);
+    // Só o deste teste: os outros deixaram dúvidas na empresa.
+    await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
+    try { await rows("UPDATE public.agent_tool_operations SET status = 'failed', completed_at = clock_timestamp() - interval '100 days' WHERE tenant_id = $1 AND connection_id IS NOT NULL AND status IN ('running', 'uncertain')", A.tenantId); } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
+    const [one, two] = [(await lostMail()).view, (await lostMail()).view];
+    const ids = (answer: Json) => answer.json().data.itens.map(({ pedido }: Json) => pedido);
+    const token = await openSession(beto);
+    const listed = await viewer('');
+    expect([listed.statusCode, ids(listed).sort(), listed.json().data.haMais], listed.body).toEqual([200, [one.pedido, two.pedido].sort(), false]);
+    expect(listed.json().data.itens[0]).toMatchObject({ situacao: 'incerto', conexao: 'Assistente SINTETICO', conferir: { tela: expect.stringMatching(/^\//u) }, conferencia: null });
+    const short = await viewer('?limit=1');
+    expect([ids(short).length, short.json().data.haMais]).toEqual([1, true]);
+    await asRole('viewer', null, async () => { expect((await viewer('', token)).json().data).toEqual({ itens: [], haMais: false }); }, [beto, 'sales']);
+    expect((await viewer('', main.token)).statusCode).toBe(401);
+    for (const wrong of ['?situacao=tudo', '?limit=0', '?limit=51', '?outro=1']) expect((await viewer(wrong)).statusCode, wrong).toBe(400);
+
+    expect((await resolve(one.pedido, true)).statusCode).toBe(200);
+    expect(ids(await viewer(''))).toEqual([two.pedido]);
+    const history = (await viewer('?situacao=historico&limit=1')).json().data.itens[0];
+    expect(history).toMatchObject({ pedido: one.pedido, situacao: 'concluida', conferir: null, conferencia: { quem: ana, aconteceu: true, quando: expect.any(String) } });
+    expect(history.mensagem).toContain('o cliente confirmou por telefone');
+    // Quem faria a mesma ação também vê o que já foi resolvido. Quem não faz, não.
+    await asRole('company_owner', null, async () => {
+      expect((await viewer(`/${one.pedido}`, token)).json().data).toMatchObject({ situacao: 'concluida', conferencia: { quem: ana } });
+      expect(ids(await viewer('?situacao=historico', token))).toContain(one.pedido);
+    }, [beto, 'sales']);
+    await asRole('viewer', null, async () => { expect([(await viewer(`/${one.pedido}`, token)).statusCode, ids(await viewer('?situacao=historico', token))]).toEqual([404, []]); }, [beto, 'sales']);
+    // A conexão não recebe nada do que é só da tela.
+    const mine = await using(ENVIAR).status(principal(), two.pedido);
+    for (const field of ['conexao', 'quando', 'conferir', 'naoAconteceuApos', 'conferencia']) expect(mine).not.toHaveProperty(field);
+  });
+
+  it('K4F-N3: ponto com comentário na frente do comando é o mesmo ponto; vários comandos juntos nem rodam', async () => {
+    const stranger = await party('Comentário SINTETICO');
+    const mark = async (tx: Json, steps: unknown[]) => { for (const step of steps) await tx.execute(typeof step === 'string' ? sqlTag.raw(step) : step); };
+    for (const [open, back] of [['/* c */ savepoint a', '/* c */ rollback to a'], ['-- c\nsavepoint a', '/* a /* b */ c */ rollback /* d */ to savepoint a'], ['savepoint a', 'rollback to a; select 1'], ['select 1; savepoint a', 'rollback to a']] as const) {
+      const guard = new RecordGuard(A, []);
+      expect(await underGuard(guard, (tx) => mark(tx, [open, newParty(), back, setNotes(stranger)])), back).not.toBe('gravou');
+      expect([await notes(stranger), guard.wrote], back).toEqual([null, false]);
+    }
+    // Desfeito e sem mexer em mais nada: grava normalmente.
+    const guard = new RecordGuard(A, []);
+    expect(await underGuard(guard, (tx) => mark(tx, ['/* c */ savepoint a', newParty(), '/* c */ rollback to a', newParty()]))).toBe('gravou');
   });
 });

@@ -258,12 +258,12 @@ export class OperationDrafts {
    */
   async seesContent(actor: OperationActor, card: FunctionCard, operation: ConnectionOperation): Promise<boolean> {
     await this.assertProfile(actor, card);
-    // O conteúdo já foi apagado: não há o que esconder, nem entrada para perguntar.
-    if (operation.purged || !card.preview || !isRecord(operation.input)) return true;
     const { preview } = card;
-    const access = await actor.accessNow();
-    const decisions = [this.inventory[card.route], ...(preview.kind === 'entrada' ? [] : [this.inventory[preview.route]])];
-    if (decisions.every((decision) => profileReachesEveryRecord(decision, actor.userId, access))) return true;
+    const decisions = [this.inventory[card.route], ...(!preview || preview.kind === 'entrada' ? [] : [this.inventory[preview.route]])];
+    const everyRecord = async (): Promise<boolean> => { const access = await actor.accessNow(); return decisions.every((decision) => profileReachesEveryRecord(decision, actor.userId, access)); };
+    // O conteúdo já foi apagado: não há entrada para perguntar de qual registro era. Sobrou o valor: para quem não pediu, só com alcance em todos.
+    if (operation.purged) return operation.requestedBy === actor.userId || everyRecord();
+    if (!preview || !isRecord(operation.input) || await everyRecord()) return true;
     // Sem rota de prévia não há a quem perguntar. Enquanto espera, o pedido só diz o que a própria pessoa enviou; depois, traz a resposta da rota.
     if (preview.kind === 'entrada') return operation.status === 'pending_approval';
     try {

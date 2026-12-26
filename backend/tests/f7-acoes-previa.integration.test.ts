@@ -27,7 +27,7 @@ const scripts = new URL('../api/src/database/migration/scripts/', import.meta.ur
 const upSql = readFileSync(new URL('20270101000900_f7_acoes_previa.sql', scripts), 'utf8');
 const downSql = readFileSync(new URL('down/20270101000900_f7_acoes_previa.sql', scripts), 'utf8');
 /** A F7-K4 põe o pedido de conexão na mesma tabela, e a F7-FIX-K4 o prazo de guarda dele: na volta, saem antes; na ida, entram depois. */
-const k4 = (path: '' | 'down/') => (path ? ['20270101001220_f7_guarda_pedidos', '20270101001210_f7_acoes_conexao'] : ['20270101001210_f7_acoes_conexao', '20270101001220_f7_guarda_pedidos']).map((name) => readFileSync(new URL(`${path}${name}.sql`, scripts), 'utf8')).join('\n');
+const k4 = (path: '' | 'down/') => (path ? ['20270101001250_f7_resolver_duvida_antiga', '20270101001220_f7_guarda_pedidos', '20270101001210_f7_acoes_conexao'] : ['20270101001210_f7_acoes_conexao', '20270101001220_f7_guarda_pedidos', '20270101001250_f7_resolver_duvida_antiga']).map((name) => readFileSync(new URL(`${path}${name}.sql`, scripts), 'utf8')).join('\n');
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 /** Vê, pede e aprova tudo, menos vendas. */

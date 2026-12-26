@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DevelopersPage } from "./DevelopersPage";
+import * as phases from "@/app/modules/types";
 
 type ApiKeyFixture = {
   id: string;
@@ -124,6 +125,18 @@ describe("DevelopersPage backend contract status", () => {
     expect(screen.queryByText("Conectores backend pendentes")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Configuracoes" })).not.toBeInTheDocument();
     expect(screen.queryByText("Ambiente padrao")).not.toBeInTheDocument();
+  });
+
+  it("F7-FIX-K4F: leva aos pedidos de IA para conferir só quando a F7 está ligada", () => {
+    const page = <MemoryRouter><DevelopersPage /></MemoryRouter>;
+    const phase = vi.spyOn(phases, "isAvailable").mockReturnValue(false);
+    const { rerender } = render(page);
+    expect(screen.queryByRole("link", { name: "Pedidos de IA para conferir" })).not.toBeInTheDocument();
+    phase.mockReturnValue(true);
+    rerender(<MemoryRouter key="f7"><DevelopersPage /></MemoryRouter>);
+    expect(screen.getByRole("link", { name: "Pedidos de IA para conferir" })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias");
+    expect(phase).toHaveBeenCalledWith("F7");
+    phase.mockRestore();
   });
 
   it("opens the requested developer tab from the URL query", () => {

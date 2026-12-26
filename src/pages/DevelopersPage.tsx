@@ -1,9 +1,11 @@
 import { AlertCircle } from "lucide-react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useCompanyZone } from "@/contexts/company-zone";
 import { formatInstant } from "@/lib/instante";
+import { isAvailable } from "@/app/modules/types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AI_REQUESTS_PATH } from "@/features/connection-actions/api";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useApiKeys, useApiLogs, useWebhooks } from "@/services/hooks/useDeveloper";
 import { Stat } from "./developers/_shared";
@@ -69,6 +71,7 @@ export function DevelopersPage() {
         <p className="text-sm text-muted-foreground">
           Gerencie chaves de API, webhooks, eventos e teste endpoints do DZ23.
         </p>
+        {isAvailable("F7") ? <Link to={AI_REQUESTS_PATH} className="inline-flex min-h-11 items-center text-sm font-medium text-primary underline">Pedidos de IA para conferir</Link> : null}
       </div>
 
       <Alert>

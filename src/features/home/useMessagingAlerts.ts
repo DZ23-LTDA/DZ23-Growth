@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useAccess } from "@/features/access/useAccess";
+import { AI_REQUESTS_PATH, aiRequestPath, type AiRequestList } from "@/features/connection-actions/api";
+import { useAiRequests } from "@/features/connection-actions/hooks";
 import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
 import { useReportsCompanyId } from "@/features/reports/hooks";
 import type { ScheduleAlert, ScheduleAlertsState } from "@/features/reports/useScheduleAlerts";
@@ -46,9 +48,26 @@ const webhookAlert = (item: PausedWebhookDto): ScheduleAlert => ({
   actionLabel: "Ver os webhooks",
 });
 
+/** O sino confere poucos: um aviso só, com a contagem, leva à lista. */
+const AI_REQUESTS_IN_BELL = 5;
+/** F7-FIX-K4F: quem recebe a lista é quem pode resolver; o servidor já filtrou. */
+function aiRequestAlerts({ itens, haMais }: AiRequestList): ScheduleAlert[] {
+  const [first] = itens;
+  if (!first) return [];
+  const one = itens.length === 1 && !haMais;
+  return [{
+    id: `pedidos-de-ia:${itens.map(({ pedido }) => pedido).join(",")}`,
+    title: one ? `Pedido de IA sem resultado: ${first.titulo}` : `${haMais ? "Mais de " : ""}${itens.length} pedidos de IA sem resultado`,
+    detail: "Não dá para saber se aconteceu. Confira e responda, para não fazer duas vezes.",
+    to: one ? aiRequestPath(first.pedido) : AI_REQUESTS_PATH,
+    actionLabel: one ? "Conferir o pedido" : "Ver os pedidos",
+  }];
+}
+
 /**
  * F7-B7 (R-F7-48 e R-F7-52): prazo da autorização na cobrança por WhatsApp (15, 7 e 1 dia) e destino de webhook pausado. O servidor
  * decide quando avisar; cada marco e cada pausa têm um id só. Cada fonte só é pedida a quem pode resolver.
+ * F7-FIX-K4F: o pedido de IA sem resultado é pedido em toda sessão, porque quem pode resolver depende do pedido, e quem sabe disso é o servidor.
  */
 export function useMessagingAlerts(options: { enabled: boolean }): ScheduleAlertsState {
   const { can } = useAccess();
@@ -57,15 +76,17 @@ export function useMessagingAlerts(options: { enabled: boolean }): ScheduleAlert
   const webhooksEnabled = options.enabled && can("settings", "edit");
   const consent = useQuery({ queryKey: ["alerts", companyId, "whatsapp-consent"], queryFn: () => readItems<ConsentAlertDto>("/api/finance/dunning/whatsapp-consent/alerts"), enabled: consentEnabled, retry: false, staleTime: 5 * 60_000 });
   const webhooks = useQuery({ queryKey: ["alerts", companyId, "paused-webhooks"], queryFn: readPausedWebhooks, enabled: webhooksEnabled, retry: false, staleTime: 60_000 });
+  const requests = useAiRequests("duvida", AI_REQUESTS_IN_BELL, { enabled: options.enabled, staleTime: 5 * 60_000 });
 
-  const alerts = [...(consentEnabled ? consent.data ?? [] : []).map(consentAlert), ...(webhooksEnabled ? webhooks.data ?? [] : []).map(webhookAlert)];
+  const alerts = [...(options.enabled && requests.data ? aiRequestAlerts(requests.data) : []), ...(consentEnabled ? consent.data ?? [] : []).map(consentAlert), ...(webhooksEnabled ? webhooks.data ?? [] : []).map(webhookAlert)];
   return {
     alerts,
-    loading: alerts.length === 0 && ((consentEnabled && consent.isLoading) || (webhooksEnabled && webhooks.isLoading)),
-    failed: [...(consentEnabled && consent.isError ? ["cobrança por WhatsApp"] : []), ...(webhooksEnabled && webhooks.isError ? ["webhooks"] : [])],
+    loading: alerts.length === 0 && ((consentEnabled && consent.isLoading) || (webhooksEnabled && webhooks.isLoading) || (options.enabled && requests.isLoading)),
+    failed: [...(consentEnabled && consent.isError ? ["cobrança por WhatsApp"] : []), ...(webhooksEnabled && webhooks.isError ? ["webhooks"] : []), ...(options.enabled && requests.isError ? ["pedidos de IA"] : [])],
     refetch: () => {
       if (consentEnabled) void consent.refetch();
       if (webhooksEnabled) void webhooks.refetch();
+      if (options.enabled) void requests.refetch();
     },
   };
 }

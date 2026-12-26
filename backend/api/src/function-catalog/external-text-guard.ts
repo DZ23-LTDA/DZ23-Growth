@@ -15,7 +15,7 @@
 import { sql } from 'drizzle-orm';
 
 import { businessDateOf } from '../../../shared/src/business-date.js';
-import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { checkedTimeZone, companyTimeZoneSql } from '../companies/business-time-zone.js';
 import { integerOf, rowsOf } from '../connection-permissions/connection-permissions.repository.js';
 import { isRecord } from './json-schema.js';
 import { wordsOf } from './preview-text.js';
@@ -194,8 +194,9 @@ class DayLimit extends Error {}
 export async function recordRead(inScope: <T>(work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>, ref: ConnectionScope & { connectionId: string }, read: { rows: number; source: string | null; delivered?: true }, limit = DAY_ROWS): Promise<boolean> {
   try {
     await inScope(async (tx) => {
-      const [clock] = await rowsOf(tx, sql`SELECT pg_catalog.clock_timestamp() AS now`);
-      const day = businessDateOf(new Date(String(clock?.now)), await readCompanyTimeZone(tx, ref));
+      // O relógio e o fuso vêm no mesmo comando: uma ida ao banco a menos em toda leitura.
+      const [clock] = await rowsOf(tx, sql`SELECT pg_catalog.clock_timestamp() AS now, ${companyTimeZoneSql(ref)} AS zone`);
+      const day = businessDateOf(new Date(String(clock?.now)), checkedTimeZone(clock?.zone));
       const save = (source: string, rows: number, foreign: boolean) => rowsOf(tx, sql`INSERT INTO public.connection_reads AS kept (tenant_id, company_id, connection_id, business_date, source, rows_read, foreign_text_at)
           VALUES (${ref.tenantId}, ${ref.companyId}, ${ref.connectionId}::uuid, ${day}::date, ${source}, ${rows}::bigint, ${foreign ? sql`pg_catalog.clock_timestamp()` : sql`NULL::timestamptz`})
         ON CONFLICT (tenant_id, company_id, connection_id, business_date, source) DO UPDATE SET rows_read = ${read.delivered ? sql`GREATEST(kept.rows_read, LEAST(kept.rows_read + EXCLUDED.rows_read, ${limit}::bigint))` : sql`kept.rows_read + EXCLUDED.rows_read`},

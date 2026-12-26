@@ -26,7 +26,7 @@ const ALERTS_AVAILABLE_FROM: Phase = "F4";
 const OPERATIONS_ALERTS_AVAILABLE_FROM: Phase = "F5";
 /** F6-F3: o aviso de envio agendado de relatório suspenso (o dono do envio vê o motivo e o que fazer) entra com a F6. */
 const REPORTS_ALERTS_AVAILABLE_FROM: Phase = "F6";
-/** F7-B7: prazo da autorização na cobrança por WhatsApp e webhook pausado entram com a F7. */
+/** F7-B7: prazo da autorização na cobrança por WhatsApp, webhook pausado e (F7-FIX-K4F) pedido de IA sem resultado entram com a F7. */
 const MESSAGING_ALERTS_AVAILABLE_FROM: Phase = "F7";
 
 const bellLabel = (count: number): string => (count === 0 ? "Notificações" : `Notificações, ${count} ${count === 1 ? "aviso" : "avisos"}`);

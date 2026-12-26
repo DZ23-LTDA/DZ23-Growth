@@ -44,8 +44,8 @@ const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const API = 'http://localhost:3333/api/v1';
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const sqlOf = (path: string) => readFileSync(new URL(`${path}20270101001210_f7_acoes_conexao.sql`, scripts), 'utf8');
-/** F7-FIX-K4: o prazo de guarda dos pedidos mexe na mesma tabela e no mesmo gatilho; na volta, sai antes; na ida, entra depois. */
-const keepOf = (path: string) => readFileSync(new URL(`${path}20270101001220_f7_guarda_pedidos.sql`, scripts), 'utf8');
+/** F7-FIX-K4 e F7-FIX-K4F: o prazo de guarda dos pedidos e a dúvida antiga mexem na mesma tabela e no mesmo gatilho; na volta, saem antes; na ida, entram depois. */
+const keepOf = (path: '' | 'down/') => (path ? ['20270101001250_f7_resolver_duvida_antiga', '20270101001220_f7_guarda_pedidos'] : ['20270101001220_f7_guarda_pedidos', '20270101001250_f7_resolver_duvida_antiga']).map((name) => readFileSync(new URL(`${path}${name}.sql`, scripts), 'utf8')).join('\n');
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
 type Who = 'ana' | 'ana2' | 'beto' | 'anaB';
 

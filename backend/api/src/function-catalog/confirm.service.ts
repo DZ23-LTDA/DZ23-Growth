@@ -13,20 +13,22 @@ import { randomUUID } from 'node:crypto';
 import { runWithAuditOrigin } from '../audit-trail/audit-origin.js';
 import { readConnection } from '../connection-permissions/connection-permissions.repository.js';
 import { readOperationState } from '../connection-permissions/usage.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { guardedStatus } from '../database/record-guard.js';
-import { ConnectionOperationRepository } from './connection-operation.repository.js';
+import { ConnectionOperationRepository, NO_FACTS } from './connection-operation.repository.js';
 import { DispatchError, actionCall, createFunctionDispatcher, databaseUsage, fit, verdictOf } from './dispatcher.js';
 import { answerSource, quoted, rowsIn } from './external-text-guard.js';
 import { isRecord } from './json-schema.js';
 import { OperationError, changesBetween, emptyOutput, messageIn, viewOf } from './outcome.service.js';
 import { OperationDrafts, PrepareService, connectionOf, touchMessage } from './prepare.service.js';
 import { withoutAddresses } from './private-links.js';
+import { screenOf } from './search.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConnectionScope } from '../connection-permissions/types.js';
-import type { ConnectionOperation, NewOperation, OperationEvent, OperationOutput } from './connection-operation.repository.js';
+import type { ConnectionOperation, NewOperation, OperationEvent, OperationList, OperationOutput, ScreenFacts } from './connection-operation.repository.js';
 import type { DispatchPrincipal, FunctionDispatcher } from './dispatcher.js';
-import type { OperationView } from './outcome.service.js';
+import type { OperationScreenView, OperationView } from './outcome.service.js';
 import type { Draft, OperationActor, OperationCaller, OperationPerson, OperationSources } from './prepare.service.js';
 import type { FunctionCard, OutcomeVerdict } from './types.js';
 
@@ -42,9 +44,11 @@ export interface ConnectionOperationsOptions extends OperationSources {
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const POLL_MS = 200;
+/** Quantos pedidos da lista são conferidos, um a um, em cada consulta. */
+const MAX_LISTED = 100;
 type Finished = { to: 'completed' | 'failed' | 'uncertain'; output: OperationOutput; errorCode?: string | undefined };
 
-/** As quatro portas do plano (preparar, confirmar, andamento e cancelar) e as três da tela. */
+/** As quatro portas do plano (preparar, confirmar, andamento e cancelar) e as quatro da tela. */
 export class ConnectionOperations {
   private readonly repository: ConnectionOperationRepository;
   private readonly drafts: OperationDrafts;
@@ -103,11 +107,11 @@ export class ConnectionOperations {
 
   /* -------------------------------------------------------------- a pessoa na tela do DZ23 */
 
-  /** A pessoa que pediu, na mesma empresa. O pedido sem resultado, também quem alcança a ação: alguém precisa resolver. Para todas as outras ele não existe. */
-  async show(person: OperationPerson, id: string): Promise<OperationView & { conexao: string }> {
+  /** A pessoa que pediu, na mesma empresa. O pedido sem resultado, ou que alguém já resolveu, também quem alcança a ação. Para todas as outras ele não existe. */
+  async show(person: OperationPerson, id: string): Promise<OperationScreenView> {
     const { operation, card, actor, visible } = await this.reachable(person, id);
     const current = card ? await this.reconcile(operation, card, actor, this.event(person.userId, person.requestId)) : operation;
-    const view = { ...this.view(current, !visible), conexao: await this.nameOf(person, operation.connectionId) };
+    const view = await this.onScreen(person, current, card, visible);
     if (card && visible && view.situacao === 'precisa_toque' && current.touchReason === 'pedido_igual') {
       const same = await this.repository.lastSame(current, this.drafts.queryOf(card, current.input as Record<string, unknown>), current.id);
       if (same?.state === 'incerto') view.pedidoEmDuvida = same.id;
@@ -115,27 +119,67 @@ export class ConnectionOperations {
     return view;
   }
 
+  /** F7-FIX-K4F: o que esta pessoa pode resolver, ou o que já foi resolvido, sem nada dos outros. Nada é consultado fora daqui: abrir o pedido é que confere. */
+  async list(person: OperationPerson, which: OperationList, limit: number): Promise<{ itens: OperationScreenView[]; haMais: boolean }> {
+    const reaches = async (key: string): Promise<boolean> => {
+      const card = this.options.cardOf(key);
+      return card !== undefined && this.drafts.assertProfile(this.drafts.bySession(person, ''), card).then(() => true, (error: unknown) => { if (error instanceof OperationError) return false; throw error; });
+    };
+    const ids = await this.repository.list(person, which, person.userId, reaches, MAX_LISTED);
+    const itens: OperationScreenView[] = [];
+    for (const id of ids) {
+      const found = await this.reachable(person, id).catch((error: unknown) => { if (error instanceof OperationError && error.code === 'OPERATION_NOT_FOUND') return undefined; throw error; });
+      if (!found || (which === 'duvida' && !isDoubtful(found.operation))) continue;
+      if (itens.length === limit) return { itens, haMais: true };
+      itens.push(await this.onScreen(person, found.operation, found.card, found.visible));
+    }
+    return { itens, haMais: ids.length === MAX_LISTED };
+  }
+
+  private async onScreen(person: OperationPerson, operation: ConnectionOperation, card: FunctionCard | undefined, visible: boolean): Promise<OperationScreenView> {
+    const { startedAt, runningUntil, answered }: ScreenFacts = (await this.repository.screenFacts(operation, [operation.id])).get(operation.id) ?? NO_FACTS;
+    return {
+      ...this.view(operation, !visible), conexao: await this.nameOf(person, operation.connectionId), quando: startedAt?.toISOString() ?? null,
+      conferir: card && visible && isDoubtful(operation) ? { deFora: card.sendsOut ?? null, tela: screenOf({ route: card.route, area: card.area, group: card.groups[0]! }) } : null,
+      naoAconteceuApos: runningUntil?.toISOString() ?? null,
+      conferencia: answered && { quando: answered.at.toISOString(), quem: answered.by, aconteceu: answered.happened },
+    };
+  }
+
   /**
    * F7-FIX-K4E: uma pessoa conferiu por fora e diz o que houve com o pedido sem resultado. A prova que o servidor ainda conseguir vale mais do que ela; nada
    * é executado, e o limite que o pedido gastou não volta. Fica na trilha quem disse, e o motivo no próprio pedido. A conexão não tem esta porta.
+   * F7-FIX-K4F: "não aconteceu" libera um pedido igual, então só vale depois que a ação não pode mais estar rodando.
    */
-  async resolve(person: OperationPerson, id: string, { aconteceu, motivo }: { aconteceu: boolean; motivo: string }): Promise<OperationView> {
+  async resolve(person: OperationPerson, id: string, { aconteceu, motivo }: { aconteceu: boolean; motivo: string }): Promise<OperationScreenView> {
     const { operation, card, actor, visible } = await this.reachable(person, id);
     if (!card || !visible) throw new OperationError('OPERATION_ACCESS_DENIED');
     const event = this.event(person.userId, person.requestId);
     const current = await this.reconcile(operation, card, actor, event);
     if (!isDoubtful(current)) {
-      if (isDoubtful(operation)) return this.view(current);
+      if (isDoubtful(operation)) return this.onScreen(person, current, card, visible);
       throw new OperationError('OPERATION_NOT_IN_DOUBT');
     }
     const message = `Uma pessoa conferiu e disse que ${aconteceu ? 'aconteceu' : 'não aconteceu'}. Motivo: ${quoted(motivo, 500)}.`;
     const said = event(aconteceu ? 'resolve_done' : 'resolve_not_done', 'success', aconteceu ? undefined : 'OPERATION_UNFINISHED');
-    if (!await this.repository.finish(current, current.status as 'running' | 'uncertain', aconteceu ? 'completed' : 'failed', { ...(current.output ?? emptyOutput(null)), message }, said)) throw new OperationError('OPERATION_NOT_IN_DOUBT');
-    return this.view(await this.again(current));
+    const saved = await this.repository.resolve(current, aconteceu, { ...(current.output ?? emptyOutput(null)), message }, said);
+    if (saved instanceof Date) {
+      throw new OperationError('OPERATION_STILL_RUNNING', {
+        message: `A ação ainda pode estar rodando. "Não aconteceu" só é aceito depois das ${await this.clockOf(person, saved)}. Confira de novo depois dessa hora.`, details: { liberaEm: saved.toISOString() },
+      });
+    }
+    if (!saved) throw new OperationError('OPERATION_NOT_IN_DOUBT');
+    return this.onScreen(person, await this.again(current), card, visible);
+  }
+
+  /** A hora como a empresa lê. */
+  private clockOf({ tenantId, companyId }: OperationPerson, at: Date): Promise<string> {
+    return this.app.database.withTenantScope({ tenantId, companyId }, async (tx) => at.toLocaleTimeString('pt-BR', { timeZone: await readCompanyTimeZone(tx, { tenantId, companyId }), hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   }
 
   private async reachable(person: OperationPerson, id: string): Promise<{ operation: ConnectionOperation; card: FunctionCard | undefined; actor: OperationActor; visible: boolean }> {
-    const operation = await this.find(person, id, (found) => found.requestedBy === person.userId || isDoubtful(found));
+    const operation = await this.find(person, id, () => true);
+    if (operation.requestedBy !== person.userId && !isDoubtful(operation) && !(await this.repository.screenFacts(operation, [id])).get(operation.id)?.answered) throw new OperationError('OPERATION_NOT_FOUND');
     const card = this.options.cardOf(operation.functionKey);
     const actor = this.drafts.bySession(person, operation.connectionId);
     const mine = operation.requestedBy === person.userId;
@@ -313,8 +357,15 @@ export class ConnectionOperations {
   private async finished(operation: ConnectionOperation, { to, output, errorCode }: Finished, event: ReturnType<ConnectionOperations['event']>): Promise<OperationView> {
     try {
       const result = event('result', to === 'completed' ? 'success' : 'failed', errorCode);
-      if (!await this.repository.finish(operation, 'running', to, output, result) && to !== 'uncertain') await this.repository.finish(operation, 'uncertain', to, output, result);
-      return this.view(await this.again(operation));
+      const saved = await this.repository.finish(operation, 'running', to, output, result) || (to !== 'uncertain' && await this.repository.finish(operation, 'uncertain', to, output, result));
+      const now = await this.again(operation);
+      if (!saved && to !== 'uncertain' && now.status !== to) {
+        // Uma pessoa já tinha dito o contrário. A resposta dela não se troca, mas a trilha guarda o que a ação respondeu, e quem espera recebe a verdade.
+        this.app.log.error({ event: 'connection_operation_late_result', operationId: operation.id, functionKey: operation.functionKey, result: to, recorded: now.status }, 'a ação terminou depois de uma pessoa ter dito o contrário');
+        await this.repository.note(operation, event('late_result', to === 'completed' ? 'success' : 'failed', 'OPERATION_LATE_RESULT'));
+        return this.view({ ...operation, status: to, output });
+      }
+      return this.view(now);
     } catch (error) {
       this.app.log.error({ event: 'connection_operation_result_not_saved', operationId: operation.id, result: to, err: error }, 'o resultado da ação não foi gravado no pedido');
       return this.view({ ...operation, status: to, output });
@@ -361,8 +412,8 @@ export class ConnectionOperations {
   }
 }
 
-/** Sem resultado, e ninguém mais rodando. */
-const isDoubtful = ({ status, abandoned, purged }: ConnectionOperation): boolean => !purged && (status === 'uncertain' || (status === 'running' && abandoned));
+/** Sem resultado, também o que já teve o conteúdo apagado: um pedido igual ainda espera por ele. */
+const isDoubtful = ({ status, abandoned }: ConnectionOperation): boolean => status === 'uncertain' || (status === 'running' && abandoned);
 
 const stateOf = (verdict: OutcomeVerdict) => (verdict === 'aconteceu' ? 'completed' : verdict === 'nao_aconteceu' ? 'failed' : 'uncertain');
 

@@ -78,6 +78,21 @@ export interface SameQuery { functionKey: string; payloadHash: string; /** A dú
 
 export class TooManyPendingError extends Error {}
 
+/** O que a tela mostra do pedido além da prévia (F7-FIX-K4F). */
+export interface ScreenFacts {
+  startedAt: Date | null;
+  /** Até quando a ação ainda pode estar rodando. `null` = não pode mais. */
+  runningUntil: Date | null;
+  /** Quem conferiu por fora e respondeu. */
+  answered: { at: Date; by: string; happened: boolean } | null;
+}
+export const NO_FACTS: ScreenFacts = { startedAt: null, runningUntil: null, answered: null };
+/** Os pedidos que uma pessoa pode resolver, ou os que alguém já resolveu. */
+export type OperationList = 'duvida' | 'historico';
+/** O histórico vai até aqui: depois, o motivo escrito é apagado. */
+const HISTORY_DAYS = 90;
+const ANSWERS = sql`('connection.operation.resolve_done', 'connection.operation.resolve_not_done')`;
+
 export type NewOperation = Pick<ConnectionOperation, 'tenantId' | 'companyId' | 'id' | 'connectionId' | 'functionKey' | 'requestedBy' | 'requestId' | 'idempotencyKey' | 'payloadHash' | 'input' | 'previewHash' | 'preview' | 'fingerprint' | 'touchReason'>;
 export type OperationEvent = { action: string; outcome: 'success' | 'rejected' | 'failed'; actorId: string; requestId: string; errorCode?: string | undefined };
 
@@ -160,6 +175,68 @@ export class ConnectionOperationRepository {
     });
   }
 
+  /**
+   * F7-FIX-K4F: a pessoa diz o que houve. `true` = gravado. Data = ainda pode estar rodando até ali, e "não aconteceu" não vale: um pedido igual seria
+   * liberado com o primeiro no meio do caminho. O pedido e a reserva dele ficam travados até o fim, então a conta e a gravação são uma coisa só.
+   */
+  resolve(operation: ConnectionOperation, happened: boolean, output: OperationOutput, event: OperationEvent): Promise<boolean | Date> {
+    const text = canonicalJson(output);
+    const envelope = JSON.stringify(this.crypto.encrypt(text, this.context(operation)));
+    return this.inScope(operation, async (tx) => {
+      const [locked] = await rowsOf(tx, sql`SELECT status FROM public.agent_tool_operations WHERE ${this.at(operation)} FOR UPDATE`);
+      if (locked?.status !== 'running' && locked?.status !== 'uncertain') return false;
+      await tx.execute(sql`SELECT 1 FROM public.connection_daily_usage WHERE tenant_id = ${operation.tenantId} AND company_id = ${operation.companyId} AND operation_id = ${operation.id}::uuid FOR UPDATE`);
+      if (!happened) {
+        const until = (await this.factsIn(tx, operation, [operation.id])).get(operation.id)?.runningUntil;
+        if (until) return until;
+      }
+      const moved = await this.move(tx, operation, locked.status, happened ? 'completed' : 'failed',
+        sql`, output_hash = ${sha256(text)}, output_envelope = ${envelope}::jsonb, error_code = ${event.errorCode ?? null}, completed_at = pg_catalog.clock_timestamp()`);
+      if (moved) await this.record(tx, operation, event);
+      return moved;
+    });
+  }
+
+  screenFacts(scope: ConnectionScope, ids: readonly string[]): Promise<Map<string, ScreenFacts>> {
+    return ids.length === 0 ? Promise.resolve(new Map()) : this.inScope(scope, (tx) => this.factsIn(tx, scope, ids));
+  }
+
+  private async factsIn(tx: DatabaseTransaction, scope: ConnectionScope, ids: readonly string[]): Promise<Map<string, ScreenFacts>> {
+    const wait = sql`pg_catalog.make_interval(mins => ${ABANDONED_MINUTES})`;
+    // A resposta da pessoa e o fim do pedido são gravados na mesma transação: a trilha é procurada só em volta daquela hora.
+    const rows = await rowsOf(tx, sql`SELECT kept.*, CASE WHEN kept.until > pg_catalog.clock_timestamp() THEN kept.until END AS running_until FROM (
+      SELECT o.id::text AS id, o.started_at, answer.occurred_at, answer.actor_id, answer.action, CASE WHEN o.status IN ('running', 'uncertain') THEN GREATEST(o.started_at + ${wait},
+          (SELECT pg_catalog.max(u.created_at) + ${wait} FROM public.connection_daily_usage AS u WHERE u.tenant_id = o.tenant_id AND u.company_id = o.company_id AND u.operation_id = o.id AND u.status = 'reservada')) END AS until
+        FROM public.agent_tool_operations AS o LEFT JOIN LATERAL (SELECT e.occurred_at, e.actor_id, e.action FROM public.agent_tool_audit_events AS e
+          WHERE e.tenant_id = o.tenant_id AND e.company_id = o.company_id AND e.operation_id = o.id AND e.action IN ${ANSWERS}
+            AND e.occurred_at BETWEEN o.completed_at AND o.completed_at + '00:01:00'::interval ORDER BY e.occurred_at LIMIT 1) AS answer ON true
+       WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.connection_id IS NOT NULL AND o.id IN (SELECT value::uuid FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) AS kept`);
+    return new Map(rows.map((row) => [String(row.id), {
+      startedAt: dateOf(row.started_at), runningUntil: dateOf(row.running_until),
+      answered: row.occurred_at ? { at: new Date(String(row.occurred_at)), by: String(row.actor_id), happened: row.action === 'connection.operation.resolve_done' } : null,
+    }]));
+  }
+
+  /**
+   * Os códigos dos pedidos da lista: os da própria pessoa primeiro, depois os das funções que `reaches` deixa. O perfil corta aqui, antes do teto, para os
+   * pedidos que ela não pode ver não tomarem o lugar dos que pode.
+   */
+  list(scope: ConnectionScope, which: OperationList, userId: string, reaches: (functionKey: string) => Promise<boolean>, max: number): Promise<string[]> {
+    return this.inScope(scope, async (tx) => {
+      const from = which === 'duvida'
+        ? sql`SELECT o.id, o.function_key, o.requested_by, COALESCE(o.started_at, o.created_at) AS at FROM public.agent_tool_operations AS o WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.connection_id IS NOT NULL
+            AND (o.status = 'uncertain' OR (o.status = 'running' AND o.started_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES})))`
+        : sql`SELECT o.id, o.function_key, o.requested_by, e.occurred_at AS at FROM public.agent_tool_audit_events AS e JOIN public.agent_tool_operations AS o ON o.id = e.operation_id AND o.tenant_id = e.tenant_id AND o.company_id = e.company_id
+            WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.occurred_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${HISTORY_DAYS}) AND e.action IN ${ANSWERS} AND o.connection_id IS NOT NULL`;
+      const keys: string[] = [];
+      for (const row of await rowsOf(tx, sql`SELECT DISTINCT found.function_key FROM (${from}) AS found`)) if (await reaches(String(row.function_key))) keys.push(String(row.function_key));
+      const rows = await rowsOf(tx, sql`SELECT found.id::text AS id FROM (${from}) AS found
+        WHERE found.requested_by = ${userId} OR found.function_key IN (SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb))
+        ORDER BY ${which === 'duvida' ? sql`found.requested_by = ${userId} DESC, ` : sql``}found.at DESC, found.id LIMIT ${max}`);
+      return rows.map((row) => String(row.id));
+    });
+  }
+
   /** Só a pessoa, na tela, termina. De `running` só quando nada rodou: o limite acabou entre a conferência e a reserva. */
   sendToScreen(operation: ConnectionOperation, from: 'pending_approval' | 'running', reason: string, event: OperationEvent): Promise<boolean> {
     return this.inScope(operation, async (tx) => {
@@ -189,7 +266,7 @@ export class ConnectionOperationRepository {
         WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento'
         WHEN ${expires} AND amount_cents IS NULL AND COALESCE(started_at, created_at) < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${UNCERTAIN_DAYS}) THEN 'incerto_antigo' ELSE 'incerto' END AS state) AS kept
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND function_key = ${functionKey} AND id <> ${exceptId}::uuid
-        AND (purged_at IS NULL OR (status IN ('running', 'uncertain') AND payload_hash = ${payloadHash} AND NOT (${expires} AND amount_cents IS NULL)))
+        AND (purged_at IS NULL OR (status IN ('running', 'uncertain', 'completed') AND payload_hash = ${payloadHash} AND NOT (${expires} AND amount_cents IS NULL)))
         AND (status IN ('running', 'uncertain') OR (status = 'completed' AND completed_at > pg_catalog.clock_timestamp() - '24:00:00'::interval))
       ORDER BY payload_hash = ${payloadHash} DESC, place, at DESC, id LIMIT ${MAX_COMPARED}) AS found
       ORDER BY found.place, found.at DESC, found.id`);
@@ -280,4 +357,5 @@ export class ConnectionOperationRepository {
   }
 }
 
+const dateOf = (value: unknown): Date | null => (value ? new Date(String(value)) : null);
 const textOf = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));

@@ -71,8 +71,8 @@ export interface FunctionCard {
   /** 'notas.emitir_da_venda'. Nunca muda depois de publicada. */
   key: string;
   /**
-   * Toda ação diz: 1 quando nasce, e mais 1 quando muda o que a ficha diz da rota (`route`, `records`, `createsOnly`, `alsoUpdates`, `sendsOut`,
-   * `writesOnce`, `releaseAfterWrite`). Reescrever um motivo não conta. Versão nova religa a ficha desligada: só suba depois de corrigir (F7-FIX-K4E).
+   * Toda ação diz: 1 quando nasce, e mais 1 quando muda o efeito, o valor, a prova ou o que a pessoa confere. A lista dos campos que contam está em
+   * `CARD_CONTENT` (`card-versions.ts`), e campo novo tem de entrar nela. Reescrever um motivo não conta. Versão nova religa a ficha desligada: só suba depois de corrigir (F7-FIX-K4E).
    */
   version?: number;
   title: string;
