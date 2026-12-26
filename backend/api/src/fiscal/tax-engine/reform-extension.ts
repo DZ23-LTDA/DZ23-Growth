@@ -13,7 +13,7 @@
  * nota original (devolução/complementar) e, se quiser, outro local da operação. Sem relógio, sem banco.
  */
 
-import { calculateIbsCbs, IBS_CBS_BASE_EXCLUDED_TAX_KINDS, ibsCbsRuleQueries, outcomeForRegime, rulesDateOf } from './ibs-cbs.js';
+import { calculateIbsCbs, IBS_CBS_BASE_EXCLUDED_TAX_KINDS, ibsCbsRuleQueries, rulesDateOf } from './ibs-cbs.js';
 import { calculateSelectiveTax, selectiveTaxRuleQuery } from './selective-tax.js';
 import { ORIGINAL_NOTE_RULE_PREFIX } from './calculation.types.js';
 
@@ -177,7 +177,7 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
     // Regras buscadas antes (resolvedor da C3), entregues ao cálculo puro por um resolvedor síncrono.
     const outcomes = new Map<string, ResolveOutcome>();
     for (const query of [selectiveTaxRuleQuery(reform, isItem, date), ...ibsCbsRuleQueries(reform, ibsItem, date).map((entry) => entry.query)]) {
-      outcomes.set(queryKey(query), outcomeForRegime(await dependencies.resolve(query), ibsCbsRegime));
+      outcomes.set(queryKey(query), await dependencies.resolve(query));
     }
     const resolve = (query: TaxRuleQuery): ResolveOutcome => {
       const outcome = outcomes.get(queryKey(query));
@@ -189,7 +189,6 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
     const rules = new Map<string, { id: string; version: number }>();
     const selective = calculateSelectiveTax(reform, [isItem], resolve);
     let selectiveCents = 0;
-    let reformEffect = false;
     if (selective.ok) {
       const result = selective.result.items[0]!;
       lines.push(...result.lines.map(toLine));
@@ -204,7 +203,6 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
     if (ibsCbs.ok) {
       lines.push(...ibsCbs.result.items[0]!.lines.map(toLine));
       for (const rule of ibsCbs.result.rules) rules.set(`${rule.id}@${rule.version}`, rule);
-      reformEffect = ibsCbs.result.reformEffect;
       warnings.push(...ibsCbs.result.items[0]!.notes.filter((note) => note.includes('provisória')).map((note) => `Item ${item.itemId}: ${note}`));
     } else {
       gaps.push(...ibsCbs.gaps.map((gap) => toGap(gap, item.itemId)));
@@ -213,6 +211,6 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
       gaps.push({ code: 'TAX_SETUP_MISSING', itemId: item.itemId, taxKind: null, message: `Item ${item.itemId}: a nota original não traz a base e a alíquota de CBS e IBS deste item, `
         + 'e esta nota tem de copiar as dela (LC 214, art. 12, § 7º). O DZ23 não inventa a base: nada foi enviado. Fale com o seu contador; se não puder esperar, emita por outro sistema autorizado.' });
     }
-    return { lines, rules: [...rules.values()], gaps, warnings, ...(reformEffect ? { reformEffect } : {}) };
+    return { lines, rules: [...rules.values()], gaps, warnings };
   };
 }

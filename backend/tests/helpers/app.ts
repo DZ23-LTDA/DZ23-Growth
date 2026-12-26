@@ -244,7 +244,6 @@ import { InMemoryReportExportBackend } from '../../api/src/reports/export/in-mem
 import type { ReportsSchedulesPluginDependencies } from '../../api/src/plugins/reports-schedules.js';
 import { InMemoryReportScheduleBackend } from '../../api/src/reports/schedules/index.js';
 import type { FinancePeriodLockPluginDependencies } from '../../api/src/plugins/finance-period-lock.js';
-import type { FinanceCancelledReturnsPluginDependencies } from '../../api/src/plugins/finance-cancelled-returns.js';
 import type { InMemoryFinanceTitlesBackend } from '../../api/src/finance/ledger/titles.service.js';
 import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/customer-health.js';
 
@@ -411,7 +410,6 @@ export type BuildTestAppOptions = {
   customerHealth?: CustomerHealthPluginDependencies;
   /** R27 DIN-1: trava do mês no financeiro (padrão: em memória, sobre o razão dos títulos do teste). */
   financePeriodLock?: FinancePeriodLockPluginDependencies;
-  financeCancelledReturns?: FinanceCancelledReturnsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -890,11 +888,6 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
         ...(options.financePeriodLock ?? {}),
       };
     })(),
-    // R27 DIN-1: nenhuma nota de devolução cancelada; o Postgres real está em r27-din1-devolucao-cancelada.integration.
-    options.financeCancelledReturns ?? {
-      backend: { notes: async () => [], transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined), auditTransaction: () => undefined,
-        cancellations: { plan: async () => { throw new Error('sem notas no app de teste'); }, undoReturn: async () => { throw new Error('sem notas no app de teste'); }, lock: async () => undefined } },
-    },
   );
 
   return {

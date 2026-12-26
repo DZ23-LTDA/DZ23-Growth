@@ -1,5 +1,5 @@
 /**
- * R27 DIN-1 (REQ-F8-140, R-DIN-04): a data de um estorno, decidida AQUI e em nenhum outro lugar (baixa, baixa sem caixa, transferência e nota de devolução cancelada;
+ * R27 DIN-1 (REQ-F8-140, R-DIN-04): a data de um estorno, decidida AQUI e em nenhum outro lugar (baixa, baixa sem caixa e transferência;
  * a linha do razão, o registro do estorno e a competência do evento contábil usam o mesmo dia).
  *
  * Duas opções previstas e testadas; trocar é mudar `REVERSAL_DATE_RULE`:
@@ -21,22 +21,10 @@ export function openDay(today: string, closedThrough: string | null): string {
   return closedThrough !== null && today <= closedThrough ? dayAfter(closedThrough) : today;
 }
 
-export type ReversalDateInput = {
-  originalDate: string; today: string; closedThrough: string | null; rule?: ReversalDateRule;
-  /** O dia do fato que desfaz (cancelamento homologado), quando ele chega ao sistema depois. Padrão: hoje. */
-  happenedOn?: string;
-};
-/** `factDate` preenchida: o dia do fato já está fechado; o estorno entra em `date` e a diferença vira pendência. */
-export type ReversalPosting = { date: string; factDate: string | null };
-
 /** Nunca antes do original: a baixa com data futura é estornada na data dela. */
-export function reversalPosting(input: ReversalDateInput): ReversalPosting {
-  const isClosed = (day: string) => input.closedThrough !== null && day <= input.closedThrough;
-  if ((input.rule ?? REVERSAL_DATE_RULE) === 'data_original' && !isClosed(input.originalDate)) return { date: input.originalDate, factDate: null };
-  const happened = input.happenedOn !== undefined && input.happenedOn < input.today ? input.happenedOn : input.today;
-  const day = isClosed(happened) ? openDay(input.today, input.closedThrough) : happened;
-  const date = day > input.originalDate ? day : input.originalDate;
-  return { date, factDate: input.happenedOn !== undefined && isClosed(happened) ? happened : null };
+export function reversalDate(input: { originalDate: string; today: string; closedThrough: string | null; rule?: ReversalDateRule }): string {
+  const closed = input.closedThrough !== null && input.originalDate <= input.closedThrough;
+  if ((input.rule ?? REVERSAL_DATE_RULE) === 'data_original' && !closed) return input.originalDate;
+  const day = openDay(input.today, input.closedThrough);
+  return day > input.originalDate ? day : input.originalDate;
 }
-
-export const reversalDate = (input: ReversalDateInput): string => reversalPosting(input).date;

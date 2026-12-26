@@ -12,7 +12,5 @@ export const financePeriodLockRouteAccess: RouteAccessFragment = {
     'POST /api/finance/period-lock/reopen': deny([['finance_setup', 'approve']], 'R27 DIN-1: com motivo; fica no histórico.'),
     'GET /api/finance/late-facts': deny([['finance_setup', 'view']], 'R27 DIN-1: só a direção que o perfil vê em contas a receber e a pagar ("só os seus" → só onde é responsável).'),
     'POST /api/finance/late-facts/:id/resolve': deny([['finance_setup', 'edit']], 'R27 DIN-1: fora do que o perfil vê → 404.'),
-    'GET /api/finance/cancelled-returns': deny([['finance_setup', 'approve']], 'R27 DIN-1: prévia das notas de devolução canceladas; não grava.'),
-    'POST /api/finance/cancelled-returns/fix': deny([['finance_setup', 'approve']], 'R27 DIN-1: confirma a prévia; prévia velha → 409.'),
   },
 };

@@ -31,8 +31,7 @@ const SIM_VERSION = '0.7.0-simulador-dz23';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const CANCEL_REASONS: Readonly<Record<string, string>> = Object.freeze({ 1: 'Erro na Emissão', 2: 'Serviço não Prestado', 9: 'Outros' });
 
-/** `pis_cofins_opcional`: ONB-R27-12 e ONB-R27-03 (NF-e sem PIS e COFINS depois da extinção, declarada em `/v2/capacidades`). */
-export type PedidoEmAberto = '404_declara_nao_processado' | 'pis_cofins_opcional';
+export type PedidoEmAberto = '404_declara_nao_processado';
 
 /** Campos de `TenantFiscalConfigOut` que o teste muda; o resto vem com o padrão do emissor. */
 export interface ConfigFiscalSimulada {

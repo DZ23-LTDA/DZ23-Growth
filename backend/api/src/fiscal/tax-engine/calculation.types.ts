@@ -13,14 +13,13 @@
  * (arquivos próprios dela); este módulo não conhece a Reforma.
  */
 
-import { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE } from './calculation.repository.js';
+import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE } from './calculation.repository.js';
 
-import type { FiscalEngineVersion } from './calculation.repository.js';
 import type { FiscalCodeType } from '../../../../shared/src/fiscal-codes.js';
 import type { FiscalProfileVersion, OperationRule } from '../profile/fiscal-profile.types.js';
 import type { ResolveOutcome, TaxDocumentType, TaxKind, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
 
-export { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE };
+export { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE };
 export type { TaxDocumentType };
 
 /* ------------------------------------------------------------------------------------------------
@@ -183,21 +182,13 @@ export type TaxCalculationItemResult = {
   allocated: { freightCents: number; insuranceCents: number; otherCents: number; discountCents: number };
   taxes: ItemTaxLine[];
   warnings: string[];
-  /** R27: o que o cliente paga pelo item (NF-e: `vItem`), com CBS e IBS por fora. Só quando a nota tem cobrança. */
-  payableCents?: number;
 };
 
 export type TaxTotals = Record<TaxKind, { baseCents: number; amountCents: number }> & {
   productsCents: number;
-  /** Total da nota sem CBS e IBS (NF-e: `vNF`). */
   documentCents: number;
   withheldCents: number;
-  /** O que entra no caixa: o que o cliente paga menos o retido. */
   expectedNetCents: number;
-  /** R27: CBS e IBS cobrados por fora do preço. Só existe quando há cobrança: em 2026, no Simples da guia única e no MEI o campo não aparece. */
-  taxesOnTopCents?: number;
-  /** R27: o que o cliente paga (NF-e: `vNFTot`) = `documentCents` + `taxesOnTopCents`. Aparece junto com ele. */
-  payableCents?: number;
 };
 
 export interface TaxCalculationResult {
@@ -205,10 +196,8 @@ export interface TaxCalculationResult {
   totals: TaxTotals;
   rules: Array<{ id: string; version: number }>;
   warnings: string[];
-  engineVersion: FiscalEngineVersion;
+  engineVersion: typeof FISCAL_ENGINE_VERSION;
   roundingRule: typeof FISCAL_ROUNDING_RULE;
-  /** R27: PIS e COFINS extintos na data do fato (LC 214, art. 542). Ausente = existem, ou o regime não os destaca na nota. */
-  endedTaxes?: readonly ['pis', 'cofins'];
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -246,8 +235,6 @@ export interface ExtraItemTaxesResult {
   rules: Array<{ id: string; version: number }>;
   gaps: TaxGap[];
   warnings: string[];
-  /** R27: usou regra com efeito novo da Reforma (o cálculo passa a ser da versão v2 do motor). */
-  reformEffect?: boolean;
 }
 
 export interface TaxEngineDependencies {

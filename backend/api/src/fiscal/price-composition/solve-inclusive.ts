@@ -202,7 +202,11 @@ export async function solveLines(agreedCents: readonly number[], evaluate: Evalu
 
 const REFORM_KINDS: ReadonlySet<string> = new Set(ADJUSTABLE_TAXES);
 
-const KNOWN_EFFECT_TAGS: ReadonlySet<string> = new Set(Object.values(RULE_EFFECT_TAGS));
+/**
+ * Etiquetas de regra sem alíquota que a B1 carrega. JUNÇÃO B1: usar as de `RULE_EFFECT_TAGS` quando ela as acrescentar.
+ */
+const SINGLE_GUIDE_TAG = 'efeito:apurado-na-guia-unica';
+const KNOWN_EFFECT_TAGS: ReadonlySet<string> = new Set([...Object.values(RULE_EFFECT_TAGS), SINGLE_GUIDE_TAG, 'efeito:grupo-nao-informado']);
 
 /**
  * A regra vigente na data do fato cobra CBS ou IBS nesta venda? Decide pela regra (alíquota e etiqueta `efeito:*`), nunca
@@ -216,7 +220,7 @@ export function compositionEffect(profile: Pick<FiscalProfileVersion, 'regime' |
     const label = `${rule.id}@v${rule.version}`;
     if (rule.source.status === 'pendente_fonte') throw unknown(`regra ${label} sem fonte oficial`);
     if (rule.scenarios.some((tag) => tag.startsWith('efeito:') && !KNOWN_EFFECT_TAGS.has(tag))) throw unknown(`regra ${label} com efeito desconhecido`);
-    if (rule.scenarios.includes(RULE_EFFECT_TAGS.singleGuide) && profile.ibsCbsRegime === 'simples_hibrido') {
+    if (rule.scenarios.includes(SINGLE_GUIDE_TAG) && profile.ibsCbsRegime === 'simples_hibrido') {
       throw unknown(`regra ${label} é da guia única, mas a empresa optou por CBS e IBS por fora`);
     }
   }

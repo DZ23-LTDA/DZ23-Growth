@@ -71,13 +71,9 @@ describe('F4-C3: PIS e COFINS', () => {
     expect(gaps.map((gap) => [gap.code, gap.taxKind])).toEqual([['TAX_RULE_NOT_FOUND', 'pis'], ['TAX_RULE_NOT_FOUND', 'cofins']]);
   });
 
-  it('fato gerador em 2027: as regras de PIS/COFINS acabaram (LC 214/2025, art. 542) → nota sem os dois, com ou sem CST', async () => {
-    for (const cst of ['01', null]) {
-      const result = await calculate(input({ factDate: '2027-01-05', operation: operation({ pisCofins: { cst } }) }),
-        engine(ruleRepository([internalIcms('SP', 180000)]), { clock: new Date('2027-01-06T00:00:00Z') }));
-      expect([lineOf(result, 'pis'), lineOf(result, 'cofins')]).toEqual([undefined, undefined]);
-      expect(result.rules.map((rule) => rule.id)).toEqual(expect.arrayContaining(['nacional.pis.extinto-desde-2027', 'nacional.cofins.extinto-desde-2027']));
-    }
+  it('fato gerador em 2027: as regras de PIS/COFINS acabaram (LC 214/2025, art. 542) → recusa', async () => {
+    const gaps = await gapsOf(input({ factDate: '2027-01-05' }), engine(ruleRepository([internalIcms('SP', 180000)]), { clock: new Date('2027-01-06T00:00:00Z') }));
+    expect(gaps.map((gap) => [gap.code, gap.taxKind])).toEqual([['TAX_RULE_NOT_FOUND', 'pis'], ['TAX_RULE_NOT_FOUND', 'cofins']]);
   });
 
   it('CST 04 a 09 não destaca; sem CST → lacuna; CST 49 não calculado', async () => {

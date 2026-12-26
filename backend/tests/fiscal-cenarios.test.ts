@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
-import { OFFICIAL_SOURCE_HOSTS, TaxCalculationError } from '../api/src/fiscal/tax-engine/index.js';
-import { catalogEntry, factDateOf, loadScenarios, OPERATION_ID, runScenario } from './helpers/fiscal-cenarios.js';
+import { fiscalFactDate } from '../shared/src/fiscal-dates.js';
+import { bindTaxRuleResolver, calculateTaxes, OFFICIAL_SOURCE_HOSTS, TaxCalculationError } from '../api/src/fiscal/tax-engine/index.js';
+import { fiscalEngineDependencies } from '../api/src/fiscal/tax-engine/preview.service.js';
+import {
+  catalogEntry,
+  catalogRepository,
+  COMPANY,
+  establishmentOf,
+  loadScenarios,
+  officialCodeLookup,
+  OPERATION_ID,
+  operationFor,
+  profileFor,
+  recordScenarioRules,
+  resolverOf,
+  TENANT,
+} from './helpers/fiscal-cenarios.js';
 
-import type { TaxCalculationResult } from '../api/src/fiscal/tax-engine/index.js';
-import type { ScenarioExpected, ScenarioLine } from './helpers/fiscal-cenarios.js';
+import type { TaxCalculationInput, TaxCalculationResult } from '../api/src/fiscal/tax-engine/index.js';
+import type { Scenario, ScenarioExpected, ScenarioLine } from './helpers/fiscal-cenarios.js';
 
 /*
  * F4-C5 (REQ-F4-028, REQ-F4-092): cenários tributários como testes de tabela. Cada arquivo de
@@ -19,6 +34,43 @@ const PLAN_MINIMUM = 20;
 
 const ORDER = ['ipi', 'icms', 'icms_st', 'icms_difal', 'fcp', 'iss', 'pis', 'cofins', 'pis_retido', 'cofins_retido', 'csll', 'irrf', 'inss', 'is', 'cbs', 'ibs_uf', 'ibs_mun'];
 const byKind = (a: ScenarioLine, b: ScenarioLine) => ORDER.indexOf(a.tipo) - ORDER.indexOf(b.tipo);
+
+function factDateOf(scenario: Scenario): string {
+  if (scenario.entrada.factDate) return scenario.entrada.factDate;
+  if (!scenario.entrada.emitidoEm) return '2026-12-10';
+  return fiscalFactDate({ kind: scenario.entrada.documentType, issuedAt: new Date(scenario.entrada.emitidoEm.instante), timeZone: scenario.entrada.emitidoEm.fuso });
+}
+
+function inputOf(scenario: Scenario, options: { knownAt?: string; establishment?: 'matriz' | 'filial' } = {}): TaxCalculationInput {
+  const establishmentId = establishmentOf(options.establishment ?? scenario.estabelecimento);
+  const goods = scenario.entrada.documentType !== 'nfse';
+  return {
+    documentType: scenario.entrada.documentType,
+    purpose: scenario.entrada.purpose ?? 'normal',
+    factDate: factDateOf(scenario),
+    knownAt: new Date(options.knownAt ?? scenario.entrada.knownAt),
+    emitter: { establishmentId, ...scenario.entrada.emitter, profile: profileFor(establishmentId, scenario.perfil) },
+    recipient: scenario.entrada.recipient,
+    operation: operationFor(scenario.operacao),
+    header: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0, ...scenario.entrada.header } as TaxCalculationInput['header'],
+    items: scenario.entrada.items.map((item) => ({
+      description: 'Item SINTETICO', ncm: null, cest: null, origin: goods ? 0 : null, nbs: null, lc116: null, cclasstrib: null, indOp: null,
+      quantity: '1', unitCents: 0, discountCents: 0, ...item,
+    })) as TaxCalculationInput['items'],
+  };
+}
+
+async function run(scenario: Scenario, options: { knownAt?: string; establishment?: 'matriz' | 'filial' } = {}): Promise<TaxCalculationResult> {
+  const repository = catalogRepository();
+  recordScenarioRules(repository, scenario.regras);
+  const establishmentId = establishmentOf(options.establishment ?? scenario.estabelecimento);
+  const resolve = bindTaxRuleResolver(resolverOf(repository, scenario.relogio), { tenantId: TENANT, companyId: COMPANY, establishmentId });
+  const dependencies = fiscalEngineDependencies({ resolve, codes: officialCodeLookup() }, {
+    selectiveTaxTrigger: () => scenario.reforma?.selectiveTaxTrigger ?? false,
+    originalFactDate: scenario.reforma?.originalFactDate ?? null,
+  });
+  return calculateTaxes(inputOf(scenario, options), dependencies);
+}
 
 function linesOf(result: TaxCalculationResult): Array<{ itemId: string; cfop: string | null; impostos: ScenarioLine[] }> {
   return result.items.map((item) => ({
@@ -44,9 +96,7 @@ function compare(result: TaxCalculationResult, expected: ScenarioExpected): void
   expect({
     produtos: result.totals.productsCents, documento: result.totals.documentCents, retido: result.totals.withheldCents,
     liquidoEsperado: result.totals.expectedNetCents, impostos: totals,
-    ...('taxesOnTopCents' in result.totals ? { porFora: result.totals.taxesOnTopCents } : {}), ...('payableCents' in result.totals ? { aPagar: result.totals.payableCents } : {}),
   }).toEqual(expected.totais);
-  expect(result.engineVersion).toBe(expected.motor ?? 'fiscal-engine:v1');
   const warnings = [...result.warnings, ...result.items.flatMap((item) => item.warnings)].join(' | ');
   for (const fragment of expected.avisos ?? []) expect(warnings).toContain(fragment);
 }
@@ -113,7 +163,7 @@ describe('F4-C5: cenários tributários ao centavo', () => {
     if (scenario.recusa) {
       let error: unknown;
       try {
-        await runScenario(scenario);
+        await run(scenario);
       } catch (caught) {
         error = caught;
       }
@@ -125,9 +175,9 @@ describe('F4-C5: cenários tributários ao centavo', () => {
       scenario.recusa.forEach((gap, index) => expect(gaps[index]!.message).toContain(gap.contem));
       return;
     }
-    compare(await runScenario(scenario), scenario.esperado!);
+    compare(await run(scenario), scenario.esperado!);
     for (const other of scenario.outrasConsultas ?? []) {
-      compare(await runScenario(scenario, { ...(other.knownAt ? { knownAt: other.knownAt } : {}), ...(other.estabelecimento ? { establishment: other.estabelecimento } : {}) }), other.esperado);
+      compare(await run(scenario, { ...(other.knownAt ? { knownAt: other.knownAt } : {}), ...(other.estabelecimento ? { establishment: other.estabelecimento } : {}) }), other.esperado);
     }
   });
 });

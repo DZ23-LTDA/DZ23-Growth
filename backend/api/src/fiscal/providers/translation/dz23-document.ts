@@ -14,7 +14,6 @@
  *  - nada é inventado: campo sem fonte no documento recusa (a lacuna fica no relatório e nas "Pendências do tradutor" de
  *    `planos/open-notas-br-requisitos-dz23.md`).
  */
-import { divideRoundHalfEven } from '../../../../../shared/src/rounding.js';
 import { ProviderError } from '../provider-errors.js';
 
 import type { DocumentKind } from '../fiscal-provider.port.js';
@@ -113,17 +112,11 @@ export interface Dz23Item {
   indOp: string | null;
   quantidade: string;
   valorUnitarioCents: number;
-  /** R27: unitário com até 10 casas ("306.9066666667"), quando o centavo não reproduz o total do produto. Vai no lugar do `valorUnitarioCents`. */
-  valorUnitarioDec?: string;
   valorBrutoCents: number;
   descontoCents: number;
   cfop: string | null;
   rateio: { freteCents: number; seguroCents: number; outrasCents: number; descontoCents: number };
   impostos: Dz23TaxLine[];
-  /** R27: o que o cliente paga pelo item, com CBS e IBS (`vItem`). Só quando há CBS ou IBS cobrados. */
-  totalItemCents?: number;
-  /** R27: tributos em que a composição do preço pôs ou tirou 1 centavo para o preço combinado fechar (a NT 2025.002 aceita R$ 0,01). */
-  ajusteCentavo?: Array<'cbs' | 'ibs_uf' | 'ibs_mun'>;
   /** CST e cClassTrib do IBS/CBS que o motor usou (a do item ou, sem ela, a da regra de operação); `null` = sem classificação. */
   reforma?: { cst: string; cClassTrib: string } | null;
   /**
@@ -184,8 +177,6 @@ export interface Dz23Identification {
   itens: Array<{ itemId: string; codigo: string; unidade: string; gtin: string | null }>;
   /** Parcelas da operação inteira (a venda mista é rateada entre as notas no tradutor). */
   pagamentos: Array<{ forma: string; valorCents: number; vencimento: string }>;
-  /** R27: troco, quando os pagamentos vêm pelo valor recebido. Ausente = pagamentos pelo valor cobrado. */
-  trocoCents?: number;
   informacoesAdicionais: string | null;
 }
 
@@ -216,13 +207,7 @@ export interface Dz23FiscalDocument {
   cabecalho: { freteCents: number; seguroCents: number; outrasCents: number; descontoCents: number; municipioIssIbge: string | null };
   itens: Dz23Item[];
   totais: { produtosCents: number; documentoCents: number; retidoCents: number; liquidoEsperadoCents: number;
-    impostos: Record<string, { baseCents: number; valorCents: number }>;
-    /** R27: o que o cliente paga (`vNFTot`) = `documentoCents` + CBS e IBS cobrados. Ausente = igual a `documentoCents`. */
-    aPagarCents?: number };
-  /** R27: tributos que o motor achou extintos na data do fato (LC 214, art. 542). Hoje, os dois ou nenhum. */
-  tributosExtintos?: Array<'pis' | 'cofins'>;
-  /** R27: versão do motor quando não é a primeira; vai no rastreio do cálculo (ONB-015). */
-  motorCalculo?: string;
+    impostos: Record<string, { baseCents: number; valorCents: number }> };
   /** F4-E4: chave da nota original (devolução/complementar). */
   referencias?: Array<{ chaveAcesso: string; modelo: string }>;
   tipoOperacao?: 'entrada' | 'saida';
@@ -242,7 +227,6 @@ export function isDz23FiscalDocument(doc: unknown): doc is Dz23FiscalDocument {
 const DOCUMENT_KEYS: ReadonlySet<string> = new Set([
   'formato', 'modelo', 'finalidade', 'dataFato', 'previewHash', 'calculoId', 'origem', 'documentoReferenciadoId', 'estabelecimento', 'destinatario',
   'operacao', 'cabecalho', 'itens', 'totais', 'referencias', 'tipoOperacao', 'contraparte', 'motivoComplemento', 'identificacao',
-  'tributosExtintos', 'motorCalculo',
 ]);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -307,26 +291,6 @@ export function quantityDec(value: string, field: string): string {
   if (typeof value !== 'string' || !/^\d{1,11}(\.\d{1,4})?$/u.test(value)) invalidDocument(field, 'Quantidade fora do formato (até 4 casas, ponto).');
   const [whole, fraction = ''] = value.split('.');
   return `${whole}.${fraction.padEnd(4, '0')}`;
-}
-
-/** Decimal em texto → inteiro com `scale` casas. O formato já foi conferido. */
-function scaled(value: string, scale: number): bigint {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(`${whole}${fraction.padEnd(scale, '0')}`);
-}
-
-/**
- * R27: unitário com casas decimais (vUnCom, MOC 7.0 Anexo I, I10a: até 10 casas). Quantidade × unitário, em NBR 5891, tem de dar
- * o total do produto; senão a nota seria recusada, então nada sai.
- */
-export function unitPriceDec(item: Pick<Dz23Item, 'quantidade' | 'valorUnitarioDec' | 'valorBrutoCents'>, field: string): string | null {
-  const value = item.valorUnitarioDec;
-  if (value === undefined) return null;
-  if (typeof value !== 'string' || !/^\d{1,11}(\.\d{1,10})?$/u.test(value)) invalidDocument(field, 'Valor unitário fora do formato (até 10 casas, ponto).');
-  // Reais com 14 casas (4 da quantidade + 10 do unitário) → centavos.
-  const cents = divideRoundHalfEven(scaled(quantityDec(item.quantidade, field), 4) * scaled(value, 10), 10n ** 12n);
-  if (cents !== BigInt(item.valorBrutoCents)) invalidDocument(field, 'Quantidade vezes o valor unitário não dá o total do produto. Abra a prévia e emita de novo.');
-  return value;
 }
 
 export function linesOf(item: Dz23Item, kind: string): Dz23TaxLine[] {
@@ -394,31 +358,18 @@ export function largestRemainder(totalCents: number, weights: readonly number[])
 }
 
 /**
- * R27: troco da nota (vTroco, YA09): recebido − troco = total da nota, o `vNFTot` quando ele existe. `null` = sem troco.
- */
-export function changeOf(doc: Dz23FiscalDocument, identification: Dz23Identification, totalCents: number): number | null {
-  const change = identification.trocoCents ?? 0;
-  if (change === 0 || doc.finalidade === 'devolucao' || doc.finalidade === 'ajuste') return null;
-  const received = identification.pagamentos.reduce((acc, entry) => acc + entry.valorCents, 0);
-  if (!Number.isSafeInteger(change) || change < 0 || received - change !== totalCents) {
-    invalidDocument('identificacao.trocoCents', 'O recebido menos o troco não dá o total que o cliente paga nesta nota. Confira o pagamento da venda.');
-  }
-  return change;
-}
-
-/**
  * Pagamentos da nota. Devolução e ajuste: "sem pagamento" (tPag 90, MOC 7.0 Anexo I, regra do grupo YA para finNFe 3 e 4).
  * Senão as parcelas da operação, rateadas até o valor da nota quando a operação é maior (venda mista: produtos na NF-e e
  * serviços na NFS-e) [decisão DZ23].
  */
-export function paymentLines(doc: Dz23FiscalDocument, identification: Dz23Identification, totalCents: number, changeCents: number | null = null): PaymentLine[] {
+export function paymentLines(doc: Dz23FiscalDocument, identification: Dz23Identification, totalCents: number): PaymentLine[] {
   if (doc.finalidade === 'devolucao' || doc.finalidade === 'ajuste') return [{ tPag: '90', indPag: '0', valorCents: 0, card: false }];
   const installments = identification.pagamentos.filter((entry) => entry.valorCents > 0);
   if (installments.length === 0) {
     missing('identificacao.pagamentos', 'A operação não tem forma de pagamento (parcelas). Informe o pagamento na venda e emita de novo.');
   }
   const sum = installments.reduce((acc, entry) => acc + entry.valorCents, 0);
-  const amounts = sum - (changeCents ?? 0) === totalCents ? installments.map((entry) => entry.valorCents) : largestRemainder(totalCents, installments.map((entry) => entry.valorCents));
+  const amounts = sum === totalCents ? installments.map((entry) => entry.valorCents) : largestRemainder(totalCents, installments.map((entry) => entry.valorCents));
   return installments.map((entry, index): PaymentLine => {
     const mapped = PAYMENT_TPAG[entry.forma];
     if (!mapped) invalidDocument(`identificacao.pagamentos[${index}].forma`, 'Forma de pagamento desconhecida. Confira a venda.');

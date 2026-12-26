@@ -62,7 +62,6 @@ export function nfeSpec(model: Extract<DocumentKind, 'nfe' | 'nfce'>): ModelSpec
       { total: `${T}.vIPI_cents`, item: 'imposto.IPI.IPITrib.vIPI_cents' },
       { total: `${T}.vPIS_cents`, item: 'imposto.PIS.*.vPIS_cents' },
       { total: `${T}.vCOFINS_cents`, item: 'imposto.COFINS.*.vCOFINS_cents' },
-      { total: 'total.vNFTot_cents', item: 'vItem_cents' },
       { total: 'total.IBSCBSTot.vBCIBSCBS_cents', item: 'imposto.IBSCBS.gIBSCBS.vBC_cents' },
       { total: 'total.IBSCBSTot.gIBS.gIBSUF.vIBSUF_cents', item: 'imposto.IBSCBS.gIBSCBS.gIBSUF.vIBSUF_cents' },
       { total: 'total.IBSCBSTot.gIBS.gIBSMun.vIBSMun_cents', item: 'imposto.IBSCBS.gIBSCBS.gIBSMun.vIBSMun_cents' },
@@ -82,9 +81,8 @@ export function nfeSpec(model: Extract<DocumentKind, 'nfe' | 'nfce'>): ModelSpec
       { group: 'imposto.IPI.IPITrib', base: ['vBC_cents'], rate: 'pIPI_ppm', value: 'vIPI_cents' },
       { group: 'imposto.PIS.*', base: ['vBC_cents'], rate: 'pPIS_ppm', value: 'vPIS_cents' },
       { group: 'imposto.COFINS.*', base: ['vBC_cents'], rate: 'pCOFINS_ppm', value: 'vCOFINS_cents' },
-      // A parcial que acerta a soma com a original (R27-JAN) e o centavo do preço combinado (R27-B2, conferido na visão) ficam a R$ 0,01 da
-      // conta; a NT 2025.002 v1.61 aceita (1041, 1052 e 1069, obs. 1).
-      ...ibsCbsArithmetic('imposto.IBSCBS.gIBSCBS').map((rule) => ({ ...rule, reformToleranceCents: 1 })),
+      // R27-JAN: a parcial que acerta a soma com a original pode ficar a R$ 0,01 da conta; a NT 2025.002 v1.61 aceita (1041, 1052 e 1069, obs. 1).
+      ...ibsCbsArithmetic('imposto.IBSCBS.gIBSCBS').map((rule) => ({ ...rule, returnToleranceCents: 1 })),
     ],
   };
 }

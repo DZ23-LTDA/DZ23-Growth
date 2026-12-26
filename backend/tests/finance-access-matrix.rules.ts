@@ -60,8 +60,6 @@ export const FINANCE_ACCESS_MATRIX: Readonly<Record<string, MatrixRow>> = Object
   'POST /api/finance/period-lock/reopen': row(one('finance_setup', 'approve')),
   'GET /api/finance/late-facts': row(one('finance_setup', 'view')),
   'POST /api/finance/late-facts/:id/resolve': row(one('finance_setup', 'edit')),
-  'GET /api/finance/cancelled-returns': row(one('finance_setup', 'approve')),
-  'POST /api/finance/cancelled-returns/fix': row(one('finance_setup', 'approve')),
   // f3-cobrancas (E1)
   'POST /api/finance/installments/:id/charges': row(one('charges', 'create'), ALL_SCOPES),
   'GET /api/finance/charges': row(one('charges', 'view'), ALL_SCOPES),

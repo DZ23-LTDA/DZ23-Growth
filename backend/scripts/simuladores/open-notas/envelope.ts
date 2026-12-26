@@ -98,28 +98,25 @@ const soma = (raiz: unknown, caminho: string): number => pegar(raiz, caminho).re
 export interface Conferencias {
   /** Além do que o contrato já exige (regra do leiaute): caminho e regra citada. */
   exigidos?: ReadonlyArray<readonly [caminho: string, regra: string]>;
-  exigidosPorItem?: ReadonlyArray<readonly [caminho: string, regra: string, dispensa?: (corpo: Record<string, unknown>, pedidos: ReadonlySet<string>) => boolean]>;
+  exigidosPorItem?: ReadonlyArray<readonly [caminho: string, regra: string]>;
   itens: string | null;
   somas: ReadonlyArray<readonly [total: string, item: string]>;
   /** Total que não pode vir (nem zerado) quando nenhum item tem o grupo (ONB-R27-13). */
   soComItem?: ReadonlyArray<readonly [total: string, grupoDoItem: string]>;
   formulas?: ReadonlyArray<{ total: string; mais: readonly string[]; menos: readonly string[] }>;
-  /** `efetiva`: a alíquota que vale quando presente (redução, `gRed`). `tolerancia`: centavos aceitos de diferença. */
-  aritmetica: ReadonlyArray<{ grupo: string; base: string; aliquota: string; valor: string; pularSe?: readonly string[]; efetiva?: string; tolerancia?: number }>;
+  aritmetica: ReadonlyArray<{ grupo: string; base: string; aliquota: string; valor: string; pularSe?: readonly string[] }>;
   regrasPorItem?: ReadonlyArray<(item: Record<string, unknown>, indice: number) => Detalhe[]>;
   regrasDocumento?: ReadonlyArray<(corpo: Record<string, unknown>) => Detalhe[]>;
-  /** Totais que não são soma simples de um campo: divergência sai como `TOTAL_DIVERGENTE`. */
-  regrasTotais?: ReadonlyArray<(corpo: Record<string, unknown>) => Detalhe[]>;
 }
 
 const presente = (raiz: unknown, caminho: string) => pegar(raiz, caminho).some((item) => item !== null && item !== undefined && item !== '');
 
 /** Recusa `REGRA_LEIAUTE`, `TOTAL_DIVERGENTE` ou `TRIBUTO_INCONSISTENTE` (422), sem numerar nem transmitir. */
-export function conferir(corpo: Record<string, unknown>, regras: Conferencias, pedidos: ReadonlySet<string> = new Set()): void {
+export function conferir(corpo: Record<string, unknown>, regras: Conferencias): void {
   const itens = regras.itens ? pegar(corpo, regras.itens).filter(ehObjeto) : [];
   const leiaute: Detalhe[] = (regras.exigidos ?? []).filter(([caminho]) => !presente(corpo, caminho)).map(([tag, regra]) => ({ tag, regra, esperado: 'informado', recebido: null }));
   itens.forEach((item, indice) => {
-    for (const [tag, regra, dispensa] of regras.exigidosPorItem ?? []) if (!presente(item, tag) && !dispensa?.(corpo, pedidos)) leiaute.push({ item: indice + 1, tag, regra, esperado: 'informado', recebido: null });
+    for (const [tag, regra] of regras.exigidosPorItem ?? []) if (!presente(item, tag)) leiaute.push({ item: indice + 1, tag, regra, esperado: 'informado', recebido: null });
     for (const regra of regras.regrasPorItem ?? []) leiaute.push(...regra(item, indice));
   });
   for (const regra of regras.regrasDocumento ?? []) leiaute.push(...regra(corpo));
@@ -142,7 +139,6 @@ export function conferir(corpo: Record<string, unknown>, regras: Conferencias, p
     const esperado = parcela(formula.mais) - parcela(formula.menos);
     if (recebido !== esperado) totais.push({ tag: formula.total, esperado, recebido, diferenca_cents: recebido - esperado });
   }
-  for (const regra of regras.regrasTotais ?? []) totais.push(...regra(corpo));
   if (totais.length > 0) throw new Recusa(422, 'TOTAL_DIVERGENTE', `${totais.length} divergência(s); veja \`detalhes\``, totais);
 
   const tributos: Detalhe[] = [];
@@ -151,11 +147,11 @@ export function conferir(corpo: Record<string, unknown>, regras: Conferencias, p
       for (const grupo of pegar(item, regra.grupo).filter(ehObjeto)) {
         if (regra.pularSe?.some((caminho) => presente(grupo, caminho))) continue;
         const base = primeiro(grupo, regra.base, 2);
-        const aliquota = (regra.efetiva ? primeiro(grupo, regra.efetiva, 4) : undefined) ?? primeiro(grupo, regra.aliquota, 4);
+        const aliquota = primeiro(grupo, regra.aliquota, 4);
         const valor = primeiro(grupo, regra.valor, 2);
         if (base === undefined || aliquota === undefined || valor === undefined || aliquota > 1_000_000) continue;
         const esperado = taxOf(base, aliquota);
-        if (Math.abs(valor - esperado) > (regra.tolerancia ?? 0)) tributos.push({ item: indice + 1, tag: `${regra.grupo}/${regra.valor}`, esperado, recebido: valor });
+        if (valor !== esperado) tributos.push({ item: indice + 1, tag: `${regra.grupo}/${regra.valor}`, esperado, recebido: valor });
       }
     }
   });

@@ -147,7 +147,7 @@ type DbRow = {
   canonical_status: string; access_key: string | null; number: string | null; series: string | null; verification_code: string | null;
   protocol: string | null; authorized_at: string | null; processed_at: string | null; authority_status_code: string | null;
   authority_environment: string | null; fact_date: string; calculation_id: string; document_cents: string; withheld_cents: string;
-  expected_net_cents: string; payable_cents: string | null; recipient_party_id: string | null; referenced_document_id: string | null; preview_hash: string;
+  expected_net_cents: string; recipient_party_id: string | null; referenced_document_id: string | null; preview_hash: string;
   standing_approval_id: string | null; rejection_code: string | null; rejection_message: string | null; row_version: number;
   pending_since: string | null; next_check_at: string | null; check_count: number; recheck_alert_at: string | null; last_checked_at: string | null;
   cancel_idempotency_key_hash: string | null; cancel_request_hash: string | null; cancelled_at: string | null; provider_connection_ref: string | null;
@@ -163,7 +163,7 @@ const SELECT = sql`SELECT d.id::text AS id, d.tenant_id::text AS tenant_id, d.co
   d.canonical_status, d.access_key, d.number, d.series, d.verification_code, d.protocol, ${iso('d.authorized_at')} AS authorized_at,
   ${iso('d.processed_at')} AS processed_at, d.authority_status_code, d.authority_environment, d.fact_date::text AS fact_date,
   d.calculation_id::text AS calculation_id, d.document_cents::text AS document_cents, d.withheld_cents::text AS withheld_cents,
-  d.expected_net_cents::text AS expected_net_cents, d.payable_cents::text AS payable_cents, d.recipient_party_id::text AS recipient_party_id,
+  d.expected_net_cents::text AS expected_net_cents, d.recipient_party_id::text AS recipient_party_id,
   d.referenced_document_id::text AS referenced_document_id, d.preview_hash, d.standing_approval_id::text AS standing_approval_id,
   d.rejection_code, d.rejection_message, d.row_version, ${iso('d.pending_since')} AS pending_since, ${iso('d.next_check_at')} AS next_check_at,
   d.check_count, ${iso('d.recheck_alert_at')} AS recheck_alert_at, ${iso('d.last_checked_at')} AS last_checked_at,
@@ -206,8 +206,7 @@ function fromRow(row: DbRow): FiscalDocumentRow {
     factDate: row.fact_date,
     calculationId: row.calculation_id,
     previewHash: row.preview_hash,
-    totals: { documentCents: Number(row.document_cents), withheldCents: Number(row.withheld_cents), expectedNetCents: Number(row.expected_net_cents),
-      ...(row.payable_cents === null ? {} : { payableCents: Number(row.payable_cents) }) },
+    totals: { documentCents: Number(row.document_cents), withheldCents: Number(row.withheld_cents), expectedNetCents: Number(row.expected_net_cents) },
     recipientPartyId: row.recipient_party_id,
     referencedDocumentId: row.referenced_document_id,
     standingApprovalId: row.standing_approval_id,
@@ -281,7 +280,7 @@ export class PostgresFiscalDocumentRepository implements FiscalDocumentRepositor
             provider_http_status, provider_response, created_by, created_at, updated_at, provider_id, model_version, establishment_id, environment, authority,
             purpose, origin_kind, origin_id, origin_owner_id, attempt, replaces_reference, replaces_document_id, canonical_status, fact_date, calculation_id,
             document_cents, withheld_cents, expected_net_cents, recipient_party_id, referenced_document_id, preview_hash, standing_approval_id, row_version,
-            pending_since, next_check_at, check_count, provider_connection_ref, provider_request, payable_cents)
+            pending_since, next_check_at, check_count, provider_connection_ref, provider_request)
         VALUES (${row.id}::uuid, ${row.tenantId}::uuid, ${row.companyId}::uuid, ${row.type}, ${row.reference}, ${row.issueIdempotencyKeyHash},
             ${row.issueRequestHash}, ${row.providerStatus}, ${row.providerHttpStatus}, ${JSON.stringify(row.providerResponse)}::jsonb, ${row.createdBy},
             pg_catalog.now(), pg_catalog.now(), ${row.providerId}, 2, ${row.establishmentId}::uuid, ${row.environment}, ${row.authority}, ${row.purpose},
@@ -289,7 +288,7 @@ export class PostgresFiscalDocumentRepository implements FiscalDocumentRepositor
             ${row.status}, ${row.factDate}::date, ${row.calculationId}::uuid, ${row.totals.documentCents}, ${row.totals.withheldCents},
             ${row.totals.expectedNetCents}, ${row.recipientPartyId}::uuid, ${row.referencedDocumentId}::uuid, ${row.previewHash},
             ${row.standingApprovalId}::uuid, 0, ${row.recheck.pendingSince}::timestamptz, ${row.recheck.nextCheckAt}::timestamptz, 0, ${row.providerConnectionRef ?? null},
-            ${row.providerRequest ? JSON.stringify(row.providerRequest) : null}::jsonb, ${row.totals.payableCents ?? null})
+            ${row.providerRequest ? JSON.stringify(row.providerRequest) : null}::jsonb)
         ON CONFLICT DO NOTHING
         RETURNING id::text AS id`);
       return result.rows.length > 0;

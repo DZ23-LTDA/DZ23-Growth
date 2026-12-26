@@ -8,10 +8,9 @@ import { lockTitles } from '../ledger/lock-titles.js';
 import { FINANCE_SYSTEM_CATEGORIES } from '../setup/system-categories.js';
 import { FISCAL_FINANCE_ACTOR, FinanceContractError } from '../withholding/withholding.service.js';
 
-import type { AccountingEventDraft } from '../../accounting-events/index.js';
 import type { FinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import type { FinanceActor, FinanceLedgerService, NoCashSettlementFacts } from '../ledger/ledger.service.js';
-import type { DocumentAggregate, DocumentRow, FinanceScope, NewLedgerEntry, NewSettlement } from '../ledger/ledger.types.js';
+import type { DocumentAggregate, FinanceScope } from '../ledger/ledger.types.js';
 import type { FinanceSetupRepository } from '../setup/setup.repository.js';
 
 /**
@@ -101,7 +100,7 @@ export class FinanceReturnService<Tx = unknown> {
       await this.deps.ledger.recordNoCashSettlement(tx, this.actor, scope, {
         id: deterministicUuid(RETURN_ID_INFO, [scope.tenantId, scope.companyId, ref, open.installmentId]), installmentId: open.installmentId, source: 'devolucao',
         sourceRef: ref, amountCents: amount, paidOn: input.factDate, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key,
-        event: (facts) => returnAbatementEvent(scope, this.actor, facts, ref, input.originalDocumentId.toLowerCase()),
+        event: (facts) => this.abatementEvent(scope, facts, ref, input.originalDocumentId.toLowerCase()),
       });
     }
 
@@ -119,30 +118,23 @@ export class FinanceReturnService<Tx = unknown> {
     }
     return { outcome: outcomeOf(abated > 0, rest > 0), replayed: false };
   }
-}
 
-type AbatementEntry = Pick<NewLedgerEntry, 'id' | 'basis' | 'amountCents' | 'categoryId' | 'costCenterId'>;
-
-/** O que o abatimento e o estorno dele têm em comum: sem conta, só competência, ligados à nota de devolução e à original. */
-export function returnAbatementDraft(document: DocumentRow, settlement: Pick<NewSettlement, 'id' | 'installmentId' | 'paidOn'>, entries: readonly AbatementEntry[],
-  fiscalDocumentId: string, originalDocumentId: string) {
-  return {
-    occurredOn: settlement.paidOn, competence: competenceOf(settlement.paidOn),
-    source: { domain: 'finance', entity: 'fin_settlements', entityId: settlement.id, eventId: settlement.id.toLowerCase() }, direction: document.direction,
-    lines: entries.map((entry) => ({ role: 'desconto' as const, amountCents: entry.amountCents, basis: entry.basis, categoryId: entry.categoryId, costCenterId: entry.costCenterId,
-      bankAccountId: null, ledgerEntryId: entry.id })),
-    refs: { documentId: document.id, installmentIds: [settlement.installmentId.toLowerCase()], settlementId: settlement.id.toLowerCase(), partyId: document.partyId,
-      origin: 'devolucao', fiscalDocumentId, returnedDocumentId: originalDocumentId },
-  } satisfies Omit<AccountingEventDraft, 'type' | 'actor' | 'auditAction'>;
-}
-
-/**
- * Evento do abatimento: `finance.settlement.created`. Papel `desconto` (o catálogo da ADR-0003 não tem papel próprio de devolução; a F8
- * classifica pela origem `devolucao` em `refs`).
- */
-export function returnAbatementEvent(scope: FinanceScope, actor: FinanceActor, facts: NoCashSettlementFacts, fiscalDocumentId: string, originalDocumentId: string) {
-  return buildAccountingEvent(scope, { ...returnAbatementDraft(facts.document, facts.settlement, facts.entries, fiscalDocumentId, originalDocumentId),
-    type: 'finance.settlement.created', actor: { actorId: actor.actorId, actorKind: 'system' }, auditAction: 'finance.settlement.create' });
+  /**
+   * Evento do abatimento: `finance.settlement.created` sem conta, só competência. Papel `desconto` (o catálogo da ADR-0003 não
+   * tem papel próprio de devolução; a F8 classifica pela origem `devolucao` em `refs`).
+   */
+  private abatementEvent(scope: FinanceScope, facts: NoCashSettlementFacts, fiscalDocumentId: string, originalDocumentId: string) {
+    const { settlement, document, entries } = facts;
+    return buildAccountingEvent(scope, {
+      type: 'finance.settlement.created', occurredOn: settlement.paidOn, competence: competenceOf(settlement.paidOn),
+      source: { domain: 'finance', entity: 'fin_settlements', entityId: settlement.id, eventId: settlement.id.toLowerCase() }, direction: document.direction,
+      lines: entries.map((entry) => ({ role: 'desconto' as const, amountCents: entry.amountCents, basis: entry.basis, categoryId: entry.categoryId, costCenterId: entry.costCenterId,
+        bankAccountId: null, ledgerEntryId: entry.id })),
+      refs: { documentId: document.id, installmentIds: [settlement.installmentId.toLowerCase()], settlementId: settlement.id.toLowerCase(), partyId: document.partyId,
+        origin: 'devolucao', fiscalDocumentId, returnedDocumentId: originalDocumentId },
+      actor: { actorId: this.actor.actorId, actorKind: 'system' }, auditAction: 'finance.settlement.create',
+    });
+  }
 }
 
 function outcomeOf(abated: boolean, credited: boolean): ReturnOutcome {

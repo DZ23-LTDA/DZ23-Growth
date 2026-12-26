@@ -21,7 +21,6 @@ import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { allocateHeader, itemGrossCents } from './allocation.js';
 import {
   FISCAL_ENGINE_VERSION,
-  FISCAL_ENGINE_VERSION_REFORM,
   FISCAL_ROUNDING_RULE,
   ORIGINAL_NOTE_RULE_PREFIX,
   TaxCalculationError,
@@ -29,11 +28,10 @@ import {
 import { difalAmount, difalApplies, difalReductionUnsupported, resolveDifalRule, resolveFcpRule } from './difal.js';
 import { CSOSN_BEHAVIOR, ICMS_CST_BEHAVIOR, ICMS_MONOPHASE_CSTS, MEI_RETURN_CFOPS, icmsBaseCents, icmsOwn, ipiIntegratesIcmsBase, resolveIcmsRate } from './icms.js';
 import { icmsSt, resolveIcmsStRule } from './icms-st.js';
-import { chargedOnTopCents, onTopInIcmsBase } from './icms-base.js';
 import { originalIcmsConflict } from './original-taxes.js';
 import { IPI_TAXED_CSTS, IPI_UNTAXED_CSTS, ipiAmount, resolveIpiRate } from './ipi.js';
 import { issAmount, resolveIssRate } from './iss.js';
-import { PIS_COFINS_ENDED, PIS_COFINS_OTHER_CSTS, PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, endedPisCofins, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
+import { PIS_COFINS_ENDED, PIS_COFINS_OTHER_CSTS, PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
 import { CalculationLog, checkCode, itemLabel, line } from './rule-lookup.js';
 import { computeWithholdings } from './withholdings.js';
 
@@ -167,27 +165,6 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
   if (!dependencies || typeof dependencies.resolve !== 'function' || typeof dependencies.codes !== 'function') {
     throw invalid('o motor precisa do resolvedor de regras e da consulta de códigos fiscais.');
   }
-  // CBS e IBS na base do ICMS (R-27-15): o ICMS depende da CBS e do IBS, que depois tiram o ICMS da base. Começa com zero e repete com o
-  // valor que saiu, item a item, até não mudar. Cada volta muda o ICMS em cerca de 2 % da anterior: fecha em poucas. Sem inclusão, a
-  // primeira conta é a resposta (é o caso de todo cálculo de 2026).
-  let included = input.items.map(() => 0);
-  const tried = included.map((value) => new Set([value]));
-  for (;;) {
-    const pass = await calculateOnce(input, dependencies, included);
-    const next = pass.onTopInBase.map((value, index) => {
-      const current = included[index]!;
-      // O arredondamento pode deixar dois valores vizinhos se alternando, sem ponto que feche. Fica o maior: a base nunca sai menor que o devido.
-      return value === current || !tried[index]!.has(value) ? value : Math.max(value, current);
-    });
-    if (next.every((value, index) => value === included[index])) return pass.result;
-    next.forEach((value, index) => tried[index]!.add(value));
-    included = next;
-  }
-}
-
-/** Uma volta do cálculo. `included`: CBS e IBS que entram na base do ICMS de cada item. Devolve quanto deveria ter entrado. */
-async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngineDependencies, included: readonly number[]):
-  Promise<{ result: TaxCalculationResult; onTopInBase: number[] }> {
   const { resolve, codes } = dependencies;
   const { factDate, knownAt, emitter, recipient, operation, header } = input;
   const profile = emitter.profile;
@@ -282,13 +259,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   // R27-JAN: devolução e complementar que copiam da original são de depois da extinção do PIS e da COFINS.
   const copiesOriginal = input.items.some((item) => item.originalIbsCbs !== undefined);
   let pisCofinsCst: string | null = null;
-  let reformEffect = false;
-  // Venda depois da extinção: sem PIS, sem COFINS e sem CST. A devolução e a complementar ainda levam o CST sem valor (R27-JAN).
-  const ended = pisCofinsHighlighted(profile) ? await endedPisCofins(resolve, { factDate, knownAt, ufOrigin, regime: profile.regime }) : null;
-  if (ended && !copiesOriginal) {
-    ended.forEach((ref) => log.use(ref));
-    reformEffect = true;
-  } else if (pisCofinsHighlighted(profile)) {
+  if (pisCofinsHighlighted(profile)) {
     const cst = operation.pisCofins.cst;
     if (!cst) log.gap('TAX_SETUP_MISSING', null, 'pis', `A regra de operação "${operation.name}" não diz o CST do PIS/COFINS. O contador completa a regra.`);
     else if (!PIS_COFINS_TAXED_CSTS.includes(cst) && !PIS_COFINS_UNTAXED_CSTS.includes(cst) && !(copiesOriginal && PIS_COFINS_OTHER_CSTS.includes(cst))) {
@@ -371,7 +342,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
       // ICMS, ST, DIFAL e FCP
       if (icmsMode && scope !== 'exterior') {
         const base0 = icmsBaseCents({ netCents, freightCents: allocated.freightCents, insuranceCents: allocated.insuranceCents,
-          otherCents: allocated.otherCents, ipiCents, includeIpi: ipiIntegratesIcmsBase(recipient) }) + included[index]!;
+          otherCents: allocated.otherCents, ipiCents, includeIpi: ipiIntegratesIcmsBase(recipient) });
         const interstate = ufOrigin !== ufDestination;
         let ownRate: IcmsRate | null | undefined;
         const ownRateOnce = async (operationRate: boolean) => {
@@ -516,10 +487,6 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
     } else if (pisCofinsCst !== null && PIS_COFINS_TAXED_CSTS.includes(pisCofinsCst)) {
       const base = netCents + extras;
       for (const taxKind of ['pis', 'cofins'] as const) {
-        if (ended) {
-          log.gap('TAX_RULE_NOT_FOUND', id, taxKind, `${itemLabel(id)}: ${PIS_COFINS_ENDED}`);
-          continue;
-        }
         const rate = await resolvePisCofinsRate(resolve, { itemId: id, taxKind, factDate, knownAt, ufOrigin, match, profile }, log, copiesOriginal ? { notFound: PIS_COFINS_ENDED } : {});
         if (rate) lines.push(line(taxKind, log.use(rate.ref), { cst: pisCofinsCst, baseCents: base, ratePpm: rate.ratePpm, amountCents: pisCofinsAmount(base, rate.ratePpm) }));
       }
@@ -546,67 +513,36 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
       log.gaps.push(...extra.gaps);
       result.warnings.push(...extra.warnings);
       result.taxes.push(...extra.lines);
-      reformEffect ||= extra.reformEffect === true;
     }
-  }
-
-  // --- CBS e IBS cobrados: PIS/COFINS junto e base do ICMS ---------------------------------------------------------
-  const onTopInBase: number[] = [];
-  for (const [index, result] of results.entries()) {
-    const item = input.items[index]!;
-    if (!copiesOriginal && chargedOnTopCents(result.taxes) > 0) {
-      // Regra de PIS ou COFINS da empresa sem fim de vigência não ressuscita o tributo: os dois não convivem com a CBS cobrada.
-      for (const tax of result.taxes.filter((entry) => (entry.taxKind === 'pis' || entry.taxKind === 'cofins') && !entry.informative)) {
-        log.gap('TAX_RULE_NOT_APPLICABLE', item.itemId, tax.taxKind, `${itemLabel(item.itemId)}: a regra ${tax.ruleId}@v${tax.ruleVersion} ainda cobra ${tax.taxKind === 'pis' ? 'PIS' : 'COFINS'}, `
-          + 'mas a operação já paga CBS (LC 214, art. 542). Encerre a regra da empresa no último dia do tributo.', [`${tax.ruleId}@v${tax.ruleVersion}`]);
-      }
-    }
-    if (chargedOnTopCents(result.taxes) > 0 && result.taxes.some((entry) => entry.taxKind === 'is' && !entry.informative && entry.amountCents > 0)) {
-      log.gap('TAX_CALCULATION_UNSUPPORTED', item.itemId, 'is', `${itemLabel(item.itemId)}: há Imposto Seletivo a cobrar, e o DZ23 ainda não soma esse imposto no total que o cliente paga. Fale com o contador.`);
-    }
-    // Quem copia o ICMS da nota original copia a base dela também.
-    onTopInBase.push(item.originalTaxes !== undefined ? 0
-      : await onTopInIcmsBase(resolve, { itemId: item.itemId, factDate, knownAt, ufOrigin, ufDestination, lines: result.taxes }, log) ?? 0);
   }
 
   if (log.gaps.length > 0) throw new TaxCalculationError('TAX_CALCULATION_GAPS', log.gaps);
 
   // --- Totais (soma dos itens) -----------------------------------------------------------------------------------
   const totals = emptyTotals();
-  const taxesOnTopCents = results.reduce((sum, result) => sum + chargedOnTopCents(result.taxes), 0);
   let documentCents = 0;
   for (const result of results) {
     const context = contexts.find((entry) => entry.itemId === result.itemId)!;
     totals.productsCents += result.grossCents;
-    let itemCents = context.netCents;
-    if (goods) itemCents += result.allocated.freightCents + result.allocated.insuranceCents + result.allocated.otherCents;
+    documentCents += context.netCents;
+    if (goods) documentCents += result.allocated.freightCents + result.allocated.insuranceCents + result.allocated.otherCents;
     for (const tax of result.taxes) {
       totals[tax.taxKind].baseCents += tax.baseCents;
       totals[tax.taxKind].amountCents += tax.amountCents;
       if (tax.withheld) totals.withheldCents += tax.amountCents;
       // Por fora do preço (MOC 7.0, vNF): IPI e ICMS-ST somam no total da nota.
-      if (goods && !tax.informative && (tax.taxKind === 'ipi' || tax.taxKind === 'icms_st')) itemCents += tax.amountCents;
+      if (goods && !tax.informative && (tax.taxKind === 'ipi' || tax.taxKind === 'icms_st')) documentCents += tax.amountCents;
     }
-    documentCents += itemCents;
-    if (taxesOnTopCents > 0) result.payableCents = itemCents + chargedOnTopCents(result.taxes);
   }
   totals.documentCents = documentCents;
-  if (taxesOnTopCents > 0) {
-    totals.taxesOnTopCents = taxesOnTopCents;
-    totals.payableCents = documentCents + taxesOnTopCents;
-  }
-  totals.expectedNetCents = documentCents + taxesOnTopCents - totals.withheldCents;
+  totals.expectedNetCents = documentCents - totals.withheldCents;
 
   return {
-    onTopInBase,
-    result: {
-      items: results,
-      totals,
-      rules: log.usedRules(),
-      warnings: log.warnings,
-      engineVersion: reformEffect || taxesOnTopCents > 0 ? FISCAL_ENGINE_VERSION_REFORM : FISCAL_ENGINE_VERSION,
-      roundingRule: FISCAL_ROUNDING_RULE,
-      ...(ended && !copiesOriginal ? { endedTaxes: ['pis', 'cofins'] as const } : {}),
-    },
+    items: results,
+    totals,
+    rules: log.usedRules(),
+    warnings: log.warnings,
+    engineVersion: FISCAL_ENGINE_VERSION,
+    roundingRule: FISCAL_ROUNDING_RULE,
   };
 }

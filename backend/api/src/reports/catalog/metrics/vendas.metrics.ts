@@ -30,7 +30,7 @@ const RETURN_COLUMNS = ['fin_ledger_entries.amount_cents', 'fin_ledger_entries.e
 const RETURN_DAY = 'Devolução conta no dia em que a nota de devolução foi lançada no financeiro (a base da DRE por competência), mesmo quando a venda é de outro período.';
 const RETURN_SCOPE = 'Só entra a devolução feita por nota de devolução de uma venda registrada aqui: dinheiro devolvido sem nota, ou nota avulsa sem venda, não aparece.';
 const RETURN_ONCE = 'Venda cancelada e estorno do caixa já ficam fora do faturamento e não são descontados de novo; a devolução de uma venda cancelada depois também não.';
-const RETURN_CANCELLED = 'Nota de devolução cancelada deixa de descontar a partir do dia do cancelamento, pelo que foi desfeito no financeiro: o mês da devolução não muda. O que o cliente já tinha usado do crédito continua descontado e aparece nas pendências do financeiro.';
+const RETURN_CANCELLED = 'Cancelar a nota de devolução não desfaz o lançamento dela no financeiro: ela continua descontada aqui e na DRE.';
 
 export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   {

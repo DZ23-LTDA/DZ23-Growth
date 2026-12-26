@@ -4,7 +4,6 @@ import {
   ACCOUNTING_WITHHOLDING_KINDS,
   EVENT_TRANSIENT_MAX_ROUNDS,
   EVENT_WATERMARK_ALERT_MS,
-  dateOfInstant,
   eventConsumerState,
   eventErrorCode,
   eventScopeKey,
@@ -19,8 +18,6 @@ import type {
   AccountingEventWatermark,
   AccountingScope,
   AccountingWithholdingKind,
-  EstablishmentTimeZoneReader,
-  FiscalAccountingActor,
   FiscalAccountingPort,
   FiscalCalculationReader,
   FiscalDocumentFact,
@@ -197,14 +194,9 @@ export interface SettlementFinancePort<Tx> {
   openInstallments(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string }): Promise<Array<{ installmentId: string; openCents: number; dueDate: string }>>;
   recordWithholdings(tx: Tx, scope: AccountingScope, inputs: ReadonlyArray<{ fiscalDocumentId: string; installmentId: string; kind: WithholdingKind; amountCents: number;
     factDate: string; fiscalEnvironment: FiscalDocumentFact['environment'] }>): Promise<Array<{ settlementId: string; replayed: boolean }>>;
-  reverseWithholding(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; reason: string; happenedOn?: string }): Promise<{ reversed: number }>;
+  reverseWithholding(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }>;
   titlesForSale(tx: Tx, scope: AccountingScope, input: { salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
   titleState(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<FinanceTitleState | null>;
-}
-
-/** R27 DIN-1: desfaz na F3 o efeito da nota de devolução cancelada (implementada por `FinanceReturnCancellationService`). */
-export interface ReturnCancellationPort<Tx> {
-  undoReturn(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; originalDocumentId: string; happenedOn?: string; cancelledBy: string | null }): Promise<unknown>;
 }
 
 /** O que a F3 devolve do título (TitleSettlementState). */
@@ -217,9 +209,6 @@ export interface SettlementLinkServiceDeps<Tx> {
   links: SettlementLinkRepository<Tx>;
   finance: SettlementFinancePort<Tx>;
   calculations: FiscalCalculationReader<Tx>;
-  returns?: ReturnCancellationPort<Tx>;
-  /** Fuso do estabelecimento, para o dia do cancelamento ser o mesmo do evento contábil. */
-  timeZones?: EstablishmentTimeZoneReader<Tx>;
   /** Início do split com ato oficial (K1). Padrão: nenhum ato capturado (`pendente_norma`). */
   splitStartsOn?: (scope: AccountingScope) => string | null;
 }
@@ -272,21 +261,10 @@ export class SettlementLinkService<Tx = unknown> {
     return { withholding: 'registrada', links: await this.recompute(tx, scope, fact.id) };
   }
 
-  /**
-   * Cancelamento homologado, na mesma transação. Nota normal: estorna as retenções e recalcula (o título continua ativo). Nota de
-   * devolução (R27 DIN-1): desfaz o abatimento e o crédito do cliente que a autorização gerou; o vínculo da nota original é
-   * recalculado pelo consumidor do log contábil.
-   */
-  async onCancelled(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact & { cancelledAt?: string | null }, actor?: FiscalAccountingActor): Promise<SettlementOutcome> {
-    const happenedOn = async () => (typeof fact.cancelledAt === 'string' && this.deps.timeZones
-      ? { happenedOn: dateOfInstant(fact.cancelledAt, await this.deps.timeZones.of(tx, scope, fact.establishmentId), 'Registro do cancelamento') } : {});
-    if (fact.purpose === 'devolucao' && fact.referencedDocumentId !== null && this.hasFinancialEffect(fact)) {
-      await this.deps.returns?.undoReturn(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), originalDocumentId: fact.referencedDocumentId.toLowerCase(),
-        cancelledBy: actor?.actorKind === 'pessoa' || actor?.actorKind === 'user' ? actor.actorId : null, ...await happenedOn() });
-      return { withholding: 'ignorada', links: 0 };
-    }
+  /** Cancelamento homologado: estorna as retenções e recalcula (o título continua ativo). */
+  async onCancelled(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact): Promise<SettlementOutcome> {
     if (!this.applies(fact)) return { withholding: 'ignorada', links: 0 };
-    await this.deps.finance.reverseWithholding(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), reason: CANCEL_REASON, ...await happenedOn() });
+    await this.deps.finance.reverseWithholding(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), reason: CANCEL_REASON });
     return { withholding: 'registrada', links: await this.recompute(tx, scope, fact.id, { status: 'cancelada' }) };
   }
 
@@ -333,11 +311,7 @@ export class SettlementLinkService<Tx = unknown> {
   }
 
   private applies(fact: FiscalDocumentFact): boolean {
-    return fact.purpose === 'normal' && this.hasFinancialEffect(fact);
-  }
-
-  private hasFinancialEffect(fact: FiscalDocumentFact): boolean {
-    return generatesFinancialEffect(fact.environment) && fiscalModelHasAccountingEvent(fact.type);
+    return fact.purpose === 'normal' && generatesFinancialEffect(fact.environment) && fiscalModelHasAccountingEvent(fact.type);
   }
 
   private async pending(tx: Tx, scope: AccountingScope, fiscalDocumentId: string, code: Extract<SettlementOutcome, { code: string }>['code'], title: string | null):
@@ -366,7 +340,7 @@ export function withSettlementEffects(accounting: FiscalAccountingPort, effects:
     },
     async onDocumentCancelled(tx, scope, document, actor) {
       const result = await accounting.onDocumentCancelled(tx, scope, document, actor);
-      await effects.onCancelled(tx, scope, document, actor);
+      await effects.onCancelled(tx, scope, document);
       return result;
     },
     onReceivedRegistered: (tx, scope, received, actor) => accounting.onReceivedRegistered(tx, scope, received, actor),

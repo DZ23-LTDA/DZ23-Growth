@@ -1,8 +1,6 @@
-import { postgresEstablishmentTimeZones } from '../../accounting-events/index.js';
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../../finance/ledger/ledger.service.js';
-import { FinanceReturnCancellationService } from '../../finance/returns/return-cancellation.service.js';
 import { FinanceReturnService } from '../../finance/returns/return.service.js';
 import { DrizzleFinanceSetupRepository } from '../../finance/setup/index.js';
 import { FinanceWithholdingService } from '../../finance/withholding/index.js';
@@ -13,31 +11,21 @@ import { SettlementLinkConsumer, SettlementLinkService } from './settlement-link
 import type { FiscalCalculationReader } from '../../accounting-events/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerAuditWriter } from '../../finance/ledger/ledger.service.js';
-import type { ReversalDateRule } from '../../finance/period-lock/index.js';
-import type { FiscalTitleResolver } from '../../finance/returns/return.service.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 
 /**
- * F4-H4: junção do contrato F3↔F4 no Postgres — as MESMAS peças na emissão (retenção na autorização, estorno no cancelamento — da nota e da devolução),
+ * F4-H4: junção do contrato F3↔F4 no Postgres — as MESMAS peças na emissão (retenção na autorização, estorno no cancelamento),
  * na devolução (`FinanceReturnService` pela `returnFinanceEffects` da E4) e na rotina `conferencia-liquidacao` do worker fiscal.
  * A trilha da F3 grava como sistema (`sistema:contrato-fiscal`) na transação do fato.
  */
-export function postgresFiscalFinanceContract(options: {
-  audit: FinanceLedgerAuditWriter<DatabaseTransaction>; calculations: FiscalCalculationReader<DatabaseTransaction>;
-  /** Só os testes trocam: relógio, regra da data do estorno e os títulos da nota original. */
-  now?: () => Date; reversalDateRule?: ReversalDateRule; titles?: FiscalTitleResolver<DatabaseTransaction>;
-}) {
-  const ledger = new FinanceLedgerService({ ...postgresFinanceLedgerDeps({ audit: options.audit, ...(options.now ? { now: options.now } : {}) }),
-    ...(options.reversalDateRule ? { reversalDateRule: options.reversalDateRule } : {}) });
+export function postgresFiscalFinanceContract(options: { audit: FinanceLedgerAuditWriter<DatabaseTransaction>; calculations: FiscalCalculationReader<DatabaseTransaction> }) {
+  const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: options.audit }));
   const repository = new DrizzleFinanceLedgerRepository();
   const withholding = new FinanceWithholdingService({ ledger, repository });
   const fiscal = new PostgresSettlementFiscalReader();
-  const titles = options.titles ?? fiscalTitleResolver(fiscal, withholding);
-  const returns = new FinanceReturnService({ ledger, repository, setup: new DrizzleFinanceSetupRepository(), titles });
-  const cancellations = new FinanceReturnCancellationService({ ledger, repository, titles });
-  const settlement = new SettlementLinkService({ fiscal, links: new PostgresSettlementLinkRepository(), finance: withholding, calculations: options.calculations,
-    returns: cancellations, timeZones: postgresEstablishmentTimeZones });
-  return { settlement, returns, cancellations, withholding };
+  const settlement = new SettlementLinkService({ fiscal, links: new PostgresSettlementLinkRepository(), finance: withholding, calculations: options.calculations });
+  const returns = new FinanceReturnService({ ledger, repository, setup: new DrizzleFinanceSetupRepository(), titles: fiscalTitleResolver(fiscal, withholding) });
+  return { settlement, returns, withholding };
 }
 
 /* ------------------------------------------------------------------------------------------------

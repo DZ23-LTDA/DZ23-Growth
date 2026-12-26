@@ -10,17 +10,16 @@ import { nfseViewOf } from '../../../translation/nfse-view.js';
 import { renderNfeForOpenNotas } from './nfe.js';
 import { renderNfseForOpenNotas } from './nfse.js';
 
-import type { NfeEmitterSupport } from '../../../translation/nfe-view.js';
 import type { DocumentKind } from '../../../fiscal-provider.port.js';
 import type { OpenNotasV2DocumentInput } from '../envelope.mapper.js';
 
-export function translateDz23ToOpenNotasV2(raw: unknown, model: DocumentKind, support: NfeEmitterSupport = {}): OpenNotasV2DocumentInput {
+export function translateDz23ToOpenNotasV2(raw: unknown, model: DocumentKind): OpenNotasV2DocumentInput {
   const doc = readDz23Document(raw, model);
-  const calculo = { id: doc.calculoId!, ...(doc.motorCalculo ? { motor: doc.motorCalculo } : {}) };
+  const calculo = { id: doc.calculoId! };
   switch (doc.modelo) {
     case 'nfe':
     case 'nfce': {
-      const view = nfeViewOf(doc, doc.modelo, support);
+      const view = nfeViewOf(doc, doc.modelo);
       const { emitente, documento } = renderNfeForOpenNotas(view);
       return { calculo, dhEmi: view.dhEmi, emitente, documento };
     }

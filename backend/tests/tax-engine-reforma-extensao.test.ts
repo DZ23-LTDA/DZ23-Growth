@@ -84,9 +84,9 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
     expect(Object.keys(result.lines[0]!).sort()).toEqual(['amountCents', 'baseCents', 'cst', 'informative', 'ratePpm', 'ruleId', 'ruleVersion', 'taxKind', 'withheld']);
   });
 
-  it('2028 com CBS sem ato: lacuna TAX_RULE_PENDING_OFFICIAL_SOURCE no formato da C3', async () => {
+  it('2027 com CBS sem ato: lacuna TAX_RULE_PENDING_OFFICIAL_SOURCE no formato da C3', async () => {
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => false });
-    const result = await extension(context({ factDate: '2028-03-15' }), { resolve, codes });
+    const result = await extension(context({ factDate: '2027-03-15' }), { resolve, codes });
     expect(result.lines).toEqual([]);
     expect(result.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', itemId: 'item-1-SINTETICO', taxKind: 'cbs' })]);
     expect(result.gaps[0]!.message).toContain('o contador pode cadastrar a regra quando o ato sair');
@@ -104,18 +104,15 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
     expect(in2026.rules.map((rule) => rule.id)).toContain('nacional.cbs.ano-teste-2026');
     expect(in2026.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: ruleById(RULES, 'nacional.cbs.ano-teste-2026').ratePpm, informative: true });
     const in2027 = await extension(context({ factDate: afterMidnight }), { resolve, codes });
-    expect(in2027.gaps).toEqual([]);
-    expect(in2027.rules.map((rule) => rule.id)).toContain('nacional.cbs.referencia-2027');
-    expect(in2027.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: 104_000, informative: false });
+    expect(in2027.lines).toEqual([]);
+    expect(in2027.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', taxKind: 'cbs' })]);
   });
 
-  it('IS de bem mineral em 2027 entra antes e integra a base do IBS e da CBS (CF, art. 153, § 6º, IV)', async () => {
+  it('IS de bem mineral em 2027 entra antes e integra a base do IBS (CF, art. 153, § 6º, IV)', async () => {
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => true });
     const result = await extension(context({ factDate: '2027-03-15', ncm: '27111100' }), { resolve, codes });
-    expect(result.gaps).toEqual([]);
-    // A MP deixa a alíquota deste mineral em zero: a linha do IS existe e a base do IBS e da CBS não muda (a soma com IS maior que zero está em tax-engine-ibs-cbs).
-    expect(result.lines.map((tax) => [tax.taxKind, tax.amountCents > 0, tax.informative])).toEqual([['is', false, false], ['cbs', true, false], ['ibs_uf', true, false], ['ibs_mun', true, false]]);
-    // O IS provisório aparece no aviso e não some calado.
+    // CBS 2027 sem ato → recusa; o IS provisório aparece no aviso e não some calado.
+    expect(result.gaps.map((gap) => gap.taxKind)).toEqual(['cbs']);
     expect(result.warnings.join(' ')).toContain('provisória');
   });
 

@@ -55,8 +55,6 @@ export interface FiscalDocumentTotals {
   documentCents: number;
   withheldCents: number;
   expectedNetCents: number;
-  /** R27: o que o cliente paga, com CBS e IBS por fora (`payable_cents`). Ausente = igual a `documentCents`. */
-  payableCents?: number;
 }
 
 export interface FiscalRejection {

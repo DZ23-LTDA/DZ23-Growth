@@ -8,7 +8,6 @@ import { NFE_RULE, NFSE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-
 
 import type { SalesDocument } from '../shared/src/sales.js';
 import type { FiscalOriginSources } from '../api/src/fiscal/origins/index.js';
-import type { SaleFiscalDocumentSummary } from '../api/src/sales/sales.ports.js';
 import type { SalesFiscalHarness } from './helpers/sales-fiscal-harness.js';
 
 /*
@@ -89,19 +88,6 @@ describe('F4-H1: prévia e emissão a partir da venda', () => {
     const stale = await failure(h.service.issue(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash, idempotencyKey: KEY('stale') }));
     expect(stale).toMatchObject({ code: 'FISCAL_PREVIEW_STALE', statusCode: 409 });
     expect(h.providers.issueCalls).toBe(0);
-  });
-
-  it('R-27-37: venda com devolução viva não cancela, mesmo com a nota original já cancelada, e a mensagem diz por quê; sem devolução, cancela', async () => {
-    let returned: SaleFiscalDocumentSummary | null = { id: '0c5a0000-0000-4000-8000-00000000d001', type: 'nfe', status: 'autorizada', live: true, number: '9', series: '1', attempt: 1,
-      createdAt: '2026-12-10T12:00:00.000Z' };
-    const env = await salesFiscalHarness(SCOPE, { liveReturn: async () => returned });
-    const sale = await env.sale([{ itemId: env.mesa.id, quantity: '1', unitPriceCents: 100000 }]);
-    const refused = await failure(env.sales.cancel(env.salesContext(), sale.id, { reason: 'desistência SINTETICO' }));
-    expect(refused).toMatchObject({ code: 'SALE_LOCKED_BY_FISCAL_DOCUMENT', statusCode: 409, details: { documentId: returned.id } });
-    expect((refused as Error).message).toMatch(/devolução.*duas vezes/u);
-    expect((await env.sales.get(SCOPE, sale.id))?.status).toBe('confirmada');
-    returned = null;
-    expect((await env.sales.cancel(env.salesContext(), sale.id, { reason: 'desistência SINTETICO' })).status).toBe('cancelada');
   });
 
   it('editar itens de venda com nota viva → 409 SALE_LOCKED_BY_FISCAL_DOCUMENT (e cancelar e trocar a natureza também)', async () => {

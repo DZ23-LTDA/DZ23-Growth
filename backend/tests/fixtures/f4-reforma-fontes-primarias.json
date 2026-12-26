@@ -752,22 +752,6 @@
      "sha256": "434ac26e101ab925ee0015ccdfe1257aaa41dfa3a6db4f206eabf08201add5b8"
     }
    ]
-  },
-  {
-   "arquivos": [
-    {
-     "url": "https://legis.senado.leg.br/sdleg-getter/documento/download/7f4d3873-8d5d-4886-9fa6-c94f650ae982",
-     "sha256": "5e097cd805addcc17842e45c402cfd98af0d8a16c61f6d767b988204a891d4e6"
-    }
-   ]
-  },
-  {
-   "arquivos": [
-    {
-     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
-     "sha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897"
-    }
-   ]
   }
  ],
  "k3": [

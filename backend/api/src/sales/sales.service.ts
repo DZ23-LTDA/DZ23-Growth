@@ -11,7 +11,6 @@ import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { LEDGER_SALES_FINANCE_REF_FIELDS as SALES_FINANCE_REF_FIELDS, createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
-import { SALE_HAS_LIVE_RETURN } from '../fiscal/events/returns/live-return.query.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
 import { readPosQuoteMarker } from '../pos/pos-quote-marker.js';
@@ -495,12 +494,6 @@ export class SalesService<Tx = unknown> {
     }
   }
 
-  /** R-27-37: venda com devolução viva não cancela. Conferido antes da nota original: a orientação é outra. */
-  private async assertNoLiveReturn(scope: SalesScope, saleId: string, tx?: Tx): Promise<void> {
-    const live = await this.store.fiscal?.liveReturnForSale?.(scope, saleId, tx);
-    if (live) throw new SalesApiError(409, 'SALE_LOCKED_BY_FISCAL_DOCUMENT', SALE_HAS_LIVE_RETURN, { documentId: live.id, type: live.type, status: live.status });
-  }
-
   /** Parcelas a receber da venda (status lido do financeiro pela porta). Orçamento e pedido: nenhuma. */
   async receivablesFor(scope: SalesScope, doc: SalesDocument): Promise<SaleReceivableStatus[]> {
     if (doc.kind !== 'venda') return [];
@@ -895,7 +888,6 @@ export class SalesService<Tx = unknown> {
       }
       if (seen.kind === 'venda') {
         // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
-        await this.assertNoLiveReturn(scope, id);
         await this.assertNoLiveFiscalDocument(scope, id);
         const statuses = await this.receivables.statusForSale(scope, id);
         if (statuses.some((row) => row.status === 'paga' || row.paidCents > 0)) throw saleHasPayments();
@@ -920,7 +912,6 @@ export class SalesService<Tx = unknown> {
         }
         if (current.status !== 'confirmada') throw invalidTransition();
         // Com a venda travada: a emissão da nota (que trava a mesma linha) e o cancelamento entram em fila.
-        await this.assertNoLiveReturn(scope, id, tx);
         await this.assertNoLiveFiscalDocument(scope, id, tx);
         const result = await this.receivables.cancelForSale(tx, { saleId: id, reason: input.reason });
         // Baixa feita entre a leitura e o cancelamento: a transação desfaz o que a porta cancelou.

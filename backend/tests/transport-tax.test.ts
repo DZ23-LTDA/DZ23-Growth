@@ -186,30 +186,12 @@ describe('F4-M2: IBS/CBS do CT-e', () => {
     expect(result.ibsCbs.totals).toMatchObject({ chargedCents: 0, informativeCents: taxOf(base, CBS_2026()) + taxOf(base, IBS_UF_2026()) });
   });
 
-  it('2027: sem PIS e COFINS, CBS e IBS cobrados; a base do ICMS depende da regra do estado (R27-B1)', async () => {
-    const input = transportInput({ factDate: '2027-01-05', operation: transportOperation({ pisCofins: { cst: null } }) });
-    const semRegra = await gapsOf(input, transportDeps(transportRepository([GO_INTERNA])));
-    expect(semRegra.map((gap) => [gap.code, gap.taxKind])).toEqual([['TAX_RULE_NOT_FOUND', 'icms']]);
-    expect(semRegra[0]!.message).toContain('base do ICMS em GO');
-    const base = (tag: string): Parameters<typeof transportRepository>[0][number] => ['empresa.icms.base-com-cbs-ibs.SINTETICO',
-      { taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs' }, ratePpm: null, scenarios: [tag] }];
-    expect((await gapsOf(input, transportDeps(transportRepository([GO_INTERNA, base('efeito:cbs-ibs-na-base-do-icms')])))).map((gap) => gap.code)).toEqual(['TAX_CALCULATION_UNSUPPORTED']);
-    const result = await calculateTransportTaxes(input, transportDeps(transportRepository([GO_INTERNA, base('efeito:cbs-ibs-fora-da-base-do-icms')])));
-    if (!result.ok) throw new Error(JSON.stringify(result.gaps));
-    expect(result.pisCofins).toEqual([]);
-    expect(result.engineVersion).toBe('fiscal-engine:v2');
-    const icms = result.items[0]!.taxes.find((tax) => tax.taxKind === 'icms')!.amountCents;
-    expect(result.ibsCbs.totals.baseCents).toBe(result.totals.vTPrest_cents - icms);
-    expect(result.totals.vTotDFe_cents).toBe(result.totals.vTPrest_cents + result.ibsCbs.totals.chargedCents);
-    expect(result.ibsCbs.totals.chargedCents).toBeGreaterThan(0);
-  });
-
-  it('IBS/CBS com fato gerador em 2028 → CBS pendente de fonte', async () => {
-    const input = transportInput({ factDate: '2028-01-05' });
+  it('IBS/CBS com fato gerador em 2027 → pending CBS_2027 (NAO_PUBLICADO na K1)', async () => {
+    const input = transportInput({ factDate: '2027-01-05' });
     const gaps = await gapsOf(input, transportDeps(transportRepository([GO_INTERNA])));
     const pending = gaps.find((gap) => gap.code === 'TAX_RULE_PENDING_OFFICIAL_SOURCE');
     expect(pending?.taxKind).toBe('cbs');
-    expect(pending?.ruleIds).toEqual(['nacional.cbs.referencia-desde-2028@v1']);
+    expect(pending?.ruleIds).toEqual(['nacional.cbs.referencia-2027@v1']);
     expect(pending?.message).toContain('aguarda a fonte oficial');
   });
 

@@ -51,14 +51,13 @@ import type {
   IdempotencyKind,
   InstallmentPatch,
   InstallmentRow,
-  LateFactRef,
+  LateFactSubject,
   LedgerEntryRow,
   NewAllocation,
   NewAttachment,
   NewDocument,
   NewInstallment,
   NewLateFact,
-  StoredLateFact,
   NewLedgerEntry,
   NewRenegotiation,
   NewRenegotiationItem,
@@ -133,15 +132,12 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   closedThrough(tx: Tx, scope: FinanceScope): Promise<string | null>;
   /** R27 DIN-1: pendência do fato de mês fechado; a repetição do mesmo fato não cria outra. */
   insertLateFact(tx: Tx, scope: FinanceScope, fact: NewLateFact): Promise<void>;
-  findLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null>;
-  /** `false` se não há pendência aberta deste fato. */
-  resolveLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean>;
+  findLateFact(tx: Tx, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<{ factDate: string; postedOn: string | null } | null>;
 }
 
-/** Uma pendência por fato e tipo. */
-export const lateFactId = (scope: FinanceScope, fact: LateFactRef) =>
-  deterministicUuid('dz23:fin-late-fact:v1', [scope.tenantId, scope.companyId, fact.subjectKind, fact.subjectId.toLowerCase(),
-    ...(fact.kind === undefined || fact.kind === 'fato_atrasado' ? [] : [fact.kind])]);
+/** Uma pendência por fato. */
+export const lateFactId = (scope: FinanceScope, fact: Pick<NewLateFact, 'subjectKind' | 'subjectId'>) =>
+  deterministicUuid('dz23:fin-late-fact:v1', [scope.tenantId, scope.companyId, fact.subjectKind, fact.subjectId.toLowerCase()]);
 
 // ---- Recusa do banco → erro do domínio ------------------------------------------------------------
 
@@ -649,28 +645,18 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
   async insertLateFact(tx: DatabaseTransaction, scope: FinanceScope, fact: NewLateFact): Promise<void> {
     await guarded(() => tx.execute(sql`INSERT INTO public.fin_late_facts
         (id, tenant_id, company_id, kind, source, subject_kind, subject_id, document_id, fact_date, posted_on, direction, amount_cents, owner_id, created_by)
-      VALUES (${lateFactId(scope, fact)}::uuid, ${scope.tenantId}, ${scope.companyId}, ${fact.kind ?? 'fato_atrasado'}, ${fact.source}, ${fact.subjectKind}, ${fact.subjectId}::uuid,
+      VALUES (${lateFactId(scope, fact)}::uuid, ${scope.tenantId}, ${scope.companyId}, 'fato_atrasado', ${fact.source}, ${fact.subjectKind}, ${fact.subjectId}::uuid,
         ${fact.documentId}::uuid, ${fact.factDate}::date, ${fact.postedOn}::date, ${fact.direction}, ${fact.amountCents}, ${fact.ownerId}, ${fact.createdBy})
       ON CONFLICT ON CONSTRAINT fin_late_facts_subject_key DO NOTHING`));
   }
 
-  async findLateFact(tx: DatabaseTransaction, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null> {
-    const result = await tx.execute(sql`SELECT f.fact_date::text AS fact_date, f.posted_on::text AS posted_on, f.amount_cents::text AS amount_cents, f.status
-      FROM public.fin_late_facts AS f WHERE ${lateFactMatch(scope, ref)}`);
-    const row = result.rows[0] as { fact_date: string; posted_on: string | null; amount_cents: string; status: StoredLateFact['status'] } | undefined;
-    return row ? { factDate: row.fact_date, postedOn: row.posted_on, amountCents: Number(row.amount_cents), status: row.status } : null;
-  }
-
-  async resolveLateFact(tx: DatabaseTransaction, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean> {
-    const result = await guarded(() => tx.execute(sql`UPDATE public.fin_late_facts AS f SET status = 'resolvida', resolved_by = ${input.resolvedBy},
-        resolved_at = pg_catalog.now(), resolution_note = ${input.note}
-      WHERE ${lateFactMatch(scope, ref)} AND f.status = 'aberta' RETURNING f.id`));
-    return result.rows.length === 1;
+  async findLateFact(tx: DatabaseTransaction, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<{ factDate: string; postedOn: string | null } | null> {
+    const result = await tx.execute(sql`SELECT f.fact_date::text AS fact_date, f.posted_on::text AS posted_on FROM public.fin_late_facts AS f
+      WHERE f.tenant_id = ${scope.tenantId} AND f.company_id = ${scope.companyId} AND f.kind = 'fato_atrasado' AND f.subject_kind = ${subjectKind} AND f.subject_id = ${subjectId}::uuid`);
+    const row = result.rows[0] as { fact_date: string; posted_on: string | null } | undefined;
+    return row ? { factDate: row.fact_date, postedOn: row.posted_on } : null;
   }
 }
-
-const lateFactMatch = (scope: FinanceScope, ref: LateFactRef): SQL => sql`f.tenant_id = ${scope.tenantId} AND f.company_id = ${scope.companyId}
-  AND f.kind = ${ref.kind ?? 'fato_atrasado'} AND f.subject_kind = ${ref.subjectKind} AND f.subject_id = ${ref.subjectId}::uuid`;
 
 function titleConditions(scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility, cutoff: string): SQL {
   const conditions: SQL[] = [sql`i.tenant_id = ${scope.tenantId}`, sql`i.company_id = ${scope.companyId}`];

@@ -15,8 +15,6 @@ import {
 } from '../api/src/fiscal/events/returns/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
-import { assertPosSaleWithoutLiveFiscalDocument } from '../api/src/pos/pos-fiscal-lock.js';
-import { postgresSaleFiscalView } from '../api/src/sales/sales-fiscal-view.js';
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_MODEL_CAPABILITIES, RecordingFinanceReturns } from './helpers/fiscal-return-harness.js';
@@ -118,8 +116,8 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
       operationRules: async () => [operationFor({ id: RULE_ID, name: 'Devolução de venda SINTETICO', purpose: 'devolucao', cfopInternal: '1202', cfopInterstate: '2202', cfopExport: null })],
     } as unknown as ConstructorParameters<typeof FiscalReturnService>[0]['drafts'];
     const returns = new FiscalReturnService({ backend, documents, originals, drafts, preview, issuance, providers, clock });
-    const issueOriginal = async (origin: { kind: 'manual' | 'venda' | 'pdv'; id: string } = { kind: 'manual', id: randomUUID() }) => (await issuance.issue(actor(), {
-      origin, type: 'nfe', establishmentId: scope.establishmentId, previewHash: composer.previewHash(),
+    const issueOriginal = async () => (await issuance.issue(actor(), {
+      origin: { kind: 'manual', id: randomUUID() }, type: 'nfe', establishmentId: scope.establishmentId, previewHash: composer.previewHash(),
       idempotencyKey: `chave-e4-original-${randomUUID()}`,
     })).document;
     const returnOf = (documentId: string, quantity: string, key = `chave-e4-devolucao-${randomUUID()}`) => returns.issue(actor(), { source: 'emitida', documentId }, {
@@ -198,31 +196,6 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     expect(events.rows[1]!.establishment_id).toBe(companyA.establishmentId);
     expect(JSON.stringify(events.rows[1]!.payload)).toContain(original.id);
     expect(env.finance.calls.filter((call) => call.fiscalDocumentId === returned.document.id)).toHaveLength(1);
-  });
-
-  it.each(['venda', 'pdv'] as const)('R-27-37: %s com devolução viva continua travada depois que a nota original é cancelada; cancelada a devolução, libera', async (kind) => {
-    const env = setup(companyA);
-    const origin = { kind, id: randomUUID() };
-    const original = await env.issueOriginal(origin);
-    const locked = (scope: Scope) => (kind === 'venda'
-      ? postgresSaleFiscalView(database).liveReturnForSale!(scope, origin.id).then((found) => found?.id ?? null)
-      : database.withTenantScope(scope, (tx) => assertPosSaleWithoutLiveFiscalDocument(tx, scope, origin.id)).then(() => null, (error: Error) => error.message));
-    /** Só a situação importa aqui; o caminho do cancelamento tem testes próprios. */
-    const cancelled = async (id: string) => {
-      await admin.query('BEGIN');
-      await admin.query('ALTER TABLE public.fiscal_documents DISABLE TRIGGER USER');
-      await admin.query("UPDATE public.fiscal_documents SET canonical_status = 'cancelada' WHERE id = $1", [id]);
-      await admin.query('ALTER TABLE public.fiscal_documents ENABLE TRIGGER USER');
-      await admin.query('COMMIT');
-    };
-    if (kind === 'venda') expect(await locked(companyA)).toBeNull();
-    const returned = await env.returnOf(original.id, '3');
-    await cancelled(original.id);
-    if (kind === 'venda') expect(await locked(companyA)).toBe(returned.document.id);
-    else expect(await locked(companyA)).toMatch(/devolução.*duas vezes/u);
-    expect(await locked(companyB)).toBeNull();
-    await cancelled(returned.document.id);
-    expect(await locked(companyA)).toBeNull();
   });
 
   it('RLS: a empresa B não lê nem grava pedido da A', async () => {

@@ -118,8 +118,8 @@ describe('F4-C4: IBS e CBS do ano-teste e da transição (motor puro)', () => {
     expect(cbs.cst).toBe('200');
   });
 
-  it('fato gerador em 2028 sem ato publicado recusa com pendente_fonte', () => {
-    const outcome = calculateIbsCbs(context({ factDate: '2028-03-15', regime: 'lucro_real' }), [item()], resolve);
+  it('fato gerador em 2027 sem ato publicado recusa com pendente_fonte', () => {
+    const outcome = calculateIbsCbs(context({ factDate: '2027-03-15', regime: 'lucro_real' }), [item()], resolve);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.code).toBe('TAX_RULE_PENDING_OFFICIAL_SOURCE');
@@ -129,7 +129,7 @@ describe('F4-C4: IBS e CBS do ano-teste e da transição (motor puro)', () => {
     expect(gap).toMatchObject({ itemId: 'item-1-SINTETICO', taxKind: 'cbs', code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE' });
     expect(gap!.missing).toContain('A alíquota oficial ainda não foi publicada');
     expect(gap!.missing).toContain('o contador pode cadastrar a regra quando o ato sair');
-    expect(gap!.missing).toContain('nacional.cbs.referencia-desde-2028');
+    expect(gap!.missing).toContain('nacional.cbs.referencia-2027');
     expect(outcome.message).toContain('A alíquota oficial ainda não foi publicada');
   });
 
@@ -163,13 +163,12 @@ describe('F4-C4: IBS e CBS do ano-teste e da transição (motor puro)', () => {
     expect(result.items[0]!.lines.map((tax) => tax.ruleId)).toEqual([CBS_2026.id, IBS_UF_2026.id, IBS_MUN_2026.id]);
     expect(result.items[0]!.lines.every((tax) => tax.informative)).toBe(true);
 
-    // O mesmo instante pelo "dia" de UTC cairia em 2027 (CBS cobrada): por isso a data vem do fuso do estabelecimento.
+    // O mesmo instante pelo "dia" de UTC cairia em 2027 (regra pendente): por isso a data vem do fuso do estabelecimento.
     const utcDay = issuedAt.toISOString().slice(0, 10);
-    const charged = okResult(calculateIbsCbs(context({ factDate: utcDay }), [item()], resolve)).items[0]!.lines;
-    expect(charged.map((tax) => [tax.ruleId, tax.informative])).toEqual([['nacional.cbs.referencia-2027', false], ['nacional.ibs-uf.transicao-2027-2028', false], ['nacional.ibs-mun.transicao-2027-2028', false]]);
+    expect(calculateIbsCbs(context({ factDate: utcDay }), [item()], resolve).ok).toBe(false);
   });
 
-  it('Simples Nacional em 2026 não destaca IBS/CBS (LC 214, art. 348, III, c) e em 2027 segue sem valores; só o excesso de sublimite recusa', () => {
+  it('Simples Nacional em 2026 não destaca IBS/CBS (LC 214, art. 348, III, c) e em 2027 recusa até a regra existir', () => {
     for (const regime of ['simples_nacional', 'mei', 'simples_excesso_sublimite'] as const) {
       const result = okResult(calculateIbsCbs(context({ regime }), [item({ classification: null })], resolve));
       expect(result.items[0]!.lines).toEqual([]);
@@ -177,9 +176,8 @@ describe('F4-C4: IBS e CBS do ano-teste e da transição (motor puro)', () => {
       expect(result.totals.chargedCents + result.totals.informativeCents).toBe(0);
 
       const later = calculateIbsCbs(context({ regime, factDate: '2027-03-15' }), [item()], resolve);
-      expect(later.ok).toBe(regime !== 'simples_excesso_sublimite');
-      if (later.ok) expect(okResult(later).items[0]!.lines).toEqual([]);
-      else expect(later.gaps.map((gap) => gap.code)).toEqual(Array(3).fill('TAX_RULE_PENDING_OFFICIAL_SOURCE'));
+      expect(later.ok).toBe(false);
+      if (!later.ok) expect(later.gaps.map((gap) => gap.code)).toEqual(Array(3).fill('TAX_RULE_PENDING_OFFICIAL_SOURCE'));
     }
   });
 

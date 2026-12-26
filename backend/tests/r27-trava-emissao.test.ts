@@ -110,22 +110,19 @@ function rules2027(scope: FiscalScope, options: { cbs?: boolean } = {}) {
   const at = new Date('2026-12-15T00:00:00.000Z');
   recordScenarioRules(repository, [
     { id: 'empresa.icms.interna.sp.SINTETICO', sintetico: true, taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180000 },
-    // R27-B1: o catálogo já traz o fim do PIS e da COFINS; em São Paulo a base do ICMS depende da regra do contador.
-    { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: null, match: { operationId: 'base-do-icms:cbs-ibs' }, etiquetas: ['efeito:cbs-ibs-fora-da-base-do-icms'] },
+    // PIS e COFINS acabam em 01/01/2027; a NFCom e a NFGas ainda pedem a regra (a B1 traz a extinção). Zero SINTETICO só para o cálculo andar.
+    { id: 'empresa.pis.2027.SINTETICO', sintetico: true, taxKind: 'pis', ratePpm: 0, validFrom: '2027-01-01' },
+    { id: 'empresa.cofins.2027.SINTETICO', sintetico: true, taxKind: 'cofins', ratePpm: 0, validFrom: '2027-01-01' },
   ], scope);
-  const official = (id: string, ratePpm: number | null, status: 'oficial' | 'pendente_fonte' = 'oficial') => {
+  if (options.cbs === false) return repository;
+  const official = (id: string, ratePpm: number | null) => {
     const { id: _id, documentFile: _file, ...entry } = catalogEntry(id);
     repository.record(id, {
       ...entry, ratePpm,
       source: { act: 'Resolução do Senado Federal nº 61, de 10 de dezembro de 2026 (SINTETICO de teste)', url: 'https://legis.senado.leg.br/norma/61', article: 'art. 1º',
-        publishedOn: '2026-12-11', capturedOn: '2026-12-15', documentSha256: 'a'.repeat(64), status, validatedBy: null },
+        publishedOn: '2026-12-11', capturedOn: '2026-12-15', documentSha256: 'a'.repeat(64), status: 'oficial', validatedBy: null },
     }, at);
   };
-  // Desde a B1 o catálogo já traz a CBS: "sem ela" é a mesma regra de volta a pendente de fonte.
-  if (options.cbs === false) {
-    official('nacional.cbs.referencia-2027', null, 'pendente_fonte');
-    return repository;
-  }
   official('nacional.cbs.referencia-2027', 104_000);
   for (const tax of ['cbs', 'ibs-uf', 'ibs-mun']) official(`nacional.${tax}.desde-2027.simples-nacional`, null);
   return repository;

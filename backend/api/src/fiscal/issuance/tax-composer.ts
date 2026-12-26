@@ -16,7 +16,6 @@ import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models
 import { DZ23_FISCAL_DOCUMENT_FORMAT } from '../providers/translation/dz23-document.js';
 import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { taxCalculationId, taxInputSha256 } from '../tax-engine/calculation.repository.js';
-import { FISCAL_ENGINE_VERSION } from '../tax-engine/calculation.types.js';
 import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel, returnCalculationDraftSchema } from '../tax-engine/preview.service.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 
@@ -69,9 +68,7 @@ export function calculationSnapshotOf(preview: FiscalPreview, scope: { tenantId:
  *  - `operacao.impostos`: a configuração da regra de operação (C2) para os grupos sem linha de imposto (CST/CSOSN sem ICMS,
  *    PIS/COFINS não tributados);
  *  - `itens[].reforma`: CST e cClassTrib do IBS/CBS que o motor usou (a do item ou, sem ela, a da regra de operação — a
- *    mesma escolha de `tax-engine/reform-extension.ts`; o CST é o prefixo de 3 dígitos da cClassTrib);
- *  - R27: `totais.aPagarCents`, `itens[].totalItemCents`, `tributosExtintos` e `motorCalculo` só aparecem quando o motor os devolve; em
- *    2026 o documento é o mesmo de sempre.
+ *    mesma escolha de `tax-engine/reform-extension.ts`; o CST é o prefixo de 3 dígitos da cClassTrib).
  */
 export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginSnapshot, companyId: string): Record<string, unknown> {
   const { input, result } = preview;
@@ -119,14 +116,10 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
           valorCents: line.amountCents, informativo: line.informative, retido: line.withheld, regra: `${line.ruleId}@v${line.ruleVersion}`,
           ...(line.detail ? { detalhe: dz23TaxLineDetailOf(line.detail) } : {}) })),
         reforma: classification ? { cst: classification.slice(0, 3), cClassTrib: classification } : null,
-        ...(item.payableCents !== undefined ? { totalItemCents: item.payableCents } : {}),
       };
     }),
     totais: { produtosCents: result.totals.productsCents, documentoCents: result.totals.documentCents, retidoCents: result.totals.withheldCents,
-      liquidoEsperadoCents: result.totals.expectedNetCents, impostos: totals,
-      ...(result.totals.payableCents !== undefined ? { aPagarCents: result.totals.payableCents } : {}) },
-    ...(result.endedTaxes ? { tributosExtintos: [...result.endedTaxes] } : {}),
-    ...(result.engineVersion !== FISCAL_ENGINE_VERSION ? { motorCalculo: result.engineVersion } : {}),
+      liquidoEsperadoCents: result.totals.expectedNetCents, impostos: totals },
   };
 }
 
@@ -173,8 +166,7 @@ export function createTaxFiscalDocumentComposer(preview: Pick<FiscalPreviewServi
         previewHash: result.previewHash,
         calculation: calculationSnapshotOf(result, input.scope, input.actorId),
         totals: { documentCents: result.result.totals.documentCents, withheldCents: result.result.totals.withheldCents,
-          expectedNetCents: result.result.totals.expectedNetCents,
-          ...(result.result.totals.payableCents !== undefined ? { payableCents: result.result.totals.payableCents } : {}) },
+          expectedNetCents: result.result.totals.expectedNetCents },
         document: providerDocumentOf(result, input.origin, input.scope.companyId),
         cityIbge: result.input.emitter.cityIbge,
       };

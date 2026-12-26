@@ -219,36 +219,14 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
 /**
  * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor do documento,
  * no dia do fato. Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
- * R27 DIN-1: nota de devolução cancelada volta, no dia em que foi desfeita, pelos eventos contábeis do financeiro (nunca pelo razão).
  */
 async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
   const row = await one(tx, sql`
-    WITH reverted AS (
-      SELECT e.occurred_on, e.payload, e.event_type,
-             (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item) WHERE l.item ->> 'basis' = 'competencia') AS cents
-        FROM public.accounting_events AS e
-       WHERE ${mine('e', query)} AND e.source_domain = 'finance' AND ${onDays('e.occurred_on', query)}
-         AND e.event_type IN ('finance.settlement.reversed', 'finance.settlement.created', 'finance.installment.cancelled')
-    ), moves AS (
-      SELECT f.id AS note_id, f.document_cents AS cents FROM public.fiscal_documents AS f
-       WHERE f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId} AND f.origin_kind = 'devolucao'
-         AND f.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('f.fact_date', query)}
-      UNION ALL
-      SELECT f.id, -r.cents FROM reverted AS r
-        JOIN public.fiscal_documents AS f ON f.id::text = r.payload -> 'refs' ->> 'fiscalDocumentId' AND f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId}
-       WHERE f.origin_kind = 'devolucao' AND f.canonical_status = 'cancelada' AND r.payload -> 'refs' ->> 'origin' = 'devolucao'
-         AND (r.event_type = 'finance.settlement.reversed' OR (r.event_type = 'finance.settlement.created' AND r.payload ->> 'direction' = 'pagar'))
-      UNION ALL
-      SELECT f.id, -r.cents FROM reverted AS r
-        JOIN public.fin_documents AS d ON ${mine('d', query)} AND d.id::text = r.payload -> 'refs' ->> 'documentId' AND d.origin = 'nota_fiscal' AND d.direction = 'pagar'
-        JOIN public.fiscal_documents AS f ON f.id::text = d.origin_ref AND f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId}
-       WHERE f.origin_kind = 'devolucao' AND f.canonical_status = 'cancelada' AND r.event_type = 'finance.installment.cancelled'
-    )
-    SELECT COALESCE(SUM(m.cents), 0)::text AS cents
-      FROM moves AS m
-      JOIN public.fiscal_documents AS n ON n.id = m.note_id AND n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId}
+    SELECT COALESCE(SUM(n.document_cents), 0)::text AS cents
+      FROM public.fiscal_documents AS n
       JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
-     WHERE n.environment <> 'homologacao'
+     WHERE n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId} AND n.origin_kind = 'devolucao' AND n.environment <> 'homologacao'
+       AND n.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('n.fact_date', query)}
        AND (EXISTS (SELECT 1 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
                       AND (s.id::text = lower(o.origin_id)
                         OR s.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id)))

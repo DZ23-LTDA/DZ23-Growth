@@ -235,20 +235,19 @@ describe('devolução parcial pelo acumulado', () => {
  * O motor de verdade
  * ---------------------------------------------------------------------------------------------- */
 
-const CBS_2027 = 'nacional.cbs.referencia-2027';
-/** São Paulo não tem ato sobre a base do ICMS: quem responde é a regra da empresa (R27-B1). */
-const baseDoIcms = (etiqueta: string) => ({ id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: null,
-  match: { operationId: 'base-do-icms:cbs-ibs' }, etiquetas: [etiqueta] });
+const PENDENTE_CBS_2027 = 'nacional.cbs.referencia-2027';
 const ICMS_SP = { id: 'empresa.icms.interna.sp.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: 180_000, match: { ufOrigin: 'SP', ufDestination: 'SP' } };
 
-/** Catálogo de verdade, com a CBS de 2027 que a B1 carregou, e a CBS e o IBS fora da base do ICMS. */
+/** Catálogo em memória com a CBS de 2027 (a B1 carrega a de verdade; o arquivo do repositório não muda aqui). */
 function catalogo2027(troca: (regra: Record<string, unknown> & { id: string }) => Record<string, unknown> = (r) => r): InMemoryTaxRuleRepository {
   const repository = new InMemoryTaxRuleRepository();
   for (const entry of catalogEntries()) {
     const { id, documentFile: _file, ...content } = entry;
-    repository.record(id, troca({ id, ...content }), CATALOG_RECORDED_AT);
+    const source = content.source as Record<string, unknown>;
+    const pronta = id === PENDENTE_CBS_2027 ? { ...content, ratePpm: 104_000, source: { ...source, status: 'oficial' } } : content;
+    repository.record(id, troca({ id, ...pronta }), CATALOG_RECORDED_AT);
   }
-  recordScenarioRules(repository, [ICMS_SP, baseDoIcms('efeito:cbs-ibs-fora-da-base-do-icms')], OWNER);
+  recordScenarioRules(repository, [ICMS_SP], OWNER);
   return repository;
 }
 
@@ -285,7 +284,7 @@ function composta(result: PriceComposition): ComposedAmounts {
 }
 const resumo = (value: ComposedAmounts) => value.lines.map((l) => [l.net.totalCents, l.taxes.cbsCents, l.taxes.ibsUfCents, l.taxes.ibsMunCents, l.payableCents]);
 
-describe('com o motor de verdade (CBS de 2027)', () => {
+describe('com o motor de verdade (CBS de 2027 em memória)', () => {
   const V05 = () => venda([{ itemId: 'a', quantity: '2', unitCents: 50_000, discountCents: 5_000 }], { header: { discountCents: 9_500, freightCents: 3_000 } });
   const V12 = () => venda([
     { itemId: 'A', unitCents: 50_000 },
@@ -342,8 +341,9 @@ describe('com o motor de verdade (CBS de 2027)', () => {
     expect(resumo(value)).toEqual([[100_000, 0, 0, 0, 100_000]]);
   });
 
-  it('regra que falta (a CBS sem fonte) continua recusando com a lacuna do motor', async () => {
-    const repository = catalogo2027((r) => semId(r.id === CBS_2027 ? { ...r, ratePpm: null, source: { ...(r.source as object), status: 'pendente_fonte' } } : r));
+  it('regra que falta (a CBS de 2027 como está hoje no repositório) continua recusando com a lacuna do motor', async () => {
+    const repository = catalogRepository();
+    recordScenarioRules(repository, [ICMS_SP], OWNER);
     await expect(composePrice(venda([{ itemId: 'a', unitCents: 100_000 }]), motor(repository), { mode: 'inclui' }))
       .rejects.toMatchObject({ code: 'TAX_CALCULATION_GAPS', gaps: [expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', taxKind: 'cbs' })] });
   });
@@ -458,9 +458,7 @@ describe('sem efeito no preço: quem decide é a regra vigente na data do fato',
 });
 
 describe('o caminho de hoje não muda: cenários do motor, byte a byte', () => {
-  // R27-B1: cenários com CBS e IBS cobrados têm efeito no preço e ficam no teste logo abaixo.
-  const calculam = loadScenarios().filter((scenario) => scenario.esperado && scenario.esperado.totais.aPagar === undefined);
-  const cobram = loadScenarios().filter((scenario) => scenario.esperado?.totais.aPagar !== undefined);
+  const calculam = loadScenarios().filter((scenario) => scenario.esperado);
   const entrada = (scenario: Scenario): TaxCalculationInput => {
     const id = establishmentOf(scenario.estabelecimento);
     const goods = scenario.entrada.documentType !== 'nfse';
@@ -489,16 +487,6 @@ describe('o caminho de hoje não muda: cenários do motor, byte a byte', () => {
     expect(canonicalJson(await calculateTaxes(input, observeRules(deps(scenario)).dependencies)), 'com as regras lembradas').toBe(antes);
     expect(canonicalJson(await calculateTaxes(input, deps(scenario)))).toBe(antes);
     expect(canonicalJson(input), 'o insumo não é alterado').toBe(insumoAntes);
-  });
-
-  it.each(cobram.map((scenario) => [scenario.id, scenario] as const))('cenário %s: com CBS e IBS cobrados, a composição paga o total do motor e, no modo inclui, o preço combinado', async (_id, scenario) => {
-    const input = entrada(scenario);
-    const { documento, aPagar } = scenario.esperado!.totais;
-    expect(composta(await composePrice(input, deps(scenario), { mode: 'sem' })).payableCents).toBe(aPagar);
-    const inclui = composta(await composePrice(input, deps(scenario), { mode: 'inclui' }));
-    expect(inclui.payableCents).toBe(documento);
-    const nota = await calculateTaxes({ ...input, items: input.items.map((item, index) => ({ ...item, unitCents: inclui.lines[index]!.net.productCents, discountCents: 0 })) }, deps(scenario));
-    expect(Math.abs(nota.totals.payableCents! - documento)).toBeLessThanOrEqual(1);
   });
 
   it('observeRules pergunta cada regra uma vez só e devolve as de CBS e IBS', async () => {

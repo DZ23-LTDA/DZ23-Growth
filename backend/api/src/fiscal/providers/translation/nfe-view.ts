@@ -29,7 +29,6 @@
  *   → alíquota cheia + gRed (pRedAliq, pAliqEfet) do `detalhe`; CST sem linha = só CST e cClassTrib, sem destaque
  *   total.ICMSTot / IBSCBSTot ← soma dos itens; vNF = vProd − vDesc + vST + vFrete + vSeg + vOutro + vIPI (W16-10)
  *   e TEM de ser igual a totais.documentoCents do motor · transp.modFrete ← frete na nota 0 (por conta do emitente), senão 9
- *   R27 (CBS e IBS por fora): vItem e vNFTot ← `payableOf`; pagamento e vTroco fecham no vNFTot; vProd e vNF seguem sem CBS e IBS
  *   pag.detPag ← identificacao.pagamentos (`paymentLines`) · infAdic.infCpl ← informações adicionais + motivo do complemento
  *
  * Recusas (sem fonte no documento — ver "Pendências do tradutor"): ST sem a MVA, CST 30 e outros CST/CSOSN fora da lista,
@@ -47,12 +46,10 @@ import {
   linesOf,
   missing,
   optionalText,
-  changeOf,
   paymentLines,
   quantityDec,
   requireText,
   UF_IBGE,
-  unitPriceDec,
   unsupported,
   usesCsosn,
   type Dz23Address,
@@ -61,7 +58,6 @@ import {
   type Dz23TaxLine,
   type PaymentLine,
 } from './dz23-document.js';
-import { taxOf } from '../../../../../shared/src/fiscal-math.js';
 import { CENQ_PATTERN, cenqCstConflict } from '../../../../../shared/src/ipi-cenq.js';
 import { BACEN_BRAZIL, NFE_FOREIGN_ID_PATTERN, isBacenCountryCode } from '../../../../../shared/src/pais-bacen.js';
 
@@ -146,8 +142,6 @@ export interface NfeItemView {
   unit: string;
   quantityDec: string;
   unitCents: number;
-  /** R27: unitário com casas decimais; vai no lugar do `unitCents`. */
-  unitDec: string | null;
   grossCents: number;
   discountCents: number;
   freightCents: number;
@@ -155,14 +149,11 @@ export interface NfeItemView {
   otherCents: number;
   icms: NfeIcmsView;
   ufDest: NfeUfDestView | null;
-  /** `null` = nota sem o grupo (tributo extinto, R27). */
-  pis: NfePisCofinsView | null;
-  cofins: NfePisCofinsView | null;
+  pis: NfePisCofinsView;
+  cofins: NfePisCofinsView;
   ibsCbs: NfeIbsCbsView | null;
   /** `null` = sem IPI na regra de operação (nem linha, nem CST 51-55). */
   ipi: NfeIpiView | null;
-  /** R27: vItem (NT 2025.002 v1.61, VB01-10), com CBS e IBS. `null` = nota sem CBS nem IBS cobrados. */
-  totalCents: number | null;
 }
 
 export interface NfeAddressView {
@@ -218,12 +209,8 @@ export interface NfeView {
     icmsBaseCents: number; icmsCents: number; fcpCents: number; icmsUfDestCents: number; fcpUfDestCents: number; stBaseCents: number; stCents: number;
     pisCents: number; cofinsCents: number; ipiCents: number; documentCents: number;
     ibsCbs: null | { baseCents: number; ibsUfCents: number; ibsMunCents: number; cbsCents: number };
-    /** R27: vNFTot (NT 2025.002 v1.61, W60-10) = soma dos vItem. `null` = nota sem CBS nem IBS cobrados. */
-    payableCents: number | null;
   };
   payments: PaymentLine[];
-  /** R27: vTroco (YA09). */
-  changeCents: number | null;
   additionalInfo: string | null;
 }
 
@@ -395,31 +382,9 @@ function icmsView(doc: Dz23FiscalDocument, item: Dz23Item, index: number): { icm
   }
   return { icms, ufDest };
 }
-/** R27: o que o emissor declara e muda a nota. Sem declaração, vale o que ele sempre exigiu. */
-export interface NfeEmitterSupport {
-  /** Aceita a NF-e sem os grupos PIS e COFINS depois da extinção (NT 2025.002 v1.61, Q01-20 e S01-20, exceção 2). */
-  semPisCofins?: boolean;
-}
-
-/**
- * R27: a nota vai sem os grupos PIS e COFINS? Só com os dois extintos (LC 214, art. 542). A NFC-e nunca os exigiu (Q01-20 e S01-20
- * são do modelo 55). Na NF-e depende do emissor: enquanto ele não declara, Simples e MEI seguem com o CST da regra de operação, zerado
- * (a norma dispensa o grupo, não o proíbe), e o regime normal recusa, porque não há CST com valor que sirva.
- */
-function withoutPisCofins(doc: Dz23FiscalDocument, support: NfeEmitterSupport): boolean {
-  const ended = doc.tributosExtintos ?? [];
-  if (ended.length === 0) return false;
-  if (!ended.includes('pis') || !ended.includes('cofins')) invalidDocument('tributosExtintos', 'PIS e COFINS acabam juntos. Abra a prévia e emita de novo.');
-  if (doc.modelo === 'nfce' || support.semPisCofins === true) return true;
-  if (usesCsosn(doc.estabelecimento.crt)) return false;
-  return unsupported('tributosExtintos', 'O PIS e a COFINS acabaram, e o emissor ainda não informou que aceita a NF-e sem esses grupos. A nota sai quando ele informar.');
-}
-
-function pisCofinsView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, kind: 'pis' | 'cofins', omitted: boolean): NfePisCofinsView | null {
+function pisCofinsView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, kind: 'pis' | 'cofins'): NfePisCofinsView {
   const field = `itens[${index}].impostos.${kind}`;
   const line = lineOf(item, kind, field);
-  if (line && doc.tributosExtintos) invalidDocument(field, `${kind.toUpperCase()} calculado depois da extinção. Abra a prévia e emita de novo.`);
-  if (omitted) return null;
   if (line) {
     if (line.cst !== '01' && line.cst !== '02') invalidDocument(field, `CST ${String(line.cst)} de ${kind.toUpperCase()} com valor calculado. Abra a prévia de novo.`);
     return { group: 'Aliq', cst: line.cst, baseCents: line.baseCents, ratePpm: line.aliquotaPpm, valueCents: line.valorCents };
@@ -437,25 +402,6 @@ function ibsCbsRate(line: Dz23TaxLine): NfeIbsCbsRateView {
   const reduction = line.detalhe?.reducaoAliquotaPpm;
   if (full === undefined || reduction === undefined) return { ratePpm: line.aliquotaPpm, valueCents: line.valorCents, reduction: null };
   return { ratePpm: full, valueCents: line.valorCents, reduction: { reductionPpm: reduction, effectiveRatePpm: line.aliquotaPpm } };
-}
-
-const REFORM_KINDS = ['cbs', 'ibs_uf', 'ibs_mun'] as const;
-/** CBS e IBS cobrados por fora do preço; em 2026 são só destaque (`informativo`). */
-const chargedLines = (item: Dz23Item): Dz23TaxLine[] => REFORM_KINDS.flatMap((kind) => linesOf(item, kind)).filter((line) => !line.informativo);
-
-/**
- * R27: cada valor cobrado é base × alíquota efetiva. A autoridade aceita R$ 0,01 de diferença (NT 2025.002 v1.61, 1041, 1052 e 1069); o
- * DZ23 só usa esse centavo quando a composição do preço o declarou ou quando a nota copia a parte de uma nota original.
- */
-function assertReformAmounts(doc: Dz23FiscalDocument, item: Dz23Item, index: number): void {
-  const copies = doc.finalidade === 'devolucao' || doc.finalidade === 'complementar';
-  for (const line of chargedLines(item)) {
-    const kind = line.tipo as (typeof REFORM_KINDS)[number];
-    const tolerance = copies || item.ajusteCentavo?.includes(kind) ? 1 : 0;
-    if (Math.abs(line.valorCents - taxOf(line.baseCents, line.aliquotaPpm)) > tolerance) {
-      invalidDocument(`itens[${index}].impostos.${kind}`, 'O valor não é a base vezes a alíquota. Abra a prévia e emita de novo.');
-    }
-  }
 }
 
 function ibsCbsView(item: Dz23Item, index: number): NfeIbsCbsView | null {
@@ -509,8 +455,7 @@ function ipiView(doc: Dz23FiscalDocument, item: Dz23Item, index: number): NfeIpi
   return { group: 'IPITrib', cEnq, cst, baseCents: line.baseCents, ratePpm: line.aliquotaPpm, valueCents: line.valorCents };
 }
 
-function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identity: { codigo: string; unidade: string; gtin: string | null },
-  omitPisCofins: boolean): NfeItemView {
+function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identity: { codigo: string; unidade: string; gtin: string | null }): NfeItemView {
   const ipi = ipiView(doc, item, index);
   if (linesOf(item, 'is').length > 0) {
     unsupported(`itens[${index}].impostos.is`, 'Imposto Seletivo: o CST e a classificação do IS ainda não vêm no documento do DZ23. Fale com o contador.');
@@ -520,7 +465,6 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
   const cfop = item.cfop?.replace(/\D/gu, '') ?? '';
   if (!/^\d{4}$/u.test(cfop)) missing(`itens[${index}].cfop`, 'Falta o CFOP da regra de operação. O contador completa a regra.');
   const { icms, ufDest } = icmsView(doc, item, index);
-  assertReformAmounts(doc, item, index);
   return {
     number: index + 1,
     itemId: item.itemId,
@@ -534,7 +478,6 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
     unit: requireText(identity.unidade, `identificacao.itens[${item.itemId}].unidade`, 'Falta a unidade comercial do produto. Complete o produto.', 6),
     quantityDec: quantityDec(item.quantidade, `itens[${index}].quantidade`),
     unitCents: item.valorUnitarioCents,
-    unitDec: unitPriceDec(item, `itens[${index}].valorUnitarioDec`),
     grossCents: item.valorBrutoCents,
     discountCents: item.descontoCents + item.rateio.descontoCents,
     freightCents: item.rateio.freteCents,
@@ -542,12 +485,10 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
     otherCents: item.rateio.outrasCents,
     icms,
     ufDest,
-    pis: pisCofinsView(doc, item, index, 'pis', omitPisCofins),
-    cofins: pisCofinsView(doc, item, index, 'cofins', omitPisCofins),
-    // O MEI não informa o grupo IBSCBS (NT 2026.005 v1.01, 2.3) desde que a regra dele no catálogo passa a valer; o motor avisa pela versão.
-    ibsCbs: doc.estabelecimento.crt === '4' && doc.motorCalculo ? null : ibsCbsView(item, index),
+    pis: pisCofinsView(doc, item, index, 'pis'),
+    cofins: pisCofinsView(doc, item, index, 'cofins'),
+    ibsCbs: ibsCbsView(item, index),
     ipi,
-    totalCents: null,
   };
 }
 
@@ -614,7 +555,7 @@ function isComplete(address: Dz23Address | null): boolean {
 }
 
 /** Documento do DZ23 → visão normalizada da NF-e/NFC-e. Lança `FiscalTranslationError` (nunca visão incompleta). */
-export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', support: NfeEmitterSupport = {}): NfeView {
+export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce'): NfeView {
   const identification = identificationOf(doc);
   const emitter = identification.emitente;
   const crt = doc.estabelecimento.crt;
@@ -632,8 +573,7 @@ export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', suppor
     : doc.destinatario.tipo === 'exterior' ? '3' : doc.destinatario.uf === doc.estabelecimento.uf ? '1' : '2';
   const indPres: NfeView['indPres'] = finNFe === '2' || finNFe === '3' ? '0'
     : model === 'nfce' || identification.presenca === 'presencial' ? '1' : '9';
-  const omitPisCofins = withoutPisCofins(doc, support);
-  const items = doc.itens.map((item, index) => itemView(doc, item, index, itemIdentity(identification, item.itemId), omitPisCofins));
+  const items = doc.itens.map((item, index) => itemView(doc, item, index, itemIdentity(identification, item.itemId)));
 
   const sum = (pick: (item: NfeItemView) => number) => items.reduce((acc, item) => acc + pick(item), 0);
   const productsCents = sum((item) => item.grossCents);
@@ -648,9 +588,6 @@ export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', suppor
   const documentCents = productsCents - discountCents + freightCents + insuranceCents + otherCents + stCents + ipiCents;
   if (productsCents !== doc.totais.produtosCents) throw totalsMismatch('totais.produtosCents', productsCents, doc.totais.produtosCents);
   if (documentCents !== doc.totais.documentoCents) throw totalsMismatch('totais.documentoCents', documentCents, doc.totais.documentoCents);
-  const payableCents = payableOf(doc, items, documentCents);
-  const paidCents = payableCents ?? documentCents;
-  const changeCents = changeOf(doc, identification, paidCents);
   const withReform = items.filter((item) => item.ibsCbs?.values);
   const notes = [optionalText(identification.informacoesAdicionais), optionalText(doc.motivoComplemento) ? `Complemento: ${doc.motivoComplemento!.trim()}` : undefined]
     .filter((entry): entry is string => entry !== undefined);
@@ -685,7 +622,7 @@ export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', suppor
       icmsBaseCents: sum((item) => item.icms.baseCents ?? 0), icmsCents: sum((item) => item.icms.valueCents ?? 0),
       fcpCents: sum((item) => item.icms.fcp?.valueCents ?? 0), icmsUfDestCents: sum((item) => item.ufDest?.icmsCents ?? 0),
       fcpUfDestCents: sum((item) => item.ufDest?.fcp?.valueCents ?? 0), stBaseCents, stCents,
-      pisCents: sum((item) => item.pis?.valueCents ?? 0), cofinsCents: sum((item) => item.cofins?.valueCents ?? 0), ipiCents, documentCents, payableCents,
+      pisCents: sum((item) => item.pis.valueCents), cofinsCents: sum((item) => item.cofins.valueCents), ipiCents, documentCents,
       // Total do IBS/CBS sempre que algum item tem o grupo (com zeros quando nenhum tem destaque).
       ibsCbs: !items.some((item) => item.ibsCbs) ? null : {
         baseCents: withReform.reduce((acc, item) => acc + item.ibsCbs!.values!.baseCents, 0),
@@ -694,32 +631,9 @@ export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', suppor
         cbsCents: withReform.reduce((acc, item) => acc + item.ibsCbs!.values!.cbs.valueCents, 0),
       },
     },
-    payments: paymentLines(doc, identification, paidCents, changeCents),
-    changeCents,
+    payments: paymentLines(doc, identification, documentCents),
     additionalInfo: notes.length > 0 ? notes.join(' | ').slice(0, 5000) : null,
   };
-}
-
-/**
- * R27: vItem de cada item (VB01-10: produto − desconto + frete + seguro + outras + ST + IPI + CBS + IBS) e vNFTot (W60-10: soma dos
- * vItem). Só na nota que cobra CBS e IBS por fora; Simples na guia única, MEI e 2026 ficam sem os dois. Confere com os totais do motor.
- */
-function payableOf(doc: Dz23FiscalDocument, items: NfeItemView[], documentCents: number): number | null {
-  const expected = doc.totais.aPagarCents;
-  if (!doc.itens.some((item) => chargedLines(item).length > 0)) {
-    if (expected !== undefined && expected !== documentCents) throw totalsMismatch('totais.aPagarCents', documentCents, expected);
-    return null;
-  }
-  let payable = 0;
-  for (const [index, item] of items.entries()) {
-    const source = doc.itens[index]!;
-    item.totalCents = item.grossCents - item.discountCents + item.freightCents + item.insuranceCents + item.otherCents + (item.icms.st?.valueCents ?? 0)
-      + (item.ipi?.group === 'IPITrib' ? item.ipi.valueCents : 0) + chargedLines(source).reduce((acc, line) => acc + line.valorCents, 0);
-    if (source.totalItemCents !== undefined && source.totalItemCents !== item.totalCents) throw totalsMismatch(`itens[${index}].totalItemCents`, item.totalCents, source.totalItemCents);
-    payable += item.totalCents;
-  }
-  if (payable !== (expected ?? documentCents)) throw totalsMismatch('totais.aPagarCents', payable, expected ?? documentCents);
-  return payable;
 }
 
 function totalsMismatch(field: string, computed: number, expected: number): FiscalTranslationError {

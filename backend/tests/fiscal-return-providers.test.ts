@@ -27,10 +27,8 @@ const REF = 'a'.repeat(31) + '1';
 const wrongDigit = (key: string) => `${key.slice(0, 43)}${(Number(key.charAt(43)) + 1) % 10}`;
 
 function withReference(finality: '2' | '4', keys: string[] | null): Record<string, unknown> {
-  const doc = documentoV2('nfe') as { documento: { ide: Record<string, unknown>; pag?: unknown } } & Record<string, unknown>;
+  const doc = documentoV2('nfe') as { documento: { ide: Record<string, unknown> } } & Record<string, unknown>;
   doc.documento.ide = { ...doc.documento.ide, finNFe: finality, ...(keys ? { NFref: keys.map((refNFe) => ({ refNFe })) } : {}) };
-  // Devolução só com tPag 90 e valor zero (MOC 7.0, YA02, 871): o emissor confere, e desde a R27-B2 o simulador também.
-  if (finality === '4') doc.documento.pag = { detPag: [{ indPag: '0', tPag: '90', vPag_cents: 0 }] };
   return doc;
 }
 

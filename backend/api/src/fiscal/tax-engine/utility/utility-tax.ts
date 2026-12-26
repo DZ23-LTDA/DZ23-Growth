@@ -24,17 +24,15 @@
 import { reduceBase, taxOf } from '../../../../../shared/src/fiscal-math.js';
 import { isCalendarDate } from '../../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../../tax-rules/tax-rule.resolver.js';
-import { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE } from '../calculation.repository.js';
-import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, outcomeForRegime, ruleRef, usesReformEngine } from '../ibs-cbs.js';
-import { refuseOnTopInIcmsBase } from '../icms-base.js';
+import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE } from '../calculation.repository.js';
+import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, ruleRef } from '../ibs-cbs.js';
 import { resolveIcmsRate } from '../icms.js';
-import { endedPisCofins, PIS_COFINS_TAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from '../pis-cofins.js';
+import { PIS_COFINS_TAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from '../pis-cofins.js';
 import { CalculationLog, checkCode, line } from '../rule-lookup.js';
 
 import type { FiscalProfileVersion, OperationRule } from '../../profile/fiscal-profile.types.js';
 import type { TaxRule, TaxRuleMatch, TaxRuleQuery } from '../../tax-rules/tax-rule.types.js';
 import type { BoundTaxRuleResolve, FiscalCodeLookup, ItemTaxLine, TaxGap, TaxGapCode } from '../calculation.types.js';
-import type { FiscalEngineVersion } from '../calculation.repository.js';
 import type { IbsCbsItemInput, IbsCbsTaxKind, ReferenceEntry, ReformGap, ReformGapCode, ReformRuleEffect, ReformTaxLine } from '../ibs-cbs.js';
 import type { RuleRef } from '../rule-lookup.js';
 
@@ -101,7 +99,7 @@ export interface UtilityTaxSuccess {
   cfop: string | null;
   rules: RuleRef[];
   warnings: string[];
-  engineVersion: FiscalEngineVersion;
+  engineVersion: typeof FISCAL_ENGINE_VERSION;
   roundingRule: typeof FISCAL_ROUNDING_RULE;
 }
 
@@ -270,18 +268,12 @@ interface PisCofinsPart {
   lines: ItemTaxLine[];
 }
 
-async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDependencies, log: CalculationLog): Promise<{ parts: Map<string, PisCofinsPart>; ended: boolean }> {
+async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDependencies, log: CalculationLog): Promise<Map<string, PisCofinsPart>> {
   const { establishment, operation, factDate, knownAt } = input;
   const out = new Map<string, PisCofinsPart>();
-  const none = () => { for (const item of input.items) out.set(item.itemId, { pis: null, cofins: null, lines: [] }); return { parts: out, ended: false }; };
+  const none = () => { for (const item of input.items) out.set(item.itemId, { pis: null, cofins: null, lines: [] }); return out; };
   const profile = establishment.profile;
   if (!pisCofinsHighlighted(profile)) return none();
-  // LC 214, art. 542: extintos na data do fato, sem grupo e sem exigir CST (mesma regra da NF-e).
-  const ended = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime });
-  if (ended) {
-    ended.forEach((ref) => log.use(ref));
-    return none();
-  }
   const cst = operation.pisCofins.cst;
   if (!cst) {
     log.gap('TAX_SETUP_MISSING', null, 'pis', `A regra de operação "${operation.name}" não diz o CST do PIS/COFINS. O contador completa a regra.`);
@@ -297,7 +289,7 @@ async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDepend
     for (const item of input.items) {
       out.set(item.itemId, { pis: { CST: cst, vBC_cents: 0, pPIS_ppm: 0, vPIS_cents: 0 }, cofins: { CST: cst, vBC_cents: 0, pCOFINS_ppm: 0, vCOFINS_cents: 0 }, lines: [] });
     }
-    return { parts: out, ended: false };
+    return out;
   }
   const match: TaxRuleMatch = { regime: profile.regime, ufOrigin: establishment.uf, operationId: operation.id };
   const rates: Partial<Record<'pis' | 'cofins', { ratePpm: number; ref: RuleRef }>> = {};
@@ -318,7 +310,7 @@ async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDepend
       ],
     });
   }
-  return { parts: out, ended: false };
+  return out;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -374,14 +366,14 @@ interface ResolvedReformRule {
 }
 
 async function calculateIbsCbs(input: UtilityTaxInput, deps: UtilityTaxDependencies, excluded: (itemId: string) => { icms: number; pis: number; cofins: number },
-  log: CalculationLog): Promise<{ parts: Map<string, IbsCbsPart>; rules: RuleRef[]; reformEffect: boolean }> {
+  log: CalculationLog): Promise<{ parts: Map<string, IbsCbsPart>; rules: RuleRef[] }> {
   const { establishment, consumer, operation, factDate, knownAt, model } = input;
   const profile = establishment.profile;
   const parts = new Map<string, IbsCbsPart>();
   const used = new Map<string, RuleRef>();
   if (operation.purpose !== 'normal') {
     log.gap('TAX_CALCULATION_UNSUPPORTED', null, null, `${MODEL_LABEL[model]} de finalidade ${operation.purpose}: o cálculo automático cobre só a nota normal do ciclo.`);
-    return { parts, rules: [], reformEffect: false };
+    return { parts, rules: [] };
   }
   const reformGaps: ReformGap[] = [];
   const code = operation.ibsCbs.cclasstrib;
@@ -407,7 +399,7 @@ async function calculateIbsCbs(input: UtilityTaxInput, deps: UtilityTaxDependenc
     const query: TaxRuleQuery = { taxKind: kind, factDate, knownAt, match: { ...match } };
     if (kind === 'ibs_uf') query.jurisdiction = { uf: consumer.uf };
     if (kind === 'ibs_mun') query.jurisdiction = { uf: consumer.uf, cityIbge: consumer.cityIbge };
-    const outcome = outcomeForRegime(await deps.resolve(query), profile.ibsCbsRegime);
+    const outcome = await deps.resolve(query);
     if (!outcome.ok) {
       failed.push(gapOf(outcome, firstId));
       continue;
@@ -467,7 +459,7 @@ async function calculateIbsCbs(input: UtilityTaxInput, deps: UtilityTaxDependenc
     seen.add(key);
     log.gaps.push(gap);
   }
-  return { parts, rules: [...used.values()], reformEffect: resolved.some((entry) => usesReformEngine(entry.rule)) };
+  return { parts, rules: [...used.values()] };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -502,7 +494,7 @@ export async function calculateUtilityTaxes(input: UtilityTaxInput, dependencies
   if (!operation.validatedBy) warnings.push(`A regra de operação "${operation.name}" ainda não foi validada pelo contador (PEND-31).`);
 
   const icms = await calculateIcms(input, dependencies.resolve, log, warnings);
-  const { parts: pisCofins, ended } = await calculatePisCofins(input, dependencies, log);
+  const pisCofins = await calculatePisCofins(input, dependencies, log);
   const charged = (lines: readonly ItemTaxLine[], kind: string) => lines.filter((entry) => entry.taxKind === kind && !entry.informative)
     .reduce((sum, entry) => sum + entry.amountCents, 0);
   const excluded = (itemId: string) => {
@@ -512,10 +504,6 @@ export async function calculateUtilityTaxes(input: UtilityTaxInput, dependencies
   };
   // Mesmo com o ICMS recusado, o IBS/CBS roda para juntar TODAS as lacunas (o valor não é usado se houver lacuna).
   const reform = await calculateIbsCbs(input, dependencies, excluded, log);
-  for (const item of input.items) {
-    await refuseOnTopInIcmsBase(dependencies.resolve, { itemId: item.itemId, factDate, knownAt: input.knownAt, ufOrigin: input.establishment.uf, ufDestination: input.consumer.uf,
-      lines: [...icms?.get(item.itemId)?.lines ?? [], ...reform.parts.get(item.itemId)?.lines ?? []] }, log);
-  }
   const gaps = [...log.gaps, ...extraGaps];
   if (gaps.length > 0 || !icms) return { ok: false, gaps: gaps.length > 0 ? gaps : [{ code: 'TAX_SETUP_MISSING', itemId: null, taxKind: 'icms', message: 'ICMS não calculado.' }] };
 
@@ -546,7 +534,7 @@ export async function calculateUtilityTaxes(input: UtilityTaxInput, dependencies
     cfop: operation.cfopInternal,
     rules,
     warnings: [...log.warnings, ...warnings],
-    engineVersion: ended || reform.reformEffect || chargedReformCents(items) > 0 ? FISCAL_ENGINE_VERSION_REFORM : FISCAL_ENGINE_VERSION,
+    engineVersion: FISCAL_ENGINE_VERSION,
     roundingRule: FISCAL_ROUNDING_RULE,
   };
 }

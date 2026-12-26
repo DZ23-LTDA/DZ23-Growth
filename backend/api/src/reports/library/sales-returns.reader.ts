@@ -20,11 +20,7 @@ import type { ChannelGrouping } from './sales-channel.aggregates.js';
  * dela). Venda do caixa vai para o canal PDV, mesmo quando a nota saiu do espelho em Vendas. Sem dupla dedução: venda cancelada já está
  * fora do faturamento, então a devolução dela também fica; o estorno do caixa é cancelamento, não devolução.
  *
- * R27 DIN-1: a nota de devolução cancelada é desfeita no financeiro no dia do cancelamento (abatimento estornado, crédito cancelado ou, se já
- * usado em parte, o resto abatido). São linhas do mesmo razão com o sinal contrário: o mês da devolução não muda.
- *
- * Conferência: a mesma soma pelas notas de devolução (`document_cents`) e, nas canceladas, pelos eventos contábeis do que foi desfeito,
- * sem passar pelo razão do financeiro.
+ * Conferência: a mesma soma pelas notas de devolução (`document_cents`), sem passar pelo financeiro.
  */
 
 export interface SalesReturnsQuery {
@@ -56,32 +52,18 @@ function ledgerLines(scope: SalesScope, { from, to }: { from: string; to: string
     SELECT st.source_ref AS note_ref, e.entry_date AS day, -e.amount_cents AS cents
       FROM public.fin_settlements AS st JOIN public.fin_ledger_entries AS e ON e.settlement_id = st.id
       JOIN public.fin_documents AS d ON d.id = e.document_id AND d.tenant_id = e.tenant_id AND d.company_id = e.company_id
-     WHERE st.tenant_id = ${scope.tenantId} AND st.company_id = ${scope.companyId} AND st.source = 'devolucao' AND (d.direction = 'receber' OR d.origin = 'nota_fiscal') AND ${entry}
+     WHERE st.tenant_id = ${scope.tenantId} AND st.company_id = ${scope.companyId} AND st.source = 'devolucao' AND d.direction = 'receber' AND ${entry}
     UNION ALL
     SELECT d.origin_ref, e.entry_date, -e.amount_cents
       FROM public.fin_documents AS d JOIN public.fin_ledger_entries AS e ON e.document_id = d.id
      WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.origin = 'nota_fiscal' AND d.direction = 'pagar' AND e.settlement_id IS NULL AND ${entry}`;
 }
 
-/** Linhas (nota, dia, valor) das próprias notas de devolução, menos o que o cancelamento desfez (evento contábil do financeiro, no dia dele). */
+/** Linhas (nota, dia, valor) das próprias notas de devolução. A nota cancelada continua: cancelar a devolução não desfaz o lançamento. */
 function noteLines(scope: SalesScope, { from, to }: { from: string; to: string }): SQL {
   return sql`SELECT f.id::text AS note_ref, f.fact_date AS day, f.document_cents AS cents FROM public.fiscal_documents AS f
      WHERE f.tenant_key = ${scope.tenantId} AND f.company_key = ${scope.companyId} AND f.origin_kind = 'devolucao' AND f.environment <> 'homologacao'
-       AND f.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND f.fact_date BETWEEN ${from}::date AND ${to}::date
-    UNION ALL
-    SELECT c.id::text, undone.day, -undone.cents
-      FROM (SELECT COALESCE(v.payload #>> '{refs,fiscalDocumentId}', t.origin_ref) AS note_ref, v.occurred_on AS day, (line.item ->> 'amountCents')::bigint AS cents
-              FROM public.accounting_events AS v
-             CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(v.payload -> 'lines') AS line(item)
-              LEFT JOIN public.fin_documents AS t ON v.event_type = 'finance.installment.cancelled' AND t.id = (v.payload #>> '{refs,documentId}')::uuid
-               AND t.tenant_id = v.tenant_id AND t.company_id = v.company_id AND t.origin = 'nota_fiscal' AND t.direction = 'pagar'
-             WHERE v.tenant_id = ${scope.tenantId} AND v.company_id = ${scope.companyId} AND v.source_domain = 'finance' AND v.occurred_on BETWEEN ${from}::date AND ${to}::date
-               AND line.item ->> 'basis' = 'competencia'
-               AND (v.event_type = 'finance.installment.cancelled'
-                 OR (v.payload #>> '{refs,origin}' = 'devolucao' AND (v.event_type = 'finance.settlement.reversed' OR (v.event_type = 'finance.settlement.created' AND v.payload ->> 'direction' = 'pagar'))))
-           ) AS undone
-      JOIN public.fiscal_documents AS c ON c.id::text = undone.note_ref AND c.tenant_key = ${scope.tenantId} AND c.company_key = ${scope.companyId}
-     WHERE c.origin_kind = 'devolucao' AND c.environment <> 'homologacao' AND c.canonical_status = 'cancelada'`;
+       AND f.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND f.fact_date BETWEEN ${from}::date AND ${to}::date`;
 }
 
 /**
