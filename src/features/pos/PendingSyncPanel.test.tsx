@@ -84,6 +84,22 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     expect(screen.queryByRole("list", { name: "Vendas esperando aprovação" })).not.toBeInTheDocument();
   });
 
+  it("SEG-13: com muitas vendas, as duas listas avisam que há mais e chegam até a última", async () => {
+    const user = userEvent.setup();
+    const id = (index: number) => `bbbb0000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    server.offlineSales = Array.from({ length: 201 }, (_, index) => makeOfflineSale({ id: id(index), state: "aceita", conflicts: [], operatorName: `Caixa ${index}`, approval: { state: "pendente", diffCents: 100, decidedAt: null, decidedBy: null, reason: null } }));
+    renderPos(<PendingSyncPanel />);
+    for (const [name, more] of [["Vendas esperando aprovação", "Mostrar mais vendas esperando aprovação"], ["Vendas que chegaram da fila", "Mostrar mais vendas da fila"]] as const) {
+      const list = await screen.findByRole("list", { name });
+      while (list.children.length < 201) {
+        const before = list.children.length;
+        await user.click(screen.getByRole("button", { name: more }));
+        await waitFor(() => expect(list.children.length).toBeGreaterThan(before));
+      }
+      expect(screen.queryByRole("button", { name: more })).not.toBeInTheDocument();
+    }
+  }, 30_000);
+
   it("baixar agora usa a prévia do servidor", async () => {
     const user = userEvent.setup();
     renderPos(<PendingSyncPanel />);

@@ -6,6 +6,7 @@ import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } fr
 import { conversationErasePorts } from '../composition/index.js';
 import { successResponse } from '../core/responses.js';
 import {
+  LEGAL_HOLD_REASONS,
   PrivacyEraseJobs,
   PRIVACY_ERASE_SYSTEM_ACTOR,
   PrivacySubjectsService,
@@ -34,6 +35,10 @@ import type { LinkedPartyAnonymizer, PrivacyContext, PrivacyParty, PrivacySubjec
  *   GET  /api/parties/:id/personal-data                → JSON com os dados pessoais do titular
  *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_RECEIVABLES com título em aberto
  *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_FINANCE com pendência no financeiro
+ *   GET  /api/parties/:id/legal-holds                  → processos ligados à pessoa (R-SEG-19)
+ *   POST /api/parties/:id/legal-holds                  { reason, reference? } → 201; enquanto aberto, o apagamento espera
+ *   POST /api/privacy/legal-holds/:id/release          → encerra o processo e retoma os pedidos que esperavam
+ *   POST /api/privacy/subject-requests/:id/legal-decision { reason } → segue com o apagamento mesmo com o processo aberto
  * Acesso (fragmento `f2-lgpd-titular`): `privacy_requests.create|view|approve`, decidido ANTES do corpo
  * (anonimizar e exportar = approve); exportar, anonimizar e registrar com pessoa exigem ver a pessoa
  * (view em customers/suppliers pelos papéis, "só os seus" pelo dono), reconferido na transação.
@@ -76,12 +81,16 @@ const listQuerySchema = z.object({
   type: z.enum(SUBJECT_REQUEST_TYPES).optional(),
   partyId: z.string().trim().max(100).optional(),
   dueWithinDays: z.coerce.number().int().min(0).max(30).optional(),
+  erasePending: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
 }).strict();
 
 const completeBodySchema = z.object({ response: text(10_000) }).strict();
 const refuseBodySchema = z.object({ reason: text(10_000) }).strict();
+const legalHoldBodySchema = z.object({ reason: z.enum(LEGAL_HOLD_REASONS), reference: text(200).optional() }).strict();
+const legalDecisionBodySchema = z.object({ reason: z.string().trim().min(10).max(1000) }).strict();
+const emptyBodySchema = z.object({}).strict().nullish();
 const anonymizeBodySchema = z.object({ requestId: z.string().trim().min(1).max(100), confirm: z.boolean().optional() }).strict();
 
 function queryObject(request: FastifyRequest): Record<string, unknown> {
@@ -146,8 +155,8 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRIVACY_CONFIRMATION_REQUIRED'], 'Pedido inválido, ou anonimização sem confirm: true');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa');
-const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND'], 'Pessoa ou pedido não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_ERASE_PENDING', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado ou ainda incompleto (falta apagar a memória da Sofia ou um arquivo), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
+const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND', 'PRIVACY_LEGAL_HOLD_NOT_FOUND'], 'Pessoa, pedido ou processo não encontrado (ou de outra empresa)');
+const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_ERASE_PENDING', 'PRIVACY_LEGAL_HOLD', 'PRIVACY_LEGAL_HOLD_RELEASED', 'PRIVACY_REQUEST_NOT_SUSPENDED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
 const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH'], 'O pedido não é de anonimização/eliminação ou é de outra pessoa');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi gravado');
 
@@ -176,7 +185,7 @@ export const openSubjectRequestRouteSchema = {
 export const listSubjectRequestsRouteSchema = {
   tags: ['privacy'], security,
   summary: 'Fila de pedidos do titular, com dias até o prazo e destaque dos que vencem em até 3 dias',
-  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), page, pageSize. Exige privacy_requests.view.',
+  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto; false: só os sem), page, pageSize. Exige privacy_requests.view.',
   response: { 200: ok('{ items, total, page, pageSize } — cada item com daysToDue e dueSoon'), 400: E400, 401: E401, 403: E403 },
 } as const;
 
@@ -208,10 +217,42 @@ export const anonymizePartyRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Anonimiza o titular pelo pedido (irreversível), guardando o mínimo que a lei exige',
   description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. '
-    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Exige privacy_requests.approve e ver a pessoa.',
+    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, motivos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
   body: { type: 'object', properties: { requestId: { type: 'string' }, confirm: { type: 'boolean', description: 'Precisa ser true: não dá para desfazer.' } } },
   response: { 200: ok('{ party, request, erased, retained, retention, cleared }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
+} as const;
+
+export const listLegalHoldsRouteSchema = {
+  tags: ['privacy', 'parties'], security,
+  summary: 'Processos ligados à pessoa, os abertos primeiro',
+  description: 'Enquanto houver processo aberto, o apagamento dos dados da pessoa espera. Exige privacy_requests.approve e ver a pessoa.',
+  params: params('da pessoa'),
+  response: { 200: ok('{ items }'), 401: E401, 403: E403, 404: E404 },
+} as const;
+
+export const openLegalHoldRouteSchema = {
+  tags: ['privacy', 'parties'], security,
+  summary: 'Registra um processo ligado à pessoa: o apagamento dos dados dela espera até o encerramento',
+  params: params('da pessoa'),
+  body: { type: 'object', properties: { reason: { type: 'string', enum: [...LEGAL_HOLD_REASONS] }, reference: { type: 'string', description: 'Número do processo ou outra referência (até 200).' } } },
+  response: { 201: ok('Processo registrado'), 400: E400, 401: E401, 403: E403, 404: E404, 503: E503 },
+} as const;
+
+export const releaseLegalHoldRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Encerra o processo e retoma os apagamentos que ele segurava',
+  params: params('do processo'),
+  response: { 200: ok('{ hold, resumed } — cada pedido retomado, com blockedBy se ainda houver o que resolver'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
+} as const;
+
+export const legalDecisionRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Decide seguir com o apagamento mesmo com processo aberto, com o motivo na trilha',
+  description: 'Vale para os processos registrados até a decisão: um processo novo faz o pedido esperar de novo. Exige privacy_requests.approve e ver a pessoa.',
+  params: params('do pedido'),
+  body: { type: 'object', properties: { reason: { type: 'string', description: 'Motivo da decisão (10 a 1000).' } } },
+  response: { 200: ok('{ request, blockedBy? }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
 } as const;
 
 /** O que sai fora do banco (memória da Sofia e arquivos), com a trilha da app; o erro técnico fica só no registro do servidor. */
@@ -222,7 +263,7 @@ function eraseJobs(app: FastifyInstance, sink: () => AuditSink | undefined): Pri
       if (!target) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(target, workerAuditRequest('privacidade:apagamento'), { ...event, actorKind: 'system', actorId: PRIVACY_ERASE_SYSTEM_ACTOR }, transaction);
     },
-    onError: (error) => app.log.error({ err: error }, 'privacy_erase_unavailable'),
+    onError: (failure) => app.log.error({ ...failure }, 'privacy_erase_unavailable'),
   });
 }
 
@@ -282,6 +323,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
         ...(query.type ? { type: query.type } : {}),
         ...(query.partyId ? { partyId: query.partyId } : {}),
         ...(query.dueWithinDays !== undefined ? { dueWithinDays: query.dueWithinDays } : {}),
+        ...(query.erasePending !== undefined ? { erasePending: query.erasePending } : {}),
       });
       return successResponse(result, request.id);
     });
@@ -317,5 +359,37 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       const body = anonymizeBodySchema.parse(request.body);
       const result = await service.anonymize(context, id, { requestId: body.requestId, ...(body.confirm !== undefined ? { confirm: body.confirm } : {}) });
       return successResponse(result, request.id);
+    });
+
+  app.get('/api/parties/:id/legal-holds', { schema: listLegalHoldsRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:read') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:read');
+      return successResponse({ items: await service.listLegalHolds(context, idParamsSchema.parse(request.params).id) }, request.id);
+    });
+
+  app.post('/api/parties/:id/legal-holds', { schema: openLegalHoldRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      const { id } = idParamsSchema.parse(request.params);
+      const { reason, reference } = legalHoldBodySchema.parse(request.body);
+      return reply.status(201).send(successResponse(await service.openLegalHold(context, id, { reason, ...(reference ? { reference } : {}) }), request.id));
+    });
+
+  app.post('/api/privacy/legal-holds/:id/release', { schema: releaseLegalHoldRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      emptyBodySchema.parse(request.body);
+      return successResponse(await service.releaseLegalHold(context, idParamsSchema.parse(request.params).id), request.id);
+    });
+
+  app.post('/api/privacy/subject-requests/:id/legal-decision', { schema: legalDecisionRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      const { id } = idParamsSchema.parse(request.params);
+      return successResponse(await service.decideSuspended(context, id, legalDecisionBodySchema.parse(request.body).reason), request.id);
     });
 }

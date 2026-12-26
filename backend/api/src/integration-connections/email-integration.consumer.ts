@@ -13,7 +13,7 @@ import type {
   IntegrationConnectionService,
 } from "./integration-connection.service.js";
 import { isPublicIpAddress } from "../security/ip-address-policy.js";
-import { smtpSenderAllowed } from "../email/sender-policy.js";
+import { emailDomain, senderProofRecord, smtpSenderAllowed } from "../email/sender-policy.js";
 import type { TxtResolver } from "../email/domain-check.js";
 
 const RESEND_API_ORIGIN = "https://api.resend.com";
@@ -108,6 +108,8 @@ interface MailTransport {
 export interface SmtpValidationOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Empresa que envia: sem ela, só vale o remetente do mesmo domínio da conta SMTP. */
+  scope?: { tenantId: string; companyId: string };
   resolve?: DnsResolver;
   /** TXT do domínio do remetente, quando a conta SMTP é de outro domínio. Padrão: DNS público. */
   resolveTxt?: TxtResolver;
@@ -115,7 +117,7 @@ export interface SmtpValidationOptions {
 }
 
 export interface EmailIntegrationConsumerOptions
-  extends Omit<SmtpValidationOptions, "signal"> {
+  extends Omit<SmtpValidationOptions, "signal" | "scope"> {
   connections: Pick<
     IntegrationConnectionService,
     "resolveRuntimeCredentialSet" | "recordRuntimeOperation"
@@ -212,7 +214,7 @@ export class EmailIntegrationConsumer {
       if (!runtime) throw connectionRequired("smtp");
       const credentials = parseSmtpCredentials(runtime.credentials);
       const message = parseMessage(input);
-      const transport = await createPinnedSmtpTransport(credentials, this.options);
+      const transport = await createPinnedSmtpTransport(credentials, { ...this.options, scope: context });
       const result = await runSmtpOperation(transport, undefined, () =>
         transport.sendMail({
           from: formatSender(credentials),
@@ -349,10 +351,13 @@ async function createPinnedSmtpTransport(
   options: SmtpValidationOptions,
 ): Promise<MailTransport> {
   // Vale ao conectar e em todo envio; a empresa não manda e-mail em nome do domínio de outra.
-  if (!await smtpSenderAllowed({ username: credentials.username, fromEmail: credentials.fromEmail, resolveTxt: options.resolveTxt })) {
+  const { username, fromEmail } = credentials;
+  if (!await smtpSenderAllowed({ username, fromEmail, scope: options.scope, resolveTxt: options.resolveTxt })) {
+    const proof = options.scope && senderProofRecord({ ...options.scope, domain: emailDomain(fromEmail) ?? "" });
     throw new IntegrationConnectionError(
       "SMTP_SENDER_DOMAIN_NOT_VERIFIED",
-      "Sender domain must be the SMTP account domain or a domain with valid SPF and DMARC.",
+      "O remetente precisa ser do mesmo domínio da conta SMTP, ou de um domínio seu com SPF e DMARC válidos"
+        + (proof ? ` e o registro TXT ${proof.name} com o valor ${proof.value}.` : "."),
       400,
     );
   }

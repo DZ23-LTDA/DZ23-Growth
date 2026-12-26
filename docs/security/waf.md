@@ -1,6 +1,7 @@
 # Proteção na entrada (WAF)
 
-Como ligar e como verificar a camada de proteção na frente do servidor. A configuração fica na conta do provedor de DNS.
+Como ligar e como verificar a camada de proteção na frente do servidor. A configuração fica na conta do provedor de DNS, fora do código:
+só considere a proteção ligada depois que o verificador (em "Conferir") passar.
 
 O servidor já limita o uso por pessoa e por endereço em todas as rotas, com limite menor nas públicas. O WAF é a camada
 da frente: barra pedido malicioso e excesso antes de chegar ao servidor.

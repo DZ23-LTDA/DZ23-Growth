@@ -111,6 +111,8 @@ export function canStartCheckout(
 const TRIAL_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   BILLING_TRIAL_NOT_AVAILABLE:
     "O teste grátis não está disponível para estes dados. Você pode contratar agora, sem teste, ou falar com o suporte: contato@dz23.com.br.",
+  BILLING_TRIAL_LIMIT_REACHED:
+    "Já houve muitos testes grátis deste domínio de e-mail ou desta rede. Você pode contratar agora, sem teste, ou pedir a liberação ao suporte: contato@dz23.com.br.",
   BILLING_TRIAL_CODE_INVALID: "Código incorreto ou vencido. Confira o e-mail ou peça outro código.",
   BILLING_TRIAL_DOCUMENT_INVALID: "Confira o CNPJ ou CPF informado.",
   BILLING_TRIAL_VERIFICATION_REQUIRED: "Para o teste grátis, informe o CNPJ ou CPF e o código que enviamos ao seu e-mail.",

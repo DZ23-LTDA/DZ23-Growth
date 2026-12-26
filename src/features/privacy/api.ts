@@ -79,6 +79,32 @@ export interface SubjectRequest {
   dueSoon: boolean;
   /** SEG-13: o cadastro já foi limpo, mas falta a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
+  /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele acabar ou alguém decidir seguir. */
+  legalHold?: { since: string; reasons: LegalHoldReason[]; notice: string };
+}
+
+export const LEGAL_HOLD_LABELS = {
+  processo_judicial: "Processo na Justiça",
+  processo_administrativo: "Processo administrativo",
+  fiscalizacao: "Fiscalização",
+  parcelamento_fiscal: "Parcelamento de impostos",
+  outro: "Outro motivo",
+} as const;
+export type LegalHoldReason = keyof typeof LEGAL_HOLD_LABELS;
+
+export interface LegalHold {
+  id: string;
+  partyId: string | null;
+  reason: LegalHoldReason;
+  reference: string | null;
+  createdAt: string;
+  releasedAt: string | null;
+}
+
+/** Pedido que estava aguardando, depois da tentativa de seguir; `blockedBy` diz o que ainda impede. */
+export interface ResumedRequest {
+  request: SubjectRequest;
+  blockedBy?: string;
 }
 
 export interface SubjectRequestListParams {
@@ -86,6 +112,8 @@ export interface SubjectRequestListParams {
   type?: SubjectRequestType;
   partyId?: string;
   dueWithinDays?: number;
+  /** Só os com (true) ou só os sem (false) apagamento incompleto. */
+  erasePending?: boolean;
   page: number;
   pageSize: number;
 }
@@ -107,7 +135,7 @@ export interface OpenSubjectRequestInput {
 }
 
 export interface AnonymizationResult {
-  party: { id: string; name: string; anonymizedAt: string; retentionUntil: string | null };
+  party: { id: string; name: string; anonymizedAt: string | null; retentionUntil: string | null };
   request?: SubjectRequest;
   erased: string[];
   retained: string[];
@@ -128,6 +156,7 @@ export async function listSubjectRequests(params: SubjectRequestListParams): Pro
   if (params.type) query.type = params.type;
   if (params.partyId) query.partyId = params.partyId;
   if (params.dueWithinDays !== undefined) query.dueWithinDays = params.dueWithinDays;
+  if (params.erasePending !== undefined) query.erasePending = String(params.erasePending);
   query.page = params.page;
   query.pageSize = params.pageSize;
   const data = unwrap<SubjectRequestListResult>(await api.get(BASE, { query, skipGlobalErrorHandler: true }));
@@ -166,12 +195,32 @@ export async function anonymizeParty(partyId: string, requestId: string): Promis
   );
 }
 
+export async function listLegalHolds(partyId: string): Promise<LegalHold[]> {
+  const data = unwrap<{ items: LegalHold[] }>(await api.get(`/api/parties/${enc(partyId)}/legal-holds`, { skipGlobalErrorHandler: true }));
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function openLegalHold(partyId: string, input: { reason: LegalHoldReason; reference?: string }): Promise<LegalHold> {
+  const reference = input.reference?.trim();
+  return unwrap<LegalHold>(await api.post(`/api/parties/${enc(partyId)}/legal-holds`, { reason: input.reason, ...(reference ? { reference } : {}) }, { skipGlobalErrorHandler: true }));
+}
+
+export async function releaseLegalHold(id: string): Promise<{ hold: LegalHold; resumed: ResumedRequest[] }> {
+  return unwrap(await api.post(`/api/privacy/legal-holds/${enc(id)}/release`, {}, { skipGlobalErrorHandler: true }));
+}
+
+/** Segue com o apagamento mesmo com o processo aberto; o motivo fica no histórico. */
+export async function decideLegalHold(requestId: string, reason: string): Promise<ResumedRequest> {
+  return unwrap(await api.post(`${BASE}/${enc(requestId)}/legal-decision`, { reason: reason.trim() }, { skipGlobalErrorHandler: true }));
+}
+
 export function isOpenRequest(request: Pick<SubjectRequest, "status">): boolean {
   return request.status === "aberto" || request.status === "em_andamento";
 }
 
-/** Situação como a tela mostra: o apagamento que ficou pela metade aparece como "Incompleto". */
-export function statusLabel(request: Pick<SubjectRequest, "status" | "erasePending">): string {
+/** Situação como a tela mostra: à espera de um processo, "Aguardando"; apagamento pela metade, "Incompleto". */
+export function statusLabel(request: Pick<SubjectRequest, "status" | "erasePending" | "legalHold">): string {
+  if (request.legalHold) return "Aguardando";
   return request.erasePending ? "Incompleto" : STATUS_LABELS[request.status];
 }
 

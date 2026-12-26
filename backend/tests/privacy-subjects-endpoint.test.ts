@@ -198,6 +198,21 @@ describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', (
     expect((await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: REQUESTS })).statusCode).toBe(403);
   });
 
+  it('SEG-13: apagamentos incompletos: o filtro conta todos, não só os da primeira página, e respeita "só os seus"', async () => {
+    const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
+    for (let index = 0; index < 3; index += 1) await openRequest(fixture, { type: 'acesso', partyId: undefined });
+    const pending = [body(await openRequest(fixture)).data.id, body(await openRequest(fixture)).data.id];
+    for (const row of fixture.store.memory.requests) if (pending.includes(row.request.id)) row.request = { ...row.request, status: 'em_andamento', erasePending: true };
+    const list = async (query: string, actor = 'atendente-1') => body(await sendAs(fixture.app, actor, { method: 'GET', url: `${REQUESTS}?${query}` })).data;
+    const first = await list('erasePending=true&page=1&pageSize=1');
+    expect([first.items.length, first.total]).toEqual([1, 2]);
+    expect(pending).toContain(first.items[0].id);
+    expect((await list('erasePending=false')).total).toBe(3);
+    expect((await list('erasePending=true', 'vendedor-1')).total).toBe(0);
+    expect((await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `${REQUESTS}?erasePending=sim` })).statusCode).toBe(400);
+  });
+
   it('"só os seus" em privacy_requests: lista só os pedidos que a pessoa registrou', async () => {
     const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
     const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
@@ -359,11 +374,62 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
   });
 });
 
+describe('R-SEG-19: apagamento à espera de um processo', () => {
+  const holds = (id: string) => `/api/parties/${id}/legal-holds`;
+
+  it('com processo aberto o pedido fica aguardando; encerrado o processo, o apagamento sai na hora', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const opened = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'processo_judicial', reference: 'autos 1' } });
+    expect(opened.statusCode).toBe(201);
+    const waiting = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(waiting.statusCode).toBe(200);
+    expect(body(waiting).data).toMatchObject({ party: { name: 'Maria Titular Souza', anonymizedAt: null }, request: { status: 'em_andamento', legalHold: { reasons: ['processo_judicial'], notice: expect.stringContaining(request.protocol) } } });
+    const complete = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/complete`, payload: { response: 'Dados apagados.' } });
+    expect([complete.statusCode, errorCode(complete.body)]).toEqual([409, 'PRIVACY_LEGAL_HOLD']);
+    const released = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/privacy/legal-holds/${body(opened).data.id}/release` });
+    expect(body(released).data).toMatchObject({ hold: { releasedBy: 'dono-1' }, resumed: [{ request: { id: request.id, status: 'concluido' } }] });
+    expect(body(released).data.resumed[0].request.legalHold).toBeUndefined();
+    expect(body(await sendAs(fixture.app, 'dono-1', { method: 'GET', url: holds(fixture.maria.id) })).data.items).toMatchObject([{ reason: 'processo_judicial', releasedBy: 'dono-1' }]);
+    expect(['privacy.legal_hold.open', 'privacy.subject.hold_started', 'privacy.legal_hold.release', 'privacy.subject.hold_ended'].map((action) => auditOf(fixture, action).length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it('seguir mesmo com o processo exige motivo, que fica na trilha; sem espera, recusa', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const decide = (reason: string) => sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason } });
+    const early = await decide('O advogado liberou o apagamento');
+    expect([early.statusCode, errorCode(early.body)]).toEqual([409, 'PRIVACY_REQUEST_NOT_SUSPENDED']);
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'fiscalizacao' } });
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect((await decide('curto')).statusCode).toBe(400);
+    expect(body(await decide('O advogado liberou o apagamento')).data).toMatchObject({ request: { status: 'concluido' } });
+    expect(JSON.stringify(auditOf(fixture, 'privacy.subject.hold_decision'))).toContain('O advogado liberou o apagamento');
+  });
+
+  it('só quem aprova pedidos e vê a pessoa registra, encerra ou decide', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const hold = body(await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'outro' } })).data;
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    for (const actor of ['atendente-1', 'vendedor-1', 'contador-1']) {
+      const answers = [
+        await sendAs(fixture.app, actor, { method: 'GET', url: holds(fixture.maria.id) }),
+        await sendAs(fixture.app, actor, { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'outro' } }),
+        await sendAs(fixture.app, actor, { method: 'POST', url: `/api/privacy/legal-holds/${hold.id}/release` }),
+        await sendAs(fixture.app, actor, { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason: 'O advogado liberou o apagamento' } }),
+      ];
+      expect(answers.map((answer) => answer.statusCode), actor).toEqual([403, 403, 403, 403]);
+    }
+    expect(body(await sendAs(fixture.app, 'dono-1', { method: 'GET', url: REQUESTS })).data.items).toMatchObject([{ id: request.id, legalHold: { reasons: ['outro'] } }]);
+  });
+});
+
 describe('F2-H3: fragmento do inventário', () => {
   it('cada rota registrada tem decisão no fragmento f2-lgpd-titular, com privacy_requests', async () => {
     const fixture = await buildFixture();
     const registered = fixture.app.routePolicyInventory
-      .filter((route) => route.path.startsWith('/api/privacy/subject-requests') || /\/api\/parties\/:id\/(personal-data|anonymize)$/u.test(route.path))
+      .filter((route) => /^\/api\/privacy\/(subject-requests|legal-holds)/u.test(route.path) || /\/api\/parties\/:id\/(personal-data|anonymize|legal-holds)$/u.test(route.path))
       .map((route) => `${route.method} ${route.path}`)
       .filter((route) => !route.startsWith('HEAD '));
     expect(new Set(registered)).toEqual(new Set(Object.keys(lgpdTitularRouteAccess.routes)));

@@ -42,7 +42,8 @@ export async function handleAuthenticatedSofiaMessage(
   const contextAccess = sofiaChatContextAccess(request.actor?.id ?? '', actorAccess);
 
   const body = authenticatedSofiaMessageSchema.parse(request.body);
-  // F0-G2 item 2 (DEC-65): o chat web grava no inbox e responde pela Sofia: exige licença
+  // SEG-13: esta conversa é só de quem a escreveu: não vai para a caixa de entrada nem para as conversas da empresa.
+  // F0-G2 item 2 (DEC-65): o chat web responde pela Sofia: exige licença
   // válida da empresa, antes de gravar qualquer coisa. Sem empresa no contexto, recusa.
   const licenseCompanyId = request.membershipContext.companyId ?? request.membershipContext.allowedCompanyIds[0];
   if (!licenseCompanyId) throw new PlanLicenseRequiredError();
@@ -66,7 +67,6 @@ export async function handleAuthenticatedSofiaMessage(
     rawPayload: sanitizeBody(body),
   });
   event.resolvedRoute = authenticatedRouteForRequest(request, provider, channelKey);
-  await ingestSofiaEventIntoCanonicalInbox(app, event, provider);
 
   return successResponse(await processEvent(app, event, {}, { contextAccess: async () => contextAccess }), request.id);
 }
@@ -380,7 +380,7 @@ export function normalizeEvolutionDeliveryStatus(
 async function ingestSofiaEventIntoCanonicalInbox(
   app: FastifyInstance,
   event: SofiaChannelInboundEvent,
-  channel: 'evolution' | 'web_chat',
+  channel: 'evolution',
 ): Promise<void> {
   const route = event.resolvedRoute;
   if (!route?.companyId) return;

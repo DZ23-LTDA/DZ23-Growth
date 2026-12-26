@@ -122,6 +122,8 @@ export interface SaleV2ActorContext {
   foreignShift: 'not_found' | 'forbidden';
   /** SEG-13: `sales.approve`: pode dar desconto acima do limite da empresa. Ausente → não pode. */
   canApproveDiscount?: boolean;
+  /** SEG-13: `sales.approve` da empresa inteira: decide a venda sem internet de outra pessoa. Ausente → não pode. */
+  canApproveCompanySales?: boolean;
   /**
    * FIX-F5-O4 (B2): OBRIGATÓRIO. A trilha da venda na MESMA transação; `null` só quando quem chama grava a sua própria trilha
    * (a rota antiga do PDV: registro do caixa `pos-audit`). Ausente → a venda é recusada antes de gravar (falha fechada).

@@ -115,6 +115,25 @@ export async function conversationById(tx: DatabaseTransaction, scope: SubjectSc
   return { conversationIds, recordIds, phones: new Set(), doubtful: 0 };
 }
 
+/** De quem são estas conversas: os cadastros com o número de quem escreveu ou ligados à conversa (na dúvida, todos eles). */
+export async function partiesOfConversations(tx: DatabaseTransaction, scope: SubjectScope, targets: ConversationTargets): Promise<string[]> {
+  const contacts = rowsOf(await tx.execute(sql`
+    SELECT i.external_id, i.phone, NULL AS customer, NULL AS client FROM public.inbox_conversations AS c
+      JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
+     WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id::text IN ${inList(targets.conversationIds)}
+    UNION ALL
+    SELECT w.data ->> 'contactWaId', NULL, w.data ->> 'customerId', w.data ->> 'clientId' FROM public.workspace_records AS w
+     WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.id::text IN ${inList(targets.recordIds)}`));
+  const phones = new Set(contacts.flatMap((row) => [channelPhone(row.external_id, row.phone), normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null)]).filter((phone) => phone !== null));
+  const linked = contacts.flatMap((row) => [row.customer, row.client]).filter((id): id is string => typeof id === 'string' && id !== '');
+  const tails = [...new Set([...phones].map((phone) => phone.slice(-8)))];
+  const parties = tails.length === 0 ? [] : rowsOf(await tx.execute(sql`
+    SELECT DISTINCT p.id::text AS id FROM public.parties AS p LEFT JOIN public.party_contacts AS t ON t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id AND t.deleted_at IS NULL
+     WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL
+       AND (${lastDigits(sql`COALESCE(p.phone, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(p.mobile, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(t.phone, '')`)} IN ${inList(tails)})`)).map((row) => String(row.id));
+  return [...new Set([...linked, ...parties])];
+}
+
 export async function eraseConversations(
   tx: DatabaseTransaction,
   jobs: PrivacyEraseJobs,
@@ -155,10 +174,11 @@ export async function eraseConversations(
   // 2. Registros da Sofia: pelo número da pessoa ou pela mensagem.
   const tails = inList([...new Set([...targets.phones].map((phone) => phone.slice(-8)))]);
   let withoutCompany = 0;
+  // Sem trava aqui: as mudanças abaixo travam as linhas desta empresa, e a linha sem empresa, que não muda, não segura o pedido.
   const sofiaRows = async (table: SQL, contact: SQL): Promise<string[]> => rowsOf(await tx.execute(sql`
     SELECT id::text AS id, ${contact} AS contact, message_id, company_id IS NULL AS loose FROM ${table}
      WHERE tenant_id::text = ${scope.tenantId} AND (company_id IS NULL OR company_id::text = ${scope.companyId})
-       AND (message_id IN ${inList([...messageIds])} OR ${lastDigits(sql`COALESCE(${contact}, '')`)} IN ${tails}) FOR UPDATE`))
+       AND (message_id IN ${inList([...messageIds])} OR ${lastDigits(sql`COALESCE(${contact}, '')`)} IN ${tails})`))
     .filter((row) => {
       if (kept.has(String(row.message_id))) return false;
       const phone = channelPhone(row.contact);

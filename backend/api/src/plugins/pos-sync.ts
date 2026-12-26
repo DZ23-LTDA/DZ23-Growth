@@ -9,7 +9,7 @@ import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../pos/pos-sal
 import { POS_PAYMENT_METHODS, SaleV2Service, legacyPosSaleOf } from '../pos/sales-v2/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
-import { canApproveSales } from '../sales/sales-access.js';
+import { canApproveCompanySales, canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { licenseLostAtOf } from './license-gate.js';
@@ -209,6 +209,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       ownerOnly: decided.gate.companyWide ? false : ownOnly(session.actorId, decided.access, decided.gate.actions),
       foreignShift: 'not_found',
       canApproveDiscount: canApproveSales(session.actorId, decided.access),
+      canApproveCompanySales: canApproveCompanySales(session.actorId, decided.access),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction);
@@ -288,7 +289,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.get('/api/pos/v2/offline-sales', {
-    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, approval? (pendente | aprovada | contestada), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
+    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, approval? (pendente | aprovada | contestada), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu; com approval, quem aprova as vendas da empresa inteira vê as de todos os turnos. Exige caixa: ver.', read, false),
     preValidation: accessFirst(view),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});

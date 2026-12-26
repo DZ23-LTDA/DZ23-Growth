@@ -176,12 +176,26 @@ export function useUpdatePosSettings() {
 
 export function useOfflineSales(enabled = true) {
   const companyId = usePosCompanyId();
-  return useQuery({ queryKey: posKeys.offlineSales(companyId), queryFn: listOfflineSales, enabled, retry: false });
+  return useInfiniteQuery({
+    queryKey: posKeys.offlineSales(companyId),
+    queryFn: ({ pageParam }) => listOfflineSales(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled,
+    retry: false,
+  });
 }
 
 export function useOfflineApprovals(enabled: boolean) {
   const companyId = usePosCompanyId();
-  return useQuery({ queryKey: posKeys.offlineApprovals(companyId), queryFn: listOfflineApprovals, enabled, retry: false });
+  return useInfiniteQuery({
+    queryKey: posKeys.offlineApprovals(companyId),
+    queryFn: ({ pageParam }) => listOfflineApprovals(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled,
+    retry: false,
+  });
 }
 
 export function useOfflineResolvePreview(offlineSaleId: string | null, nonce: number) {

@@ -510,15 +510,27 @@ export async function updatePosSettings(input: PosSettingsInput): Promise<{ sett
 
 /* Pendências da venda offline */
 
-export async function listOfflineSales(): Promise<OfflineSaleView[]> {
-  const data = await call<{ items?: OfflineSaleView[] }>(() => api.get("/api/pos/v2/offline-sales", { query: { limit: 100 }, ...quiet }));
-  return Array.isArray(data?.items) ? data.items : [];
+export interface OfflineSalesPage {
+  items: OfflineSaleView[];
+  /** Há mais vendas depois desta página (null: acabou). */
+  nextCursor: string | null;
+}
+
+const OFFLINE_SALES_PAGE = 100;
+
+async function offlineSalesPage(filter: { approval?: "pendente" }, cursor: string | null): Promise<OfflineSalesPage> {
+  const query = { ...filter, limit: OFFLINE_SALES_PAGE, ...(cursor ? { cursor } : {}) };
+  const data = await call<{ items?: OfflineSaleView[]; nextCursor?: string | null }>(() => api.get("/api/pos/v2/offline-sales", { query, ...quiet }));
+  return { items: Array.isArray(data?.items) ? data.items : [], nextCursor: typeof data?.nextCursor === "string" && data.nextCursor ? data.nextCursor : null };
+}
+
+export async function listOfflineSales(cursor: string | null = null): Promise<OfflineSalesPage> {
+  return offlineSalesPage({}, cursor);
 }
 
 /** Vendas abaixo da alçada à espera de aprovação (só para quem pode aprovar vendas). */
-export async function listOfflineApprovals(): Promise<OfflineSaleView[]> {
-  const data = await call<{ items?: OfflineSaleView[] }>(() => api.get("/api/pos/v2/offline-sales", { query: { approval: "pendente", limit: 200 }, ...quiet }));
-  return Array.isArray(data?.items) ? data.items : [];
+export async function listOfflineApprovals(cursor: string | null = null): Promise<OfflineSalesPage> {
+  return offlineSalesPage({ approval: "pendente" }, cursor);
 }
 
 export async function approveOfflineSale(id: string): Promise<OfflineSaleView> {

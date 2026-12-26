@@ -54,14 +54,28 @@ describe("pedidos sobre a verificação em duas etapas", () => {
     await actor.click(await screen.findByRole("button", { name: "Recusar" }));
     const dialog = within(await screen.findByRole("dialog"));
     const confirm = dialog.getByRole("button", { name: "Recusar pedido" });
-    expect(dialog.queryByRole("radio")).not.toBeInTheDocument();
+    await actor.click(dialog.getByRole("radio", { name: /não é a pessoa da conta/u }));
     await actor.type(dialog.getByLabelText("Motivo"), "curto");
     expect(confirm).toBeDisabled();
     await actor.type(dialog.getByLabelText("Motivo"), " mas agora completo");
     repo.listSecondFactorRequests.mockResolvedValue([]);
     await actor.click(confirm);
-    await waitFor(() => expect(repo.resolveSecondFactorRequest).toHaveBeenCalledWith("pedido-1", { decision: "refuse", reason: "curto mas agora completo" }));
+    await waitFor(() => expect(repo.resolveSecondFactorRequest).toHaveBeenCalledWith("pedido-1", {
+      decision: "refuse", reason: "curto mas agora completo", refusal: "not_recognized",
+    }));
     await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it("diz como a pessoa pediu, quando as empresas não puderam ser lidas e quando há mais pedidos", async () => {
+    repo.listSecondFactorRequests.mockResolvedValue(Array.from({ length: 50 }, (_, index) => ({
+      ...request, id: `pedido-${index}`, companies: index === 0 ? null : [], origin: (["google", "password_reset", "login"] as const)[index % 3],
+    })));
+    show();
+    expect(await screen.findByText("Empresa: não foi possível consultar agora")).toBeInTheDocument();
+    expect(screen.getAllByText(/pediu com a conta Google/u)).toHaveLength(17);
+    expect(screen.getAllByText(/pediu pelo link do e-mail/u)).toHaveLength(17);
+    expect(screen.getAllByText(/pediu só com a senha/u)).toHaveLength(16);
+    expect(screen.getByText(/50 pedidos mais antigos/u)).toBeInTheDocument();
   });
 
   it("diz por que o servidor não aceitou a decisão", async () => {
@@ -73,6 +87,8 @@ describe("pedidos sobre a verificação em duas etapas", () => {
     await actor.click(await screen.findByRole("button", { name: "Recusar" }));
     const dialog = within(await screen.findByRole("dialog"));
     await actor.type(dialog.getByLabelText("Motivo"), "Pedido da minha própria conta");
+    expect(dialog.getByRole("button", { name: "Recusar pedido" })).toBeDisabled();
+    await actor.click(dialog.getByRole("radio", { name: /Não consegui conferir/u }));
     await actor.click(dialog.getByRole("button", { name: "Recusar pedido" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Outra pessoa da administração")));
   });

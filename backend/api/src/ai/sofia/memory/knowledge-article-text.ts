@@ -16,6 +16,11 @@ export function knowledgeArticleText(article: WorkspaceRecordData): string {
   ].join('\n'));
 }
 
+/** A edição mexeu no que a Sofia lê ou em quem pode ler (a publicação)? Só então o treino antigo deixa de valer. */
+export function knowledgeArticleChanged(before: WorkspaceRecordData, after: WorkspaceRecordData): boolean {
+  return before.status !== after.status || knowledgeArticleText(before) !== knowledgeArticleText(after);
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }

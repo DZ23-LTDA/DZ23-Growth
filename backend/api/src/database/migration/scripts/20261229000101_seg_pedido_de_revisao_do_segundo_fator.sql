@@ -2,8 +2,11 @@
 -- dz23_migrator. Não apaga nem altera dado.
 --
 -- public.auth_second_factor_requests: um pedido aberto por pessoa. O pedido não libera nada; a administração master recusa ou libera, com
---   motivo escrito, e ao liberar diz como conferiu quem pediu. A própria pessoa só cancela. A tabela é o histórico das decisões.
+--   motivo escrito, e ao liberar diz como conferiu quem pediu. A própria pessoa só cancela. A tabela é o histórico das decisões: origem,
+--   dono e data do pedido não mudam depois de gravados (privilégio por coluna).
+--   refusal, só na recusa: not_confirmed = não deu para conferir quem pediu; not_recognized = quem pediu não é a pessoa da conta.
 -- public.auth_session_audit_events: a política de gravação passa a aceitar credential_removed e second_factor_request.
+--   O painel da administração master passa a ler só as linhas internas da conferência das próprias contas (EMAIL_PROOF_*).
 -- public.developer_api_keys: a pessoa passa a ler, pela própria conta, as chaves que criou (a recuperação da conta as suspende em todas
 --   as empresas). Só leitura: suspender continua no escopo de cada empresa.
 --
@@ -32,9 +35,10 @@ CREATE TABLE public.auth_second_factor_requests (
     resolved_by text,
     reason text,
     identity_check text,
+    refusal text,
     CONSTRAINT auth_second_factor_requests_pkey PRIMARY KEY (id),
     CONSTRAINT auth_second_factor_requests_user_id_fkey FOREIGN KEY (user_id) REFERENCES dz23_api.users(id) ON DELETE CASCADE,
-    CONSTRAINT auth_second_factor_requests_origin_check CHECK (origin IN ('login', 'password_reset')),
+    CONSTRAINT auth_second_factor_requests_origin_check CHECK (origin IN ('login', 'google', 'password_reset')),
     CONSTRAINT auth_second_factor_requests_status_check CHECK (status IN ('open', 'released', 'refused', 'cancelled')),
     CONSTRAINT auth_second_factor_requests_resolution_check
       CHECK ((status = 'open') = (resolved_at IS NULL) AND (status = 'open') = (resolved_by IS NULL)),
@@ -43,7 +47,9 @@ CREATE TABLE public.auth_second_factor_requests (
              AND (reason IS NULL OR (pg_catalog.char_length(reason) BETWEEN 10 AND 500 AND resolved_by <> user_id::text))),
     CONSTRAINT auth_second_factor_requests_identity_check
       CHECK ((status = 'released') = (identity_check IS NOT NULL)
-             AND (identity_check IS NULL OR identity_check IN ('phone_call', 'video_call', 'in_person')))
+             AND (identity_check IS NULL OR identity_check IN ('phone_call', 'video_call', 'in_person'))),
+    CONSTRAINT auth_second_factor_requests_refusal_check
+      CHECK ((status = 'refused') = (refusal IS NOT NULL) AND (refusal IS NULL OR refusal IN ('not_confirmed', 'not_recognized')))
 );
 
 CREATE UNIQUE INDEX uq_auth_second_factor_requests_open
@@ -69,10 +75,16 @@ CREATE POLICY auth_second_factor_requests_migrator ON public.auth_second_factor_
 
 REVOKE ALL ON TABLE public.auth_second_factor_requests FROM PUBLIC;
 REVOKE ALL ON TABLE public.auth_second_factor_requests FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_second_factor_requests TO dz23_app;
+GRANT SELECT ON TABLE public.auth_second_factor_requests TO dz23_app;
+GRANT INSERT (id, user_id, origin, status) ON TABLE public.auth_second_factor_requests TO dz23_app;
+GRANT UPDATE (status, resolved_at, resolved_by, reason, identity_check, refusal) ON TABLE public.auth_second_factor_requests TO dz23_app;
 
 DROP POLICY auth_session_audit_app_insert ON public.auth_session_audit_events;
 CREATE POLICY auth_session_audit_app_insert ON public.auth_session_audit_events FOR INSERT TO dz23_app WITH CHECK ((((session_id IS NOT NULL) OR (user_id IS NOT NULL) OR (tenant_id IS NOT NULL)) AND ((session_id IS NULL) OR ((session_id)::text = pg_catalog.current_setting('dz23.audit_session_id'::text, true))) AND ((user_id IS NULL) OR ((user_id)::text = pg_catalog.current_setting('dz23.audit_user_id'::text, true))) AND ((tenant_id IS NULL) OR (tenant_id = pg_catalog.current_setting('dz23.audit_tenant_id'::text, true))) AND (action = ANY (ARRAY['session_created'::text, 'session_validated'::text, 'session_expired'::text, 'session_revoked'::text, 'session_device_renamed'::text, 'session_revoke_all_requested'::text, 'refresh_requested'::text, 'refresh_rotated'::text, 'refresh_reused'::text, 'refresh_failed'::text, 'passkey_registered'::text, 'passkey_authenticated'::text, 'passkey_authentication_failed'::text, 'passkey_removed'::text, 'credential_removed'::text, 'second_factor_request'::text])) AND (status = ANY (ARRAY['success'::text, 'failed'::text, 'denied'::text]))));
+
+CREATE POLICY auth_session_audit_platform_review_select ON public.auth_session_audit_events FOR SELECT TO dz23_app
+  USING (NULLIF(pg_catalog.btrim(pg_catalog.current_setting('dz23.platform_actor_id'::text, true)), ''::text) IS NOT NULL
+         AND reason_code IN ('EMAIL_PROOF_REVIEW_PENDING', 'EMAIL_PROOF_RECORDED'));
 
 CREATE POLICY developer_api_keys_app_creator_select ON public.developer_api_keys FOR SELECT TO dz23_app
   USING (created_by = NULLIF(pg_catalog.current_setting('dz23.credential_user_id'::text, true), ''::text));
@@ -83,10 +95,11 @@ DECLARE
   qualified constant text := 'public.auth_second_factor_requests';
   runtime_role text;
   privilege text;
+  column_name text;
 BEGIN
   -- Um privilégio por chamada: a lista separada por vírgula responde verdadeiro com qualquer um deles.
   FOREACH privilege IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
-    IF pg_catalog.has_table_privilege('dz23_app', qualified, privilege) <> (privilege IN ('SELECT', 'INSERT', 'UPDATE')) THEN
+    IF pg_catalog.has_table_privilege('dz23_app', qualified, privilege) <> (privilege = 'SELECT') THEN
       RAISE EXCEPTION 'DZ23_SEG_SEGUNDO_FATOR_APP_PRIVILEGE:%', privilege;
     END IF;
     FOREACH runtime_role IN ARRAY ARRAY['public', 'dz23_scheduler', 'dz23_rotation_verifier', 'dz23_omnichannel_worker'] LOOP
@@ -94,6 +107,14 @@ BEGIN
         RAISE EXCEPTION 'DZ23_SEG_SEGUNDO_FATOR_RUNTIME_ACCESS:%:%', runtime_role, privilege;
       END IF;
     END LOOP;
+  END LOOP;
+  FOR column_name IN SELECT a.attname FROM pg_catalog.pg_attribute a
+                      WHERE a.attrelid = qualified::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped LOOP
+    IF pg_catalog.has_column_privilege('dz23_app', qualified, column_name, 'INSERT') <> (column_name IN ('id', 'user_id', 'origin', 'status'))
+       OR pg_catalog.has_column_privilege('dz23_app', qualified, column_name, 'UPDATE')
+          <> (column_name IN ('status', 'resolved_at', 'resolved_by', 'reason', 'identity_check', 'refusal')) THEN
+      RAISE EXCEPTION 'DZ23_SEG_SEGUNDO_FATOR_APP_COLUMN_PRIVILEGE:%', column_name;
+    END IF;
   END LOOP;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
                   WHERE c.oid = qualified::pg_catalog.regclass AND c.relrowsecurity AND c.relforcerowsecurity)

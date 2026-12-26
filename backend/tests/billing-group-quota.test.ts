@@ -44,6 +44,15 @@ describe('empresa adicional usa a assinatura do grupo', () => {
     expect(await licenses.validateLicense(alheia)).toMatchObject({ allowed: false, reasonCode: 'BILLING_LICENSE_NOT_FOUND' });
   });
 
+  it('quem tem assinatura própria responde por ela: cancelada, não usa a do grupo', async () => {
+    const { licenses, limits } = grupo({ companyId: 'matriz', plan: 'business' }, { companyId: 'filial', status: 'canceled' });
+    expect(await licenses.validateLicense(filial)).toMatchObject({ allowed: false, reasonCode: 'BILLING_LICENSE_CANCELED' });
+    expect((await licenses.evaluateWriteAccess(filial)).allowed).toBe(false);
+    await expect(limits.consume({ ...filial, key: notas })).rejects.toMatchObject(semLicenca);
+    // A outra adicional, que nunca teve assinatura própria, continua coberta.
+    expect((await licenses.evaluateWriteAccess(loja)).allowed).toBe(true);
+  });
+
   it('a soma das empresas do grupo bate no limite do plano; a devolução volta para a conta do grupo', async () => {
     const { limits } = grupo({ companyId: 'matriz' });
     await limits.consume({ ...matriz, key: notas, amount: maximo - 2 });

@@ -32,7 +32,18 @@ type Context = Awaited<ReturnType<typeof buildTestApp>>;
 let context: Context | undefined;
 afterEach(async () => { await context?.close(); context = undefined; });
 
-async function abrir(options: { correio?: boolean } = {}) {
+/** CPFs válidos e diferentes, só para teste. */
+function cpf(numero: number): string {
+  const base = String(100_000_000 + numero * 7_919).slice(0, 9);
+  const digito = (texto: string) => {
+    const resto = [...texto].reduce((soma, letra, index) => soma + Number(letra) * (texto.length + 1 - index), 0) * 10 % 11;
+    return resto === 10 ? 0 : resto;
+  };
+  const primeiro = digito(base);
+  return `${base}${primeiro}${digito(`${base}${primeiro}`)}`;
+}
+
+async function abrir(options: { correio?: boolean; semLimite?: string[] } = {}) {
   const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
   const repository = new InMemoryBillingRepository({ plans, subscriptions: [] });
   const claims = new InMemoryTrialClaimRepository();
@@ -44,6 +55,7 @@ async function abrir(options: { correio?: boolean } = {}) {
     repository: contas, billingRepository: repository, passwordVerifier: {} as never, emailSender: new NullProvisioningEmailSender(), appPublicUrl: ORIGEM,
     trialClaims: new TrialClaimService({
       repository: claims, hasher: new TrialHasher('chave-de-teste-com-mais-de-32-caracteres'), now: () => new Date(agora),
+      ...(options.semLimite ? { exemptDomains: options.semLimite } : {}),
       sender: { sendTrialCode: async (input) => { if (options.correio === false) return { status: 'skipped' }; cartas.push(input); return { status: 'sent' }; } },
     }),
   });
@@ -61,8 +73,8 @@ async function abrir(options: { correio?: boolean } = {}) {
   context = await buildTestApp({ APP_PUBLIC_URL: ORIGEM, RATE_LIMIT_MAX: '5000' }, { billing, billingProvisioning: provisioning });
   const app = context.app;
   const pedirCodigo = (ownerEmail: string, document: string) => app.inject({ method: 'POST', url: '/api/billing/checkout/trial-verification', payload: { ownerEmail, document } });
-  const contratar = (ownerEmail: string, extra: Record<string, unknown>) => app.inject({
-    method: 'POST', url: '/api/billing/checkout/public-session',
+  const contratar = (ownerEmail: string, extra: Record<string, unknown>, remoteAddress = '127.0.0.1') => app.inject({
+    method: 'POST', url: '/api/billing/checkout/public-session', remoteAddress,
     payload: {
       ownerEmail, ownerName: 'Pessoa Teste', companyName: 'Empresa Teste', planCode: 'business', interval: 'monthly',
       successUrl: `${ORIGEM}/checkout/success`, cancelUrl: `${ORIGEM}/checkout/cancel`,
@@ -71,10 +83,10 @@ async function abrir(options: { correio?: boolean } = {}) {
     },
   });
   /** O caminho honesto inteiro: pede o código, lê a carta e começa. */
-  const testar = async (ownerEmail: string, document: string) => {
+  const testar = async (ownerEmail: string, document: string, remoteAddress?: string) => {
     const pedido = await pedirCodigo(ownerEmail, document);
     expect(pedido.statusCode).toBe(200);
-    return contratar(ownerEmail, { document, trialVerification: { id: pedido.json().data.verificationId, code: cartas.at(-1)!.code } });
+    return contratar(ownerEmail, { document, trialVerification: { id: pedido.json().data.verificationId, code: cartas.at(-1)!.code } }, remoteAddress);
   };
   const confirmar = (indice: number) => {
     const { successUrl: _s, cancelUrl: _c, ...dados } = sessoes[indice]!;
@@ -94,6 +106,74 @@ const codigo = (response: { json(): unknown }) => {
   return body.code ?? body.error?.code;
 };
 
+const LIMITE = [409, 'BILLING_TRIAL_LIMIT_REACHED'];
+const HORA_MS = 3_600_000;
+
+describe('muitos testes grátis do mesmo domínio próprio ou da mesma rede', () => {
+  it('caixas inventadas num domínio próprio, também com subdomínio: o 4º teste em 30 dias é recusado, com saída para contratar', async () => {
+    const t = await abrir();
+    const caixas = ['a@empresa-teste.com.br', 'b@empresa-teste.com.br', 'c@x1.empresa-teste.com.br', 'd@x2.empresa-teste.com.br'];
+    for (const [i, email] of caixas.slice(0, 3).entries()) {
+      expect((await t.testar(email, cpf(i))).statusCode, email).toBe(200);
+      await t.confirmar(i);
+    }
+    const quarta = await t.testar(caixas[3]!, cpf(3));
+    expect([quarta.statusCode, codigo(quarta)]).toEqual(LIMITE);
+    expect((quarta.json() as { error?: { message?: string } }).error?.message).toMatch(/contrate|suporte/iu);
+    expect(t.sessoes).toHaveLength(3);
+    // A saída: contratar sem teste continua aberto, outro domínio não é afetado e a janela passa.
+    expect((await t.contratar(caixas[3]!, { trial: false })).statusCode).toBe(200);
+    expect((await t.testar('dona@outra-empresa.com.br', cpf(4))).statusCode).toBe(200);
+    t.avancar(31 * 24 * HORA_MS);
+    expect((await t.testar(caixas[3]!, cpf(3))).statusCode).toBe(200);
+  });
+
+  it('dois pedidos ao mesmo tempo não passam do limite; o domínio liberado pelo suporte passa', async () => {
+    for (const semLimite of [undefined, ['empresa-teste.com.br']]) {
+      const t = await abrir(semLimite ? { semLimite } : {});
+      const pedidos = [];
+      for (let i = 0; i < 5; i += 1) {
+        const pedido = await t.pedirCodigo(`p${i}@empresa-teste.com.br`, cpf(i));
+        pedidos.push({ email: `p${i}@empresa-teste.com.br`, corpo: { document: cpf(i), trialVerification: { id: pedido.json().data.verificationId, code: t.cartas.at(-1)!.code } } });
+      }
+      const respostas = await Promise.all(pedidos.map((item) => t.contratar(item.email, item.corpo)));
+      expect(respostas.filter((item) => item.statusCode === 200)).toHaveLength(semLimite ? 5 : 3);
+      await context?.close(); context = undefined;
+    }
+  });
+
+  it('provedor comum de e-mail não conta por domínio; a mesma rede para no 11º teste do dia, e no dia seguinte volta', async () => {
+    const t = await abrir();
+    const rede = '177.10.10.7';
+    for (let i = 0; i < 10; i += 1) expect((await t.testar(`dz23-teste-${i}@gmail.com`, cpf(i), rede)).statusCode, String(i)).toBe(200);
+    const demais = await t.testar('dz23-teste-10@gmail.com', cpf(10), rede);
+    expect([demais.statusCode, codigo(demais)]).toEqual(LIMITE);
+    // Outra rede não é afetada; endereço interno (servidor atrás de proxy sem configuração) não conta para ninguém.
+    expect((await t.testar('dz23-teste-11@gmail.com', cpf(11), '177.10.11.9')).statusCode).toBe(200);
+    for (let i = 20; i < 32; i += 1) expect((await t.testar(`pessoa${i}@hotmail.com`, cpf(i), '10.0.0.5')).statusCode, String(i)).toBe(200);
+    t.avancar(25 * HORA_MS);
+    expect((await t.testar('dz23-teste-10@gmail.com', cpf(10), rede)).statusCode).toBe(200);
+  });
+
+  it('no IPv6 a rede é o bloco /64 do cliente: trocar o fim do endereço não zera a conta', async () => {
+    const t = await abrir();
+    for (let i = 0; i < 10; i += 1) expect((await t.testar(`dz23-teste-${i}@gmail.com`, cpf(i), `2804:14c:1:2::${i + 1}`)).statusCode).toBe(200);
+    expect(codigo(await t.testar('dz23-teste-10@gmail.com', cpf(10), '2804:14c:1:2:ffff::9'))).toBe('BILLING_TRIAL_LIMIT_REACHED');
+    expect((await t.testar('dz23-teste-11@gmail.com', cpf(11), '2804:14c:1:3::1')).statusCode).toBe(200);
+  });
+});
+
+describe('a chave que protege quem já usou o teste', () => {
+  it.each([['ausente', ''], ['curta', 'curta'], ['de exemplo', 'placeholder-billing-trial-hmac-key-32-characters'], ['repetida', 'a'.repeat(40)]])('%s em produção: o servidor não sobe', async (_nome, chave) => {
+    await expect(buildTestApp({ NODE_ENV: 'production', BILLING_TRIAL_HMAC_KEY: chave })).rejects.toThrow(/BILLING_TRIAL_HMAC_KEY/u);
+  });
+
+  it('forte em produção sobe; fora de produção pode faltar', async () => {
+    await (await buildTestApp({ NODE_ENV: 'production', BILLING_TRIAL_HMAC_KEY: '9f2c71d05be84a36b1c7e0d95a4f683217ce' })).close();
+    await (await buildTestApp({ BILLING_TRIAL_HMAC_KEY: '' })).close();
+  });
+});
+
 describe('um teste grátis por pessoa e por empresa, decidido no servidor', () => {
   it('pedir o teste sem confirmar o e-mail e sem documento', async () => {
     const t = await abrir();
@@ -111,14 +191,14 @@ describe('um teste grátis por pessoa e por empresa, decidido no servidor', () =
   });
 
   it.each([
-    ['maiúsculas', 'Maria.Silva@GMAIL.com'],
-    ['ponto a menos', 'mariasilva@gmail.com'],
-    ['+apelido', 'maria.silva+dois@gmail.com'],
-    ['googlemail', 'mariasilva@googlemail.com'],
-    ['letras largas', 'ｍaria.silva@gmail.com'],
+    ['maiúsculas', 'Teste.Dz23@GMAIL.com'],
+    ['ponto a menos', 'testedz23@gmail.com'],
+    ['+apelido', 'teste.dz23+dois@gmail.com'],
+    ['googlemail', 'testedz23@googlemail.com'],
+    ['letras largas', 'ｔeste.dz23@gmail.com'],
   ])('o mesmo e-mail escrito com %s, com outro CNPJ', async (_nome, email) => {
     const t = await abrir();
-    expect((await t.testar('maria.silva@gmail.com', CNPJ)).statusCode).toBe(200);
+    expect((await t.testar('teste.dz23@gmail.com', CNPJ)).statusCode).toBe(200);
     await t.confirmar(0);
     const pedido = await t.pedirCodigo(email, OUTRO_CNPJ);
     // O e-mail com letra larga pode ser recusado já no formato; os outros recebem o código e caem no servidor.

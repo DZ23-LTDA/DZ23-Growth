@@ -31,6 +31,7 @@ import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { buildTxid } from '../../../../shared/src/pix.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
+import { workerGenerationGate } from '../../billing/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import {
   DrizzleIntegrationAuditRecorder,
@@ -48,6 +49,7 @@ import { DrizzlePixMandatesRepository } from './mandates.repository.js';
 import { PIX_MANDATE_PROVIDER, PIX_MANDATE_SYSTEM_ACTOR } from './mandates.service.js';
 
 import type { FastifyRequest } from 'fastify';
+import type { GenerationGate, GenerationRun } from '../../billing/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
@@ -123,6 +125,8 @@ export interface MandateChargesDeps<Tx = unknown> {
   now: () => Date;
   /** F3-FUSO: fuso de negócio da empresa da rodada (o "hoje" da janela do Pix Automático); padrão America/Sao_Paulo. */
   timeZone?: string;
+  /** Sem assinatura do DZ23 nada novo é agendado (billing/generation-gate). Sem ela: agenda normal. */
+  generation?: GenerationGate;
 }
 
 export type MandateChargesReport = { processed: number; failed: number; scheduled: number; notices: number };
@@ -152,6 +156,7 @@ export class MandateChargesScheduler<Tx = unknown> {
       automatico = null;
     }
     const today = businessToday(this.deps.now(), this.deps.timeZone);
+    const generation = await this.deps.generation?.begin(scope, { now: this.deps.now(), today });
     for (const mandate of mandates) {
       await checkpoint();
       if (automatico !== null) {
@@ -160,7 +165,7 @@ export class MandateChargesScheduler<Tx = unknown> {
           addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS), addDays(today, PIX_AUTOMATICO_WINDOW_MAX_DAYS)));
         for (const installment of due) {
           try {
-            await this.schedule(scope, mandate, installment, provider, report);
+            await this.schedule(scope, mandate, installment, provider, report, generation);
             report.processed += 1;
           } catch {
             report.failed += 1;
@@ -200,7 +205,7 @@ export class MandateChargesScheduler<Tx = unknown> {
   }
 
   private async schedule(scope: FinanceScope, mandate: PixMandateRecord, installment: MandateInstallment, automatico: PixAutomaticoProvider,
-    report: MandateChargesReport): Promise<void> {
+    report: MandateChargesReport, generation?: GenerationRun): Promise<void> {
     const current = await this.tx(scope, (tx) => this.currentCharge(tx, scope, installment.installmentId));
     const existing = current.charge;
     const chargeId = mandateChargeId(installment.installmentId, current.generation);
@@ -211,6 +216,7 @@ export class MandateChargesScheduler<Tx = unknown> {
       }
       return;
     }
+    if (generation?.blocks({ kind: 'pix_automatico', id: mandate.contractId, generationDate: addDays(installment.dueDate, -PIX_AUTOMATICO_WINDOW_MAX_DAYS), createdAt: installment.createdAt })) return;
     const staleOpenCents = installment.amountCents - installment.paidCents;
     if (mandate.maxAmountCents !== null && staleOpenCents > mandate.maxAmountCents) {
       await this.notice(scope, mandate, installment, 'acima_do_limite', PIX_AUTOMATICO_MESSAGES.overLimit(mandate.maxAmountCents), report);
@@ -391,6 +397,7 @@ export function defaultMandateChargesRuntime(ctx: FinanceJobContext): MandateCha
     simulated: env.PAYMENT_PIX_PROVIDER === 'simulador',
     audit: (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx as DatabaseTransaction),
     now: () => ctx.now,
+    generation: workerGenerationGate(config, ctx.database),
     timeZone: ctx.timeZone,
   });
   return { scheduler: scheduler as unknown as Pick<MandateChargesScheduler<unknown>, 'run'> };

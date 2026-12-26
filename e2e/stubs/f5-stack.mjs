@@ -507,6 +507,7 @@ export async function startF5Stack() {
     AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
     BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
     JWT_SECRET: secret(),
+    BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS: 'primeiro-uso.test', // toda jornada usa este domínio
     INTERNAL_SERVICE_TOKEN: secret(),
     SECRET_ROTATION_FINGERPRINT_KEY: secret(),
     OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),

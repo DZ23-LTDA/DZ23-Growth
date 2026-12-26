@@ -9,6 +9,7 @@ import {
   NO_AUDIT_BLIND_SCOPE,
   auditChangesForCatalogCost,
   auditChangesForCost,
+  auditChangesForTeamChat,
   auditCsvLine,
   auditEventForBlindCount,
   auditResourceHasBlindQuantity,
@@ -158,7 +159,7 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
       return canSeeContent(item.resource)
-        ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, full.changes, canSeeCost), canSeeCatalogCost) }, blind)
+        ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, auditChangesForTeamChat(full.resource, full.changes), canSeeCost), canSeeCatalogCost) }, blind)
         : restrictItem(full);
     }),
     nextCursor,
@@ -193,7 +194,7 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
   return successResponse({
     items: events.map((event) => {
       const item = toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null);
-      return auditEventForBlindCount({ ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, item.changes, canSeeCost), canSeeCatalogCost) }, blind);
+      return auditEventForBlindCount({ ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, auditChangesForTeamChat(item.resource, item.changes), canSeeCost), canSeeCatalogCost) }, blind);
     }),
   }, request.id);
 }

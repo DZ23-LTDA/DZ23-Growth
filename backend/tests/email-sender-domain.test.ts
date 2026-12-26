@@ -1,4 +1,4 @@
-import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { createHmac, createPublicKey } from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,16 +6,21 @@ import { ResendPasswordResetEmailDispatcher } from '../api/src/auth/account-flow
 import { ResendProvisioningEmailSender } from '../api/src/billing/index.js';
 import { DunningDeliveryService, InMemoryDunningDeliveryStore } from '../api/src/dunning/delivery-receipts.js';
 import { checkEmailDomain } from '../api/src/email/domain-check.js';
-import { platformSender, smtpSenderAllowed } from '../api/src/email/sender-policy.js';
+import * as remetente from '../api/src/email/sender-policy.js';
 import { EmailIntegrationConsumer, validateSmtpCredentials } from '../api/src/integration-connections/email-integration.consumer.js';
 
 import type { ConfigService } from '../api/src/config/config.service.js';
 import type { IntegrationConnectionService } from '../api/src/integration-connections/index.js';
 
+const { platformSender } = remetente;
+
 /* DNS e provedores são portas simuladas: nada sai para a rede. */
 const AGORA = new Date('2027-03-01T12:00:00.000Z');
 const diasAtras = (dias: number) => new Date(AGORA.getTime() - dias * 86_400_000);
-const chave = generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+/** Registro DKIM do tamanho pedido, com módulo fixo de bytes repetidos: nenhuma chave é gerada e não existe parte privada. */
+const chaveDe = (bits: number) => createPublicKey({ key: { kty: 'RSA', n: Buffer.alloc(bits / 8, 0xc5).toString('base64url'), e: 'AQAB' }, format: 'jwk' })
+  .export({ type: 'spki', format: 'der' }).toString('base64');
+const chave = chaveDe(2048);
 
 function dns(extra: Record<string, string[]> = {}) {
   const zona: Record<string, string[]> = {
@@ -54,6 +59,7 @@ describe('verificador do domínio de e-mail', () => {
     ['DKIM revogado', { 'sel._domainkey.empresa.com.br': ['v=DKIM1; p='] }, 'DKIM_REVOKED'],
     ['DKIM em teste', { 'sel._domainkey.empresa.com.br': [`v=DKIM1; t=y; p=${chave}`] }, 'DKIM_TEST_MODE'],
     ['chave que não é chave', { 'sel._domainkey.empresa.com.br': ['v=DKIM1; p=AAAA'] }, 'DKIM_WEAK'],
+    ['chave curta demais', { 'sel._domainkey.empresa.com.br': [`v=DKIM1; k=rsa; p=${chaveDe(1016)}`] }, 'DKIM_WEAK'],
     ['sem DMARC', { '_dmarc.empresa.com.br': [] }, 'DMARC_MISSING'],
     ['dois DMARC', { '_dmarc.empresa.com.br': ['v=DMARC1; p=reject', 'v=DMARC1; p=none'] }, 'DMARC_MULTIPLE'],
     ['p=none depois do prazo', dmarc('v=DMARC1; p=none; rua=mailto:d@empresa.com.br'), 'DMARC_NONE_TOO_LONG'],
@@ -116,15 +122,30 @@ describe('trava no envio', () => {
     const t = consumidor({ ...smtp, username: 'conta@outra.com' }, { 'empresa.com.br': [], '_dmarc.empresa.com.br': [] });
     await expect(t.enviar()).rejects.toMatchObject({ code: 'SMTP_SENDER_DOMAIN_NOT_VERIFIED' });
     expect(t.sendMail).not.toHaveBeenCalled();
-    await expect(validateSmtpCredentials({ ...smtp, username: 'conta@outra.com' }, { resolve: ip, resolveTxt: dns({ 'empresa.com.br': ['v=spf1 +all'] }) }))
+    await expect(validateSmtpCredentials({ ...smtp, username: 'conta@outra.com' }, { scope: contexto, resolve: ip, resolveTxt: dns({ 'empresa.com.br': ['v=spf1 +all'] }) }))
       .rejects.toMatchObject({ code: 'SMTP_SENDER_DOMAIN_NOT_VERIFIED' });
   });
 
-  it('conta do mesmo domínio envia; conta sem e-mail (apikey) só com o domínio protegido no DNS', async () => {
-    const t = consumidor(smtp);
-    await expect(t.enviar()).resolves.toMatchObject({ accepted: true });
-    expect(await smtpSenderAllowed({ username: 'apikey', fromEmail: smtp.fromEmail, resolveTxt: dns() })).toBe(true);
-    expect(await smtpSenderAllowed({ username: 'apikey', fromEmail: smtp.fromEmail, resolveTxt: dns({ '_dmarc.empresa.com.br': [] }) })).toBe(false);
+  it('conta do mesmo domínio envia; com outra conta, o domínio de terceiro bem protegido também não envia', async () => {
+    await expect(consumidor(smtp).enviar()).resolves.toMatchObject({ accepted: true });
+    // SPF e DMARC firmes só provam que o domínio é bem cuidado, não que ele é desta empresa.
+    for (const username of ['apikey', 'conta@outra.com']) {
+      const t = consumidor({ ...smtp, username });
+      await expect(t.enviar(), username).rejects.toMatchObject({ code: 'SMTP_SENDER_DOMAIN_NOT_VERIFIED' });
+      expect(t.sendMail).not.toHaveBeenCalled();
+    }
+  });
+
+  it('o registro no DNS do domínio prova a empresa: o dela envia, o de outra empresa não, e sem SPF e DMARC também não', async () => {
+    const registro = (companyId: string) => remetente.senderProofRecord({ tenantId: contexto.tenantId, companyId, domain: 'empresa.com.br' });
+    const proprio = registro(contexto.companyId);
+    const apikey = { ...smtp, username: 'apikey' };
+    expect(proprio.name).toBe('_dz23.empresa.com.br');
+    await expect(consumidor(apikey, { [proprio.name]: [proprio.value] }).enviar()).resolves.toMatchObject({ accepted: true });
+    await expect(consumidor(apikey, { [proprio.name]: [registro('outra').value] }).enviar()).rejects.toMatchObject({ code: 'SMTP_SENDER_DOMAIN_NOT_VERIFIED' });
+    await expect(consumidor(apikey, { [proprio.name]: [proprio.value], '_dmarc.empresa.com.br': [] }).enviar()).rejects.toMatchObject({ code: 'SMTP_SENDER_DOMAIN_NOT_VERIFIED' });
+    // Quem não tem o registro recebe na recusa o texto exato a criar.
+    await expect(consumidor(apikey).enviar()).rejects.toThrow(proprio.value);
   });
 
   it('cabeçalho escondido no assunto, no nome ou no endereço do remetente', async () => {

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
 
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { OfflineSyncService } from '../api/src/pos/offline-sync/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { NOW, fakeOfflineSync } from './helpers/pos-offline-sync-fake.js';
 import { PRODUTO, companyId, shiftId, tenantId, terminalId } from './helpers/pos-sale-v2-fake.js';
@@ -21,7 +23,7 @@ const people = { 'dono-1': 'dono', 'gerente-1': 'administrador', 'caixa-1': 'ope
 type Person = keyof typeof people;
 type Approval = { state: string; diffCents: number; decidedBy: string | null; reason: string | null } | null;
 type Row = { id: string; state: string; saleId: string | null; deviceId: string; operatorName: string | null; approval: Approval };
-type Body = { data?: { result?: Record<string, unknown>; items?: Row[]; offlineSale?: Row }; error?: { code?: string } };
+type Body = { data?: { result?: Record<string, unknown>; items?: Row[]; nextCursor?: string | null; offlineSale?: Row; offlineApprovals?: { count: number } }; error?: { code?: string } };
 
 function accessOf(person: Person): EffectiveAccess {
   const preset = PRESET_PROFILES[people[person]];
@@ -34,16 +36,27 @@ function accessOf(person: Person): EffectiveAccess {
 let close: (() => Promise<unknown>) | undefined;
 afterEach(async () => { vi.restoreAllMocks(); await close?.(); close = undefined; });
 
-async function pos(options: { maxDiscountBp?: number; seller?: Person } = {}) {
+type Grant = EffectiveAccess['grants'][number];
+/** A concessão da pessoa sobre um recurso passa a valer só para o que é dela. */
+const onlyOwn = (person: Person, resource: Grant['resource']): EffectiveAccess => {
+  const access = accessOf(person);
+  return { ...access, isOwner: false, grants: access.grants.map((grant) => (grant.resource === resource ? { ...grant, ownOnly: true } : grant)) };
+};
+
+async function pos(options: { maxDiscountBp?: number; seller?: Person; shiftOwner?: Person; access?: Partial<Record<Person, EffectiveAccess>> } = {}) {
   const ids = Object.keys(people) as Person[];
   const seller = options.seller ?? 'caixa-1';
-  const env = fakeOfflineSync({ shiftOwner: seller, ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }) });
+  const env = fakeOfflineSync({ shiftOwner: options.shiftOwner ?? seller, ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }) });
   const trail: Array<{ action: string; after: Record<string, unknown> }> = [];
   const audit = { record: async (_request: unknown, event: { action: string; after?: Record<string, unknown> }) => {
     trail.push({ action: event.action, after: event.after ?? {} });
   } } as unknown as AuditSink;
   const context = await buildTestApp({}, {
     posSync: { backend: env.backend, audit, requireModule: async () => undefined, ownerBusinessUnitIds: async () => [], now: () => new Date(NOW), salesSync: async () => true },
+    posOverview: { requireModule: async () => undefined, ownerBusinessUnitIds: async () => [], now: () => new Date(NOW), reader: { read: async (_scope, query) => ({
+      openCount: 0, longOpenCount: 0, longOpen: [], offlinePendingCount: 0,
+      ...(query.approvals ? { offlineApprovalCount: [...env.offline.values()].filter((row) => row.approval?.state === 'pendente').length } : {}),
+    }) } },
     usersFallbackData: { users: ids.map((id) => ({ id, email: `${id}@exemplo.test`, status: 'active' as const, profile: { displayName: id }, createdAt: NOW, updatedAt: NOW })) },
     membershipFallbackData: {
       tenantMemberships: ids.map((id) => ({ actorId: id, tenantId, role: 'operator', status: 'active' as const })),
@@ -51,7 +64,7 @@ async function pos(options: { maxDiscountBp?: number; seller?: Person } = {}) {
     },
   });
   close = () => context.app.close();
-  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => accessOf(request.actor!.id as Person));
+  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => options.access?.[request.actor!.id as Person] ?? accessOf(request.actor!.id as Person));
   const call = async (person: Person, method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) => {
     const now = Math.floor(Date.now() / 1000);
     const claims: Partial<JwtClaimsPayload> = { tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [{ companyId, tenantId }] };
@@ -123,6 +136,68 @@ describe('SEG-13: alçada da venda feita sem internet', () => {
     expect(trail.map((event) => event.action)).toEqual(expect.arrayContaining(['pos.offline_sale.approval_approved', 'pos.offline_sale.approval_contested']));
   });
 
+  it('sem a permissão de aprovar, a rota e também o serviço recusam, e nada é decidido', async () => {
+    const { env, send, call } = await pos({ maxDiscountBp: 1_000 });
+    const id = String((await send(1)).offlineSaleId);
+    const service = new OfflineSyncService<unknown>(env.backend, { now: () => new Date(NOW) });
+    const ctx = { scope: { tenantId, companyId, businessUnitIds: [] }, actorId: 'outra-pessoa', ownerOnly: false, foreignShift: 'not_found' as const, audit: async () => undefined };
+    for (const kind of ['approve', 'contest']) expect((await call('caixa-1', 'POST', `/api/pos/v2/offline-sales/${id}/${kind}`, { reason: 'Motivo longo SINTETICO' })).status).toBe(403);
+    for (const extra of [{}, { canApproveDiscount: true }]) {
+      await expect(service.decideApproval({ ...ctx, ...extra }, id, { kind: 'aprovar' })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
+      await expect(service.decideApproval({ ...ctx, ...extra }, id, { kind: 'contestar', reason: 'Motivo longo SINTETICO' })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
+    }
+    expect(env.offline.get(id)?.approval?.state).toBe('pendente');
+  });
+
+  it('contestar exige motivo de 10 a 500 letras; vazio, só espaço, curto ou longo demais não grava nada', async () => {
+    const { env, send, call } = await pos({ maxDiscountBp: 1_000 });
+    const id = String((await send(1)).offlineSaleId);
+    for (const reason of ['', '          ', '123456789', '  123456789  ', 'x'.repeat(501), undefined]) {
+      const refused = await call('dono-1', 'POST', `/api/pos/v2/offline-sales/${id}/contest`, reason === undefined ? {} : { reason });
+      expect([400, 422], String(reason)).toContain(refused.status);
+    }
+    expect(env.offline.get(id)?.approval).toMatchObject({ state: 'pendente', reason: null });
+  });
+
+  it('a contagem do início e a lista mostram as mesmas vendas a quem aprova, e nada a quem não aprova', async () => {
+    const both = async (access: Partial<Record<Person, EffectiveAccess>>, person: Person) => {
+      const { send, call, list } = await pos({ maxDiscountBp: 1_000, access });
+      await send(1);
+      const count = (await call(person, 'GET', '/api/pos/v2/overview')).body.data!.offlineApprovals?.count ?? null;
+      const result = [count, (await list(person, '?approval=pendente')).length, (await list(person)).length];
+      await close?.();
+      return result;
+    };
+    expect(await both({}, 'gerente-1')).toEqual([1, 1, 1]);
+    // Vê só os próprios turnos no caixa, mas aprova as vendas da empresa: a fila de aprovação é a mesma da contagem.
+    expect(await both({ 'gerente-1': onlyOwn('gerente-1', 'pos') }, 'gerente-1')).toEqual([1, 1, 0]);
+    // Aprova só o que é dele: não decide venda de outra pessoa, então não há o que contar.
+    const own = onlyOwn('gerente-1', 'sales');
+    expect(await both({ 'gerente-1': { ...own, grants: onlyOwn('gerente-1', 'pos').grants.map((grant) => (grant.resource === 'sales' ? { ...grant, ownOnly: true } : grant)) } }, 'gerente-1')).toEqual([null, 0, 0]);
+    expect((await both({}, 'caixa-1'))[0]).toBeNull();
+  });
+
+  it('a lista de aprovações vem em páginas até a última venda', async () => {
+    const { send, call } = await pos({ maxDiscountBp: 1_000 });
+    for (let index = 0; index < 5; index += 1) await send(1);
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = '';
+    for (let page = 0; page < 3; page += 1) {
+      const { body } = await call('dono-1', 'GET', `/api/pos/v2/offline-sales?approval=pendente&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      for (const row of body.data!.items!) seen.add(row.id);
+      cursor = body.data!.nextCursor;
+    }
+    expect([seen.size, cursor]).toEqual([5, null]);
+  });
+
+  it('quem aprova só dispensa a espera na venda do próprio turno; a do turno de outra pessoa espera a decisão', async () => {
+    const own = await pos({ maxDiscountBp: 1_000, seller: 'gerente-1' });
+    expect(await own.send(1)).toMatchObject({ approval: null });
+    await close?.();
+    const other = await pos({ maxDiscountBp: 1_000, seller: 'gerente-1', shiftOwner: 'caixa-1' });
+    expect(await other.send(1)).toMatchObject({ approval: { state: 'pendente', diffCents: 4998 } });
+  });
+
   it('quem vendeu não decide a própria venda, mesmo com a permissão', async () => {
     const { env, send, call } = await pos({ maxDiscountBp: 1_000, seller: 'gerente-1' });
     // Quem tem a permissão vende abaixo do limite sem pedir aprovação, como na venda com internet.
@@ -132,5 +207,37 @@ describe('SEG-13: alçada da venda feita sem internet', () => {
     const own = await call('gerente-1', 'POST', `/api/pos/v2/offline-sales/${row!.id}/approve`, {});
     expect([own.status, own.body.error?.code]).toEqual([403, 'POS_OFFLINE_APPROVAL_OTHER_PERSON']);
     expect((await call('dono-1', 'POST', `/api/pos/v2/offline-sales/${row!.id}/approve`, {})).status).toBe(200);
+  });
+});
+
+describe('SEG-13: função refeita por migração parte da definição que valia', () => {
+  const folder = new URL('../api/src/database/migration/scripts/', import.meta.url);
+  const read = (path: string) => readFileSync(new URL(path, folder), 'utf8').replace(/\r\n/gu, '\n');
+  const headOf = (name: string) => new RegExp(String.raw`CREATE (?:OR REPLACE )?FUNCTION dz23_private\.${name}\(`, 'u');
+  /** O comando inteiro, do nome da função ao fim do corpo. */
+  const bodyOf = (text: string, name: string) => {
+    const start = headOf(name).exec(text)!.index;
+    const tag = /\$\w+\$/u.exec(text.slice(start))![0];
+    return text.slice(start, text.indexOf(tag, text.indexOf(tag, start) + tag.length) + tag.length).replace('CREATE OR REPLACE', 'CREATE');
+  };
+  const previousOf = (file: string, name: string) => readdirSync(folder).filter((other) => other.endsWith('.sql') && other < file && headOf(name).test(read(other))).sort().at(-1)!;
+  // O terceiro valor são as linhas que mudaram de propósito, conferidas pelos testes no banco.
+  const cases: Array<[string, string, RegExp]> = [
+    ['20261229000210_seg_alcada_da_venda_sem_internet.sql', 'f5_pos_offline_sales_guard', /OLD\.(?:resolved_at IS NOT NULL|state)|resolution/u],
+    ['20261229000240_seg_motivo_da_decisao_na_anonimizacao.sql', 'f5_pos_offline_sales_guard', /ARRAY\['payload', 'updated_at'|jsonb_typeof\(NEW\.payload|^--/u],
+    ['20261229000240_seg_motivo_da_decisao_na_anonimizacao.sql', 'f5_privacy_pos_consumer_texts', /^$/u],
+    ['20261229000240_seg_motivo_da_decisao_na_anonimizacao.sql', 'f5_anonymize_party_pos', /f5_contains_card_number|Origem do texto desconhecida|'offlineSalesRedacted', c_offline\)/u],
+  ];
+
+  it.each(cases)('%s, %s: a volta devolve exatamente a definição anterior e a ida não perde nada dela', (file, name, changed) => {
+    const before = bodyOf(read(previousOf(file, name)), name);
+    expect(bodyOf(read(`down/${file}`), name)).toBe(before);
+    const current = bodyOf(read(file), name);
+    const missing = before.split('\n').map((line) => line.replace(/ THEN$/u, '').trim()).filter((line) => !/\$\w+\$$/u.test(line) && !current.includes(line) && !changed.test(line));
+    expect(missing).toEqual([]);
+  });
+
+  it('a guarda continua reconhecendo a anonimização do titular', () => {
+    for (const [file, name] of cases.slice(0, 2)) expect(bodyOf(read(file), name)).toContain("current_setting('dz23.f5_lgpd_pos', true)");
   });
 });

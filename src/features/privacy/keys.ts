@@ -7,5 +7,6 @@ import type { SubjectRequestListParams } from "./api";
 export const privacyKeys = {
   all: (companyId: string) => ["privacy-subjects", companyId] as const,
   lists: (companyId: string) => ["privacy-subjects", companyId, "list"] as const,
+  holds: (companyId: string, partyId: string) => ["privacy-subjects", companyId, "holds", partyId] as const,
   list: (companyId: string, params: SubjectRequestListParams) => ["privacy-subjects", companyId, "list", params] as const,
 };

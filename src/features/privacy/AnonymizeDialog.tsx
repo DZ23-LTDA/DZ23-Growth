@@ -65,7 +65,8 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
       {
         onSuccess: (data) => {
           setResult(data);
-          if (data.request?.erasePending) toast.warning("Cadastro anonimizado, pedido incompleto", { description: ERASE_PENDING_TEXT });
+          if (data.request?.legalHold) toast.warning("Nada foi apagado: o pedido está aguardando", { description: "Há processo aberto ligado a esta pessoa." });
+          else if (data.request?.erasePending) toast.warning("Cadastro anonimizado, pedido incompleto", { description: ERASE_PENDING_TEXT });
           else toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
           onDone?.(data);
         },
@@ -92,7 +93,12 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {result ? (
+        {result?.request?.legalHold ? (
+          <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
+            <p className="font-medium">Nada foi apagado. O pedido está aguardando.</p>
+            <p>Há processo aberto ligado a esta pessoa, e os dados precisam ficar guardados até ele acabar. No pedido estão o motivo e a resposta pronta para o titular.</p>
+          </div>
+        ) : result ? (
           <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
             <p className="font-medium">Pronto. O cadastro agora aparece como “{result.party.name}”.</p>
             {result.party.retentionUntil ? (

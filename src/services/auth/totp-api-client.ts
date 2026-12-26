@@ -68,7 +68,7 @@ export function totpErrorMessage(err: unknown): string {
     return "Este pedido não vale mais. Entre de novo ou peça outro link de redefinição.";
   }
   if (serverCode === "AUTH_SECOND_FACTOR_REQUEST_RECENT") {
-    return "O último pedido foi recusado há menos de 24 horas. Espere esse prazo para pedir de novo.";
+    return "O último pedido foi recusado há menos de 24 horas. Espere esse prazo, entre com o Google ou use Esqueci minha senha e peça pelo link do e-mail.";
   }
   switch (totpServerCode(err)) {
     case "TOTP_CODE_INVALID":

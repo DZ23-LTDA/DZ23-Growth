@@ -20,6 +20,7 @@ export function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     DATABASE_RETRY_ATTEMPTS: '1',
     DATABASE_RETRY_BACKOFF: '0',
     JWT_SECRET: 'placeholder-jwt-secret-at-least-32-chars',
+    BILLING_TRIAL_HMAC_KEY: 'chave-hmac-do-teste-gratis-0123456789abcdef',
     JWT_ISSUER: 'dz23-auth-test',
     JWT_AUDIENCE: 'dz23-api-test',
     JWT_ALLOWED_ALGORITHMS: 'HS256',

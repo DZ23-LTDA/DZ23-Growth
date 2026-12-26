@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { localTimeOf } from '../../../../shared/src/business-date.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
+import { eraseMustWait } from './legal-holds.js';
 import { anonymizationResponseText, planPartyAnonymization } from './party-anonymizer.js';
 import { buildPartyPersonalDataExport } from './party-personal-data.export.js';
 import {
@@ -9,6 +10,7 @@ import {
   EMPTY_FINANCE_COUNTS,
   EMPTY_FISCAL_COUNTS,
   EMPTY_POS_COUNTS,
+  PrivacySubjectError,
   SUBJECT_REQUEST_DUE_DAYS,
   SUBJECT_REQUEST_DUE_SOON_DAYS,
   privacyErrors,
@@ -19,6 +21,8 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { PartyPersonalDataExport } from './party-personal-data.export.js';
 import type {
   AnonymizationOutcome,
+  LegalHold,
+  LegalHoldReason,
   LinkedPartyAnonymizer,
   PendingErases,
   PrivacyParty,
@@ -83,7 +87,8 @@ export interface OpenSubjectRequestCommand {
 }
 
 export interface AnonymizationResult {
-  party: AnonymizationOutcome['party'];
+  /** `anonymizedAt` nulo: nada foi apagado, o pedido está aguardando (`request.legalHold`). */
+  party: Omit<AnonymizationOutcome['party'], 'anonymizedAt'> & { anonymizedAt: string | null };
   request: SubjectRequest;
   erased: string[];
   retained: string[];
@@ -94,6 +99,13 @@ export interface AnonymizationResult {
 }
 
 export type LinkedAnonymizationResult = Omit<Awaited<ReturnType<LinkedPartyAnonymizer>>, 'pendingErase'>;
+
+/** Pedido que estava aguardando um processo, depois da tentativa de seguir. */
+export interface ResumedRequest {
+  request: SubjectRequest;
+  /** O que ainda impede, em português para a tela. */
+  blockedBy?: string;
+}
 
 /** Nova tentativa do que faltava: o cadastro já tinha saído antes, então esta chamada não limpou mais nada nele. */
 const NOTHING_CLEARED: AnonymizationOutcome['cleared'] = Object.freeze({
@@ -234,6 +246,7 @@ export class PrivacySubjectsService<Tx = unknown> {
       if (!current) throw privacyErrors.requestNotFound();
       if (current.status === 'concluido' || current.status === 'recusado') throw privacyErrors.requestClosed();
       if (current.erasePending) throw privacyErrors.erasePending();
+      if (current.legalHold && status === 'concluido') throw privacyErrors.legalHold();
       if (current.partyId) {
         const party = await this.store.getParty(tx, scope, current.partyId);
         if (party) context.authorizeParty(party);
@@ -279,6 +292,7 @@ export class PrivacySubjectsService<Tx = unknown> {
    * transação: cadastro, guarda legal, limpeza do rastro (inclusive do financeiro), pedido concluído e auditoria.
    * SEG-13: com algo a apagar fora do banco, o pedido fica em andamento (`erasePending`) até a tarefa acabar; ela roda logo
    * depois do COMMIT e, se falhar, sozinha mais tarde. Repetir a chamada com o mesmo pedido tenta de novo na hora.
+   * R-SEG-19: com processo aberto ligado à pessoa, nada é apagado e o pedido fica aguardando (`legalHold`).
    */
   async anonymize(context: PrivacyContext, partyId: string, command: { requestId: string; confirm?: boolean }): Promise<AnonymizationResult> {
     if (command.confirm !== true) throw privacyErrors.confirmationRequired();
@@ -294,7 +308,7 @@ export class PrivacySubjectsService<Tx = unknown> {
       };
     }
 
-    const result = await this.store.transaction(scope, async (tx) => {
+    const result = await this.store.transaction(scope, async (tx): Promise<AnonymizationResult> => {
       const request = await this.store.getRequest(tx, scope, command.requestId, true);
       if (!request) throw privacyErrors.requestNotFound();
       if (request.status === 'concluido' || request.status === 'recusado') throw privacyErrors.requestClosed();
@@ -305,6 +319,14 @@ export class PrivacySubjectsService<Tx = unknown> {
       if (!locked) throw privacyErrors.partyNotFound();
       context.authorizeParty(locked);
       const at = this.now();
+      const audit = (event: AuditEvent) => context.audit(event, this.store.auditTransaction(tx));
+      const mustWait = (records?: ReadonlyArray<{ source: string; sourceId: string }>) => (locked.anonymizedAt !== null ? Promise.resolve(false)
+        : eraseMustWait(this.store, tx, { scope, request, partyId, actorId, audit, ...(records ? { records } : {}) }));
+      const wait = async (): Promise<AnonymizationResult> => ({
+        party: { id: locked.id, name: locked.name, anonymizedAt: null, retentionUntil: null }, request: await this.store.startRequest(tx, scope, request.id, { partyId, actorId }),
+        erased: [], retained: [], retention: { count: 0 }, cleared: NOTHING_CLEARED, linked: [],
+      });
+      if (await mustWait()) return wait();
       const plan = planPartyAnonymization({
         party: { id: locked.id, name: locked.name, document: locked.document, anonymizedAt: locked.anonymizedAt },
         protocol: request.protocol,
@@ -322,9 +344,11 @@ export class PrivacySubjectsService<Tx = unknown> {
         now: at,
         timeZone: await this.timeZone(tx, scope),
       });
+      // Processo ligado a uma linha de extrato ou a outro registro que só o plano liga à pessoa.
+      if (await mustWait(plan.retention)) return wait();
       const linkedInput: Parameters<LinkedPartyAnonymizer<Tx>>[1] = {
         scope, partyId, actorId, requestId: request.id,
-        audit: (event) => context.audit(event, this.store.auditTransaction(tx)),
+        audit,
       };
       const linked: LinkedAnonymizationResult[] = [];
       let pendingErase: string | undefined;
@@ -388,6 +412,82 @@ export class PrivacySubjectsService<Tx = unknown> {
       };
     });
     return result.request.erasePending ? { ...result, request: await this.resumeErase(scope, result.request) } : result;
+  }
+
+  /** Processos registrados para a pessoa, os abertos primeiro. */
+  async listLegalHolds(context: PrivacyContext, partyId: string): Promise<LegalHold[]> {
+    const party = await this.store.getParty(undefined, context.scope, partyId);
+    if (!party) throw privacyErrors.partyNotFound();
+    context.authorizeParty(party);
+    return this.store.listLegalHolds(context.scope, partyId);
+  }
+
+  /** Registra um processo da pessoa. Ela fica travada até o fim: o apagamento em curso termina antes ou já vê o processo. */
+  async openLegalHold(context: PrivacyContext, partyId: string, input: { reason: LegalHoldReason; reference?: string }): Promise<LegalHold> {
+    const { scope, actorId } = context;
+    return this.store.transaction(scope, async (tx) => {
+      const party = await this.store.getParty(tx, scope, partyId, true);
+      if (!party) throw privacyErrors.partyNotFound();
+      context.authorizeParty(party);
+      const hold = await this.store.insertLegalHold(tx, scope, { partyId, reason: input.reason, reference: input.reference ?? null, actorId });
+      await context.audit({ action: 'privacy.legal_hold.open', resource: 'privacy_requests', recordId: hold.id, summary: 'Processo ligado a um cadastro registrado: o apagamento dos dados dele espera', after: { partyId, motivo: hold.reason }, scope },
+        this.store.auditTransaction(tx));
+      return hold;
+    });
+  }
+
+  /** Encerra o processo e retoma na hora os pedidos que ele segurava. */
+  async releaseLegalHold(context: PrivacyContext, id: string): Promise<{ hold: LegalHold; resumed: ResumedRequest[] }> {
+    const { scope, actorId } = context;
+    const hold = await this.store.transaction(scope, async (tx) => {
+      const current = await this.store.getLegalHold(tx, scope, id, true);
+      if (!current) throw privacyErrors.legalHoldNotFound();
+      if (current.partyId !== null) {
+        const party = await this.store.getParty(tx, scope, current.partyId);
+        if (party) context.authorizeParty(party);
+      }
+      if (current.releasedAt !== null) throw privacyErrors.legalHoldReleased();
+      const released = await this.store.releaseLegalHold(tx, scope, id, actorId);
+      await context.audit({ action: 'privacy.legal_hold.release', resource: 'privacy_requests', recordId: id, summary: 'Processo ligado a um cadastro encerrado', after: { partyId: current.partyId, motivo: current.reason }, scope },
+        this.store.auditTransaction(tx));
+      return released;
+    });
+    return { hold, resumed: await this.resumeSuspended(context, await this.store.suspendedRequests(scope, hold.partyId ?? undefined)) };
+  }
+
+  /** Quem administra a empresa decide seguir com o apagamento mesmo com o processo aberto. Vale para os processos registrados até aqui. */
+  async decideSuspended(context: PrivacyContext, requestId: string, reason: string): Promise<ResumedRequest> {
+    const { scope, actorId } = context;
+    const partyId = await this.store.transaction(scope, async (tx) => {
+      const request = await this.store.getRequest(tx, scope, requestId, true);
+      if (!request) throw privacyErrors.requestNotFound();
+      if (request.status === 'concluido' || request.status === 'recusado') throw privacyErrors.requestClosed();
+      if (!request.legalHold || request.partyId === null) throw privacyErrors.notSuspended();
+      const party = await this.store.getParty(tx, scope, request.partyId, true);
+      if (!party) throw privacyErrors.partyNotFound();
+      context.authorizeParty(party);
+      await this.store.decideSuspension(tx, scope, { requestId, reason, actorId });
+      await context.audit({
+        action: 'privacy.subject.hold_decision', resource: 'privacy_requests', recordId: requestId,
+        summary: `Decidido seguir com o apagamento do pedido ${request.protocol} mesmo com processo aberto`, after: { motivo: reason, processos: request.legalHold.reasons }, scope,
+      }, this.store.auditTransaction(tx));
+      return request.partyId;
+    });
+    return (await this.resumeSuspended(context, [{ requestId, partyId }]))[0]!;
+  }
+
+  /** O que não puder seguir agora (conta em aberto, por exemplo) volta com o motivo e continua no pedido, para tentar depois. */
+  private async resumeSuspended(context: PrivacyContext, waiting: ReadonlyArray<{ requestId: string; partyId: string }>): Promise<ResumedRequest[]> {
+    const resumed: ResumedRequest[] = [];
+    for (const { requestId, partyId } of waiting) {
+      try {
+        resumed.push({ request: (await this.anonymize(context, partyId, { requestId, confirm: true })).request });
+      } catch (error) {
+        const request = await this.store.getRequest(undefined, context.scope, requestId);
+        if (request) resumed.push({ request, blockedBy: error instanceof PrivacySubjectError ? error.message : 'Não foi possível retomar o apagamento agora. Tente de novo em instantes pelo cadastro da pessoa.' });
+      }
+    }
+    return resumed;
   }
 
   private async resumeErase(scope: SubjectScope, request: SubjectRequest): Promise<SubjectRequest> {

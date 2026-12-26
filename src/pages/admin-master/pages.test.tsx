@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { AiMemoryPage, ApiKeysPage, BillingPage, HealthPage, IntegrationsPage, WebhooksPage } from "./pages";
+import { AiMemoryPage, ApiKeysPage, BillingPage, HealthPage, IntegrationsPage, OverviewPage, WebhooksPage } from "./pages";
 import { parseRotationAttestationForm } from "./rotation-attestation-form";
 
 const repoMock = vi.hoisted(() => ({
+  getOverview: vi.fn(),
   listIntegrations: vi.fn(),
   listEvolutionInstances: vi.fn(),
   listWebhooks: vi.fn(),
@@ -57,6 +58,21 @@ function daysFromNow(days: number): string {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
 }
 describe("Admin Master pages", () => {
+  it.each([
+    [true, /Há contas da administração master sem conferência/u],
+    [null, /Não foi possível ver se há contas/u],
+    [false, null],
+  ])("avisa na visão geral sobre contas sem conferência (%s)", async (accessReviewPending, text) => {
+    repoMock.getOverview.mockResolvedValueOnce({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending,
+    });
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+    if (text) expect(screen.getByRole("alert")).toHaveTextContent(text);
+    else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("does not render zero financial metrics when reconciliation is unavailable", async () => {
     repoMock.getBilling.mockResolvedValueOnce({
       metricsAvailable: false,

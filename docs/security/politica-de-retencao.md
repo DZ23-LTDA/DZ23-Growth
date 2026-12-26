@@ -42,14 +42,27 @@ nele, mas a Sofia confere o artigo no banco antes de usar: responde com o texto 
 | --- | --- |
 | Notas, títulos, baixas, contratos com cobrança | guarda fiscal e contábil (LGPD art. 16, I); prazos da primeira tabela |
 | A linha da conversa e das mensagens, sem texto, nome, telefone ou arquivo | conta atendimento e prazo de resposta; não identifica ninguém |
+| Motivo da decisão da venda sem internet, sem nome, documento, telefone ou e-mail da pessoa | prova de quem decidiu e por quê |
 | Quem atendeu, quando e o quê fez (trilha) | prova do que a empresa fez; não guarda o texto da mensagem |
 | Código do aviso já recebido do provedor | evita gravar a mesma mensagem de novo; sem texto. Pode conter o número em forma codificada |
 | Conversa em dúvida: número de dois cadastros, ou só digitado no chat do site ou informado por uma integração | pode ser de outra pessoa. A resposta do pedido diz quantas; confira e exclua pela Caixa de entrada |
 | Registro antigo da Sofia sem empresa marcada | pode ser de outra empresa do mesmo grupo; conta como dúvida |
 | Cópia no aparelho e no provedor de mensagens | fora do sistema: a empresa precisa apagar lá |
 
-Se houver reclamação ou processo em andamento com o cliente, não conclua o pedido antes de falar com o advogado: a conversa pode
-ser prova (LGPD art. 16, I, e art. 7º, VI), e depois de apagada não volta.
+### Processo em andamento com o cliente
+
+A conversa e os documentos podem ser prova (LGPD art. 16, I, e art. 7º, VI), e depois de apagados não voltam. Por isso, registre o
+processo na aba Privacidade da ficha da pessoa: na Justiça, administrativo, fiscalização, parcelamento de impostos ou outro. Quem pode:
+quem aprova pedidos de privacidade.
+
+Enquanto houver processo aberto da pessoa, ou de uma nota, título, contrato ou venda dela, o apagamento espera. O sistema confere no
+começo e de novo antes de cada etapa sem volta. O pedido aparece como **Aguardando**, com o motivo, e a tela traz a resposta pronta para o
+titular: parte dos dados fica guardada por exigência legal. O pedido "esquecer" da Sofia também recusa.
+
+O apagamento continua sozinho quando o processo é encerrado. Quem administra pode decidir seguir antes, escrevendo o motivo; a decisão
+fica na trilha e vale só para os processos registrados até ali. O que já tinha sido apagado antes do registro não volta.
+
+Processo que não foi registrado não segura nada: registre assim que souber dele.
 
 ### Se algo falhar no meio
 
@@ -60,13 +73,15 @@ Se a memória ou um arquivo não confirmar, o pedido fica **Incompleto**, à vis
 pessoa. O sistema tenta de novo sozinho: em 5 minutos, depois em 10, 20, até de 6 em 6 horas, e conclui o pedido quando terminar. A
 tela também tem "Tentar agora". Enquanto estiver incompleto, ninguém conclui o pedido à mão, e o prazo de 15 dias continua contando.
 
-Se a memória estiver desligada no servidor, o pedido conclui, e a resposta diz que ela não foi conferida.
+Se a memória já estiver desligada no servidor quando o pedido é feito, ele conclui, e a resposta diz que ela não foi conferida. Se for
+desligada depois, com o apagamento em andamento, o pedido continua Incompleto e tenta de novo até ela voltar.
 
 ## Cópias de segurança
 
 O que foi excluído continua nas cópias antigas até elas vencerem. Não se apaga um registro de dentro de uma cópia. Ao
 restaurar uma cópia, as exclusões e anonimizações feitas depois dela precisam ser refeitas antes de liberar o acesso.
-O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias).
+O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias). O valor 0 desliga a limpeza automática: defina
+o prazo antes de usar em produção.
 
 ## A confirmar
 
@@ -74,4 +89,6 @@ O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias)
 2. Prazo para apagar de vez as conversas e os artigos excluídos do banco. Proposta: 90 dias.
 3. Prazo das cópias de segurança. Proposta: 7 diárias, 8 semanais e 12 mensais.
 4. Prazo de inatividade para anonimizar cadastro sem nenhum vínculo.
-5. Prazo para apagar o código dos avisos do provedor. Proposta: 180 dias, o mesmo do aviso de cobrança.
+5. Se o processo segura todos os dados da pessoa ou só os ligados a ele, e por quanto tempo depois de encerrado (advogado e contador).
+   Hoje segura todos, e solta no encerramento.
+6. Prazo para apagar o código dos avisos do provedor. Proposta: 180 dias, o mesmo do aviso de cobrança.

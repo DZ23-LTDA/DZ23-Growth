@@ -12,6 +12,10 @@ import type { AccountChangeRejection, OpenSecondFactorRequest } from '../../auth
 import type { SuccessResponse } from '../../core/responses.js';
 
 const paramsSchema = z.object({ id: z.string().uuid() }).strict();
+const listQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).strict();
 /** O motivo fica no histórico: e-mail, telefone, documento e código não entram nele. */
 const SENSITIVE_TEXT = /@|\d{6,}|\d{3}\.\d{3}\.\d{3}|\d{4}[-\s]\d{4}/u;
 const reason = z.string().trim().min(10).max(500).refine((text) => !SENSITIVE_TEXT.test(text), {
@@ -19,10 +23,12 @@ const reason = z.string().trim().min(10).max(500).refine((text) => !SENSITIVE_TE
 });
 const resolutionSchema = z.discriminatedUnion('decision', [
   z.object({ decision: z.literal('release'), reason, identityCheck: z.enum(['phone_call', 'video_call', 'in_person']) }).strict(),
-  z.object({ decision: z.literal('refuse'), reason }).strict(),
+  // Sem dizer por que recusou, vale a opção que faz esperar.
+  z.object({ decision: z.literal('refuse'), reason, refusal: z.enum(['not_confirmed', 'not_recognized']).default('not_confirmed') }).strict(),
 ]);
 
-export type PlatformSecondFactorRequest = OpenSecondFactorRequest & { companies: string[] };
+/** companies null: a consulta das empresas falhou; o pedido aparece assim mesmo. */
+export type PlatformSecondFactorRequest = OpenSecondFactorRequest & { companies: string[] | null };
 
 /** Pedidos abertos de quem não reconhece o segundo fator da própria conta, com a empresa e o contato para conferir. */
 export async function handlePlatformSecondFactorRequests(
@@ -30,11 +36,20 @@ export async function handlePlatformSecondFactorRequests(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PlatformSecondFactorRequest[]>> {
   requirePlatformAdmin(request);
-  const requests = await accountChangesFor(app).listSecondFactorRequests(requirePlatformActorId(request));
+  const { page, pageSize } = listQuerySchema.parse(request.query);
+  // Um a mais só para saber se há outra página.
+  const found = await accountChangesFor(app).listSecondFactorRequests(
+    requirePlatformActorId(request), { limit: pageSize + 1, offset: (page - 1) * pageSize },
+  );
   const tenantId = request.membershipContext?.tenantId ?? '';
-  return successResponse(await Promise.all(requests.map(async (item) => ({
-    ...item, companies: await listUserCompanyNames(app, item.userId, tenantId),
-  }))), request.id);
+  const requests = await Promise.all(found.slice(0, pageSize).map(async (item) => ({
+    ...item,
+    companies: await listUserCompanyNames(app, item.userId, tenantId).catch((error: unknown) => {
+      request.log.error({ event: 'platform_second_factor_request_companies_failed', userId: item.userId, err: error }, 'empresas de quem pediu não consultadas');
+      return null;
+    }),
+  })));
+  return successResponse(requests, request.id, { page, pageSize, hasMore: found.length > pageSize });
 }
 
 /** A decisão é só da administração master. */

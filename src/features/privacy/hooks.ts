@@ -7,9 +7,14 @@ import { usePartiesCompanyId } from "@/features/parties/hooks";
 import {
   anonymizeParty,
   completeSubjectRequest,
+  decideLegalHold,
+  listLegalHolds,
   listSubjectRequests,
+  openLegalHold,
   openSubjectRequest,
+  releaseLegalHold,
   refuseSubjectRequest,
+  type LegalHoldReason,
   type OpenSubjectRequestInput,
   type SubjectRequestListParams,
 } from "./api";
@@ -43,6 +48,36 @@ export function useCloseSubjectRequest() {
     onSuccess: () => void client.invalidateQueries({ queryKey: privacyKeys.lists(companyId) }),
   });
 }
+
+export function useLegalHolds(partyId: string) {
+  const companyId = usePartiesCompanyId();
+  return useQuery({ queryKey: privacyKeys.holds(companyId, partyId), queryFn: () => listLegalHolds(partyId) });
+}
+
+export function useOpenLegalHold(partyId: string) {
+  const client = useQueryClient();
+  const companyId = usePartiesCompanyId();
+  return useMutation({
+    mutationFn: (input: { reason: LegalHoldReason; reference?: string }) => openLegalHold(partyId, input),
+    onSettled: () => void client.invalidateQueries({ queryKey: privacyKeys.all(companyId) }),
+  });
+}
+
+/** Encerrar o processo ou decidir seguir pode apagar na hora: tudo da pessoa e a fila são relidos. */
+function useResuming<Input, Output>(mutationFn: (input: Input) => Promise<Output>) {
+  const client = useQueryClient();
+  const companyId = usePartiesCompanyId();
+  return useMutation({
+    mutationFn,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: partiesKeys.all(companyId) });
+      void client.invalidateQueries({ queryKey: privacyKeys.all(companyId) });
+    },
+  });
+}
+
+export const useReleaseLegalHold = () => useResuming((id: string) => releaseLegalHold(id));
+export const useDecideLegalHold = () => useResuming((input: { requestId: string; reason: string }) => decideLegalHold(input.requestId, input.reason));
 
 /** Depois de anonimizar, tudo da pessoa (ficha, resumo, listas, busca) e a fila são relidos. */
 export function useAnonymizeParty() {

@@ -801,7 +801,8 @@ export class SofiaEnterpriseService {
       contactWaId: input.event.contactWaId ?? input.message.from,
       ...(input.event.contactName ? { contactName: input.event.contactName } : {}),
       messageId: input.message.messageId,
-      ...(messageText ? { messageText } : {}),
+      // SEG-13: a fila é da equipe; o texto da conversa interna fica com a própria pessoa.
+      ...(messageText && !isStaffRoute(route) ? { messageText } : {}),
       reason: reason === 'requested_human' ? 'manual_review'
         : reason === 'unsupported_media' ? 'manual_review'
           : reason === 'auto_reply_disabled' ? 'manual_review'

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveTxt as nodeResolveTxt } from 'node:dns/promises';
 
 import { checkEmailDomain } from './domain-check.js';
@@ -40,15 +41,34 @@ export const dnsTxtResolver: TxtResolver = async (name) => {
   }
 };
 
+type SenderScope = { tenantId: string; companyId: string };
+
 /**
- * O servidor SMTP só prova quem é a conta que entrou nele. Remetente do mesmo domínio da conta: provado. Outro domínio (ou conta
- * sem e-mail, como "apikey"): só se o DNS do domínio tiver SPF e DMARC que não sejam frouxos. O DKIM fica fora daqui porque o
- * seletor é do provedor da empresa e o DZ23 não o conhece.
+ * Registro TXT que prova que o domínio é DESTA empresa do DZ23: só quem manda no DNS do domínio consegue criar. O valor não é
+ * segredo; ele muda por empresa, então o registro de uma não serve para outra.
  */
-export async function smtpSenderAllowed(input: { username: string; fromEmail: string; resolveTxt?: TxtResolver | undefined }): Promise<boolean> {
+export function senderProofRecord(input: SenderScope & { domain: string }): { name: string; value: string } {
+  const domain = input.domain.toLowerCase();
+  const proof = createHash('sha256').update(['dz23:remetente:v1', input.tenantId, input.companyId, domain].join('\0')).digest('hex');
+  return { name: `_dz23.${domain}`, value: `dz23-verificacao=${proof}` };
+}
+
+/**
+ * Remetente do mesmo domínio da conta SMTP: aceito. Outro domínio (ou conta sem e-mail, como "apikey"): só com o registro que
+ * prova que ele é desta empresa e com SPF e DMARC que não sejam frouxos. O DKIM fica fora daqui porque o seletor é do provedor da
+ * empresa e o DZ23 não o conhece. Quem usa um servidor SMTP próprio escolhe o nome da conta: contra isso valem o SPF e o DMARC
+ * do domínio, conferidos por quem recebe.
+ */
+export async function smtpSenderAllowed(input: {
+  username: string; fromEmail: string; scope?: SenderScope | undefined; resolveTxt?: TxtResolver | undefined;
+}): Promise<boolean> {
   const domain = emailDomain(input.fromEmail);
   if (!domain) return false;
   if (emailDomain(input.username) === domain) return true;
-  const { problems } = await checkEmailDomain({ domain, dkimSelectors: [], resolveTxt: input.resolveTxt ?? dnsTxtResolver, dmarcSince: new Date() });
+  if (!input.scope) return false;
+  const resolveTxt = input.resolveTxt ?? dnsTxtResolver;
+  const proof = senderProofRecord({ ...input.scope, domain });
+  if (!(await resolveTxt(proof.name).catch(() => [])).some((record) => record.trim() === proof.value)) return false;
+  const { problems } = await checkEmailDomain({ domain, dkimSelectors: [], resolveTxt, dmarcSince: new Date() });
   return problems.every((problem) => problem.code === 'DKIM_MISSING' || problem.code === 'DMARC_NO_REPORTS');
 }

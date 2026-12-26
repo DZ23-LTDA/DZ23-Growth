@@ -406,7 +406,12 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
     if (/^\/api\/pos\/v2\/terminals\/[^/]+\/receipt-header$/u.test(path)) return ok({ header: { timeZone: fake.receipt.timeZone, terminal: fake.receipt.terminal, company: fake.receipt.company } });
     if (path === "/api/pos/v2/tef/connection") return ok({ connection: fake.tefConnection });
     if (path === "/api/pos/v2/tef/transactions") return ok({ items: fake.tef.filter((tx) => (!query.shiftId || tx.shiftId === query.shiftId) && (!query.status || tx.status === query.status)) });
-    if (path === "/api/pos/v2/offline-sales") return ok({ items: fake.offlineSales.filter((sale) => !query.approval || sale.approval?.state === query.approval), nextCursor: null });
+    if (path === "/api/pos/v2/offline-sales") {
+      const matched = fake.offlineSales.filter((sale) => !query.approval || sale.approval?.state === query.approval);
+      const start = Number(query.cursor ?? 0);
+      const end = start + Number(query.limit);
+      return ok({ items: matched.slice(start, end), nextCursor: end < matched.length ? String(end) : null });
+    }
     found = m(/^\/api\/pos\/v2\/offline-sales\/([^/]+)\/resolve-preview$/u);
     if (found) {
       const offlineSale = fake.offlineSales.find((entry) => entry.id === found![1])!;

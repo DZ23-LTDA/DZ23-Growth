@@ -353,19 +353,21 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
     await this.withTombstoneKey(movement.stripeSubscriptionId, (transaction) => transaction.execute(sql`
       INSERT INTO public.billing_payment_movements AS movement
         (kind, reference, stripe_subscription_id, blocks, amount_cents, charge_amount_cents, invoice_id, period_end,
-          billing_reason, occurred_at, stripe_event_id)
+          billing_reason, occurred_at, stripe_event_id, settled)
       VALUES (${movement.kind}, ${movement.reference}, ${movement.stripeSubscriptionId}, ${movement.blocks},
         ${movement.amountCents}::bigint, ${movement.chargeAmountCents}::bigint, ${movement.invoiceId ?? null},
         ${movement.periodEnd ?? null}::timestamptz, ${movement.billingReason ?? null}, ${movement.occurredAt}::timestamptz,
-        ${movement.stripeEventId})
+        ${movement.stripeEventId}, ${movement.settled ?? false})
       ON CONFLICT (kind, reference) DO UPDATE
-        SET blocks = EXCLUDED.blocks, amount_cents = EXCLUDED.amount_cents, charge_amount_cents = EXCLUDED.charge_amount_cents,
+        SET blocks = EXCLUDED.blocks, settled = EXCLUDED.settled, amount_cents = EXCLUDED.amount_cents, charge_amount_cents = EXCLUDED.charge_amount_cents,
             invoice_id = EXCLUDED.invoice_id, period_end = EXCLUDED.period_end, billing_reason = EXCLUDED.billing_reason,
             occurred_at = EXCLUDED.occurred_at, stripe_event_id = EXCLUDED.stripe_event_id, updated_at = now()
         WHERE movement.occurred_at < EXCLUDED.occurred_at
           OR (movement.occurred_at = EXCLUDED.occurred_at
-            AND (EXCLUDED.blocks AND NOT movement.blocks
-              OR EXCLUDED.blocks = movement.blocks AND EXCLUDED.amount_cents >= movement.amount_cents))
+            AND (EXCLUDED.settled AND NOT movement.settled
+              OR EXCLUDED.settled = movement.settled
+                AND (EXCLUDED.blocks AND NOT movement.blocks
+                  OR EXCLUDED.blocks = movement.blocks AND EXCLUDED.amount_cents >= movement.amount_cents)))
     `));
   }
 
@@ -1224,6 +1226,7 @@ type PaymentMovementRow = {
   reference: string;
   stripe_subscription_id: string;
   blocks: boolean;
+  settled: boolean;
   amount_cents: string | number;
   charge_amount_cents: string | number;
   invoice_id: string | null;
@@ -1239,6 +1242,7 @@ function paymentMovementFromRow(row: PaymentMovementRow): PaymentMovement {
     reference: row.reference,
     stripeSubscriptionId: row.stripe_subscription_id,
     blocks: row.blocks,
+    ...(row.settled ? { settled: true } : {}),
     amountCents: Number(row.amount_cents),
     chargeAmountCents: Number(row.charge_amount_cents),
     ...(row.invoice_id ? { invoiceId: row.invoice_id } : {}),

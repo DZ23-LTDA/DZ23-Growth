@@ -24,7 +24,8 @@ export const CREDENTIAL_PATTERNS: ReadonlyArray<{ rule: string; pattern: RegExp 
   { rule: 'known-token', pattern: /\bnpm_[A-Za-z0-9]{36}/gu },
   { rule: 'known-token', pattern: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/gu },
   { rule: 'known-token', pattern: /\bAPP_USR-\d{6,}-\d{4,}-[a-z0-9]{32}-\d+/giu },
-  { rule: 'known-token', pattern: /\bhooks\.slack\.com\/services\/[A-Z0-9]{8,}\/[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}/gu },
+  // Endereço de aviso: o segredo é o caminho, seja qual for o site. Isto só mascara; quem decide endereço permitido compara a origem (`new URL`).
+  { rule: 'known-token', pattern: /\/services\/[A-Z0-9]{8,}\/[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}/gu },
 ];
 
 /** Só o fim do nome (`client_secret`, `DB_PASSWORD`): sem repetição aberta antes dele, o custo é linear no texto. */

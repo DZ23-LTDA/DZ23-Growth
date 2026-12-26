@@ -177,6 +177,17 @@ export function auditChangesForCost<T extends Record<string, [unknown, unknown]>
     .map(([key, pair]) => [key, [stripCost(pair[0]), stripCost(pair[1])]])) as T;
 }
 
+/**
+ * SEG-13: tarefa que nasceu na conversa de uma pessoa da equipe com a Sofia. Os eventos antigos guardam o texto da conversa e a
+ * trilha não se altera: o texto não sai na leitura, para ninguém. A tarefa de conversa com cliente sai como foi gravada.
+ */
+const CONVERSATION_TEXT_KEYS: ReadonlySet<string> = new Set(['summary', 'customersummary', 'sofiasummary']);
+
+export function auditChangesForTeamChat<T extends Record<string, [unknown, unknown]> | null>(resource: string, changes: T): T {
+  if (changes === null || resource !== 'tasks' || !Array.isArray(changes.provider) || !changes.provider.includes('web_chat')) return changes;
+  return Object.fromEntries(Object.entries(changes).filter(([key]) => !CONVERSATION_TEXT_KEYS.has(normalizeKey(key)))) as T;
+}
+
 /** Resumo genérico, sem conteúdo: "Registro de Vendas alterado". */
 export function restrictedAuditSummary(resource: string, action: string): string {
   const areas = auditAreasFor(resource);

@@ -56,6 +56,39 @@ export interface SubjectRequest {
   updatedAt: string;
   /** SEG-13: o cadastro já foi limpo, mas falta apagar a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
+  /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele ser encerrado ou alguém decidir seguir. */
+  legalHold?: { since: string; reasons: LegalHoldReason[]; /** Texto pronto para responder ao titular. */ notice: string };
+}
+
+export const LEGAL_HOLD_REASONS = ['processo_judicial', 'processo_administrativo', 'fiscalizacao', 'parcelamento_fiscal', 'outro'] as const;
+export type LegalHoldReason = (typeof LEGAL_HOLD_REASONS)[number];
+
+/** Processo registrado para a pessoa (ou para um documento dela): enquanto aberto, segura a guarda e o apagamento. */
+export interface LegalHold {
+  id: string;
+  partyId: string | null;
+  reason: LegalHoldReason;
+  /** Número do processo ou outra referência da empresa. */
+  reference: string | null;
+  createdAt: string;
+  createdBy: string;
+  releasedAt: string | null;
+  releasedBy: string | null;
+}
+
+/** O que o pedido já esperou por causa de processo. */
+export interface EraseSuspension {
+  partyId: string;
+  reasons: LegalHoldReason[];
+  suspendedAt: string;
+  resumedAt: string | null;
+  /** Decisão de seguir mesmo com os processos registrados até este momento. */
+  decidedAt: string | null;
+}
+
+/** Não diz que existe processo: ele pode correr em segredo. */
+export function legalHoldNotice(protocol: string): string {
+  return `Recebemos o seu pedido ${protocol}. Parte dos seus dados precisa ficar guardada agora por exigência legal (LGPD, art. 16, I), e por isso o apagamento está aguardando. Assim que essa exigência terminar, o apagamento continua e você recebe a resposta final.`;
 }
 
 /** Pedido na fila, com o prazo já calculado para a tela. */
@@ -97,6 +130,8 @@ export interface SubjectRequestListQuery {
   createdBy?: string;
   /** Só em aberto com prazo até agora + N dias (inclui vencidos). */
   dueWithinDays?: number;
+  /** SEG-13: só os com (ou só os sem) apagamento incompleto. */
+  erasePending?: boolean;
   page: number;
   pageSize: number;
 }
@@ -307,9 +342,11 @@ export interface PosAnonymizationCounts {
   posSalesRedacted: number;
   /** Corpos guardados da sincronização com a observação redigida (o resto do corpo e a impressão digital não mudam). */
   offlineSalesRedacted: number;
+  /** SEG-13: motivos da decisão da venda sem internet redigidos. */
+  approvalNotesRedacted: number;
 }
 
-export const EMPTY_POS_COUNTS: Readonly<PosAnonymizationCounts> = Object.freeze({ posSales: 0, offlineSales: 0, posSalesRedacted: 0, offlineSalesRedacted: 0 });
+export const EMPTY_POS_COUNTS: Readonly<PosAnonymizationCounts> = Object.freeze({ posSales: 0, offlineSales: 0, posSalesRedacted: 0, offlineSalesRedacted: 0, approvalNotesRedacted: 0 });
 
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */
 export interface AnonymizationApply {
@@ -598,6 +635,21 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   /** F4-H5: as notas fiscais da pessoa (destinatária), na transação da anonimização. */
   fiscalOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
+  /** R-SEG-19: processos abertos da pessoa: os dela, os dos documentos dela e os de `records` (o que o plano manda guardar). */
+  openLegalHolds(tx: Tx, scope: SubjectScope, partyId: string, records?: ReadonlyArray<{ source: string; sourceId: string }>): Promise<LegalHold[]>;
+  /** Todos os processos registrados para a pessoa, os abertos primeiro. */
+  listLegalHolds(scope: SubjectScope, partyId: string): Promise<LegalHold[]>;
+  insertLegalHold(tx: Tx, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold>;
+  /** `lock` = FOR UPDATE (dentro de transação). */
+  getLegalHold(tx: Tx | undefined, scope: SubjectScope, id: string, lock?: boolean): Promise<LegalHold | null>;
+  releaseLegalHold(tx: Tx, scope: SubjectScope, id: string, actorId: string): Promise<LegalHold>;
+  suspensionOf(tx: Tx, scope: SubjectScope, requestId: string): Promise<EraseSuspension | null>;
+  /** O pedido passa a esperar (ou continua esperando, com os motivos de agora). */
+  suspendErase(tx: Tx, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; actorId: string }): Promise<void>;
+  resumeSuspended(tx: Tx, scope: SubjectScope, requestId: string): Promise<void>;
+  decideSuspension(tx: Tx, scope: SubjectScope, input: { requestId: string; reason: string; actorId: string }): Promise<void>;
+  /** Pedidos abertos que esperam um processo (só da pessoa, quando informada). */
+  suspendedRequests(scope: SubjectScope, partyId?: string): Promise<Array<{ requestId: string; partyId: string }>>;
 }
 
 /**
@@ -648,6 +700,10 @@ export type PrivacySubjectErrorCode =
   | 'PARTY_HAS_OPEN_FINANCE'
   | 'PARTY_HAS_PENDING_FISCAL'
   | 'PRIVACY_ERASE_PENDING'
+  | 'PRIVACY_LEGAL_HOLD'
+  | 'PRIVACY_LEGAL_HOLD_NOT_FOUND'
+  | 'PRIVACY_LEGAL_HOLD_RELEASED'
+  | 'PRIVACY_REQUEST_NOT_SUSPENDED'
   | 'PARTY_ALREADY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
@@ -682,6 +738,11 @@ export const privacyErrors = {
   openFinance: (summary: OpenFinanceSummary) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_FINANCE', openFinanceMessage(summary), { ...summary }),
   /** SEG-13: fechar à mão diria ao titular que acabou. */
   erasePending: () => new PrivacySubjectError(409, 'PRIVACY_ERASE_PENDING', 'Este pedido ainda está incompleto: falta apagar a memória da Sofia ou um arquivo. O sistema tenta de novo sozinho e conclui o pedido quando terminar.'),
+  /** R-SEG-19: concluir à mão diria ao titular que o apagamento foi feito. */
+  legalHold: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD', 'Este pedido está aguardando: há processo aberto ligado a esta pessoa. Encerre o processo no cadastro dela ou registre a decisão de seguir.'),
+  legalHoldNotFound: () => new PrivacySubjectError(404, 'PRIVACY_LEGAL_HOLD_NOT_FOUND', 'Processo não encontrado. Atualize a página e confira a lista.'),
+  legalHoldReleased: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD_RELEASED', 'Este processo já foi encerrado. Se ele voltou a correr, registre de novo.'),
+  notSuspended: () => new PrivacySubjectError(409, 'PRIVACY_REQUEST_NOT_SUSPENDED', 'Este pedido não está aguardando nenhum processo. Atualize a página.'),
   /** F4-H5: nota da pessoa ainda em trânsito (o corpo cifrado pode ser preciso para o reenvio com a mesma referência). */
   pendingFiscal: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_PENDING_FISCAL',
     `Há ${count} nota(s) fiscal(is) desta pessoa ainda em trânsito na autoridade. Espere a resposta da autoridade (ou resolva a nota em Notas fiscais) antes de anonimizar.`,

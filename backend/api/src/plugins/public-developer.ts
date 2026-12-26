@@ -72,6 +72,9 @@ const idParamsSchema = z.object({
   id: z.string().trim().uuid(),
 });
 
+/** O estado pedido. Sem corpo, a rota inverte o atual, como sempre fez. */
+const toggleSchema = z.object({ active: z.boolean().optional() }).strict();
+
 const createApiKeySchema = z.object({
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().max(500).optional(),
@@ -222,7 +225,8 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    const updated = await app.developerApiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id });
+    const { active } = toggleSchema.parse(request.body ?? {});
+    const updated = await app.developerApiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id, active });
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse(serializeApiKey(updated), request.id);
@@ -358,6 +362,7 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
+    const { active } = toggleSchema.parse(request.body ?? {});
     const current = await assertRecordType(app, scope, id, webhookRecordType);
     const updated = await auditedRecordWritesFor(request, app).update({
       ...scope,
@@ -365,7 +370,7 @@ export async function registerPublicDeveloperRoutes(
       id,
       actorId: actor.id,
       data: {
-        active: !asBoolean(current.active, true),
+        active: active ?? !asBoolean(current.active, true),
         updatedAt: new Date().toISOString(),
       },
     });

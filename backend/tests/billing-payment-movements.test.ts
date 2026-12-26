@@ -142,6 +142,47 @@ describe('estorno, contestação e cancelamento tiram o acesso', () => {
     expect(retomadas).toEqual(['sub_seg_1']);
   });
 
+  it('estorno e pagamento novo ao mesmo tempo: quem pagou termina com a renovação ligada', async () => {
+    const ordem: string[] = [];
+    let pagamento: Promise<unknown> | undefined;
+    const { app } = await abrir({
+      paradas: { push: () => ordem.push('parou') } as unknown as string[],
+      retomadas: { push: () => ordem.push('retomou') } as unknown as string[],
+      // O pagamento chega enquanto o pedido de parar ainda não foi atendido.
+      aoParar: async () => {
+        pagamento = avisar(app, faturaPaga({ invoice: 'in_nova' })).then((resposta) => { expect(resposta.statusCode).toBe(200); });
+        await Promise.race([pagamento, new Promise((resolve) => { setTimeout(resolve, 150); })]);
+      },
+    });
+    expect((await avisar(app, estorno({ at: Date.now() - HORA }))).statusCode).toBe(200);
+    await pagamento;
+    expect((await licenca(app)).allowed).toBe(true);
+    expect(ordem).toEqual(['parou', 'retomou']);
+  });
+
+  it('refund.failed que chega antes do estorno: 503 (a Stripe reenvia) e, depois do estorno, o acesso volta', async () => {
+    const { app } = await abrir();
+    const t0 = Date.now() - HORA;
+    const devolvido = {
+      id: 'evt_refund_failed_cedo', type: 'refund.failed', created: Math.floor((t0 + 60_000) / 1000),
+      data: { object: { id: 're_1', object: 'refund', amount: 7_990, currency: 'brl', charge: 'ch_1', payment_intent: 'pi_1', status: 'failed', metadata: {} } },
+    };
+    expect((await avisar(app, devolvido)).statusCode).toBe(503);
+    await avisar(app, estorno({ at: t0 }));
+    expect((await licenca(app)).allowed).toBe(false);
+    expect((await avisar(app, devolvido)).statusCode).toBe(200);
+    expect((await licenca(app)).allowed).toBe(true);
+  });
+
+  it.each([['encerrada primeiro', true], ['encerrada depois', false]])('contestação ganha no mesmo segundo de outra atualização (%s): vale o encerramento', async (_nome, primeiro) => {
+    const { app } = await abrir();
+    const at = Date.now() - HORA;
+    const ganha = contestacao({ type: 'charge.dispute.closed', status: 'won', at });
+    const aberta = contestacao({ type: 'charge.dispute.updated', status: 'under_review', at });
+    for (const aviso of primeiro ? [ganha, aberta] : [aberta, ganha]) expect((await avisar(app, aviso)).statusCode).toBe(200);
+    expect((await licenca(app)).allowed).toBe(true);
+  });
+
   it('sem estorno nem contestação, o pagamento do mês não pergunta nada à Stripe', async () => {
     const retomadas: string[] = [];
     const { app } = await abrir({ retomadas });

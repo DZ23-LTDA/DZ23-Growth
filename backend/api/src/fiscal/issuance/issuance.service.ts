@@ -49,6 +49,7 @@ import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
+import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 import { manualFiscalOriginReader } from './manual-origin.js';
 import {
@@ -169,6 +170,16 @@ type ResendReason = NonNullable<ReturnType<typeof sameReferenceResendReason>>;
 type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> };
 type QuotaOptions = [] | [{ concludesExisting: true }];
 const CONCLUDES_EXISTING: QuotaOptions = [{ concludesExisting: true }];
+
+/** O que foi vendido e por quanto, sem imposto e sem ligar para maiúscula ou espaço da descrição (nem para a ordem das chaves, que o banco muda). */
+function commercialItems(result: FiscalDocumentComposition['calculation']['result']): string[] {
+  return result.items.map((item) => {
+    const { description, grossCents, allocated } = item as { description?: unknown; grossCents?: unknown; allocated?: unknown };
+    const text = typeof description === 'string' ? description.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : null;
+    // Cálculo antigo, sem o valor bruto: compara o item inteiro.
+    return canonicalJson(grossCents === undefined ? item : [text, grossCents, allocated ?? null]);
+  }).sort();
+}
 /** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */
 type PreparedIssue = {
   quotaOptions: QuotaOptions;
@@ -572,8 +583,9 @@ export class FiscalIssuanceService<Tx = unknown> {
       ...(preflight ? { preflight } : {}),
     });
     if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
-    // Devolução e nova tentativa concluem uma operação que já existe: não dependem de assinatura em dia. Nota nova depende.
-    const quotaOptions: QuotaOptions = plan.retryOf || read.purpose === 'devolucao' ? CONCLUDES_EXISTING : [];
+    // Devolução e nova tentativa do MESMO documento concluem o que já existe: não dependem de assinatura em dia. Nota nova depende.
+    const quotaOptions: QuotaOptions = read.purpose === 'devolucao' || await this.repeatsDocument(scope, plan.retryOf, read.origin, composition)
+      ? CONCLUDES_EXISTING : [];
     const base = { origin: read.origin, latest: read.latest, knownAt, composition, quotaOptions };
     // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
     const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash, quotaOptions) : null;
@@ -581,6 +593,16 @@ export class FiscalIssuanceService<Tx = unknown> {
     const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
     await this.deps.quota?.assertAvailable(scope, ...quotaOptions);
     return { ...base, resend: null, route };
+  }
+
+  /**
+   * A nova tentativa leva o mesmo cliente, os mesmos itens e os mesmos valores? Corrigir cadastro ou tributação pode; mudou o
+   * negócio, é nota nova. Sem o cálculo da tentativa anterior não dá para comparar: conta como nova.
+   */
+  private async repeatsDocument(scope: FiscalScope, retryOf: FiscalDocumentRow | null, origin: FiscalOriginSnapshot, composition: FiscalDocumentComposition): Promise<boolean> {
+    if (!retryOf || retryOf.recipientPartyId !== origin.recipientPartyId) return false;
+    const previous = await this.deps.backend.transaction(scope, async (tx) => this.deps.calculations.get?.(tx, scope, retryOf.calculationId));
+    return previous ? isDeepStrictEqual(commercialItems(previous.result), commercialItems(composition.calculation.result)) : false;
   }
 
   /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */

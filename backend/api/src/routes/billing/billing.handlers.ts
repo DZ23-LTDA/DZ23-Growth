@@ -100,7 +100,7 @@ export async function handleCreatePublicCheckoutSession(
 
   // A identidade é conferida e reservada ANTES de existir sessão de teste na Stripe.
   const claims = app.billingProvisioning.trialClaims;
-  const trialClaimId = await claims.reserve({ ownerEmail: body.ownerEmail, document, verification: trialVerification });
+  const trialClaimId = await claims.reserve({ ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip });
   try {
     const input = { ...checkoutBody, ...consent, trialClaimId };
     await app.billingProvisioning.ensurePublicCheckoutAllowed(input);

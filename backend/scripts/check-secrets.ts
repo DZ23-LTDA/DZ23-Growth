@@ -52,25 +52,32 @@ const placeholderPrefixPattern = new RegExp(String.raw`^(?:${EXAMPLE_WORDS})(?:[
 /** $VAR, $(comando) e <descrição>: o valor vem de fora do arquivo. */
 const referencePattern = /^(?:\$[A-Za-z_({]|\$$|<[^>]*>$|\{\{)|\$\{/u;
 const tokenPrefixPattern = /^(?:(?:sk|rk)_(?:test|live)_|APP_USR-\d+-\d+-|\$?[a-z]{2,6}[_.-])/iu;
-/** Chave publicável: feita para ir no navegador. */
-const publishableKeyPattern = /^pk_/u;
+/** Chave publicável: feita para ir no navegador. Só com o ambiente no nome; `pk_` sozinho não diz que é pública. */
+const publishableKeyPattern = /^pk_(?:test|live)_/u;
 const privateKeyPattern = /-----BEGIN [A-Z ]*PRIVATE KEY-----/u;
 const assignmentPattern = /^\s*(?:export\s+)?([A-Z0-9_]*(?:SECRET|PASSWORD|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|JWT)[A-Z0-9_]*)\s*=\s*['"]?([^'"\s#]+)['"]?/u;
-/** Campo de segredo em qualquer caixa (código, JSON, YAML, .ini), com o valor entre aspas ou solto. */
-const fieldPattern = /(?:secret|password|passwd|\bpwd|senha|token|api[_-]?key|access[_-]?key|private[_-]?key)([\w-]{0,40})["']?\s{0,5}[:=]\s{0,5}(?:(["'`])([^"'`\s]{12,})\2|([^\s"'`,;&(){}<>[\]|]{12,})(?![([]))/giu;
-/** `tokenHash`, `secret_name`, `passwordKey`: o campo fala do segredo, não o guarda. */
-const aboutSecretPattern = /^[_-]?(?:hash|digest|fingerprint|prefix|id|name|key|file|path|url|type|version|label|field|pattern|rule)(?![a-z])/iu;
+/** Campo de segredo em qualquer caixa (código, JSON, YAML, .ini), com o valor entre aspas ou solto. Escolha (`x ? 'password' : y`) não é campo. */
+const fieldPattern = /(?<!\?\s{0,3}["'])(secret|password|passwd|\bpwd|senha|credential|credencial|token|api[_-]?key|access[_-]?key|private[_-]?key)([\w-]{0,40})["']?\s{0,5}[:=]\s{0,5}(?:(["'`])([^"'`\s]{8,})\3|([^\s"'`,;&(){}<>[\]|]{8,})(?![([]))/giu;
+/** `tokenHash`, `secret_name`: o campo fala do segredo, não o guarda. `secret_key` guarda. */
+const aboutSecretPattern = /^[_-]?(?:hash|digest|fingerprint|prefix|id|name|file|path|url|type|version|label|field|pattern|rule)(?![a-z])/iu;
+/** Campo de senha, sem nada depois do nome: aqui até a senha feita só de palavras conta. */
+const passwordWordPattern = /^(?:password|passwd|pwd|senha)$/iu;
+/** Senha de teste é fictícia por regra e quase sempre feita de palavras; a sorteada é acusada também lá. */
+const testFilePattern = /(?:^|\/)(?:tests?|e2e)\/|\.(?:test|spec)\.\w+$/iu;
+/** Onde o valor sem aspas é texto, e não o nome de uma variável do código. */
+const configFilePattern = /\.(?:ya?ml|ini|conf|cnf|toml|properties)$|(?:^|\/)\.env/iu;
 const authorizationPattern = /\b(?:Bearer|Basic)\s{1,5}([A-Za-z0-9._~+/=-]{16,})/giu;
 const urlPasswordPattern = /:\/\/[^:/\s"'`]{1,100}:([^@/\s"'`]{1,200})@/u;
 /** Senha de endereço que só existe em teste e em texto de ajuda. */
 const exampleUrlPasswords = new Set(['p', 'pass', 'password', 'senha', 'naoimprima']);
-/** Valores fictícios de teste que precisam parecer reais (SHA-256, 16 primeiros): os testes conferem a força deles. */
+/** Valores fictícios que precisam parecer reais, de teste e de exemplo (SHA-256, 16 primeiros). */
 const acceptedFixtures = new Set([
   '5f9ae612130bcfde', '6fb7794a1db8f0bb', '0c644cdf7255c3de', '27972ba1e698c22c', '549c9390539efcfa', '5caae34c9a603420', '955ba83e7aca7a4c', 'dc8551e6c93b0216', 'e1866736ade16766',
+  'e7ca59aa5568b23d', '2f5a6c9aa82cf562', 'c78dad257686de7a',
 ]);
 /** Peneira barata antes das regras: quase nenhuma linha tem um trecho corrido deste tamanho ou o nome de um campo de segredo. */
 const longRunPattern = /[\w$:=./+~-]{16}/;
-const secretWordPattern = /secret|passw|pwd|senha|token|key|bearer|basic/i;
+const secretWordPattern = /secret|passw|pwd|senha|creden|token|key|bearer|basic/i;
 
 export function shouldIgnorePath(path: string): boolean {
   const parts = path.split(/[\\/]+/u);
@@ -103,7 +110,10 @@ async function listFiles(root: string): Promise<string[]> {
 }
 
 export function isAllowedPlaceholder(value: string): boolean {
-  return isExampleValue(value) || /abcdefgh|0123456789abcdef|…/iu.test(value);
+  if (isExampleValue(value) || value.includes('…')) return true;
+  // Sequência do teclado ou do alfabeto faz o exemplo só quando o resto do valor não é sorteado.
+  const rest = value.replace(/a?bcdefgh[i-z]*|0123456789abcdef/giu, '');
+  return rest !== value && !looksRandom(rest);
 }
 
 function isExampleValue(value: string): boolean {
@@ -120,7 +130,7 @@ function looksRandom(value: string): boolean {
   const text = value.replace(/dz23/giu, '');
   if (/^\d{4}-\d{2}-\d{2}T/u.test(text)) return false;
   const compact = text.replace(/[^A-Za-z0-9]/gu, '');
-  if (!/\d/u.test(compact) || !/[A-Za-z]/u.test(compact)) return false;
+  if (!/[A-Za-z]/u.test(compact)) return false;
   const changes = [...text.matchAll(/[A-Za-z](?=\d)|\d(?=[A-Za-z])/gu)].length;
   const pieces = text.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+/gu) ?? [];
   return changes >= 3 || compact.length / pieces.length < 2.2;
@@ -135,13 +145,22 @@ function isFakeToken(value: string): boolean {
 }
 
 /** Valor de um campo de segredo que parece mesmo um segredo. */
-function isLiteralSecret(value: string): boolean {
-  return value.length >= 12 && looksRandom(value) && !isAllowedPlaceholder(value);
+function isLiteralSecret(value: string, minimum = 12): boolean {
+  return value.length >= minimum && looksRandom(value) && !isAllowedPlaceholder(value);
 }
 
-function hasLiteralSecret(line: string): boolean {
-  return [...line.matchAll(fieldPattern)].some(([, rest = '', , quoted, bare]) => !aboutSecretPattern.test(rest) && isLiteralSecret(quoted ?? bare ?? ''))
-    || [...line.matchAll(authorizationPattern)].some(([, value = '']) => isLiteralSecret(value));
+function hasLiteralSecret(file: string, line: string): boolean {
+  return [...line.matchAll(fieldPattern)].some(([, word = '', rest = '', , quoted, bare]) => {
+    if (aboutSecretPattern.test(rest)) return false;
+    const value = quoted ?? bare ?? '';
+    if (rest !== '' || !passwordWordPattern.test(word)) return isLiteralSecret(value);
+    return isLiteralSecret(value, 8) || (isPasswordText(file, quoted, bare) && !isAllowedPlaceholder(value));
+  }) || [...line.matchAll(authorizationPattern)].some(([, value = '']) => isLiteralSecret(value));
+}
+
+/** Senha de palavras ("cavalo-bateria"): texto entre aspas, ou solto em arquivo de configuração. */
+function isPasswordText(file: string, quoted: string | undefined, bare: string | undefined): boolean {
+  return !testFilePattern.test(file) && /[a-z]/iu.test(quoted ?? (configFilePattern.test(file) ? bare ?? '' : ''));
 }
 function inspectCredentials(file: string, line: string, lineNumber: number): Finding[] {
   const findings: Finding[] = [];
@@ -185,7 +204,7 @@ export function inspectLine(file: string, line: string, index: number): Finding[
       rule: 'sensitive-assignment',
       message: `${key} must use a placeholder in versioned files.`,
     });
-  } else if (secretWordPattern.test(line) && hasLiteralSecret(line)) {
+  } else if (secretWordPattern.test(line) && hasLiteralSecret(file, line)) {
     findings.push({
       file,
       line: lineNumber,

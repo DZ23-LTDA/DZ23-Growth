@@ -82,6 +82,22 @@ describe('SEG-13: exclusão e memória da Sofia', () => {
     }
   });
 
+  it('editar o que não vai para a Sofia, ou salvar sem mudar nada, não desfaz o treino do artigo', async () => {
+    for (const change of [{ title: 'Descontos', content: 'Texto do artigo' }, { status: 'Publicado' }, { featured: true }]) {
+      const context = await appWithIndex();
+      try {
+        await context.memory.remember({ ...scope, module: 'support', scope: 'company', content: 'Texto do artigo', id: articleId, metadata: { origin: 'workspace-knowledge-base', articleId } });
+        const article = { id: articleId, ...scope, title: 'Descontos', category: 'Geral', content: 'Texto do artigo', status: 'Publicado', trainedAt: '2026-12-01T00:00:00.000Z', memoryDocumentId: articleId } as unknown as WorkspaceRecordData;
+        stubRecord(context.app, article);
+        const update = vi.spyOn(context.app.workspaceRecords, 'update').mockImplementation(async (input) => ({ ...article, ...input.data }) as never);
+        const response = await context.app.inject({ method: 'PATCH', url: `/api/knowledge/${articleId}`, headers: { authorization: `Bearer ${await token()}` }, payload: change });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(context.index.all(), JSON.stringify(change)).toContain('Texto do artigo');
+        expect(update.mock.calls[0]?.[0].data).not.toHaveProperty('trainedAt');
+      } finally { await context.close(); }
+    }
+  });
+
   it('conversa excluída pela rota leva junto o que a Sofia guardou dela, em todos os módulos', async () => {
     const context = await appWithIndex();
     try {

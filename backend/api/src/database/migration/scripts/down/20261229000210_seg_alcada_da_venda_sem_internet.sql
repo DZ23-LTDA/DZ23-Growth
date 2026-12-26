@@ -28,6 +28,16 @@ CREATE OR REPLACE FUNCTION dz23_private.f5_pos_offline_sales_guard() RETURNS tri
     SET search_path TO 'pg_catalog'
     AS $guard$
 BEGIN
+  -- FIX-O11D: só a anonimização do titular (função SECURITY DEFINER do migrador, chave local ligada) troca a observação livre do
+  -- corpo guardado; nenhuma outra coluna nem outra chave do corpo muda.
+  IF CURRENT_USER = 'dz23_migrator'
+     AND COALESCE(pg_catalog.current_setting('dz23.f5_lgpd_pos', true), '') = 'on'
+     AND (pg_catalog.to_jsonb(NEW) - ARRAY['payload', 'updated_at', 'updated_by']) IS NOT DISTINCT FROM (pg_catalog.to_jsonb(OLD) - ARRAY['payload', 'updated_at', 'updated_by'])
+     AND (NEW.payload - 'observations') IS NOT DISTINCT FROM (OLD.payload - 'observations')
+     AND pg_catalog.jsonb_typeof(NEW.payload -> 'observations') = ANY (ARRAY['string', 'null']) THEN
+    NEW.updated_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.company_id IS DISTINCT FROM OLD.company_id
      OR NEW.business_unit_id IS DISTINCT FROM OLD.business_unit_id OR NEW.device_id IS DISTINCT FROM OLD.device_id
      OR NEW.client_sale_id IS DISTINCT FROM OLD.client_sale_id OR NEW.terminal_id IS DISTINCT FROM OLD.terminal_id

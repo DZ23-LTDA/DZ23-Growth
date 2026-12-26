@@ -5,7 +5,7 @@ Este fluxo permite vender o DZ23 sem intervenção manual:
 1. Landing page envia o cliente para `/checkout?plan=<starter|professional|business|enterprise>&cycle=<monthly|yearly>`.
 2. Visitante informa nome, e-mail, empresa, CNPJ ou CPF e WhatsApp opcional. Para o teste grátis, confirma o e-mail com um
    código de 6 números (`POST /api/billing/checkout/trial-verification`); para contratar sem teste, `trial: false`.
-3. Starter chama `POST /api/billing/checkout/public-session` com provedor Stripe e cria a assinatura com teste grátis de 14 dias, sem cartão (D19). Pendente: o código atual (`stripe-node.gateway.ts`) ainda usa `trial_period_days: 30` com o cartão coletado no checkout hospedado; o ajuste para D19 está a confirmar na F8.
+3. Starter chama `POST /api/billing/checkout/public-session` com provedor Stripe e cria a assinatura com teste grátis de 14 dias, sem cartão (D19). O e-mail é confirmado por código antes, e cada pessoa ou CNPJ tem um teste.
 4. Os demais planos chamam o mesmo endpoint somente quando `GET /api/billing/plans` expõe checkout ativo para o ciclo escolhido.
 5. Backend cria uma sessao de checkout no Stripe, único provedor de cobrança (D10).
 6. A sessao recebe metadata de provisioning, sem secrets:
@@ -37,7 +37,7 @@ Este fluxo permite vender o DZ23 sem intervenção manual:
 
 ### Starter com teste grátis
 
-Decisão D19: teste grátis de 14 dias, sem cartão. O antigo endpoint gratuito foi retirado das rotas públicas para impedir criação de assinaturas sem cobrança futura. Hoje o Starter usa o checkout público Stripe com `trial_period_days=30` e coleta de cartão; a mudança para 14 dias sem cartão ainda não foi implementada (a confirmar na F8).
+Decisão D19: teste grátis de 14 dias, sem cartão. O antigo endpoint gratuito foi retirado das rotas públicas para impedir criação de assinaturas sem cobrança futura. O Starter usa o checkout público Stripe com `trial_period_days=14` (`TRIAL_DAYS`), sem pedir cartão; sem forma de pagamento no fim, a assinatura é cancelada.
 
 ```json
 {

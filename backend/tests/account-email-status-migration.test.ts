@@ -31,16 +31,21 @@ describe(`migração ${name}`, () => {
       expect(code(text)).not.toMatch(/POLICY|TRUNCATE|DROP TABLE|GRANT |(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|password_hash/u);
       expect(new Set([...code(text).matchAll(/ALTER TABLE (\S+)/gu)].map((match) => match[1]))).toEqual(new Set(['public.user_credentials']));
     }
-    expect(code(read(`down/${name}`))).not.toMatch(/UPDATE|DELETE FROM|INSERT INTO/u);
+    // A volta só acrescenta no histórico quem já tinha comprovado o e-mail.
+    expect(code(read(`down/${name}`))).not.toMatch(/UPDATE|DELETE FROM/u);
+    expect([...code(read(`down/${name}`)).matchAll(/INSERT INTO (\S+)/gu)].map((match) => match[1])).toEqual(['public.auth_session_audit_events']);
     const sql = code(read(name));
     expect([...sql.matchAll(/UPDATE (public\.\S+) AS \w+\s+SET ([^\n]+)/gu)].map((match) => [match[1], match[2]])).toEqual([
       ['public.user_credentials', 'email_verified = false'],
       ['public.auth_sessions', "status = 'revoked', revoked_at = pg_catalog.now(), updated_at = pg_catalog.now()"],
     ]);
     expect([...sql.matchAll(/DELETE FROM (\S+)/gu)].map((match) => match[1])).toEqual(['public.passkey_challenges', 'public.user_passkeys']);
-    expect([...sql.matchAll(/INSERT INTO (\S+)/gu)].map((match) => match[1])).toEqual(['public.auth_session_audit_events', 'public.auth_session_audit_events']);
-    // Cada retirada só alcança conta com convite aceito.
-    expect(sql.match(/invitation\.consumed_at IS NOT NULL/gu)).toHaveLength(4);
+    expect([...sql.matchAll(/INSERT INTO (\S+)/gu)].map((match) => match[1])).toEqual(Array(3).fill('public.auth_session_audit_events'));
+    // Cada retirada só alcança conta com convite aceito; a anotação para conferência também.
+    expect(sql.match(/invitation\.consumed_at IS NOT NULL/gu)).toHaveLength(5);
+    // Quem já estava comprovado numa volta anterior fica fora de tudo. A administração master fica fora das três retiradas e é anotada.
+    expect(sql.match(/reason_code = 'EMAIL_PROOF_RECORDED'/gu)).toHaveLength(5);
+    expect(sql.match(/master\.role = 'platform_owner' AND master\.status = 'active'/gu)).toHaveLength(8);
   });
   it('o down recusa fora de transação e tira a coluna', () => {
     const down = read(`down/${name}`);
@@ -54,8 +59,20 @@ describe(`migração ${requestsName}`, () => {
     const sql = code(read(requestsName));
     expect(sql).not.toMatch(/DELETE FROM|INSERT INTO|TRUNCATE TABLE|DROP TABLE|(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|^\s*(BEGIN|COMMIT|ROLLBACK)\s*;/imu);
     for (const mode of ['ENABLE', 'FORCE']) expect(sql).toContain(`ALTER TABLE public.auth_second_factor_requests ${mode} ROW LEVEL SECURITY;`);
-    expect(sql.match(/^GRANT [^\n]+/gmu)).toEqual(['GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_second_factor_requests TO dz23_app;']);
+    expect(sql.match(/^GRANT [^\n]+/gmu)).toEqual([
+      'GRANT SELECT ON TABLE public.auth_second_factor_requests TO dz23_app;',
+      'GRANT INSERT (id, user_id, origin, status) ON TABLE public.auth_second_factor_requests TO dz23_app;',
+      'GRANT UPDATE (status, resolved_at, resolved_by, reason, identity_check, refusal) ON TABLE public.auth_second_factor_requests TO dz23_app;',
+    ]);
     expect(sql).toContain("SET LOCAL lock_timeout = '5s';");
+  });
+
+  it('a administração master lê do histórico só as anotações da conferência, e o down tira essa leitura', () => {
+    const policy = /CREATE POLICY auth_session_audit_platform_review_select [^;]+;/u.exec(read(requestsName))?.[0] ?? '';
+    expect(policy).toContain('FOR SELECT TO dz23_app');
+    expect(policy).toContain('dz23.platform_actor_id');
+    expect(policy).toContain("reason_code IN ('EMAIL_PROOF_REVIEW_PENDING', 'EMAIL_PROOF_RECORDED')");
+    expect(read(`down/${requestsName}`)).toContain('DROP POLICY auth_session_audit_platform_review_select ON public.auth_session_audit_events;');
   });
 
   it('a política de auditoria só ganha as duas ações novas, e o down devolve a de antes', () => {

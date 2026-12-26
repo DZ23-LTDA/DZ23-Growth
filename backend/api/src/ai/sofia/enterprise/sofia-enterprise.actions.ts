@@ -380,7 +380,10 @@ export class SofiaEnterpriseActionsService {
           messageId: input.messageId,
           intent: input.intent,
           reason: input.reason,
-          ...(input.messageText ? { summary: redactText(input.messageText).slice(0, 500) } : {}),
+          // SEG-13: a tarefa é da equipe toda; o texto da conversa interna fica com a própria pessoa.
+          ...(isStaffRoute(input.route)
+            ? { ...(input.route.actorId ? { requestedBy: input.route.actorId } : {}) }
+            : { ...(input.messageText ? { summary: redactText(input.messageText).slice(0, 500) } : {}) }),
           createdByAgent: 'sofia',
         },
       });
@@ -467,6 +470,8 @@ export class SofiaEnterpriseActionsService {
   }
 
   async syncInboxThread(input: SofiaEnterpriseInboxSyncInput): Promise<WorkspaceRecordData | undefined> {
+    // SEG-13: as conversas da empresa são com clientes; a de uma pessoa da equipe com a Sofia é só dela.
+    if (isStaffRoute(input.route)) return undefined;
     if (!this.workspaceRecords || !input.route.companyId) {
       this.logger?.warn({
         event: 'sofia_inbox_sync_skipped',

@@ -19,7 +19,7 @@ const ADDRESS = new RegExp([
   String.raw`(?:[a-z][a-z0-9+.-]{1,20}:)?//${REST}+`,
   String.raw`(?<![\p{L}\p{N}])(?:mailto|javascript|tel|sms|whatsapp|intent):${REST}+`,
   String.raw`(?<![\p{L}\p{N}])data:[\w.+-]+/[\w.+-]+[;,]${REST}*`,
-  String.raw`\[(?=[^\]\s]*(?:::|[a-f]))(?=[^\]\s]*:[^\]\s]*:)[0-9a-f:.%]{3,60}\]${TAIL}`,
+  String.raw`\[(?=[^\]\s]{0,60}(?:::|[a-f]))(?=[^\]\s]{0,60}:[^\]\s]{0,60}:)[0-9a-f:.%]{3,60}\]${TAIL}`,
   String.raw`(?<![\d.,]|R\$\s{0,2})(?:\d{1,3}\.){3}\d{1,3}(?!\d|[.,]\d)${TAIL}`,
   String.raw`(?<![@\p{L}\p{N}_.-])(?:${LABEL}\.){1,8}(?:xn--[a-z0-9-]{2,59}|\p{L}{2,24})(?![@\p{L}\p{N}_-])${TAIL}`,
 ].join('|'), 'giu');
@@ -32,10 +32,19 @@ const FILE_ENDINGS = new Set('pdf xml xlsx xls csv ods doc docx odt txt md rtf p
 
 /** Caractere sem largura no meio de um endereço, e pontos de outros alfabetos: a tela mostra o endereço inteiro. */
 const HIDDEN = /(?<=[\p{L}\p{N}.:/@-])[\u00ad\u200b-\u200d\u2060\ufeff]+(?=[\p{L}\p{N}.:/@-])/gu;
-const OTHER_DOTS = /[\u2024\u3002\ufe52\uff0e\uff61]/gu;
+const OTHER_DOTS = /[\u2024\u3002\ufe52\uff0e\uff61]|(?<=[\p{L}\p{N}])[[({](?:\.|dot|ponto)[\])}](?=[\p{L}\p{N}])/giu;
+const WIDE_DIGITS = /[\uff10-\uff19]/gu;
 
-const AREA_CODE = '(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])';
-const PHONE = new RegExp(String.raw`(?<![\w.,-])(?:\+?55[ .-]?)?(?:\(${AREA_CODE}\)|${AREA_CODE})[ .-]?(?:9\d{4}|[2-5]\d{3})[ .-]?\d{4}(?![\w-]|[.,]\d)`, 'gu');
+/** O que se põe entre os algarismos de um telefone: espaço, ponto, traços e negrito. */
+const GAP = String.raw`[ \t\u00a0.*_\u00b7\u2022\u2013\u2014-]{0,3}`;
+const AREA_CODE = Object.entries({ 1: '1-9', 2: '12478', 3: '1-578', 4: '1-9', 5: '1345', 6: '1-9', 7: '134579', 8: '1-9', 9: '1-9' })
+  .map(([first, second]) => `${first}${GAP}[${second}]`).join('|');
+/** Celular: nove algarismos começando por 9, separados como for. Fixo: 4 + 4 (separados à vontade seriam uma lista de tamanhos). */
+const PHONE = new RegExp([
+  String.raw`(?<![\w.,-])(?:\+?5${GAP}5${GAP})?(?:0(?:${GAP}\d{2})?${GAP})?`,
+  String.raw`(?:\*{1,2}(?:${AREA_CODE})\*{1,2}|\(?(?:${AREA_CODE})\)?)(?:${GAP}|\s{0,2}/\s{0,2})`,
+  String.raw`(?:9(?:${GAP}\d){8}|[2-5]\d{3}${GAP}\d{4})(?![\w-]|[.,]\d)`,
+].join(''), 'gu');
 const CPF = /(?<![\w.,-])\d{3}[ .-]?\d{3}[ .-]?\d{3}[ .-]?\d{2}(?![\w-]|[.,]\d)/gu;
 const DOCUMENT_OR_NUMBER = /[A-Z0-9]{2}\.[A-Z0-9]{3}\.[A-Z0-9]{3}\/[A-Z0-9]{4}-\d{2}|\d(?:[ -]?\d){10,18}|\d{8,}/gu;
 
@@ -56,7 +65,8 @@ export function guardSofiaOutput(reply: string, policy: SofiaOutputPolicy): stri
   const quotableNumbers = new Set([PHONE, CPF, DOCUMENT_OR_NUMBER].flatMap((pattern) => [...quotable.matchAll(pattern)].map(([match]) => numberKey(match))));
 
   const withoutMarkup = plain(reply)
-    .replace(/!\[[^\]]*\]\s*(?:\([^)]*\)|\[[^\]]*\])/gu, '')
+    // Com limite de tamanho: colchete aberto sem fim custaria o texto inteiro a cada um. O endereço que sobrar é tratado abaixo.
+    .replace(/!\[[^\]]{0,500}\]\s{0,20}(?:\([^)]{0,2000}\)|\[[^\]]{0,200}\])/gu, '')
     .replace(/<\/?[a-z!][^>]*(?:>|$)/giu, '');
   const withoutLinks = withoutMarkup.replace(ADDRESS, (match) => {
     const address = trimEnd(match);
@@ -73,7 +83,7 @@ export function guardSofiaOutput(reply: string, policy: SofiaOutputPolicy): stri
 }
 
 function plain(value: string): string {
-  return value.replace(OTHER_DOTS, '.').replace(HIDDEN, '');
+  return value.replace(OTHER_DOTS, '.').replace(WIDE_DIGITS, (digit) => String(digit.charCodeAt(0) - 0xff10)).replace(HIDDEN, '');
 }
 
 /** Forma de endereço ou só um ponto no meio do texto (arquivo, sigla, frase sem espaço)? */
@@ -103,9 +113,9 @@ function addressKey(value: string): string {
   return host.toLowerCase() + (path === '/' ? '' : path);
 }
 
-/** Número comparado por inteiro: só letras e dígitos, telefone com ou sem 55. */
+/** Número comparado por inteiro: só letras e dígitos, telefone com ou sem 55 e o zero (com operadora) da ligação. */
 function numberKey(value: string): string {
-  return value.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase().replace(/^55(?=\d{10,11}$)/u, '');
+  return value.replace(/[^\p{L}\p{N}]/gu, '').toUpperCase().replace(/^(?:55|0(?:\d{2})?)(?=[1-9]\d{9,10}$)/u, '');
 }
 
 function trimEnd(value: string): string {
@@ -113,6 +123,8 @@ function trimEnd(value: string): string {
 }
 
 function originOf(value: string): string[] {
+  // Barra invertida: cada programa lê o site num lugar diferente.
+  if (value.includes('\\')) return [];
   try {
     const url = new URL(value);
     return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username ? [url.origin] : [];

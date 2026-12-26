@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ROUTE_ACCESS_INVENTORY } from '../api/src/access-control/route-access-inventory.js';
 import { LICENSE_GATE_CONDITIONS, LICENSE_GATE_EXEMPTIONS, isLicenseGateExempt } from '../api/src/billing/licenses/license-gate.js';
+import { inMemoryPartiesStore } from '../api/src/parties/index.js';
 import { workspaceModuleFeatureKeys } from '../api/src/workspace-records/workspace-module-catalog.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
@@ -18,6 +19,11 @@ type Context = Awaited<ReturnType<typeof buildTestApp>>;
 let context: Context | undefined;
 afterEach(async () => { await context?.close(); context = undefined; });
 
+let pessoas = inMemoryPartiesStore();
+/** O cadastro já existia antes de a assinatura acabar. */
+const pessoa = async (name: string) => (await pessoas.repository.create(undefined, { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY },
+  { kind: 'pf', roles: ['customer'], name }, 'dono-1')).id;
+
 const uuid = '44444444-4444-4444-8444-444444444444';
 const PARAM_VALUES: Record<string, string> = { toolName: 'tasks.create', templateKey: 'cobranca', channel: 'web_chat', kind: 'pdf', resource: 'contacts' };
 const concreteUrl = (path: string) => path.replace(/:([A-Za-z]+)/gu, (_match, name: string) => PARAM_VALUES[name] ?? uuid);
@@ -27,7 +33,8 @@ const SEM_SESSAO_DE_EMPRESA = new Set(['public', 'internal', 'platform', 'self',
 
 async function abrir(options: Parameters<typeof segBilling>[0]) {
   const seg = segBilling(options);
-  context = await buildTestApp({ RATE_LIMIT_MAX: '5000' }, { billing: seg.billing, licenseGate: 'real', moduleAccess: 'real', ...accessTestMemberData() });
+  pessoas = inMemoryPartiesStore();
+  context = await buildTestApp({ RATE_LIMIT_MAX: '5000' }, { billing: seg.billing, licenseGate: 'real', moduleAccess: 'real', parties: { store: pessoas }, ...accessTestMemberData() });
   await context.app.ready();
   semRegistros(context.app);
   return context.app;
@@ -43,7 +50,7 @@ const recusaPorLicenca = (body: string) => /^BILLING_(?:LICENSE|FEATURE)/u.test(
 
 /** Conta da própria pessoa: login, perfil, aparelho e preferências de tela; não é dado da empresa. */
 const CONTA_PROPRIA = /^\/api\/(?:auth|profile|push|privacy\/erasure-requests|workspace\/(?:favorites|recents|preferences))(?:\/|$)/u;
-const ROTAS_CONFERIDAS = 419;
+const ROTAS_CONFERIDAS = 417;
 
 function rotasQueGravam(app: Context['app']): Array<[HttpMethod, string]> {
   return [...new Set(app.routePolicyInventory.filter((route) => !LEITURA.has(route.method)).map((route) => `${route.method} ${route.path}`))]
@@ -61,6 +68,7 @@ const ABERTAS = [
   'DELETE /api/automations/:id',
   'DELETE /api/contacts/:id',
   'DELETE /api/contracts/:id',
+  'DELETE /api/demo-data',
   'DELETE /api/developer/api-keys/:id',
   'DELETE /api/developer/webhooks/:id',
   'DELETE /api/documents/:documentId/file',
@@ -165,6 +173,7 @@ const ABERTAS = [
   'POST /api/pos/v2/offline-sales/:id/reverse',
   'POST /api/pos/v2/offline-sales/:id/stock-now',
   'POST /api/pos/v2/sales/:id/cancel',
+  'POST /api/pos/v2/sales/:id/receipt/prints',
   'POST /api/pos/v2/shifts/:id/accept-divergence',
   'POST /api/pos/v2/shifts/:id/cancel-closing',
   'POST /api/pos/v2/shifts/:id/close',
@@ -176,10 +185,14 @@ const ABERTAS = [
   'POST /api/privacy/subject-requests',
   'POST /api/privacy/subject-requests/:id/complete',
   'POST /api/privacy/subject-requests/:id/refuse',
+  'POST /api/privacy/subject-requests/:id/legal-decision',
+  'POST /api/privacy/legal-holds/:id/release',
+  'POST /api/parties/:id/legal-holds',
   'POST /api/purchases/orders/:id/cancel',
   'POST /api/purchases/orders/:id/reject',
   'POST /api/purchases/quotations/:id/cancel',
   'POST /api/purchases/receipts/:id/cancel',
+  'POST /api/purchases/receipts/:id/confirm',
   'POST /api/purchases/returns',
   'POST /api/purchases/returns/preview',
   'POST /api/reports/definitions/preview',
@@ -206,7 +219,10 @@ const CONDICIONAIS = [
   'PATCH /api/developer/webhooks/:id',
   'PATCH /api/modules/:id',
   'PATCH /api/observability/integrations/:id',
+  'PATCH /api/parties/:id',
   'POST /api/appointments/:id/status',
+  'POST /api/developer/api-keys/:id/toggle',
+  'POST /api/developer/webhooks/:id/toggle',
   'POST /api/modules',
   'POST /api/pos/v2/devices/:id/sales',
   'POST /api/pos/v2/shifts/:id/cash-movements',
@@ -221,11 +237,11 @@ const CONDICIONAIS = [
 const SO_ARRUMACAO = [
   'DELETE /api/access/profiles/:id', 'DELETE /api/appointments/time-off/:id', 'DELETE /api/catalog/categories/:id', 'DELETE /api/catalog/items/:id',
   'DELETE /api/commission-rules/:id', 'DELETE /api/companies/:id', 'DELETE /api/crm/opportunities/:id', 'DELETE /api/crm/pipelines/:id', 'DELETE /api/crm/stages/:id',
-  'DELETE /api/demo-data', 'DELETE /api/developer/logs', 'DELETE /api/finance/dre-layouts/:id', 'DELETE /api/financial-documents/:id', 'DELETE /api/health-score-settings/:id',
+  'DELETE /api/developer/logs', 'DELETE /api/finance/dre-layouts/:id', 'DELETE /api/financial-documents/:id', 'DELETE /api/health-score-settings/:id',
   'DELETE /api/inbox/holidays/:id', 'DELETE /api/inbox/labels/:id', 'DELETE /api/inbox/macros/:id', 'DELETE /api/inbox/queues/:id', 'DELETE /api/inbox/teams/:id',
   'DELETE /api/inventory/:id', 'DELETE /api/modules/:id', 'DELETE /api/price-lists/:id', 'DELETE /api/projects/:id', 'DELETE /api/reports/:id',
   'DELETE /api/reports/definitions/:id', 'DELETE /api/reports/views/:id', 'DELETE /api/salespeople/:id', 'DELETE /api/tasks/:id',
-  'POST /api/card-reconciliation/matches/:id/undo', 'POST /api/crm/opportunities/:id/lose', 'POST /api/developer/api-keys/:id/toggle', 'POST /api/developer/webhooks/:id/toggle',
+  'POST /api/card-reconciliation/matches/:id/undo', 'POST /api/crm/opportunities/:id/lose',
   'POST /api/finance/bank-accounts/:id/deactivate', 'POST /api/finance/bank-accounts/:id/statements/pdf/:batchId/discard', 'POST /api/finance/categories/:id/deactivate',
   'POST /api/finance/cost-centers/:id/deactivate', 'POST /api/finance/dda/:id/ignore', 'POST /api/finance/reconciliation-rules/:id/deactivate',
   'POST /api/finance/reconciliations/:id/undo', 'POST /api/purchases/receipt-note-dismissals',
@@ -331,6 +347,8 @@ describe('a assinatura é conferida no servidor em toda rota que grava', () => {
       ['PATCH', '/api/agents/:id', { active: false }, [{ active: true }, { name: 'Outro' }]],
       ['PUT', '/api/agents/:agentId/tools/:toolName', { enabled: false }, [{ enabled: true }, {}]],
       ['PATCH', '/api/developer/webhooks/:id', { active: false }, [{ active: true }, { url: 'https://exemplo.test/aviso' }]],
+      ['POST', '/api/developer/api-keys/:id/toggle', { active: false }, [{ active: true }, {}, { active: 'false' }]],
+      ['POST', '/api/developer/webhooks/:id/toggle', { active: false }, [{ active: true }, {}, { active: 'false' }]],
       ['PATCH', '/api/observability/integrations/:id', { enabled: false }, [{ enabled: true }]],
       ['PATCH', '/api/modules/:id', { enabled: false }, [{ enabled: true }, { settings: {} }]],
       ['POST', '/api/modules', { recordType: 'module_state', moduleId: 'crm', enabled: false }, [{ recordType: 'module_state', moduleId: 'crm', enabled: true }, { enabled: false }]],
@@ -339,7 +357,7 @@ describe('a assinatura é conferida no servidor em toda rota que grava', () => {
       ['PUT', '/api/agent-tool-kill-switch', { disabled: true }, [{ disabled: false }, { disabled: 'true' }]],
       ['PUT', '/api/fiscal/v2/received/settings/:establishmentId/auto-acknowledge', { enabled: false }, [{ enabled: true }]],
     ];
-    expect(pedidos.map(([method, path]) => `${method} ${path}`).concat('POST /api/pos/v2/devices/:id/sales').sort()).toEqual(Object.keys(LICENSE_GATE_CONDITIONS).sort());
+    expect(pedidos.map(([method, path]) => `${method} ${path}`).concat('POST /api/pos/v2/devices/:id/sales', 'PATCH /api/parties/:id').sort()).toEqual(Object.keys(LICENSE_GATE_CONDITIONS).sort());
     for (const [method, path, aceito, recusados] of pedidos) {
       const passa = await sendAs(app, 'dono-1', { method, url: concreteUrl(path), payload: aceito });
       expect(recusaPorLicenca(passa.body), `${method} ${path} ${passa.body}`).toBe(false);
@@ -348,6 +366,44 @@ describe('a assinatura é conferida no servidor em toda rota que grava', () => {
         expect([barra.statusCode, errorCode(barra.body)], `${path} ${JSON.stringify(payload)}`).toEqual([402, 'BILLING_LICENSE_REQUIRED']);
       }
     }
+  });
+
+  it('sem assinatura, o cadastro só é corrigido com pedido de correção do titular em aberto, e só o dado cadastral', async () => {
+    const app = await abrir(VENCIDAS.cancelada);
+    const criar = async (type: string, partyId?: string) => sendAs(app, 'dono-1', { method: 'POST', url: '/api/privacy/subject-requests',
+      payload: { requesterName: 'Titular de Teste', channel: 'email', type, ...(partyId ? { partyId } : {}) } });
+    const partyId = await pessoa('Titular de Teste');
+    const outra = await pessoa('Outra Pessoa');
+    const corrigir = async (payload: Record<string, unknown>, id = partyId) => {
+      const response = await sendAs(app, 'dono-1', { method: 'PATCH', url: `/api/parties/${id}`, payload });
+      return response.statusCode;
+    };
+    // Sem pedido, e com pedido de outro tipo: recusado.
+    expect(await corrigir({ name: 'Nome Certo' })).toBe(402);
+    expect((await criar('acesso', partyId)).statusCode).toBe(201);
+    expect(await corrigir({ name: 'Nome Certo' })).toBe(402);
+    const pedido = await criar('correcao', partyId);
+    expect(pedido.statusCode).toBe(201);
+    expect(await corrigir({ name: 'Nome Certo', email: 'certo@example.com', addresses: [] })).toBe(200);
+    // Outra pessoa, dado comercial, dado misturado e corpo vazio: recusados mesmo com o pedido aberto.
+    expect(await corrigir({ name: 'Nome Certo' }, outra)).toBe(402);
+    for (const payload of [{ roles: ['customer', 'supplier'] }, { creditLimitCents: 1_000 }, { name: 'Nome', tags: ['vip'] }, { active: true }, { notes: 'x' }, {}]) {
+      expect(await corrigir(payload), JSON.stringify(payload)).toBe(402);
+    }
+    // Pedido respondido: a porta fecha.
+    const { id } = (pedido.json() as { data: { id: string } }).data;
+    const fim = await sendAs(app, 'dono-1', { method: 'POST', url: `/api/privacy/subject-requests/${id}/complete`, payload: { response: 'Cadastro corrigido a pedido.' } });
+    expect(fim.statusCode, fim.body).toBeLessThan(300);
+    expect(await corrigir({ name: 'Outro Nome' })).toBe(402);
+  });
+
+  it('o botão da chave e do webhook desliga e liga pelo estado pedido, sem inverter às cegas', async () => {
+    const app = await abrir({});
+    const novo = await sendAs(app, 'dono-1', { method: 'POST', url: '/api/developer/api-keys', payload: { name: 'Integração', environment: 'sandbox', permissions: ['contacts:read'] } });
+    expect(novo.statusCode, novo.body).toBeLessThan(300);
+    const { id } = (novo.json() as { data: { apiKey: { id: string } } }).data.apiKey;
+    const pedir = async (payload?: Record<string, unknown>) => ((await sendAs(app, 'dono-1', { method: 'POST', url: `/api/developer/api-keys/${id}/toggle`, ...(payload ? { payload } : {}) })).json() as { data: { active: boolean } }).data.active;
+    expect([await pedir({ active: false }), await pedir({ active: false }), await pedir({ active: true }), await pedir()]).toEqual([false, false, true, false]);
   });
 
   it('venda feita sem internet entra até 24 h depois do fim da assinatura; venda nova disfarçada é recusada', async () => {

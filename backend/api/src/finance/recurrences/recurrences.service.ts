@@ -27,6 +27,7 @@ import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/
 import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
+import type { GenerationGate, GenerationRun } from '../../billing/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import type { CreateDocumentInput, FinanceActor, FinancePartyReader } from '../ledger/ledger.service.js';
@@ -471,6 +472,8 @@ export type RecurrenceGenerationReport = { processed: number; failed: number; er
 
 /** Recorrências por rodada e ocorrências em atraso por recorrência (o resto fica para a próxima rodada). */
 export const MAX_DUE_PER_RUN = 200;
+/** Com itens retidos (assinatura), a lista vai mais longe: os retidos não podem ocupar a vez dos outros. */
+const MAX_DUE_WHILE_HOLDING = 5_000;
 export const MAX_CATCH_UP_PER_RECURRENCE = 24;
 
 export class RecurrencesService<Tx = unknown> {
@@ -671,16 +674,20 @@ export class RecurrencesService<Tx = unknown> {
    * Gera os títulos vencidos da empresa. Cada recorrência numa transação própria (falha de uma não para as
    * outras); `checkpoint` (lease do worker) entre elas — lease perdido para a rodada.
    */
-  async generateDue(scope: FinanceScope, options: { now: Date; timeZone?: string; audit: RecurrenceSystemAudit; checkpoint?: () => Promise<void>; limit?: number }): Promise<RecurrenceGenerationReport> {
+  async generateDue(scope: FinanceScope, options: { now: Date; timeZone?: string; audit: RecurrenceSystemAudit; checkpoint?: () => Promise<void>; limit?: number;
+    /** Sem assinatura do DZ23 nada novo é gerado (billing/generation-gate). Sem ela: gera normal. */
+    generation?: GenerationGate | undefined }): Promise<RecurrenceGenerationReport> {
     // F3-FUSO: o fuso da rodada (worker) ou o da empresa lido no banco; padrão America/Sao_Paulo.
     const timeZone = options.timeZone ?? await this.backend.transaction(scope, (tx) => businessTimeZoneOf(this.backend.setup, tx, scope));
     const today = businessToday(options.now, timeZone);
-    const ids = await this.backend.transaction(scope, (tx) => this.backend.repository.listDueIds(tx, scope, today, options.limit ?? MAX_DUE_PER_RUN));
+    const generation = await options.generation?.begin(scope, { now: options.now, today });
+    const limit = options.limit ?? (generation?.holding ? MAX_DUE_WHILE_HOLDING : MAX_DUE_PER_RUN);
+    const ids = await this.backend.transaction(scope, (tx) => this.backend.repository.listDueIds(tx, scope, today, limit));
     const report: RecurrenceGenerationReport = { processed: 0, failed: 0, errors: [] };
     for (const id of ids) {
       if (options.checkpoint) await options.checkpoint();
       try {
-        report.processed += await this.backend.transaction(scope, (tx) => this.generateFor(tx, scope, id, today, options));
+        report.processed += await this.backend.transaction(scope, (tx) => this.generateFor(tx, scope, id, today, options, generation));
       } catch (error) {
         report.failed += 1;
         report.errors.push(errorCode(error));
@@ -689,10 +696,11 @@ export class RecurrencesService<Tx = unknown> {
     return report;
   }
 
-  private async generateFor(tx: Tx, scope: FinanceScope, id: string, today: string, options: { now: Date; audit: RecurrenceSystemAudit }): Promise<number> {
+  private async generateFor(tx: Tx, scope: FinanceScope, id: string, today: string, options: { now: Date; audit: RecurrenceSystemAudit }, generation?: GenerationRun): Promise<number> {
     const repository = this.backend.repository;
     const row = await repository.find(tx, scope, id, { lock: true });
     if (!row || row.status !== 'ativa') return 0;
+    if (row.nextDate !== null && generation?.blocks({ kind: 'recorrencia', id: row.id, generationDate: shiftDays(row.nextDate, -row.generateDaysBefore), createdAt: row.createdAt })) return 0;
     const auditTx = this.backend.auditTransaction(tx);
     const ledger = new FinanceLedgerService<Tx>({
       ledger: this.backend.ledger,

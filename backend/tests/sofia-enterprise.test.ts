@@ -1134,7 +1134,8 @@ describe('Sofia Enterprise native pipeline', () => {
         expect(decision.context.some((item) => item.metadata.resource === hidden), hidden).toBe(false);
       }
     }
-    expect(workspace.lists.slice(1)).toEqual([
+    // O chat da equipe não passa mais pela caixa de entrada: só as leituras do contexto.
+    expect(workspace.lists).toEqual([
       'modules',
       'automations',
       'whatsapp',

@@ -340,6 +340,8 @@ export interface FiscalDocumentComposer {
 /** Repositório do snapshot do cálculo (C1). */
 export interface FiscalCalculationSink {
   insert(tx: unknown, snapshot: TaxCalculationSnapshotInput): Promise<{ id: string; replay: boolean }>;
+  /** O cálculo de uma tentativa anterior. Sem ele, a nova tentativa conta como nota nova. */
+  get?(tx: unknown, scope: FiscalScope, id: string): Promise<{ result: TaxCalculationSnapshotInput['result'] } | null>;
 }
 
 /** Provedor + contexto da chamada (credencial decifrada só para a chamada). O roteador da D5 implementa. */

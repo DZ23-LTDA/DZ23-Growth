@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
@@ -11,7 +12,7 @@ import { makeSubjectRequest } from "@/test/privacy";
 import { PartyPrivacyTab } from "./PartyPrivacyTab";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
@@ -20,12 +21,16 @@ vi.mock("@/features/access/useAccess", async () => {
 
 const mockedApi = apiMock(api);
 const PARTY = makeParty();
-const state = vi.hoisted(() => ({ items: [] as unknown[] }));
+const HOLD = { id: "h1", partyId: PARTY.id, reason: "processo_judicial", reference: "autos 1", createdAt: "2026-12-01T12:00:00.000Z", releasedAt: null };
+const NOTICE = "Parte dos seus dados precisa ficar guardada agora por exigência legal.";
+const WAITING = makeSubjectRequest({ type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", reasons: ["processo_judicial"], notice: NOTICE } });
+const state = vi.hoisted(() => ({ items: [] as unknown[], holds: [] as unknown[] }));
 
 function defaultRoutes() {
   routeApi(mockedApi, {
     get: (path) => {
       if (path === "/api/privacy/subject-requests") return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
+      if (path === `/api/parties/${PARTY.id}/legal-holds`) return ok({ items: state.holds });
       if (path === `/api/parties/${PARTY.id}/personal-data`) return ok({ party: { name: "Maria Souza" } });
       throw new Error(`GET inesperado ${path}`);
     },
@@ -33,6 +38,9 @@ function defaultRoutes() {
       if (path === "/api/privacy/subject-requests") {
         return ok(makeSubjectRequest({ ...(body as Record<string, unknown>), protocol: "LGPD-2026-000124", dueAt: "2026-12-17T12:00:00.000Z" }));
       }
+      if (path.endsWith("/legal-holds")) return ok({ ...HOLD, ...(body as Record<string, unknown>) });
+      if (path.endsWith("/release")) return ok({ hold: { ...HOLD, releasedAt: "2026-12-20T12:00:00.000Z" }, resumed: [{ request: makeSubjectRequest({ status: "concluido" }) }] });
+      if (path.endsWith("/legal-decision")) return ok({ request: WAITING, blockedBy: "Há parcela em aberto desta pessoa." });
       if (path.endsWith("/complete")) return ok(makeSubjectRequest({ status: "concluido" }));
       throw new Error(`POST inesperado ${path}`);
     },
@@ -47,8 +55,65 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
   beforeEach(() => {
     accessState.options = {};
     state.items = [];
+    state.holds = [];
     for (const fn of Object.values(mockedApi)) fn.mockReset();
     defaultRoutes();
+  });
+
+  it("pedido à espera de um processo: diz o motivo e a resposta ao titular, sem oferecer concluir", async () => {
+    state.items = [WAITING];
+    state.holds = [HOLD];
+    const { container } = renderTab();
+    const list = await screen.findByRole("list", { name: "Pedidos deste titular" });
+    expect(list).toHaveTextContent("Aguardando desde 01/12/2026");
+    expect(list).toHaveTextContent("Processo na Justiça");
+    expect(list).toHaveTextContent(NOTICE);
+    expect(within(list).queryByRole("button", { name: /Concluir/u })).not.toBeInTheDocument();
+    await screen.findByRole("list", { name: "Processos ligados a esta pessoa" });
+    await expectNoAxeViolations(container);
+  });
+
+  it("seguir mesmo com o processo exige o motivo e avisa o que ainda impede", async () => {
+    const user = userEvent.setup();
+    state.items = [WAITING];
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: /Registrar decisão do pedido/u }));
+    const field = screen.getByLabelText("Por que apagar mesmo com o processo aberto?");
+    await user.type(field, "curto");
+    await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(mockedApi.post).not.toHaveBeenCalled();
+    await user.type(field, " demais: o advogado liberou");
+    await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("ainda não terminou"), { description: "Há parcela em aberto desta pessoa." }));
+    expect(mockedApi.post).toHaveBeenCalledWith(`/api/privacy/subject-requests/${WAITING.id}/legal-decision`, { reason: "curto demais: o advogado liberou" }, expect.anything());
+  });
+
+  it("registrar e encerrar processo; encerrar pede confirmação e conta que o apagamento terminou", async () => {
+    const user = userEvent.setup();
+    state.holds = [HOLD];
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: "Encerrar: Processo na Justiça autos 1" }));
+    expect(mockedApi.post).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /Confirmar o encerramento/u }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Apagamento concluído", expect.anything()));
+    expect(mockedApi.post).toHaveBeenCalledWith("/api/privacy/legal-holds/h1/release", {}, expect.anything());
+    await user.click(screen.getByRole("button", { name: "Registrar processo" }));
+    await user.selectOptions(screen.getByLabelText("Tipo"), "fiscalizacao");
+    await user.type(screen.getByLabelText("Número ou referência (opcional)"), "auto 7");
+    await user.click(screen.getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`/api/parties/${PARTY.id}/legal-holds`, { reason: "fiscalizacao", reference: "auto 7" }, expect.anything()));
+  });
+
+  it("quem não aprova pedidos vê que está aguardando, mas não decide nem mexe nos processos", async () => {
+    accessState.options = { denyActions: [["privacy_requests", "approve"]] };
+    state.items = [WAITING];
+    renderTab();
+    expect(await screen.findByText(/Aguardando desde/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Registrar decisão/u })).not.toBeInTheDocument();
+    expect(screen.queryByText("Processos ligados a esta pessoa")).not.toBeInTheDocument();
+    expect(mockedApi.get.mock.calls.some(([path]) => String(path).endsWith("/legal-holds"))).toBe(false);
   });
 
   it("lista os pedidos deste titular com protocolo e prazo (consulta filtrada pela pessoa)", async () => {

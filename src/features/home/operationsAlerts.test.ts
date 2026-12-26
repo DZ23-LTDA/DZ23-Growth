@@ -24,6 +24,7 @@ describe("alertas do sino da F5 (F5-H3)", () => {
     const [alert, ...others] = buildOperationsAlerts({ ...NONE, offlineApprovals: 2 });
     expect(others).toEqual([]);
     expect(alert).toMatchObject({ id: "vendas-offline-aprovacao", title: "2 vendas offline precisam de aprovação do gerente", to: "/dashboard/caixa" });
+    expect(buildOperationsAlerts({ ...NONE, offlineApprovals: 1 }).map((item) => item.title)).toEqual(["1 venda offline precisa de aprovação do gerente"]);
   });
 
   it("os sete avisos, na ordem do sino, com texto no plural certo, o que fazer e o lugar onde se resolve", () => {

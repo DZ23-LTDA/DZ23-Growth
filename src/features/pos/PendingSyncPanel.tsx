@@ -100,6 +100,7 @@ export function PendingSyncPanel() {
     });
   };
 
+  const arrived = remote.data?.pages.flatMap((page) => page.items) ?? [];
   const items = (local.data?.items ?? []) as QueuedSale[];
   const foreign = local.data?.summary.foreign ?? 0;
   const currentShiftId = local.data?.summary.shiftId ?? null;
@@ -143,11 +144,11 @@ export function PendingSyncPanel() {
       <section aria-label="Pendências no servidor" className="space-y-2">
         <h2 className="text-base font-semibold">Vendas que chegaram da fila</h2>
         {remote.isError ? <p role="alert" className="text-sm text-destructive">{posErrorInfo(remote.error).message}</p> : null}
-        {remote.isLoading ? <p role="status" className="text-sm text-muted-foreground">Carregando as pendências…</p> : (remote.data ?? []).length === 0 ? (
+        {remote.isLoading ? <p role="status" className="text-sm text-muted-foreground">Carregando as pendências…</p> : arrived.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nenhuma venda da fila com pendência.</p>
         ) : (
           <ul aria-label="Vendas que chegaram da fila" className="space-y-2">
-            {(remote.data ?? []).map((sale) => (
+            {arrived.map((sale) => (
               <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>{`Vendida em ${formatDateTimeBR(sale.soldAt, companyZone)} · recebida em ${formatDateTimeBR(sale.receivedAt, companyZone)}`}</span>
@@ -168,12 +169,23 @@ export function PendingSyncPanel() {
             ))}
           </ul>
         )}
+        <MoreButton label="Mostrar mais vendas da fila" list={remote} />
       </section>
 
       {receiptOf ? <ReceiptDialog source={receiptOf} onClose={() => setReceiptOf(null)} /> : null}
       {stockTarget ? <StockNowDialog sale={stockTarget} onClose={() => setStockTarget(null)} /> : null}
       {reverseTarget ? <ReverseDialog sale={reverseTarget} onClose={() => setReverseTarget(null)} /> : null}
     </div>
+  );
+}
+
+/** A lista vem em páginas: enquanto houver venda fora da tela, o botão fica à vista. */
+function MoreButton({ label, list }: { label: string; list: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => unknown } }) {
+  if (!list.hasNextPage) return null;
+  return (
+    <Button type="button" variant="outline" className="h-11" aria-label={label} disabled={list.isFetchingNextPage} aria-busy={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+      Mostrar mais
+    </Button>
   );
 }
 
@@ -184,7 +196,7 @@ function OfflineApprovals() {
   const decide = useDecideOfflineApproval();
   const [contested, setContested] = useState<OfflineSaleView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const items = waiting.data ?? [];
+  const items = waiting.data?.pages.flatMap((page) => page.items) ?? [];
   if (!waiting.isError && items.length === 0) return null;
   const send = (sale: OfflineSaleView, reason: string | null) => {
     setError(null);
@@ -202,7 +214,7 @@ function OfflineApprovals() {
           return (
             <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
               <p>{`Vendida em ${when} por ${sale.operatorName ?? "operador não informado"} · aparelho ${sale.deviceId.slice(0, 8)}`}</p>
-              <p className="text-amber-800">{sale.approval ? `${formatCents(sale.approval.diffCents)} abaixo do catálogo.` : null}</p>
+              {sale.approval ? <p className="text-amber-800">{`${formatCents(sale.approval.diffCents)} abaixo do catálogo.`}</p> : null}
               {sale.conflicts.map((conflict, index) => <p key={index} className="text-xs text-muted-foreground">{conflictText(conflict, companyZone)}</p>)}
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" disabled={decide.isPending} aria-label={`Aprovar a venda das ${when}`} onClick={() => send(sale, null)}>Aprovar</Button>
@@ -215,6 +227,7 @@ function OfflineApprovals() {
           );
         })}
       </ul>
+      <MoreButton label="Mostrar mais vendas esperando aprovação" list={waiting} />
       {contested ? (
         <ReasonDialog
           open

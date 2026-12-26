@@ -11,7 +11,7 @@ import { makeSubjectRequest } from "@/test/privacy";
 import { PrivacyRequestsPage } from "./PrivacyRequestsPage";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
@@ -19,16 +19,23 @@ vi.mock("@/features/access/useAccess", async () => {
 });
 
 const mockedApi = apiMock(api);
-const state = vi.hoisted(() => ({ items: [] as unknown[], fail: null as unknown }));
+const state = vi.hoisted(() => ({ items: [] as unknown[], fail: null as unknown, incomplete: 0, failIncomplete: null as unknown }));
 
 const VENCENDO = makeSubjectRequest({ id: "r-vencendo", protocol: "LGPD-2026-000120", requesterName: "Ana Lima", type: "eliminacao", daysToDue: 1, dueSoon: true });
 const VENCIDO = makeSubjectRequest({ id: "r-vencido", protocol: "LGPD-2026-000118", requesterName: "Bruno Reis", type: "correcao", daysToDue: -2, dueSoon: true });
 const TRANQUILO = makeSubjectRequest({ id: "r-tranquilo", protocol: "LGPD-2026-000123", requesterName: "Carla Dias", type: "acesso", daysToDue: 12, dueSoon: false });
 
+const INCOMPLETO = makeSubjectRequest({ id: "r-incompleto", type: "eliminacao", status: "em_andamento", erasePending: true });
+
 function defaultRoutes() {
   routeApi(mockedApi, {
-    get: (path) => {
+    get: (path, options) => {
       if (path === "/api/privacy/subject-requests") {
+        const query = (options as { query?: Record<string, unknown> } | undefined)?.query ?? {};
+        if (query.erasePending === "true" && query.pageSize === 1) {
+          if (state.failIncomplete) throw state.failIncomplete;
+          return ok({ items: state.incomplete > 0 ? [INCOMPLETO] : [], total: state.incomplete, page: 1, pageSize: 1 });
+        }
         if (state.fail) throw state.fail;
         return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
       }
@@ -44,7 +51,7 @@ function defaultRoutes() {
 }
 
 function lastListQuery(): Record<string, unknown> {
-  const calls = mockedApi.get.mock.calls.filter(([path]) => path === "/api/privacy/subject-requests");
+  const calls = mockedApi.get.mock.calls.filter(([path, options]) => path === "/api/privacy/subject-requests" && (options as { query?: Record<string, unknown> }).query?.pageSize !== 1);
   return ((calls.at(-1)?.[1] as { query?: Record<string, unknown> } | undefined)?.query) ?? {};
 }
 
@@ -53,6 +60,8 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     accessState.options = {};
     state.items = [VENCENDO, VENCIDO, TRANQUILO];
     state.fail = null;
+    state.incomplete = 0;
+    state.failIncomplete = null;
     for (const fn of Object.values(mockedApi)) fn.mockReset();
     defaultRoutes();
     setViewport(1280);
@@ -89,6 +98,19 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     expect(screen.getByText(/2 pedidos vencem em até 3 dias/u)).toBeInTheDocument();
   });
 
+  it("pedido à espera de um processo aparece como Aguardando, com o motivo e sem o botão de concluir", async () => {
+    const user = userEvent.setup();
+    state.items = [makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", reasons: ["fiscalizacao"], notice: "Parte dos dados fica guardada por exigência legal." } })];
+    renderWithProviders(<PrivacyRequestsPage />);
+    const table = await screen.findByRole("table", { name: "Pedidos de titulares" });
+    expect(table).toHaveTextContent("Aguardando");
+    await user.click(within(table).getByText("LGPD-2026-000123"));
+    expect(await screen.findByText("Parte dos dados fica guardada por exigência legal.")).toBeInTheDocument();
+    expect(screen.getByText(/Fiscalização/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Concluir/u })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Recusar/u })).toBeInTheDocument();
+  });
+
   it("filtros: só os que vencem em até 3 dias e por situação", async () => {
     const user = userEvent.setup();
     renderWithProviders(<PrivacyRequestsPage />);
@@ -101,13 +123,28 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     await waitFor(() => expect(lastListQuery()).toMatchObject({ status: "concluido" }));
   });
 
-  it("apagamento incompleto avisa em qualquer filtro e abre a lista em andamento", async () => {
-    state.items = [makeSubjectRequest({ id: "r-incompleto", type: "eliminacao", status: "em_andamento", erasePending: true })];
+  it("apagamentos incompletos: a contagem é a do servidor, em qualquer filtro, e o botão abre só eles", async () => {
+    state.incomplete = 73;
     renderWithProviders(<PrivacyRequestsPage />);
+    expect(await screen.findByText(/73 apagamentos estão incompletos/u)).toBeInTheDocument();
+    state.items = [INCOMPLETO];
+    await userEvent.click(screen.getByRole("button", { name: "Ver os incompletos" }));
+    await waitFor(() => expect(lastListQuery()).toMatchObject({ status: "em_andamento", erasePending: "true" }));
+    expect(screen.getByLabelText("Situação")).toHaveValue("em_andamento");
+    await waitFor(() => expect(screen.getByRole("table", { name: "Pedidos de titulares" })).toHaveTextContent("Incompleto"));
+    await userEvent.selectOptions(screen.getByLabelText("Situação"), "aberto");
+    await waitFor(() => expect(lastListQuery()).not.toHaveProperty("erasePending"));
+  });
+
+  it("não deu para conferir os apagamentos: avisa em vez de calar, e tenta de novo", async () => {
+    state.failIncomplete = apiError(500, "INTERNAL", "Falhou");
+    renderWithProviders(<PrivacyRequestsPage />);
+    expect(await screen.findByText(/Não deu para conferir se há apagamentos incompletos/u)).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Pedidos de titulares" })).toBeInTheDocument();
+    state.failIncomplete = null;
+    state.incomplete = 1;
+    await userEvent.click(screen.getByRole("button", { name: "Conferir de novo" }));
     expect(await screen.findByText(/1 apagamento está incompleto/u)).toBeInTheDocument();
-    expect(await screen.findByRole("table", { name: "Pedidos de titulares" })).toHaveTextContent("Incompleto");
-    await userEvent.click(screen.getByRole("button", { name: "Ver" }));
-    await waitFor(() => expect(screen.getByLabelText("Situação")).toHaveValue("em_andamento"));
   });
 
   it("fila vazia: diz que não há pedidos", async () => {

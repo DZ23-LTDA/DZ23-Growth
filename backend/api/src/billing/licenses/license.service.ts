@@ -56,6 +56,20 @@ export class LicenseService {
     return license;
   }
 
+  /**
+   * Para as rotinas que geram sozinhas (billing/generation-gate): tem acesso agora e, se já dá para saber, quando ele termina
+   * (tolerância, teste grátis ou cancelamento marcado). Não vai para a trilha: roda a cada hora.
+   */
+  async generationAccess(input: { tenantId: string; companyId: string; now: Date }): Promise<{ allowed: boolean; endsAt?: string }> {
+    const { license, payerCompanyId } = await this.resolveGroupLicense(input);
+    if (!license.allowed) return { allowed: false };
+    const subscription = await this.repository.getActiveSubscription({ ...input, companyId: payerCompanyId });
+    const endsAt = license.status === 'grace_period' ? subscription?.gracePeriodEndsAt
+      : license.status === 'trialing' ? subscription?.trialEndsAt
+        : subscription?.cancelAtPeriodEnd ? subscription.currentPeriodEnd : undefined;
+    return { allowed: true, ...(endsAt ? { endsAt } : {}) };
+  }
+
   private async resolveGroupLicense(input: { tenantId: string; companyId?: string | undefined; now?: Date }): Promise<{ license: LicenseValidationResult; payerCompanyId: string }> {
     const now = input.now ? { now: input.now } : {};
     const own = input.companyId

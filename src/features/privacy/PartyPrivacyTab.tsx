@@ -14,6 +14,8 @@ import { CloseRequestDialog, type CloseOutcome } from "./CloseRequestDialog";
 import { DueStatus } from "./DueStatus";
 import { ERASE_PENDING_TEXT, TYPE_LABELS, isAnonymizingRequest, isOpenRequest, privacyErrorMessage, statusLabel, type SubjectRequest } from "./api";
 import { useAnonymizeParty, useSubjectRequests } from "./hooks";
+import { LegalHoldNotice } from "./LegalHoldNotice";
+import { PartyLegalHolds } from "./PartyLegalHolds";
 import { SubjectRequestForm } from "./SubjectRequestForm";
 
 export interface PartyPrivacyTabProps {
@@ -132,7 +134,7 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
                   <p className="text-foreground">{TYPE_LABELS[request.type]} · aberto em {formatDateBR(request.openedAt, companyZone)}</p>
                   <p><DueStatus request={request} /></p>
                   {request.response ? <p className="break-words text-muted-foreground">Resposta: {request.response}</p> : null}
-                  {request.erasePending ? (
+                  {request.legalHold ? <LegalHoldNotice request={request} canApprove={canApprove} /> : request.erasePending ? (
                     <div className="space-y-2">
                       <p className="text-foreground">{ERASE_PENDING_TEXT}</p>
                       {canApprove ? (
@@ -142,7 +144,7 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
                       ) : null}
                     </div>
                   ) : null}
-                  {canApprove && open && !request.erasePending ? (
+                  {canApprove && open && !request.erasePending && !request.legalHold ? (
                     <div className="flex flex-wrap gap-2">
                       {canAnonymizeHere && isAnonymizingRequest(request) ? (
                         <Button type="button" size="sm" variant="destructive" aria-label={`Anonimizar pelo pedido ${request.protocol}`} onClick={() => setAnonymizeTarget(request)}>
@@ -169,6 +171,8 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
           </p>
         ) : null}
       </section>
+
+      {canApprove ? <PartyLegalHolds partyId={party.id} /> : null}
 
       {anonymizeTarget ? (
         <AnonymizeDialog

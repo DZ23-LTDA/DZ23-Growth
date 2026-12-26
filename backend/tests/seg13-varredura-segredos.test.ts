@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { maskSecrets } from '../api/src/core/sensitive-text.js';
 import { inspectLine, scanForSecrets, scanHistory } from '../scripts/check-secrets.js';
 
 /*
@@ -14,7 +15,7 @@ import { inspectLine, scanForSecrets, scanHistory } from '../scripts/check-secre
 const body = (size: number) => 'aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7bC9dE2fG4hJ6'.repeat(4).slice(0, size);
 const fakes: Record<string, string> = {
   openai: ['sk', 'proj', body(40)].join('-'),
-  anthropic: ['sk', 'ant', 'api03', body(60)].join('-'),
+  chaveComSufixoDeVersao: ['sk', 'ant', 'api03', body(60)].join('-'),
   deepseek: ['sk', body(32).toLowerCase()].join('-'),
   stripe: ['sk', 'live', body(28)].join('_'),
   stripeWebhook: ['whsec', body(32)].join('_'),
@@ -29,7 +30,7 @@ const fakes: Record<string, string> = {
   gitlab: ['glpat', body(20)].join('-'),
   npm: ['npm', body(36)].join('_'),
   sendgrid: ['SG', body(22), body(43)].join('.'),
-  mercadoPago: ['APP_USR', '1234567890123456', '010203', body(32).toLowerCase(), '123456789'].join('-'),
+  chaveDeAplicativoComData: ['APP_USR', '1234567890123456', '010203', body(32).toLowerCase(), '123456789'].join('-'),
   slackHook: ['https://hooks.slack.com', 'services', `T0${body(8).toUpperCase()}`, `B0${body(8).toUpperCase()}`, body(24)].join('/'),
 };
 const roots: string[] = [];
@@ -54,6 +55,16 @@ describe('SEG-13: varredura de segredos', () => {
       expect(JSON.stringify(findings)).not.toContain(value);
     });
   }
+
+  it('o segredo do endereço de aviso é reconhecido pelo próprio valor, em qualquer site, e sai mascarado do log', () => {
+    const secret = ['services', `T0${body(8).toUpperCase()}`, `B0${body(8).toUpperCase()}`, body(24)].join('/');
+    for (const address of ['https://hooks.slack.com', 'https://avisos.exemplo.test', 'https://hooks-slack-com.exemplo.test', '']) {
+      const line = `falha ao chamar ${address}/${secret} agora`;
+      expect(inspectLine('a.txt', line, 0).length, address).toBeGreaterThan(0);
+      expect(maskSecrets(line), address).toMatch(/^falha ao chamar \S*\[redacted\] agora$/u);
+    }
+    expect(maskSecrets('abra /services/financeiro/contas/a-receber')).toBe('abra /services/financeiro/contas/a-receber');
+  });
 
   it('pega em qualquer pasta e tipo de arquivo de texto do repositório', async () => {
     const names = ['src/tela.tsx', 'scripts/deploy.mjs', 'scripts/deploy.ps1', 'infra/run.sh', 'public/index.html', 'backend/x.sql', 'nginx.conf', 'Dockerfile', 'packages/a/b.cjs', 'e2e/c.spec.ts'];
@@ -92,6 +103,42 @@ describe('SEG-13: varredura de segredos', () => {
       "tokenKey: 'authTokenV2Storage'", `const stripe = '${['pk', 'live', body(24)].join('_')}';`, 'password: string;', 'token: request.headers.authorization,', 'const password = await hashPassword(input.password);',
       'password: z.string().min(12)', "password: 'Senha com 12 caracteres'", 'Authorization: `Bearer ${token}`', 'api_key: ${API_KEY}', 'password: <a senha do banco>', 'secret_name: dz23_app_password_v2',
     ]) expect(inspectLine('src/x.ts', line, 0), line).toEqual([]);
+  });
+
+  it('pega campo que termina em "key", chave `pk_` sem ambiente e senha feita de palavras', () => {
+    const real = body(24);
+    const words = ['cavalo', 'bateria', 'grampo'].join('-');
+    for (const line of [
+      ...['secret_key', 'secretKey', 'SecretKey', 'token_key', 'private_key', 'access_key', 'client_secret_key'].map((field) => `${field}: "${real}"`),
+      `const token = "${['pk', body(32)].join('_')}"`, `password: "${words}"`, `senha = "${words}"`, `password: ${words}`, `password: "${['Xk9m', 'P2vL'].join('')}"`,
+    ]) {
+      const findings = inspectLine('infra/x.yml', line, 0);
+      expect(findings.map((finding) => finding.rule), line).toContain('sensitive-assignment');
+      expect(JSON.stringify(findings)).not.toContain(real);
+    }
+  });
+
+  it('pega campo com nome de credencial e valor sorteado em volta de uma sequência de exemplo; a sequência sozinha é exemplo', () => {
+    const real = body(24);
+    const run = ['abcd', 'efgh'].join('');
+    for (const line of [`const credential = "${real}";`, `credencial: "${real}"`, `password: "${['Xk9mP2vL', run, 'q7Rt5'].join('')}"`, `const token = "${run}${body(20)}";`]) {
+      expect(inspectLine('src/x.ts', line, 0).map((finding) => finding.rule), line).toContain('sensitive-assignment');
+    }
+    for (const line of [`password: "${run}ijklmnop"`, `const token = "${['0123456789', 'abcdef'].join('').repeat(4)}";`, "credentialKey: 'WHATSAPP_VERIFY_TOKEN'", 'credential: input.credential,']) {
+      expect(inspectLine('src/x.ts', line, 0), line).toEqual([]);
+    }
+  });
+
+  it('senha de palavras: teste usa senha fictícia, e nome de variável ou escolha no código não é senha', () => {
+    const line = `password: "${['cavalo', 'bateria', 'grampo'].join('-')}"`;
+    for (const file of ['backend/tests/x.test.ts', 'src/tela.test.tsx', 'e2e/x.spec.ts']) expect(inspectLine(file, line, 0), file).toEqual([]);
+    for (const code of ['password: input.password,', 'const password = parsed.password;', "return found ? 'password' : 'recent_login';"]) expect(inspectLine('src/x.ts', code, 0), code).toEqual([]);
+  });
+
+  it('a menor chave que cada provedor emite não escapa por ser curta', () => {
+    for (const value of [`AKIA${body(40).toUpperCase().slice(0, 16)}`, `sk-${body(20)}`, ['sk', 'live', body(16)].join('_'), ['glpat', body(20)].join('-'), ['whsec', body(24)].join('_')]) {
+      expect(inspectLine('a.txt', value, 0).length, value.slice(0, 6)).toBeGreaterThan(0);
+    }
   });
 
   it('o histórico passa pelas mesmas regras: atribuição e endereço com senha apagados depois ainda aparecem', async () => {

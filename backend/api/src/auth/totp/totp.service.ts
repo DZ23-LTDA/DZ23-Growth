@@ -244,13 +244,13 @@ export class TotpService {
     return accepted;
   }
 
-  /** De quem é o desafio, se ele ainda vale: quem o tem já passou pela senha ou pelo Google. Não gasta nada. */
-  async challengeOwner(challengeId: string): Promise<string | undefined> {
+  /** De quem é o desafio, se ele ainda vale, e o que a pessoa já provou nele (senha ou Google). Não gasta nada. */
+  async challengeOwner(challengeId: string): Promise<{ userId: string; method: TotpLoginContext['method'] } | undefined> {
     const parsed = parseChallengeId(challengeId);
     const challenge = parsed ? await this.repository.findChallenge(parsed.userId, hashToken(parsed.token)) : null;
     const open = challenge && !challenge.consumedAt && challenge.expiresAt.getTime() > this.clock.now().getTime()
       && challenge.attempts < TOTP_CHALLENGE_MAX_ATTEMPTS;
-    return open ? challenge.userId : undefined;
+    return open ? { userId: challenge.userId, method: challenge.context.method } : undefined;
   }
 
   private async acceptCode(record: TotpRecord, code: string, now: Date, onRecoveryUsed?: TotpAfterWrite): Promise<'totp' | 'recovery_code' | null> {

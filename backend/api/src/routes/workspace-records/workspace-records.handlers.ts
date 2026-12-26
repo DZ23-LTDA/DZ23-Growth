@@ -1,4 +1,5 @@
 import { forgetRecordMemory } from '../../ai/sofia/memory/forget-record-memory.js';
+import { knowledgeArticleChanged } from '../../ai/sofia/memory/knowledge-article-text.js';
 import { successResponse } from '../../core/responses.js';
 import { RbacPolicyEvaluator, requireAuthentication, requirePermission } from '../../security/index.js';
 import {
@@ -343,8 +344,13 @@ export async function handleUpdateWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, body, 'workspace:data:write');
   await assertCalendarAvailability(app, scope, resource, body, id, effectiveBusinessUnitIds(request));
   await assertProductIntegrity(app, scope, resource, body, id);
-  // SEG-13: artigo mudou (texto ou publicação): o treino antigo deixa de valer, no registro e no índice.
-  if (resource === 'knowledge') body = { ...body, trainedAt: null, memoryDocumentId: null };
+  // SEG-13: o que a Sofia lê do artigo mudou (texto ou publicação): o treino antigo deixa de valer, no registro e no índice.
+  // A marca de treinado é do servidor: a que vier na edição não vale.
+  const staleArticle = resource === 'knowledge' && knowledgeArticleChanged(previous, { ...previous, ...body });
+  if (resource === 'knowledge') {
+    const { trainedAt: _trainedAt, memoryDocumentId: _memoryDocumentId, ...edited } = body;
+    body = staleArticle ? { ...edited, trainedAt: null, memoryDocumentId: null } : edited;
+  }
 
   const audit = recordAudit(request, app);
   let record: WorkspaceRecordData | undefined;
@@ -367,7 +373,7 @@ export async function handleUpdateWorkspaceRecord(
       'Workspace record was not found.',
     );
   }
-  if (resource === 'knowledge') await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
+  if (staleArticle) await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
 
   await publishWorkspaceAutomationEvent(app, {
     scope,

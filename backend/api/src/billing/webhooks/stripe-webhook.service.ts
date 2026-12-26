@@ -11,7 +11,7 @@ import type {
 import { TRIAL_DAYS } from '../../../../shared/src/plan-matrix.js';
 import { trialLongerThanPlan } from '../provisioning/provisioning.service.js';
 import { BILLING_SUBSCRIPTION_STRIPE_ID_CONFLICT, BillingSubscriptionStripeIdConflictError } from '../repositories/billing.repository.js';
-import { disputeBlocks, paymentReversedAt } from '../payment-movements.js';
+import { disputeBlocks, disputeSettled, paymentReversedAt } from '../payment-movements.js';
 import { RESTRICTION, TERMINAL_SUBSCRIPTION_STATUSES, initialSubscriptionStatus } from '../subscription-marker.js';
 import {
   invoicePeriodEnd,
@@ -526,73 +526,85 @@ export class StripeWebhookService {
     const movement = await this.repository.withSubscriptionLock({ stripeSubscriptionId: found.stripeSubscriptionId }, async () => {
       const next = event.type === 'refund.failed'
         ? await this.failedRefund(payment, base)
-        : { ...base, kind: payment.kind, reference: payment.reference, blocks: payment.blocks, amountCents: payment.amountCents, chargeAmountCents: payment.chargeAmountCents };
-      if (next) await this.repository.recordPaymentMovement(next);
+        : { ...base, kind: payment.kind, reference: payment.reference, blocks: payment.blocks, ...(payment.settled ? { settled: true } : {}),
+          amountCents: payment.amountCents, chargeAmountCents: payment.chargeAmountCents };
+      await this.repository.recordPaymentMovement(next);
       return next;
     });
 
     const known = await this.repository.getSubscriptionByStripeId(found.stripeSubscriptionId);
     const scope = known ? { tenantId: known.tenantId, companyId: known.companyId } : undefined;
     // O acesso já caiu acima. Só assinatura que o DZ23 conhece: a mesma conta da Stripe pode cobrar outros produtos.
-    const renewalStopped = known && movement?.blocks && payment.final ? await this.stopRenewal(found.stripeSubscriptionId) : false;
-    if (known && movement && !movement.blocks) await this.resumeRenewal(found.stripeSubscriptionId);
-    if (movement) {
-      await this.repository.recordBillingEvent({
-        id: crypto.randomUUID(),
-        tenantId: scope?.tenantId ?? 'unknown',
-        ...(scope ? { companyId: scope.companyId } : {}),
-        eventType: 'payment_movement_recorded',
-        status: 'recorded',
-        reasonCode: movement.blocks ? 'STRIPE_PAYMENT_REVERSED' : 'STRIPE_PAYMENT_NOT_REVERSED',
-        metadata: {
-          ...webhookEventMetadata(event), kind: movement.kind, stripeSubscriptionId: found.stripeSubscriptionId,
-          amountCents: movement.amountCents, chargeAmountCents: movement.chargeAmountCents, renewalStopped,
-        },
-        createdAt: new Date().toISOString(),
-      });
-    }
+    const renewalStopped = known && movement.blocks && payment.final ? await this.stopRenewal(found.stripeSubscriptionId) : false;
+    if (known && !movement.blocks) await this.resumeRenewal(found.stripeSubscriptionId);
+    await this.repository.recordBillingEvent({
+      id: crypto.randomUUID(),
+      tenantId: scope?.tenantId ?? 'unknown',
+      ...(scope ? { companyId: scope.companyId } : {}),
+      eventType: 'payment_movement_recorded',
+      status: 'recorded',
+      reasonCode: movement.blocks ? 'STRIPE_PAYMENT_REVERSED' : 'STRIPE_PAYMENT_NOT_REVERSED',
+      metadata: {
+        ...webhookEventMetadata(event), kind: movement.kind, stripeSubscriptionId: found.stripeSubscriptionId,
+        amountCents: movement.amountCents, chargeAmountCents: movement.chargeAmountCents, renewalStopped,
+      },
+      createdAt: new Date().toISOString(),
+    });
     return scope;
   }
 
   /**
    * Dinheiro devolvido (estorno total ou contestação perdida) do pagamento que sustenta o período: a Stripe continuaria cobrando
    * o próximo ciclo de quem ficou sem acesso. Se a Stripe não responder, 503: o acesso continua fora e o reenvio tenta de novo.
+   * Decide e avisa a Stripe com a assinatura travada: um pagamento que chega no meio espera e religa depois, nunca antes.
    */
   private async stopRenewal(stripeSubscriptionId: string): Promise<boolean> {
-    if (!this.paymentResolver?.stopSubscriptionRenewal) return false;
-    if (!paymentReversedAt(await this.repository.listPaymentMovements(stripeSubscriptionId))) return false;
-    try {
-      await this.paymentResolver.stopSubscriptionRenewal(stripeSubscriptionId);
-      return true;
-    } catch {
-      throw new StripeWebhookError('STRIPE_RENEWAL_STOP_UNAVAILABLE', 'Stripe subscription renewal could not be stopped; retry later.', 503);
-    }
+    const stop = this.paymentResolver?.stopSubscriptionRenewal?.bind(this.paymentResolver);
+    if (!stop) return false;
+    return this.repository.withSubscriptionLock({ stripeSubscriptionId }, async () => {
+      if (!paymentReversedAt(await this.repository.listPaymentMovements(stripeSubscriptionId))) return false;
+      try {
+        await stop(stripeSubscriptionId);
+        return true;
+      } catch {
+        throw new StripeWebhookError('STRIPE_RENEWAL_STOP_UNAVAILABLE', 'Stripe subscription renewal could not be stopped; retry later.', 503);
+      }
+    });
   }
 
   /**
    * O dinheiro entrou de novo (pagamento novo, estorno devolvido pelo banco, contestação ganha) na MESMA assinatura: quem parou a
    * renovação foi o servidor, então ele desfaz. A marca que o próprio cliente pediu fica (o gateway confere de quem é).
+   * Também com a assinatura travada, pelo mesmo motivo de stopRenewal.
    */
   private async resumeRenewal(stripeSubscriptionId: string): Promise<void> {
-    if (!this.paymentResolver?.resumeSubscriptionRenewal) return;
-    const movements = await this.repository.listPaymentMovements(stripeSubscriptionId);
-    if (!movements.some((item) => item.kind !== 'payment') || paymentReversedAt(movements)) return;
-    if (!await this.repository.getSubscriptionByStripeId(stripeSubscriptionId)) return;
-    try {
-      await this.paymentResolver.resumeSubscriptionRenewal(stripeSubscriptionId);
-    } catch {
-      throw new StripeWebhookError('STRIPE_RENEWAL_RESUME_UNAVAILABLE', 'Stripe subscription renewal could not be resumed; retry later.', 503);
-    }
+    const resume = this.paymentResolver?.resumeSubscriptionRenewal?.bind(this.paymentResolver);
+    if (!resume) return;
+    await this.repository.withSubscriptionLock({ stripeSubscriptionId }, async () => {
+      const movements = await this.repository.listPaymentMovements(stripeSubscriptionId);
+      if (!movements.some((item) => item.kind !== 'payment') || paymentReversedAt(movements)) return;
+      if (!await this.repository.getSubscriptionByStripeId(stripeSubscriptionId)) return;
+      try {
+        await resume(stripeSubscriptionId);
+      } catch {
+        throw new StripeWebhookError('STRIPE_RENEWAL_RESUME_UNAVAILABLE', 'Stripe subscription renewal could not be resumed; retry later.', 503);
+      }
+    });
   }
 
-  /** O banco devolveu um estorno (refund.failed): o valor sai do total estornado daquela cobrança. */
+  /**
+   * O banco devolveu um estorno (refund.failed): o valor sai do total estornado daquela cobrança. Chegou antes do próprio
+   * estorno? 503: a Stripe reenvia depois. Aceitar aqui perderia o aviso, e o estorno que vem atrás tiraria o acesso.
+   */
   private async failedRefund(
     payment: ParsedReversal,
     base: Pick<PaymentMovement, 'stripeSubscriptionId' | 'occurredAt' | 'stripeEventId'>,
-  ): Promise<PaymentMovement | undefined> {
+  ): Promise<PaymentMovement> {
     const current = (await this.repository.listPaymentMovements(base.stripeSubscriptionId))
       .find((item) => item.kind === 'refund' && item.reference === payment.reference);
-    if (!current) return undefined;
+    if (!current) {
+      throw new StripeWebhookError('STRIPE_REFUND_NOT_YET_KNOWN', 'The refund that failed is not known yet; retry later.', 503);
+    }
     const amountCents = Math.max(0, current.amountCents - payment.amountCents);
     return { ...current, ...base, amountCents, blocks: amountCents >= current.chargeAmountCents };
   }
@@ -1081,6 +1093,7 @@ type ParsedReversal = {
   kind: 'refund' | 'dispute';
   reference: string;
   blocks: boolean;
+  settled?: boolean;
   /** O dinheiro já voltou (estorno total, contestação perdida); contestação aberta ainda pode ser ganha. */
   final: boolean;
   amountCents: number;
@@ -1231,7 +1244,8 @@ function parseReversal(type: string, object: Record<string, unknown> | undefined
   if (!type.startsWith('charge.dispute.')) return undefined;
   return {
     kind: 'dispute', reference: id, ...(chargeId ? { chargeId } : {}), ...intent,
-    amountCents: amount, chargeAmountCents: amount, blocks: disputeBlocks(stringValue(object.status)), final: object.status === 'lost',
+    amountCents: amount, chargeAmountCents: amount, blocks: disputeBlocks(stringValue(object.status)), settled: disputeSettled(stringValue(object.status)),
+    final: object.status === 'lost',
   };
 }
 

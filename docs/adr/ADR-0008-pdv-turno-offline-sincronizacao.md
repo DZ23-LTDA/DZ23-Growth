@@ -404,8 +404,9 @@ Cada item traz **decisão**, **motivo**, **alternativa rejeitada** e **como test
     catálogo e com o limite de desconto da empresa. Item abaixo do limite (ou fora do catálogo, quando há limite) → `approval_state =
     'pendente'` com a diferença em centavos; o que saiu acima do catálogo não compensa. A lista mostra quem vendeu e o aparelho; o sino
     avisa quem tem `sales.approve`. Aprovar ou contestar (com motivo) exige essa permissão e **outra pessoa**, uma vez só, também no
-    banco; fica na trilha. Contestar registra: não estorna a venda nem mexe no caixa ou no estoque. Quem já pode aprovar e vendeu no
-    próprio turno não gera pendência, como no caixa com internet.
+    banco; fica na trilha. Contestar registra: não estorna a venda nem mexe no caixa ou no estoque. A venda de quem já
+    tem `sales.approve`, no próprio turno, não gera pendência: a mesma regra do caixa com internet, em que essa pessoa dá o desconto
+    sozinha. Havendo pendência, quem vendeu nunca decide a própria venda, tenha ou não a permissão.
 - **Motivo.** Plano §18.18 ("autoridade do servidor", "resolução de conflitos por domínio"); §4.1 item 14; risco 4;
   REQ-F5-064; ADR-0007 (nunca negativo).
 - **Alternativa rejeitada.** Recusar a venda sem saldo (a mercadoria já saiu; a venda sumiria); baixar e deixar negativo

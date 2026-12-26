@@ -12,7 +12,7 @@ import { useCompanyZone } from "@/contexts/company-zone";
 import { getPlatformAdminRepository } from "@/features/platform-admin/PlatformAdminRepository";
 import { ApiError } from "@/lib/http/ApiError";
 import { formatInstant } from "@/lib/instante";
-import type { PlatformSecondFactorRequest, PlatformSecondFactorResolution, SecondFactorIdentityCheck } from "@/types/platform-admin";
+import type { PlatformSecondFactorRequest, PlatformSecondFactorResolution, SecondFactorIdentityCheck, SecondFactorRefusal } from "@/types/platform-admin";
 
 const QUERY_KEY = ["admin-master", "second-factor-requests"];
 const repo = getPlatformAdminRepository();
@@ -22,6 +22,17 @@ const IDENTITY_CHECKS: Array<{ value: SecondFactorIdentityCheck; label: string }
   { value: "video_call", label: "Falei com a pessoa por vídeo" },
   { value: "in_person", label: "Falei com a pessoa pessoalmente" },
 ];
+const REFUSALS: Array<{ value: SecondFactorRefusal; label: string }> = [
+  { value: "not_confirmed", label: "Não consegui conferir quem pediu (pedido feito só com a senha espera 24 horas)" },
+  { value: "not_recognized", label: "Quem pediu não é a pessoa da conta (ela pode pedir na hora)" },
+];
+const ORIGINS: Record<PlatformSecondFactorRequest["origin"], string> = {
+  login: "pediu só com a senha",
+  google: "pediu com a conta Google",
+  password_reset: "pediu pelo link do e-mail",
+};
+/** Tamanho da página do servidor: com ela cheia pode haver mais pedidos. */
+const PAGE_SIZE = 50;
 const FAILURES: Record<string, string> = {
   AUTH_SECOND_FACTOR_REQUEST_CLOSED: "Este pedido já foi resolvido, cancelado ou venceu.",
   AUTH_SECOND_FACTOR_REQUEST_OUTDATED: "A verificação desta conta mudou depois do pedido. Ele não pode mais ser liberado.",
@@ -72,11 +83,11 @@ export function SecondFactorRequests() {
             <li key={request.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <div className="min-w-0">
                 <p className="break-words text-sm font-medium">{request.name || request.email}</p>
-                <p className="break-words text-xs text-muted-foreground">Empresa: {request.companies.join(", ") || "nenhuma ativa"}</p>
+                <p className="break-words text-xs text-muted-foreground">Empresa: {request.companies ? request.companies.join(", ") || "nenhuma ativa" : "não foi possível consultar agora"}</p>
                 <p className="break-all text-xs text-muted-foreground">Contato: {request.email}{" · "}{request.phone || "sem telefone no cadastro"}</p>
                 <p className="text-xs text-muted-foreground">
                   {request.emailVerified ? "E-mail comprovado" : "E-mail não comprovado"}
-                  {" · "}{request.origin === "login" ? "pedido ao entrar" : "pedido na redefinição de senha"}
+                  {" · "}{ORIGINS[request.origin]}
                   {" · "}{formatInstant(request.createdAt, zone, "completo")}
                 </p>
               </div>
@@ -87,6 +98,9 @@ export function SecondFactorRequests() {
             </li>
           ))}
         </ul>
+        {requests.data.length >= PAGE_SIZE ? (
+          <p className="pt-3 text-xs text-muted-foreground">Aqui estão os {PAGE_SIZE} pedidos mais antigos. Resolva estes para ver os próximos.</p>
+        ) : null}
       </CardContent>
       <Dialog open={deciding !== null} onOpenChange={(open) => { if (!open) setDeciding(null); }}>
         {deciding ? (
@@ -103,6 +117,27 @@ export function SecondFactorRequests() {
   );
 }
 
+function Choice<T extends string>({ question, options, value, onChange }: {
+  question: string;
+  options: Array<{ value: T; label: string }>;
+  value: T | null;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">{question}</legend>
+      <RadioGroup aria-label={question} value={value ?? ""} onValueChange={(next) => onChange(next as T)}>
+        {options.map((option) => (
+          <div key={option.value} className="flex items-center gap-2">
+            <RadioGroupItem id={`choice-${option.value}`} value={option.value} />
+            <Label htmlFor={`choice-${option.value}`} className="font-normal">{option.label}</Label>
+          </div>
+        ))}
+      </RadioGroup>
+    </fieldset>
+  );
+}
+
 function DecisionForm({ email, decision, onCancel, onSubmit }: {
   email: string;
   decision: Decision;
@@ -111,16 +146,17 @@ function DecisionForm({ email, decision, onCancel, onSubmit }: {
 }) {
   const [reason, setReason] = useState("");
   const [identityCheck, setIdentityCheck] = useState<SecondFactorIdentityCheck | null>(null);
+  const [refusal, setRefusal] = useState<SecondFactorRefusal | null>(null);
   const [busy, setBusy] = useState(false);
   const release = decision === "release";
   const written = reason.trim();
-  const ready = written.length >= REASON_MIN && (!release || identityCheck !== null);
+  const ready = written.length >= REASON_MIN && (release ? identityCheck : refusal) !== null;
 
   async function submit() {
     setBusy(true);
     try {
-      if (!release) await onSubmit({ decision: "refuse", reason: written });
-      else if (identityCheck) await onSubmit({ decision: "release", reason: written, identityCheck });
+      if (!release && refusal) await onSubmit({ decision: "refuse", reason: written, refusal });
+      else if (release && identityCheck) await onSubmit({ decision: "release", reason: written, identityCheck });
     } finally {
       setBusy(false);
     }
@@ -134,26 +170,12 @@ function DecisionForm({ email, decision, onCancel, onSubmit }: {
           <DialogDescription>
             {release
               ? `A conta ${email} perde também a senha, as chaves de acesso, as chaves de API e as sessões. A pessoa volta criando outra senha pelo link do e-mail ou entrando com o Google.`
-              : `Nada muda na conta ${email}. A pessoa só pode pedir de novo depois de 24 horas.`}
+              : `Nada muda na conta ${email}.`}
           </DialogDescription>
         </DialogHeader>
-        {release ? (
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Como você conferiu quem está pedindo?</legend>
-            <RadioGroup
-              aria-label="Como você conferiu quem está pedindo?"
-              value={identityCheck ?? ""}
-              onValueChange={(value) => setIdentityCheck(value as SecondFactorIdentityCheck)}
-            >
-              {IDENTITY_CHECKS.map(({ value, label }) => (
-                <div key={value} className="flex items-center gap-2">
-                  <RadioGroupItem id={`identity-${value}`} value={value} />
-                  <Label htmlFor={`identity-${value}`} className="font-normal">{label}</Label>
-                </div>
-              ))}
-            </RadioGroup>
-          </fieldset>
-        ) : null}
+        {release
+          ? <Choice question="Como você conferiu quem está pedindo?" options={IDENTITY_CHECKS} value={identityCheck} onChange={setIdentityCheck} />
+          : <Choice question="Por que recusar?" options={REFUSALS} value={refusal} onChange={setRefusal} />}
         <div className="space-y-1.5">
           <Label htmlFor="decision-reason">Motivo</Label>
           <Textarea id="decision-reason" value={reason} maxLength={500} aria-describedby="decision-reason-help" onChange={(event) => setReason(event.target.value)} />

@@ -44,6 +44,14 @@ export const secondFactorRequestListSchema = {
   tags: ['platform'],
   security: [{ bearerAuth: [] }],
   summary: 'Lista os pedidos de revisão do segundo fator que ainda valem',
+  description: 'Do mais antigo para o mais novo. `meta.hasMore` diz se há outra página.',
+  querystring: {
+    type: 'object',
+    properties: {
+      page: { type: 'integer', minimum: 1, maximum: 10_000, default: 1 },
+      pageSize: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+    },
+  },
   response: {
     200: success({
       type: 'array',
@@ -53,16 +61,17 @@ export const secondFactorRequestListSchema = {
         properties: {
           id: { type: 'string' },
           userId: { type: 'string' },
-          origin: { type: 'string', enum: ['login', 'password_reset'] },
+          origin: { type: 'string', enum: ['login', 'google', 'password_reset'], description: 'login: só a senha. google: conta Google. password_reset: link do e-mail.' },
           createdAt: { type: 'string', format: 'date-time' },
           email: { type: 'string' },
           phone: { type: 'string' },
           name: { type: 'string' },
           emailVerified: { type: 'boolean' },
-          companies: { type: 'array', items: { type: 'string' } },
+          companies: { type: 'array', nullable: true, items: { type: 'string' }, description: 'null: não foi possível consultar agora.' },
         },
       },
     }),
+    400: failure('Página inválida.'),
     401: failure('Sem sessão.'),
     403: failure('Só a administração master.'),
     503: failure('Indisponível no momento.'),
@@ -78,13 +87,30 @@ export const secondFactorResolveSchema = {
   body: {
     type: 'object',
     required: ['decision', 'reason'],
-    properties: {
-      decision: { type: 'string', enum: ['release', 'refuse'] },
-      reason,
-      identityCheck: {
-        type: 'string', enum: ['phone_call', 'video_call', 'in_person'], description: 'Como quem pediu foi conferido. Obrigatório para liberar.',
+    oneOf: [
+      {
+        type: 'object',
+        required: ['decision', 'reason', 'identityCheck'],
+        properties: {
+          decision: { type: 'string', enum: ['release'] },
+          reason,
+          identityCheck: { type: 'string', enum: ['phone_call', 'video_call', 'in_person'], description: 'Como quem pediu foi conferido.' },
+        },
       },
-    },
+      {
+        type: 'object',
+        required: ['decision', 'reason'],
+        properties: {
+          decision: { type: 'string', enum: ['refuse'] },
+          reason,
+          refusal: {
+            type: 'string',
+            enum: ['not_confirmed', 'not_recognized'],
+            description: 'not_confirmed (padrão): não deu para conferir quem pediu. not_recognized: quem pediu não é a pessoa da conta; não inicia a espera de 24 horas.',
+          },
+        },
+      },
+    ],
   },
   response: {
     200: success({ type: 'object', required: ['resolved'], properties: { resolved: { type: 'boolean', enum: [true] } } }),

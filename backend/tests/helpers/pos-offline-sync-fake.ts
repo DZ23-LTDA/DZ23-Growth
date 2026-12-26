@@ -108,7 +108,8 @@ export function fakeOfflineSync(options: {
       return true;
     },
     listOfflineSales: async (_tx, _scope, query) => [...offline.values()]
-      .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId))
+      .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId)
+        && (!query.cursor || row.receivedAt < query.cursor.receivedAt || (row.receivedAt === query.cursor.receivedAt && row.id < query.cursor.id)))
       .sort((left, right) => (left.receivedAt === right.receivedAt ? (left.id < right.id ? 1 : -1) : left.receivedAt < right.receivedAt ? 1 : -1))
       .slice(0, query.limit),
     shiftWindow: async () => ({ ...window }),

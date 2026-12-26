@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { DrizzleTrialClaimRepository, PlanLimitService } from '../api/src/billing/index.js';
+import { PostgresGenerationPauses } from '../api/src/billing/generation-gate/postgres-generation-gate.js';
 import { DrizzleBillingPersistenceClient } from '../api/src/billing/repositories/billing.database-client.js';
 import { DrizzleBillingRepository } from '../api/src/billing/repositories/billing.persistence.js';
 import { ConfigService } from '../api/src/config/config.service.js';
@@ -198,12 +199,66 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     expect(await claims.grant({ id: primeiro.id, checkoutSessionId: `cs_a_${run}`, now: new Date() })).toBe(false);
   });
 
+  it('a contestação encerrada no mesmo segundo vale mais que o aviso de abertura, em qualquer ordem', async () => {
+    const aberta = estorno({ kind: 'dispute', reference: `dp_${run}`, occurredAt: '2026-12-19T10:00:00.000Z', stripeEventId: 'evt_a' });
+    const ganha = { ...aberta, blocks: false, settled: true, stripeEventId: 'evt_b' };
+    for (const aviso of [aberta, ganha, aberta]) await repository.recordPaymentMovement(aviso);
+    expect((await repository.listPaymentMovements(sub)).filter((item) => item.kind === 'dispute')).toMatchObject([{ blocks: false, settled: true }]);
+  });
+
+  it('teto por domínio: seis pedidos ao mesmo tempo, três entram; o app só enxerga teste começado', async () => {
+    const domainHmac = hmac('dominio-1');
+    const pedidos = await Promise.all(Array.from({ length: 6 }, (_, i) => pedir(`d${i}`, `doc-d${i}`)));
+    const respostas = await Promise.all(pedidos.map((item) => claims.reserve({ ...item, domainHmac })));
+    expect(respostas.filter((item) => item === 'reserved')).toHaveLength(3);
+    expect(respostas.filter((item) => item === 'limited')).toHaveLength(3);
+    const daqui40dias = new Date(Date.now() + 40 * DAY);
+    const depois = await pedir('d9', 'doc-d9');
+    await admin.query("UPDATE public.billing_trial_claims SET expires_at = now() + interval '50 days' WHERE id = $1", [depois.id]);
+    expect(await claims.reserve({ ...depois, domainHmac, now: daqui40dias, reservedUntil: new Date(daqui40dias.getTime() + DAY) })).toBe('reserved');
+  });
+
+  it('pausa da geração: uma aberta por empresa, invisível para outra, o app não apaga, e a confirmação acumula', async () => {
+    const pauses = new PostgresGenerationPauses(context.database);
+    const now = new Date('2027-01-10T15:00:00.000Z');
+    const [a, b] = await Promise.all([pauses.open(grupo, now), pauses.open(grupo, now)]);
+    expect(a.id).toBe(b.id);
+    expect(await pauses.latest(filial)).toBeUndefined();
+    expect(await pauses.hasSources(grupo)).toBe(false);
+    await pauses.confirm(grupo, a.id, ['contrato:x'], 'dona');
+    expect((await pauses.latest(grupo))?.confirmedItems).toEqual([]); // ainda parada: não há o que confirmar
+    expect(await pauses.resume(grupo, a.id, { now, today: '2027-01-10' })).toMatchObject({ resumedOn: '2027-01-10' });
+    await pauses.confirm(grupo, a.id, ['contrato:x', 'contrato:y'], 'dona');
+    await pauses.confirm(grupo, a.id, ['contrato:y', 'contrato:z'], 'dona');
+    expect((await pauses.latest(grupo))?.confirmedItems).toEqual(['contrato:x', 'contrato:y', 'contrato:z']);
+    await expect(context.database.withTenantScope(grupo, (tx) => tx.execute('DELETE FROM public.billing_generation_pauses'))).rejects.toThrow();
+  });
+
+  it('a migração dos limites e da pausa: o down recusa com pausa registrada; vazia, desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000320_billing_limites_e_pausa_da_geracao.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SAVEPOINT s');
+      await expect(admin.query(down)).rejects.toThrow(/DOWN_HAS_PAUSES/u);
+      await admin.query('ROLLBACK TO SAVEPOINT s');
+      await admin.query('DELETE FROM public.billing_generation_pauses');
+      await admin.query(down);
+      expect((await admin.query("SELECT to_regclass('public.billing_generation_pauses') AS t")).rows[0].t).toBeNull();
+      await admin.query(up);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
   it('RLS forçada, nada para PUBLIC e só o necessário para o app; o agendador não lê', async () => {
     const privilegios = async (role: string, table: string) => (await admin.query(
       `SELECT array_agg(p ORDER BY p) FILTER (WHERE has_table_privilege($1, $2, p)) AS p FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE']) p`, [role, `public.${table}`])).rows[0].p;
     expect(await privilegios('dz23_app', 'billing_payment_movements')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     expect(await privilegios('dz23_app', 'billing_trial_claims')).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
-    for (const table of ['billing_payment_movements', 'billing_trial_claims']) {
+    expect(await privilegios('dz23_app', 'billing_generation_pauses')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    for (const table of ['billing_payment_movements', 'billing_trial_claims', 'billing_generation_pauses']) {
       expect(await privilegios('dz23_scheduler', table)).toBeNull();
       expect((await admin.query('SELECT relrowsecurity AND relforcerowsecurity AS ok FROM pg_class WHERE oid = $1::regclass', [`public.${table}`])).rows[0].ok).toBe(true);
     }

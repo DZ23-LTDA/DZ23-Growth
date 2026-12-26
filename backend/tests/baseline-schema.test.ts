@@ -218,7 +218,11 @@ const FORWARD_MIGRATIONS = [
   '20261229000200_seg_atividade_de_conversa_apagada.sql',
   '20261229000210_seg_alcada_da_venda_sem_internet.sql', // seg13-alcada-da-venda-sem-internet.integration.test.ts
   '20261229000220_seg_apagamento_por_etapas.sql', // seg13-conversas-do-titular.integration.test.ts
+  '20261229000230_seg_conversa_da_equipe_com_a_sofia.sql', // seg13-conversa-da-equipe.integration.test.ts
+  '20261229000240_seg_motivo_da_decisao_na_anonimizacao.sql', // seg13-conversas-do-titular.integration.test.ts
+  '20261229000250_seg_apagamento_aguarda_processo.sql', // seg13-conversas-do-titular.integration.test.ts
   '20261229000310_billing_movimentos_e_teste_gratis.sql', // billing-movements-trial.integration.test.ts
+  '20261229000320_billing_limites_e_pausa_da_geracao.sql', // billing-movements-trial.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

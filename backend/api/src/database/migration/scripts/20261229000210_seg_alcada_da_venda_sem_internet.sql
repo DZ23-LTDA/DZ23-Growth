@@ -4,7 +4,7 @@
 -- public.pos_offline_sales ganha a situação da aprovação (approval_state: nula = não precisou; pendente | aprovada | contestada),
 -- a diferença em centavos abaixo do catálogo, quem decidiu, quando e o motivo. A venda em si não muda.
 -- A guarda da tabela passa a aceitar só essa decisão, uma vez, por quem não enviou a venda nem abriu o turno dela; o que chegou do
--- aparelho e a resolução da pendência de estoque seguem as regras de antes.
+-- aparelho e a resolução da pendência de estoque seguem as regras de antes, e a exceção da anonimização (20261213001800) continua igual.
 --
 -- Dados: nenhuma linha muda (colunas novas nulas, sem DEFAULT). Reversão manual: scripts/down/20261229000210_seg_alcada_da_venda_sem_internet.sql.
 
@@ -48,6 +48,16 @@ DECLARE
   approval_changed boolean := NEW.approval_state IS DISTINCT FROM OLD.approval_state OR NEW.approval_decided_at IS DISTINCT FROM OLD.approval_decided_at
     OR NEW.approval_decided_by IS DISTINCT FROM OLD.approval_decided_by OR NEW.approval_note IS DISTINCT FROM OLD.approval_note;
 BEGIN
+  -- FIX-O11D: só a anonimização do titular (função SECURITY DEFINER do migrador, chave local ligada) troca a observação livre do
+  -- corpo guardado; nenhuma outra coluna nem outra chave do corpo muda.
+  IF CURRENT_USER = 'dz23_migrator'
+     AND COALESCE(pg_catalog.current_setting('dz23.f5_lgpd_pos', true), '') = 'on'
+     AND (pg_catalog.to_jsonb(NEW) - ARRAY['payload', 'updated_at', 'updated_by']) IS NOT DISTINCT FROM (pg_catalog.to_jsonb(OLD) - ARRAY['payload', 'updated_at', 'updated_by'])
+     AND (NEW.payload - 'observations') IS NOT DISTINCT FROM (OLD.payload - 'observations')
+     AND pg_catalog.jsonb_typeof(NEW.payload -> 'observations') = ANY (ARRAY['string', 'null']) THEN
+    NEW.updated_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.company_id IS DISTINCT FROM OLD.company_id
      OR NEW.business_unit_id IS DISTINCT FROM OLD.business_unit_id OR NEW.device_id IS DISTINCT FROM OLD.device_id
      OR NEW.client_sale_id IS DISTINCT FROM OLD.client_sale_id OR NEW.terminal_id IS DISTINCT FROM OLD.terminal_id

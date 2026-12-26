@@ -26,6 +26,7 @@ import { contractAmountCents, contractsTimeZoneOf, postgresContractsStore } from
 import { MAX_GENERATE_DAYS_BEFORE, PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from './contracts.types.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
+import type { GenerationGate, GenerationRun } from '../billing/index.js';
 import type { DatabaseClient } from '../database/connection/client.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { IndexCode } from '../integrations/index-rates/index-rate.port.js';
@@ -189,6 +190,8 @@ export type RecurringBillingJobOptions<Tx> = {
   indexRates: (scope: ContractsScope) => BillingIndexRates;
   companies: DueCompaniesSource;
   lease: BillingLease;
+  /** Sem assinatura do DZ23 nada novo é gerado (billing/generation-gate). Sem ela: gera normal. */
+  generation?: GenerationGate;
   /** Trilha; todo evento do gerador sai com `actorId: system:contratos` e `actorKind: system`. */
   audit: BillingAuditWriter;
 };
@@ -310,13 +313,14 @@ export class RecurringBillingJob<Tx = unknown> {
       const outcome = await this.options.lease.run(`${RECURRING_BILLING_LEASE_PREFIX}:${scope.tenantId}:${scope.companyId}`, async (lease) => {
         const contracts = await this.options.store.repository.list(scope, { status: 'ativo' });
         const withMandate = contracts.length > 0 ? await this.activeMandates(scope, tally) : new Set<string>();
+        const generation = contracts.length > 0 ? await this.options.generation?.begin(scope, { now, today: day.today }) : undefined;
         for (const summary of contracts) {
           await lease.checkpoint();
           tally.contracts += 1;
           // F2-FIX9: erro num contrato (ex.: leitura) é falha isolada dele; os demais da empresa seguem
           // e a execução é registrada. (A perda do lease em `checkpoint` continua abortando a empresa.)
           try {
-            await this.processContract(scope, summary.id, now, day, tally, withMandate.has(summary.id));
+            await this.processContract(scope, summary.id, now, day, tally, withMandate.has(summary.id), generation);
           } catch (error) {
             tally.failures += 1;
             tally.errors.push({ contractId: summary.id, code: errorCode(error, 'CONTRACT_FAILED') });
@@ -371,7 +375,7 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Proposta de reajuste (quando é hora) e as competências vencidas, uma transação por competência. */
-  private async processContract(scope: ContractsScope, id: string, now: Date, day: CompanyDay, tally: Tally, activeMandate = false): Promise<void> {
+  private async processContract(scope: ContractsScope, id: string, now: Date, day: CompanyDay, tally: Tally, activeMandate = false, generation?: GenerationRun): Promise<void> {
     const { today } = day;
     // Só fica preenchido se NENHUMA tentativa andou o contrato.
     let stalled: { contract: RecurringContract; competence: string } | undefined;
@@ -388,7 +392,9 @@ export class RecurringBillingJob<Tx = unknown> {
         tally.failures += 1;
         tally.errors.push({ contractId: id, competence, code: errorCode(error, 'ADJUSTMENT_PROPOSE_FAILED') });
       }
-      if (billingGenerationDate(timing, dueDate) > today) return;
+      const generationDate = billingGenerationDate(timing, dueDate);
+      if (generationDate > today) return;
+      if (generation?.blocks({ kind: 'contrato', id, generationDate, createdAt: contract.createdAt })) return;
       try {
         const effect = await this.generate(scope, contract, competence, now, day, timing);
         if (effect === 'race') {
@@ -902,6 +908,8 @@ export type PostgresRecurringBillingJobOptions = {
   /** Sem ele: `SchedulerLeaseCoordinator` sobre `scheduler_leases`. */
   lease?: BillingLease;
   leaseMs?: number;
+  /** A assinatura da empresa decide se a rotina gera (worker: `workerGenerationGate`). */
+  generation: GenerationGate;
 };
 
 /** O gerador no Postgres: repositórios da D1, venda da C4, aviso em Tarefas, lease da F0. */
@@ -919,5 +927,6 @@ export function postgresRecurringBillingJob(options: PostgresRecurringBillingJob
     companies: options.companies ?? postgresDueCompanies(database.getSchedulerClient()),
     lease: options.lease ?? new SchedulerLeaseCoordinator(new PostgresSchedulerLeaseStore(database), options.leaseMs ?? 10 * 60_000),
     audit: options.audit,
+    generation: options.generation,
   });
 }

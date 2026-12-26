@@ -91,6 +91,22 @@ export interface PaymentReconciliationResponse {
   paymentStatus: "paid" | "pending" | "expired" | "not_found";
 }
 
+export interface PausedGenerationItem {
+  kind: "contrato" | "recorrencia" | "pix_automatico";
+  id: string;
+  label: string;
+  /** AAAA-MM-DD */
+  dueDate: string;
+}
+
+export interface PausedGenerationDto {
+  /** A empresa ainda está sem assinatura em dia. */
+  paused: boolean;
+  pausedAt: string | null;
+  resumedAt: string | null;
+  items: PausedGenerationItem[];
+}
+
 interface ApiEnvelope<T> {
   success?: boolean;
   data?: T;
@@ -168,6 +184,23 @@ export const BillingApiClient = {
     const result = await api.post<ApiEnvelope<FeatureCheckDto>>(
       "/api/license/check-feature",
       { featureKey, companyId },
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+    return unwrap(result);
+  },
+
+  async getPausedGeneration(): Promise<PausedGenerationDto> {
+    const result = await api.get<ApiEnvelope<PausedGenerationDto>>("/api/billing/paused-generation", {
+      retry: false,
+      skipGlobalErrorHandler: true,
+    });
+    return unwrap(result);
+  },
+
+  async confirmPausedGeneration(items: Array<Pick<PausedGenerationItem, "kind" | "id">>): Promise<PausedGenerationDto> {
+    const result = await api.post<ApiEnvelope<PausedGenerationDto>>(
+      "/api/billing/paused-generation/confirm",
+      { items },
       { retry: false, skipGlobalErrorHandler: true },
     );
     return unwrap(result);

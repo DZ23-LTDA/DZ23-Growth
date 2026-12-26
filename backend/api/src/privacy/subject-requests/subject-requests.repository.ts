@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+
 import { sql } from 'drizzle-orm';
 
 import { toCents } from '../../../../shared/src/money.js';
 import { companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { legalHoldView } from './legal-holds.js';
 import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
 import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, EMPTY_FISCAL_COUNTS, EMPTY_FISCAL_SNAPSHOT, EMPTY_POS_COUNTS, privacyErrors } from './subject-requests.types.js';
 
@@ -13,6 +16,7 @@ import type {
   AnonymizationApply,
   AnonymizationOutcome,
   ContractSnapshot,
+  EraseSuspension,
   ExportFinance,
   ExportFiscal,
   ExportReceivable,
@@ -21,6 +25,8 @@ import type {
   FinanceSnapshot,
   FiscalAnonymizationCounts,
   FiscalSnapshot,
+  LegalHold,
+  LegalHoldReason,
   NewSubjectRequest,
   PosAnonymizationCounts,
   PartyPersonalDataSource,
@@ -93,12 +99,26 @@ type RequestRow = {
   created_at: Date | string;
   updated_at: Date | string;
   erase_pending: boolean;
+  legal_hold: { since: string; reasons: LegalHoldReason[] } | null;
 };
 
+type HoldRow = { id: string; party_id: string | null; reason: LegalHoldReason; reference: string | null; created_at: Date | string; created_by: string; released_at: Date | string | null; released_by: string | null };
+const HOLD_COLUMNS = sql.raw('h.id::text AS id, h.party_id::text AS party_id, h.reason, h.reference, h.created_at, h.created_by, h.released_at, h.released_by');
+
+function toHold(row: HoldRow): LegalHold {
+  return {
+    id: row.id, partyId: row.party_id, reason: row.reason, reference: row.reference, createdAt: iso(row.created_at), createdBy: row.created_by, releasedAt: isoOrNull(row.released_at), releasedBy: row.released_by,
+  };
+}
+
+const ERASE_PENDING = `EXISTS (SELECT 1 FROM public.privacy_erase_jobs AS job WHERE job.tenant_id = privacy_subject_requests.tenant_id AND job.company_id = privacy_subject_requests.company_id
+    AND job.request_id = privacy_subject_requests.id AND job.status = 'incompleto')`;
 const REQUEST_COLUMNS = sql.raw(`id::text AS id, protocol, party_id::text AS party_id, requester_name, channel, type, status, details,
   opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at,
-  EXISTS (SELECT 1 FROM public.privacy_erase_jobs AS job WHERE job.tenant_id = privacy_subject_requests.tenant_id AND job.company_id = privacy_subject_requests.company_id
-    AND job.request_id = privacy_subject_requests.id AND job.status = 'incompleto') AS erase_pending`);
+  ${ERASE_PENDING} AS erase_pending,
+  (SELECT pg_catalog.jsonb_build_object('since', hold.suspended_at, 'reasons', hold.reasons) FROM public.privacy_erase_suspensions AS hold
+    WHERE hold.tenant_id = privacy_subject_requests.tenant_id AND hold.company_id = privacy_subject_requests.company_id AND hold.request_id = privacy_subject_requests.id
+      AND hold.resumed_at IS NULL AND privacy_subject_requests.status IN ('aberto', 'em_andamento')) AS legal_hold`);
 
 function iso(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
@@ -128,6 +148,7 @@ function toRequest(row: RequestRow): SubjectRequest {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     ...(row.erase_pending ? { erasePending: true as const } : {}),
+    ...(row.legal_hold ? { legalHold: legalHoldView(row.protocol, iso(row.legal_hold.since), row.legal_hold.reasons) } : {}),
   };
 }
 
@@ -236,6 +257,97 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     return toRequest(row);
   }
 
+  async openLegalHolds(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, records: ReadonlyArray<{ source: string; sourceId: string }> = []): Promise<LegalHold[]> {
+    if (!UUID.test(partyId)) return [];
+    const own = sql`d.tenant_id = h.tenant_id AND d.company_id = h.company_id AND d.party_id = ${partyId}::uuid`;
+    // Depois da anonimização o vínculo com o extrato e com os documentos está nos registros de guarda.
+    const result = await tx.execute(sql`
+      SELECT ${HOLD_COLUMNS} FROM public.privacy_legal_holds AS h
+       WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.released_at IS NULL AND (h.party_id = ${partyId}::uuid
+         OR (h.source = 'sales_document' AND EXISTS (SELECT 1 FROM public.sales_documents AS d WHERE ${own} AND d.id::text = h.source_id))
+         OR (h.source = 'sales_contract' AND EXISTS (SELECT 1 FROM public.sales_contracts AS d WHERE ${own} AND d.id::text = h.source_id))
+         OR (h.source = 'fin_document' AND EXISTS (SELECT 1 FROM public.fin_documents AS d WHERE ${own} AND d.id::text = h.source_id))
+         OR (h.source = 'receivable' AND EXISTS (SELECT 1 FROM public.fin_documents AS d JOIN public.fin_installments AS i
+               ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id WHERE ${own} AND i.id::text = h.source_id))
+         OR (h.source = 'fin_pix_mandate' AND EXISTS (SELECT 1 FROM public.fin_pix_mandates AS d WHERE ${own} AND d.id::text = h.source_id))
+         OR (h.source = 'fin_dda_boleto' AND EXISTS (SELECT 1 FROM public.fin_dda_boletos AS d WHERE ${own} AND d.id::text = h.source_id))
+         OR EXISTS (SELECT 1 FROM public.privacy_retention_records AS d WHERE ${own} AND d.source = h.source AND d.source_id = h.source_id)
+         OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(records.map(({ source, sourceId }) => ({ source, sourceId })))}::jsonb) AS r(source text, "sourceId" text)
+                     WHERE r.source = h.source AND r."sourceId" = h.source_id))
+       ORDER BY h.created_at, h.id`);
+    return (result.rows as HoldRow[]).map(toHold);
+  }
+
+  async listLegalHolds(scope: SubjectScope, partyId: string): Promise<LegalHold[]> {
+    if (!UUID.test(partyId)) return [];
+    return this.database.withTenantScope(scope, async (tx) => ((await tx.execute(sql`
+      SELECT ${HOLD_COLUMNS} FROM public.privacy_legal_holds AS h WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.party_id = ${partyId}::uuid
+       ORDER BY h.released_at IS NOT NULL, h.created_at DESC, h.id`)).rows as HoldRow[]).map(toHold));
+  }
+
+  async insertLegalHold(tx: DatabaseTransaction, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold> {
+    // A hora é a de agora, com a pessoa já travada: assim a decisão registrada antes nunca cobre um processo que ela não viu.
+    const result = await tx.execute(sql`
+      INSERT INTO public.privacy_legal_holds AS h (tenant_id, company_id, party_id, reason, reference, created_at, created_by, updated_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.partyId}::uuid, ${input.reason}, ${input.reference}, pg_catalog.clock_timestamp(), ${input.actorId}, ${input.actorId})
+      RETURNING ${HOLD_COLUMNS}`);
+    return toHold(result.rows[0] as HoldRow);
+  }
+
+  async getLegalHold(tx: DatabaseTransaction | undefined, scope: SubjectScope, id: string, lock = false): Promise<LegalHold | null> {
+    if (!UUID.test(id)) return null;
+    return this.read(tx, scope, async (inner) => {
+      const row = (await inner.execute(sql`
+        SELECT ${HOLD_COLUMNS} FROM public.privacy_legal_holds AS h WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.id = ${id}::uuid
+        ${lock ? sql`FOR UPDATE` : sql``}`)).rows[0] as HoldRow | undefined;
+      return row ? toHold(row) : null;
+    });
+  }
+
+  async releaseLegalHold(tx: DatabaseTransaction, scope: SubjectScope, id: string, actorId: string): Promise<LegalHold> {
+    const row = (await tx.execute(sql`
+      UPDATE public.privacy_legal_holds AS h SET released_at = pg_catalog.now(), released_by = ${actorId}, updated_by = ${actorId}
+       WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.id = ${id}::uuid AND h.released_at IS NULL
+      RETURNING ${HOLD_COLUMNS}`)).rows[0] as HoldRow | undefined;
+    if (!row) throw privacyErrors.legalHoldReleased();
+    return toHold(row);
+  }
+
+  async suspensionOf(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<EraseSuspension | null> {
+    const row = (await tx.execute(sql`
+      SELECT party_id::text AS party_id, pg_catalog.to_jsonb(reasons) AS reasons, suspended_at, resumed_at, decided_at FROM public.privacy_erase_suspensions
+       WHERE ${by(scope)} AND request_id = ${requestId}::uuid`)).rows[0] as { party_id: string; reasons: LegalHoldReason[]; suspended_at: Date | string; resumed_at: Date | string | null; decided_at: Date | string | null } | undefined;
+    return row ? { partyId: row.party_id, reasons: row.reasons, suspendedAt: iso(row.suspended_at), resumedAt: isoOrNull(row.resumed_at), decidedAt: isoOrNull(row.decided_at) } : null;
+  }
+
+  async suspendErase(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; actorId: string }): Promise<void> {
+    await tx.execute(sql`
+      INSERT INTO public.privacy_erase_suspensions AS s (tenant_id, company_id, request_id, party_id, reasons, created_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.requestId}::uuid, ${input.partyId}::uuid, ${`{${input.reasons.join(',')}}`}::text[], ${input.actorId})
+      ON CONFLICT (tenant_id, company_id, request_id) DO UPDATE
+        SET reasons = EXCLUDED.reasons, suspended_at = CASE WHEN s.resumed_at IS NULL THEN s.suspended_at ELSE pg_catalog.now() END, resumed_at = NULL, updated_at = pg_catalog.now()`);
+  }
+
+  async resumeSuspended(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<void> {
+    await tx.execute(sql`UPDATE public.privacy_erase_suspensions SET resumed_at = pg_catalog.now(), updated_at = pg_catalog.now()
+      WHERE ${by(scope)} AND request_id = ${requestId}::uuid AND resumed_at IS NULL`);
+  }
+
+  async decideSuspension(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; reason: string; actorId: string }): Promise<void> {
+    await tx.execute(sql`UPDATE public.privacy_erase_suspensions
+        SET decision_reason = ${input.reason}, decided_by = ${input.actorId}, decided_at = pg_catalog.clock_timestamp(), updated_at = pg_catalog.now()
+      WHERE ${by(scope)} AND request_id = ${input.requestId}::uuid AND resumed_at IS NULL`);
+  }
+
+  async suspendedRequests(scope: SubjectScope, partyId?: string): Promise<Array<{ requestId: string; partyId: string }>> {
+    return this.database.withTenantScope(scope, async (tx) => ((await tx.execute(sql`
+      SELECT s.request_id::text AS request_id, s.party_id::text AS party_id FROM public.privacy_erase_suspensions AS s
+        JOIN public.privacy_subject_requests AS r ON r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.id = s.request_id
+       WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.resumed_at IS NULL AND r.status IN ('aberto', 'em_andamento') AND r.deleted_at IS NULL
+         ${partyId === undefined ? sql`` : sql`AND s.party_id = ${partyId}::uuid`}
+       ORDER BY s.suspended_at, s.request_id`)).rows as Array<{ request_id: string; party_id: string }>).map((row) => ({ requestId: row.request_id, partyId: row.party_id })));
+  }
+
   async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {
     const filters: SQL[] = [by(scope), sql`deleted_at IS NULL`];
     if (query.status) filters.push(sql`status = ${query.status}`);
@@ -249,6 +361,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       const limit = new Date(now.getTime() + query.dueWithinDays * 86_400_000);
       filters.push(sql`status IN ('aberto', 'em_andamento') AND due_at <= ${limit.toISOString()}::timestamptz`);
     }
+    if (query.erasePending !== undefined) filters.push(sql`(${sql.raw(ERASE_PENDING)}) = ${query.erasePending}`);
     const where = sql.join(filters, sql` AND `);
     const offset = (query.page - 1) * query.pageSize;
     return this.database.withTenantScope(scope, async (tx) => {
@@ -842,7 +955,7 @@ async function loadServiceOrdersExport(tx: DatabaseTransaction, scope: SubjectSc
 }
 
 /** FIX-O11D: uma observação livre do PDV lida pela função da 001800 (venda do PDV ou corpo guardado da venda offline). */
-type PosConsumerText = { source: 'pos_sale' | 'pos_offline_sale'; id: string; observations: string };
+type PosConsumerText = { source: 'pos_sale' | 'pos_offline_sale' | 'pos_offline_approval'; id: string; observations: string };
 
 /**
  * FIX-O11D (REQ-F5-121): anonimização do consumidor da venda do PDV (online e offline sincronizada). Lê as observações da pessoa
@@ -858,19 +971,24 @@ async function anonymizePartyPos(
   const raw = (read.rows[0] as { found: unknown }).found;
   const found = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { posSales?: number; offlineSales?: number; texts?: PosConsumerText[] } | null;
   const changes = (found?.texts ?? [])
-    .map((item) => ({ ...item, observations: redactPartyTraces(item.observations, traces, replacement) as string, before: item.observations }))
+    .map((item) => {
+      const redacted = redactPartyTraces(item.observations, traces, replacement) as string;
+      // O motivo da decisão cabe em 500 letras na tabela.
+      return { ...item, observations: item.source === 'pos_offline_approval' ? redacted.slice(0, 500) : redacted, before: item.observations };
+    })
     .filter((item) => item.observations !== item.before)
     .map(({ source, id, observations }) => ({ source, id, observations }));
   const applied = await tx.execute(sql`
     SELECT dz23_private.f5_anonymize_party_pos(${scope.tenantId}, ${scope.companyId}, ${partyId}::uuid, ${protocol}, ${JSON.stringify(changes)}::jsonb) AS counts`);
   const rawCounts = (applied.rows[0] as { counts: unknown }).counts;
-  const counts = (typeof rawCounts === 'string' ? JSON.parse(rawCounts) : rawCounts) as Partial<Record<'posSalesRedacted' | 'offlineSalesRedacted', unknown>> | null;
+  const counts = (typeof rawCounts === 'string' ? JSON.parse(rawCounts) : rawCounts) as Partial<Record<'posSalesRedacted' | 'offlineSalesRedacted' | 'approvalNotesRedacted', unknown>> | null;
   return {
     ...EMPTY_POS_COUNTS,
     posSales: Number(found?.posSales ?? 0),
     offlineSales: Number(found?.offlineSales ?? 0),
     posSalesRedacted: Number(counts?.posSalesRedacted ?? 0),
     offlineSalesRedacted: Number(counts?.offlineSalesRedacted ?? 0),
+    approvalNotesRedacted: Number(counts?.approvalNotesRedacted ?? 0),
   };
 }
 
@@ -1122,19 +1240,23 @@ function scopeKey(scope: SubjectScope): string {
  * repositório de pessoas (fora do snapshot daqui: a anonimização só grava depois de validar tudo).
  */
 export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknown> {
-  readonly memory: { requests: StoredRequest[]; retention: RetentionRecord[]; anonymized: Map<string, string> } = { requests: [], retention: [], anonymized: new Map() };
+  readonly memory: { requests: StoredRequest[]; retention: RetentionRecord[]; anonymized: Map<string, string>; holds: Array<{ scopeKey: string; hold: LegalHold }>; suspensions: Map<string, EraseSuspension> } =
+    { requests: [], retention: [], anonymized: new Map(), holds: [], suspensions: new Map() };
+  private lastTick = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: InMemoryPrivacySubjectsOptions) {}
 
   transaction<T>(_scope: SubjectScope, work: (tx: unknown) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
-      const snapshot = structuredClone({ requests: this.memory.requests, retention: this.memory.retention });
+      const snapshot = structuredClone({ requests: this.memory.requests, retention: this.memory.retention, holds: this.memory.holds, suspensions: this.memory.suspensions });
       try {
         return await work({});
       } catch (error) {
         this.memory.requests.splice(0, this.memory.requests.length, ...snapshot.requests);
         this.memory.retention.splice(0, this.memory.retention.length, ...snapshot.retention);
+        this.memory.holds = snapshot.holds;
+        this.memory.suspensions = snapshot.suspensions;
         throw error;
       }
     };
@@ -1187,7 +1309,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
 
   async getRequest(_tx: unknown, scope: SubjectScope, id: string): Promise<SubjectRequest | null> {
     const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.request.id === id);
-    return row ? structuredClone(row.request) : null;
+    return row ? this.view(row.request) : null;
   }
 
   async closeRequest(_tx: unknown, scope: SubjectScope, id: string, close: SubjectRequestClose): Promise<SubjectRequest> {
@@ -1210,7 +1332,74 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.request.id === id);
     if (!row || isClosed(row.request)) throw privacyErrors.requestClosed();
     row.request = { ...row.request, status: 'em_andamento', partyId: row.request.partyId ?? input.partyId };
-    return structuredClone(row.request);
+    return this.view(row.request);
+  }
+
+  async openLegalHolds(_tx: unknown, scope: SubjectScope, partyId: string): Promise<LegalHold[]> {
+    return structuredClone(this.memory.holds.filter((row) => row.scopeKey === scopeKey(scope) && row.hold.partyId === partyId && row.hold.releasedAt === null).map((row) => row.hold));
+  }
+
+  async listLegalHolds(scope: SubjectScope, partyId: string): Promise<LegalHold[]> {
+    const holds = this.memory.holds.filter((row) => row.scopeKey === scopeKey(scope) && row.hold.partyId === partyId).map((row) => row.hold);
+    return structuredClone(holds.sort((a, b) => Number(a.releasedAt !== null) - Number(b.releasedAt !== null) || b.createdAt.localeCompare(a.createdAt)));
+  }
+
+  async insertLegalHold(_tx: unknown, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold> {
+    const hold: LegalHold = { id: randomUUID(), partyId: input.partyId, reason: input.reason, reference: input.reference, createdAt: this.tick(), createdBy: input.actorId, releasedAt: null, releasedBy: null };
+    this.memory.holds.push({ scopeKey: scopeKey(scope), hold });
+    return structuredClone(hold);
+  }
+
+  async getLegalHold(_tx: unknown, scope: SubjectScope, id: string): Promise<LegalHold | null> {
+    const row = this.memory.holds.find((item) => item.scopeKey === scopeKey(scope) && item.hold.id === id);
+    return row ? structuredClone(row.hold) : null;
+  }
+
+  async releaseLegalHold(_tx: unknown, scope: SubjectScope, id: string, actorId: string): Promise<LegalHold> {
+    const row = this.memory.holds.find((item) => item.scopeKey === scopeKey(scope) && item.hold.id === id && item.hold.releasedAt === null);
+    if (!row) throw privacyErrors.legalHoldReleased();
+    Object.assign(row.hold, { releasedAt: this.tick(), releasedBy: actorId });
+    return structuredClone(row.hold);
+  }
+
+  async suspensionOf(_tx: unknown, _scope: SubjectScope, requestId: string): Promise<EraseSuspension | null> {
+    return structuredClone(this.memory.suspensions.get(requestId) ?? null);
+  }
+
+  async suspendErase(_tx: unknown, _scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[] }): Promise<void> {
+    const current = this.memory.suspensions.get(input.requestId);
+    this.memory.suspensions.set(input.requestId, {
+      partyId: input.partyId, reasons: input.reasons, suspendedAt: current && current.resumedAt === null ? current.suspendedAt : this.tick(), resumedAt: null, decidedAt: current?.decidedAt ?? null,
+    });
+  }
+
+  async resumeSuspended(_tx: unknown, _scope: SubjectScope, requestId: string): Promise<void> {
+    const current = this.memory.suspensions.get(requestId);
+    if (current) this.memory.suspensions.set(requestId, { ...current, resumedAt: this.tick() });
+  }
+
+  async decideSuspension(_tx: unknown, _scope: SubjectScope, input: { requestId: string }): Promise<void> {
+    const current = this.memory.suspensions.get(input.requestId);
+    if (current) this.memory.suspensions.set(input.requestId, { ...current, decidedAt: this.tick() });
+  }
+
+  async suspendedRequests(scope: SubjectScope, partyId?: string): Promise<Array<{ requestId: string; partyId: string }>> {
+    return this.memory.requests.filter((row) => row.scopeKey === scopeKey(scope) && !isClosed(row.request)).flatMap(({ request }) => {
+      const suspension = this.memory.suspensions.get(request.id);
+      return suspension && suspension.resumedAt === null && (partyId === undefined || suspension.partyId === partyId) ? [{ requestId: request.id, partyId: suspension.partyId }] : [];
+    });
+  }
+
+  /** Relógio que sempre anda: decisão e processo do mesmo milissegundo não empatam. */
+  private tick(): string {
+    this.lastTick = Math.max(Date.now(), this.lastTick + 1);
+    return new Date(this.lastTick).toISOString();
+  }
+
+  private view(request: SubjectRequest): SubjectRequest {
+    const suspension = this.memory.suspensions.get(request.id);
+    return structuredClone(suspension && suspension.resumedAt === null && !isClosed(request)
+      ? { ...request, legalHold: legalHoldView(request.protocol, suspension.suspendedAt, suspension.reasons) } : request);
   }
 
   async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {
@@ -1222,10 +1411,11 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
         && (!query.type || request.type === query.type)
         && (!query.partyId || request.partyId === query.partyId)
         && (!query.createdBy || request.createdBy === query.createdBy)
+        && (query.erasePending === undefined || (request.erasePending === true) === query.erasePending)
         && (limit === undefined || ((request.status === 'aberto' || request.status === 'em_andamento') && Date.parse(request.dueAt) <= limit)))
       .sort((a, b) => Number(isClosed(a)) - Number(isClosed(b)) || a.dueAt.localeCompare(b.dueAt) || a.protocol.localeCompare(b.protocol));
     const start = (query.page - 1) * query.pageSize;
-    return { items: structuredClone(matched.slice(start, start + query.pageSize)), total: matched.length };
+    return { items: matched.slice(start, start + query.pageSize).map((request) => this.view(request)), total: matched.length };
   }
 
   async getParty(_tx: unknown, scope: SubjectScope, partyId: string): Promise<PrivacyParty | null> {

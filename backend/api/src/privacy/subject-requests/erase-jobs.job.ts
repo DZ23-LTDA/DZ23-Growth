@@ -29,7 +29,7 @@ export function defaultPrivacyEraseJobs(ctx: FinanceJobContext): PrivacyEraseJob
   const systemRequest = workerAuditRequest(`worker:${PRIVACY_ERASE_JOB}`);
   return new PrivacyEraseJobs(ctx.database, conversationErasePorts({ aiMemory: createQdrantMemoryService(config), assets }), {
     audit: (event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, actorKind: 'system', actorId: PRIVACY_ERASE_SYSTEM_ACTOR }, tx),
-    onError: (error) => ctx.logger.error({ err: error, job: PRIVACY_ERASE_JOB, companyId: ctx.scope.companyId }, 'privacy_erase_unavailable'),
+    onError: (failure) => ctx.logger.error({ ...failure, job: PRIVACY_ERASE_JOB, companyId: ctx.scope.companyId }, 'privacy_erase_unavailable'),
   });
 }
 

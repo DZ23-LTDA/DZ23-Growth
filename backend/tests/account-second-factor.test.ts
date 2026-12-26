@@ -1,8 +1,10 @@
+import Fastify from 'fastify';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { accountChangesFor, Argon2PasswordVerifier, breachedPasswordCheckerFor, InMemoryCredentialRepository } from '../api/src/auth/index.js';
 import { base32Decode, hotp, totpServiceFor } from '../api/src/auth/totp/index.js';
+import { secondFactorResolveSchema } from '../api/src/plugins/second-factor-request.schemas.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
@@ -210,7 +212,8 @@ describe('quem não reconhece o segundo fator', () => {
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
     const requests = (await list(context, await platformToken())).json().data as Array<Record<string, unknown>>;
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ userId: 'pessoa', email: 'pessoa@example.com', emailVerified: false, origin: 'login' });
+    // Fica o de quem provou mais: o do link do e-mail.
+    expect(requests[0]).toMatchObject({ userId: 'pessoa', email: 'pessoa@example.com', emailVerified: false, origin: 'password_reset' });
     expect((await context.app.authSessionAudit.listByUser('pessoa')).map((event) => [event.action, event.reasonCode]))
       .toContainEqual(['second_factor_request', 'SECOND_FACTOR_REQUEST_OPENED']);
     expect((await call(context, 'POST', '/api/auth/login/totp', { challengeId, code: recovery })).statusCode).toBe(200);
@@ -283,6 +286,147 @@ describe('quem não reconhece o segundo fator', () => {
     expect((await list(context, token)).json().data).toHaveLength(1);
   });
 
+  const askWith = async (context: Context, payload: Record<string, unknown>) => (await call(context, 'POST', '/api/auth/second-factor-requests', payload)).statusCode;
+  const passwordProof = async (context: Context) => ({ challengeId: (await login(context, PASSWORD)).json().data.challengeId as string });
+  const googleProof = async (context: Context) => ({ challengeId: (await googleLogin(context)).json().data.challengeId as string });
+  const openOnes = async (context: Context) => (await list(context, await platformToken())).json().data as Array<{ id: string; origin: string }>;
+
+  it('a recusa de um pedido feito só com a senha não segura o link do e-mail nem o Google', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    const token = await platformToken();
+    for (let day = 0; day < 4; day += 1) {
+      at(day * (24 * HOUR + 60_000));
+      expect(await askWith(context, await passwordProof(context))).toBe(200);
+      expect((await resolve(context, (await openOnes(context))[0]!.id, 'refuse', token)).statusCode).toBe(200);
+      expect(await askWith(context, await passwordProof(context))).toBe(429);
+      expect(await askWith(context, { resetToken: await resetLink(context, `link${day}`) })).toBe(200);
+      expect(await askWith(context, await googleProof(context))).toBe(200);
+      const [open, ...others] = await openOnes(context);
+      expect([open?.origin, others]).toEqual(['password_reset', []]);
+      expect((await resolve(context, open!.id, 'refuse', token)).statusCode).toBe(200);
+      expect(await askWith(context, await googleProof(context))).toBe(200);
+      expect((await openOnes(context))[0]).toMatchObject({ origin: 'google' });
+      expect((await resolve(context, (await openOnes(context))[0]!.id, 'refuse', token)).statusCode).toBe(200);
+    }
+    // O limite: três recusas de pedidos assim em 24 horas.
+    expect(await askWith(context, await googleProof(context))).toBe(200);
+    expect((await resolve(context, (await openOnes(context))[0]!.id, 'refuse', token)).statusCode).toBe(200);
+    expect(await askWith(context, await googleProof(context))).toBe(429);
+  }, 60_000);
+
+  it('quem prova mais toma o lugar do pedido aberto só com a senha, e não o contrário', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    expect(await askWith(context, await passwordProof(context))).toBe(200);
+    const [first] = await openOnes(context);
+    expect(await askWith(context, await googleProof(context))).toBe(200);
+    const [second, ...others] = await openOnes(context);
+    expect([first!.origin, second!.origin, others]).toEqual(['login', 'google', []]);
+    expect((await resolve(context, first!.id, 'release', await platformToken())).statusCode).toBe(409);
+    expect(await askWith(context, await passwordProof(context))).toBe(200);
+    expect(await openOnes(context)).toEqual([second]);
+  });
+
+  it('recusar porque quem pediu não é a pessoa da conta não inicia a espera, até a terceira vez', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    const token = await platformToken();
+    for (let turn = 0; turn < 3; turn += 1) {
+      expect(await askWith(context, await passwordProof(context))).toBe(200);
+      expect((await resolve(context, (await openOnes(context))[0]!.id, 'refuse', token, { refusal: 'not_recognized' })).statusCode).toBe(200);
+    }
+    expect(await askWith(context, await passwordProof(context))).toBe(429);
+    expect(await askWith(context, await googleProof(context))).toBe(200);
+  });
+
+  it('o contrato já recusa liberar sem a conferência e misturar as duas decisões', async () => {
+    const server = Fastify();
+    server.post('/:id', { schema: { body: secondFactorResolveSchema.body } }, async () => ({ passou: true }));
+    const send = async (payload: Record<string, unknown>) => (await server.inject({ method: 'POST', url: '/1', payload })).statusCode;
+    const reason = 'Falei com a pessoa e conferi';
+    expect(await send({ decision: 'release', reason })).toBe(400);
+    expect(await send({ decision: 'release', reason, identityCheck: 'e-mail' })).toBe(400);
+    expect(await send({ decision: 'refuse', reason, refusal: 'outro' })).toBe(400);
+    expect(await send({ decision: 'outra', reason, identityCheck: 'phone_call' })).toBe(400);
+    expect(await send({ decision: 'release', reason, identityCheck: 'phone_call' })).toBe(200);
+    expect(await send({ decision: 'refuse', reason, refusal: 'not_recognized' })).toBe(200);
+    expect(await send({ decision: 'refuse', reason })).toBe(200);
+    await server.close();
+  });
+
+  it('a lista vem em páginas, do mais antigo para o mais novo, com limite', async () => {
+    const context = await build(true);
+    const accounts = accountChangesFor(context.app);
+    for (const userId of ['pessoa', 'dona', 'platform_owner-1']) {
+      await withSecondFactor(context, userId);
+      await accounts.requestSecondFactorReview({ userId, origin: 'login' });
+    }
+    const page = async (query: string) => call(context, 'GET', `/api/platform/second-factor-requests${query}`, undefined, await platformToken());
+    const users = (response: Awaited<ReturnType<typeof page>>) => (response.json().data as Array<{ userId: string }>).map((item) => item.userId);
+    const [first, second, whole] = [await page('?pageSize=2'), await page('?pageSize=2&page=2'), await page('')];
+    expect([users(first), first.json().meta]).toEqual([['pessoa', 'dona'], { page: 1, pageSize: 2, hasMore: true }]);
+    expect([users(second), second.json().meta]).toEqual([['platform_owner-1'], { page: 2, pageSize: 2, hasMore: false }]);
+    expect(whole.json().meta).toEqual({ page: 1, pageSize: 50, hasMore: false });
+    for (const query of ['?pageSize=101', '?pageSize=0', '?page=0', '?outro=1']) expect((await page(query)).statusCode, query).toBe(400);
+  });
+
+  it('usuário comum, dono de empresa e administrador comum recebem 403 antes de qualquer consulta', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    await ask(context);
+    const consulted = vi.spyOn(accountChangesFor(context.app), 'listSecondFactorRequests');
+    for (const role of ['operator', 'tenant_owner', 'tenant_admin']) {
+      for (const query of ['', '?pageSize=101']) {
+        const response = await call(context, 'GET', `/api/platform/second-factor-requests${query}`, undefined, await platformToken('dona', role));
+        expect(response.statusCode, `${role} ${response.body}`).toBe(403);
+        expect(response.body).not.toContain('pessoa@example.com');
+      }
+    }
+    expect((await list(context, await signedIn(context, PASSWORD, 'dona'))).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'GET', url: '/api/platform/second-factor-requests', headers: browser })).statusCode).toBe(401);
+    expect(consulted).not.toHaveBeenCalled();
+  });
+
+  it('a visão geral avisa a administração master enquanto houver conta sem conferência, e só diz sim ou não', async () => {
+    const context = await build(true);
+    const scope = vi.spyOn(context.app.database, 'withPlatformScope');
+    const overview = async (token: string) => call(context, 'GET', '/api/platform/overview', undefined, token);
+    for (const [answer, shown] of [[[{ pending: true }], true], [[{ pending: false }], false]] as const) {
+      scope.mockResolvedValue({ rows: answer } as never);
+      const response = await overview(await platformToken());
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().data.accessReviewPending).toBe(shown);
+    }
+    scope.mockRejectedValue(new Error('falha de teste'));
+    expect((await overview(await platformToken())).json().data.accessReviewPending).toBeNull();
+    scope.mockClear();
+    for (const role of ['operator', 'tenant_owner', 'tenant_admin']) expect((await overview(await platformToken('dona', role))).statusCode).toBe(403);
+    expect(scope).not.toHaveBeenCalled();
+  });
+
+  it('se a consulta das empresas falha, o pedido aparece assim mesmo', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    await ask(context);
+    vi.spyOn(context.app.companies, 'getCompanyById').mockRejectedValue(new Error('falha de teste'));
+    const response = await list(context, await platformToken());
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().data).toEqual([expect.objectContaining({ userId: 'pessoa', companies: null })]);
+  });
+
+  it('se o cancelamento do pedido falha depois do código certo, a pessoa entra assim mesmo', async () => {
+    const context = await build(true);
+    const session = await signedIn(context);
+    const [first, second] = await withSecondFactor(context);
+    await ask(context);
+    vi.spyOn(accountChangesFor(context.app), 'cancelSecondFactorRequest').mockRejectedValue(new Error('falha de teste'));
+    const entered = await call(context, 'POST', '/api/auth/login/totp', { ...await passwordProof(context), code: first });
+    expect(entered.statusCode, entered.body).toBe(200);
+    const disabled = await call(context, 'POST', '/api/auth/totp/disable', { code: second }, session);
+    expect(disabled.statusCode, disabled.body).toBe(200);
+  });
+
   it('liberar desliga e aposenta a senha, as sessões e as chaves; a pessoa volta pelo link do e-mail', async () => {
     const context = await build(true);
     const session = await signedIn(context);
@@ -295,7 +439,7 @@ describe('quem não reconhece o segundo fator', () => {
 
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(false);
     expect(await status(context, session)).toBe(401);
-    expect((await login(context, PASSWORD)).statusCode).not.toBe(200);
+    expect((await login(context, PASSWORD)).statusCode).toBe(401);
     expect((await context.app.developerApiKeys.list(company)).find((item) => item.id === key.record.id)?.active).toBe(false);
     expect((await list(context, await platformToken())).json().data).toEqual([]);
     const events = (await context.app.authSessionAudit.listByUser('pessoa')).map((event) => `${event.action}:${event.reasonCode}`);

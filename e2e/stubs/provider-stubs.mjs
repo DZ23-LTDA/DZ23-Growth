@@ -71,19 +71,21 @@ function paraObjeto(mapa) {
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const TRIAL_SECONDS = 14 * 24 * 60 * 60;
 
-function subscriptionObject(subscription) {
+/** `paidDays`: assinatura já paga por esse prazo, em vez do teste grátis. */
+function subscriptionObject(subscription, paidDays) {
+  const end = subscription.start + (paidDays ? paidDays * 24 * 60 * 60 : TRIAL_SECONDS);
   return {
     id: subscription.id,
     object: 'subscription',
-    status: 'trialing',
+    status: paidDays ? 'active' : 'trialing',
     customer: subscription.customer,
     cancel_at_period_end: false,
-    trial_start: subscription.start,
-    trial_end: subscription.start + TRIAL_SECONDS,
+    trial_start: paidDays ? null : subscription.start,
+    trial_end: paidDays ? null : end,
     metadata: subscription.metadata,
     items: {
       object: 'list',
-      data: [{ id: subscription.itemId, object: 'subscription_item', current_period_start: subscription.start, current_period_end: subscription.start + TRIAL_SECONDS }],
+      data: [{ id: subscription.itemId, object: 'subscription_item', current_period_start: subscription.start, current_period_end: end }],
     },
   };
 }
@@ -122,7 +124,7 @@ async function handleProviderApi(request, response, options) {
       json(response, 404, { error: { type: 'invalid_request_error', message: 'No such subscription' } });
       return;
     }
-    json(response, 200, subscriptionObject(subscription));
+    json(response, 200, subscriptionObject(subscription, options.paidDays));
     return;
   }
 
@@ -226,8 +228,8 @@ async function handleBrowser(request, response, options) {
   return json(response, 404, { error: 'rota desconhecida no stub' });
 }
 
-export async function startProviderStubs({ httpsPort, httpPort, key, cert, apiBaseUrl, stripeWebhookSecret, browserHost = 'localhost' }) {
-  const options = { apiBaseUrl, stripeWebhookSecret, browserBaseUrl: `http://${browserHost}:${httpPort}` };
+export async function startProviderStubs({ httpsPort, httpPort, key, cert, apiBaseUrl, stripeWebhookSecret, browserHost = 'localhost', paidDays }) {
+  const options = { apiBaseUrl, stripeWebhookSecret, paidDays, browserBaseUrl: `http://${browserHost}:${httpPort}` };
   const onError = (response, error) => {
     console.error('[stub] erro interno:', error);
     if (!response.headersSent) json(response, 500, { error: 'erro interno no stub (detalhes no log)' });

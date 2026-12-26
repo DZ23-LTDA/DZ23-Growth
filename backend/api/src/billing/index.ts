@@ -87,6 +87,10 @@ export {
 export { STRIPE_API_VERSION, StripeNodeBillingGateway, StripeNodeGatewayError } from './stripe-node.gateway.js';
 export { stripeSubscriptionSnapshot, type StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 export * from './provisioning/index.js';
+export {
+  BillingGenerationGate, GENERATION_KINDS, InMemoryGenerationPauses, type GenerationGate, type GenerationPauseStore, type GenerationRun,
+} from './generation-gate/generation-gate.js';
+export { workerGenerationGate } from './generation-gate/postgres-generation-gate.js';
 export { TrialHasher } from './trial-claims/trial-identity.js';
 export { DrizzleTrialClaimRepository, InMemoryTrialClaimRepository, type TrialClaimRepository } from './trial-claims/trial-claim.repository.js';
 export { TrialClaimError, TrialClaimService, trialHmacKey, type TrialCodeSender } from './trial-claims/trial-claim.service.js';

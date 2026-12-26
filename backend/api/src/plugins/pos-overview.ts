@@ -5,7 +5,7 @@ import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { PosOverviewService, PostgresPosOverviewReader } from '../pos/overview/index.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
-import { canApproveSales } from '../sales/sales-access.js';
+import { canApproveCompanySales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
@@ -102,7 +102,7 @@ const overviewSchema = {
       additionalProperties: false,
       properties: { count: { type: 'integer', minimum: 0 } },
     },
-    // SEG-13: só para quem pode aprovar vendas (ausente para os outros).
+    // SEG-13: só para quem aprova as vendas da empresa inteira (ausente para os outros).
     offlineApprovals: {
       type: 'object',
       required: ['count'],
@@ -118,7 +118,7 @@ const schema = {
   summary: 'Visão do caixa para o Início e o sino (turnos abertos, turnos longos, vendas offline pendentes)',
   description: 'Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, '
     + 'terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque '
-    + 'ou recusada, ainda sem resolver. Para quem pode aprovar vendas, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
+    + 'ou recusada, ainda sem resolver. Para quem pode aprovar as vendas da empresa inteira, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
   response: {
     200: {
       description: 'Números do caixa',
@@ -170,7 +170,7 @@ export async function registerPosOverviewRoutes(app: FastifyInstance, dependenci
     const access = await requireAccess(request, { resource: 'pos', action: 'view' });
     await requireModule(app, session.scope);
     const ownerUnits = access.isOwner === true ? await ownerBusinessUnitIds({ tenantId: session.scope.tenantId, companyId: session.scope.companyId }) : null;
-    decided.set(request, { ownerOnly: ownOnly(session.actorId, access), ownerUnits, approvals: canApproveSales(session.actorId, access) });
+    decided.set(request, { ownerOnly: ownOnly(session.actorId, access), ownerUnits, approvals: canApproveCompanySales(session.actorId, access) });
   };
 
   app.get('/api/pos/v2/overview', { schema, preValidation: accessFirst }, async (request) => {

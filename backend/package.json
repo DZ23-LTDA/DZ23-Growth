@@ -72,6 +72,7 @@
     "platform:owner:create:dry-run": "node dist/scripts/platform-owner-create.js --dry-run",
     "platform:owner:upsert": "node dist/scripts/platform-owner-upsert.js",
     "platform:owner:upsert:dry-run": "node dist/scripts/platform-owner-upsert.js --dry-run",
+    "platform:owner:access-review": "node dist/scripts/platform-owner-access-review.js",
     "platform:owner:verify": "node dist/scripts/platform-owner-verify.js",
     "platform:owner:verify:dry-run": "node dist/scripts/platform-owner-verify.js --dry-run",
     "test-user:upsert": "node dist/scripts/test-user-upsert.js",

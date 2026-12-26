@@ -1,12 +1,19 @@
 import { isLicenseGateExempt, isReadMethod, licenseGateCondition } from '../billing/licenses/license-gate.js';
 import { PlanLicenseRequiredError } from '../billing/usage/plan-limit.service.js';
+import { drizzlePrivacySubjectsStore } from '../privacy/subject-requests/index.js';
 import { matchedRoutePath } from '../security/routes/matched-route.js';
 
+import type { GenerationPauseStore } from '../billing/generation-gate/generation-gate.js';
+import type { PrivacySubjectsStore } from '../privacy/subject-requests/index.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 /** Só para o app de teste. Sem nada, vale a conferência de verdade (assinatura lida do banco a cada gravação). */
 export type LicenseGateDependencies = {
   check?: (scope: { tenantId: string; companyId?: string | undefined }) => Promise<{ allowed: boolean }>;
+  /** Pedidos do titular (LGPD). Padrão: Postgres. */
+  subjects?: Pick<PrivacySubjectsStore<never>, 'listRequests'>;
+  /** Pausas das rotinas que geram sozinhas (plugins/paused-generation.ts). Padrão: Postgres. */
+  generationPauses?: GenerationPauseStore;
 };
 
 const lostAtOf = new WeakMap<FastifyRequest, string>();
@@ -28,6 +35,14 @@ export function licenseLostAtOf(request: FastifyRequest): string | undefined {
  */
 export async function registerLicenseGatePlugin(app: FastifyInstance, dependencies: LicenseGateDependencies = {}): Promise<void> {
   const check = dependencies.check ?? ((scope) => app.billing.licenses.evaluateWriteAccess(scope));
+  const subjects = dependencies.subjects ?? drizzlePrivacySubjectsStore(app.database);
+  const correctionRequested = async (scope: { tenantId: string; companyId: string }, partyId: string) => {
+    for (const status of ['aberto', 'em_andamento'] as const) {
+      const { total } = await subjects.listRequests(scope, { type: 'correcao', partyId, status, page: 1, pageSize: 1 }, new Date());
+      if (total > 0) return true;
+    }
+    return false;
+  };
   const awaitingBody = new WeakSet<FastifyRequest>();
   app.addHook('onRequest', async (request) => {
     const membership = request.membershipContext;
@@ -49,6 +64,11 @@ export async function registerLicenseGatePlugin(app: FastifyInstance, dependenci
       ? await app.billing.licenses.accessLostAt({ tenantId: membership.tenantId, companyId: membership.companyId })
       : undefined;
     if (!condition?.accepts(body, lostAt)) throw new PlanLicenseRequiredError();
+    if (condition.correctionRequest) {
+      const partyId = (request.params as { id?: unknown } | undefined)?.id;
+      if (!membership?.companyId || typeof partyId !== 'string'
+        || !await correctionRequested({ tenantId: membership.tenantId, companyId: membership.companyId }, partyId)) throw new PlanLicenseRequiredError();
+    }
     if (lostAt) lostAtOf.set(request, lostAt);
   });
 }

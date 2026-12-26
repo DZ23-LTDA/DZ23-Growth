@@ -15,6 +15,7 @@ import {
 } from '../api/src/finance/recurrences/recurrences.service.js';
 import { defaultBankAccountId, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { validEnv } from './helpers/env.js';
+import { assinaturaEmDia } from './helpers/generation-gate.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -183,7 +184,7 @@ describeWithDatabase('F3-B8: recorrências no PostgreSQL', () => {
   it('a rotina do worker (runtime padrão: conexão do app, trilha de sistema) gera e n_vezes: 3 encerra depois da 3ª', async () => {
     const scope = await addCompany();
     const { recurrence } = await service(database, '2027-01-01').create(context(scope), rent(scope, { dayOfMonth: 10, startDate: '2027-01-01', end: { mode: 'n_vezes', count: 3 } }));
-    const job = createRecurrencesJob((ctx) => defaultRecurrencesRuntime(ctx, config()));
+    const job = createRecurrencesJob((ctx) => defaultRecurrencesRuntime(ctx, config(), assinaturaEmDia));
     const ctx: FinanceJobContext = { now: at('2027-12-31'), scope, database, checkpoint: async () => undefined,
       logger: { info: () => undefined, warn: () => undefined, error: () => undefined } };
     expect(await job.run(ctx)).toEqual({ processed: 3, failed: 0 });

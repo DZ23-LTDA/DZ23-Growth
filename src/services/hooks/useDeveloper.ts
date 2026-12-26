@@ -47,7 +47,7 @@ export function useToggleApiKey() {
   const qc = useQueryClient();
   const { tenant } = useTenant();
   return useMutation({
-    mutationFn: async (id: string) => developerService.toggleApiKey(id),
+    mutationFn: async ({ id, active }: { id: string; active: boolean }) => developerService.toggleApiKey(id, active),
     onSuccess: () => qc.invalidateQueries({ queryKey: keyBase(tenant.company.id) }),
   });
 }
@@ -102,7 +102,7 @@ export function useToggleWebhook() {
   const qc = useQueryClient();
   const { tenant } = useTenant();
   return useMutation({
-    mutationFn: async (id: string) => developerService.toggleWebhook(id),
+    mutationFn: async ({ id, active }: { id: string; active: boolean }) => developerService.toggleWebhook(id, active),
     onSuccess: () => qc.invalidateQueries({ queryKey: keyBase(tenant.company.id) }),
   });
 }

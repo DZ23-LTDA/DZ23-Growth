@@ -71,6 +71,7 @@ import type {
   CompanySwitchPorts,
   LoginResult,
   SecondFactorGate,
+  SecondFactorRequestOrigin,
   TokenPair,
 } from '../../auth/index.js';
 import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
@@ -80,6 +81,7 @@ import type { MembershipContext } from '../../membership/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { PublicAuthErrorCode } from './public-auth.errors.js';
 import type { PublicTeamInvitationAcceptBody } from './public-auth.schemas.js';
+import type { z } from 'zod';
 import type { Permission } from '../../security/index.js';
 import type { User } from '../../users/index.js';
 
@@ -515,20 +517,40 @@ export async function handlePublicSecondFactorRequest(
   assertAllowedAuthOrigin(request, app.config);
   const body = publicSecondFactorRequestSchema.parse(request.body);
   try {
-    const userId = 'challengeId' in body
-      ? await totpServiceFor(app).challengeOwner(body.challengeId)
-      : await app.accountFlows.passwordResetOwner(body.resetToken);
-    if (!userId) throw new AccountChangeRejected('request_unavailable');
-    await accountChangesFor(app).requestSecondFactorReview({ userId, origin: 'challengeId' in body ? 'login' : 'password_reset' });
+    const proof = await secondFactorRequestProof(app, body);
+    if (!proof) throw new AccountChangeRejected('request_unavailable');
+    await accountChangesFor(app).requestSecondFactorReview(proof);
   } catch (error) {
     if (!(error instanceof AccountChangeRejected)) throw publicTotpError(error);
     if (error.reason === 'request_recently_refused') {
-      throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_RECENT', 'O último pedido foi recusado há menos de 24 horas. Espere esse prazo para pedir de novo.');
+      throw new PublicAuthError(
+        'AUTH_SECOND_FACTOR_REQUEST_RECENT',
+        'O último pedido foi recusado há menos de 24 horas. Espere esse prazo ou peça pelo link de recuperação enviado ao seu e-mail.',
+      );
     }
     throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_INVALID', 'Este pedido não vale mais. Entre de novo ou abra um link de recuperação novo.');
   }
   request.log.info({ event: 'auth_second_factor_request_opened' }, 'pedido de revisão do segundo fator registrado');
   return successResponse({ accepted: true }, request.id);
+}
+
+async function secondFactorRequestProof(
+  app: FastifyInstance,
+  body: z.infer<typeof publicSecondFactorRequestSchema>,
+): Promise<{ userId: string; origin: SecondFactorRequestOrigin } | undefined> {
+  if ('challengeId' in body) {
+    const challenge = await totpServiceFor(app).challengeOwner(body.challengeId);
+    return challenge && { userId: challenge.userId, origin: challenge.method === 'google' ? 'google' : 'login' };
+  }
+  const userId = await app.accountFlows.passwordResetOwner(body.resetToken);
+  return userId ? { userId, origin: 'password_reset' } : undefined;
+}
+
+/** O código já valeu: se o pedido aberto não puder ser cancelado agora, fica o registro e a resposta segue. */
+async function cancelRequestAfterCode(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
+  await accountChangesFor(app).cancelSecondFactorRequest(userId).catch((error: unknown) => {
+    request.log.error({ event: 'auth_second_factor_request_cancel_failed', userId, err: error }, 'pedido de segundo fator continuou aberto');
+  });
 }
 
 export async function handlePublicOtpRequest(
@@ -802,7 +824,7 @@ export async function handlePublicAuthLoginTotp(
     throw publicTotpError(error);
   }
   const context = completed.context;
-  await accountChangesFor(app).cancelSecondFactorRequest(context.user.userId);
+  await cancelRequestAfterCode(request, app, context.user.userId);
 
   // O usuário pode ter sido desativado nos minutos entre a senha e o código.
   const user = await app.users.getUserById(context.user.userId);
@@ -910,15 +932,20 @@ export async function handlePublicAuthTotpConfirm(
   try {
     // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga. O código errado volta
     // como valor: lançar aqui dentro desfaria também a contagem de erros.
-    const confirmed = await enrollCredential(request, app, (database) => totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
-      enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
-    }).catch((error: unknown) => {
-      if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
-      throw error;
-    }));
+    const confirmed = await enrollCredential(request, app, async (database, cancelOpenRequest) => {
+      try {
+        const result = await totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
+          enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
+        });
+        await cancelOpenRequest();
+        return result;
+      } catch (error) {
+        if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
+        throw error;
+      }
+    });
     if (confirmed instanceof TotpError) throw confirmed;
     const { recoveryCodes } = confirmed;
-    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
     request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
     return successResponse({ enabled: true, recoveryCodes }, request.id);
   } catch (error) {
@@ -946,7 +973,7 @@ export async function handlePublicAuthTotpDisable(
       disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
       recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
     });
-    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
+    await cancelRequestAfterCode(request, app, actor.id);
     request.log.info({ event: 'auth_totp_disabled', userId: actor.id }, '2FA desligado');
     return successResponse({ enabled: false }, request.id);
   } catch (error) {
@@ -973,7 +1000,7 @@ function emailProofRequired(): PublicAuthError {
 export async function enrollCredential<T>(
   request: FastifyRequest,
   app: FastifyInstance,
-  work: (database: DatabaseService | undefined) => Promise<T>,
+  work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const actor = requireAuthentication(request);
   try {

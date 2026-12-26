@@ -24,6 +24,7 @@ END
 $segsf_down$;
 
 DROP POLICY developer_api_keys_app_creator_select ON public.developer_api_keys;
+DROP POLICY auth_session_audit_platform_review_select ON public.auth_session_audit_events;
 DROP POLICY auth_session_audit_app_insert ON public.auth_session_audit_events;
 CREATE POLICY auth_session_audit_app_insert ON public.auth_session_audit_events FOR INSERT TO dz23_app WITH CHECK ((((session_id IS NOT NULL) OR (user_id IS NOT NULL) OR (tenant_id IS NOT NULL)) AND ((session_id IS NULL) OR ((session_id)::text = pg_catalog.current_setting('dz23.audit_session_id'::text, true))) AND ((user_id IS NULL) OR ((user_id)::text = pg_catalog.current_setting('dz23.audit_user_id'::text, true))) AND ((tenant_id IS NULL) OR (tenant_id = pg_catalog.current_setting('dz23.audit_tenant_id'::text, true))) AND (action = ANY (ARRAY['session_created'::text, 'session_validated'::text, 'session_expired'::text, 'session_revoked'::text, 'session_device_renamed'::text, 'session_revoke_all_requested'::text, 'refresh_requested'::text, 'refresh_rotated'::text, 'refresh_reused'::text, 'refresh_failed'::text, 'passkey_registered'::text, 'passkey_authenticated'::text, 'passkey_authentication_failed'::text, 'passkey_removed'::text])) AND (status = ANY (ARRAY['success'::text, 'failed'::text, 'denied'::text]))));
 DROP TABLE public.auth_second_factor_requests;

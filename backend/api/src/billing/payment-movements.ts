@@ -14,6 +14,8 @@ export type PaymentMovement = {
   reference: string;
   /** Estorno total ou contestação não resolvida a favor do DZ23. Pagamento nunca bloqueia. */
   blocks: boolean;
+  /** Contestação encerrada (ganha, perdida ou desfeita): é o último capítulo e vence outro aviso do mesmo segundo. */
+  settled?: boolean;
   /** Centavos: valor pago, total já estornado da cobrança ou valor contestado. */
   amountCents: number;
   /** Centavos da cobrança inteira (estorno e contestação); no pagamento, o mesmo valor pago. */
@@ -29,14 +31,15 @@ export type PaymentMovement = {
 };
 
 /**
- * O fato novo substitui o guardado? Só o mais recente; no mesmo segundo (resolução da Stripe) vence o que bloqueia e, entre
- * iguais, o maior valor. A mesma regra está no SQL de billing.database-client.ts (recordPaymentMovement).
+ * O fato novo substitui o guardado? Só o mais recente; no mesmo segundo (resolução da Stripe) vence o encerramento da
+ * contestação, depois o que bloqueia e, entre iguais, o maior valor. A mesma regra está no SQL de billing.database-client.ts (recordPaymentMovement).
  */
 export function movementReplaces(existing: PaymentMovement | undefined, incoming: PaymentMovement): boolean {
   if (!existing) return true;
   const left = Date.parse(existing.occurredAt);
   const right = Date.parse(incoming.occurredAt);
   if (left !== right) return right > left;
+  if (Boolean(existing.settled) !== Boolean(incoming.settled)) return Boolean(incoming.settled);
   if (existing.blocks !== incoming.blocks) return incoming.blocks;
   return incoming.amountCents >= existing.amountCents;
 }
@@ -67,6 +70,11 @@ export function paymentReversedAt(movements: readonly PaymentMovement[]): string
 
 function coversLaterPeriod(payment: PaymentMovement, reversed: PaymentMovement): boolean {
   return Boolean(payment.periodEnd && reversed.periodEnd && Date.parse(payment.periodEnd) > Date.parse(reversed.periodEnd));
+}
+
+/** Contestação que não muda mais de situação. */
+export function disputeSettled(status: string | undefined): boolean {
+  return status === 'won' || status === 'lost' || status === 'warning_closed' || status === 'prevented';
 }
 
 /** Contestação que não tira o acesso: ganha, só um aviso prévio do banco ou resolvida antes de virar contestação. */

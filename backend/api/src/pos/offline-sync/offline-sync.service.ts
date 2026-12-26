@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { isTransientDatabaseError } from '../../accounting-events/event-cursor.js';
 import { PlanLicenseRequiredError } from '../../billing/usage/plan-limit.service.js';
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
@@ -87,15 +88,6 @@ class Refusal extends Error {
   constructor(readonly code: string, message?: string) {
     super(message ?? OFFLINE_REFUSAL_MESSAGES[code] ?? 'A venda offline foi recusada pelo servidor.');
   }
-}
-
-function pgCode(error: unknown): string | null {
-  let current = error as { code?: unknown; cause?: unknown } | undefined;
-  for (let depth = 0; current && depth < 5; depth += 1) {
-    if (typeof current.code === 'string' && /^[0-9A-Z]{5}$/u.test(current.code)) return current.code;
-    current = current.cause as typeof current;
-  }
-  return null;
 }
 
 /** Erro de negócio (4xx com código) que vira recusa guardada; 401/403 e concorrência sobem (o aparelho para ou tenta de novo). */
@@ -569,8 +561,10 @@ export class OfflineSyncService<Tx = unknown> {
   async listOfflineSales(ctx: SaleV2ActorContext, query: { state?: OfflineSaleState; approval?: OfflineApprovalState; limit?: number; cursor?: string }): Promise<{ items: OfflineSaleView[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(Math.trunc(query.limit ?? 50), 1), 200);
     const cursor = decodeCursor(query.cursor);
+    // SEG-13: a fila de aprovação é da empresa para quem aprova as vendas dela, mesmo que no caixa a pessoa só veja os próprios turnos.
+    const ownerOnly = ctx.ownerOnly && !(query.approval !== undefined && ctx.canApproveCompanySales === true);
     const rows = await this.run(ctx.scope, (tx) => this.backend.repository.listOfflineSales(tx, ctx.scope, {
-      ownerId: ctx.ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), limit: limit + 1, cursor,
+      ownerId: ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), limit: limit + 1, cursor,
     }));
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
@@ -633,6 +627,8 @@ export class OfflineSyncService<Tx = unknown> {
    */
   async decideApproval(ctx: SaleV2ActorContext, offlineSaleId: string, decision: OfflineApprovalDecision): Promise<OfflineSaleView> {
     requireAuditDecision(ctx);
+    // A rota já confere; o serviço também, para quem o chamar por outro caminho.
+    if (ctx.canApproveCompanySales !== true) throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', { resource: 'sales', action: 'approve' }));
     const reason = decision.kind === 'contestar' ? requireReason(decision.reason) : null;
     return this.run(ctx.scope, async (tx) => {
       const row = await this.readOwned(tx, ctx, offlineSaleId, 'update');
@@ -644,7 +640,7 @@ export class OfflineSyncService<Tx = unknown> {
       }
       await this.audit(ctx, tx, {
         action: decision.kind === 'aprovar' ? 'pos.offline_sale.approval_approved' : 'pos.offline_sale.approval_contested', resource: 'pos_offline_sales', recordId: row.id,
-        summary: decision.kind === 'aprovar' ? 'Venda sem internet abaixo da alçada aprovada' : `Venda sem internet abaixo da alçada contestada. Motivo: ${reason}`,
+        summary: decision.kind === 'aprovar' ? 'Venda sem internet abaixo da alçada aprovada' : 'Venda sem internet abaixo da alçada contestada; o motivo está na venda',
         before: { aprovacao: 'pendente' },
         after: { aprovacao: state, diferencaCents: row.approval.diffCents, operador: row.operatorName, operadorDoTurno: row.shiftOwnerId, aparelho: row.deviceId, saleId: row.saleId },
       });
@@ -757,8 +753,8 @@ export class OfflineSyncService<Tx = unknown> {
     try {
       return await this.backend.transaction(scope, work);
     } catch (error) {
-      const code = pgCode(error);
-      if (code === '40P01' || code === '40001' || code === '55P03') throw new SaleV2Error('POS_SALE_CONCURRENT_UPDATE');
+      // Trava, conexão ou banco ocupado: nada foi recusado. O aparelho manda de novo, e a mesma venda não entra duas vezes.
+      if (isTransientDatabaseError(error)) throw new SaleV2Error('POS_SALE_CONCURRENT_UPDATE');
       throw error;
     }
   }

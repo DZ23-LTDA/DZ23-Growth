@@ -88,6 +88,7 @@ import { registerLoggerPlugin } from './plugins/logger.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
 import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
 import { registerPublicAutomationRoutes } from './plugins/public-automations.js';
+import { registerPausedGenerationRoutes } from './plugins/paused-generation.js';
 import { registerPublicBillingRoutes } from './plugins/public-billing.js';
 import { registerPublicBrandingRoutes } from './plugins/public-branding.js';
 import { registerPublicBusinessUnitRoutes } from './plugins/public-business-units.js';
@@ -510,6 +511,7 @@ export async function buildApp(
   licenseGate: LicenseGateDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
+  trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), env.NODE_ENV); // em produção, chave fraca não sobe
   const app: FastifyInstance = Fastify({
     logger: createLoggerOptions(env),
     logController: new LogController({ disableRequestLogging: true }),
@@ -549,7 +551,8 @@ export async function buildApp(
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
-  await registerLicenseGatePlugin(app, licenseGate); // depois da sessão, antes de qualquer rota
+  // Depois da sessão, antes de qualquer rota.
+  await registerLicenseGatePlugin(app, { ...(privacySubjects.store ? { subjects: privacySubjects.store } : {}), ...licenseGate });
   await registerAiMemoryPlugin(app, aiMemory, aiMemoryAudit, sofiaForgetAudit, sofiaForgetIdempotency);
   await registerSofiaOrchestratorPlugin(app, sofiaOrchestrator);
   await registerRedisPlugin(app, redis);
@@ -592,6 +595,7 @@ export async function buildApp(
   await registerPublicAuthRoutes(app, config);
   await registerPublicAuthTotpRoutes(app, config);
   await registerPublicBillingRoutes(app, config);
+  await registerPausedGenerationRoutes(app, licenseGate.generationPauses ? { pauses: licenseGate.generationPauses } : {});
   await registerPublicBrandingRoutes(app, config);
   await registerPublicOnboardingRoutes(app, config);
   await registerPublicPasskeyRoutes(app, config);
@@ -1096,7 +1100,8 @@ function createBillingProvisioningService(
     trialClaims: new TrialClaimService({
       repository: new DrizzleTrialClaimRepository(database),
       sender: emailSender,
-      hasher: new TrialHasher(trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'))),
+      hasher: new TrialHasher(trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), config.env.NODE_ENV)),
+      exemptDomains: config.get('BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS'),
     }),
     repository: new DrizzleBillingProvisioningRepository(database),
     billingRepository: new BillingRepositoryProxy(repositoryFactory),

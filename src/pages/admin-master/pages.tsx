@@ -338,6 +338,22 @@ export function OverviewPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Visão geral da plataforma</h1>
         <p className="text-sm text-muted-foreground">Métricas consolidadas do DZ23.</p>
       </header>
+      {o.accessReviewPending === true && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Há contas da administração master sem conferência</AlertTitle>
+          <AlertDescription>
+            Peça a quem cuida do servidor para rodar o comando <code>npm run platform:owner:access-review</code> e registrar uma decisão para cada conta.
+          </AlertDescription>
+        </Alert>
+      )}
+      {o.accessReviewPending === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há contas da administração master sem conferência</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
       <StatGrid items={items} />
       <Card>
         <CardHeader><CardTitle className="text-sm">Últimos eventos de auditoria</CardTitle></CardHeader>

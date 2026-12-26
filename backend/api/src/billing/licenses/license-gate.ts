@@ -39,6 +39,9 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/privacy/subject-requests': LGPD,
   'POST /api/privacy/subject-requests/:id/complete': LGPD,
   'POST /api/privacy/subject-requests/:id/refuse': LGPD,
+  'POST /api/privacy/subject-requests/:id/legal-decision': LGPD,
+  'POST /api/privacy/legal-holds/:id/release': LGPD,
+  'POST /api/parties/:id/legal-holds': LGPD,
   'POST /api/parties/:id/anonymize': LGPD,
   'DELETE /api/parties/:id': ARQUIVO,
   'DELETE /api/contacts/:id': ARQUIVO,
@@ -112,6 +115,7 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/pos/v2/shifts/:id/close': OBRIGACAO,
   'POST /api/pos/v2/shifts/:id/force-close': OBRIGACAO,
   'POST /api/pos/v2/sales/:id/cancel': OBRIGACAO,
+  'POST /api/pos/v2/sales/:id/receipt/prints': OBRIGACAO, // segunda via do comprovante
   'POST /api/pos/v2/offline-sales/:id/reverse': OBRIGACAO,
   'POST /api/pos/v2/tef/transactions/:id/check': OBRIGACAO,
   'POST /api/pos/v2/tef/transactions/:id/cancel': OBRIGACAO,
@@ -137,6 +141,8 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/purchases/orders/:id/reject': OBRIGACAO,
   'POST /api/purchases/quotations/:id/cancel': OBRIGACAO,
   'POST /api/purchases/receipts/:id/cancel': OBRIGACAO,
+  'POST /api/purchases/receipts/:id/confirm': OBRIGACAO, // mercadoria já recebida; abrir recebimento novo exige assinatura
+  'DELETE /api/demo-data': OBRIGACAO,
   'POST /api/sales/documents/:id/cancel': OBRIGACAO,
   'POST /api/sales/contracts/:id/adjustments/:adjId/reject': OBRIGACAO,
   'POST /api/commissions/payouts/:id/cancel': OBRIGACAO,
@@ -169,9 +175,17 @@ type LicenseGateCondition = {
   reason: string;
   /** Decide pelo corpo já lido; `lostAt` = quando a empresa perdeu o acesso (undefined = não dá para saber). */
   accepts: (body: Body, lostAt: string | undefined) => boolean;
+  /** Além do corpo: a pessoa do cadastro (:id) tem pedido de correção em aberto (LGPD, art. 18). */
+  correctionRequest?: true;
 };
 
 const is = (field: string, ...values: unknown[]) => (body: Body) => values.includes(body[field]);
+/** Dado cadastral da pessoa. Papel, limite de crédito, preço, vendedor, prazo, etiqueta e anotação são da operação: fora. */
+const PERSONAL_FIELDS: ReadonlySet<string> = new Set([
+  'name', 'tradeName', 'document', 'email', 'phone', 'mobile', 'birthDate', 'addresses', 'contacts',
+  'stateRegistration', 'stateRegistrationUf', 'municipalRegistration', 'foreignTaxId', 'foreignTaxIdAbsenceReason',
+]);
+const onlyPersonalData = (body: Body) => Object.keys(body).length > 0 && Object.keys(body).every((field) => PERSONAL_FIELDS.has(field));
 const onlyPauses = (body: Body) => body.status === 'paused' && Object.keys(body).length === 1;
 
 /** Rotas em que a mesma chamada pode concluir/desligar ou criar: sem assinatura, só passa o pedido que conclui ou desliga. */
@@ -214,6 +228,19 @@ export const LICENSE_GATE_CONDITIONS: Readonly<Record<string, LicenseGateConditi
   'PATCH /api/developer/webhooks/:id': {
     reason: 'Desativar o envio automático de eventos; ativar exige assinatura.',
     accepts: is('active', false),
+  },
+  'POST /api/developer/api-keys/:id/toggle': {
+    reason: 'Desativar a chave de API; ativar exige assinatura.',
+    accepts: is('active', false),
+  },
+  'POST /api/developer/webhooks/:id/toggle': {
+    reason: 'Desativar o envio automático de eventos pelo botão; ativar exige assinatura.',
+    accepts: is('active', false),
+  },
+  'PATCH /api/parties/:id': {
+    reason: 'Corrigir o dado cadastral de quem pediu a correção (LGPD), enquanto o pedido estiver em aberto; o resto do cadastro exige assinatura.',
+    accepts: onlyPersonalData,
+    correctionRequest: true,
   },
   'PATCH /api/observability/integrations/:id': {
     reason: 'Desligar o envio para a ferramenta de monitoramento; ligar exige assinatura.',

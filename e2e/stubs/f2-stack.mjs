@@ -233,6 +233,7 @@ export async function startF2Stack() {
   const stubs = await startProviderStubs({
     httpsPort: F2_PORTS.stubHttps,
     httpPort: F2_PORTS.stubHttp,
+    paidDays: 1_095, // o worker roda com o relógio adiantado: a assinatura precisa cobrir essas datas
     key: tls.key,
     cert: tls.cert,
     apiBaseUrl: `http://127.0.0.1:${F2_PORTS.api}`,
@@ -266,6 +267,7 @@ export async function startF2Stack() {
     AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
     BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
     JWT_SECRET: secret(),
+    BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS: 'primeiro-uso.test', // toda jornada usa este domínio
     INTERNAL_SERVICE_TOKEN: secret(),
     SECRET_ROTATION_FINGERPRINT_KEY: secret(),
     OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),

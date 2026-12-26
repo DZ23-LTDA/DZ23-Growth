@@ -54,17 +54,20 @@ export interface PlatformSecondFactorRequest {
   name: string;
   email: string;
   phone: string;
-  companies: string[];
+  /** null: o servidor não conseguiu consultar as empresas agora. */
+  companies: string[] | null;
   emailVerified: boolean;
-  origin: "login" | "password_reset";
+  /** O que a pessoa provou ao pedir: só a senha (login), a conta Google ou o link do e-mail. */
+  origin: "login" | "google" | "password_reset";
   createdAt: string;
 }
 
 export type SecondFactorIdentityCheck = "phone_call" | "video_call" | "in_person";
+export type SecondFactorRefusal = "not_confirmed" | "not_recognized";
 /** Liberar exige dizer como quem pediu foi conferido; as duas decisões exigem motivo escrito. */
 export type PlatformSecondFactorResolution =
   | { decision: "release"; reason: string; identityCheck: SecondFactorIdentityCheck }
-  | { decision: "refuse"; reason: string };
+  | { decision: "refuse"; reason: string; refusal: SecondFactorRefusal };
 
 export interface PlatformUser {
   id: string;
@@ -299,6 +302,8 @@ export interface PlatformSecurityAlert {
 }
 
 export interface PlatformOverview {
+  /** Há conta da administração master sem conferência? null: não deu para consultar. */
+  accessReviewPending?: boolean | null;
   activeTenants: number;
   activeCompanies: number;
   activeUsers: number;

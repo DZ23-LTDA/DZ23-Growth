@@ -1,6 +1,7 @@
 import { createHmac, randomInt } from 'node:crypto';
 
-import { canonicalTrialDocument } from './trial-identity.js';
+import { isUnsafeInternalServiceToken } from '../../config/internal-service-token.js';
+import { canonicalTrialDocument, ownMailDomain, registrableDomain, trialOrigin } from './trial-identity.js';
 
 import type { TrialClaimRepository } from './trial-claim.repository.js';
 import type { TrialHasher } from './trial-identity.js';
@@ -20,20 +21,30 @@ export class TrialClaimError extends Error {
   }
 }
 
-/** Chave própria, se houver; senão, uma derivada do segredo do servidor (trocar aquele segredo esquece os testes já usados). */
-export function trialHmacKey(ownKey: string | undefined, serverSecret: string): string {
+/**
+ * Em produção, chave própria e forte: derivada de outro segredo, a troca daquele esqueceria quem já usou o teste, e a chave de
+ * exemplo é pública. Fora de produção, sem chave própria vale uma derivada.
+ */
+export function trialHmacKey(ownKey: string | undefined, serverSecret: string, nodeEnv?: string): string {
+  if (nodeEnv === 'production' && (!ownKey || isUnsafeInternalServiceToken(ownKey) || new Set(ownKey).size < 8)) {
+    throw new Error('BILLING_TRIAL_HMAC_KEY_REQUIRED: em produção, defina BILLING_TRIAL_HMAC_KEY com 32 ou mais caracteres aleatórios (nunca o valor de exemplo).');
+  }
   return ownKey ?? createHmac('sha256', serverSecret).update('dz23:teste-gratis:chave:v1').digest('hex');
 }
 
 /**
  * Um teste grátis por pessoa (e-mail confirmado) e por empresa (CNPJ ou CPF), decidido no servidor.
- * Nada depende de cookie, localStorage, IP ou aparelho: escritório de contabilidade e loja com vários caixas usam o mesmo IP.
+ * Nada depende de cookie, localStorage ou aparelho. Por cima disso, um teto por domínio próprio de e-mail e por rede, em janela
+ * de tempo, para quem inventa caixas e documentos: quem bate nele contrata sem teste ou pede a liberação ao suporte
+ * (BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS). O teto da rede é folgado: escritório e loja com vários caixas saem pelo mesmo IP.
  */
 export class TrialClaimService {
   constructor(private readonly options: {
     repository: TrialClaimRepository;
     sender: TrialCodeSender;
     hasher: TrialHasher;
+    /** Domínios que o suporte liberou do teto por domínio. */
+    exemptDomains?: readonly string[];
     now?: () => Date;
   }) {}
 
@@ -62,12 +73,17 @@ export class TrialClaimService {
   }
 
   /** Código certo e identidade nunca usada: devolve a reserva. Vale uma vez. */
-  async reserve(input: { ownerEmail: string; document: string | undefined; verification: { id: string; code: string } | undefined }): Promise<string> {
+  async reserve(input: { ownerEmail: string; document: string | undefined; verification: { id: string; code: string } | undefined; ip?: string }): Promise<string> {
     if (!input.document || !input.verification) {
       throw new TrialClaimError('BILLING_TRIAL_VERIFICATION_REQUIRED', 'Free trial requires a verified e-mail and a company document.', 400);
     }
     const now = this.now();
+    const domain = ownMailDomain(input.ownerEmail);
+    const exempt = domain !== undefined && (this.options.exemptDomains ?? []).some((item) => registrableDomain(item) === domain);
+    const origin = trialOrigin(input.ip);
     const result = await this.options.repository.reserve({
+      ...(domain && !exempt ? { domainHmac: this.options.hasher.domain(domain) } : {}),
+      ...(origin && !exempt ? { originHmac: this.options.hasher.origin(origin) } : {}),
       id: input.verification.id,
       emailHmac: this.options.hasher.email(input.ownerEmail),
       documentHmac: this.options.hasher.document(this.requireDocument(input.document)),
@@ -77,6 +93,10 @@ export class TrialClaimService {
     });
     if (result === 'used') {
       throw new TrialClaimError('BILLING_TRIAL_NOT_AVAILABLE', 'Free trial is not available for this registration.', 409);
+    }
+    if (result === 'limited') {
+      throw new TrialClaimError('BILLING_TRIAL_LIMIT_REACHED',
+        'O limite de testes grátis deste domínio de e-mail ou desta rede foi atingido. Contrate sem teste ou peça a liberação ao suporte.', 409);
     }
     if (result !== 'reserved') {
       throw new TrialClaimError('BILLING_TRIAL_CODE_INVALID', 'Trial verification code is invalid or expired.', 400);

@@ -13,6 +13,7 @@ import { useCompanyZone } from "@/contexts/company-zone";
 import { formatInstant } from "@/lib/instante";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
+import { useTenant } from "@/hooks/useTenant";
 import { useSubscription } from "@/features/billing/useSubscription";
 import { hasUsableCurrentLicense } from "@/features/billing/licenseUiState";
 import {
@@ -24,6 +25,7 @@ import {
 import { checkoutHref, getCheckoutAvailability } from "@/features/billing/checkoutEligibility";
 import {
   BillingCycleToggle,
+  PausedGenerationCard,
   PlanCard,
   PlanChangeDialog,
   PlanComparisonTable,
@@ -71,6 +73,7 @@ export function PlansPage() {
 
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { tenant } = useTenant();
   const {
     subscription,
     loading,
@@ -182,6 +185,8 @@ export function PlansPage() {
           <BillingCycleToggle value={cycle} onChange={setCycle} />
         </div>
       </header>
+
+      {canManageBilling && <PausedGenerationCard companyId={tenant.company.id} licensed={hasCurrentLicense} />}
 
       <section className="grid gap-4 rounded-xl border border-border bg-card p-5 shadow-sm lg:grid-cols-[1.1fr_1fr]">
         <div className="space-y-4">

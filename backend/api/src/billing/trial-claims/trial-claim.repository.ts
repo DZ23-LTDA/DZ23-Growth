@@ -8,9 +8,16 @@ export const TRIAL_CODE_ATTEMPTS = 5;
 export const TRIAL_CODES_PER_HOUR = 5;
 
 export type TrialClaimStatus = 'pending' | 'reserved' | 'granted' | 'released';
-export type TrialReservation = 'reserved' | 'invalid' | 'used';
+/** Testes começados do mesmo domínio próprio e da mesma origem, cada um na sua janela. O 4º e o 11º são recusados. */
+export const TRIALS_PER_DOMAIN = { max: 3, windowMs: 30 * 24 * 3_600_000 } as const;
+export const TRIALS_PER_ORIGIN = { max: 10, windowMs: 24 * 3_600_000 } as const;
+export type TrialReservation = 'reserved' | 'invalid' | 'used' | 'limited';
 export type NewTrialClaim = { id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date; expiresAt: Date };
-export type TrialReserveInput = { id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date; reservedUntil: Date };
+export type TrialReserveInput = {
+  id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date; reservedUntil: Date;
+  /** Ausente = não conta (provedor comum de e-mail, domínio liberado, endereço interno). */
+  domainHmac?: string; originHmac?: string;
+};
 
 /** Quem já usou o teste grátis. Só HMAC; ver trial-identity.ts. Cada operação é atômica. */
 export interface TrialClaimRepository {
@@ -57,10 +64,13 @@ export class DrizzleTrialClaimRepository implements TrialClaimRepository {
   }
 
   async reserve(input: TrialReserveInput): Promise<TrialReservation> {
-    const keys = { 'dz23.trial_claim_id': input.id, 'dz23.trial_email_hmac': input.emailHmac, 'dz23.trial_document_hmac': input.documentHmac };
+    const keys = {
+      'dz23.trial_claim_id': input.id, 'dz23.trial_email_hmac': input.emailHmac, 'dz23.trial_document_hmac': input.documentHmac,
+      ...(input.domainHmac ? { 'dz23.trial_domain_hmac': input.domainHmac } : {}), ...(input.originHmac ? { 'dz23.trial_origin_hmac': input.originHmac } : {}),
+    };
     return this.database.withRlsContext({ keys }, async (tx) => {
       // Ordem fixa das travas: dois pedidos com e-mail e documento cruzados não travam um ao outro.
-      for (const key of [input.emailHmac, input.documentHmac].sort()) {
+      for (const key of [input.emailHmac, input.documentHmac, input.domainHmac, input.originHmac].filter((item) => item !== undefined).sort()) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`teste:${key}`}, 0))`);
       }
       const now = input.now.toISOString();
@@ -79,13 +89,24 @@ export class DrizzleTrialClaimRepository implements TrialClaimRepository {
         LIMIT 1
       `);
       if (used.rows.length > 0) return 'used';
+      for (const [column, hmac, limit] of [['domain_hmac', input.domainHmac, TRIALS_PER_DOMAIN], ['origin_hmac', input.originHmac, TRIALS_PER_ORIGIN]] as const) {
+        if (!hmac) continue;
+        const counted = await tx.execute(sql`
+          SELECT count(*)::int AS total FROM public.billing_trial_claims
+          WHERE ${sql.identifier(column)} = ${hmac} AND created_at > ${new Date(input.now.getTime() - limit.windowMs).toISOString()}::timestamptz
+            AND (status = 'granted' OR status = 'reserved' AND expires_at > ${now}::timestamptz)
+            AND email_hmac <> ${input.emailHmac} AND document_hmac <> ${input.documentHmac}
+        `);
+        if (Number((counted.rows[0] as { total: number }).total) >= limit.max) return 'limited';
+      }
       // A própria pessoa recomeçou (ou a reserva venceu): a anterior deixa de valer, e o checkout dela não dá mais teste.
       await tx.execute(sql`
         UPDATE public.billing_trial_claims SET status = 'released'
         WHERE status = 'reserved' AND (email_hmac = ${input.emailHmac} OR document_hmac = ${input.documentHmac})
       `);
       await tx.execute(sql`
-        UPDATE public.billing_trial_claims SET status = 'reserved', expires_at = ${input.reservedUntil.toISOString()}::timestamptz
+        UPDATE public.billing_trial_claims SET status = 'reserved', expires_at = ${input.reservedUntil.toISOString()}::timestamptz,
+          domain_hmac = ${input.domainHmac ?? null}, origin_hmac = ${input.originHmac ?? null}
         WHERE id = ${input.id}::uuid
       `);
       return 'reserved';
@@ -123,7 +144,7 @@ export class DrizzleTrialClaimRepository implements TrialClaimRepository {
   }
 }
 
-type StoredClaim = NewTrialClaim & { status: TrialClaimStatus; attempts: number; checkoutSessionId?: string };
+type StoredClaim = NewTrialClaim & { status: TrialClaimStatus; attempts: number; checkoutSessionId?: string; domainHmac?: string; originHmac?: string };
 
 export class InMemoryTrialClaimRepository implements TrialClaimRepository {
   readonly claims = new Map<string, StoredClaim>();
@@ -144,7 +165,14 @@ export class InMemoryTrialClaimRepository implements TrialClaimRepository {
     const same = [...this.claims.values()].filter((item) => item.emailHmac === input.emailHmac || item.documentHmac === input.documentHmac);
     if (same.some((item) => item.status === 'granted'
       || (item.status === 'reserved' && item.expiresAt > input.now && item.emailHmac !== input.emailHmac))) return 'used';
+    const full = (field: 'domainHmac' | 'originHmac', limit: { max: number; windowMs: number }) => input[field] !== undefined
+      && [...this.claims.values()].filter((item) => item[field] === input[field] && !same.includes(item)
+        && item.now.getTime() > input.now.getTime() - limit.windowMs
+        && (item.status === 'granted' || (item.status === 'reserved' && item.expiresAt > input.now))).length >= limit.max;
+    if (full('domainHmac', TRIALS_PER_DOMAIN) || full('originHmac', TRIALS_PER_ORIGIN)) return 'limited';
     for (const item of same) if (item.status === 'reserved') item.status = 'released';
+    if (input.domainHmac) claim.domainHmac = input.domainHmac;
+    if (input.originHmac) claim.originHmac = input.originHmac;
     claim.status = 'reserved';
     claim.expiresAt = input.reservedUntil;
     return 'reserved';

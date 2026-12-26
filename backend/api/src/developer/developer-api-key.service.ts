@@ -50,10 +50,11 @@ export class DeveloperApiKeyService {
     return (await this.repo()).update({ scope: input, id: input.id, patch, audit: auditFor(current, input.requestId, 'key.updated', 'success', input.actorId) });
   }
 
-  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string }): Promise<DeveloperApiKeyRecord | undefined> {
+  /** `active` = o estado pedido; sem ele, inverte (clientes antigos). */
+  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; active?: boolean | undefined }): Promise<DeveloperApiKeyRecord | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
-    return (await this.repo()).update({ scope: input, id: input.id, patch: { active: !current.active, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
+    return (await this.repo()).update({ scope: input, id: input.id, patch: { active: input.active ?? !current.active, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
   }
 
   async rotate(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string }): Promise<{ record: DeveloperApiKeyRecord; oneTimeToken: string } | undefined> {

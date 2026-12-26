@@ -17,6 +17,10 @@ export const lgpdTitularRouteAccess: RouteAccessFragment = {
     'POST /api/privacy/subject-requests/:id/complete': deny([['privacy_requests', 'approve']], 'F2-H3: conclui o pedido com a resposta; fechado não reabre.'),
     'POST /api/privacy/subject-requests/:id/refuse': deny([['privacy_requests', 'approve']], 'F2-H3: recusa o pedido com o motivo; fechado não reabre.'),
     'GET /api/parties/:id/personal-data': deny([['privacy_requests', 'approve']], 'F2-H3: exporta os dados pessoais do titular (JSON); exige ver a pessoa. Auditado sem os dados.'),
-    'POST /api/parties/:id/anonymize': deny([['privacy_requests', 'approve']], 'F2-H3: anonimiza pelo pedido (confirm: true); 409 com título em aberto; guarda nome e documento só onde a lei exige.'),
+    'POST /api/parties/:id/anonymize': deny([['privacy_requests', 'approve']], 'F2-H3: anonimiza pelo pedido (confirm: true); 409 com título em aberto; guarda nome e documento só onde a lei exige; com processo aberto, nada é apagado e o pedido espera.'),
+    'GET /api/parties/:id/legal-holds': deny([['privacy_requests', 'approve']], 'R-SEG-19: processos ligados à pessoa; exige ver a pessoa.'),
+    'POST /api/parties/:id/legal-holds': deny([['privacy_requests', 'approve']], 'R-SEG-19: registra o processo que faz o apagamento esperar; exige ver a pessoa.'),
+    'POST /api/privacy/legal-holds/:id/release': deny([['privacy_requests', 'approve']], 'R-SEG-19: encerra o processo e retoma os apagamentos que ele segurava; exige ver a pessoa.'),
+    'POST /api/privacy/subject-requests/:id/legal-decision': deny([['privacy_requests', 'approve']], 'R-SEG-19: decide seguir com o apagamento mesmo com processo aberto; motivo na trilha.'),
   },
 };

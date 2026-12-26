@@ -126,9 +126,10 @@ export class AssetService {
     validateScope(input); const asset = await this.requireAsset(input, input.id);
     // F0-D6d (Qwen D): já excluído devolve de novo (a devolução é idempotente): se a
     // primeira exclusão caiu depois de marcar e antes de devolver, o retry devolve.
-    if (asset.status === 'deleted') { await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); if (!input.forgetName || asset.filename === ERASED_ASSET_FILENAME) return asset; }
-    else await this.storage.deleteObject(asset.objectKey);
-    const deletedAt = this.now(); const updated = await this.repository.markDeleted({ scope: input, id: asset.id, deletedAt, ...(input.forgetName ? { forgetName: true } : {}), audit: audit(asset, input.actorId, input.requestId, 'asset.deleted', deletedAt) }); if (!updated) throw new AssetError('ASSET_STATE_CONFLICT', 'Asset state changed before deletion.', 409); await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); return updated; }
+    const release = async () => { await this.storageQuota?.release({ tenantId: asset.tenantId, companyId: asset.companyId, resourceKey: quotaKey(asset.id) }); };
+    if (asset.status !== 'deleted') await this.storage.deleteObject(asset.objectKey);
+    else if (!input.forgetName || asset.filename === ERASED_ASSET_FILENAME) { await release(); return asset; }
+    const deletedAt = this.now(); const updated = await this.repository.markDeleted({ scope: input, id: asset.id, deletedAt, ...(input.forgetName ? { forgetName: true } : {}), audit: audit(asset, input.actorId, input.requestId, 'asset.deleted', deletedAt) }); if (!updated) throw new AssetError('ASSET_STATE_CONFLICT', 'Asset state changed before deletion.', 409); await release(); return updated; }
   private async requireAsset(scope: AssetScope, id: string) { const asset = await this.repository.findById(scope, id); if (!asset) throw new AssetError('ASSET_NOT_FOUND', 'Asset was not found.', 404); return asset; }
 }
 function validateScope(scope: AssetScope) { if (!scope.tenantId.trim() || !scope.companyId.trim()) throw new AssetError('ASSET_SCOPE_INVALID', 'Tenant and company are required.', 400); }

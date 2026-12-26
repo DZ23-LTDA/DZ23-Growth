@@ -2,6 +2,7 @@ import { statfs } from 'node:fs/promises';
 import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { sql } from 'drizzle-orm';
 
+import { hasPendingAccessReview } from '../../auth/session-audit/email-proof-review.js';
 import { successResponse } from '../../core/responses.js';
 import { createTenantContextFromRequest } from '../../composition/index.js';
 import { AuthPluginError, requirePermission, requireRecentStrongAuthentication } from '../../security/index.js';
@@ -188,20 +189,32 @@ export async function handlePlatformAiMemory(request: FastifyRequest, app: Fasti
   }, request.id);
 }
 
+/** Há conta da administração master sem conferência? null: a consulta falhou; o resto da visão geral aparece. */
+async function pendingAccessReview(request: FastifyRequest, app: FastifyInstance): Promise<boolean | null> {
+  try {
+    return await hasPendingAccessReview(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_access_review_check_failed', err: error }, 'conferência das contas master não consultada');
+    return null;
+  }
+}
+
 export async function handlePlatformOverview(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformRead(request);
-  const [services, webhooks, billingSummary, companies, users] = await Promise.all([
+  const [services, webhooks, billingSummary, companies, users, accessReviewPending] = await Promise.all([
     platformServices(app),
     platformWebhooks(app),
     platformBillingSummary(app),
     listVisibleCompanies(request, app),
     listVisibleUsers(request, app),
+    pendingAccessReview(request, app),
   ]);
 
   return successResponse({
+    accessReviewPending,
     activeTenants: request.membershipContext ? 1 : 0,
     activeCompanies: companies.length,
     activeUsers: users.length,

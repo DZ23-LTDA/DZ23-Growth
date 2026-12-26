@@ -28,6 +28,8 @@ export function segBilling(input: {
   paradas?: string[];
   retomadas?: string[];
   paradaFora?: () => boolean;
+  /** O que acontece enquanto o pedido de parar está a caminho da Stripe. */
+  aoParar?: () => Promise<void>;
   /** Outro repositório (Postgres) no lugar do de memória. */
   repository?: BillingRepository;
 } = {}): { billing: BillingService; repository: BillingRepository; subscription: BillingSubscription } {
@@ -51,6 +53,7 @@ export function segBilling(input: {
     },
     stopSubscriptionRenewal: async (id: string) => {
       if (input.paradaFora?.()) throw Object.assign(new Error('rede'), { type: 'StripeConnectionError' });
+      await input.aoParar?.();
       input.paradas?.push(id);
     },
     resumeSubscriptionRenewal: async (id: string) => { input.retomadas?.push(id); return true; },

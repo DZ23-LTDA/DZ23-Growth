@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { eraseMustWait } from './legal-holds.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -37,9 +38,28 @@ export interface EraseJobInput {
 export interface EraseJobsOptions {
   /** Trilha da conclusão e da primeira falha. Na conclusão, vai na transação. */
   audit?: (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
-  /** Só para o registro do servidor: o texto do erro nunca vai para quem pediu. */
-  onError?: (error: unknown) => void;
+  /** Só para o registro do servidor. A mensagem e o detalhe do erro podem trazer dado da pessoa: não saem daqui. */
+  onError?: (failure: EraseFailure) => void;
 }
+
+/** O que dá para dizer de uma falha sem dado pessoal: a etapa, o tipo do erro e o código dele. */
+export interface EraseFailure {
+  step: string;
+  errorType: string;
+  errorCode?: string;
+}
+
+function eraseFailure(step: string, error: unknown): EraseFailure {
+  const { code } = (error ?? {}) as { code?: unknown };
+  return {
+    step,
+    errorType: error instanceof Error ? error.constructor.name : typeof error,
+    ...(typeof code === 'string' && /^[A-Z0-9_]{2,60}$/u.test(code) ? { errorCode: code } : {}),
+  };
+}
+
+/** Uma rodada: `held` são as tarefas que esperam um processo (não é falha). */
+export interface EraseRound { done: number; failed: number; held?: number }
 
 type Pending = { id: string; requestId: string | null; messageIds: string[]; customerId: string | null; memoryPending: boolean; fileIds: string[]; attempts: number; response: string | null; legalBasis: string | null; createdBy: string };
 
@@ -68,7 +88,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     if (!memory && input.fileIds.length === 0) return null;
     const result = await tx.execute(sql`
       INSERT INTO public.privacy_erase_jobs (tenant_id, company_id, request_id, message_ids, customer_id, memory_pending, file_ids, next_attempt_at, created_by)
-      VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.requestId}::uuid, ${JSON.stringify(memory ? input.messageIds : [])}::jsonb, ${memory ? input.customerId ?? null : null},
+      VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.requestId}::uuid, ${JSON.stringify(memory ? input.messageIds : [])}::jsonb, ${input.customerId ?? null},
         ${memory}, ${JSON.stringify([...input.fileIds].sort())}::jsonb, pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), ${input.actorId})
       RETURNING id::text AS id`);
     return String((result.rows[0] as { id: unknown }).id);
@@ -85,47 +105,63 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
   }
 
   /** As tarefas do "esquecer" da empresa (sem pedido do titular), sem esperar a hora: quem pediu está esperando a resposta. */
-  async runWithoutRequest(scope: SubjectScope): Promise<{ done: number; failed: number }> {
+  async runWithoutRequest(scope: SubjectScope): Promise<EraseRound> {
     return this.runWhere(scope, sql`request_id IS NULL`);
   }
 
   /** O que já venceu a espera, para a rotina automática. */
-  async runDue(scope: SubjectScope, options: { now: Date; checkpoint?: () => Promise<void> }): Promise<{ done: number; failed: number }> {
+  async runDue(scope: SubjectScope, options: { now: Date; checkpoint?: () => Promise<void> }): Promise<EraseRound> {
     return this.runWhere(scope, sql`next_attempt_at <= ${options.now.toISOString()}::timestamptz`, options.checkpoint);
   }
 
-  private async runWhere(scope: SubjectScope, condition: SQL, checkpoint?: () => Promise<void>): Promise<{ done: number; failed: number }> {
+  private async runWhere(scope: SubjectScope, condition: SQL, checkpoint?: () => Promise<void>): Promise<EraseRound> {
     const jobs = await this.database.withTenantScope(scope, async (tx) => (await tx.execute(sql`
       SELECT id::text AS id, request_id::text AS request_id, message_ids, customer_id, memory_pending, file_ids, attempts, response, legal_basis, created_by
         FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND status = 'incompleto' AND ${condition}
        ORDER BY next_attempt_at, id LIMIT ${MAX_PER_ROUND}`)).rows as Array<Record<string, unknown>>);
     let done = 0;
+    let held = 0;
     for (const row of jobs) {
       await checkpoint?.();
-      if (await this.run(scope, {
+      const outcome = await this.run(scope, {
         id: String(row.id), requestId: textOrNull(row.request_id), messageIds: texts(row.message_ids), customerId: textOrNull(row.customer_id), memoryPending: row.memory_pending === true,
         fileIds: texts(row.file_ids), attempts: Number(row.attempts), response: textOrNull(row.response), legalBasis: textOrNull(row.legal_basis), createdBy: String(row.created_by),
-      })) done += 1;
+      });
+      if (outcome === 'done') done += 1;
+      if (outcome === 'held') held += 1;
     }
-    return { done, failed: jobs.length - done };
+    return { done, failed: jobs.length - done - held, ...(held > 0 ? { held } : {}) };
   }
 
-  /** Uma tentativa: cada etapa confirmada é gravada na hora; a falha de uma não impede as outras. */
-  private async run(scope: SubjectScope, job: Pending): Promise<boolean> {
+  /** R-SEG-19: há processo aberto da pessoa? No pedido do titular, a espera fica gravada nele. */
+  private async mustWait(tx: DatabaseTransaction, scope: SubjectScope, job: Pending): Promise<boolean> {
+    const store = drizzlePrivacySubjectsStore(this.database);
+    if (job.requestId === null) return job.customerId !== null && (await store.openLegalHolds(tx, scope, job.customerId)).length > 0;
+    const request = await store.getRequest(tx, scope, job.requestId);
+    if (!request?.partyId) return false;
+    return eraseMustWait(store, tx, { scope, request, partyId: request.partyId, actorId: PRIVACY_ERASE_SYSTEM_ACTOR, audit: async (event) => { await this.options.audit?.(event, tx); } });
+  }
+
+  /** Uma tentativa: cada etapa confirmada é gravada na hora; a falha de uma não impede as outras. O processo aberto para tudo. */
+  private async run(scope: SubjectScope, job: Pending): Promise<'done' | 'failed' | 'held'> {
     let failure: string | null = null;
+    let held = false;
     const attempt = async (code: string, work: () => Promise<void>): Promise<void> => {
+      if (held) return;
       try {
+        if (await this.database.withTenantScope(scope, (tx) => this.mustWait(tx, scope, job))) { held = true; return; }
         await work();
       } catch (error) {
         failure ??= code;
-        this.options.onError?.(error);
+        this.options.onError?.(eraseFailure(code, error));
       }
     };
     if (job.memoryPending) {
       await attempt('MEMORY_UNAVAILABLE', async () => {
         const confirmed = await this.ports.forgetMemory({ scope, messageIds: job.messageIds, ...(job.customerId === null ? {} : { customerId: job.customerId }) });
         if (!confirmed) throw new Error('PRIVACY_ERASE_MEMORY_OFF');
-        await this.update(scope, job.id, sql`memory_pending = false, message_ids = '[]'::jsonb, customer_id = NULL`);
+        // O cadastro fica na tarefa até o fim: é por ele que as próximas etapas conferem se há processo.
+        await this.update(scope, job.id, sql`memory_pending = false, message_ids = '[]'::jsonb`);
       });
     }
     for (const assetId of job.fileIds) {
@@ -135,16 +171,21 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
       });
     }
     if (failure === null) await attempt('COMPLETION_UNAVAILABLE', () => this.complete(scope, job));
-    if (failure === null) return true;
+    if (held) {
+      await this.update(scope, job.id, sql`last_error_code = 'LEGAL_HOLD', next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${RETRY_BASE_SECONDS})`)
+        .catch((error: unknown) => this.options.onError?.(eraseFailure('POSTPONE_UNAVAILABLE', error)));
+      return 'held';
+    }
+    if (failure === null) return 'done';
     await this.postpone(scope, job, failure);
-    return false;
+    return 'failed';
   }
 
   /** Tarefa concluída não guarda identificador; o pedido do titular fecha com o texto preparado, na mesma transação. */
   private async complete(scope: SubjectScope, job: Pending): Promise<void> {
     await this.database.withTenantScope(scope, async (tx) => {
       const closed = await tx.execute(sql`
-        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
+        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
          WHERE ${owned(scope)} AND id = ${job.id}::uuid AND status = 'incompleto' RETURNING id`);
       // Outra tentativa ao mesmo tempo já concluiu.
       if (closed.rows.length === 0) return;
@@ -172,7 +213,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
       }
     } catch (error) {
       // A tarefa continua "incompleta": a rotina a pega de novo.
-      this.options.onError?.(error);
+      this.options.onError?.(eraseFailure('POSTPONE_UNAVAILABLE', error));
     }
   }
 
