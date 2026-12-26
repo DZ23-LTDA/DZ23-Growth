@@ -371,6 +371,10 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
 
   async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {
     const filters: SQL[] = [by(scope), sql`deleted_at IS NULL`];
+    if (query.id) {
+      if (!UUID.test(query.id)) return { items: [], total: 0 };
+      filters.push(sql`id = ${query.id}::uuid`);
+    }
     if (query.status) filters.push(sql`status = ${query.status}`);
     if (query.type) filters.push(sql`type = ${query.type}`);
     if (query.partyId) {
@@ -1430,7 +1434,8 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     const matched = this.memory.requests
       .filter((row) => row.scopeKey === scopeKey(scope))
       .map((row) => row.request)
-      .filter((request) => (!query.status || request.status === query.status)
+      .filter((request) => (!query.id || request.id === query.id)
+        && (!query.status || request.status === query.status)
         && (!query.type || request.type === query.type)
         && (!query.partyId || request.partyId === query.partyId)
         && (!query.createdBy || request.createdBy === query.createdBy)

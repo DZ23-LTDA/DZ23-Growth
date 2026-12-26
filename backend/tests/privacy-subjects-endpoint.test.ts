@@ -215,6 +215,19 @@ describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', (
     expect((await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `${REQUESTS}?erasePending=sim` })).statusCode).toBe(400);
   });
 
+  it('um pedido pelo id: vem em qualquer situação, e "só os seus" continua valendo', async () => {
+    const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
+    await openRequest(fixture, { type: 'acesso', partyId: undefined });
+    const one = body(await openRequest(fixture)).data;
+    for (const row of fixture.store.memory.requests) if (row.request.id === one.id) row.request = { ...row.request, status: 'em_andamento' };
+    const ids = async (query: string, actor = 'atendente-1') => body(await sendAs(fixture.app, actor, { method: 'GET', url: `${REQUESTS}?${query}` })).data.items.map((item: { id: string }) => item.id);
+    expect(await ids(`id=${one.id}`)).toEqual([one.id]);
+    expect(await ids(`id=${one.id}&status=aberto`)).toEqual([]);
+    expect(await ids(`id=${one.id}`, 'vendedor-1')).toEqual([]);
+    expect(await ids('id=nao-existe')).toEqual([]);
+  });
+
   it('"só os seus" em privacy_requests: lista só os pedidos que a pessoa registrou', async () => {
     const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
     const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });

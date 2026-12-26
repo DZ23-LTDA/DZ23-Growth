@@ -7,7 +7,7 @@ import { integrationDatabaseMode } from './helpers/integration-database.js';
 
 /*
  * F0-C4b item 1: teste de integração com banco FALHA (não pula) quando CI=true e falta a URL.
- * Localmente, sem as variáveis, continua pulando. O job de unidade do CI exclui os
+ * Localmente, sem as variáveis, continua pulando. O job de unidade do CI (backend-testes) exclui os
  * *.integration.test.ts (rodam só nos jobs com Postgres, que têm as URLs): a matriz de isolamento da F6-H3 no job próprio
  * postgres-isolation-matrix (R-F6-51: 8 a 13 minutos) e todas as outras no postgres-integration, dividido em partes (R-CI-01;
  * postgres-integration-ci-contract.test.ts confere que as partes somam a lista inteira).
@@ -108,7 +108,7 @@ describe('portão dos testes de integração com banco (F0-C4b item 1)', () => {
   });
 
   it('o job de unidade do CI exclui as suítes de integração e os jobs do Postgres rodam todas, cada uma uma vez', () => {
-    const backendJob = ciJob('backend');
+    const backendJob = ciJob('backend-testes');
     expect(backendJob.length).toBeGreaterThan(0);
     expect(backendJob).toContain('npm run test:coverage -- --exclude "tests/**/*.integration.test.ts"');
     const postgresJob = ciJob('postgres-integration');

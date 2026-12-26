@@ -121,8 +121,8 @@ export function PrivacyRequestsPage() {
     pageSize: PAGE_SIZE,
   }, canView);
 
-  // O detalhe aberto acompanha a lista relida: um item em dúvida que surgiu depois aparece sem recarregar a página.
-  const fresh = query.data?.items;
+  // O detalhe aberto relê o próprio pedido, não a lista: com um item em dúvida ele passa a "Em andamento" e sai do filtro da página.
+  const fresh = useSubjectRequests({ id: selected?.id ?? "", page: 1, pageSize: 1 }, canView && selected !== null).data?.items;
   useEffect(() => {
     setSelected((current) => (current ? fresh?.find((item) => item.id === current.id) ?? current : current));
   }, [fresh]);

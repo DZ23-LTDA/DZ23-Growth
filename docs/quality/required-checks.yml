@@ -41,10 +41,19 @@ checks:
   - job_id: backend
     check_name: "backend"
     required: true
-    steps: [npm ci, typecheck, lint, build, "test:coverage (sem *.integration)", security:secrets,
+    steps: [npm ci, typecheck, lint, build, security:secrets,
             env:validate:examples, db:migration:validate, "npm ls --omit=dev --all", "npm audit --omit=dev (3 tentativas)"]
-    ci_yml_lines: "81-131"
+    note: "Os testes sem banco saíram daqui: rodam em backend-testes. Exigir só este check deixaria os testes de fora."
 
+  - job_id: backend-testes
+    check_names: ["Backend testes (1/3)", "Backend testes (2/3)", "Backend testes (3/3)"]
+    required: true
+    steps: [npm ci, build, "test:coverage (sem *.integration), dividido em três partes por --shard"]
+
+  - job_id: backend-cobertura
+    check_name: "Backend cobertura (total das partes)"
+    required: true
+    steps: ["exige as três partes aprovadas", "junta os relatórios", "aplica os limites de cobertura no total"]
   - job_id: postgres-integration
     check_names: ["PostgreSQL tenant integration (1/3)", "PostgreSQL tenant integration (2/3)", "PostgreSQL tenant integration (3/3)"]
     required: true
@@ -122,6 +131,10 @@ proposed_branch_protection_main:
       - "frontend"
       - "Playwright responsive onboarding contracts"
       - "backend"
+      - "Backend testes (1/3)"
+      - "Backend testes (2/3)"
+      - "Backend testes (3/3)"
+      - "Backend cobertura (total das partes)"
       - "PostgreSQL tenant integration (1/3)"
       - "PostgreSQL tenant integration (2/3)"
       - "PostgreSQL tenant integration (3/3)"

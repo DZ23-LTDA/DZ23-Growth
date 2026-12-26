@@ -19,7 +19,7 @@ vi.mock("@/features/access/useAccess", async () => {
 });
 
 const mockedApi = apiMock(api);
-const state = vi.hoisted(() => ({ items: [] as unknown[], fail: null as unknown, incomplete: 0, failIncomplete: null as unknown }));
+const state = vi.hoisted(() => ({ items: [] as unknown[], fail: null as unknown, incomplete: 0, failIncomplete: null as unknown, filter: false }));
 
 const VENCENDO = makeSubjectRequest({ id: "r-vencendo", protocol: "LGPD-2026-000120", requesterName: "Ana Lima", type: "eliminacao", daysToDue: 1, dueSoon: true });
 const VENCIDO = makeSubjectRequest({ id: "r-vencido", protocol: "LGPD-2026-000118", requesterName: "Bruno Reis", type: "correcao", daysToDue: -2, dueSoon: true });
@@ -37,7 +37,9 @@ function defaultRoutes() {
           return ok({ items: state.incomplete > 0 ? [INCOMPLETO] : [], total: state.incomplete, page: 1, pageSize: 1 });
         }
         if (state.fail) throw state.fail;
-        return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
+        // Como no servidor: um pedido pelo id vem em qualquer situação; a lista só traz a situação pedida quando o teste liga o filtro.
+        const rows = (state.items as { id: string; status: string }[]).filter((row) => (query.id ? row.id === query.id : !state.filter || !query.status || row.status === query.status));
+        return ok({ items: rows, total: rows.length, page: 1, pageSize: 50 });
       }
       if (path.endsWith("/doubts")) return ok({ items: [{ id: "d1", kind: "conversa", reason: "numero_parecido", phone: "5511988776655", name: "Marina", channel: "meta_whatsapp", lastMessageAt: null, count: 2, waiting: false }] });
       throw new Error(`GET inesperado ${path}`);
@@ -64,6 +66,7 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     state.fail = null;
     state.incomplete = 0;
     state.failIncomplete = null;
+    state.filter = false;
     for (const fn of Object.values(mockedApi)) fn.mockReset();
     defaultRoutes();
     setViewport(1280);
@@ -127,9 +130,11 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
 
   it.each([["Concluir", "Resposta dada ao titular", "Concluir pedido"], ["Recusar", "Motivo da recusa", "Recusar pedido"]])("%s recusado por item que ficou em dúvida depois de abrir a tela: o painel mostra o que decidir, sem recarregar a página", async (abrir, campo, confirmar) => {
     const user = userEvent.setup();
+    state.filter = true;
     state.items = [makeSubjectRequest({ id: "r-duvida", type: "eliminacao" })];
     mockedApi.post.mockImplementation(async () => {
-      state.items = [makeSubjectRequest({ id: "r-duvida", type: "eliminacao", pendingDoubts: 1 })];
+      // A anonimização que achou a dúvida pôs o pedido em andamento: ele sai do filtro "Em aberto".
+      state.items = [makeSubjectRequest({ id: "r-duvida", type: "eliminacao", status: "em_andamento", pendingDoubts: 1 })];
       throw apiError(409, "PRIVACY_DOUBTS_PENDING", "Falta decidir 1 item em dúvida. Abra o pedido.");
     });
     renderWithProviders(<PrivacyRequestsPage />);

@@ -96,8 +96,8 @@ jobs:
 
   backend:
     runs-on: ubuntu-latest
-    # A cobertura dos ~12 mil testes do backend levou de 33 a 56 min no executor em 14/12/2026 (estourou os 60 min uma vez).
-    timeout-minutes: 100
+    # Tipos, lint, build e verificações. Os testes sem banco rodam em backend-testes (PEND-183), sem este job esperar por eles.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -115,10 +115,6 @@ jobs:
           # O eslint do backend passou de 4 GB (limite padrão do Node) com a F5; o executor tem 16 GB.
           NODE_OPTIONS: --max-old-space-size=8192
       - run: npm run build
-        working-directory: backend
-      # F0-C4b: as suítes *.integration.test.ts rodam só no job postgres-integration (com CI=true
-      # e sem URL de banco elas falham em vez de pular).
-      - run: npm run test:coverage -- --exclude "tests/**/*.integration.test.ts"
         working-directory: backend
       - run: npm run security:secrets
         working-directory: backend
@@ -149,6 +145,70 @@ jobs:
             fi
             sleep "$((attempt * 10))"
           done
+
+  backend-testes:
+    name: Backend testes (${{ matrix.fatia }}/3)
+    runs-on: ubuntu-latest
+    # PEND-183: numa etapa só eram de 60 a 94 min e uma máquina lenta estourou os 100. O vitest escolhe os arquivos de cada parte (--shard).
+    # Para dividir em mais partes, mude fatia (o nome difere de "parte" do job do Postgres, para a vigia dele continuar a mexer só nele), os "/3" deste job e o total conferido em backend-cobertura (o teste backend-testes-ci-contract confere).
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fatia: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm run build
+        working-directory: backend
+      # F0-C4b: as suítes *.integration.test.ts rodam só no job postgres-integration (com CI=true
+      # e sem URL de banco elas falham em vez de pular).
+      # O limite de cobertura vale para o total, em backend-cobertura; aqui fica zerado porque uma parte sozinha cobre menos.
+      - run: npm run test:coverage -- --exclude "tests/**/*.integration.test.ts" --shard=${{ matrix.fatia }}/3 --reporter=default --reporter=blob --outputFile.blob=blob-reports/blob-${{ matrix.fatia }}.json --coverage.thresholds.statements=0 --coverage.thresholds.branches=0 --coverage.thresholds.functions=0 --coverage.thresholds.lines=0
+        working-directory: backend
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: backend-blob-${{ matrix.fatia }}
+          path: backend/blob-reports/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  backend-cobertura:
+    name: Backend cobertura (total das partes)
+    needs: [backend-testes]
+    # Roda também quando uma parte falha, para reprovar: um job "skipped" contaria como aprovado numa verificação exigida.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Exigir todas as partes aprovadas
+        run: test "${{ needs.backend-testes.result }}" = "success"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: backend-blob-*
+          path: backend/blob-reports
+          merge-multiple: true
+      - name: Conferir que chegaram os relatórios de todas as partes
+        run: test "$(ls blob-reports/blob-*.json | wc -l)" -eq 3
+        working-directory: backend
+      # Junta os relatórios e aplica no total os limites do vitest.config.cts.
+      - run: npx --no-install vitest --merge-reports=blob-reports --coverage
+        working-directory: backend
 
   postgres-integration:
     name: PostgreSQL tenant integration (${{ matrix.parte }}/3)
@@ -532,7 +592,7 @@ jobs:
   public-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [frontend, backend, first-use, postgres-integration, postgres-isolation-matrix]
+    needs: [frontend, backend, backend-testes, backend-cobertura, first-use, postgres-integration, postgres-isolation-matrix]
     # O smoke bate nos endereços públicos de produção. No repositório público ele só roda
     # quando a variável de repositório DZ23_PUBLIC_SMOKE_ENABLED for 'true'; sem ela o job
     # aparece como "skipped" e não reprova o run.
@@ -552,7 +612,8 @@ jobs:
     runs-on: ubuntu-latest
     # 30 min não bastavam mais com a F5 (a análise passou de 30 min em 14/12/2026).
     # 60 também não: só a consulta BrokenCryptoAlgorithm leva de 27 a 40 min e cresce com o código (23/12/2026).
-    timeout-minutes: 120
+    # 120 ficou no limite: a F7 sozinha levou 102 min e a F6 soma código (25/12/2026).
+    timeout-minutes: 180
     permissions:
       actions: read
       contents: read

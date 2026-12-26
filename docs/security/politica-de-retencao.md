@@ -54,8 +54,9 @@ Nem sempre dá para saber sozinho se uma conversa é da pessoa que pediu. Fica e
 cadastro; número parecido, sem DDD ou com dígitos a mais; número ou e-mail só digitado no chat do site ou informado por uma
 integração; e registro antigo da Sofia sem a empresa marcada.
 
-Número de outro país só é certo com o + e o código do país na frente (+351 912 345 678). Sem o +, o sistema não adivinha: o telefone e as
-conversas parecidas entram na lista para a pessoa decidir.
+Número de outro país só é certo com o + e o código do país na frente (+351 912 345 678). Sem o +, o que não é claramente
+um telefone brasileiro entra na lista para a pessoa decidir. Atenção: se o número sem o + for igual a um telefone brasileiro, com DDD, ele é
+lido como brasileiro. Confira a ficha de quem é de outro país antes de apagar.
 
 Nada disso é apagado na hora. O pedido mostra **Falta decidir**, com a lista, em Privacidade > Pedidos de titulares e na ficha da pessoa.
 Quem aprova pedidos de privacidade escolhe em cada item: "É desta pessoa, apagar" ou "Não é, manter". A decisão fica na trilha. O pedido

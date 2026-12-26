@@ -14,8 +14,9 @@ export type NormalizedError = {
   headers?: Record<string, string>;
 };
 
+/** Código numérico (operação abortada, por exemplo) não é do Fastify nem do domínio: segue como erro comum. */
 function isFastifyError(error: unknown): error is FastifyError {
-  return typeof error === 'object' && error !== null && 'code' in error;
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code !== 'number';
 }
 
 function hasStatusCode(error: unknown): error is { statusCode: number; message?: string; code?: string } {
@@ -64,7 +65,7 @@ function normalize(error: unknown): NormalizedError {
       };
     }
 
-    if (error.code?.startsWith('FST_JWT') || error.name.includes('JWT')) {
+    if (error.code?.startsWith('FST_JWT') || error.name?.includes('JWT')) {
       return {
         statusCode: error.statusCode ?? 401,
         code: 'JWT_ERROR',
@@ -88,7 +89,7 @@ function normalize(error: unknown): NormalizedError {
   if (hasStatusCode(error)) {
     return withHeaders({
       statusCode: error.statusCode,
-      code: error.code ?? (error.statusCode === 429 ? 'RATE_LIMIT_EXCEEDED' : 'HTTP_ERROR'),
+      code: typeof error.code === 'string' ? error.code : (error.statusCode === 429 ? 'RATE_LIMIT_EXCEEDED' : 'HTTP_ERROR'),
       message: (error.statusCode < 500 || exposesMessage(error)) && error.message
         ? error.message
         : 'Internal server error.',

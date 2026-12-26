@@ -159,6 +159,8 @@ export interface SubjectRequestClose {
 }
 
 export interface SubjectRequestListQuery {
+  /** Um pedido só, em qualquer situação: a tela aberta relê o dela mesmo que ele saia do filtro. */
+  id?: string;
   status?: SubjectRequestStatus;
   type?: SubjectRequestType;
   partyId?: string;

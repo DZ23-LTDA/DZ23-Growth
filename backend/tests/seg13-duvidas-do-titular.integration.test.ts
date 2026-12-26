@@ -232,6 +232,10 @@ describeWithDatabase('SEG-13: dúvidas do pedido do titular', () => {
     expect(item).toMatchObject({ kind: 'conversa', reason: 'outro_cadastro' });
     expect(await send('POST', `/api/privacy/subject-requests/${request.id}/complete`, { response: 'Pronto' })).toMatchObject({ status: 409, code: 'PRIVACY_DOUBTS_PENDING' });
     expect(((await send('GET', '/api/privacy/subject-requests?erasePending=true')).data as { items: SubjectRequest[] }).items.map(({ id }) => id)).toContain(request.id);
+    // Um pedido pelo id vem mesmo fora do filtro "Em aberto": é o que a tela já aberta relê.
+    const one = async (query: string) => ((await send('GET', `/api/privacy/subject-requests?${query}`)).data as { items: SubjectRequest[] }).items;
+    expect(await one(`id=${request.id}`)).toMatchObject([{ id: request.id, status: 'em_andamento', pendingDoubts: 1 }]);
+    expect(await one(`id=${request.id}&status=aberto`)).toEqual([]);
 
     const url = `/api/privacy/subject-requests/${request.id}/doubts`;
     profile(false);

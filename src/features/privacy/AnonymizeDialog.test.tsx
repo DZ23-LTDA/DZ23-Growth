@@ -33,6 +33,7 @@ describe("AnonymizeDialog — confirmação forte (F2-H4)", () => {
   it("mostra o que será apagado e o que a lei manda guardar, e avisa que é irreversível", async () => {
     renderDialog();
     const dialog = await screen.findByRole("alertdialog", { name: /Anonimizar Maria Souza/u });
+    expect(within(dialog).getByText(/começa com \+ e o código do país/u)).toBeInTheDocument();
     const erased = within(dialog).getByRole("list", { name: "O que será apagado" });
     expect(erased).toHaveTextContent("endereços");
     expect(erased).toHaveTextContent("telefones");

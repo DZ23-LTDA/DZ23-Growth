@@ -127,6 +127,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
               <p className="text-muted-foreground">As conversas da Caixa de entrada e da Sofia são procuradas pelos telefones do cadastro. Conversa que pode ser de outra pessoa não é apagada na hora: ela entra numa lista no pedido, e você decide uma por uma. O pedido só termina quando a lista acabar, e a resposta ao titular diz quantas saíram, quantas ficaram e o que não foi procurado.</p>
+              <p className="text-muted-foreground">Pessoa de outro país: confira antes se o telefone da ficha começa com + e o código do país. Sem o +, um número igual a um telefone brasileiro é lido como brasileiro, e a conversa dele é apagada.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

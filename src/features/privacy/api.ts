@@ -129,6 +129,8 @@ export interface ResumedRequest {
 }
 
 export interface SubjectRequestListParams {
+  /** Um pedido só, em qualquer situação. */
+  id?: string;
   status?: SubjectRequestStatus;
   type?: SubjectRequestType;
   partyId?: string;
@@ -173,6 +175,7 @@ const BASE = "/api/privacy/subject-requests";
 
 export async function listSubjectRequests(params: SubjectRequestListParams): Promise<SubjectRequestListResult> {
   const query: Record<string, string | number> = {};
+  if (params.id) query.id = params.id;
   if (params.status) query.status = params.status;
   if (params.type) query.type = params.type;
   if (params.partyId) query.partyId = params.partyId;

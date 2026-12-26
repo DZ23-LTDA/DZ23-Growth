@@ -83,6 +83,7 @@ const openBodySchema = z.object({
 
 const listQuerySchema = z.object({
   companyId: z.string().trim().min(1).max(200).optional(),
+  id: z.string().trim().max(100).optional(),
   status: z.enum(SUBJECT_REQUEST_STATUSES).optional(),
   type: z.enum(SUBJECT_REQUEST_TYPES).optional(),
   partyId: z.string().trim().max(100).optional(),
@@ -202,7 +203,7 @@ export const openSubjectRequestRouteSchema = {
 export const listSubjectRequestsRouteSchema = {
   tags: ['privacy'], security,
   summary: 'Fila de pedidos do titular, com dias até o prazo e destaque dos que vencem em até 3 dias',
-  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.',
+  description: 'Filtros: id (um pedido, em qualquer situação), status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.',
   response: { 200: ok('{ items, total, page, pageSize } — cada item com daysToDue e dueSoon'), 400: E400, 401: E401, 403: E403 },
 } as const;
 
@@ -359,6 +360,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
         ...(ownOnly ? { createdBy: actorId } : {}),
         page: query.page,
         pageSize: query.pageSize,
+        ...(query.id ? { id: query.id } : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.type ? { type: query.type } : {}),
         ...(query.partyId ? { partyId: query.partyId } : {}),

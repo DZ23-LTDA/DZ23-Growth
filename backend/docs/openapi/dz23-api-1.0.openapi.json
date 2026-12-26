@@ -247661,7 +247661,7 @@
         "tags": [
           "privacy"
         ],
-        "description": "Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.",
+        "description": "Filtros: id (um pedido, em qualquer situação), status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.",
         "security": [
           {
             "bearerAuth": []

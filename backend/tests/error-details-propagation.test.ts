@@ -97,3 +97,13 @@ describe('error details reaching the client', () => {
     expect(normalizeError(error).headers).toBeUndefined();
   });
 });
+
+describe('erro com código que não é texto', () => {
+  it.each([
+    ['operação abortada (código numérico)', Object.assign(new Error('This operation was aborted'), { name: 'AbortError', code: 20 }), 500, 'INTERNAL_SERVER_ERROR'],
+    ['código numérico com situação', Object.assign(new Error('recusado'), { code: 7, statusCode: 429 }), 429, 'RATE_LIMIT_EXCEEDED'],
+    ['objeto sem nome', { code: 'XPTO' }, 500, 'XPTO'],
+  ])('%s: responde no formato padrão, sem quebrar o tratador', (_caso, error, statusCode, code) => {
+    expect(normalizeError(error)).toMatchObject({ statusCode, code });
+  });
+});
