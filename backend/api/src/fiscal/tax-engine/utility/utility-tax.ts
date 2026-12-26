@@ -132,6 +132,7 @@ const fitsTwoDecimals = (ppm: number) => Number.isSafeInteger(ppm) && ppm >= 0 &
 const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
 
 const REFORM_GAP: Readonly<Record<ReformGapCode, TaxGapCode>> = {
+  TAX_RULE_NOT_APPLICABLE: 'TAX_RULE_NOT_APPLICABLE',
   TAX_RULE_NOT_FOUND: 'TAX_RULE_NOT_FOUND',
   TAX_RULE_PENDING_OFFICIAL_SOURCE: 'TAX_RULE_PENDING_OFFICIAL_SOURCE',
   TAX_RULE_AMBIGUOUS: 'TAX_RULE_AMBIGUOUS',
@@ -277,7 +278,7 @@ async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDepend
   const profile = establishment.profile;
   if (!pisCofinsHighlighted(profile)) return none();
   // LC 214, art. 542: extintos na data do fato, sem grupo e sem exigir CST (mesma regra da NF-e).
-  const ended = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime });
+  const ended = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime }, log);
   if (ended) {
     ended.forEach((ref) => log.use(ref));
     return none();

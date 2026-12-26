@@ -10,6 +10,8 @@
  *   CSLL 1%, COFINS 3%, PIS 0,65% (art. 3º, §§ 3º e 4º) e o IR pela alíquota do Anexo I conforme a natureza (regra da
  *   empresa: o motor recusa a regra nacional do IR aqui); dispensa de valor INFERIOR a R$ 10,00 (art. 3º, § 6º, soma
  *   de IR e contribuições); Simples fora (art. 4º, XI).
+ * - Desde 01/01/2027 (LC 214, arts. 502, 509 e 544, III; IN RFB 2.356/2026) não há PIS nem COFINS a reter: ficam a CSLL e o IR. O fim está
+ *   nas regras do catálogo. A base da retenção quando a CBS e o IBS são cobrados é conferida em `calculate.ts`.
  * - IRRF de serviço profissional (Decreto 9.580/2018, art. 714): sem dispensa aplicada (a do art. 67 da Lei 9.430/1996 é
  *   para rendimento da declaração de ajuste da pessoa física).
  * - INSS na cessão de mão de obra (IN RFB 2.110/2022, art. 110): 11% do valor bruto. A dispensa do art. 115, I depende do
@@ -20,6 +22,7 @@
  */
 
 import { taxOf } from '../../../../shared/src/fiscal-math.js';
+import { RULE_EFFECT_TAGS } from './ibs-cbs.js';
 import { line, lookupRule, rateOf, refOf } from './rule-lookup.js';
 
 import type { TaxKind, TaxRuleMatch } from '../tax-rules/tax-rule.types.js';
@@ -85,6 +88,11 @@ export async function computeWithholdings(resolve: BoundTaxRuleResolve, context:
       const rule = await lookupRule(resolve, { taxKind, factDate: context.factDate, knownAt: context.knownAt, match: item.match,
         jurisdiction: { uf: context.ufOrigin } }, log, { itemId: item.itemId });
       if (!rule) continue;
+      // PIS e COFINS retidos: extintos por regra com fonte e vigência (LC 214, art. 509). Sem linha e sem lacuna.
+      if (rule.ratePpm === null && rule.scenarios.includes(RULE_EFFECT_TAGS.ended)) {
+        log.use(refOf(rule));
+        continue;
+      }
       if (options.requireCompanyRule && rule.scope.kind === 'nacional') {
         log.gap('TAX_RULE_NOT_APPLICABLE', item.itemId, taxKind, `Item ${item.itemId}: ${options.requireCompanyRule}`, [`${rule.id}@v${rule.version}`]);
         continue;

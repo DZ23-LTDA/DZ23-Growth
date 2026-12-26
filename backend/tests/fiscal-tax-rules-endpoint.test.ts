@@ -103,6 +103,23 @@ describe('F4-I5: regras tributárias da empresa (servidor)', () => {
     expect(events.map((event) => event.action)).toEqual(['fiscal_rule.version.validate']);
   });
 
+  it('tributo extinto: a regra da empresa que passa do fim do tributo não é validada (422, com o que fazer) nem gravada de novo', async () => {
+    const { send, backend, events } = await buildFixture();
+    const VIVA = '0c5a0000-0000-4000-8000-0000000000ad';
+    const ENCERRADA = '0c5a0000-0000-4000-8000-0000000000ae';
+    backend.rows.push({ owner: null, rule: rule({ id: 'nacional.cofins-retida.SINTETICO', taxKind: 'cofins_retido', scope: { kind: 'nacional' }, match: { documentType: 'nfse' }, ratePpm: null,
+      validFrom: '2027-01-01', scenarios: ['efeito:tributo-extinto'], source: { ...rule({ id: VIVA }).source, status: 'oficial' } }) });
+    backend.rows.push({ owner: { ...SCOPE }, rule: rule({ id: VIVA, taxKind: 'cofins_retido', match: {}, ratePpm: 30_000 }) });
+    backend.rows.push({ owner: { ...SCOPE }, rule: rule({ id: ENCERRADA, taxKind: 'cofins_retido', match: { regime: 'lucro_real' }, ratePpm: 30_000, validTo: '2027-01-01' }) });
+    const refused = await send('contador-1', 'POST', `/api/fiscal/v2/tax-rules/${VIVA}/validate`, { expectedVersion: 1 });
+    expect(refused.statusCode, refused.body).toBe(422);
+    expect(errorCode(refused.body)).toBe('TAX_RULE_INVALID');
+    expect(JSON.parse(refused.body).error.message).toMatch(/COFINS retida acabou em 01\/01\/2027/u);
+    expect(backend.rows.filter((row) => row.rule.id === VIVA).map((row) => [row.rule.version, row.rule.supersededAt])).toEqual([[1, null]]);
+    expect(events).toEqual([]);
+    expect((await send('contador-1', 'POST', `/api/fiscal/v2/tax-rules/${ENCERRADA}/validate`, { expectedVersion: 1 })).statusCode).toBe(201);
+  });
+
   it('FIX-O8 (item 15): devolve validatedByName (nome de exibição, nunca e-mail; sem validação → null) sem depender de GET /api/users', async () => {
     const { send } = await buildFixture();
     const before = data(await send('contador-1', 'GET', '/api/fiscal/v2/tax-rules')) as { companyRules: Array<Record<string, unknown>> };

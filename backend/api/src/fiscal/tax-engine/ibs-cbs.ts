@@ -29,7 +29,7 @@ import { PPM, percentToPpm, taxOf } from '../../../../shared/src/fiscal-math.js'
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../tax-rules/tax-rule.resolver.js';
-import { TAX_DOCUMENT_TYPES, TAX_REGIMES } from '../tax-rules/tax-rule.types.js';
+import { ENDED_TAX_TAG, TAX_DOCUMENT_TYPES, TAX_REGIMES } from '../tax-rules/tax-rule.types.js';
 
 import type { FiscalAttributes } from '../../fiscal-reference/fiscal-reference.repository.js';
 import type { ResolveFailureCode, ResolveOutcome, TaxDocumentType, TaxKind, TaxRegime, TaxRule, TaxRuleMatch, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
@@ -67,7 +67,7 @@ export const RULE_EFFECT_TAGS = {
   informative: 'efeito:destaque-sem-recolhimento',
   provisional: 'efeito:provisoria-mp',
   /** R27: o tributo acabou (LC 214, art. 542). Sem linha, sem CST e sem valor. */
-  ended: 'efeito:tributo-extinto',
+  ended: ENDED_TAX_TAG,
   /** R27: Simples Nacional sem opção por fora: CBS e IBS recolhidos no DAS; a nota leva CST e cClassTrib, sem valores. */
   singleGuide: 'efeito:apurado-na-guia-unica',
   /** R27: MEI: a nota não leva o grupo de CBS e IBS. */

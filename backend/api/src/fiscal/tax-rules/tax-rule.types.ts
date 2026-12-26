@@ -94,7 +94,11 @@ export interface TaxRule {
   notes?: string | null;
 }
 
-export type ResolveFailureCode = 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';
+/** Etiqueta (`scenarios`) da regra do catálogo que diz que o tributo acabou (LC 214, arts. 502, 509 e 542). */
+export const ENDED_TAX_TAG = 'efeito:tributo-extinto';
+
+/** `TAX_RULE_NOT_APPLICABLE`: há regra da empresa, mas o tributo está extinto na data do fato. */
+export type ResolveFailureCode = 'TAX_RULE_NOT_APPLICABLE' | 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';
 export type ResolveOutcome = { ok: true; rule: TaxRule } | { ok: false; code: ResolveFailureCode; taxKind: TaxKind; missing: string;
   /** Ids@versão das regras envolvidas (a pendente ou as empatadas). */
   ruleIds?: string[] };

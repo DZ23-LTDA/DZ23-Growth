@@ -42,6 +42,7 @@ export interface ReformExtensionOptions {
 type ExtraItemTaxes = NonNullable<TaxEngineDependencies['extraItemTaxes']>[number];
 
 const GAP_CODE: Readonly<Record<ReformGapCode, TaxGapCode>> = {
+  TAX_RULE_NOT_APPLICABLE: 'TAX_RULE_NOT_APPLICABLE',
   TAX_RULE_NOT_FOUND: 'TAX_RULE_NOT_FOUND',
   TAX_RULE_PENDING_OFFICIAL_SOURCE: 'TAX_RULE_PENDING_OFFICIAL_SOURCE',
   TAX_RULE_AMBIGUOUS: 'TAX_RULE_AMBIGUOUS',

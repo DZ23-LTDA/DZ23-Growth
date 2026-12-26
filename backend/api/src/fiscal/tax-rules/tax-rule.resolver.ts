@@ -6,18 +6,21 @@
  *    resolvedor confere de novo), do escopo que vale para a empresa, o estabelecimento e a jurisdição.
  * 3. Só valem as regras cujos critérios TODOS batem com o item. Vence o escopo mais específico e, no mesmo escopo, o
  *    maior vetor de especificidade. Empate → `TAX_RULE_AMBIGUOUS` (o motor nunca escolhe calado).
- * 4. A vencedora `pendente_fonte` → `TAX_RULE_PENDING_OFFICIAL_SOURCE` com o que falta; nenhuma → `TAX_RULE_NOT_FOUND`
+ * 4. Regra da empresa não traz de volta tributo que o catálogo diz extinto → `TAX_RULE_NOT_APPLICABLE`.
+ * 5. A vencedora `pendente_fonte` → `TAX_RULE_PENDING_OFFICIAL_SOURCE` com o que falta; nenhuma → `TAX_RULE_NOT_FOUND`
  *    com o imposto e os critérios.
  */
 
-import { compareSpecificity, isCalendarDate, isTaxKind, isVisibleAt, matchApplies, normalizeMatch } from './tax-rule.model.js';
+import { brDate, compareSpecificity, endedTaxWithin, isCalendarDate, isEndedTaxRule, isTaxKind, isVisibleAt, matchApplies, normalizeMatch } from './tax-rule.model.js';
 import { TaxRuleError } from './tax-rule.types.js';
 
+import type { TaxRuleContent } from './tax-rule.model.js';
 import type { TaxRuleRepository } from './tax-rule.repository.js';
 import type {
   ResolveOutcome,
   TaxClock,
   TaxKind,
+  TaxRegime,
   TaxRule,
   TaxRuleMatch,
   TaxRuleQuery,
@@ -37,11 +40,40 @@ const ESTABLISHMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 
 const ruleRef = (rule: Pick<TaxRule, 'id' | 'version'>) => `${rule.id}@v${rule.version}`;
 
+const REGIME_LABELS: Readonly<Record<TaxRegime, string>> = { simples_nacional: 'Simples Nacional', simples_excesso_sublimite: 'Simples acima do sublimite', mei: 'MEI',
+  lucro_presumido: 'lucro presumido', lucro_real: 'lucro real', imune_isenta: 'imune ou isenta' };
+const BUYER_LABELS: Readonly<Record<string, string>> = { 1: 'cliente contribuinte do ICMS', 2: 'cliente isento de inscrição estadual', 9: 'cliente não contribuinte do ICMS' };
+const DOCUMENT_LABELS: Readonly<Record<string, string>> = { nfe: 'NF-e', nfce: 'NFC-e', nfse: 'NFS-e' };
+
+/** O que foi procurado, como a pessoa lê. A regra de operação fica de fora: é um id interno, e a tela já diz qual é a operação. */
 function describeCriteria(match: TaxRuleMatch, jurisdiction: { uf: string | null; cityIbge: string | null }): string {
-  const parts = Object.entries(match).map(([key, value]) => `${key}=${String(value)}`);
-  if (jurisdiction.uf) parts.push(`UF da regra=${jurisdiction.uf}`);
-  if (jurisdiction.cityIbge) parts.push(`município da regra=${jurisdiction.cityIbge}`);
-  return parts.length === 0 ? 'sem critérios' : parts.join(', ');
+  const parts = [
+    match.documentType && DOCUMENT_LABELS[match.documentType],
+    match.ncmPrefix && `NCM ${match.ncmPrefix}`,
+    match.cest && `CEST ${match.cest}`,
+    match.nbs && `NBS ${match.nbs}`,
+    match.lc116 && `serviço ${match.lc116.slice(0, 2)}.${match.lc116.slice(2)} da LC 116`,
+    match.cfop && `CFOP ${match.cfop}`,
+    match.cclasstrib && `classificação ${match.cclasstrib} da CBS e do IBS`,
+    match.regime && `empresa do regime ${REGIME_LABELS[match.regime]}`,
+    match.ufOrigin && `saída de ${match.ufOrigin}`,
+    match.ufDestination && `destino ${match.ufDestination}`,
+    match.recipientIcmsTaxpayer && BUYER_LABELS[match.recipientIcmsTaxpayer],
+    match.finalConsumer !== undefined && (match.finalConsumer ? 'consumidor final' : 'cliente que revende ou industrializa'),
+    jurisdiction.uf && jurisdiction.uf !== match.ufOrigin && jurisdiction.uf !== match.ufDestination && `estado ${jurisdiction.uf}`,
+    jurisdiction.cityIbge && `município ${jurisdiction.cityIbge}`,
+  ].filter((part): part is string => typeof part === 'string' && part !== '');
+  return parts.length === 0 ? 'qualquer operação' : parts.join(', ');
+}
+
+const endedText = (ended: TaxRule): string => `${taxKindLabel(ended.taxKind)} acabou em ${brDate(ended.validFrom)} (${ended.source.act.split(':')[0]})`;
+
+/** Cadastro: regra da empresa que passa do fim do tributo é recusada. `catalog`: regras correntes do catálogo. */
+export function assertTaxNotEnded(content: Pick<TaxRuleContent, 'taxKind' | 'validFrom' | 'validTo'>, catalog: readonly TaxRule[]): void {
+  const ended = endedTaxWithin(content, catalog);
+  if (!ended) return;
+  throw new TaxRuleError('TAX_RULE_INVALID', `${endedText(ended)} e não volta por regra da empresa. `
+    + (content.validFrom < ended.validFrom ? `Grave a regra com fim de vigência em ${brDate(ended.validFrom)}.` : 'Esta regra não é necessária.'));
 }
 
 function scopeApplies(rule: TaxRule, scope: TaxRuleResolverScope, jurisdiction: { uf: string | null; cityIbge: string | null }): boolean {
@@ -92,13 +124,25 @@ export function selectTaxRule(candidates: readonly TaxRule[], scope: TaxRuleReso
       ok: false,
       code: 'TAX_RULE_NOT_FOUND',
       taxKind: query.taxKind,
-      missing: `Nenhuma regra de ${taxKindLabel(query.taxKind)} vale em ${query.factDate} para: ${describeCriteria(match, jurisdiction)}. `
+      missing: `Nenhuma regra de ${taxKindLabel(query.taxKind)} vale em ${brDate(query.factDate)} para: ${describeCriteria(match, jurisdiction)}. `
         + 'Cadastre a regra em Configurações fiscais (o contador valida).',
     };
   }
 
   const ordered = [...applicable].sort((a, b) => compareSpecificity(b, a));
   const best = ordered[0]!;
+  const ended = applicable.find(isEndedTaxRule);
+  const revived = ended ? ordered.filter((rule) => rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento') : [];
+  if (ended && revived.length > 0) {
+    return {
+      ok: false,
+      code: 'TAX_RULE_NOT_APPLICABLE',
+      taxKind: query.taxKind,
+      missing: `${endedText(ended)}, mas a empresa ainda tem regra própria desse tributo valendo em ${brDate(query.factDate)}. `
+        + `Nada foi calculado. Encerre a regra da empresa com fim de vigência em ${brDate(ended.validFrom)} (o contador valida).`,
+      ruleIds: revived.map(ruleRef),
+    };
+  }
   const tied = ordered.filter((rule) => compareSpecificity(rule, best) === 0);
   if (tied.length > 1) {
     return {

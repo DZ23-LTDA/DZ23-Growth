@@ -19,7 +19,8 @@
 import { sql } from 'drizzle-orm';
 
 import { instantKey, normalizeRuleContent } from './tax-rule.model.js';
-import { TaxRuleError } from './tax-rule.types.js';
+import { assertTaxNotEnded } from './tax-rule.resolver.js';
+import { ENDED_TAX_TAG, TaxRuleError } from './tax-rule.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -168,6 +169,9 @@ export async function recordCompanyTaxRuleVersion(tx: DatabaseTransaction, scope
   if (content.scope.kind === 'empresa' && content.scope.companyId !== scope.companyId) {
     throw new TaxRuleError('TAX_RULE_INVALID', 'A regra é de outra empresa.');
   }
+  const ended = await executor.execute(sql`SELECT ${CATALOG_COLUMNS} FROM public.fiscal_tax_rules AS r
+    WHERE r.tax_kind = ${content.taxKind} AND r.superseded_at IS NULL AND ${ENDED_TAX_TAG} = ANY (r.scenarios)`);
+  assertTaxNotEnded(content, (ended.rows as RuleRow[]).map(ruleFromRow));
   // FIX-O2: o estabelecimento tem de ser desta empresa. A FK composta do banco já recusa (nada grava), mas o
   // erro tem de ser o de domínio, com a próxima ação, e não o 23503 cru.
   if (content.scope.kind === 'estabelecimento') {

@@ -416,6 +416,19 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     // LC 214/2025, art. 542: em 2027 a regra de PIS acabou e a que vale diz que o tributo está extinto, sem alíquota (R27-B1).
     const pis2027 = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2027-01-05', knownAt, match: { regime: 'lucro_real' } });
     expect(pis2027).toMatchObject({ ok: true, rule: { id: 'nacional.pis.extinto-desde-2027', ratePpm: null, scenarios: expect.arrayContaining(['efeito:tributo-extinto']) } });
+    // R27-B6: o tributo extinto não é cadastrado de volta. Nova, alterada ou só "sem fim": nada é gravado. Encerrada no fim do tributo, entra.
+    for (const [taxKind, regime] of [['pis', 'lucro_real'], ['cofins', 'lucro_real'], ['pis_retido', 'lucro_real'], ['cofins_retido', 'lucro_real']] as const) {
+      const grava = (ruleId: string, expectedVersion: number | null, vigencia: { validFrom: string; validTo: string | null }) => database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+        { ruleId, expectedVersion, content: companyContent(companyA, { taxKind, match: { regime }, cst: null, ratePpm: 6500, ...vigencia }) }, 'teste:contador-SINTETICO'));
+      const ruleId = randomUUID();
+      for (const vigencia of [{ validFrom: '2026-01-01', validTo: null }, { validFrom: '2026-01-01', validTo: '2027-01-02' }, { validFrom: '2028-01-01', validTo: null }]) {
+        await expect(grava(ruleId, null, vigencia), taxKind).rejects.toMatchObject({ code: 'TAX_RULE_INVALID', detail: expect.stringMatching(/acabou em 01\/01\/2027/u) });
+      }
+      expect(await grava(ruleId, null, { validFrom: '2026-01-01', validTo: '2027-01-01' })).toMatchObject({ version: 1, taxKind });
+      await expect(grava(ruleId, 1, { validFrom: '2026-01-01', validTo: null }), taxKind).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+      const versions = await asApp(companyA, async () => (await app.query('SELECT version, superseded_at FROM fiscal_company_tax_rules WHERE rule_id = $1', [ruleId])).rows);
+      expect(versions).toEqual([{ version: 1, superseded_at: null }]);
+    }
   }
 
   it('nacionais.json real (originais sintéticos) carrega, o resolvedor recusa o que ainda não tem fonte e sem o arquivo a carga é recusada', async () => {

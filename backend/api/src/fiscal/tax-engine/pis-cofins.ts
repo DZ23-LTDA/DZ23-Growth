@@ -33,13 +33,18 @@ export const PIS_COFINS_ENDED = 'o PIS e a COFINS acabaram e não têm mais alí
 /**
  * R27 (LC 214, art. 542): o PIS e a COFINS acabaram na data do fato? Quem diz é a regra vigente, com a etiqueta `efeito:tributo-extinto`.
  * É perguntado ANTES de exigir CST. Uma consulta por imposto, sem os dados do item. Devolve as regras usadas ou `null` (o imposto
- * existe: segue como sempre). Os dois acabam juntos; um só extinto não vale como extinção.
+ * existe: segue como sempre). Os dois acabam juntos; um só extinto não vale como extinção. Regra da empresa que ainda cobra o tributo
+ * extinto vira recusa em `log` (`null` na devolução e na complementar, que copiam a nota original).
  */
-export async function endedPisCofins(resolve: BoundTaxRuleResolve, query: { factDate: string; knownAt: Date; ufOrigin: string; regime: FiscalProfileVersion['regime'] }):
-  Promise<RuleRef[] | null> {
+export async function endedPisCofins(resolve: BoundTaxRuleResolve, query: { factDate: string; knownAt: Date; ufOrigin: string; regime: FiscalProfileVersion['regime'] },
+  log: CalculationLog | null): Promise<RuleRef[] | null> {
   const refs: RuleRef[] = [];
   for (const taxKind of ['pis', 'cofins'] as const) {
     const outcome = await resolve({ taxKind, factDate: query.factDate, knownAt: query.knownAt, match: { regime: query.regime }, jurisdiction: { uf: query.ufOrigin } });
+    if (!outcome.ok && outcome.code === 'TAX_RULE_NOT_APPLICABLE') {
+      log?.gap(outcome.code, null, taxKind, `Nota: ${outcome.missing}`, outcome.ruleIds);
+      continue;
+    }
     if (!outcome.ok || outcome.rule.ratePpm !== null || !outcome.rule.scenarios.includes(RULE_EFFECT_TAGS.ended)) return null;
     refs.push(refOf(outcome.rule));
   }

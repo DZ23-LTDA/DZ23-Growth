@@ -166,6 +166,7 @@ const isCents = (value: unknown): value is number => typeof value === 'number' &
 const isCompanyRule = (rule: TaxRule) => rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento';
 
 const REFORM_GAP: Readonly<Record<ReformGapCode, TaxGapCode>> = {
+  TAX_RULE_NOT_APPLICABLE: 'TAX_RULE_NOT_APPLICABLE',
   TAX_RULE_NOT_FOUND: 'TAX_RULE_NOT_FOUND',
   TAX_RULE_PENDING_OFFICIAL_SOURCE: 'TAX_RULE_PENDING_OFFICIAL_SOURCE',
   TAX_RULE_AMBIGUOUS: 'TAX_RULE_AMBIGUOUS',
@@ -364,7 +365,7 @@ async function calculatePisCofins(input: TransportTaxInput, deps: TransportTaxDe
   const { establishment, operation, factDate, knownAt, service } = input;
   const profile = establishment.profile;
   if (!pisCofinsHighlighted(profile)) return { lines: [], ended: false };
-  const endedRules = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime });
+  const endedRules = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime }, log);
   if (endedRules) {
     endedRules.forEach((ref) => log.use(ref));
     return { lines: [], ended: true };

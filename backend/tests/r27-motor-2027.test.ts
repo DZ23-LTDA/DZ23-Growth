@@ -113,6 +113,7 @@ describe('catálogo de 2027', () => {
 
   it.each([
     ['nacional.pis.extinto-desde-2027', 'efeito:tributo-extinto'], ['nacional.cofins.extinto-desde-2027', 'efeito:tributo-extinto'],
+    ['nacional.pis-retido.extinto-desde-2027', 'efeito:tributo-extinto'], ['nacional.cofins-retida.extinta-desde-2027', 'efeito:tributo-extinto'],
     ...['cbs', 'ibs-uf', 'ibs-mun'].flatMap((kind) => [[`nacional.${kind}.desde-2027.simples-nacional`, 'efeito:apurado-na-guia-unica'], [`nacional.${kind}.desde-2027.mei`, 'efeito:grupo-nao-informado']]),
     ['uf.pr.icms.base-com-cbs-ibs.2027-2032', DENTRO],
   ])('%s: oficial, sem alíquota, com %s e ainda não validada por contador', (id, tag) => {
@@ -224,6 +225,25 @@ describe('o que ainda não tem regra recusa com o motivo', () => {
     expect(gaps[0]!.message).toMatch(/Encerre a regra da empresa/u);
   });
 
+  it('regra de PIS da empresa sem data de fim: recusa também quando a operação não tem CST ou tem CST sem valor', async () => {
+    const rules = [...FORA_MG, ...['pis', 'cofins'].map((taxKind): ScenarioRule => ({ id: `empresa.${taxKind}.SINTETICO`, taxKind, ratePpm: 6_500, match: { regime: 'lucro_real' } }))];
+    for (const cst of [null, '08']) {
+      expect(resumo(await lacunas({ rules, operation: { pisCofins: { cst } } })), String(cst)).toEqual(['TAX_RULE_NOT_APPLICABLE pis', 'TAX_RULE_NOT_APPLICABLE cofins']);
+    }
+    expect(kinds(await vender({ date: '2026-12-31', rules, operation: { pisCofins: { cst: '01' } } }))).toEqual(expect.arrayContaining(['pis', 'cofins']));
+  });
+
+  it('retenção de PIS e COFINS cadastrada pela empresa não volta, nem em serviço sem CBS e IBS a cobrar', async () => {
+    const venda: Venda = { service: true, items: [{ unitCents: 100_000, cclasstrib: '410001' }], header: { withholding: { federal: 'pj_privada', irrf: false, inss: false } } };
+    const rules = ([['pis_retido', 6_500], ['cofins_retido', 30_000]] as const).map(([taxKind, ratePpm]) => ({ id: `empresa.${taxKind}.SINTETICO`, taxKind, ratePpm, match: {} }));
+    const semRegra = await vender(venda);
+    expect(semRegra.items[0]!.taxes.filter((tax) => tax.withheld).map((tax) => [tax.taxKind, tax.amountCents])).toEqual([]);
+    const gaps = await lacunas({ ...venda, rules });
+    expect(resumo(gaps)).toEqual(['TAX_RULE_NOT_APPLICABLE pis_retido', 'TAX_RULE_NOT_APPLICABLE cofins_retido']);
+    expect(gaps[0]!.message).toMatch(/acabou em 01\/01\/2027/u);
+    expect((await vender({ ...venda, rules, date: '2026-12-31', operation: { pisCofins: { cst: '01' } } })).totals.withheldCents).toBe(4_650);
+  });
+
   it('sem a regra de extinção o motor não conclui sozinho que o tributo acabou', async () => {
     const gaps = await lacunas({ rules: FORA_MG, operation: { pisCofins: { cst: '01' } }, catalog: (rule) => (rule.id.includes('.extinto-') ? null : rule) });
     expect(resumo(gaps)).toEqual(['TAX_RULE_NOT_FOUND pis', 'TAX_RULE_NOT_FOUND cofins']);
@@ -236,11 +256,26 @@ describe('o que ainda não tem regra recusa com o motivo', () => {
     const gaps = await lacunas({ ...servico, header: retencao('orgao_federal') });
     expect(gaps).toEqual([expect.objectContaining({ code: 'TAX_CALCULATION_UNSUPPORTED', itemId: null, taxKind: 'cbs' })]);
     expect(gaps[0]!.message).toMatch(/órgão público.*redução/u);
+    expect(await lacunas({ service: true, header: retencao('orgao_federal') }), 'sem regra da empresa: só o motivo de verdade').toEqual(gaps);
     expect((await vender({ ...servico, header: retencao('nenhuma') })).totals.payableCents).toBeGreaterThan(100_000);
-    expect((await vender({ ...servico, header: retencao('pj_privada') })).totals.payableCents).toBeGreaterThan(100_000);
     // 31/12/2026 (ano-teste, sem cobrança) e Simples (LC 214, art. 472, parágrafo único, III): seguem como antes.
     expect((await vender({ ...servico, date: '2026-12-31', operation: { pisCofins: { cst: '01' } }, header: retencao('orgao_federal') })).totals).not.toHaveProperty('payableCents');
     expect((await vender({ ...servico, profile: SIMPLES, header: retencao('orgao_federal') })).totals).not.toHaveProperty('payableCents');
+  });
+
+  it.each([
+    ['CSLL da empresa privada', { federal: 'pj_privada', irrf: false, inss: false }],
+    ['IRRF', { federal: 'nenhuma', irrf: true, inss: false }],
+    ['INSS', { federal: 'nenhuma', irrf: false, inss: true }],
+  ] as const)('PEND-261, %s: com CBS e IBS cobrados, falta o ato que diga a base da retenção; recusa com esse motivo e não manda cadastrar regra', async (_name, withholding) => {
+    const gaps = await lacunas({ service: true, header: { withholding } });
+    expect(gaps).toEqual([expect.objectContaining({ code: 'TAX_CALCULATION_UNSUPPORTED', itemId: null })]);
+    expect(gaps[0]!.message).toMatch(/nenhum ato.*CBS e o IBS entram/u);
+    expect(gaps[0]!.message).not.toMatch(/cadastre/iu);
+    // Venda pequena: a dispensa de até R$ 10,00 também depende da base.
+    expect(await lacunas({ service: true, items: [{ unitCents: 95_000 }], header: { withholding } })).toEqual(gaps);
+    // 31/12/2026: retém como antes.
+    expect((await vender({ service: true, date: '2026-12-31', operation: { pisCofins: { cst: '01' } }, header: { withholding } })).totals.withheldCents).toBeGreaterThan(0);
   });
 
   it('Imposto Seletivo a cobrar: ainda não entra no total que o cliente paga, então recusa', async () => {

@@ -36,6 +36,7 @@ import { issAmount, resolveIssRate } from './iss.js';
 import { PIS_COFINS_ENDED, PIS_COFINS_OTHER_CSTS, PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, endedPisCofins, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
 import { CalculationLog, checkCode, itemLabel, line } from './rule-lookup.js';
 import { computeWithholdings } from './withholdings.js';
+import { taxKindLabel } from '../tax-rules/tax-rule.resolver.js';
 
 import type { CfopScope } from '../../../../shared/src/fiscal-codes-ext.js';
 import type { OperationRule } from '../profile/fiscal-profile.types.js';
@@ -57,6 +58,8 @@ import type { RuleRef } from './rule-lookup.js';
  * Conferência do insumo (forma; o conteúdo fiscal vira lacuna, não erro de forma)
  * ---------------------------------------------------------------------------------------------- */
 
+const ENDED_WITH_CBS: ReadonlySet<TaxKind> = new Set(['pis', 'cofins', 'pis_retido', 'cofins_retido']);
+const FEDERAL_WITHHOLDINGS: ReadonlySet<TaxKind> = new Set(['pis_retido', 'cofins_retido', 'csll', 'irrf', 'inss']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const IBGE = /^[0-9]{7}$/u;
 const MAX_ITEMS = 990;
@@ -284,7 +287,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   let pisCofinsCst: string | null = null;
   let reformEffect = false;
   // Venda depois da extinção: sem PIS, sem COFINS e sem CST. A devolução e a complementar ainda levam o CST sem valor (R27-JAN).
-  const ended = pisCofinsHighlighted(profile) ? await endedPisCofins(resolve, { factDate, knownAt, ufOrigin, regime: profile.regime }) : null;
+  const ended = pisCofinsHighlighted(profile) ? await endedPisCofins(resolve, { factDate, knownAt, ufOrigin, regime: profile.regime }, copiesOriginal ? null : log) : null;
   if (ended && !copiesOriginal) {
     ended.forEach((ref) => log.use(ref));
     reformEffect = true;
@@ -555,9 +558,9 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   for (const [index, result] of results.entries()) {
     const item = input.items[index]!;
     if (!copiesOriginal && chargedOnTopCents(result.taxes) > 0) {
-      // Regra de PIS ou COFINS da empresa sem fim de vigência não ressuscita o tributo: os dois não convivem com a CBS cobrada.
-      for (const tax of result.taxes.filter((entry) => (entry.taxKind === 'pis' || entry.taxKind === 'cofins') && !entry.informative)) {
-        log.gap('TAX_RULE_NOT_APPLICABLE', item.itemId, tax.taxKind, `${itemLabel(item.itemId)}: a regra ${tax.ruleId}@v${tax.ruleVersion} ainda cobra ${tax.taxKind === 'pis' ? 'PIS' : 'COFINS'}, `
+      // Segunda defesa (a primeira é a busca da regra): PIS e COFINS, destacados ou retidos, não convivem com a CBS cobrada.
+      for (const tax of result.taxes.filter((entry) => ENDED_WITH_CBS.has(entry.taxKind) && !entry.informative)) {
+        log.gap('TAX_RULE_NOT_APPLICABLE', item.itemId, tax.taxKind, `${itemLabel(item.itemId)}: a regra ${tax.ruleId}@v${tax.ruleVersion} ainda cobra ${taxKindLabel(tax.taxKind)}, `
           + 'mas a operação já paga CBS (LC 214, art. 542). Encerre a regra da empresa no último dia do tributo.', [`${tax.ruleId}@v${tax.ruleVersion}`]);
       }
     }
@@ -569,10 +572,22 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
       : await onTopInIcmsBase(resolve, { itemId: item.itemId, factDate, knownAt, ufOrigin, ufDestination, lines: result.taxes }, log) ?? 0);
   }
 
-  // LC 214, arts. 472 e 473: compra pública tem redutor e destina o tributo ao ente que compra. Sem essa conta, não se cobra a alíquota cheia.
-  if (!copiesOriginal && header.withholding?.federal === 'orgao_federal' && results.some((result) => chargedOnTopCents(result.taxes) > 0)) {
-    log.gap('TAX_CALCULATION_UNSUPPORTED', null, 'cbs', 'Nota: o comprador está marcado como órgão público federal. Compra pública tem redução na CBS e no IBS, e o DZ23 ainda não faz essa conta. '
-      + 'Nada foi calculado. Fale com o contador.');
+  // Retenção federal com CBS e IBS cobrados: o motivo de verdade vem sozinho. Regra de retenção que falte não resolveria.
+  if (!copiesOriginal && results.some((result) => chargedOnTopCents(result.taxes) > 0)) {
+    const publicBuyer = header.withholding?.federal === 'orgao_federal';
+    // Pela marca, e não pela linha: a dispensa de até R$ 10,00 também depende da base.
+    const mark = header.withholding;
+    const withheld = mark ? [...(mark.federal === 'pj_privada' ? ['csll' as const] : []), ...(mark.irrf ? ['irrf' as const] : []), ...(mark.inss ? ['inss' as const] : [])] : [];
+    if (publicBuyer || withheld.length > 0) log.gaps.splice(0, log.gaps.length, ...log.gaps.filter((gap) => gap.taxKind === null || !FEDERAL_WITHHOLDINGS.has(gap.taxKind)));
+    if (publicBuyer) {
+      // LC 214, arts. 472 e 473: compra pública tem redutor e destina o tributo ao ente que compra. Sem essa conta, não se cobra a alíquota cheia.
+      log.gap('TAX_CALCULATION_UNSUPPORTED', null, 'cbs', 'Nota: o comprador está marcado como órgão público federal. Compra pública tem redução na CBS e no IBS, e o DZ23 ainda não faz essa conta. '
+        + 'Nada foi calculado. Fale com o contador.');
+    } else if (withheld.length > 0) {
+      // IN RFB 2.356/2026, arts. 3º e 6º; Decreto 9.580/2018, art. 714; IN RFB 2.110/2022, art. 110: falam em valor pago ou valor bruto, sem citar CBS e IBS.
+      log.gap('TAX_CALCULATION_UNSUPPORTED', null, withheld[0]!, `Nota: a venda tem retenção de ${withheld.map((kind) => kind.toUpperCase()).join(', ')}, e nenhum ato publicado diz se a CBS e o IBS entram no valor sobre o qual ela é calculada. `
+        + 'O DZ23 não escolhe por você e não calculou nada. Se o cliente não retém, tire a marca de retenção; se retém, fale com o contador.');
+    }
   }
 
   if (log.gaps.length > 0) throw new TaxCalculationError('TAX_CALCULATION_GAPS', log.gaps);
