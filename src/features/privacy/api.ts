@@ -79,8 +79,26 @@ export interface SubjectRequest {
   dueSoon: boolean;
   /** SEG-13: o cadastro já foi limpo, mas falta a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
+  /** SEG-13: o que pode ser do titular e espera a decisão de quem trata os pedidos; o pedido só termina sem nenhum. */
+  pendingDoubts?: number;
   /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele acabar ou alguém decidir seguir. */
   legalHold?: { since: string; notice: string; /** Só para quem decide os pedidos. */ holds?: HoldSummary[] };
+}
+
+export type EraseDoubtDecision = "apagar" | "manter";
+
+/** SEG-13: um item em dúvida do pedido. */
+export interface EraseDoubt {
+  id: string;
+  kind: "conversa" | "telefone" | "registro";
+  reason: "outro_cadastro" | "numero_parecido" | "numero_digitado" | "numero_informado" | "guarda" | "telefone_ilegivel" | "sem_empresa";
+  phone: string | null;
+  name: string | null;
+  channel: string | null;
+  lastMessageAt: string | null;
+  count: number;
+  /** Há processo aberto: só dá para apagar depois que ele for encerrado. */
+  waiting: boolean;
 }
 
 export const LEGAL_HOLD_LABELS = {
@@ -115,7 +133,7 @@ export interface SubjectRequestListParams {
   type?: SubjectRequestType;
   partyId?: string;
   dueWithinDays?: number;
-  /** Só os com (true) ou só os sem (false) apagamento incompleto. */
+  /** Só os com (true) ou só os sem (false) apagamento que não terminou, inclusive os que esperam decisão. */
   erasePending?: boolean;
   page: number;
   pageSize: number;
@@ -198,9 +216,21 @@ export async function anonymizeParty(partyId: string, requestId: string): Promis
   );
 }
 
-export async function listLegalHolds(partyId: string): Promise<LegalHold[]> {
-  const data = unwrap<{ items: LegalHold[] }>(await api.get(`/api/parties/${enc(partyId)}/legal-holds`, { skipGlobalErrorHandler: true }));
+/** Os processos da pessoa e os telefones do cadastro que não dá para ler (as conversas deles não ficam guardadas). */
+export async function listLegalHolds(partyId: string): Promise<{ items: LegalHold[]; unreadablePhones: string[] }> {
+  const data = unwrap<{ items: LegalHold[]; unreadablePhones?: string[] }>(await api.get(`/api/parties/${enc(partyId)}/legal-holds`, { skipGlobalErrorHandler: true }));
+  return { items: Array.isArray(data?.items) ? data.items : [], unreadablePhones: Array.isArray(data?.unreadablePhones) ? data.unreadablePhones : [] };
+}
+
+export async function listEraseDoubts(requestId: string): Promise<EraseDoubt[]> {
+  const data = unwrap<{ items: EraseDoubt[] }>(await api.get(`${BASE}/${enc(requestId)}/doubts`, { skipGlobalErrorHandler: true }));
   return Array.isArray(data?.items) ? data.items : [];
+}
+
+/** `phone`: o número certo, no telefone que não dá para ler. Devolve o pedido e o que ainda falta decidir. */
+export async function decideEraseDoubt(input: { requestId: string; doubtId: string; decision: EraseDoubtDecision; phone?: string }): Promise<{ request: SubjectRequest; items: EraseDoubt[] }> {
+  const { requestId, doubtId, ...body } = input;
+  return unwrap(await api.post(`${BASE}/${enc(requestId)}/doubts/${enc(doubtId)}`, body, { skipGlobalErrorHandler: true }));
 }
 
 export async function openLegalHold(partyId: string, input: { reason: LegalHoldReason; reference?: string; previousPhones?: string }): Promise<LegalHold> {
@@ -229,11 +259,17 @@ export function isOpenRequest(request: Pick<SubjectRequest, "status">): boolean 
   return request.status === "aberto" || request.status === "em_andamento";
 }
 
-/** Situação como a tela mostra: à espera de um processo, "Aguardando"; apagamento pela metade, "Incompleto". */
-export function statusLabel(request: Pick<SubjectRequest, "status" | "erasePending" | "legalHold">): string {
+/** Situação como a tela mostra: à espera de um processo, "Aguardando"; apagamento pela metade, "Incompleto"; com itens em dúvida, "Falta decidir". */
+export function statusLabel(request: Pick<SubjectRequest, "status" | "erasePending" | "pendingDoubts" | "legalHold">): string {
   if (request.legalHold) return "Aguardando";
-  return request.erasePending ? "Incompleto" : STATUS_LABELS[request.status];
+  if (request.erasePending) return "Incompleto";
+  return request.pendingDoubts ? "Falta decidir" : STATUS_LABELS[request.status];
 }
+
+/** O apagamento já começou e não terminou: ninguém conclui nem recusa à mão. */
+export const isEraseRunning = (request: Pick<SubjectRequest, "erasePending" | "pendingDoubts">): boolean => request.erasePending === true || (request.pendingDoubts ?? 0) > 0;
+
+export const doubtsText = (count: number): string => (count === 1 ? "Falta decidir 1 item que pode ser desta pessoa" : `Falta decidir ${count} itens que podem ser desta pessoa`);
 
 export const ERASE_PENDING_TEXT = "Incompleto: falta apagar a memória da Sofia ou arquivos das conversas. O sistema tenta de novo sozinho e conclui o pedido quando terminar.";
 

@@ -14,12 +14,12 @@ import type { ErasePath } from './helpers/caminhos-de-exclusao.js';
  */
 const ROOT = fileURLToPath(new URL('../api/src/', import.meta.url));
 const ERASES = new RegExp([
-  String.raw`\b(?:deleteObject|deleteWhere|deleteDocuments?|forgetMessageMemory|forgetRecordMemory|eraseConversations)\(`,
+  String.raw`\b(?:deleteObject|deleteWhere|deleteDocuments?|forgetMessageMemory|forgetRecordMemory|eraseConversations|eraseMessageBatch|erasePlaces|eraseSofiaRows)\(`,
   String.raw`\bassets\.remove\(`,
   String.raw`(?:\b(?:workspaceRecords|records)|\b(?:auditedRecordWritesFor|writes)\([^)]*\))\.(?:delete|update)(?:Many)?\(\{`,
   String.raw`\.(?:delete|update)\((?:inbox(?:Messages|Conversations|Contacts)|workspaceRecords|tenantAssets|sofia(?:HumanQueue|ConversationLog|ResponseEvaluations))\b`,
-  String.raw`\b(?:UPDATE|DELETE FROM) public\.(?:inbox_(?:messages|conversations|contacts)|workspace_records|tenant_assets|sofia_(?:human_queue|conversation_log|response_evaluations))\b`,
-].join('|'), 'gu');
+  String.raw`\b(?:UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?(?:"?public"?\.)?"?(?:inbox_(?:messages|conversations|contacts)|workspace_records|tenant_assets|sofia_(?:human_queue|conversation_log|response_evaluations))\b`,
+].join('|'), 'giu');
 
 interface Point { count: number; paths?: readonly ErasePath[]; reason?: string }
 const FORGET: readonly ErasePath[] = ERASE_PATHS.filter((path) => !path.startsWith('api-'));
@@ -40,7 +40,7 @@ const POINTS: Record<string, Point> = {
   'fiscal/delivery/batch-export.service.ts': { count: 1, reason: 'pacote de notas gerado para baixar; as notas continuam' },
   'fiscal/delivery/delivery.types.ts': { count: 1, reason: 'contrato do armazenamento' },
   'inbox/drizzle-inbox.repository.ts': { count: 1, reason: 'situação, fila e responsável da conversa; não tira conteúdo' },
-  'omnichannel/drizzle-omnichannel.repository.ts': { count: 3, reason: 'não lidas e situação do envio; não tira conteúdo' },
+  'omnichannel/drizzle-omnichannel.repository.ts': { count: 5, reason: 'não lidas e situação do envio; não tira conteúdo' },
   'onboarding-missions/demo-data.repository.ts': { count: 1, reason: 'só o registro marcado como exemplo pelo próprio sistema' },
   'operational-onboarding/operational-onboarding.repository.ts': { count: 2, reason: 'configuração inicial da empresa; não é conversa' },
   'plugins/public-assets.ts': { count: 1, paths: ['api-excluir-arquivo'] },
@@ -48,7 +48,9 @@ const POINTS: Record<string, Point> = {
   'plugins/public-documents.ts': { count: 1, reason: 'documento da empresa, que espera qualquer processo aberto (eraseDocumentUnlessHeld)' },
   'plugins/public-workspace-records.ts': { count: 1, reason: 'marca o artigo como treinado; não tira conteúdo' },
   'pos/pos.repository.ts': { count: 1, reason: 'conclui a tarefa da venda; não tira conteúdo' },
-  'privacy/subject-requests/party-conversations.eraser.ts': { count: 9, paths: ['titular-dono', 'titular-ligada', 'cliente-dono', 'cliente-ligada', 'conversa-caixa', 'conversa-registro', 'rotina-titular'] },
+  'privacy/subject-requests/erase-doubts.ts': { count: 2, paths: ['duvida-apagar'] },
+  'privacy/subject-requests/erase-jobs.ts': { count: 3, paths: ['rotina-esquecer', 'rotina-titular', 'duvida-apagar'] },
+  'privacy/subject-requests/party-conversations.eraser.ts': { count: 15, paths: ['titular-dono', 'titular-ligada', 'cliente-dono', 'cliente-ligada', 'conversa-caixa', 'conversa-registro', 'rotina-titular'] },
   'reports/export/export-jobs.ts': { count: 1, reason: 'planilha gerada para baixar; os dados continuam' },
   'reports/export/export.service.ts': { count: 4, reason: 'planilha gerada para baixar; os dados continuam' },
   'routes/pos/pos-advanced.handlers.ts': { count: 2, reason: 'venda suspensa do caixa; não é conversa' },
@@ -76,6 +78,11 @@ it('toda exclusão do servidor está num caminho da matriz ou tem o motivo escri
   expect(found).toEqual(Object.fromEntries(Object.entries(POINTS).map(([file, point]) => [file, point.count]).sort()));
 });
 
+it('o vigia vê o SQL escrito de qualquer jeito', () => {
+  const written = ['UPDATE public.inbox_messages SET', 'update inbox_messages set', 'delete from inbox_contacts where', 'DELETE FROM  "public"."tenant_assets" WHERE', 'update only workspace_records set'];
+  expect(written.filter((code) => code.match(ERASES) === null)).toEqual([]);
+});
+
 it('todo caminho da matriz passa por algum ponto da lista, e ponto sem caminho diz por quê', () => {
   const points = Object.entries(POINTS);
   expect(points.filter(([, point]) => !point.paths?.length && (point.reason ?? '').length < 15).map(([file]) => file)).toEqual([]);
@@ -86,5 +93,5 @@ it('todo caminho da matriz passa por algum ponto da lista, e ponto sem caminho d
 /** Só o alcance decide de quem é a conversa: nenhum outro arquivo do servidor consulta os telefones guardados do processo por conta própria. */
 it('só o alcance, o apagamento e a consulta de processos leem os vínculos guardados no processo', () => {
   const readers = sources(ROOT).filter((file) => readFileSync(file, 'utf8').includes('privacy_legal_hold_links')).map((file) => file.slice(ROOT.length));
-  expect(readers.sort()).toEqual(['privacy/subject-requests/legal-hold-reach.ts', 'privacy/subject-requests/party-conversations.eraser.ts', 'privacy/subject-requests/subject-requests.repository.ts']);
+  expect(readers.sort()).toEqual(['privacy/subject-requests/legal-hold-reach.ts', 'privacy/subject-requests/party-conversations.finder.ts', 'privacy/subject-requests/subject-requests.repository.ts']);
 });

@@ -10,7 +10,7 @@ import { AssetService, DrizzleAssetRepository } from '../api/src/assets/index.js
 import { JwtTokenIssuer, hashSessionToken } from '../api/src/auth/index.js';
 import { conversationErasePorts, sofiaForgetExecutor } from '../api/src/composition/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
-import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
+import { PrivacyEraseDoubts, PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
 import { createJwtAuthConfig } from '../api/src/security/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { MemoryIndex } from './helpers/ai-memory-index.js';
@@ -32,14 +32,22 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  */
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-/** `cliente`/`cadastro`: vínculo no registro da Sofia; `mensagem`: o registro ligado não tem o número; `contato`: o número está num contato; `guardado`: só no processo. */
-const LINKS = ['cliente', 'cadastro', 'mensagem', 'contato', 'guardado'] as const;
+/**
+ * `cliente`/`cadastro`: vínculo no registro da Sofia; `mensagem`: o registro ligado não tem o número; `contato`: o número está num contato; `guardado`: só no processo;
+ * `solto`: ligada pela equipe, com um número que não é de cadastro nenhum. As outras: o mesmo número no cadastro da pessoa ligada, escrito de outro jeito.
+ */
+const LINKS = ['cliente', 'cadastro', 'mensagem', 'contato', 'guardado', 'solto', 'ramal', 'dois-numeros', 'sem-ddd', 'operadora'] as const;
 type Link = typeof LINKS[number];
 type Holder = 'ligada' | 'dono' | null;
 interface Scene { ligada: string; dono: string; phone: string; talk: string; record: string; file: string; message: string; memory: string }
 
-/** Sem processo estes não apagam: número de dois cadastros fica em dúvida, e sem processo nada liga o número antigo à pessoa. */
-const nothingToErase = (link: Link, path: ErasePath): boolean => (link === 'contato' && /^(titular|cliente|rotina-titular)/u.test(path)) || (link === 'guardado' && path.endsWith('-ligada'));
+/** O mesmo número (11 9xxxx-xxxx) como a pessoa ligada o tem no cadastro. */
+const WRITTEN: Partial<Record<Link, (phone: string) => string>> = {
+  guardado: (phone) => phone, ramal: (phone) => `(11) ${phone.slice(2)} ramal 23`, 'dois-numeros': (phone) => `11 3333-4444 / ${phone}`, 'sem-ddd': (phone) => phone.slice(2), operadora: (phone) => `0 15 11 ${phone.slice(2)}`,
+};
+/** Sem processo estes não apagam: conversa que alcança dois cadastros fica em dúvida, e sem processo nada liga o número antigo à pessoa. */
+const nothingToErase = (link: Link, path: ErasePath): boolean => (link === 'solto' ? /^(?:titular-dono|cliente-dono|rotina-titular)$/u.test(path)
+  : link === 'guardado' ? path.endsWith('-ligada') : /^(?:titular|cliente|rotina-titular)/u.test(path));
 /** O número antigo só é conhecido com o processo: registrado depois, não alcança a conversa que já saiu do banco. */
 const linkedTooLate = (link: Link, path: ErasePath, holder: Holder): boolean => link === 'guardado' && holder === 'ligada' && path.startsWith('rotina');
 
@@ -50,6 +58,7 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
   let http: Awaited<ReturnType<typeof buildTestApp>>;
   let send: (method: 'DELETE' | 'PATCH', url: string, payload?: Record<string, unknown>) => Promise<{ statusCode: number; body: string }>;
   let eraser: PrivacyEraseJobs;
+  let doubts: PrivacyEraseDoubts;
   let service: PrivacySubjectsService<unknown>;
   let context: PrivacyContext;
   let A: EstoqueScope;
@@ -74,8 +83,8 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     const phone = nextPhone();
     const [talk, record, file, contact] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const message = `wamid.${record}`;
-    const dono = await party('Dono', phone);
-    const ligada = await party('Ligada', link === 'guardado' ? phone : nextPhone());
+    const dono = await party('Dono', link === 'solto' ? nextPhone() : phone);
+    const ligada = await party('Ligada', WRITTEN[link]?.(phone) ?? nextPhone());
     if (link === 'contato') await admin.query("INSERT INTO public.party_contacts (tenant_id, company_id, party_id, name, phone, created_by, updated_by) VALUES ($1, $2, $3, 'Recado', $4, 'dona', 'dona')", [...own(), ligada, phone]);
     await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at, completed_at)
       VALUES ($1, $2, $3, 'attachment', $4, 'arquivo.pdf', 'application/pdf', 10, $5, 'ready', 'dona', now(), now())`, [file, ...own(), `chave/${file}`, 'a'.repeat(64)]);
@@ -83,7 +92,7 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     await admin.query("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, 'SINTETICO')", [talk, ...own(), contact, queue, `55${phone}`]);
     await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, body, idempotency_key) VALUES ($1, $2, $3, $4, 'inbound', 'recado SINTETICO', $4)", [...own(), talk, message]);
     await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, direction, kind, body, delivery_status, idempotency_key, media_asset_id) VALUES ($1, $2, $3, 'outbound', 'document', 'Segue', 'queued', $4, $5)", [...own(), talk, `envio-${file}`, file]);
-    const links = { cliente: { customerId: ligada }, cadastro: { clientId: ligada }, mensagem: { customerId: ligada }, contato: {}, guardado: {} }[link];
+    const links = link === 'cadastro' ? { clientId: ligada } : ['cliente', 'mensagem', 'solto'].includes(link) ? { customerId: ligada } : {};
     await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'whatsapp', $4::jsonb, 'sofia', 'sofia')",
       [record, ...own(), JSON.stringify({ recordType: 'inbox_thread', provider: 'meta_whatsapp', status: 'open', messages: [{ id: message, body: 'recado SINTETICO' }], ...(link === 'mensagem' ? {} : { contactWaId: `55${phone}` }), ...links })]);
     const memory = conversationMemoryId('meta_whatsapp', message, 'in');
@@ -112,16 +121,16 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
   }
 
   const later = () => { sequence += 1; return new Date(Date.now() + sequence * 86_400_000); };
-  async function anonymize(partyId: string): Promise<unknown> {
+  async function anonymize(partyId: string) {
     const { request } = await service.open(context, { requesterName: 'Titular', channel: 'email', type: 'anonimizacao', partyId });
     return service.anonymize(context, partyId, { requestId: request.id, confirm: true });
   }
   const forget = (target: Record<string, unknown>) => sofiaForgetExecutor(http.app)({ ...A, requestedBy: 'dona', ...target } as never);
   const call = async (method: 'DELETE' | 'PATCH', url: string, payload?: Record<string, unknown>) => {
     const response = await send(method, url, payload);
-    if (response.statusCode >= 300) throw Object.assign(new Error(response.body), { code: /PRIVACY_LEGAL_HOLD/u.test(response.body) ? 'PRIVACY_LEGAL_HOLD' : 'OUTRO', statusCode: response.statusCode });
+    if (response.statusCode >= 300) throw Object.assign(new Error(response.body), { code: /"code":"([A-Z_0-9]+)"/u.exec(response.body)?.[1] ?? response.body, statusCode: response.statusCode });
   };
-  const RUN: Record<Exclude<ErasePath, 'rotina-esquecer' | 'rotina-titular'>, (on: Scene) => Promise<unknown>> = {
+  const RUN: Record<Exclude<ErasePath, 'rotina-esquecer' | 'rotina-titular' | 'duvida-apagar'>, (on: Scene) => Promise<unknown>> = {
     'titular-dono': (on) => anonymize(on.dono),
     'titular-ligada': (on) => anonymize(on.ligada),
     'cliente-dono': (on) => forget({ scope: 'customer', customerId: on.dono }),
@@ -170,12 +179,13 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
 
     context = { scope: A, actorId: 'dona', authorizeParty: () => undefined, audit: async () => undefined };
     eraser = new PrivacyEraseJobs(http.app.database, conversationErasePorts(http.app));
+    doubts = new PrivacyEraseDoubts(http.app.database, eraser);
     service = new PrivacySubjectsService<unknown>(drizzlePrivacySubjectsStore(http.app.database) as never, undefined, [], [partyConversationsEraser(eraser)], eraser);
   }, 120_000);
 
   afterAll(async () => {
     await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
-    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_erase_jobs', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
+    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
       'inbox_queues', 'tenant_assets', 'party_contacts', 'workspace_activity_events', 'workspace_records']) {
       await adminCompanyScope(admin, scope);
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [scope.tenantId]).catch(() => undefined);
@@ -186,7 +196,15 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     await admin.end();
   }, 120_000);
 
-  afterEach(async () => { index.down = false; await endLawsuits(); await eraser.runDue(A, { now: later() }); });
+  /** O fim de cada caso: nada fica esperando processo nem decisão. */
+  async function settle(): Promise<void> {
+    index.down = false;
+    await endLawsuits();
+    await admin.query(`UPDATE public.privacy_erase_doubts SET decision = 'manter', decided_by = 'dona', decided_at = now(), label = NULL, conversation_ids = '[]', record_ids = '[]', sofia_ids = '[]'
+      WHERE tenant_id = $1 AND company_id = $2 AND decision IS NULL`, own());
+    await eraser.runDue(A, { now: later() });
+  }
+  afterEach(settle);
 
   /** O caminho com o processo aberto (ou sem ele): o que havia antes e o que há depois. */
   async function walk(link: Link, path: ErasePath, holder: Holder): Promise<{ before: string; after: string }> {
@@ -205,26 +223,33 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
         await eraser.runDue(A, { now: later() });
         return { before, after: await kept(on) };
       }
+      let run = () => (path === 'duvida-apagar' ? Promise.resolve() : RUN[path](on));
+      if (path === 'duvida-apagar') {
+        // A dúvida nasce no pedido do dono do número; o processo chega antes da decisão.
+        const { request } = await anonymize(on.dono);
+        const [doubt] = await doubts.list(context, request.id);
+        expect(doubt).toMatchObject({ kind: 'conversa', reason: 'outro_cadastro', waiting: false });
+        run = async () => { await doubts.decide(context, request.id, doubt!.id, { decision: 'apagar' }); };
+      }
       await hold(on, link, holder);
       const before = await kept(on);
       try {
-        await RUN[path](on);
+        await run();
       } catch (error) {
         if (holder === null) throw error;
         expect(error).toMatchObject({ code: 'PRIVACY_LEGAL_HOLD', statusCode: 409 });
       }
       return { before, after: await kept(on) };
     } finally {
-      index.down = false;
-      await endLawsuits();
-      await eraser.runDue(A, { now: later() });
+      await settle();
     }
   }
 
   describe.each(LINKS)('ligada por %s', (link) => {
-    it.each(ERASE_PATHS)('%s', async (path) => {
+    // Conversa que não é do dono do número: não há dúvida a decidir no pedido dele.
+    it.each(ERASE_PATHS.filter((path) => !(link === 'solto' && path === 'duvida-apagar')))('%s', async (path) => {
       for (const holder of ['ligada', 'dono'] as const) {
-        if (linkedTooLate(link, path, holder)) continue;
+        if (linkedTooLate(link, path, holder) || (link === 'solto' && holder === 'dono')) continue;
         const { before, after } = await walk(link, path, holder);
         expect(after, `processo de: ${holder}`).toBe(before);
       }
@@ -234,14 +259,31 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
     }, 60_000);
   });
 
-  it('a conversa que fica é contada na resposta ao titular, sem citar processo', async () => {
+  it('a conversa que um processo de outra pessoa segura fica na lista do pedido; encerrado, dá para decidir, e a resposta não cita processo', async () => {
     const on = await scene('cliente');
     await lawsuit(on.ligada);
-    await anonymize(on.dono);
-    await mine();
-    const { response } = (await admin.query('SELECT response FROM public.privacy_subject_requests WHERE party_id = $1', [on.dono])).rows[0];
-    expect(response).toContain('Outras 2 ficaram como estão');
-    expect(response).not.toMatch(/processo/iu);
+    const { request } = await anonymize(on.dono);
+    expect(request).toMatchObject({ status: 'em_andamento', pendingDoubts: 1 });
+    const before = await kept(on);
+    const [doubt] = await doubts.list(context, request.id);
+    expect(doubt).toMatchObject({ kind: 'conversa', reason: 'guarda', waiting: true });
+    await expect(doubts.decide(context, request.id, doubt!.id, { decision: 'apagar' })).rejects.toMatchObject({ code: 'PRIVACY_LEGAL_HOLD', statusCode: 409 });
+    expect(await kept(on)).toBe(before);
+    await endLawsuits();
+    expect(await doubts.list(context, request.id)).toMatchObject([{ id: doubt!.id, waiting: false }]);
+    const done = await doubts.decide(context, request.id, doubt!.id, { decision: 'apagar' });
+    expect(done).toMatchObject({ request: { status: 'concluido' }, items: [] });
+    expect(done.request.response).toContain('Conversas: 1 apagada(s)');
+    expect(done.request.response).not.toMatch(/processo/iu);
+    expect(await kept(on)).not.toContain('recado SINTETICO');
+  });
+
+  it('número que não é de cadastro nenhum, ligado à pessoa: sai da caixa de entrada e do registro', async () => {
+    const on = await scene('solto');
+    const { request } = await anonymize(on.ligada);
+    expect(request).toMatchObject({ status: 'concluido' });
+    const left = await kept(on);
+    for (const trace of ['recado SINTETICO', on.phone, on.message]) expect(left).not.toContain(trace);
   });
 
   it('telefone antigo informado no registro do processo guarda as conversas dele e some no encerramento', async () => {

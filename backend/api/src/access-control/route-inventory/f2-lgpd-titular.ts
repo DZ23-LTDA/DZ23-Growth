@@ -22,5 +22,7 @@ export const lgpdTitularRouteAccess: RouteAccessFragment = {
     'POST /api/parties/:id/legal-holds': deny([['privacy_requests', 'approve']], 'R-SEG-19: registra o processo que faz o apagamento esperar; exige ver a pessoa.'),
     'POST /api/privacy/legal-holds/:id/release': deny([['privacy_requests', 'approve']], 'R-SEG-19: encerra o processo e retoma os apagamentos que ele segurava; exige ver a pessoa.'),
     'POST /api/privacy/subject-requests/:id/legal-decision': deny([['privacy_requests', 'approve']], 'R-SEG-19: decide seguir com o apagamento mesmo com processo aberto; motivo na trilha.'),
+    'GET /api/privacy/subject-requests/:id/doubts': deny([['privacy_requests', 'approve']], 'SEG-13: o que pode ser do titular e espera decisão; exige ver a pessoa.'),
+    'POST /api/privacy/subject-requests/:id/doubts/:doubtId': deny([['privacy_requests', 'approve']], 'SEG-13: decide um item em dúvida (apagar ou manter); exige ver a pessoa, espera processo aberto e fica na trilha.'),
   },
 };

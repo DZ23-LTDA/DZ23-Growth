@@ -1,8 +1,10 @@
 import { sql } from 'drizzle-orm';
 
 import { underLegalHold } from './legal-hold-guard.js';
+import { eraseDoubtCounts } from './erase-doubts.store.js';
 import { lockPeopleForErase } from './legal-hold-reach.js';
 import { eraseMustWait } from './legal-holds.js';
+import { ERASE_MESSAGE_BATCH, eraseMessageBatch, erasePlaces, stillStored } from './party-conversations.eraser.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -11,9 +13,10 @@ import type { DatabaseService, DatabaseTransaction } from '../../database/index.
 import type { PendingErases, SubjectScope } from './subject-requests.types.js';
 
 /*
- * SEG-13: a parte do apagamento que fica fora do banco (memória da Sofia e arquivos). A tarefa nasce na MESMA transação que limpa o
- * banco e roda depois do COMMIT, por etapas: o que já saiu não volta nem se repete. O que falhar fica como "incompleto", à vista no
- * pedido do titular, e é tentado de novo sozinho (rotina `apagamento-titular`) até acabar; só então o pedido é concluído.
+ * SEG-13: o que o apagamento faz depois da primeira transação: as mensagens que faltam, em lotes, a memória da Sofia e os arquivos. A tarefa
+ * nasce na MESMA transação que limpa a conversa e roda depois do COMMIT, por etapas: o que já saiu não volta nem se repete. O que falhar fica
+ * como "incompleto", à vista no pedido do titular, e é tentado de novo sozinho (rotina `apagamento-titular`). No fim o banco é conferido; só
+ * então, e sem dúvida por decidir, o pedido é concluído.
  */
 export interface ConversationErasePorts {
   /** A memória da Sofia está ligada neste servidor. Desligada, nada é conferido e a resposta ao titular diz isso. */
@@ -36,9 +39,15 @@ export interface EraseJobInput {
   /** Quem mais as conversas alcançavam: cada tentativa confere se algum destes cadastros tem processo aberto. */
   partyIds?: readonly string[];
   fileIds: readonly string[];
+  /** Conversas da caixa de entrada cujas mensagens saem em lotes; a conferência do fim é sobre elas e sobre `recordIds`. */
+  conversationIds?: readonly string[];
+  recordIds?: readonly string[];
+  /** Conversas apagadas, para a resposta ao titular. */
+  erased?: number;
+  /** O pedido tem dúvidas a decidir: a tarefa existe mesmo sem mais nada a apagar. */
+  hasDoubts?: boolean;
   actorId: string;
 }
-
 export interface EraseJobsOptions {
   /** Trilha da conclusão e da primeira falha. Na conclusão, vai na transação. */
   audit?: (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
@@ -62,10 +71,14 @@ function eraseFailure(step: string, error: unknown): EraseFailure {
   };
 }
 
-/** Uma rodada: `held` são as tarefas que esperam um processo (não é falha). */
-export interface EraseRound { done: number; failed: number; held?: number }
+/** Uma rodada: `held` são as tarefas que esperam um processo; `running`, as que ainda têm lotes; `waiting`, as que só esperam a decisão de dúvidas (nenhuma é falha). */
+export interface EraseRound { done: number; failed: number; held?: number; running?: number; waiting?: number }
+type Outcome = 'done' | 'failed' | 'held' | 'running' | 'waiting';
 
-type Pending = { id: string; requestId: string | null; messageIds: string[]; customerId: string | null; partyIds: string[]; memoryPending: boolean; fileIds: string[]; attempts: number; response: string | null; legalBasis: string | null; createdBy: string };
+type Pending = {
+  id: string; requestId: string | null; messageIds: string[]; customerId: string | null; partyIds: string[]; memoryPending: boolean; fileIds: string[]; conversationIds: string[]; recordIds: string[];
+  attempts: number; response: string | null; legalBasis: string | null; createdBy: string;
+};
 
 export const PRIVACY_ERASE_SYSTEM_ACTOR = 'sistema:apagamento-titular';
 
@@ -74,7 +87,20 @@ const RETRY_MAX_SECONDS = 6 * 3_600;
 /** Quem pediu já está rodando a tarefa: a rotina só a pega depois disto. */
 const FIRST_TRY_SECONDS = 60;
 const MAX_PER_ROUND = 50;
+/** Nada mais a apagar: a tarefa espera alguém decidir as dúvidas do pedido (a consulta do pedido usa este código). */
+const DOUBTS_PENDING = 'DOUBTS_PENDING';
+/** Mensagens por ida à memória da Sofia. */
+const MEMORY_BATCH = 500;
+/** Quem pediu não espera mais do que isto; o resto a rotina termina. */
+const ANSWER_WITHIN_MS = 15_000;
 
+/** A frase das conversas na resposta ao titular: só o que foi conferido depois de apagado e o que alguém decidiu manter. */
+export function conversationsResponseText({ erased, kept, memoryChecked }: { erased: number; kept: number; memoryChecked: boolean }): string {
+  return [
+    ...(erased === 0 ? [] : [`Conversas: ${erased} apagada(s), ${memoryChecked ? 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas.' : 'com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.'}`]),
+    ...(kept === 0 ? [] : [`${kept} conversa(s) ou registro(s) com número parecido ficaram guardados, porque quem cuida dos pedidos conferiu um a um e não são seus.`]),
+  ].join(' ');
+}
 const owned = (scope: SubjectScope): SQL => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
@@ -86,18 +112,30 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     return this.ports.memoryEnabled();
   }
 
-  /** Guarda o que falta apagar, na transação recebida. Nada fora do banco: nenhuma tarefa (nulo). */
+  /** Guarda o que falta apagar, na transação recebida; no mesmo pedido, soma à tarefa que já existe. Nada a apagar nem a conferir: nenhuma tarefa (nulo). */
   async create(tx: DatabaseTransaction, input: EraseJobInput): Promise<string | null> {
-    const memory = this.ports.memoryEnabled() && (input.messageIds.length > 0 || input.customerId !== undefined);
-    if (!memory && input.fileIds.length === 0) return null;
+    const enabled = this.ports.memoryEnabled();
+    const memory = enabled && (input.messageIds.length > 0 || input.customerId !== undefined);
+    const { conversationIds = [], recordIds = [], erased = 0 } = input;
+    if (!memory && input.fileIds.length + conversationIds.length + recordIds.length === 0 && input.hasDoubts !== true) return null;
+    const list = (values: readonly string[]) => sql`${JSON.stringify([...new Set(values)].sort())}::jsonb`;
     const result = await tx.execute(sql`
-      INSERT INTO public.privacy_erase_jobs (tenant_id, company_id, request_id, message_ids, customer_id, party_ids, memory_pending, file_ids, next_attempt_at, created_by)
-      VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.requestId}::uuid, ${JSON.stringify(memory ? input.messageIds : [])}::jsonb, ${input.customerId ?? null},
-        ${JSON.stringify([...new Set(input.partyIds ?? [])].sort())}::jsonb, ${memory}, ${JSON.stringify([...input.fileIds].sort())}::jsonb, pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), ${input.actorId})
+      INSERT INTO public.privacy_erase_jobs AS job (tenant_id, company_id, request_id, message_ids, customer_id, party_ids, memory_pending, memory_checked, file_ids, conversation_ids, record_ids, erased, next_attempt_at, created_by)
+      VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.requestId}::uuid, ${list(memory ? input.messageIds : [])}, ${input.customerId ?? null}, ${list(input.partyIds ?? [])}, ${memory}, ${enabled},
+        ${list(input.fileIds)}, ${list(conversationIds)}, ${list(recordIds)}, ${erased}, pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), ${input.actorId})
+      ON CONFLICT (tenant_id, company_id, request_id) DO UPDATE SET message_ids = job.message_ids || EXCLUDED.message_ids, party_ids = job.party_ids || EXCLUDED.party_ids,
+        memory_pending = job.memory_pending OR EXCLUDED.memory_pending, memory_checked = job.memory_checked AND EXCLUDED.memory_checked, file_ids = job.file_ids || EXCLUDED.file_ids,
+        conversation_ids = job.conversation_ids || EXCLUDED.conversation_ids, record_ids = job.record_ids || EXCLUDED.record_ids, erased = job.erased + EXCLUDED.erased,
+        last_error_code = NULL, next_attempt_at = EXCLUDED.next_attempt_at, updated_at = pg_catalog.now()
       RETURNING id::text AS id`);
     return String((result.rows[0] as { id: unknown }).id);
   }
 
+  /** Uma dúvida foi decidida: a tarefa do pedido volta a rodar já. */
+  async wake(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<void> {
+    await tx.execute(sql`UPDATE public.privacy_erase_jobs SET last_error_code = NULL, next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), updated_at = pg_catalog.now()
+       WHERE ${owned(scope)} AND request_id = ${requestId}::uuid AND status = 'incompleto'`);
+  }
   async hold(transaction: unknown, scope: SubjectScope, jobId: string, close: { response: string; legalBasis: string }): Promise<void> {
     await (transaction as DatabaseTransaction).execute(sql`
       UPDATE public.privacy_erase_jobs SET response = ${close.response}, legal_basis = ${close.legalBasis}, updated_at = pg_catalog.now()
@@ -105,38 +143,41 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
   }
 
   async resume(scope: SubjectScope, requestId: string): Promise<void> {
-    await this.runWhere(scope, sql`request_id = ${requestId}::uuid`);
+    await this.runWhere(scope, sql`request_id = ${requestId}::uuid`, { until: Date.now() + ANSWER_WITHIN_MS });
   }
 
   /** As tarefas do "esquecer" da empresa (sem pedido do titular), sem esperar a hora: quem pediu está esperando a resposta. */
   async runWithoutRequest(scope: SubjectScope): Promise<EraseRound> {
-    return this.runWhere(scope, sql`request_id IS NULL`);
+    return this.runWhere(scope, sql`request_id IS NULL`, { until: Date.now() + ANSWER_WITHIN_MS });
   }
 
   /** O que já venceu a espera, para a rotina automática. */
   async runDue(scope: SubjectScope, options: { now: Date; checkpoint?: () => Promise<void> }): Promise<EraseRound> {
-    return this.runWhere(scope, sql`next_attempt_at <= ${options.now.toISOString()}::timestamptz`, options.checkpoint);
+    return this.runWhere(scope, sql`next_attempt_at <= ${options.now.toISOString()}::timestamptz`, options.checkpoint ? { checkpoint: options.checkpoint } : {});
   }
 
-  private async runWhere(scope: SubjectScope, condition: SQL, checkpoint?: () => Promise<void>): Promise<EraseRound> {
-    const jobs = await this.database.withTenantScope(scope, async (tx) => (await tx.execute(sql`
-      SELECT id::text AS id, request_id::text AS request_id, message_ids, customer_id, party_ids, memory_pending, file_ids, attempts, response, legal_basis, created_by
-        FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND status = 'incompleto' AND ${condition}
-       ORDER BY next_attempt_at, id LIMIT ${MAX_PER_ROUND}`)).rows as Array<Record<string, unknown>>);
-    let done = 0;
-    let held = 0;
-    for (const row of jobs) {
-      await checkpoint?.();
-      const outcome = await this.run(scope, {
-        id: String(row.id), requestId: textOrNull(row.request_id), messageIds: texts(row.message_ids), customerId: textOrNull(row.customer_id), partyIds: texts(row.party_ids), memoryPending: row.memory_pending === true,
-        fileIds: texts(row.file_ids), attempts: Number(row.attempts), response: textOrNull(row.response), legalBasis: textOrNull(row.legal_basis), createdBy: String(row.created_by),
-      });
-      if (outcome === 'done') done += 1;
-      if (outcome === 'held') held += 1;
+  private async runWhere(scope: SubjectScope, condition: SQL, limits: { until?: number; checkpoint?: () => Promise<void> }): Promise<EraseRound> {
+    const ids = (await this.database.withTenantScope(scope, (tx) => tx.execute(sql`
+      SELECT id::text AS id FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND status = 'incompleto' AND ${condition} ORDER BY next_attempt_at, id LIMIT ${MAX_PER_ROUND}`))).rows.map((row) => String(row.id));
+    const count: Record<Outcome, number> = { done: 0, failed: 0, held: 0, running: 0, waiting: 0 };
+    for (const id of ids) {
+      await limits.checkpoint?.();
+      count[await this.run(scope, id, limits)] += 1;
     }
-    return { done, failed: jobs.length - done - held, ...(held > 0 ? { held } : {}) };
+    const { done, failed, ...others } = count;
+    return { done, failed, ...Object.fromEntries(Object.entries(others).filter(([, total]) => total > 0)) };
   }
 
+  /** A tarefa como está agora; nulo se outra tentativa já a concluiu. */
+  private async load(tx: DatabaseTransaction, scope: SubjectScope, id: string): Promise<Pending | null> {
+    const row = (await tx.execute(sql`
+      SELECT request_id::text AS request_id, message_ids, customer_id, party_ids, memory_pending, file_ids, conversation_ids, record_ids, attempts, response, legal_basis, created_by
+        FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto'`)).rows[0] as Record<string, unknown> | undefined;
+    return row === undefined ? null : {
+      id, requestId: textOrNull(row.request_id), messageIds: texts(row.message_ids), customerId: textOrNull(row.customer_id), partyIds: texts(row.party_ids), memoryPending: row.memory_pending === true, fileIds: [...new Set(texts(row.file_ids))],
+      conversationIds: texts(row.conversation_ids), recordIds: texts(row.record_ids), attempts: Number(row.attempts), response: textOrNull(row.response), legalBasis: textOrNull(row.legal_basis), createdBy: String(row.created_by),
+    };
+  }
   /** R-SEG-19: há processo aberto de alguma das pessoas da tarefa? No pedido do titular, a espera fica gravada nele. */
   private async mustWait(tx: DatabaseTransaction, scope: SubjectScope, job: Pending): Promise<boolean> {
     if (job.requestId === null) return underLegalHold(tx, scope, { partyIds: [job.customerId, ...job.partyIds] });
@@ -149,67 +190,138 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     return eraseMustWait(store, tx, { scope, request, partyId: request.partyId, others: job.partyIds, actorId: PRIVACY_ERASE_SYSTEM_ACTOR, audit: async (event) => { await this.options.audit?.(event, tx); } });
   }
 
-  /** Uma tentativa: cada etapa confirmada é gravada na hora; a falha de uma não impede as outras. O processo aberto para tudo, e quem for registrar um espera a etapa em curso. */
-  private async run(scope: SubjectScope, job: Pending): Promise<'done' | 'failed' | 'held'> {
+  /**
+   * Uma tentativa: cada etapa confirmada é gravada na hora; a falha da memória não impede os arquivos, nem o contrário. O processo aberto
+   * para tudo, e quem for registrar um espera a etapa em curso. A tarefa é relida a cada etapa: uma decisão nova pode ter somado algo a ela.
+   */
+  private async run(scope: SubjectScope, id: string, limits: { until?: number; checkpoint?: () => Promise<void> }): Promise<Outcome> {
     let failure: string | null = null;
-    let held = false;
-    const attempt = async (code: string, work: () => Promise<void>): Promise<void> => {
-      if (held) return;
+    let outcome: Outcome | null = null;
+    let job = await this.database.withTenantScope(scope, (tx) => this.load(tx, scope, id));
+    if (job === null) return 'done';
+    const reload = async (): Promise<void> => { job = (await this.database.withTenantScope(scope, (tx) => this.load(tx, scope, id))) ?? null; };
+    /** `true`: a etapa foi feita. */
+    const attempt = async (code: string, work: (tx: DatabaseTransaction, current: Pending) => Promise<void>): Promise<boolean> => {
+      if (outcome !== null || job === null) return false;
+      if (limits.until !== undefined && Date.now() >= limits.until) { outcome = 'running'; return false; }
+      await limits.checkpoint?.();
+      const current: Pending = job;
       try {
         await this.database.withTenantScope(scope, async (tx) => {
-          if (await this.mustWait(tx, scope, job)) held = true;
-          else await work();
+          if (await this.mustWait(tx, scope, current)) outcome = 'held';
+          else await work(tx, current);
         });
+        return outcome === null;
       } catch (error) {
         failure ??= code;
         this.options.onError?.(eraseFailure(code, error));
+        return false;
       }
     };
-    if (job.memoryPending) {
-      await attempt('MEMORY_UNAVAILABLE', async () => {
-        const confirmed = await this.ports.forgetMemory({ scope, messageIds: job.messageIds, ...(job.customerId === null ? {} : { customerId: job.customerId }) });
+
+    // 1. As mensagens que faltam no banco, um lote por transação.
+    let more = job.conversationIds.length > 0;
+    while (more) {
+      const done = await attempt('MESSAGES_UNAVAILABLE', async (tx, current) => {
+        const batch = await eraseMessageBatch(tx, scope, current.conversationIds);
+        more = batch.count === ERASE_MESSAGE_BATCH;
+        const known = new Set(current.messageIds);
+        // Mensagem que chegou depois do pedido também sai da memória.
+        const late = this.ports.memoryEnabled() && current.memoryPending ? batch.messageIds.filter((message) => !known.has(message)) : [];
+        if (late.length + batch.fileIds.length > 0) {
+          await tx.execute(sql`UPDATE public.privacy_erase_jobs SET message_ids = message_ids || ${JSON.stringify(late)}::jsonb, file_ids = file_ids || ${JSON.stringify(batch.fileIds)}::jsonb, updated_at = pg_catalog.now()
+             WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto'`);
+        }
+      });
+      if (!done) break;
+      await reload();
+    }
+
+    // 2. A memória, por partes; o cadastro fica na tarefa até o fim: é por ele que as próximas etapas conferem se há processo.
+    while (failure === null && job?.memoryPending === true) {
+      const done = await attempt('MEMORY_UNAVAILABLE', async (_tx, current) => {
+        const messageIds = [...new Set(current.messageIds)].slice(0, MEMORY_BATCH);
+        const last = new Set(current.messageIds).size <= MEMORY_BATCH;
+        const confirmed = await this.ports.forgetMemory({ scope, messageIds, ...(last && current.customerId !== null ? { customerId: current.customerId } : {}) });
         if (!confirmed) throw new Error('PRIVACY_ERASE_MEMORY_OFF');
-        // O cadastro fica na tarefa até o fim: é por ele que as próximas etapas conferem se há processo.
-        await this.update(scope, job.id, sql`memory_pending = false, message_ids = '[]'::jsonb`);
+        await this.update(scope, id, sql`message_ids = message_ids - ${`{${messageIds.map((message) => JSON.stringify(message)).join(',')}}`}::text[],
+          memory_pending = (message_ids - ${`{${messageIds.map((message) => JSON.stringify(message)).join(',')}}`}::text[]) <> '[]'::jsonb`);
       });
+      if (!done) break;
+      await reload();
     }
-    for (const assetId of job.fileIds) {
-      await attempt('FILE_UNAVAILABLE', async () => {
-        await this.ports.removeFile({ scope, assetId, actorId: job.createdBy, requestId: job.requestId ?? job.id });
-        await this.update(scope, job.id, sql`file_ids = file_ids - ${assetId}::text`);
-      });
+
+    // 3. Os arquivos, depois que nenhuma mensagem aponta mais para eles.
+    if (!more) {
+      for (const assetId of job?.fileIds ?? []) {
+        await attempt('FILE_UNAVAILABLE', async (_tx, current) => {
+          await this.ports.removeFile({ scope, assetId, actorId: current.createdBy, requestId: current.requestId ?? id });
+          await this.update(scope, id, sql`file_ids = file_ids - ${assetId}::text`);
+        });
+      }
     }
-    if (failure === null) await attempt('COMPLETION_UNAVAILABLE', () => this.complete(scope, job));
-    if (held) {
-      await this.update(scope, job.id, sql`last_error_code = 'LEGAL_HOLD', next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${RETRY_BASE_SECONDS})`)
-        .catch((error: unknown) => this.options.onError?.(eraseFailure('POSTPONE_UNAVAILABLE', error)));
-      return 'held';
+
+    // 4. Conferir que nada sobrou e concluir, ou esperar as dúvidas do pedido.
+    if (failure === null && outcome === null) {
+      await reload();
+      if (job === null) return 'done';
+      let waiting = false;
+      if (await attempt('COMPLETION_UNAVAILABLE', async () => { waiting = await this.complete(scope, id) === 'waiting'; })) return waiting ? 'waiting' : 'done';
     }
-    if (failure === null) return 'done';
-    await this.postpone(scope, job, failure);
+    const postponed = async (code: string | null, seconds: number): Promise<void> => {
+      await this.update(scope, id, sql`last_error_code = ${code}, next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${seconds})`).catch((error: unknown) => this.options.onError?.(eraseFailure('POSTPONE_UNAVAILABLE', error)));
+    };
+    if (outcome === 'held') { await postponed('LEGAL_HOLD', RETRY_BASE_SECONDS); return 'held'; }
+    if (outcome === 'running' && failure === null) { await postponed(null, 0); return 'running'; }
+    if (job !== null) await this.postpone(scope, job, failure ?? 'COMPLETION_UNAVAILABLE');
     return 'failed';
   }
 
-  /** Tarefa concluída não guarda identificador; o pedido do titular fecha com o texto preparado, na mesma transação. */
-  private async complete(scope: SubjectScope, job: Pending): Promise<void> {
-    await this.database.withTenantScope(scope, async (tx) => {
-      const closed = await tx.execute(sql`
-        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, party_ids = '[]'::jsonb, response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
-         WHERE ${owned(scope)} AND id = ${job.id}::uuid AND status = 'incompleto' RETURNING id`);
+  /**
+   * Só conclui o que conferiu: nada das conversas pode ter sobrado no banco. Com dúvida sem decisão, o pedido continua aberto. Tarefa concluída
+   * não guarda identificador; o pedido do titular fecha com o texto preparado mais o que de fato aconteceu com as conversas, na mesma transação.
+   */
+  private async complete(scope: SubjectScope, id: string): Promise<'done' | 'waiting'> {
+    return this.database.withTenantScope(scope, async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto' FOR UPDATE`);
+      const job = await this.load(tx, scope, id);
       // Outra tentativa ao mesmo tempo já concluiu.
-      if (closed.rows.length === 0) return;
+      if (job === null) return 'done';
+      if (job.memoryPending || job.fileIds.length > 0) throw new Error('PRIVACY_ERASE_CHANGED');
+      if (await stillStored(tx, scope, job)) {
+        await erasePlaces(tx, scope, job, job.createdBy);
+        const late = await eraseMessageBatch(tx, scope, job.conversationIds);
+        if (late.messageIds.length + late.fileIds.length > 0) {
+          await tx.execute(sql`UPDATE public.privacy_erase_jobs SET message_ids = ${JSON.stringify(this.ports.memoryEnabled() ? late.messageIds : [])}::jsonb, memory_pending = ${this.ports.memoryEnabled() && late.messageIds.length > 0},
+              file_ids = ${JSON.stringify(late.fileIds)}::jsonb, next_attempt_at = pg_catalog.now(), updated_at = pg_catalog.now() WHERE ${owned(scope)} AND id = ${id}::uuid`);
+          return 'waiting';
+        }
+        if (await stillStored(tx, scope, job)) throw Object.assign(new Error('PRIVACY_ERASE_STILL_STORED'), { code: 'PRIVACY_ERASE_STILL_STORED' });
+      }
+      const doubts = job.requestId === null ? { open: 0, kept: 0 } : await eraseDoubtCounts(tx, scope, job.requestId);
+      if (doubts.open > 0) {
+        await tx.execute(sql`UPDATE public.privacy_erase_jobs SET last_error_code = ${DOUBTS_PENDING}, attempts = 0, next_attempt_at = pg_catalog.now() + pg_catalog.make_interval(secs => ${RETRY_MAX_SECONDS}), updated_at = pg_catalog.now()
+           WHERE ${owned(scope)} AND id = ${id}::uuid`);
+        return 'waiting';
+      }
+      const closed = (await tx.execute(sql`
+        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, party_ids = '[]'::jsonb, message_ids = '[]'::jsonb, conversation_ids = '[]'::jsonb, record_ids = '[]'::jsonb,
+               response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
+         WHERE ${owned(scope)} AND id = ${id}::uuid AND status = 'incompleto' RETURNING erased, memory_checked`)).rows[0] as { erased: unknown; memory_checked: unknown };
+      const facts = { erased: Number(closed.erased), kept: doubts.kept, memoryChecked: closed.memory_checked === true };
       if (job.requestId !== null && job.response !== null) {
         await drizzlePrivacySubjectsStore(this.database).closeRequest(tx, scope, job.requestId, {
-          status: 'concluido', response: job.response, ...(job.legalBasis === null ? {} : { legalBasis: job.legalBasis }), at: new Date(), actorId: job.createdBy,
+          status: 'concluido', response: [job.response, conversationsResponseText(facts)].filter((part) => part !== '').join(' '), ...(job.legalBasis === null ? {} : { legalBasis: job.legalBasis }), at: new Date(), actorId: job.createdBy,
         });
       }
       await this.options.audit?.({
-        action: 'privacy.subject.erase_completed', resource: 'privacy_requests', recordId: job.requestId ?? job.id,
-        summary: 'Apagamento concluído: a memória da Sofia e os arquivos das conversas foram apagados', after: { tentativas: job.attempts + 1 }, scope,
+        action: 'privacy.subject.erase_completed', resource: 'privacy_requests', recordId: job.requestId ?? id,
+        summary: `Apagamento concluído e conferido: ${facts.erased} conversa(s), com os arquivos${facts.memoryChecked ? ' e a memória da Sofia' : '; memória da Sofia desligada, não conferida'}; ${facts.kept} mantida(s) por decisão`,
+        after: { tentativas: job.attempts + 1, apagadas: facts.erased, mantidas: facts.kept }, scope,
       }, tx);
+      return 'done';
     });
   }
-
   private async postpone(scope: SubjectScope, job: Pending, code: string): Promise<void> {
     const wait = Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** Math.min(job.attempts, 10));
     try {

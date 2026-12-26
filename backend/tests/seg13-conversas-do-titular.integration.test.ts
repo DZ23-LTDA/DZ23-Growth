@@ -47,7 +47,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
   let eraser: PrivacyEraseJobs;
   let service: PrivacySubjectsService<unknown>;
   let app: FastifyInstance;
-  let ids: Record<'marina' | 'rosa' | 'marinaB' | 'conversation' | 'rosaConversation' | 'chat' | 'conversationB' | 'thread' | 'task' | 'rosaThread' | 'file' | 'sharedFile', string>;
+  let ids: Record<'marina' | 'rosa' | 'marinaB' | 'conversation' | 'rosaConversation' | 'queue' | 'conversationB' | 'thread' | 'task' | 'rosaThread' | 'file' | 'sharedFile', string>;
 
   const context = (scope: Scope): PrivacyContext => ({ scope, actorId: 'dona', authorizeParty: () => undefined, audit: async () => undefined });
 
@@ -62,7 +62,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
       await admin.query('DELETE FROM public.privacy_legal_holds WHERE tenant_id = $1', [tenantId]);
     }
     await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard');
-    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'fin_dda_boletos', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'party_contacts', 'party_addresses', 'parties', 'document_sequences', 'inbox_channel_outbox',
+    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'fin_dda_boletos', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'party_contacts', 'party_addresses', 'parties', 'document_sequences', 'inbox_channel_outbox',
       'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log',
       'sofia_response_evaluations', 'workspace_activity_events', 'workspace_records']) {
       await actAs(scope);
@@ -168,11 +168,10 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     const file = await asset(A, 'contrato-marina.pdf');
     const sharedFile = await asset(A, 'catalogo.pdf');
     ids = {
-      file, sharedFile,
+      file, sharedFile, queue: queueA,
       marina: await party(A, 'Marina Alves', '(11) 98877-6655'), rosa: await party(A, 'Rosa Lima', '(11) 97766-5544'), marinaB: await party(B, 'Marina Alves', '(11) 98877-6655'),
       conversation: await conversation(A, queueA, { channel: 'meta_whatsapp', externalId: '5511988776655', name: 'Marina Alves', message: 'wamid.marina.1', body: 'segredo da Marina', files: [file, sharedFile] }),
       rosaConversation: await conversation(A, queueA, { channel: 'meta_whatsapp', externalId: '5511977665544', name: 'Rosa Lima', message: 'wamid.rosa.1', body: 'recado da Rosa', files: [sharedFile] }),
-      chat: await conversation(A, queueA, { channel: 'web_chat', externalId: 'visitante-1', phone: '11988776655', name: 'Visitante', message: 'chat.1', body: 'digitei um numero' }),
       conversationB: await conversation(B, queueB, { channel: 'meta_whatsapp', externalId: '5511988776655', name: 'Marina Alves', message: 'wamid.marina.b', body: 'segredo da Marina na outra empresa' }),
       thread: await record(A, 'whatsapp', { recordType: 'inbox_thread', customer: 'Marina Alves', contactName: 'Marina Alves', contactWaId: '5511988776655', provider: 'meta_whatsapp', messages: [{ id: 'wamid.marina.2', body: 'segredo da Marina' }] }),
       task: await record(A, 'tasks', { type: 'sofia_human_handoff', title: 'Atender Marina Alves', contactName: 'Marina Alves', contactWaId: '5511988776655', messageId: 'wamid.marina.3', customerSummary: 'segredo da Marina' }),
@@ -196,14 +195,13 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     await admin.end();
   });
 
-  /** O que sobrou da pessoa, fora o chat do site em que alguém digitou o número dela (em dúvida, fica e é avisado). */
-  const leftOver = (rows: string[]) => rows.filter((row) => TRACES.test(row) && !row.includes(ids.chat) && !row.includes('visitante-1'));
+  /** O que sobrou da pessoa. */
+  const leftOver = (rows: string[]) => rows.filter((row) => TRACES.test(row));
 
   it('o pedido do titular não deixa mensagem, nome, telefone, arquivo nem memória; a contagem do atendimento continua', async () => {
     expect(await stored(A)).toMatch(TRACES);
     const result = await anonymize(A, ids.marina);
-    const text = (await stored(A)).split('\n');
-    expect(leftOver(text)).toEqual([]);
+    expect(leftOver((await stored(A)).split('\n'))).toEqual([]);
     expect(index.all().split('\n').sort()).toEqual(['memoria da outra empresa', 'memoria rosa']);
     expect(removed).toEqual([ids.file]);
     expect((await admin.query('SELECT status, reason_code FROM public.inbox_channel_outbox WHERE tenant_id = $1 AND message_id IN (SELECT id FROM public.inbox_messages WHERE conversation_id = $2)', [tenantId, ids.conversation])).rows)
@@ -211,20 +209,19 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect((await admin.query('SELECT status, customer_name FROM public.inbox_conversations WHERE id = $1', [ids.conversation])).rows).toEqual([{ status: 'resolved', customer_name: 'Titular anonimizado' }]);
     expect((await admin.query('SELECT count(*)::int AS n FROM public.inbox_messages WHERE conversation_id = $1', [ids.conversation])).rows).toEqual([{ n: 3 }]);
     expect((await admin.query('SELECT total_tokens FROM public.sofia_conversation_log WHERE tenant_id::text = $1', [tenantId])).rows).toEqual([{ total_tokens: 77 }]);
-    // O chat do site em que alguém digitou o número: em dúvida, fica e é avisado.
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 3, doubtful: 1 }]);
-    expect(result.request.response).toContain('Conversas: 3 apagada(s)');
-    expect(result.request.response).toContain('Outras 1 ficaram como estão');
+    // A caixa de entrada, a conversa da Sofia e a tarefa são a mesma conversa.
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 0 }]);
+    expect(result.request.response).toContain('Conversas: 1 apagada(s), com as mensagens, os arquivos enviados e o que a Sofia guardou delas.');
   });
 
   it('os avisos de entrega que o provedor mandou saem com as mensagens da pessoa, da caixa e da Sofia; os das outras conversas ficam', async () => {
-    const messages = ['wamid.marina.1', 'wamid.marina.2', 'wamid.rosa.1', 'chat.1'];
+    const messages = ['wamid.marina.1', 'wamid.marina.2', 'wamid.rosa.1'];
     for (const message of messages) {
       await admin.query("INSERT INTO public.inbox_channel_delivery_events (tenant_id, company_id, channel, provider_message_id, status, occurred_at) VALUES ($1, $2, 'meta_whatsapp', $3, 'delivered', now())", [tenantId, A.companyId, message]);
     }
     await anonymize(A, ids.marina);
     const { rows } = await admin.query('SELECT provider_message_id AS id FROM public.inbox_channel_delivery_events WHERE tenant_id = $1 ORDER BY 1', [tenantId]);
-    expect(rows).toEqual([{ id: 'chat.1' }, { id: 'wamid.rosa.1' }]);
+    expect(rows).toEqual([{ id: 'wamid.rosa.1' }]);
   });
 
   it('linha da Sofia sem empresa em uso por outra conexão não segura o pedido do titular', async () => {
@@ -234,7 +231,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     try {
       await other.query('BEGIN');
       expect((await other.query('SELECT id FROM public.sofia_human_queue WHERE tenant_id::text = $1 AND company_id IS NULL FOR UPDATE', [tenantId])).rows).toHaveLength(1);
-      await expect(anonymize(A, ids.marina)).resolves.toMatchObject({ request: { status: 'concluido' } });
+      await expect(anonymize(A, ids.marina)).resolves.toMatchObject({ request: { status: 'em_andamento', pendingDoubts: 1 } });
     } finally {
       await other.query('ROLLBACK');
       await other.end();
@@ -249,10 +246,12 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = $1', [ids.rosaThread])).rows).toEqual([{ deleted_at: null }]);
   });
 
-  it('número que também é de outro cadastro: nenhuma conversa é apagada e a resposta avisa', async () => {
+  it('número que também é de outro cadastro: nenhuma conversa é apagada e o pedido espera a decisão', async () => {
     await party(A, 'Irmão da casa', '11 8877-6655');
     const result = await anonymize(A, ids.marina);
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 0, doubtful: 4 }]);
+    // A conversa e, à parte, as linhas da Sofia com o número e sem mensagem dela.
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 0, doubtful: 2 }]);
+    expect(result.request).toMatchObject({ status: 'em_andamento', pendingDoubts: 2, response: null });
     expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1 AND direction = $2', [ids.conversation, 'inbound'])).rows).toEqual([{ body: 'segredo da Marina' }]);
   });
 
@@ -277,11 +276,11 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     const closed = await service.get(A, result.request.id);
     expect(closed).toMatchObject({ status: 'concluido' });
     expect(closed?.erasePending).toBeUndefined();
-    expect(closed?.response).toContain('Conversas: 3 apagada(s)');
+    expect(closed?.response).toContain('Conversas: 1 apagada(s)');
     // Concluída, a tarefa não guarda identificador de mensagem, cliente nem arquivo.
     await actAs(A);
-    expect((await admin.query('SELECT status, message_ids, customer_id, file_ids FROM public.privacy_erase_jobs WHERE tenant_id = $1', [tenantId])).rows)
-      .toEqual([{ status: 'concluido', message_ids: [], customer_id: null, file_ids: [] }]);
+    expect((await admin.query('SELECT status, message_ids, customer_id, file_ids, conversation_ids, record_ids FROM public.privacy_erase_jobs WHERE tenant_id = $1', [tenantId])).rows)
+      .toEqual([{ status: 'concluido', message_ids: [], customer_id: null, file_ids: [], conversation_ids: [], record_ids: [] }]);
   });
 
   it('o segundo arquivo falha: o que já saiu não volta nem se repete, e a tentativa seguinte retoma do ponto em que parou', async () => {
@@ -304,7 +303,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     const result = await anonymize(A, ids.marina);
     expect((await admin.query('SELECT contact_name, message_text FROM public.sofia_human_queue WHERE message_id = $1', [loose])).rows).toEqual([{ contact_name: 'Marina de outra empresa', message_text: 'recado' }]);
     expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = ANY ($1::uuid[])', [declared])).rows).toEqual([{ deleted_at: null }, { deleted_at: null }]);
-    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 3, doubtful: 4 }]);
+    expect(result.linked).toEqual([{ resource: 'conversations', anonymized: 1, doubtful: 3 }]);
   });
 
   it('o arquivo apagado perde também o nome, inclusive o que já tinha sido excluído antes', async () => {
@@ -326,6 +325,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
       Object.assign(app, { assets: before });
     }
   });
+
   it('esquecer: uma conversa só leva aquela; o cliente leva todas as dele e o cadastro continua', async () => {
     const forget = sofiaForgetExecutor(app);
     await forget({ ...A, scope: 'conversation', conversationId: ids.thread });

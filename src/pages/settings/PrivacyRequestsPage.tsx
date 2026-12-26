@@ -20,6 +20,7 @@ import {
   SUBJECT_REQUEST_TYPES,
   TYPE_LABELS,
   isAnonymizingRequest,
+  isEraseRunning,
   isOpenRequest,
   statusLabel,
   type SubjectRequest,
@@ -28,6 +29,7 @@ import {
 } from "@/features/privacy/api";
 import { CloseRequestDialog, type CloseOutcome } from "@/features/privacy/CloseRequestDialog";
 import { DueStatus } from "@/features/privacy/DueStatus";
+import { EraseDoubts } from "@/features/privacy/EraseDoubts";
 import { useSubjectRequests } from "@/features/privacy/hooks";
 import { LegalHoldNotice } from "@/features/privacy/LegalHoldNotice";
 import { SubjectRequestForm } from "@/features/privacy/SubjectRequestForm";
@@ -46,7 +48,7 @@ const columnsFor = (zone: InstantZone): DataTableColumn<SubjectRequest>[] => [
   { id: "situacao", header: "Situação", cell: (row) => statusLabel(row) },
 ];
 
-function Detail({ request, canApprove, onClose, onResumed }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void; onResumed: () => void }) {
+function Detail({ request, canApprove, onClose, onResumed, onChanged }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void; onResumed: () => void; onChanged: (request: SubjectRequest) => void }) {
   const companyZone = useCompanyZone();
   return (
     <div className="space-y-4 text-sm">
@@ -66,12 +68,13 @@ function Detail({ request, canApprove, onClose, onResumed }: { request: SubjectR
         <p className="rounded-md border border-warning/50 bg-warning/10 p-3 text-foreground">
           {ERASE_PENDING_TEXT} Para tentar agora, abra o cadastro da pessoa e use a aba Privacidade.
         </p>
-      ) : isAnonymizingRequest(request) ? (
+      ) : isAnonymizingRequest(request) && !request.pendingDoubts ? (
         <p className="rounded-md border border-border bg-muted p-3 text-foreground">
           Para anonimizar, abra o cadastro da pessoa (Clientes ou Fornecedores) e use a aba Privacidade: lá aparece o que será apagado e o que a lei manda guardar.
         </p>
       ) : null}
-      {canApprove && isOpenRequest(request) && !request.erasePending ? (
+      {request.legalHold ? null : <EraseDoubts request={request} canApprove={canApprove} onChanged={onChanged} />}
+      {canApprove && isOpenRequest(request) && !isEraseRunning(request) ? (
         <div className="flex flex-wrap gap-2">
           {request.legalHold ? null : <Button type="button" size="sm" aria-label={`Concluir ${request.protocol}`} onClick={() => onClose("complete")}>Concluir</Button>}
           <Button type="button" size="sm" variant="outline" aria-label={`Recusar ${request.protocol}`} onClick={() => onClose("refuse")}>Recusar</Button>
@@ -106,7 +109,7 @@ export function PrivacyRequestsPage() {
   const [closing, setClosing] = useState<{ request: SubjectRequest; outcome: CloseOutcome } | null>(null);
   const [registering, setRegistering] = useState(false);
 
-  // SEG-13: a contagem dos apagamentos pela metade é a do servidor, não a da página; o aviso aparece em qualquer filtro.
+  // SEG-13: a contagem dos apagamentos que não terminaram (falha ou item em dúvida) é a do servidor, não a da página; o aviso aparece em qualquer filtro.
   const running = useSubjectRequests({ erasePending: true, page: 1, pageSize: 1 }, canView);
   const incomplete = running.data?.total ?? 0;
   const query = useSubjectRequests({
@@ -155,7 +158,7 @@ export function PrivacyRequestsPage() {
         ) : incomplete > 0 ? (
           <div role="note" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
             <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
-            <span>{incomplete === 1 ? "1 apagamento está incompleto" : `${incomplete} apagamentos estão incompletos`}. O sistema tenta de novo sozinho.</span>
+            <span>{incomplete === 1 ? "1 apagamento está incompleto" : `${incomplete} apagamentos estão incompletos`}. O que falhou o sistema tenta de novo sozinho; o que está em dúvida espera a sua decisão.</span>
             {incompleteOnly ? null : <Button type="button" size="sm" variant="outline" onClick={showIncomplete}>Ver os incompletos</Button>}
           </div>
         ) : null}
@@ -248,7 +251,7 @@ export function PrivacyRequestsPage() {
 
       <SidePanel open={selected !== null} onOpenChange={(next) => { if (!next) setSelected(null); }} title={selected ? `Pedido ${selected.protocol}` : "Pedido"}>
         {selected ? (
-          <Detail request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} onResumed={() => setSelected(null)} />
+          <Detail request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} onResumed={() => setSelected(null)} onChanged={setSelected} />
         ) : null}
       </SidePanel>
 

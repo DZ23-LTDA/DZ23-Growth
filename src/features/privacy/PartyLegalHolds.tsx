@@ -31,7 +31,8 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
   const [reason, setReason] = useState<LegalHoldReason>("processo_judicial");
   const [reference, setReference] = useState("");
   const [phones, setPhones] = useState("");
-  const items = holds.data ?? [];
+  const items = holds.data?.items ?? [];
+  const unreadable = holds.data?.unreadablePhones ?? [];
 
   const add = () => {
     if (open.isPending) return;
@@ -53,6 +54,11 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
     <section className="space-y-2" aria-labelledby={titleId}>
       <h3 id={titleId} className="text-sm font-semibold text-foreground">Processos ligados a esta pessoa</h3>
       <p className="text-sm text-muted-foreground">Registre aqui processo na Justiça, fiscalização ou parcelamento que envolva os dados dela. Enquanto estiver aberto, nada é apagado.</p>
+      {unreadable.length > 0 ? (
+        <p role="note" className="break-words rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
+          Não dá para ler {unreadable.length === 1 ? "este telefone" : "estes telefones"} do cadastro: {unreadable.join("; ")}. Corrija na ficha, com DDD: sem isso, as conversas desse número não são encontradas nem ficam guardadas por um processo.
+        </p>
+      ) : null}
       {holds.isPending ? <ScreenState kind="loading" title="Carregando os processos…" /> : holds.isError ? (
         <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar os processos" description="Confira a internet e tente de novo." action={{ label: "Tentar de novo", onClick: () => void holds.refetch() }} />
       ) : items.length === 0 ? <p className="text-sm text-muted-foreground">Nenhum processo registrado.</p> : (
@@ -89,9 +95,9 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
             <Input value={reference} maxLength={200} autoComplete="off" onChange={(event) => setReference(event.target.value)} />
           </Field>
           <Field className="sm:col-span-2" label="Telefones antigos (opcional)" id={phonesId}>
-            <Input value={phones} maxLength={400} autoComplete="off" aria-describedby={`-hint`} onChange={(event) => setPhones(event.target.value)} />
+            <Input value={phones} maxLength={400} autoComplete="off" aria-describedby={`${phonesId}-ajuda`} onChange={(event) => setPhones(event.target.value)} />
           </Field>
-          <p id={`-hint`} className="text-sm text-muted-foreground sm:col-span-2">As conversas dos telefones do cadastro já ficam guardadas. Se a pessoa usou outro número antes, escreva aqui com DDD, separados por vírgula; sem isso, as conversas dele podem ser apagadas.</p>
+          <p id={`${phonesId}-ajuda`} className="text-sm text-muted-foreground sm:col-span-2">As conversas dos telefones do cadastro já ficam guardadas. Se a pessoa usou outro número antes, escreva aqui com DDD, separados por vírgula; sem isso, as conversas dele podem ser apagadas.</p>
           <div className="flex flex-wrap gap-2 sm:col-span-2">
             <Button type="submit" size="sm" disabled={open.isPending}>{open.isPending ? "Registrando…" : "Registrar"}</Button>
             <Button type="button" size="sm" variant="outline" disabled={open.isPending} onClick={() => setAdding(false)}>Cancelar</Button>

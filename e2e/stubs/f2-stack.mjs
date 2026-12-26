@@ -121,6 +121,9 @@ async function seedCompanies(env, runTag) {
     for (const [index, company] of companies.entries()) {
       const tenant = await provisioning.findTenantBySlug(company.tenantSlug);
       const companyRow = await provisioning.findCompanyBySlug(tenant.id, company.companySlug);
+      // As rotinas rodam com o relógio adiantado (até 2028) e só geram para quem está em dia: o seed grava um ano.
+      const subscription = await billing.getActiveSubscription({ tenantId: tenant.id, companyId: companyRow.id });
+      await billing.saveSubscription({ ...subscription, currentPeriodEnd: new Date(Date.now() + 1_095 * 24 * 60 * 60 * 1_000).toISOString() });
       out[company.key] = {
         name: company.name,
         tenantId: tenant.id,

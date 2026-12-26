@@ -262,9 +262,9 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
     const person = await party(A, 'Otto SINTETICO', '(11) 93333-0041');
     await admin.query("INSERT INTO public.party_contacts (tenant_id, company_id, party_id, name, phone, created_by, updated_by) VALUES ($1, $2, $3, 'Recado', '(11) 93333-0042', 'dona', 'dona')", [A.tenantId, A.companyId, person]);
     const hold = await lawsuit(A, { partyId: person });
-    expect(await phonesKept(hold)).toEqual(['11933330041', '11933330042']);
+    expect(await phonesKept(hold)).toEqual(['5511933330041', '5511933330042']);
     await admin.query("UPDATE public.parties SET mobile = '(11) 93333-0043', phone = NULL WHERE id = $1", [person]);
-    expect(await phonesKept(hold)).toEqual(['11933330041', '11933330042', '11933330043']);
+    expect(await phonesKept(hold)).toEqual(['5511933330041', '5511933330042', '5511933330043']);
     await endLawsuit(hold);
     expect((await admin.query('SELECT 1 FROM public.privacy_legal_hold_links WHERE hold_id = $1', [hold])).rows).toEqual([]);
     // O aplicativo só lê: gravar ou apagar vínculo por fora é recusado.
@@ -329,7 +329,7 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
     for (const target of [{ partyId: marina }, { source: 'fin_document', sourceId: view.document.id }, { source: 'receivable', sourceId: installment }]) {
       const hold = await lawsuit(A, target);
       // Processo pelo documento também guarda os telefones da pessoa dele.
-      expect(await phonesKept(hold), JSON.stringify(target)).toEqual(['11988776655']);
+      expect(await phonesKept(hold), JSON.stringify(target)).toEqual(['5511988776655']);
       await expect(titles.deleteAttachment(context, view.document.id, file.id), JSON.stringify(target)).rejects.toMatchObject(HELD);
       await endLawsuit(hold);
     }

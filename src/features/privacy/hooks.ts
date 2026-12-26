@@ -7,13 +7,16 @@ import { usePartiesCompanyId } from "@/features/parties/hooks";
 import {
   anonymizeParty,
   completeSubjectRequest,
+  decideEraseDoubt,
   decideLegalHold,
+  listEraseDoubts,
   listLegalHolds,
   listSubjectRequests,
   openLegalHold,
   openSubjectRequest,
   releaseLegalHold,
   refuseSubjectRequest,
+  type EraseDoubtDecision,
   type LegalHoldReason,
   type OpenSubjectRequestInput,
   type SubjectRequestListParams,
@@ -78,6 +81,13 @@ function useResuming<Input, Output>(mutationFn: (input: Input) => Promise<Output
 
 export const useReleaseLegalHold = () => useResuming((id: string) => releaseLegalHold(id));
 export const useDecideLegalHold = () => useResuming((input: { requestId: string; reason: string; holdIds: readonly string[] }) => decideLegalHold(input.requestId, input.reason, input.holdIds));
+
+export function useEraseDoubts(requestId: string, enabled: boolean) {
+  const companyId = usePartiesCompanyId();
+  return useQuery({ queryKey: privacyKeys.doubts(companyId, requestId), queryFn: () => listEraseDoubts(requestId), enabled });
+}
+
+export const useDecideEraseDoubt = () => useResuming((input: { requestId: string; doubtId: string; decision: EraseDoubtDecision; phone?: string }) => decideEraseDoubt(input));
 
 /** Depois de anonimizar, tudo da pessoa (ficha, resumo, listas, busca) e a fila são relidos. */
 export function useAnonymizeParty() {

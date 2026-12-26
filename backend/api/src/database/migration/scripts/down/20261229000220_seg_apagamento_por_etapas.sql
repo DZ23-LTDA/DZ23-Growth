@@ -2,7 +2,8 @@
 -- scripts/, sem subpastas); rode à mão, numa transação, como dz23_migrator:
 --   BEGIN; \i down/20261229000220_seg_apagamento_por_etapas.sql  COMMIT;
 -- Depois apague a linha 20261229000220_seg_apagamento_por_etapas.sql de schema_migrations e volte o código de
--- privacy/subject-requests/. Recusa se houver apagamento incompleto: ele é a única lista do que ainda falta apagar.
+-- privacy/subject-requests/. Recusa se houver apagamento incompleto ou dúvida sem decisão: é a única lista do
+-- que ainda falta apagar.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
@@ -20,13 +21,16 @@ BEGIN
       USING HINT = 'Rode numa transação explícita: BEGIN;  depois  \i down/20261229000220_seg_apagamento_por_etapas.sql  depois  COMMIT;';
   END IF;
   -- A trava precisa ver as linhas de todas as empresas.
-  LOCK TABLE public.privacy_erase_jobs IN ACCESS EXCLUSIVE MODE;
+  LOCK TABLE public.privacy_erase_jobs, public.privacy_erase_doubts IN ACCESS EXCLUSIVE MODE;
+  ALTER TABLE public.privacy_erase_doubts NO FORCE ROW LEVEL SECURITY;
   ALTER TABLE public.privacy_erase_jobs NO FORCE ROW LEVEL SECURITY;
   PERFORM pg_catalog.set_config('row_security', 'off', true);
-  IF EXISTS (SELECT 1 FROM public.privacy_erase_jobs WHERE status = 'incompleto') THEN
-    RAISE EXCEPTION 'DZ23_SEG_APAGAMENTO_DOWN_COM_PENDENCIA' USING HINT = 'Espere a rotina concluir os apagamentos incompletos.';
+  IF EXISTS (SELECT 1 FROM public.privacy_erase_jobs WHERE status = 'incompleto') OR EXISTS (SELECT 1 FROM public.privacy_erase_doubts WHERE decision IS NULL) THEN
+    RAISE EXCEPTION 'DZ23_SEG_APAGAMENTO_DOWN_COM_PENDENCIA' USING HINT = 'Decida as dúvidas dos pedidos e espere a rotina concluir os apagamentos incompletos.';
   END IF;
   SET LOCAL row_security TO DEFAULT;
+  DROP INDEX public.inbox_messages_provider_message_idx;
+  DROP TABLE public.privacy_erase_doubts;
   DROP TABLE public.privacy_erase_jobs;
 END
 $segerase_down$;

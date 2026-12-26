@@ -43,7 +43,7 @@ export const F6_PORTS = Object.freeze({
 /** Pasta da execução (fora do repositório): só o certificado TLS dos stubs e os certificados A1 SINTÉTICOS. */
 export const F6_RUN_DIR = join(tmpdir(), 'dz23-f6-j2-execucao');
 /** Identidades fiscais (CNPJ + chave do emissor) registradas no simulador ao subir; cada empresa nova pega a próxima. */
-const FISCAL_POOL_SIZE = 90;
+const FISCAL_POOL_SIZE = 180; // a rodada completa passa nas duas larguras com a mesma pilha
 /** Relógio fixo do plano da F6 (seção 5). */
 export const F6_NOW = '2026-12-21T11:00:00.000Z';
 

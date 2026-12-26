@@ -4,7 +4,7 @@
  */
 export const ERASE_PATHS = [
   'titular-dono', 'titular-ligada', 'cliente-dono', 'cliente-ligada', 'conversa-caixa', 'conversa-registro', 'api-excluir-conversa', 'api-editar-conversa',
-  'api-excluir-arquivo', 'memoria-item', 'memoria-modulo', 'memoria-empresa', 'memoria-inquilino', 'rotina-esquecer', 'rotina-titular',
+  'api-excluir-arquivo', 'memoria-item', 'memoria-modulo', 'memoria-empresa', 'memoria-inquilino', 'rotina-esquecer', 'rotina-titular', 'duvida-apagar',
 ] as const;
 
 export type ErasePath = typeof ERASE_PATHS[number];

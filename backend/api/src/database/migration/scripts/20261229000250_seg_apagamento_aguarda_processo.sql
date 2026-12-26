@@ -11,6 +11,9 @@
 -- são os gatilhos (cadastro, contatos e processo); encerrado o processo ou anonimizada a pessoa, os telefones somem daqui.
 -- Registrar processo espera quem está conferindo processos para apagar (trava por empresa) e quem confere depois já o vê.
 --
+-- dz23_private.phone_keys: os números de um texto (ramal, dois no campo, com ou sem país, DDD, 0 e nono dígito), a mesma leitura do servidor
+-- (backend/shared/src/phone-numbers.ts), com a mesma tabela de casos. O que não dá para ler fica com "?" na frente: aparece como dúvida.
+--
 -- RLS: ENABLE + FORCE, só a empresa da sessão. dz23_app sem DELETE e sem trocar o pedido nem a pessoa; dos vínculos, só leitura.
 -- Dados: preenche os vínculos dos processos já abertos com o cadastro de hoje; nenhuma linha existente muda. Reversão manual: scripts/down/20261229000250_seg_apagamento_aguarda_processo.sql.
 
@@ -113,9 +116,9 @@ CREATE TABLE public.privacy_legal_hold_links (
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL,
     CONSTRAINT privacy_legal_hold_links_pkey PRIMARY KEY (tenant_id, company_id, hold_id, kind, value),
     CONSTRAINT privacy_legal_hold_links_hold_fkey FOREIGN KEY (hold_id) REFERENCES public.privacy_legal_holds(id) ON DELETE CASCADE,
-    CONSTRAINT privacy_legal_hold_links_value_check CHECK ((kind = 'party' AND value ~ '^[0-9a-f-]{36}$') OR (kind = 'phone' AND value ~ '^[0-9]{8,40}$'))
+    CONSTRAINT privacy_legal_hold_links_value_check CHECK ((kind = 'party' AND value ~ '^[0-9a-f-]{36}$') OR (kind = 'phone' AND value ~ '^([?][0-9]{1,40}|[0-9]{8,40})$'))
 );
-COMMENT ON TABLE public.privacy_legal_hold_links IS 'SEG-13 (R-SEG-19): a pessoa e os telefones que cada processo aberto alcança (telefone só com dígitos).';
+COMMENT ON TABLE public.privacy_legal_hold_links IS 'SEG-13 (R-SEG-19): a pessoa e os telefones que cada processo aberto alcança (telefone como dz23_private.phone_keys o lê).';
 CREATE INDEX privacy_legal_hold_links_value_idx ON public.privacy_legal_hold_links USING btree (tenant_id, company_id, kind, value);
 
 ALTER TABLE public.privacy_legal_hold_links ENABLE ROW LEVEL SECURITY;
@@ -125,6 +128,85 @@ CREATE POLICY privacy_legal_hold_links_migrator ON public.privacy_legal_hold_lin
 REVOKE ALL ON TABLE public.privacy_legal_hold_links FROM PUBLIC;
 REVOKE ALL ON TABLE public.privacy_legal_hold_links FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
 GRANT SELECT ON TABLE public.privacy_legal_hold_links TO dz23_app;
+
+-- Um número só de dígitos: completo (55 + DDD + número, com o nono dígito do celular, ou de outro país) ou, com p_local, sem o DDD.
+CREATE FUNCTION dz23_private.phone_key(p_digits text, p_plus boolean, p_local boolean) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE
+    SET search_path TO 'pg_catalog'
+    AS $phone_key$
+DECLARE
+  v_number text := p_digits;
+  v_found text[];
+BEGIN
+  IF p_local THEN
+    IF p_plus OR v_number !~ '^(9[0-9]{8}|[2-9][0-9]{7})$' THEN RETURN NULL; END IF;
+    RETURN CASE WHEN v_number ~ '^[6-9][0-9]{7}$' THEN '9' || v_number ELSE v_number END;
+  END IF;
+  IF p_plus OR v_number LIKE '00%' THEN
+    v_number := regexp_replace(v_number, '^00', '');
+    IF v_number NOT LIKE '55%' THEN RETURN CASE WHEN v_number ~ '^[1-9][0-9]{9,14}$' THEN v_number END; END IF;
+    v_number := regexp_replace(substr(v_number, 3), '^0', '');
+  ELSIF v_number LIKE '0%' THEN
+    -- 0 + DDD ou 0 + operadora (dois dígitos) + DDD.
+    v_number := substr(v_number, CASE WHEN length(v_number) > 12 THEN 4 ELSE 2 END);
+  ELSIF length(v_number) > 11 THEN
+    IF v_number NOT LIKE '55%' THEN RETURN NULL; END IF;
+    v_number := regexp_replace(substr(v_number, 3), '^0', '');
+  END IF;
+  v_found := regexp_match(v_number, '^([1-9][1-9])(9[0-9]{8}|[2-9][0-9]{7})$');
+  IF v_found IS NULL THEN RETURN NULL; END IF;
+  RETURN '55' || v_found[1] || CASE WHEN v_found[2] ~ '^[6-9][0-9]{7}$' THEN '9' ELSE '' END || v_found[2];
+END;
+$phone_key$;
+
+CREATE FUNCTION dz23_private.phone_keys(p_text text) RETURNS text[]
+    LANGUAGE plpgsql IMMUTABLE
+    SET search_path TO 'pg_catalog'
+    AS $phone_keys$
+DECLARE
+  v_text text;
+  v_part text;
+  v_plus boolean;
+  v_groups text[];
+  v_start integer;
+  v_end integer;
+  v_key text;
+  v_keys text[] := '{}';
+  v_left text := '';
+BEGIN
+  IF p_text IS NULL THEN RETURN '{}'; END IF;
+  v_text := regexp_replace(lower(normalize(p_text, NFKC)), '[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]', '', 'g');
+  v_text := regexp_replace(regexp_replace(v_text, '\s', ' ', 'g'), '(^|[^a-z])(ramais|ramal|ram|rml|ext|r|x|#)[ .:]*[0-9]{1,6}(?![0-9])', '\1;', 'g');
+  v_text := replace(regexp_replace(v_text, '[^0-9 +().\u2010-\u2015\u2212-]+', ';', 'g'), '+', ';+');
+  FOREACH v_part IN ARRAY string_to_array(v_text, ';') LOOP
+    v_plus := v_part LIKE '+%';
+    v_groups := ARRAY(SELECT m.digits[1] FROM regexp_matches(v_part, '[0-9]+', 'g') AS m(digits));
+    v_start := 1;
+    WHILE v_start <= cardinality(v_groups) LOOP
+      v_key := NULL;
+      FOR v_try IN 0..1 LOOP
+        v_end := cardinality(v_groups);
+        WHILE v_key IS NULL AND v_end >= v_start LOOP
+          v_key := dz23_private.phone_key(array_to_string(v_groups[v_start:v_end], ''), v_plus AND v_start = 1, v_try = 1);
+          v_end := v_end - 1;
+        END LOOP;
+        EXIT WHEN v_key IS NOT NULL;
+      END LOOP;
+      IF v_key IS NULL THEN
+        v_left := v_left || v_groups[v_start];
+        v_start := v_start + 1;
+      ELSE
+        v_keys := v_keys || v_key;
+        v_start := v_end + 2;
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF length(v_left) > 2 OR (cardinality(v_keys) = 0 AND v_left <> '') THEN
+    v_keys := v_keys || ('?' || substr(v_left, 1, 40));
+  END IF;
+  RETURN ARRAY(SELECT item FROM (SELECT DISTINCT item FROM unnest(v_keys) AS item) AS unique_keys ORDER BY item COLLATE "C");
+END;
+$phone_keys$;
 
 -- De quem é o processo: a pessoa citada nele ou a do documento citado.
 CREATE FUNCTION dz23_private.privacy_legal_hold_parties(p_tenant text, p_company text, p_party uuid, p_source text, p_source_id text) RETURNS SETOF uuid
@@ -155,7 +237,7 @@ CREATE FUNCTION dz23_private.privacy_legal_hold_remember(p_hold uuid) RETURNS vo
      CROSS JOIN LATERAL dz23_private.privacy_legal_hold_parties(h.tenant_id, h.company_id, h.party_id, h.source, h.source_id) AS found(party_id)
      WHERE h.id = p_hold AND h.released_at IS NULL
   ), phones AS (
-    SELECT r.tenant_id, r.company_id, r.hold_id, pg_catalog.regexp_replace(v.phone, '[^0-9]', '', 'g') AS value
+    SELECT r.tenant_id, r.company_id, r.hold_id, pg_catalog.unnest(dz23_private.phone_keys(v.phone)) AS value
       FROM reached AS r JOIN public.parties AS p ON p.tenant_id = r.tenant_id AND p.company_id = r.company_id AND p.id = r.party_id AND p.anonymized_at IS NULL
      CROSS JOIN LATERAL (SELECT p.phone UNION ALL SELECT p.mobile
         UNION ALL SELECT t.phone FROM public.party_contacts AS t WHERE t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id) AS v(phone)
@@ -163,7 +245,7 @@ CREATE FUNCTION dz23_private.privacy_legal_hold_remember(p_hold uuid) RETURNS vo
   INSERT INTO public.privacy_legal_hold_links (tenant_id, company_id, hold_id, kind, value)
   SELECT r.tenant_id, r.company_id, r.hold_id, 'party', r.party_id::text FROM reached AS r
   UNION
-  SELECT f.tenant_id, f.company_id, f.hold_id, 'phone', f.value FROM phones AS f WHERE f.value ~ '^[0-9]{8,40}$'
+  SELECT f.tenant_id, f.company_id, f.hold_id, 'phone', f.value FROM phones AS f
   ON CONFLICT DO NOTHING
 $remember$;
 
@@ -224,10 +306,9 @@ BEGIN
     RETURN NULL;
   END IF;
   INSERT INTO public.privacy_legal_hold_links (tenant_id, company_id, hold_id, kind, value)
-  SELECT DISTINCT v_tenant, v_company, hold.id, 'phone', digits.value
+  SELECT DISTINCT v_tenant, v_company, hold.id, 'phone', found.value
     FROM pg_catalog.unnest(v_holds) AS hold(id)
-   CROSS JOIN (SELECT pg_catalog.regexp_replace(item.phone, '[^0-9]', '', 'g') AS value FROM pg_catalog.unnest(v_phones) AS item(phone)) AS digits
-   WHERE digits.value ~ '^[0-9]{8,40}$'
+   CROSS JOIN (SELECT pg_catalog.unnest(dz23_private.phone_keys(item.phone)) AS value FROM pg_catalog.unnest(v_phones) AS item(phone)) AS found
   ON CONFLICT DO NOTHING;
   RETURN NULL;
 END;
@@ -239,10 +320,10 @@ CREATE FUNCTION dz23_private.privacy_legal_hold_add_phones(p_hold uuid, p_phones
     SET search_path TO 'pg_catalog'
     AS $add_phones$
   INSERT INTO public.privacy_legal_hold_links (tenant_id, company_id, hold_id, kind, value)
-  SELECT DISTINCT h.tenant_id, h.company_id, h.id, 'phone', digits.value
+  SELECT DISTINCT h.tenant_id, h.company_id, h.id, 'phone', found.value
     FROM public.privacy_legal_holds AS h
-   CROSS JOIN (SELECT pg_catalog.regexp_replace(item.phone, '[^0-9]', '', 'g') AS value FROM pg_catalog.unnest(p_phones) AS item(phone)) AS digits
-   WHERE h.id = p_hold AND h.released_at IS NULL AND digits.value ~ '^[0-9]{8,40}$'
+   CROSS JOIN (SELECT pg_catalog.unnest(dz23_private.phone_keys(item.phone)) AS value FROM pg_catalog.unnest(p_phones) AS item(phone)) AS found
+   WHERE h.id = p_hold AND h.released_at IS NULL
      AND h.tenant_id = pg_catalog.current_setting('dz23.tenant_id', true) AND h.company_id = pg_catalog.current_setting('dz23.company_id', true)
   ON CONFLICT DO NOTHING
 $add_phones$;
@@ -251,7 +332,7 @@ DO $segproc_owner$
 DECLARE
   v_function text;
 BEGIN
-  FOREACH v_function IN ARRAY ARRAY['privacy_legal_hold_parties(text, text, uuid, text, text)', 'privacy_legal_hold_remember(uuid)', 'privacy_legal_hold_links_of_hold()', 'privacy_legal_hold_links_of_party()', 'privacy_legal_hold_add_phones(uuid, text[])'] LOOP
+  FOREACH v_function IN ARRAY ARRAY['phone_key(text, boolean, boolean)', 'phone_keys(text)', 'privacy_legal_hold_parties(text, text, uuid, text, text)', 'privacy_legal_hold_remember(uuid)', 'privacy_legal_hold_links_of_hold()', 'privacy_legal_hold_links_of_party()', 'privacy_legal_hold_add_phones(uuid, text[])'] LOOP
     EXECUTE 'ALTER FUNCTION dz23_private.' || v_function || ' OWNER TO dz23_migrator';
     EXECUTE 'REVOKE ALL ON FUNCTION dz23_private.' || v_function || ' FROM PUBLIC';
   END LOOP;
@@ -297,10 +378,10 @@ BEGIN
        SELECT 1 FROM public.parties AS p
         CROSS JOIN LATERAL (SELECT p.phone UNION ALL SELECT p.mobile
           UNION ALL SELECT t.phone FROM public.party_contacts AS t WHERE t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id) AS v(phone)
+        CROSS JOIN LATERAL pg_catalog.unnest(dz23_private.phone_keys(v.phone)) AS found_phone(value)
         WHERE p.tenant_id = h.tenant_id AND p.company_id = h.company_id AND p.id = found.party_id AND p.anonymized_at IS NULL
-          AND pg_catalog.regexp_replace(v.phone, '[^0-9]', '', 'g') ~ '^[0-9]{8,40}$'
           AND NOT EXISTS (SELECT 1 FROM public.privacy_legal_hold_links AS l
-                           WHERE l.hold_id = h.id AND l.kind = 'phone' AND l.value = pg_catalog.regexp_replace(v.phone, '[^0-9]', '', 'g'))));
+                           WHERE l.hold_id = h.id AND l.kind = 'phone' AND l.value = found_phone.value)));
   IF v_missing > 0 THEN
     RAISE EXCEPTION 'DZ23_SEG_PROCESSO_LINKS_BACKFILL_MISSING:%', v_missing;
   END IF;
@@ -370,6 +451,8 @@ BEGIN
   END IF;
   FOREACH runtime_role IN ARRAY ARRAY['public', 'dz23_app', 'dz23_scheduler', 'dz23_rotation_verifier', 'dz23_omnichannel_worker'] LOOP
     IF pg_catalog.has_function_privilege(runtime_role, 'dz23_private.privacy_erase_suspension_guard()', 'EXECUTE')
+       OR pg_catalog.has_function_privilege(runtime_role, 'dz23_private.phone_key(text, boolean, boolean)', 'EXECUTE')
+       OR pg_catalog.has_function_privilege(runtime_role, 'dz23_private.phone_keys(text)', 'EXECUTE')
        OR pg_catalog.has_function_privilege(runtime_role, 'dz23_private.privacy_legal_hold_parties(text, text, uuid, text, text)', 'EXECUTE')
        OR pg_catalog.has_function_privilege(runtime_role, 'dz23_private.privacy_legal_hold_remember(uuid)', 'EXECUTE')
        OR pg_catalog.has_function_privilege(runtime_role, 'dz23_private.privacy_legal_hold_links_of_hold()', 'EXECUTE')

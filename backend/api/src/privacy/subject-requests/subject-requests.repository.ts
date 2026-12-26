@@ -100,6 +100,7 @@ type RequestRow = {
   created_at: Date | string;
   updated_at: Date | string;
   erase_pending: boolean;
+  pending_doubts: number | string;
   legal_hold: { since: string; holds: HoldSummary[] } | null;
 };
 
@@ -113,10 +114,13 @@ function toHold(row: HoldRow): LegalHold {
 }
 
 const ERASE_PENDING = `EXISTS (SELECT 1 FROM public.privacy_erase_jobs AS job WHERE job.tenant_id = privacy_subject_requests.tenant_id AND job.company_id = privacy_subject_requests.company_id
-    AND job.request_id = privacy_subject_requests.id AND job.status = 'incompleto')`;
+    AND job.request_id = privacy_subject_requests.id AND job.status = 'incompleto' AND job.last_error_code IS DISTINCT FROM 'DOUBTS_PENDING')`;
+const PENDING_DOUBTS = `(SELECT pg_catalog.count(*) FROM public.privacy_erase_doubts AS doubt WHERE doubt.tenant_id = privacy_subject_requests.tenant_id AND doubt.company_id = privacy_subject_requests.company_id
+    AND doubt.request_id = privacy_subject_requests.id AND doubt.decision IS NULL)`;
 const REQUEST_COLUMNS = sql.raw(`id::text AS id, protocol, party_id::text AS party_id, requester_name, channel, type, status, details,
   opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at,
   ${ERASE_PENDING} AS erase_pending,
+  ${PENDING_DOUBTS} AS pending_doubts,
   (SELECT pg_catalog.jsonb_build_object('since', s.suspended_at, 'holds', waiting.holds) FROM public.privacy_erase_suspensions AS s CROSS JOIN LATERAL (
       SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', h.id, 'reason', h.reason, 'reference', h.reference, 'createdAt', h.created_at) ORDER BY h.created_at, h.id) AS holds
         FROM public.privacy_legal_holds AS h WHERE h.tenant_id = s.tenant_id AND h.company_id = s.company_id AND h.released_at IS NULL
@@ -152,6 +156,7 @@ function toRequest(row: RequestRow): SubjectRequest {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     ...(row.erase_pending ? { erasePending: true as const } : {}),
+    ...(Number(row.pending_doubts) > 0 ? { pendingDoubts: Number(row.pending_doubts) } : {}),
     ...(row.legal_hold ? { legalHold: legalHoldView(row.protocol, iso(row.legal_hold.since), row.legal_hold.holds.map((hold) => ({ ...hold, createdAt: iso(hold.createdAt) }))) } : {}),
   };
 }
@@ -377,7 +382,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       const limit = new Date(now.getTime() + query.dueWithinDays * 86_400_000);
       filters.push(sql`status IN ('aberto', 'em_andamento') AND due_at <= ${limit.toISOString()}::timestamptz`);
     }
-    if (query.erasePending !== undefined) filters.push(sql`(${sql.raw(ERASE_PENDING)}) = ${query.erasePending}`);
+    if (query.erasePending !== undefined) filters.push(sql`(${sql.raw(ERASE_PENDING)} OR ${sql.raw(PENDING_DOUBTS)} > 0) = ${query.erasePending}`);
     const where = sql.join(filters, sql` AND `);
     const offset = (query.page - 1) * query.pageSize;
     return this.database.withTenantScope(scope, async (tx) => {

@@ -45,9 +45,22 @@ nele, mas a Sofia confere o artigo no banco antes de usar: responde com o texto 
 | Motivo da decisão da venda sem internet, sem nome, documento, telefone ou e-mail da pessoa | prova de quem decidiu e por quê |
 | Quem atendeu, quando e o quê fez (trilha) | prova do que a empresa fez; não guarda o texto da mensagem |
 | Código do aviso já recebido do provedor | evita gravar a mesma mensagem de novo; sem texto. Pode conter o número em forma codificada |
-| Conversa em dúvida: número ou conversa que também é de outro cadastro, ou número só digitado no chat do site ou informado por uma integração | pode ser de outra pessoa. A resposta do pedido diz quantas; confira e exclua pela Caixa de entrada |
-| Registro antigo da Sofia sem empresa marcada | pode ser de outra empresa do mesmo grupo; conta como dúvida |
+| O que quem trata os pedidos conferiu e disse que não é da pessoa | é de outra pessoa. A resposta do pedido diz quantos itens foram mantidos |
 | Cópia no aparelho e no provedor de mensagens | fora do sistema: a empresa precisa apagar lá |
+
+### O que pode ser de outra pessoa
+
+Nem sempre dá para saber sozinho se uma conversa é da pessoa que pediu. Fica em dúvida: número ou conversa que também está em outro
+cadastro; número parecido, sem DDD ou com dígitos a mais; número só digitado no chat do site ou informado por uma integração; e registro
+antigo da Sofia sem a empresa marcada.
+
+Nada disso é apagado na hora. O pedido mostra **Falta decidir**, com a lista, em Privacidade > Pedidos de titulares e na ficha da pessoa.
+Quem aprova pedidos de privacidade escolhe em cada item: "É desta pessoa, apagar" ou "Não é, manter". A decisão fica na trilha. O pedido
+só termina quando a lista acaba, e o prazo de 15 dias continua contando.
+
+Telefone do cadastro que não dá para ler também entra na lista: informe o número certo e o sistema procura as conversas dele, ou siga sem
+ele. A resposta ao titular só diz que uma conversa foi apagada depois de conferir que ela saiu da caixa de entrada, do histórico e da
+memória da Sofia.
 
 ### Processo em andamento com o cliente
 
@@ -69,7 +82,9 @@ telefones são apagados. Se o telefone mudou antes do registro, informe o númer
 
 A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato e quem o tem
 guardado num processo. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
-essa conversa conta como dúvida.
+essa conversa entra na lista do que falta decidir: dá para manter, e apagar só depois de encerrado o processo.
+
+Telefone que não dá para ler não guarda conversa nenhuma. A aba Privacidade avisa qual é: corrija na ficha, com DDD.
 
 Também esperam: trocar ou tirar o número, o cliente ou o cadastro ligado a uma conversa; trocar o cliente de uma ordem de serviço; e
 excluir documento da empresa. O documento não diz de quem é, então qualquer processo aberto na empresa o segura.

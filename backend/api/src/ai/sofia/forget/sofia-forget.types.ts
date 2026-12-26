@@ -60,6 +60,8 @@ export type SofiaForgetResult = {
   physicalDeleteExecuted: boolean;
   /** Só no pedido executado: itens da memória e mensagens apagados. */
   erasedItems?: number;
+  /** Conversas e registros que podem ser do cliente, mas ficaram como estão: para decidir um a um, registre o pedido do titular. */
+  doubtfulItems?: number;
   code?: string;
   documentId?: string;
   companyId?: string;
@@ -73,7 +75,7 @@ export type SofiaForgetResult = {
  * SEG-13: apaga de verdade o que o pedido (já autorizado) alcança e devolve quantos itens saíram. Lança se algum lugar não
  * confirmar: o pedido fica como `failed` na trilha e pode ser repetido com a mesma chave.
  */
-export type SofiaForgetExecutor = (input: SofiaForgetRequest) => Promise<{ erasedItems: number }>;
+export type SofiaForgetExecutor = (input: SofiaForgetRequest) => Promise<{ erasedItems: number; doubtfulItems?: number }>;
 
 export type SofiaForgetAuditPayload = {
   tenantId: string;

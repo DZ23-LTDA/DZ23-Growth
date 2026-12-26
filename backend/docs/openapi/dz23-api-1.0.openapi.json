@@ -247470,11 +247470,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -247500,7 +247500,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -247525,11 +247526,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -247555,6 +247556,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",
@@ -247658,7 +247661,7 @@
         "tags": [
           "privacy"
         ],
-        "description": "Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.",
+        "description": "Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.",
         "security": [
           {
             "bearerAuth": []
@@ -248068,11 +248071,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248098,7 +248101,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -248123,11 +248127,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248153,6 +248157,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",
@@ -248467,11 +248473,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248497,7 +248503,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -248522,11 +248529,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248552,6 +248559,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",
@@ -248798,11 +248807,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248828,7 +248837,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -248925,7 +248935,7 @@
           "privacy",
           "parties"
         ],
-        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, os processos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.",
+        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. As conversas saem por etapas: se faltar uma parte, a memória da Sofia ou um arquivo, responde 200 com request.status em_andamento e request.erasePending true: o sistema termina sozinho, e repetir a chamada tenta na hora. Conversa que pode ser da pessoa, mas sem certeza, não é apagada: request.pendingDoubts diz quantas esperam decisão (GET /api/privacy/subject-requests/:id/doubts) e o pedido só é concluído sem nenhuma. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, os processos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.",
         "requestBody": {
           "required": true,
           "content": {
@@ -249138,11 +249148,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249168,7 +249178,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -249193,11 +249204,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249223,6 +249234,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",
@@ -249257,11 +249270,11 @@
             }
           },
           "422": {
-            "description": "O pedido não é de anonimização/eliminação ou é de outra pessoa (HTTP 422).",
+            "description": "O pedido não é de anonimização/eliminação, é de outra pessoa ou falta o telefone certo da dúvida (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O pedido não é de anonimização/eliminação ou é de outra pessoa (HTTP 422).",
+                  "description": "O pedido não é de anonimização/eliminação, é de outra pessoa ou falta o telefone certo da dúvida (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249286,7 +249299,8 @@
                           "type": "string",
                           "enum": [
                             "PRIVACY_REQUEST_TYPE_MISMATCH",
-                            "PRIVACY_REQUEST_PARTY_MISMATCH"
+                            "PRIVACY_REQUEST_PARTY_MISMATCH",
+                            "PRIVACY_DOUBT_PHONE_REQUIRED"
                           ]
                         },
                         "message": {
@@ -249402,11 +249416,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items }",
+            "description": "{ items, unreadablePhones } — unreadablePhones: telefones do cadastro que não dá para ler; corrija-os para o processo alcançar as conversas deles",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items }",
+                  "description": "{ items, unreadablePhones } — unreadablePhones: telefones do cadastro que não dá para ler; corrija-os para o processo alcançar as conversas deles",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -249523,11 +249537,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249553,7 +249567,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -249821,11 +249836,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249851,7 +249866,696 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A auditoria não gravou; nada foi gravado (HTTP 503).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A auditoria não gravou; nada foi gravado (HTTP 503).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/privacy/subject-requests/{id}/doubts": {
+      "get": {
+        "summary": "O que pode ser do titular e espera a decisão de quem trata o pedido",
+        "tags": [
+          "privacy"
+        ],
+        "description": "Cada item: id, kind (conversa, telefone ou registro), reason (outro_cadastro, numero_parecido, numero_digitado, numero_informado, guarda, telefone_ilegivel, sem_empresa), phone, name, channel, lastMessageAt, count e waiting (há processo aberto agora: só dá para apagar depois do encerramento). Exige privacy_requests.approve e ver a pessoa.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID do pedido"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ items }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PARTY_NOT_FOUND",
+                            "PRIVACY_REQUEST_NOT_FOUND",
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/privacy/subject-requests/{id}/doubts/{doubtId}": {
+      "post": {
+        "summary": "Decide uma dúvida do pedido: apagar (é desta pessoa) ou manter (não é)",
+        "tags": [
+          "privacy"
+        ],
+        "description": "Corpo: { decision, phone? }. No telefone que não dá para ler, apagar pede phone com o número certo: as conversas dele entram na lista para decidir; manter diz que não há o que procurar. Com processo aberto ligado à conversa: 409 PRIVACY_LEGAL_HOLD e o item continua na lista. Repetir a mesma decisão não muda nada. Sem mais dúvidas, o pedido é concluído. Exige privacy_requests.approve e ver a pessoa.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "apagar",
+                      "manter"
+                    ]
+                  },
+                  "phone": {
+                    "type": "string",
+                    "description": "O telefone certo, com DDD (só no telefone ilegível)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID do pedido"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "doubtId",
+            "required": true,
+            "description": "UUID do item"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ request, items } — o pedido e o que ainda falta decidir",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ request, items } — o pedido e o que ainda falta decidir",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido, ou anonimização sem confirm: true (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido, ou anonimização sem confirm: true (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "PRIVACY_CONFIRMATION_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PARTY_NOT_FOUND",
+                            "PRIVACY_REQUEST_NOT_FOUND",
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PRIVACY_REQUEST_CLOSED",
+                            "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
+                            "PRIVACY_LEGAL_HOLD",
+                            "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
+                            "PRIVACY_REQUEST_NOT_SUSPENDED",
+                            "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
+                            "PARTY_HAS_OPEN_RECEIVABLES",
+                            "PARTY_HAS_OPEN_FINANCE",
+                            "PARTY_HAS_ACTIVE_CONTRACTS",
+                            "PARTY_ALREADY_ANONYMIZED",
+                            "PRIVACY_PROTOCOL_EXHAUSTED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "O pedido não é de anonimização/eliminação, é de outra pessoa ou falta o telefone certo da dúvida (HTTP 422).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O pedido não é de anonimização/eliminação, é de outra pessoa ou falta o telefone certo da dúvida (HTTP 422).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PRIVACY_REQUEST_TYPE_MISMATCH",
+                            "PRIVACY_REQUEST_PARTY_MISMATCH",
+                            "PRIVACY_DOUBT_PHONE_REQUIRED"
                           ]
                         },
                         "message": {
@@ -250140,11 +250844,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250170,7 +250874,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -250195,11 +250900,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250225,6 +250930,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",
@@ -250547,11 +251254,11 @@
             }
           },
           "404": {
-            "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+            "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pessoa, pedido ou processo não encontrado (ou de outra empresa) (HTTP 404).",
+                  "description": "Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa) (HTTP 404).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250577,7 +251284,8 @@
                           "enum": [
                             "PARTY_NOT_FOUND",
                             "PRIVACY_REQUEST_NOT_FOUND",
-                            "PRIVACY_LEGAL_HOLD_NOT_FOUND"
+                            "PRIVACY_LEGAL_HOLD_NOT_FOUND",
+                            "PRIVACY_DOUBT_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -250602,11 +251310,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250632,6 +251340,8 @@
                           "enum": [
                             "PRIVACY_REQUEST_CLOSED",
                             "PRIVACY_ERASE_PENDING",
+                            "PRIVACY_DOUBTS_PENDING",
+                            "PRIVACY_DOUBT_DECIDED",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
                             "PRIVACY_LEGAL_HOLDS_CHANGED",

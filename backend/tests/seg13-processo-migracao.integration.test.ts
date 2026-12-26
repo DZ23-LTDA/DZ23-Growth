@@ -40,7 +40,7 @@ describeWithDatabase('R-SEG-19: a migração vê os processos de todas as empres
     await admin.query('ALTER TABLE public.privacy_legal_hold_links FORCE ROW LEVEL SECURITY');
     return rows.map((row) => `${row.hold_id === byPerson ? 'pessoa' : 'documento'} ${row.kind} ${row.value}`).sort();
   };
-  const filled = [`documento party ${buyer}`, 'documento phone 11900000003', `pessoa party ${person}`, 'pessoa phone 11900000001', 'pessoa phone 11900000002'];
+  const filled = [`documento party ${buyer}`, 'documento phone 5511900000003', `pessoa party ${person}`, 'pessoa phone 5511900000001', 'pessoa phone 5511900000002'];
   const unforced = async () => (await admin.query("SELECT relname FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity AND NOT relforcerowsecurity ORDER BY 1")).rows;
 
   /** O banco como estava antes da migração, com um processo aberto em cada uma de duas empresas; o segundo cita só o documento. */

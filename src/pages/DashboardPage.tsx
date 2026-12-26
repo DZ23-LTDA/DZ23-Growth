@@ -135,7 +135,8 @@ export function DashboardPage() {
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
-    enabled: timezone !== null,
+    // Enquanto a sessão carrega a empresa ainda não tem id: o servidor recusa o pedido.
+    enabled: timezone !== null && tenant.company.id !== "",
     staleTime: 30_000,
   });
   // The insight is a second, slower call on purpose: the numbers must render
@@ -143,7 +144,7 @@ export function DashboardPage() {
   const insightQuery = useQuery({
     queryKey: dashboardInsightQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardInsight(filters),
-    enabled: timezone !== null && canUseSofia && summaryQuery.data?.availability !== "unavailable",
+    enabled: timezone !== null && tenant.company.id !== "" && canUseSofia && summaryQuery.data?.availability !== "unavailable",
     staleTime: 120_000,
     retry: false,
   });

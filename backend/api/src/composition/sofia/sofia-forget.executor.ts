@@ -6,7 +6,8 @@ import { AssetError } from '../../assets/index.js';
 import { PrivacyEraseJobs } from '../../privacy/subject-requests/erase-jobs.js';
 import { LegalHoldError, companyHasLegalHold, underLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
 import { holdReached, lockLegalHolds, reachItems } from '../../privacy/subject-requests/legal-hold-reach.js';
-import { conversationById, conversationsOfParty, eraseConversations } from '../../privacy/subject-requests/party-conversations.eraser.js';
+import { eraseConversations } from '../../privacy/subject-requests/party-conversations.eraser.js';
+import { conversationById, conversationsOfParty } from '../../privacy/subject-requests/party-conversations.finder.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { SofiaForgetExecutor } from '../../ai/sofia/index.js';
@@ -103,10 +104,10 @@ export function sofiaForgetExecutor(app: EraseBackends & Pick<FastifyInstance, '
       // As tarefas de um "esquecer" anterior que ficou pela metade também contam: só responde concluído quando não falta nada.
       const round = await jobs.runWithoutRequest(scope);
       if ((round.held ?? 0) > 0) throw new LegalHoldError('Há um apagamento aguardando o fim de um processo aberto: a memória ou os arquivos que faltam continuam guardados. Encerre o processo no cadastro da pessoa (aba Privacidade) e o sistema termina sozinho.');
-      if (round.failed > 0) {
-        throw new SofiaForgetExecutionError('SOFIA_FORGET_INCOMPLETE', 503, 'As conversas já saíram do sistema, mas ainda falta apagar a memória ou um arquivo. O sistema tenta de novo sozinho; repita o pedido para tentar agora.');
+      if (round.failed + (round.running ?? 0) + (round.waiting ?? 0) > 0) {
+        throw new SofiaForgetExecutionError('SOFIA_FORGET_INCOMPLETE', 503, 'As conversas já saíram do sistema, mas ainda falta apagar uma parte das mensagens, a memória ou um arquivo. O sistema termina sozinho; repita o pedido para tentar agora.');
       }
-      return { erasedItems: result.messages + result.records };
+      return { erasedItems: result.messages + result.records, ...(result.doubtful > 0 ? { doubtfulItems: result.doubtful } : {}) };
     }
 
     const wholeTenant = input.scope === 'tenant' || (input.companyId === undefined && input.explicitAllowTenantWide === true);

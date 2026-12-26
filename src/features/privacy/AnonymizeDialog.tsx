@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDateBR } from "@/features/parties/format";
 
-import { ANONYMIZATION_ERASED_ITEMS, ERASE_PENDING_TEXT, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
+import { ANONYMIZATION_ERASED_ITEMS, ERASE_PENDING_TEXT, doubtsText, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
 import { useAnonymizeParty } from "./hooks";
 
 export interface AnonymizeDialogProps {
@@ -67,6 +67,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
           setResult(data);
           if (data.request?.legalHold) toast.warning("Nada foi apagado: o pedido está aguardando", { description: "Há processo aberto ligado a esta pessoa." });
           else if (data.request?.erasePending) toast.warning("Cadastro anonimizado, pedido incompleto", { description: ERASE_PENDING_TEXT });
+          else if (data.request?.pendingDoubts) toast.warning("Cadastro anonimizado; falta a sua decisão", { description: `${doubtsText(data.request.pendingDoubts)}.` });
           else toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
           onDone?.(data);
         },
@@ -107,6 +108,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
               <p>Não havia vendas nem títulos: nada precisou ser guardado.</p>
             )}
             {result.request?.erasePending ? <p>{ERASE_PENDING_TEXT}</p> : null}
+            {result.request?.pendingDoubts ? <p>{doubtsText(result.request.pendingDoubts)}. Feche esta janela e decida um por um na lista do pedido; ele só termina depois disso.</p> : null}
             {result.erased.length > 0 ? <p>Apagado: {result.erased.join(", ")}.</p> : null}
           </div>
         ) : (
@@ -124,7 +126,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>Nome e documento ligados às vendas, pedidos e contas a receber, por 5 anos (guarda fiscal e contábil, LGPD art. 16, I).</li>
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
-              <p className="text-muted-foreground">Conversa em dúvida fica como está: número ou conversa que também é de outro cadastro, ou número só digitado no chat do site. A resposta do pedido diz quantas foram.</p>
+              <p className="text-muted-foreground">Conversa que pode ser de outra pessoa não é apagada na hora: ela entra numa lista no pedido, e você decide uma por uma. O pedido só termina quando a lista acabar.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

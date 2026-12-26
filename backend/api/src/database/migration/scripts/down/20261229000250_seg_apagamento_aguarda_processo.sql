@@ -34,7 +34,7 @@ BEGIN
        SELECT 1 FROM public.privacy_legal_hold_links AS o JOIN public.parties AS p ON p.tenant_id = o.tenant_id AND p.company_id = o.company_id AND p.id::text = o.value
          LEFT JOIN public.party_contacts AS t ON t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id
         WHERE o.hold_id = l.hold_id AND o.kind = 'party'
-          AND l.value IN (pg_catalog.regexp_replace(p.phone, '[^0-9]', '', 'g'), pg_catalog.regexp_replace(p.mobile, '[^0-9]', '', 'g'), pg_catalog.regexp_replace(t.phone, '[^0-9]', '', 'g')))) THEN
+          AND l.value = ANY (dz23_private.phone_keys(p.phone) || dz23_private.phone_keys(p.mobile) || dz23_private.phone_keys(t.phone)))) THEN
     RAISE EXCEPTION 'DZ23_SEG_PROCESSO_DOWN_COM_TELEFONE' USING HINT = 'Há processo aberto com telefone que saiu do cadastro. Encerre o processo ou exporte antes e decida com a dona do sistema.';
   END IF;
   SET LOCAL row_security TO DEFAULT;
@@ -49,6 +49,8 @@ BEGIN
   DROP FUNCTION dz23_private.privacy_legal_hold_links_of_hold();
   DROP FUNCTION dz23_private.privacy_legal_hold_remember(uuid);
   DROP FUNCTION dz23_private.privacy_legal_hold_parties(text, text, uuid, text, text);
+  DROP FUNCTION dz23_private.phone_keys(text);
+  DROP FUNCTION dz23_private.phone_key(text, boolean, boolean);
   DROP TABLE public.privacy_erase_suspensions;
   DROP FUNCTION dz23_private.privacy_erase_suspension_guard();
 END

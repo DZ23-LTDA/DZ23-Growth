@@ -39,9 +39,11 @@ function defaultRoutes() {
         if (state.fail) throw state.fail;
         return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
       }
+      if (path.endsWith("/doubts")) return ok({ items: [{ id: "d1", kind: "conversa", reason: "numero_parecido", phone: "5511988776655", name: "Marina", channel: "meta_whatsapp", lastMessageAt: null, count: 2, waiting: false }] });
       throw new Error(`GET inesperado ${path}`);
     },
     post: (path, body) => {
+      if (path.includes("/doubts/")) return ok({ request: makeSubjectRequest({ id: "r-duvida", type: "eliminacao", status: "concluido", response: "Cadastro anonimizado." }), items: [] });
       if (path === "/api/privacy/subject-requests") return ok(makeSubjectRequest({ ...(body as Record<string, unknown>), partyId: null, protocol: "LGPD-2026-000125" }));
       if (path.endsWith("/refuse")) return ok(makeSubjectRequest({ status: "recusado" }));
       if (path.endsWith("/complete")) return ok(makeSubjectRequest({ status: "concluido" }));
@@ -121,6 +123,20 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     await waitFor(() => expect(lastListQuery()).not.toHaveProperty("status"));
     await user.selectOptions(screen.getByLabelText("Situação"), "concluido");
     await waitFor(() => expect(lastListQuery()).toMatchObject({ status: "concluido" }));
+  });
+
+  it("pedido com item em dúvida: decide no detalhe, sem concluir à mão, e o detalhe mostra a resposta quando termina", async () => {
+    const user = userEvent.setup();
+    state.items = [makeSubjectRequest({ id: "r-duvida", protocol: "LGPD-2026-000130", type: "eliminacao", status: "em_andamento", pendingDoubts: 1 })];
+    renderWithProviders(<PrivacyRequestsPage />);
+    const table = await screen.findByRole("table", { name: "Pedidos de titulares" });
+    expect(table).toHaveTextContent("Falta decidir");
+    await user.click(within(table).getByText("LGPD-2026-000130"));
+    const panel = await screen.findByRole("dialog");
+    await user.click(await within(panel).findByRole("button", { name: /Não é, manter: Conversa com Marina/u }));
+    expect(within(panel).queryByRole("button", { name: /^Concluir/u })).not.toBeInTheDocument();
+    expect(await within(panel).findByText("Cadastro anonimizado.")).toBeInTheDocument();
+    expect(within(panel).queryByText(/Falta decidir/u)).not.toBeInTheDocument();
   });
 
   it("apagamentos incompletos: a contagem é a do servidor, em qualquer filtro, e o botão abre só eles", async () => {

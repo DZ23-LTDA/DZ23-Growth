@@ -338,8 +338,9 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
     const data = body(response).data;
     expect(data.party).toMatchObject({ id: fixture.maria.id, name: 'Titular anonimizado LGPD-2026-000001', retentionUntil: '2031-12-31' });
     expect(data.request).toMatchObject({ status: 'concluido', legalBasis: expect.stringMatching(/art\. 16, I/u) });
-    expect(data.request.response).toMatch(/Conversas: 1 apagada\(s\), com as mensagens, os arquivos enviados e o que a Sofia guardou delas\./u);
-    expect(data.request.response).not.toMatch(/ainda não são limpas/u);
+    // Das conversas a resposta só fala depois de apagar e conferir (seg13-duvidas-do-titular, com banco).
+    expect(data.request.response).toContain('Cadastro anonimizado.');
+    expect(data.request.response).not.toMatch(/Conversas|ainda não são limpas/u);
     expect(data.retention).toEqual({ count: 1 });
 
     const party = await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id);

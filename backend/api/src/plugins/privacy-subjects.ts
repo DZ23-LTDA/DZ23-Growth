@@ -5,9 +5,10 @@ import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access
 import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { conversationErasePorts } from '../composition/index.js';
 import { successResponse } from '../core/responses.js';
-import { normalizeBrazilPhone } from '../dunning/channels/channel.port.js';
+import { isUnreadablePhone, readPhones } from '../../../shared/src/phone-numbers.js';
 import {
   LEGAL_HOLD_REASONS,
+  PrivacyEraseDoubts,
   PrivacyEraseJobs,
   PRIVACY_ERASE_SYSTEM_ACTOR,
   PrivacySubjectsService,
@@ -16,6 +17,7 @@ import {
   SUBJECT_REQUEST_TYPES,
   drizzlePrivacySubjectsStore,
   partyConversationsEraser,
+  privacyErrors,
   withoutHoldDetails,
 } from '../privacy/subject-requests/index.js';
 import { decidePartyView } from '../routes/parties/party-access.js';
@@ -41,6 +43,8 @@ import type { LinkedPartyAnonymizer, PrivacyContext, PrivacyParty, PrivacySubjec
  *   POST /api/parties/:id/legal-holds                  { reason, reference?, previousPhones? } → 201; enquanto aberto, o apagamento espera
  *   POST /api/privacy/legal-holds/:id/release          → encerra o processo e retoma os pedidos que esperavam
  *   POST /api/privacy/subject-requests/:id/legal-decision { reason, holdIds } → segue com o apagamento mesmo com estes processos abertos; lista mudou → 409
+ *   GET  /api/privacy/subject-requests/:id/doubts      → o que pode ser da pessoa e espera decisão
+ *   POST /api/privacy/subject-requests/:id/doubts/:doubtId { decision, phone? } → apaga ou mantém; o pedido só conclui sem nenhuma
  * Acesso (fragmento `f2-lgpd-titular`): `privacy_requests.create|view|approve`, decidido ANTES do corpo
  * (anonimizar e exportar = approve); exportar, anonimizar e registrar com pessoa exigem ver a pessoa
  * (view em customers/suppliers pelos papéis, "só os seus" pelo dono), reconferido na transação.
@@ -90,10 +94,17 @@ const listQuerySchema = z.object({
 
 const completeBodySchema = z.object({ response: text(10_000) }).strict();
 const refuseBodySchema = z.object({ reason: text(10_000) }).strict();
+/** Um número que dá para procurar: com DDD (ou o código do outro país) e sem sobra. */
+function hasWholePhone(value: string): boolean {
+  const keys = readPhones(value);
+  return keys.length > 0 && keys.every((key) => !isUnreadablePhone(key) && key.length > 9);
+}
+const doubtParamsSchema = z.object({ id: z.string().max(100), doubtId: z.string().max(100) }).strict();
+const doubtBodySchema = z.object({ decision: z.enum(['apagar', 'manter']), phone: z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone certo, com DDD.').optional() }).strict();
 const legalHoldBodySchema = z.object({
   reason: z.enum(LEGAL_HOLD_REASONS),
   reference: text(200).optional(),
-  previousPhones: z.array(z.string().trim().max(40).refine((phone) => normalizeBrazilPhone(phone) !== null, 'Informe o telefone antigo com DDD.')).max(10).optional(),
+  previousPhones: z.array(z.string().trim().max(40).refine(hasWholePhone, 'Informe o telefone antigo com DDD.')).max(10).optional(),
 }).strict();
 const legalDecisionBodySchema = z.object({ reason: z.string().trim().min(10).max(1000), holdIds: z.array(z.string().uuid().toLowerCase()).min(1).max(200) }).strict();
 const emptyBodySchema = z.object({}).strict().nullish();
@@ -161,9 +172,9 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRIVACY_CONFIRMATION_REQUIRED'], 'Pedido inválido, ou anonimização sem confirm: true');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa');
-const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND', 'PRIVACY_LEGAL_HOLD_NOT_FOUND'], 'Pessoa, pedido ou processo não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_ERASE_PENDING', 'PRIVACY_LEGAL_HOLD', 'PRIVACY_LEGAL_HOLD_RELEASED', 'PRIVACY_LEGAL_HOLDS_CHANGED', 'PRIVACY_REQUEST_NOT_SUSPENDED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
-const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH'], 'O pedido não é de anonimização/eliminação ou é de outra pessoa');
+const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND', 'PRIVACY_LEGAL_HOLD_NOT_FOUND', 'PRIVACY_DOUBT_NOT_FOUND'], 'Pessoa, pedido, processo ou item em dúvida não encontrado (ou de outra empresa)');
+const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_ERASE_PENDING', 'PRIVACY_DOUBTS_PENDING', 'PRIVACY_DOUBT_DECIDED', 'PRIVACY_LEGAL_HOLD', 'PRIVACY_LEGAL_HOLD_RELEASED', 'PRIVACY_LEGAL_HOLDS_CHANGED', 'PRIVACY_REQUEST_NOT_SUSPENDED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, ainda incompleto (falta apagar uma parte das conversas, a memória da Sofia ou um arquivo), com dúvida por decidir ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
+const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH', 'PRIVACY_DOUBT_PHONE_REQUIRED'], 'O pedido não é de anonimização/eliminação, é de outra pessoa ou falta o telefone certo da dúvida');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi gravado');
 
 const security = [{ bearerAuth: [] }];
@@ -191,7 +202,7 @@ export const openSubjectRequestRouteSchema = {
 export const listSubjectRequestsRouteSchema = {
   tags: ['privacy'], security,
   summary: 'Fila de pedidos do titular, com dias até o prazo e destaque dos que vencem em até 3 dias',
-  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.',
+  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto ou dúvida por decidir; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.',
   response: { 200: ok('{ items, total, page, pageSize } — cada item com daysToDue e dueSoon'), 400: E400, 401: E401, 403: E403 },
 } as const;
 
@@ -223,7 +234,7 @@ export const anonymizePartyRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Anonimiza o titular pelo pedido (irreversível), guardando o mínimo que a lei exige',
   description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. '
-    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, os processos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.',
+    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. As conversas saem por etapas: se faltar uma parte, a memória da Sofia ou um arquivo, responde 200 com request.status em_andamento e request.erasePending true: o sistema termina sozinho, e repetir a chamada tenta na hora. Conversa que pode ser da pessoa, mas sem certeza, não é apagada: request.pendingDoubts diz quantas esperam decisão (GET /api/privacy/subject-requests/:id/doubts) e o pedido só é concluído sem nenhuma. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, os processos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
   body: { type: 'object', properties: { requestId: { type: 'string' }, confirm: { type: 'boolean', description: 'Precisa ser true: não dá para desfazer.' } } },
   response: { 200: ok('{ party, request, erased, retained, retention, cleared }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
@@ -234,7 +245,24 @@ export const listLegalHoldsRouteSchema = {
   summary: 'Processos ligados à pessoa, os abertos primeiro',
   description: 'Enquanto houver processo aberto, o apagamento dos dados da pessoa espera. Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
+  response: { 200: ok('{ items, unreadablePhones } — unreadablePhones: telefones do cadastro que não dá para ler; corrija-os para o processo alcançar as conversas deles'), 401: E401, 403: E403, 404: E404 },
+} as const;
+
+export const listEraseDoubtsRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'O que pode ser do titular e espera a decisão de quem trata o pedido',
+  description: 'Cada item: id, kind (conversa, telefone ou registro), reason (outro_cadastro, numero_parecido, numero_digitado, numero_informado, guarda, telefone_ilegivel, sem_empresa), phone, name, channel, lastMessageAt, count e waiting (há processo aberto agora: só dá para apagar depois do encerramento). Exige privacy_requests.approve e ver a pessoa.',
+  params: params('do pedido'),
   response: { 200: ok('{ items }'), 401: E401, 403: E403, 404: E404 },
+} as const;
+
+export const decideEraseDoubtRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Decide uma dúvida do pedido: apagar (é desta pessoa) ou manter (não é)',
+  description: 'Corpo: { decision, phone? }. No telefone que não dá para ler, apagar pede phone com o número certo: as conversas dele entram na lista para decidir; manter diz que não há o que procurar. Com processo aberto ligado à conversa: 409 PRIVACY_LEGAL_HOLD e o item continua na lista. Repetir a mesma decisão não muda nada. Sem mais dúvidas, o pedido é concluído. Exige privacy_requests.approve e ver a pessoa.',
+  params: { type: 'object', properties: { id: { type: 'string', description: 'UUID do pedido' }, doubtId: { type: 'string', description: 'UUID do item' } } },
+  body: { type: 'object', properties: { decision: { type: 'string', enum: ['apagar', 'manter'] }, phone: { type: 'string', description: 'O telefone certo, com DDD (só no telefone ilegível).' } } },
+  response: { 200: ok('{ request, items } — o pedido e o que ainda falta decidir'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
 export const openLegalHoldRouteSchema = {
@@ -276,6 +304,7 @@ function eraseJobs(app: FastifyInstance, sink: () => AuditSink | undefined): Pri
 export async function registerPrivacySubjectsRoutes(app: FastifyInstance, dependencies: PrivacySubjectsPluginDependencies = {}): Promise<void> {
   const sink = (): AuditSink | undefined => dependencies.audit ?? auditSinkOf(app);
   const jobs = dependencies.store ? undefined : eraseJobs(app, sink);
+  const doubts = jobs ? new PrivacyEraseDoubts(app.database, jobs) : undefined;
   const erasersBeforeParty = dependencies.erasersBeforeParty ?? (jobs ? [partyConversationsEraser(jobs)] : []);
   const service = new PrivacySubjectsService<unknown>(
     dependencies.store ?? drizzlePrivacySubjectsStore(app.database) as PrivacySubjectsStore<unknown>, dependencies.now, dependencies.linkedAnonymizers ?? [], erasersBeforeParty, jobs,
@@ -376,7 +405,26 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
     async (request: FastifyRequest) => {
       companyQuerySchema.parse(queryObject(request));
       const context = await contextFor(request, 'workspace:data:read');
-      return successResponse({ items: await service.listLegalHolds(context, idParamsSchema.parse(request.params).id) }, request.id);
+      const { id } = idParamsSchema.parse(request.params);
+      const items = await service.listLegalHolds(context, id);
+      return successResponse({ items, unreadablePhones: await doubts?.unreadablePhones(context, id) ?? [] }, request.id);
+    });
+
+  app.get('/api/privacy/subject-requests/:id/doubts', { schema: listEraseDoubtsRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:read') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:read');
+      return successResponse({ items: await doubts?.list(context, idParamsSchema.parse(request.params).id) ?? [] }, request.id);
+    });
+
+  app.post('/api/privacy/subject-requests/:id/doubts/:doubtId', { schema: decideEraseDoubtRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      const { id, doubtId } = doubtParamsSchema.parse(request.params);
+      const { decision, phone } = doubtBodySchema.parse(request.body);
+      if (!doubts) throw privacyErrors.doubtNotFound();
+      return successResponse(await doubts.decide(context, id, doubtId, { decision, ...(phone ? { phone } : {}) }), request.id);
     });
 
   app.post('/api/parties/:id/legal-holds', { schema: openLegalHoldRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },

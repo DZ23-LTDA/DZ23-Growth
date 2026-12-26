@@ -123,14 +123,9 @@ const LINKED_RESOURCE_NAMES: Readonly<Record<string, string>> = {
   appointments: 'Agendamentos',
 };
 
-/** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). */
+/** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). As conversas têm a frase da tarefa, no fim. */
 export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymizationResult[]): string[] {
-  return linked.filter((item) => item.anonymized > 0 || (item.doubtful ?? 0) > 0).map((item) => {
-    if (item.resource === 'conversations') {
-      const erased = `Conversas: ${item.anonymized} apagada(s), ${item.memoryUnchecked ? 'com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.' : 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas.'}`;
-      return (item.doubtful ?? 0) === 0 ? erased
-        : `${erased} Outras ${item.doubtful} ficaram como estão, porque o número ou a conversa também é de outro cadastro, ou o número foi só digitado no chat do site; confira na Caixa de entrada.`;
-    }
+  return linked.filter((item) => item.anonymized > 0 && item.resource !== 'conversations').map((item) => {
     if (item.resource === 'service_orders') {
       return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço e o resumo aceito ficam guardados; as fotos e o traço da assinatura ficam guardados por 5 anos depois do fechamento da ordem de serviço (CDC art. 27) e então são apagados.`;
     }
@@ -246,6 +241,7 @@ export class PrivacySubjectsService<Tx = unknown> {
       if (!current) throw privacyErrors.requestNotFound();
       if (current.status === 'concluido' || current.status === 'recusado') throw privacyErrors.requestClosed();
       if (current.erasePending) throw privacyErrors.erasePending();
+      if (current.pendingDoubts) throw privacyErrors.doubtsPending(current.pendingDoubts);
       if (current.legalHold && status === 'concluido') throw privacyErrors.legalHold();
       if (current.partyId) {
         const party = await this.store.getParty(tx, scope, current.partyId);
@@ -290,7 +286,7 @@ export class PrivacySubjectsService<Tx = unknown> {
    * ativa, Pix Automático vivo, pagamento sem título): 409 PARTY_HAS_OPEN_FINANCE (F3-H1); com contrato
    * recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS (F2-FIX12). Tudo numa
    * transação: cadastro, guarda legal, limpeza do rastro (inclusive do financeiro), pedido concluído e auditoria.
-   * SEG-13: com algo a apagar fora do banco, o pedido fica em andamento (`erasePending`) até a tarefa acabar; ela roda logo
+   * SEG-13: com algo a apagar por etapas ou em dúvida, o pedido fica em andamento (`erasePending`, `pendingDoubts`) até a tarefa acabar; ela roda logo
    * depois do COMMIT e, se falhar, sozinha mais tarde. Repetir a chamada com o mesmo pedido tenta de novo na hora.
    * R-SEG-19: com processo aberto ligado à pessoa, nada é apagado e o pedido fica aguardando (`legalHold`).
    */
@@ -301,7 +297,7 @@ export class PrivacySubjectsService<Tx = unknown> {
     if (!party) throw privacyErrors.partyNotFound();
     context.authorizeParty(party);
     const waiting = await this.store.getRequest(undefined, scope, command.requestId);
-    if (waiting?.erasePending && waiting.partyId === partyId) {
+    if ((waiting?.erasePending || waiting?.pendingDoubts) && waiting.partyId === partyId) {
       return {
         party: { id: party.id, name: party.name, anonymizedAt: party.anonymizedAt ?? waiting.updatedAt, retentionUntil: null },
         request: await this.resumeErase(scope, waiting), erased: [], retained: [], retention: { count: 0 }, cleared: NOTHING_CLEARED, linked: [],
@@ -411,7 +407,7 @@ export class PrivacySubjectsService<Tx = unknown> {
         linked,
       };
     });
-    return result.request.erasePending ? { ...result, request: await this.resumeErase(scope, result.request) } : result;
+    return result.request.erasePending || result.request.pendingDoubts ? { ...result, request: await this.resumeErase(scope, result.request) } : result;
   }
 
   /** Processos registrados para a pessoa, os abertos primeiro. */

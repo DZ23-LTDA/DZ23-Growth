@@ -81,6 +81,14 @@ export async function assertConversationRecordFree({ config }: Pick<Backends, 'c
   if (held) throw new LegalHoldError();
 }
 
+/** A conversa que não está mais na lista saiu por um pedido do titular? Sem banco (memória, fora de produção) não há pedido a conferir. */
+export async function erasedByRequest({ database, config }: Backends, scope: SubjectScope, recordId: string): Promise<boolean> {
+  const connected = await database.health().then((health) => health.status === 'connected').catch(() => false);
+  if (!connected && config.get('NODE_ENV') !== 'production') return false;
+  return (await database.withTenantScope(scope, (tx) => tx.execute(sql`SELECT 1 FROM public.workspace_records
+    WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id::text = ${recordId} AND resource = 'whatsapp' AND deleted_at IS NOT NULL AND data @> '{"erased": true}'::jsonb`))).rows.length > 0;
+}
+
 /** Apaga um arquivo, que pode ser de uma conversa. */
 export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope, assetId: string, erase: () => Promise<T>): Promise<T> {
   return eraseUnlessHeld(app, scope, async (tx) => {

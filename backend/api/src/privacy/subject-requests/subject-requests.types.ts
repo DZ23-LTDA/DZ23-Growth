@@ -56,6 +56,8 @@ export interface SubjectRequest {
   updatedAt: string;
   /** SEG-13: o cadastro já foi limpo, mas falta apagar a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
+  /** SEG-13: quantas conversas ou registros esperam alguém dizer se são da pessoa; o pedido só é concluído sem nenhum. */
+  pendingDoubts?: number;
   /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele ser encerrado ou alguém decidir seguir. */
   legalHold?: {
     since: string;
@@ -65,6 +67,28 @@ export interface SubjectRequest {
     reasons?: LegalHoldReason[];
     holds?: HoldSummary[];
   };
+}
+
+/* SEG-13: o que pode ser da pessoa, mas não dá para ter certeza. */
+export type EraseDoubtKind = 'conversa' | 'telefone' | 'registro';
+export type EraseDoubtReason = 'outro_cadastro' | 'numero_parecido' | 'numero_digitado' | 'numero_informado' | 'guarda' | 'telefone_ilegivel' | 'sem_empresa';
+export type EraseDoubtDecision = 'apagar' | 'manter';
+
+/** Uma dúvida como a tela mostra a quem decide. */
+export interface EraseDoubt {
+  id: string;
+  kind: EraseDoubtKind;
+  reason: EraseDoubtReason;
+  /** O número da conversa ou o telefone do cadastro como está escrito. */
+  phone: string | null;
+  /** Nome de quem escreveu, como está na conversa. */
+  name: string | null;
+  channel: string | null;
+  lastMessageAt: string | null;
+  /** Mensagens da conversa ou, em `registro`, quantas linhas. */
+  count: number;
+  /** Há processo aberto agora: só dá para apagar depois que ele for encerrado. */
+  waiting: boolean;
 }
 
 export const LEGAL_HOLD_REASONS = ['processo_judicial', 'processo_administrativo', 'fiscalizacao', 'parcelamento_fiscal', 'outro'] as const;
@@ -713,6 +737,10 @@ export type PrivacySubjectErrorCode =
   | 'PARTY_HAS_OPEN_FINANCE'
   | 'PARTY_HAS_PENDING_FISCAL'
   | 'PRIVACY_ERASE_PENDING'
+  | 'PRIVACY_DOUBTS_PENDING'
+  | 'PRIVACY_DOUBT_NOT_FOUND'
+  | 'PRIVACY_DOUBT_DECIDED'
+  | 'PRIVACY_DOUBT_PHONE_REQUIRED'
   | 'PRIVACY_LEGAL_HOLD'
   | 'PRIVACY_LEGAL_HOLD_NOT_FOUND'
   | 'PRIVACY_LEGAL_HOLD_RELEASED'
@@ -752,6 +780,13 @@ export const privacyErrors = {
   openFinance: (summary: OpenFinanceSummary) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_FINANCE', openFinanceMessage(summary), { ...summary }),
   /** SEG-13: fechar à mão diria ao titular que acabou. */
   erasePending: () => new PrivacySubjectError(409, 'PRIVACY_ERASE_PENDING', 'Este pedido ainda está incompleto: falta apagar a memória da Sofia ou um arquivo. O sistema tenta de novo sozinho e conclui o pedido quando terminar.'),
+  /** SEG-13: quem trata o pedido ainda tem o que decidir. */
+  doubtsPending: (count: number) => new PrivacySubjectError(409, 'PRIVACY_DOUBTS_PENDING', `Falta decidir ${count} item(ns) em dúvida deste pedido. Abra o pedido e diga, em cada um, se é desta pessoa.`, { pendingDoubts: count }),
+  doubtNotFound: () => new PrivacySubjectError(404, 'PRIVACY_DOUBT_NOT_FOUND', 'Este item não está na lista do pedido. Atualize a página e confira.'),
+  doubtDecided: () => new PrivacySubjectError(409, 'PRIVACY_DOUBT_DECIDED', 'Outra pessoa já decidiu este item de outro jeito. Atualize a página e confira.'),
+  doubtPhoneRequired: () => new PrivacySubjectError(422, 'PRIVACY_DOUBT_PHONE_REQUIRED', 'Informe o telefone certo, com DDD, para procurar as conversas dele.'),
+  /** R-SEG-19: a conversa alcança alguém com processo aberto. */
+  doubtHeld: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD', 'Há processo aberto ligado a esta conversa, então nada foi apagado. Encerre o processo no cadastro da pessoa e decida de novo; o item continua na lista.'),
   /** R-SEG-19: concluir à mão diria ao titular que o apagamento foi feito. */
   legalHold: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD', 'Este pedido está aguardando: há processo aberto ligado a esta pessoa. Encerre o processo no cadastro dela ou registre a decisão de seguir.'),
   legalHoldNotFound: () => new PrivacySubjectError(404, 'PRIVACY_LEGAL_HOLD_NOT_FOUND', 'Processo não encontrado. Atualize a página e confira a lista.'),

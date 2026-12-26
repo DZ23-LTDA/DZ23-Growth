@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DashboardPage } from "./DashboardPage";
-import type { DashboardSummaryDto } from "@/services/dashboard.service";
+import { getDashboardSummary, type DashboardSummaryDto } from "@/services/dashboard.service";
 
 const state = vi.hoisted(() => ({
   result: null as unknown,
@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   allow: ["tasks"] as string[],
   denyCreate: false,
   branch: "nao_definido" as string,
+  companyId: "company-a",
   missions: { missions: [], done: 0, total: 0 } as unknown,
 }));
 
@@ -44,7 +45,7 @@ vi.mock("@/features/missions/useMissions", () => ({
 vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({
     tenant: {
-      company: { id: "company-a", name: "Empresa A" },
+      company: { id: state.companyId, name: "Empresa A" },
       workspace: { id: "tenant-a" },
     },
   }),
@@ -116,8 +117,18 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     state.allow = ["tasks"];
     state.denyCreate = false;
     state.branch = "nao_definido";
+    state.companyId = "company-a";
     state.missions = { missions: [], done: 0, total: 0 };
     localStorage.clear();
+  });
+
+  it("sem a empresa carregada não pede o resumo", async () => {
+    state.companyId = "";
+    vi.mocked(getDashboardSummary).mockClear();
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: /Ana/ })).toBeInTheDocument();
+    expect(getDashboardSummary).not.toHaveBeenCalled();
   });
 
   it("greets the owner and keeps a shared period", async () => {

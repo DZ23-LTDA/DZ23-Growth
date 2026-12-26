@@ -25,9 +25,10 @@ export async function forgetMessageMemory(
 ): Promise<void> {
   if (!memory.getConfig().enabled) return;
   const ids = messageIds.flatMap((id) => providers.flatMap((provider) => (['in', 'out', 'learning'] as const).map((part) => conversationMemoryId(provider, id, part))));
-  for (const module of MEMORY_MODULES) {
+  // Um módulo não espera o outro; em cada um, um lote por vez.
+  await Promise.all(MEMORY_MODULES.map(async (module) => {
     for (let start = 0; start < ids.length; start += DELETE_BATCH) await memory.deleteDocuments(tenantId, module, ids.slice(start, start + DELETE_BATCH));
-  }
+  }));
 }
 
 /**

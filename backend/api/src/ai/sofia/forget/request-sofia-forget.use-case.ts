@@ -106,7 +106,7 @@ export class RequestSofiaForgetUseCase {
       tenantId: effectiveInput.tenantId,
       retentionDays: policy.retentionDays,
       physicalDeleteExecuted: executed !== undefined,
-      ...(executed ? { erasedItems: executed.erasedItems } : {}),
+      ...(executed ? { erasedItems: executed.erasedItems, ...(executed.doubtfulItems ? { doubtfulItems: executed.doubtfulItems } : {}) } : {}),
       ...optionalIdentifiers(effectiveInput),
       dryRun: effectiveInput.dryRun,
     };
@@ -129,7 +129,7 @@ export class RequestSofiaForgetUseCase {
     return result;
   }
 
-  private async run(executor: SofiaForgetExecutor, input: SofiaForgetRequest, tenantContext: TenantContext, payload: SofiaForgetAuditPayload): Promise<{ erasedItems: number }> {
+  private async run(executor: SofiaForgetExecutor, input: SofiaForgetRequest, tenantContext: TenantContext, payload: SofiaForgetAuditPayload): Promise<{ erasedItems: number; doubtfulItems?: number }> {
     try {
       return await executor(input);
     } catch (error) {

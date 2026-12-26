@@ -6,7 +6,7 @@ import { QdrantHttpClientAdapter, QdrantMemoryService, createQdrantMemoryConfig,
 import { InMemorySofiaForgetAuditRepository, InMemorySofiaForgetIdempotencyRepository } from '../api/src/ai/sofia/index.js';
 import { conversationErasePorts, sofiaForgetExecutor } from '../api/src/composition/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
-import { PrivacyEraseJobs, linkedAnonymizationResponseText } from '../api/src/privacy/subject-requests/index.js';
+import { PrivacyEraseJobs, conversationsResponseText, linkedAnonymizationResponseText } from '../api/src/privacy/subject-requests/index.js';
 import { handleInternalSofiaForget } from '../api/src/routes/internal/index.js';
 import { createTenantContext } from '../api/src/tenant/index.js';
 import { MemoryIndex } from './helpers/ai-memory-index.js';
@@ -117,14 +117,16 @@ describe('SEG-13: esquecer apaga de verdade', () => {
 });
 
 describe('SEG-13: resposta ao titular e migração', () => {
-  it('a resposta diz quantas conversas saíram e quantas ficaram em dúvida', () => {
-    expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 2, doubtful: 0 }]).join()).toMatch(/^Conversas: 2 apagada\(s\)[^.]*\.$/u);
-    expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 0, doubtful: 1 }]).join()).toContain('Outras 1 ficaram como estão');
-    expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 0 }])).toEqual([]);
+  it('a resposta diz quantas conversas saíram e quantas alguém conferiu e manteve', () => {
+    expect(conversationsResponseText({ erased: 2, kept: 0, memoryChecked: true })).toMatch(/^Conversas: 2 apagada\(s\)[^.]*\.$/u);
+    expect(conversationsResponseText({ erased: 0, kept: 1, memoryChecked: true })).toBe('1 conversa(s) ou registro(s) com número parecido ficaram guardados, porque quem cuida dos pedidos conferiu um a um e não são seus.');
+    expect(conversationsResponseText({ erased: 0, kept: 0, memoryChecked: false })).toBe('');
+    // Antes de apagar e conferir, a resposta não fala das conversas.
+    expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 2, doubtful: 1 }])).toEqual([]);
   });
 
   it('memória desligada: a resposta não afirma que a memória foi apagada', async () => {
-    expect(linkedAnonymizationResponseText([{ resource: 'conversations', anonymized: 1, memoryUnchecked: true }]).join())
+    expect(conversationsResponseText({ erased: 1, kept: 0, memoryChecked: false }))
       .toBe('Conversas: 1 apagada(s), com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.');
     const off = new QdrantMemoryService(config('false'), new MemoryIndex());
     const ports = conversationErasePorts({ aiMemory: off, assets: {} } as unknown as FastifyInstance);

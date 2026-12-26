@@ -24,13 +24,14 @@ const PARTY = makeParty();
 const HOLD = { id: "h1", partyId: PARTY.id, reason: "processo_judicial", reference: "autos 1", createdAt: "2026-12-01T12:00:00.000Z", releasedAt: null };
 const NOTICE = "Parte dos seus dados precisa ficar guardada agora por exigência legal.";
 const WAITING = makeSubjectRequest({ type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", notice: NOTICE, holds: [{ id: "h1", reason: "processo_judicial", reference: "autos 1", createdAt: "2026-12-01T12:00:00.000Z" }] } });
-const state = vi.hoisted(() => ({ items: [] as unknown[], holds: [] as unknown[] }));
+const state = vi.hoisted(() => ({ items: [] as unknown[], holds: [] as unknown[], unreadable: [] as string[] }));
 
 function defaultRoutes() {
   routeApi(mockedApi, {
     get: (path) => {
       if (path === "/api/privacy/subject-requests") return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
-      if (path === `/api/parties/${PARTY.id}/legal-holds`) return ok({ items: state.holds });
+      if (path === `/api/parties/${PARTY.id}/legal-holds`) return ok({ items: state.holds, unreadablePhones: state.unreadable });
+      if (path.endsWith("/doubts")) return ok({ items: [{ id: "d1", kind: "conversa", reason: "outro_cadastro", phone: "5511988776655", name: "Marina", channel: "meta_whatsapp", lastMessageAt: null, count: 1, waiting: false }] });
       if (path === `/api/parties/${PARTY.id}/personal-data`) return ok({ party: { name: "Maria Souza" } });
       throw new Error(`GET inesperado ${path}`);
     },
@@ -56,6 +57,7 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     accessState.options = {};
     state.items = [];
     state.holds = [];
+    state.unreadable = [];
     for (const fn of Object.values(mockedApi)) fn.mockReset();
     defaultRoutes();
   });
@@ -132,6 +134,20 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     expect(screen.queryByRole("button", { name: /Registrar decisão/u })).not.toBeInTheDocument();
     expect(screen.queryByText("Processos ligados a esta pessoa")).not.toBeInTheDocument();
     expect(mockedApi.get.mock.calls.some(([path]) => String(path).endsWith("/legal-holds"))).toBe(false);
+  });
+
+  it("pedido com item em dúvida: mostra a lista e não oferece concluir, recusar nem anonimizar de novo", async () => {
+    state.items = [makeSubjectRequest({ type: "eliminacao", status: "em_andamento", pendingDoubts: 1 })];
+    renderTab();
+    expect(await screen.findByRole("button", { name: /É desta pessoa, apagar: Conversa com Marina/u })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Pedidos deste titular" })).toHaveTextContent("Falta decidir");
+    for (const name of [/^Concluir/u, /^Recusar/u, /^Anonimizar/u]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  });
+
+  it("telefone do cadastro que não dá para ler: avisa junto dos processos", async () => {
+    state.unreadable = ["11 98765-43"];
+    renderTab();
+    expect(await screen.findByRole("note")).toHaveTextContent("Não dá para ler este telefone do cadastro: 11 98765-43. Corrija na ficha");
   });
 
   it("lista os pedidos deste titular com protocolo e prazo (consulta filtrada pela pessoa)", async () => {

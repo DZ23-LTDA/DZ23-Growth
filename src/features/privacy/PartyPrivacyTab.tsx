@@ -12,7 +12,8 @@ import { formatDateBR } from "@/features/parties/format";
 import { AnonymizeDialog } from "./AnonymizeDialog";
 import { CloseRequestDialog, type CloseOutcome } from "./CloseRequestDialog";
 import { DueStatus } from "./DueStatus";
-import { ERASE_PENDING_TEXT, TYPE_LABELS, isAnonymizingRequest, isOpenRequest, privacyErrorMessage, statusLabel, type SubjectRequest } from "./api";
+import { ERASE_PENDING_TEXT, TYPE_LABELS, isAnonymizingRequest, isEraseRunning, isOpenRequest, privacyErrorMessage, statusLabel, type SubjectRequest } from "./api";
+import { EraseDoubts } from "./EraseDoubts";
 import { useAnonymizeParty, useSubjectRequests } from "./hooks";
 import { LegalHoldNotice } from "./LegalHoldNotice";
 import { PartyLegalHolds } from "./PartyLegalHolds";
@@ -76,6 +77,7 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
   const tryAgain = (request: SubjectRequest) => resume.mutate({ partyId: party.id, requestId: request.id }, {
     onSuccess: (result) => {
       if (result.request?.erasePending) toast.warning("Ainda incompleto", { description: "A memória da Sofia ou os arquivos ainda não responderam. O sistema tenta de novo sozinho." });
+      else if (result.request?.pendingDoubts) toast.warning("Falta a sua decisão", { description: "Decida um por um os itens em dúvida do pedido." });
       else toast.success("Apagamento concluído", { description: `Pedido ${request.protocol} concluído.` });
     },
     onError: (error) => toast.error("Não foi possível tentar agora", { description: privacyErrorMessage(error, "Tente de novo em instantes.") }),
@@ -144,7 +146,8 @@ export function PartyPrivacyTab({ party, anonymized }: PartyPrivacyTabProps) {
                       ) : null}
                     </div>
                   ) : null}
-                  {canApprove && open && !request.erasePending && !request.legalHold ? (
+                  {request.legalHold ? null : <EraseDoubts request={request} canApprove={canApprove} />}
+                  {canApprove && open && !isEraseRunning(request) && !request.legalHold ? (
                     <div className="flex flex-wrap gap-2">
                       {canAnonymizeHere && isAnonymizingRequest(request) ? (
                         <Button type="button" size="sm" variant="destructive" aria-label={`Anonimizar pelo pedido ${request.protocol}`} onClick={() => setAnonymizeTarget(request)}>

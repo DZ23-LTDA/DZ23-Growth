@@ -13,7 +13,8 @@ import {
   workspaceModuleDependencies,
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
-import { assertConversationRecordFree, loosensConversation } from '../../privacy/subject-requests/index.js';
+import { conversationErasePorts } from '../../composition/sofia/sofia-forget.executor.js';
+import { PrivacyEraseJobs, assertConversationRecordFree, erasedByRequest, loosensConversation } from '../../privacy/subject-requests/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
@@ -328,9 +329,7 @@ export async function handleUpdateWorkspaceRecord(
     resource,
     id,
   });
-  if (!previous) {
-    throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
-  }
+  if (!previous) throw await missingRecord(app, scope, resource, id);
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
@@ -359,6 +358,9 @@ export async function handleUpdateWorkspaceRecord(
     // F1-D3: record.update (só os campos alterados) na mesma transação da edição.
     record = await app.workspaceRecords.update({
       ...scope, resource, id, data: body, actorId: actor.id,
+      beforeWrite: async (transaction) => {
+        if (resource === 'whatsapp' && loosensConversation(previous, { ...previous, ...body })) await assertConversationRecordFree(app, transaction as DatabaseTransaction, scope, previous);
+      },
       afterWrite: async (updated, current, transaction) => {
         // R-SEG-19: a mensagem que sai da conversa não volta, e o vínculo com a pessoa é o que a protege.
         if (resource === 'whatsapp' && loosensConversation(current, updated)) await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
@@ -369,15 +371,11 @@ export async function handleUpdateWorkspaceRecord(
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
+    if (resource === 'whatsapp' && isLockConflict(error)) throw concurrentChange();
     throw error;
   }
 
-  if (!record) {
-    throw new WorkspaceRecordRouteError(
-      'WORKSPACE_RECORD_NOT_FOUND',
-      'Workspace record was not found.',
-    );
-  }
+  if (!record) throw await missingRecord(app, scope, resource, id);
   if (staleArticle) await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
 
   await publishWorkspaceAutomationEvent(app, {
@@ -422,35 +420,56 @@ export async function handleDeleteWorkspaceRecord(
   assertWorkspaceResourceWritable(resource);
   await assertResourceModule(app, scope, resource);
   const previous = await app.workspaceRecords.get({ ...scope, resource, id });
-  if (!previous) {
-    throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
-  }
+  if (!previous) throw await missingRecord(app, scope, resource, id);
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   await requireWorkspaceAccess(request, resource, 'delete', previous);
 
   const audit = recordAudit(request, app);
+  let memoryQueued = false;
   const deleted = await app.workspaceRecords.delete({
     ...scope,
     resource,
     id,
     actorId: actor.id,
+    // As pessoas antes da conversa, na ordem do pedido do titular: um espera o outro.
+    beforeWrite: async (transaction) => {
+      if (resource === 'whatsapp') await assertConversationRecordFree(app, transaction as DatabaseTransaction, scope, previous);
+    },
     // F1-D3: record.delete na mesma transação da exclusão.
     afterWrite: async (current, transaction) => {
-      if (resource === 'whatsapp') await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+      if (resource === 'whatsapp') {
+        await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+        memoryQueued = await queueLongConversationMemory(app, transaction as DatabaseTransaction | undefined, scope, current, actor.id);
+      }
       await audit.write([recordAuditEvent('delete', resource, undefined, current)], transaction);
     },
-  });
+  }).catch((error: unknown) => { throw resource === 'whatsapp' && isLockConflict(error) ? concurrentChange() : error; });
   if (deleted) await audit.ensure(() => [recordAuditEvent('delete', resource, undefined, previous)]);
 
-  if (!deleted) {
-    throw new WorkspaceRecordRouteError(
-      'WORKSPACE_RECORD_NOT_FOUND',
-      'Workspace record was not found.',
-    );
-  }
+  if (!deleted) throw await missingRecord(app, scope, resource, id);
 
-  await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
+  if (!memoryQueued) await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
   return successResponse({ deleted: true, id }, request.id);
+}
+
+/** Conversa que um pedido do titular já apagou não é "não encontrada": a resposta diz o que houve, e repetir dá a mesma. */
+async function missingRecord(app: FastifyInstance, scope: { tenantId: string; companyId: string }, resource: WorkspaceRecordResource, id: string): Promise<WorkspaceRecordRouteError> {
+  if (resource === 'whatsapp' && await erasedByRequest(app, scope, id)) {
+    return new WorkspaceRecordRouteError('PRIVACY_RECORD_ERASED', 'Esta conversa já foi apagada a pedido da pessoa. Atualize a lista: não há mais nada a fazer.', 409);
+  }
+  return new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
+}
+
+const isLockConflict = (error: unknown): boolean => ['40P01', '40001', '55P03'].some((code) => isPostgresCode(error, code));
+const concurrentChange = () => new WorkspaceRecordRouteError('CONCURRENT_UPDATE', 'Esta conversa está sendo alterada agora por outro pedido, então nada foi mudado. Espere alguns segundos e tente de novo.', 409);
+
+/** Mensagens que a exclusão ainda apaga da memória na hora; acima disso, a fila do apagamento faz por partes. */
+const MEMORY_NOW = 500;
+async function queueLongConversationMemory(app: FastifyInstance, transaction: DatabaseTransaction | undefined, scope: { tenantId: string; companyId: string }, record: WorkspaceRecordData, actorId: string): Promise<boolean> {
+  const messageIds = (Array.isArray(record.messages) ? record.messages as WorkspaceRecordData[] : []).map((message) => message.id).filter((messageId): messageId is string => typeof messageId === 'string');
+  if (transaction === undefined || messageIds.length <= MEMORY_NOW) return false;
+  const partyIds = [record.customerId, record.clientId].filter((partyId): partyId is string => typeof partyId === 'string' && partyId !== '');
+  return await new PrivacyEraseJobs(app.database, conversationErasePorts(app)).create(transaction, { scope, requestId: null, messageIds, partyIds, fileIds: [], actorId }) !== null;
 }
 
 /** SEG-13: a exclusão ou a edição já valeu; índice fora do ar vira aviso, e a Sofia confere o registro antes de usar o item. */
