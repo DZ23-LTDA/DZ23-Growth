@@ -18,6 +18,7 @@ import { MONEY_ROUNDING_RULE_VERSION } from '../../../../shared/src/rounding.js'
 import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, linesFromLedgerEntries, PostgresAccountingEventRepository }
   from '../../accounting-events/index.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
+import { openDay, reversalPosting } from '../period-lock/reversal-date.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { FinanceServiceError, translateFinanceServiceError } from './finance.errors.js';
 import {
@@ -33,9 +34,10 @@ import {
 } from './ledger-postings.js';
 import { DrizzleFinanceLedgerRepository } from './ledger.repository.js';
 import { applyChargesCredit, chargesCredit, chargesCreditShare, ownCharges } from './settlement-imputation.js';
-import { FinanceLedgerError, NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES, isLedgerUuid, isNoCashSource, openCentsOf } from './ledger.types.js';
+import { FinanceLedgerError, NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES, isLedgerUuid, isNoCashSource, openCentsOf, periodClosedError } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
+import type { ReversalDateRule, ReversalPosting } from '../period-lock/reversal-date.js';
 import type { AmountDue, FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventDraft, AccountingEventPayload, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
 import type { FinanceSystemCategoryKey } from '../setup/system-categories.js';
@@ -50,10 +52,13 @@ import type {
   DocumentAggregate,
   DocumentRow,
   InstallmentRow,
+  LateFactRef,
+  LateFactSubject,
   LedgerEntryRow,
   NewAllocation,
   NewDocument,
   NewInstallment,
+  NewLateFact,
   NewLedgerEntry,
   NewSettlement,
   NewTransfer,
@@ -82,14 +87,24 @@ import type {
  *   (`replayed: true`), com outro corpo → 422 `IDEMPOTENCY_KEY_REUSED`. A baixa trava a parcela antes de
  *   procurar a chave (o clique duplo espera e devolve a baixa do primeiro); título, transferência e
  *   renegociação gravam num ponto de salvamento e, se outra conexão gravou a mesma chave primeiro,
- *   devolvem o dela.
+ *   devolvem o dela;
+ * - mês fechado (R27 DIN-1): movimento de pessoa com data até o fechamento → 409 `FINANCE_PERIOD_CLOSED`; fato que chega sozinho (aviso de
+ *   pagamento, nota, recorrência) entra no dia aberto e vira pendência com a data dele (`fin_late_facts`); estorno entra no dia de
+ *   `period-lock/reversal-date.ts`. O banco recusa de novo qualquer gravação com data em mês fechado.
  */
 
 /** F4-H4: `fiscal` = o contrato F3↔F4 (retenção, devolução e a conta a pagar da nota recebida). */
 export const FINANCE_VIAS = ['api', 'venda', 'comissao', 'pdv', 'contrato', 'cobranca', 'conciliacao', 'lote', 'migracao', 'recorrencia', 'agente', 'fiscal'] as const;
 export type FinanceVia = (typeof FINANCE_VIAS)[number];
 
-export type FinanceActor = { actorId: string; access: EffectiveAccess | 'system'; via: FinanceVia };
+/**
+ * `lateFacts`: a pessoa só confirma um fato que já aconteceu fora do sistema (pagamento do lote, pagamento sem título): com data em mês
+ * fechado, entra no dia aberto com pendência, como os fatos automáticos (`access: 'system'`).
+ */
+export type FinanceActor = { actorId: string; access: EffectiveAccess | 'system'; via: FinanceVia; lateFacts?: 'data_aberta' };
+
+/** A importação de dados antigos nunca muda a data sozinha: a linha é recusada com o motivo. */
+const acceptsLateFacts = (actor: FinanceActor) => (actor.access === 'system' || actor.lateFacts === 'data_aberta') && actor.via !== 'migracao';
 
 export type InstallmentPlan =
   | Array<{ dueDate: string; amountCents: number; discountCents?: number; discountUntil?: string }>
@@ -158,6 +173,8 @@ export interface NoCashSettlementInput {
 export interface NoCashReversalInput {
   settlementId: string;
   reason: string;
+  /** O dia do fato que desfaz a baixa (cancelamento homologado). Padrão: hoje. */
+  happenedOn?: string;
   event: (facts: NoCashReversalFacts) => AccountingEventPayload;
 }
 
@@ -194,6 +211,8 @@ export interface FinanceLedgerServiceDeps<Tx> {
    */
   events?: AccountingEventSink<Tx>;
   now?: () => Date;
+  /** R27 DIN-1: só os testes trocam; a regra que vale está em `REVERSAL_DATE_RULE`. */
+  reversalDateRule?: ReversalDateRule;
 }
 
 /** O que outro módulo (conciliação, cobrança, lote, contas) descreve para o razão gravar como evento contábil. */
@@ -392,7 +411,8 @@ export class FinanceLedgerService<Tx = unknown> {
 
   /* ------------------------------------------- parcelas --------------------------------------- */
 
-  cancelInstallments(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: { installmentIds: string[]; reason: string }): Promise<{ cancelled: number }> {
+  /** `happenedOn`: o dia do fato que cancela (nota cancelada); sem ele, a parcela sai da competência do título. */
+  cancelInstallments(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: { installmentIds: string[]; reason: string; happenedOn?: string }): Promise<{ cancelled: number }> {
     return this.guard(() => this.cancelInstallmentsIn(tx, actor, scope, input));
   }
 
@@ -519,9 +539,10 @@ export class FinanceLedgerService<Tx = unknown> {
     const interestMonthlyBp = input.interestMonthlyBp ?? settings.defaultInterestMonthlyBp;
 
     const documentId = deterministicUuid(ID_INFO.document, [scope.tenantId, scope.companyId, key]);
+    const posting = await this.postingDate(tx, actor, scope, requireDate(input.competenceDate, 'Data de competência'));
     const document: NewDocument = {
       id: documentId, direction, partyId: lowerOrNull(input.partyId), description: input.description, documentNumber: input.documentNumber ?? null,
-      competenceDate: input.competenceDate, origin, originRef: input.originRef ?? null, totalCents, installmentsCount: installments.length, fineBp, interestMonthlyBp,
+      competenceDate: posting.date, origin, originRef: input.originRef ?? null, totalCents, installmentsCount: installments.length, fineBp, interestMonthlyBp,
       renegotiationId: null, ownerId: input.ownerId, notes: input.notes ?? null, idempotencyKey: key, createdBy: actor.actorId,
     };
     const rows: NewInstallment[] = installments.map((installment) => ({
@@ -544,9 +565,10 @@ export class FinanceLedgerService<Tx = unknown> {
     }
     await this.audit(tx, actor, scope, { action: 'finance.document.create', resource: 'fin_documents', recordId: documentId,
       summary: `Título ${direction === 'receber' ? 'a receber' : 'a pagar'} lançado: ${input.description}`.slice(0, 500),
-      after: { direction, origin, totalCents, installments: installments.length, fineBp, interestMonthlyBp, competenceDate: input.competenceDate, partyId: document.partyId } });
+      after: { direction, origin, totalCents, installments: installments.length, fineBp, interestMonthlyBp, competenceDate: posting.date, partyId: document.partyId, ...lateAudit(posting) } });
+    await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'titulo', subjectId: documentId, documentId, direction, amountCents: totalCents, ownerId: input.ownerId });
     await this.emit(tx, actor, scope, 'finance.document.create', {
-      type: 'finance.document.created', occurredOn: await this.today(tx, scope), competence: competenceOf(input.competenceDate),
+      type: 'finance.document.created', occurredOn: await this.today(tx, scope), competence: competenceOf(posting.date),
       source: { domain: 'finance', entity: 'fin_documents', entityId: documentId, eventId: documentId }, direction,
       lines: linesFromLedgerEntries(entries, direction),
       refs: { documentId, installmentIds: rows.map((row) => row.id), partyId: document.partyId, origin },
@@ -567,8 +589,9 @@ export class FinanceLedgerService<Tx = unknown> {
     installments: ResolvedInstallment[]): Promise<DocumentView> {
     const stored = await this.loadDocument(tx, scope, id);
     const doc = stored.document;
+    const lateOn = await this.lateFactDate(tx, scope, 'titulo', doc.id);
     const same = doc.direction === input.direction && doc.partyId === lowerOrNull(input.partyId) && doc.description === input.description
-      && doc.documentNumber === (input.documentNumber ?? null) && doc.competenceDate === input.competenceDate && doc.origin === input.origin
+      && doc.documentNumber === (input.documentNumber ?? null) && (doc.competenceDate === input.competenceDate || lateOn === input.competenceDate) && doc.origin === input.origin
       && doc.originRef === (input.originRef ?? null) && doc.notes === (input.notes ?? null)
       && (input.fineBp === undefined || doc.fineBp === input.fineBp) && (input.interestMonthlyBp === undefined || doc.interestMonthlyBp === input.interestMonthlyBp)
       && stored.allocations.length === allocations.length
@@ -584,8 +607,10 @@ export class FinanceLedgerService<Tx = unknown> {
           && row.paymentMethod === (input.paymentMethod ?? null);
       });
     const nowSettled = stored.settlements.filter((row) => row.kind === 'baixa' && row.idempotencyKey?.startsWith(`fin-doc:${doc.id}:`));
+    const settledLate = new Map<string, string | null>();
+    for (const row of input.settleNow ? nowSettled : []) settledLate.set(row.id, await this.lateFactDate(tx, scope, 'baixa', row.id));
     const settledMatches = input.settleNow
-      ? nowSettled.length === stored.installments.length && nowSettled.every((row) => row.paidOn === input.settleNow!.paidOn
+      ? nowSettled.length === stored.installments.length && nowSettled.every((row) => (row.paidOn === input.settleNow!.paidOn || settledLate.get(row.id) === input.settleNow!.paidOn)
         && row.bankAccountId === lower(input.settleNow!.bankAccountId) && row.method === input.settleNow!.method)
       : nowSettled.length === 0;
     if (!same || !settledMatches) throw new FinanceServiceError('IDEMPOTENCY_KEY_REUSED');
@@ -674,13 +699,16 @@ export class FinanceLedgerService<Tx = unknown> {
     assertCostCenters(actor, aggregate.allocations);
     assertAccounts(actor, [input.bankAccountId]);
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
-    if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'baixa' && row.installmentId === installment.id && row.paidOn === paidOn
+    const lateOn = existing ? await this.lateFactDate(tx, scope, 'baixa', existing) : null;
+    if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'baixa' && row.installmentId === installment.id && (row.paidOn === paidOn || lateOn === paidOn)
       && row.bankAccountId === lower(input.bankAccountId) && row.method === method && row.source === source && row.sourceRef === (input.sourceRef ?? null)
       && (Object.keys(explicit) as Array<keyof typeof explicit>).every((field) => explicit[field] === undefined || row[field] === explicit[field]));
 
     if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
     await this.lockAccounts(tx, scope, [input.bankAccountId]);
     this.usableAccount(await this.accounts(tx, scope), input.bankAccountId);
+    // R27 DIN-1: multa e juros continuam contados até o dia em que se pagou (`paidOn`); a gravação entra no dia aberto.
+    const posting = await this.postingDate(tx, actor, scope, paidOn);
 
     const open = installment.amountCents - installment.paidCents;
     const principalCents = explicit.principalCents ?? open;
@@ -699,7 +727,7 @@ export class FinanceLedgerService<Tx = unknown> {
     // F3-FIX9: retrato dos encargos do PRÓPRIO principal quitado (condições e regra de hoje) — o crédito de encargos das
     // baixas seguintes sai daqui, não das condições que o título tiver depois.
     const own = ownCharges(principalCents, installment, paidOn, { fineBp: aggregate.document.fineBp, interestMonthlyBp: aggregate.document.interestMonthlyBp });
-    const row: NewSettlement = { id: settlementId, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId,
+    const row: NewSettlement = { id: settlementId, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn: posting.date, bankAccountId,
       principalCents, fineCents, interestCents, discountCents, totalCents, method, source, sourceRef: input.sourceRef ?? null, idempotencyKey: key, reason: null,
       createdBy: actor.actorId, ownFineCents: own.fineCents, ownInterestCents: own.interestCents, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
     const categories = fineCents + interestCents + discountCents > 0 ? await this.systemCategories(tx, scope, aggregate.document.direction) : null;
@@ -715,15 +743,17 @@ export class FinanceLedgerService<Tx = unknown> {
       if (!isConflict(error)) throw error;
       const winner = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
       if (!winner) throw error;
-      return this.replaySettlement(tx, scope, winner, (stored) => stored.installmentId === installment.id && stored.paidOn === paidOn
+      return this.replaySettlement(tx, scope, winner, (stored) => stored.installmentId === installment.id && stored.paidOn === posting.date
         && stored.bankAccountId === row.bankAccountId && stored.method === method && stored.principalCents === principalCents);
     }
     await this.audit(tx, actor, scope, { action: 'finance.settlement.create', resource: 'fin_settlements', recordId: settlementId,
       summary: `Baixa da parcela ${installment.number}: ${aggregate.document.description}`.slice(0, 500),
-      after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn, bankAccountId: row.bankAccountId, method, source, principalCents, fineCents,
-        interestCents, discountCents, totalCents } });
+      after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn: posting.date, bankAccountId: row.bankAccountId, method, source, principalCents, fineCents,
+        interestCents, discountCents, totalCents, ...lateAudit(posting) } });
+    await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: settlementId, documentId: aggregate.document.id,
+      direction: aggregate.document.direction, amountCents: totalCents || principalCents, ownerId: installment.ownerId });
     await this.emit(tx, actor, scope, 'finance.settlement.create', {
-      type: 'finance.settlement.created', occurredOn: paidOn, competence: competenceOf(paidOn),
+      type: 'finance.settlement.created', occurredOn: posting.date, competence: competenceOf(posting.date),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: settlementId, eventId: settlementId }, direction: aggregate.document.direction,
       lines: linesFromLedgerEntries(entries, aggregate.document.direction),
       refs: { documentId: aggregate.document.id, installmentIds: [installment.id], settlementId, partyId: aggregate.document.partyId, origin: source, method },
@@ -756,12 +786,13 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.lockAccounts(tx, scope, [original.bankAccountId]);
 
     const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, key]);
-    const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: original.paidOn,
+    const reversedOn = await this.reversedOn(tx, scope, original.paidOn);
+    const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: reversedOn,
       bankAccountId: original.bankAccountId, principalCents: original.principalCents, fineCents: original.fineCents, interestCents: original.interestCents,
       discountCents: original.discountCents, totalCents: original.totalCents, method: original.method, source: original.source, sourceRef: null,
       idempotencyKey: key, reason, createdBy: actor.actorId };
     const originals = (await this.deps.ledger.listEntries(tx, scope, { settlementId: original.id })).filter((entry) => entry.reversalOf === null);
-    const entries = mirrorEntries({ originals, settlementId: reversalId, actorId: actor.actorId, description: `Estorno: ${reason}` });
+    const entries = mirrorEntries({ originals, settlementId: reversalId, actorId: actor.actorId, entryDate: reversedOn, description: reversalText('Estorno', original.paidOn, reversedOn, reason) });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertSettlement(inner, scope, row);
@@ -776,12 +807,12 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.audit(tx, actor, scope, { action: 'finance.settlement.reverse', resource: 'fin_settlements', recordId: reversalId,
       summary: `Baixa estornada: ${reason}`.slice(0, 500),
       before: { settlementId: original.id, totalCents: original.totalCents, paidOn: original.paidOn, bankAccountId: original.bankAccountId },
-      after: { reversalOf: original.id, reason, installmentId: original.installmentId } });
+      after: { reversalOf: original.id, reason, installmentId: original.installmentId, paidOn: reversedOn } });
     // F3-AE: o estorno é um evento novo ligado ao original (nunca edita o original). Baixa gravada sem
     // evento (cópia do legado depois da 001770) ganha o evento original antes, com autor 'migration'.
     await this.ensureSettlementEvent(tx, scope, aggregate, original, originals);
     await this.emit(tx, actor, scope, 'finance.settlement.reverse', {
-      type: 'finance.settlement.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(original.paidOn),
+      type: 'finance.settlement.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(reversedOn),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: reversalId, eventId: reversalId }, direction: aggregate.document.direction,
       lines: linesFromLedgerEntries(entries, aggregate.document.direction),
       refs: { documentId: aggregate.document.id, installmentIds: [original.installmentId], settlementId: original.id, partyId: aggregate.document.partyId,
@@ -792,7 +823,7 @@ export class FinanceLedgerService<Tx = unknown> {
     return this.settlementView(tx, scope, reversalId, false);
   }
 
-  private async cancelInstallmentsIn(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: { installmentIds: string[]; reason: string }): Promise<{ cancelled: number }> {
+  private async cancelInstallmentsIn(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: { installmentIds: string[]; reason: string; happenedOn?: string }): Promise<{ cancelled: number }> {
     const ids = requireIds(input?.installmentIds, 'Parcelas', MAX_IDS);
     const reason = requireText(input.reason, 'Motivo do cancelamento', 500);
     const rows = await this.deps.ledger.lockInstallments(tx, scope, ids);
@@ -818,21 +849,28 @@ export class FinanceLedgerService<Tx = unknown> {
       plans.push({ aggregate, targets });
     }
 
+    const closed = await this.deps.ledger.closedThrough(tx, scope);
     let cancelled = 0;
     for (const { aggregate, targets } of plans) {
+      const competence = aggregate.document.competenceDate;
+      const posting: PostingDate = input.happenedOn !== undefined ? await this.reversalPosting(tx, scope, competence, input.happenedOn)
+        : { date: closed !== null && competence <= closed ? openDay(await this.today(tx, scope), closed) : competence, factDate: null };
+      const cancelledOn = posting.date;
       let cancelledBefore = aggregate.installments.filter((row) => row.status === 'cancelada').reduce((sum, row) => sum + row.amountCents, 0);
       for (const row of targets) {
         await this.deps.ledger.updateInstallment(tx, scope, row.id, { status: 'cancelada', cancelReason: reason, updatedBy: actor.actorId });
         const entries = cancellationEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: row.id,
-          amountCents: row.amountCents, cancelledBeforeCents: cancelledBefore, actorId: actor.actorId });
+          amountCents: row.amountCents, cancelledBeforeCents: cancelledBefore, actorId: actor.actorId, entryDate: cancelledOn });
         await this.deps.ledger.insertEntries(tx, scope, entries);
         cancelledBefore += row.amountCents;
         cancelled += 1;
         await this.audit(tx, actor, scope, { action: 'finance.installment.cancel', resource: 'fin_installments', recordId: row.id,
           summary: `Parcela ${row.number} cancelada: ${reason}`.slice(0, 500), before: { status: row.status }, after: { status: 'cancelada', reason, amountCents: row.amountCents } });
+        await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'titulo', subjectId: row.id, documentId: aggregate.document.id, direction: aggregate.document.direction,
+          amountCents: row.amountCents, ownerId: row.ownerId });
         // F3-AE: parcela só se cancela uma vez (status 'cancelada' é pulado acima): o id da parcela é a chave.
         await this.emit(tx, actor, scope, 'finance.installment.cancel', {
-          type: 'finance.installment.cancelled', occurredOn: await this.today(tx, scope), competence: competenceOf(aggregate.document.competenceDate),
+          type: 'finance.installment.cancelled', occurredOn: input.happenedOn !== undefined ? cancelledOn : await this.today(tx, scope), competence: competenceOf(cancelledOn),
           source: { domain: 'finance', entity: 'fin_installments', entityId: row.id, eventId: `${row.id}:cancel` }, direction: aggregate.document.direction,
           lines: linesFromLedgerEntries(entries, aggregate.document.direction),
           refs: { documentId: aggregate.document.id, installmentIds: [row.id], partyId: aggregate.document.partyId, origin: aggregate.document.origin },
@@ -973,10 +1011,10 @@ export class FinanceLedgerService<Tx = unknown> {
     if (typeof input.amountCents !== 'number' || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) throw invalid('Valor: centavos inteiros maiores que zero.');
     const transferDate = requireDate(input.transferDate, 'Data da transferência');
     const description = requireText(input.description, 'Descrição', 300);
-    const matches = (row: TransferRow) => row.reversalOf === null && row.fromAccountId === lower(input.fromAccountId) && row.toAccountId === lower(input.toAccountId)
-      && row.amountCents === input.amountCents && row.transferDate === transferDate && row.description === description;
-
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'transfer', key);
+    let lateOn = existing ? await this.lateFactDate(tx, scope, 'transferencia', existing) : null;
+    const matches = (row: TransferRow) => row.reversalOf === null && row.fromAccountId === lower(input.fromAccountId) && row.toAccountId === lower(input.toAccountId)
+      && row.amountCents === input.amountCents && (row.transferDate === transferDate || lateOn === transferDate) && row.description === description;
     if (existing) return this.replayTransfer(tx, scope, existing, matches);
     assertAccounts(actor, [input.fromAccountId, input.toAccountId]);
     await this.lockAccounts(tx, scope, [input.fromAccountId, input.toAccountId]);
@@ -985,7 +1023,8 @@ export class FinanceLedgerService<Tx = unknown> {
     this.usableAccount(accounts, input.toAccountId);
 
     const id = deterministicUuid(ID_INFO.transfer, [scope.tenantId, scope.companyId, key]);
-    const row: NewTransfer = { id, fromAccountId: lower(input.fromAccountId), toAccountId: lower(input.toAccountId), amountCents: input.amountCents, transferDate,
+    const posting = await this.postingDate(tx, actor, scope, transferDate);
+    const row: NewTransfer = { id, fromAccountId: lower(input.fromAccountId), toAccountId: lower(input.toAccountId), amountCents: input.amountCents, transferDate: posting.date,
       description, reversalOf: null, reason: null, idempotencyKey: key, createdBy: actor.actorId };
     const entries = transferEntries({ transfer: row, actorId: actor.actorId });
     try {
@@ -997,12 +1036,15 @@ export class FinanceLedgerService<Tx = unknown> {
       if (!isConflict(error)) throw error;
       const winner = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'transfer', key);
       if (!winner) throw error;
+      lateOn = await this.lateFactDate(tx, scope, 'transferencia', winner);
       return this.replayTransfer(tx, scope, winner, matches);
     }
     await this.audit(tx, actor, scope, { action: 'finance.transfer.create', resource: 'fin_transfers', recordId: id, summary: `Transferência entre contas: ${description}`.slice(0, 500),
-      after: { fromAccountId: row.fromAccountId, toAccountId: row.toAccountId, amountCents: row.amountCents, transferDate } });
+      after: { fromAccountId: row.fromAccountId, toAccountId: row.toAccountId, amountCents: row.amountCents, transferDate: posting.date, ...lateAudit(posting) } });
+    await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'transferencia', subjectId: id, documentId: null, direction: null, amountCents: row.amountCents,
+      ownerId: actor.actorId });
     await this.emit(tx, actor, scope, 'finance.transfer.create', {
-      type: 'finance.transfer.created', occurredOn: transferDate, competence: competenceOf(transferDate),
+      type: 'finance.transfer.created', occurredOn: posting.date, competence: competenceOf(posting.date),
       source: { domain: 'finance', entity: 'fin_transfers', entityId: id, eventId: id }, direction: null, lines: linesFromLedgerEntries(entries, null),
       refs: { transferId: id }, correlation: { idempotencyKey: key },
     });
@@ -1019,14 +1061,16 @@ export class FinanceLedgerService<Tx = unknown> {
     const lines = await this.deps.ledger.listEntries(tx, scope, { transferId: original.id });
     if (lines.some((line) => line.reversalOf !== null)) throw new FinanceLedgerError('FINANCE_TRANSFER_ALREADY_REVERSED');
     const id = deterministicUuid(ID_INFO.transferReversal, [original.id]);
+    const reversedOn = await this.reversedOn(tx, scope, original.transferDate);
     const row: NewTransfer = { id, fromAccountId: original.toAccountId, toAccountId: original.fromAccountId, amountCents: original.amountCents,
-      transferDate: original.transferDate, description: `Estorno: ${original.description}`.slice(0, 300), reversalOf: original.id, reason, idempotencyKey: null,
+      transferDate: reversedOn, description: `Estorno: ${original.description}`.slice(0, 300), reversalOf: original.id, reason, idempotencyKey: null,
       createdBy: actor.actorId };
-    const mirrored = mirrorEntries({ originals: lines, actorId: actor.actorId, description: `Estorno de transferência: ${reason}` });
+    const mirrored = mirrorEntries({ originals: lines, actorId: actor.actorId, entryDate: reversedOn,
+      description: reversalText('Estorno de transferência', original.transferDate, reversedOn, reason) });
     await this.deps.ledger.insertTransfer(tx, scope, row);
     await this.deps.ledger.insertEntries(tx, scope, mirrored);
     await this.audit(tx, actor, scope, { action: 'finance.transfer.reverse', resource: 'fin_transfers', recordId: id, summary: `Transferência estornada: ${reason}`.slice(0, 500),
-      before: { transferId: original.id, amountCents: original.amountCents }, after: { reversalOf: original.id, reason } });
+      before: { transferId: original.id, amountCents: original.amountCents, transferDate: original.transferDate }, after: { reversalOf: original.id, reason, transferDate: reversedOn } });
     const originalEvent = accountingEventId(scope, 'finance', original.id);
     await this.ensureAccountingEvent(tx, scope, {
       type: 'finance.transfer.created', occurredOn: original.transferDate, competence: competenceOf(original.transferDate),
@@ -1034,7 +1078,7 @@ export class FinanceLedgerService<Tx = unknown> {
       refs: { transferId: original.id }, correlation: { idempotencyKey: original.idempotencyKey },
     });
     await this.emit(tx, actor, scope, 'finance.transfer.reverse', {
-      type: 'finance.transfer.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(original.transferDate),
+      type: 'finance.transfer.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(reversedOn),
       source: { domain: 'finance', entity: 'fin_transfers', entityId: id, eventId: id }, direction: null, lines: linesFromLedgerEntries(mirrored, null),
       refs: { transferId: original.id }, reversalOf: originalEvent,
     });
@@ -1055,15 +1099,17 @@ export class FinanceLedgerService<Tx = unknown> {
     const installment = await this.lockInstallment(tx, scope, input.installmentId);
     const aggregate = await this.loadLockedDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
-    const same = (row: SettlementRow) => row.kind === 'baixa' && row.installmentId === installment.id && row.source === source
-      && row.principalCents === input.amountCents && row.paidOn === paidOn && row.sourceRef === sourceRef;
     const existing = await this.deps.ledger.findSettlement(tx, scope, id);
+    let lateOn = existing ? await this.lateFactDate(tx, scope, 'baixa', id) : null;
+    const same = (row: SettlementRow) => row.kind === 'baixa' && row.installmentId === installment.id && row.source === source
+      && row.principalCents === input.amountCents && (row.paidOn === paidOn || lateOn === paidOn) && row.sourceRef === sourceRef;
     if (existing) return this.noCashView(tx, scope, existing, same(existing));
     if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
     if (input.amountCents > installment.amountCents - installment.paidCents) throw new FinanceLedgerError('SETTLEMENT_EXCEEDS_OPEN');
 
+    const posting = await this.postingDate(tx, actor, scope, paidOn);
     const category = await this.deps.setup.ensureSystemCategory(tx, scope, input.categoryKey);
-    const row: NewSettlement = { id, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId: null, principalCents: input.amountCents,
+    const row: NewSettlement = { id, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn: posting.date, bankAccountId: null, principalCents: input.amountCents,
       fineCents: 0, interestCents: 0, discountCents: 0, totalCents: input.amountCents, method: 'outro', source, sourceRef, idempotencyKey: null, reason: null,
       createdBy: actor.actorId, ownFineCents: 0, ownInterestCents: 0, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
     const entries = deductionEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: installment.id, settlement: row, source,
@@ -1077,12 +1123,15 @@ export class FinanceLedgerService<Tx = unknown> {
       if (!isConflict(error)) throw error;
       const winner = await this.deps.ledger.findSettlement(tx, scope, id);
       if (!winner) throw error;
+      lateOn = await this.lateFactDate(tx, scope, 'baixa', id);
       return this.noCashView(tx, scope, winner, same(winner));
     }
     const label = source === 'retencao' ? 'Retenção na fonte' : 'Abatimento por devolução';
     await this.audit(tx, actor, scope, { action: 'finance.settlement.create', resource: 'fin_settlements', recordId: id,
       summary: `${label} na parcela ${installment.number}: ${aggregate.document.description}`.slice(0, 500),
-      after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn, source, sourceRef, principalCents: input.amountCents, cash: false } });
+      after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn: posting.date, source, sourceRef, principalCents: input.amountCents, cash: false, ...lateAudit(posting) } });
+    await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: id, documentId: aggregate.document.id, direction: aggregate.document.direction,
+      amountCents: input.amountCents, ownerId: installment.ownerId });
     await this.accountingEvents.record(tx, input.event({ settlement: row, document: aggregate.document, entries }));
     return this.noCashView(tx, scope, (await this.deps.ledger.findSettlement(tx, scope, id))!, true, false);
   }
@@ -1094,17 +1143,19 @@ export class FinanceLedgerService<Tx = unknown> {
     if (original.kind !== 'baixa') throw new FinanceServiceError('FINANCE_REVERSAL_OF_REVERSAL');
     if (!isNoCashSource(original.source)) throw invalid('Só a baixa sem caixa da nota (retenção ou devolução) é estornada por aqui.');
     const installment = await this.lockInstallment(tx, scope, original.installmentId);
-    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    const aggregate = await this.loadLockedDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
     const done = aggregate.settlements.find((row) => row.reversalOf === original.id);
     if (done) return this.noCashView(tx, scope, done, true);
 
     const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, `fin-nocash-reversal:${original.id}`]);
-    const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: original.paidOn, bankAccountId: null,
+    const posting = await this.reversalPosting(tx, scope, original.paidOn, input.happenedOn);
+    const reversedOn = posting.date;
+    const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: reversedOn, bankAccountId: null,
       principalCents: original.principalCents, fineCents: 0, interestCents: 0, discountCents: 0, totalCents: original.totalCents, method: original.method,
       source: original.source, sourceRef: original.sourceRef, idempotencyKey: null, reason, createdBy: actor.actorId };
     const originals = (await this.deps.ledger.listEntries(tx, scope, { settlementId: original.id })).filter((entry) => entry.reversalOf === null);
-    const entries = mirrorEntries({ originals, settlementId: reversalId, actorId: actor.actorId, description: `Estorno: ${reason}` });
+    const entries = mirrorEntries({ originals, settlementId: reversalId, actorId: actor.actorId, entryDate: reversedOn, description: reversalText('Estorno', original.paidOn, reversedOn, reason) });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertSettlement(inner, scope, row);
@@ -1117,9 +1168,12 @@ export class FinanceLedgerService<Tx = unknown> {
       return this.noCashView(tx, scope, winner, true);
     }
     await this.audit(tx, actor, scope, { action: 'finance.settlement.reverse', resource: 'fin_settlements', recordId: reversalId, summary: `Baixa sem caixa estornada: ${reason}`.slice(0, 500),
-      before: { settlementId: original.id, principalCents: original.principalCents, source: original.source }, after: { reversalOf: original.id, reason } });
+      before: { settlementId: original.id, principalCents: original.principalCents, source: original.source, paidOn: original.paidOn },
+      after: { reversalOf: original.id, reason, paidOn: reversedOn, ...lateAudit(posting) } });
+    await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: reversalId, documentId: aggregate.document.id, direction: aggregate.document.direction,
+      amountCents: original.principalCents, ownerId: installment.ownerId });
     await this.accountingEvents.record(tx, input.event({ original, reversal: row, document: aggregate.document, entries,
-      occurredOn: await this.today(tx, scope) }));
+      occurredOn: input.happenedOn !== undefined ? reversedOn : await this.today(tx, scope) }));
     return this.noCashView(tx, scope, (await this.deps.ledger.findSettlement(tx, scope, reversalId))!, true, false);
   }
 
@@ -1239,6 +1293,57 @@ export class FinanceLedgerService<Tx = unknown> {
     return businessToday(this.deps.now?.() ?? new Date(), await this.timeZone(tx, scope));
   }
 
+  /* ------------------------------------------- R27 DIN-1: mês fechado -------------------------- */
+
+  /** O dia em que o movimento entra. Ler "fechado até" segura o fechamento até o fim desta transação. */
+  private async postingDate(tx: Tx, actor: FinanceActor, scope: FinanceScope, wanted: string): Promise<PostingDate> {
+    const closed = await this.deps.ledger.closedThrough(tx, scope);
+    if (closed === null || wanted > closed) return { date: wanted, factDate: null };
+    if (!acceptsLateFacts(actor)) throw periodClosedError(closed);
+    return { date: openDay(await this.today(tx, scope), closed), factDate: wanted };
+  }
+
+  private async reversedOn(tx: Tx, scope: FinanceScope, originalDate: string): Promise<string> {
+    return (await this.reversalPosting(tx, scope, originalDate)).date;
+  }
+
+  /** O dia em que um estorno entra (regra única em `period-lock/reversal-date.ts`). */
+  async reversalPosting(tx: Tx, scope: FinanceScope, originalDate: string, happenedOn?: string): Promise<ReversalPosting> {
+    return reversalPosting({ originalDate, today: await this.today(tx, scope), closedThrough: await this.deps.ledger.closedThrough(tx, scope),
+      ...(happenedOn === undefined ? {} : { happenedOn: requireDate(happenedOn, 'Data do fato') }), ...(this.deps.reversalDateRule ? { rule: this.deps.reversalDateRule } : {}) });
+  }
+
+  /** Roda `work` num ponto de salvamento: a recusa desfaz só o que foi feito nele. */
+  attempt<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.deps.savepoint(tx, work);
+  }
+
+  /** O que o sistema não desfaz sozinho: fica para uma pessoa conferir, com o valor e o responsável. Repetir não cria outra. */
+  async openPending(tx: Tx, actor: FinanceActor, scope: FinanceScope, fact: Omit<NewLateFact, 'source' | 'postedOn' | 'createdBy'>): Promise<void> {
+    if (await this.deps.ledger.findLateFact(tx, scope, fact)) return;
+    await this.deps.ledger.insertLateFact(tx, scope, { ...fact, source: actor.via, postedOn: null, createdBy: actor.actorId });
+    await this.audit(tx, actor, scope, { action: 'finance.late_fact.open', resource: 'fin_late_facts', recordId: fact.subjectId, summary: 'Pendência de conferência aberta no financeiro',
+      after: { kind: fact.kind ?? 'fato_atrasado', documentId: fact.documentId, amountCents: fact.amountCents, factDate: fact.factDate } });
+  }
+
+  /** A pendência deixou de existir porque o sistema desfez o valor depois. */
+  async resolvePending(tx: Tx, actor: FinanceActor, scope: FinanceScope, ref: LateFactRef, note: string): Promise<void> {
+    if (!await this.deps.ledger.resolveLateFact(tx, scope, ref, { resolvedBy: actor.actorId, note })) return;
+    await this.audit(tx, actor, scope, { action: 'finance.late_fact.resolve', resource: 'fin_late_facts', recordId: ref.subjectId, summary: 'Pendência do financeiro resolvida pelo sistema',
+      before: { status: 'aberta' }, after: { status: 'resolvida', kind: ref.kind ?? 'fato_atrasado', note } });
+  }
+
+  /** A data pedida de um fato que entrou em outro dia (para a repetição reconhecer o mesmo pedido). */
+  private async lateFactDate(tx: Tx, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<string | null> {
+    return (await this.deps.ledger.findLateFact(tx, scope, { subjectKind, subjectId }))?.factDate ?? null;
+  }
+
+  private async recordLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate,
+    fact: { subjectKind: LateFactSubject; subjectId: string; documentId: string | null; direction: FinanceDirection | null; amountCents: number; ownerId: string }): Promise<void> {
+    if (posting.factDate === null) return;
+    await this.deps.ledger.insertLateFact(tx, scope, { ...fact, source: actor.via, factDate: posting.factDate, postedOn: posting.date, createdBy: actor.actorId });
+  }
+
   /** F3-FUSO/F3-FIX9: fuso de negócio da empresa (o mesmo do "hoje" e do `AccountingEvent.timezone`). */
   private timeZone(tx: Tx, scope: FinanceScope): Promise<string> {
     return businessTimeZoneOf(this.deps.setup, tx, scope);
@@ -1290,6 +1395,16 @@ export function financeDocumentIdFor(scope: FinanceScope, idempotencyKey: string
 function settleNowKey(documentId: string, number: number): string {
   return `fin-doc:${documentId}:${number}`;
 }
+
+/** `factDate` preenchido = o fato é de um mês fechado e entrou em `date`. */
+type PostingDate = { date: string; factDate: string | null };
+
+const lateAudit = (posting: PostingDate) => (posting.factDate === null ? {} : { factDate: posting.factDate });
+const brDate = (day: string) => day.split('-').reverse().join('/');
+
+/** O estorno em outro dia leva a data do original à vista. */
+const reversalText = (label: string, originalDate: string, reversedOn: string, reason: string) =>
+  (originalDate === reversedOn ? `${label}: ${reason}` : `${label} do dia ${brDate(originalDate)}: ${reason}`);
 
 function documentAudit(aggregate: DocumentAggregate): Record<string, unknown> {
   return { description: aggregate.document.description, documentNumber: aggregate.document.documentNumber, notes: aggregate.document.notes,

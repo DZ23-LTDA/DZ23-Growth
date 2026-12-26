@@ -312,7 +312,7 @@ export class ReceivedPayableService<Tx = unknown> {
         created = true;
       }
       const ledger = new FinanceLedgerService<Tx>({ ...backend.ledger, audit: (event, transaction) => ctx.audit(event, backend.auditTransaction(transaction)) });
-      const view = await ledger.createDocument(tx, { actorId: ctx.actorId, access: ctx.access, via: 'fiscal' }, scope, {
+      const view = await ledger.createDocument(tx, { actorId: ctx.actorId, access: ctx.access, via: 'fiscal', lateFacts: 'data_aberta' }, scope, {
         direction: 'pagar', partyId, description: `Nota recebida ${received.model === 'cte' ? 'CT-e' : received.model === 'nfe' ? 'NF-e' : 'NFS-e'} de ${suggestion.supplier.name}`.slice(0, 300),
         ...(suggestion.documentNumber ? { documentNumber: suggestion.documentNumber } : {}), competenceDate: suggestion.competenceDate, origin: 'nota_recebida',
         originRef: received.id, ownerId: ctx.actorId, allocations: [{ categoryId: input.categoryId, ...(input.costCenterId ? { costCenterId: input.costCenterId } : {}), amountCents: total }],

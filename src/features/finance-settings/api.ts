@@ -8,6 +8,7 @@
  *   GET            /api/finance/bank-accounts
  *   GET|PUT        /api/finance/dunning-policy
  *   GET|PUT        /api/finance/approval-policies
+ *   GET|POST       /api/finance/period-lock[/preview|/close|/reopen] · GET|POST /api/finance/late-facts[/:id/resolve]
  *   GET            /api/legacy-migration-report
  *
  * Quem decide o acesso e as regras é o servidor; a tela só esconde e confere antes. Dinheiro sempre em centavos
@@ -251,6 +252,44 @@ export async function getApprovalPolicies(): Promise<ApprovalPolicies> {
 /** Devolve as faixas gravadas (com a versão nova). */
 export async function putApprovalPolicies(policies: ApprovalPolicy[], version?: string): Promise<ApprovalPolicies> {
   return toApprovalPolicies(await api.put("/api/finance/approval-policies", { policies, ...(version ? { version } : {}) }, OPTIONS));
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Fechar o mês (R27 DIN-1)
+ * ---------------------------------------------------------------------------------------------- */
+
+export type PeriodAction = "fechar" | "reabrir";
+/** Meses oferecidos pelo servidor: `month` = fim do mês; `closedThrough` = até onde fica fechado depois. */
+export interface PeriodOption { month: string; closedThrough: string }
+export interface PeriodEvent { id: string; action: PeriodAction; toThrough: string | null; reason: string | null; createdAt: string }
+export interface PeriodState { closedThrough: string | null; closeOptions: PeriodOption[]; reopenOptions: PeriodOption[]; history: PeriodEvent[] }
+export interface PeriodPreview {
+  previewHash: string;
+  summary: { entries: number; cashInCents: number; cashOutCents: number; openLateFacts: number; pendingStatementLines: number };
+}
+export interface LateFact {
+  id: string; subjectKind: "titulo" | "baixa" | "transferencia" | "linha_extrato"; description: string | null; factDate: string; postedOn: string | null; amountCents: number;
+}
+export interface PeriodChange { closedThrough: string; previewHash: string; idempotencyKey: string; reason?: string }
+
+export async function getPeriodLock(): Promise<PeriodState> {
+  return unwrap<PeriodState>(await api.get("/api/finance/period-lock", OPTIONS));
+}
+export async function previewPeriod(action: PeriodAction, closedThrough: string): Promise<PeriodPreview> {
+  return unwrap<{ preview: PeriodPreview }>(await api.post("/api/finance/period-lock/preview", { action, closedThrough }, OPTIONS)).preview;
+}
+export async function changePeriod(action: PeriodAction, body: PeriodChange): Promise<void> {
+  await api.post(action === "fechar" ? "/api/finance/period-lock/close" : "/api/finance/period-lock/reopen", body, OPTIONS);
+}
+export async function listLateFacts(page: number, pageSize: number): Promise<{ items: LateFact[]; total: number }> {
+  return unwrap<{ items: LateFact[]; total: number }>(await api.get(`/api/finance/late-facts?status=aberta&page=${page}&pageSize=${pageSize}`, OPTIONS));
+}
+export async function resolveLateFact(id: string, note: string): Promise<void> {
+  await api.post(`/api/finance/late-facts/${enc(id)}/resolve`, { note }, OPTIONS);
+}
+/** A prévia ficou velha: algo foi lançado (ou o fechamento mudou) desde que a tela a leu. */
+export function isPeriodChanged(error: unknown): boolean {
+  return error instanceof ApiError && (error.details as { serverCode?: unknown } | undefined)?.serverCode === "FINANCE_PERIOD_CHANGED";
 }
 
 /* ------------------------------------------------------------------------------------------------

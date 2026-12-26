@@ -9,7 +9,7 @@ import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
-import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { defaultBankAccountId, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { FiscalCancellationService } from '../api/src/fiscal/events/index.js';
 import { FiscalReturnService, postgresFiscalReturnBackend, returnFinanceEffects, withFiscalReturns } from '../api/src/fiscal/events/returns/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
@@ -79,6 +79,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let keys = 0;
   let outflow = '';
   let returned = '';
+  let credited = '';
+  let payCredit: (noteId: string, cents: number) => Promise<void>;
   let cancelNote: (documentId: string) => Promise<string>;
   const party = { ana: randomUUID(), bia: randomUUID() };
   const seller = randomUUID();
@@ -222,7 +224,12 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     returned = await giveBack(aberta, '2026-12-15');
     await giveBack(aberta, '2026-12-20');
     await giveBack(aberta, '2027-01-03');
-    await giveBack(await note({ kind: 'venda', sale: sold.novembro }), '2026-12-20');
+    credited = await giveBack(await note({ kind: 'venda', sale: sold.novembro }), '2026-12-20');
+    payCredit = async (noteId, cents) => {
+      const { rows } = await admin.query<{ id: string }>("SELECT i.id::text AS id FROM public.fin_installments AS i JOIN public.fin_documents AS d ON d.id = i.document_id WHERE d.origin = 'nota_fiscal' AND d.origin_ref = $1", [noteId]);
+      await database.withTenantScope(A, (tx) => ledger.settle(tx, { actorId: 'dono-1', access: OWNER, via: 'api' }, A, { installmentId: rows[0]!.id, paidOn: '2026-12-22', bankAccountId: defaultBankAccountId(A), method: 'pix', principalCents: cents,
+        fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `credito-${randomUUID()}` }));
+    };
     await giveBack(await note({ kind: 'venda', sale: sold.cancelada }), '2026-12-21');
     await giveBack(await note({ kind: 'pdv', sale: mirrors[0]!.id, pos: pos.dezembro.id }), '2026-12-22');
     await giveBack(await note(null), '2026-12-23');
@@ -354,21 +361,33 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(report.mock.calls.map(([event]) => event.sqlState)).toEqual(['22012', '57014', '22012', '57014']);
   });
 
-  // Decidido (RETURN_CANCELLED em vendas.metrics.ts): cancelar a nota não desfaz o abatimento no financeiro, então os dois lados seguem descontando.
-  it('FIX-AUD-W8: nota de devolução cancelada continua descontada no relatório, na conferência e no razão', async () => {
+  // R27 DIN-1 (RETURN_CANCELLED em vendas.metrics.ts): cancelar a nota desfaz o abatimento no financeiro no dia do cancelamento; os dois lados seguem iguais.
+  it('R27 DIN-1: nota de devolução cancelada deixa de descontar no relatório, na conferência e no razão, no dia do cancelamento', async () => {
     const ledger = async () => (await admin.query(`SELECT e.id::text AS id, e.amount_cents::text AS cents, e.entry_date::text AS day FROM public.fin_ledger_entries AS e
       WHERE e.tenant_id = $1 ORDER BY e.id`, [tenantId])).rows;
-    const before = { sales: await open(salesReport, DECEMBER, { agruparPor: 'dia' }), raw: await raw('vendas', DECEMBER), ledger: await ledger() };
+    const before = { sales: await open(salesReport, DECEMBER, { agruparPor: 'dia' }), ledger: await ledger() };
+    expect(before.sales.totals).toMatchObject({ devolucoesCents: 40_000, faturamentoLiquidoCents: 35_000 });
+    const agree = async (returnsCents: number) => {
+      const after = await open(salesReport, DECEMBER, { agruparPor: 'dia' });
+      expect(after.totals).toMatchObject({ devolucoesCents: returnsCents, faturamentoLiquidoCents: 75_000 - returnsCents });
+      expect(after.reconciliation.find((line) => line.label.startsWith('Devoluções'))).toMatchObject({ reportCents: returnsCents, sourceCents: returnsCents, differenceCents: 0 });
+      expect(await raw('vendas', DECEMBER)).toMatchObject({ devolucoesCents: returnsCents, faturamentoLiquidoCents: 75_000 - returnsCents });
+      return after;
+    };
     expect(await cancelNote(returned)).toBe('cancelada');
     expect((await admin.query('SELECT canonical_status, origin_kind FROM public.fiscal_documents WHERE id = $1', [returned])).rows).toEqual([{ canonical_status: 'cancelada', origin_kind: 'devolucao' }]);
-    const after = await open(salesReport, DECEMBER, { agruparPor: 'dia' });
-    expect(after.totals).toEqual(before.sales.totals);
-    expect(after.totals).toMatchObject({ devolucoesCents: 40_000, faturamentoLiquidoCents: 35_000 });
-    expect(after.rows.find((row) => row.chave === '2026-12-15')).toMatchObject({ devolucoesCents: NOTE });
-    expect(after.reconciliation.find((line) => line.label.startsWith('Devoluções'))).toMatchObject({ reportCents: 40_000, sourceCents: 40_000, differenceCents: 0 });
-    expect(await raw('vendas', DECEMBER)).toEqual(before.raw);
-    expect(before.raw).toMatchObject({ devolucoesCents: 40_000 });
-    expect(await ledger()).toEqual(before.ledger);
+    const after = await agree(40_000 - NOTE);
+    expect(after.rows.find((row) => row.chave === '2026-12-15')?.devolucoesCents ?? 0).toBe(0);
+    // Só acrescenta: nenhuma linha antiga do razão muda.
+    const now = await ledger();
+    expect(now).toEqual(expect.arrayContaining(before.ledger));
+    expect(now.filter((row) => !before.ledger.some((old) => old.id === row.id))).toMatchObject([{ cents: String(NOTE), day: '2026-12-15' }]);
+
+    // Crédito do cliente usado em parte (R$ 30,01): o resto deixa de descontar; o usado continua descontado dos dois lados e fica pendente.
+    await payCredit(credited, 3_001);
+    expect(await cancelNote(credited)).toBe('cancelada');
+    await agree(20_000 + 3_001);
+    expect((await admin.query("SELECT kind, amount_cents::int AS cents FROM public.fin_late_facts WHERE tenant_id = $1", [tenantId])).rows).toEqual([{ kind: 'credito_usado', cents: 3_001 }]);
   });
 
   it('FIX-PERF-2: com devoluções gravadas, "Vendas por item" do construtor dá o mesmo que a consulta antiga (ele mostra o vendido, sem descontar a devolução)', async () => {

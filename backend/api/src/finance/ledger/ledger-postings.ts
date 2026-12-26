@@ -15,8 +15,8 @@ import type { FinanceDirection, LedgerEntryRow, NewAllocation, NewLedgerEntry } 
  *   rateados pelos centros de custo do título. O principal é rateado pelo ACUMULADO do título: a linha
  *   nova é "quanto a linha deve ter depois desta baixa" menos "o que ela já tem no razão" — quitado o
  *   título, cada linha do rateio fecha no centavo, mesmo com estornos no meio.
- * - Estorno → as mesmas linhas com sinal trocado, mesma data e `reversal_of` (não se estorna estorno).
- * - Cancelamento de parcela sem baixa → COMPETÊNCIA negativa rateada pelo acumulado cancelado.
+ * - Estorno → as mesmas linhas com sinal trocado e `reversal_of`, no dia que `period-lock/reversal-date.ts` decide (não se estorna estorno).
+ * - Cancelamento de parcela sem baixa → COMPETÊNCIA negativa rateada pelo acumulado cancelado, na competência do título (mês fechado: hoje).
  * - Renegociação → só a diferença (acréscimo em juros, abatimento em desconto), na competência.
  * - Transferência → duas linhas de CAIXA sem categoria (saída −, entrada +), fora do DRE.
  * Ids por HKDF (`dz23:fin-entry:v1`): a mesma entrada gera os mesmos ids (repetição esbarra no único).
@@ -176,16 +176,17 @@ export function deductionEntries(input: {
 }
 
 /**
- * Estorno: cada linha espelhada (mesma base, data, conta, categoria, centro e transferência; valor com
- * sinal trocado; `reversal_of`). `settlementId`: a baixa de estorno (as linhas ficam ligadas a ela).
+ * Estorno: cada linha espelhada (mesma base, conta, categoria, centro e transferência; valor com sinal
+ * trocado; `reversal_of`). `settlementId`: a baixa de estorno (as linhas ficam ligadas a ela). `entryDate`:
+ * o dia do estorno; sem ele, a data da linha (relançamento do título, que corrige a própria competência).
  */
-export function mirrorEntries(input: { originals: readonly LedgerEntryRow[]; settlementId?: string | null; actorId: string; description?: string }): NewLedgerEntry[] {
+export function mirrorEntries(input: { originals: readonly LedgerEntryRow[]; settlementId?: string | null; actorId: string; description?: string; entryDate?: string }): NewLedgerEntry[] {
   return input.originals.map((original) => {
     if (original.reversalOf) throw new FinanceLedgerError('FINANCE_ENTRY_REVERSAL_MISMATCH', 'Linha de estorno não se estorna de novo.');
     return {
       id: entryId([original.id.toLowerCase(), 'estorno']),
       basis: original.basis,
-      entryDate: original.entryDate,
+      entryDate: input.entryDate ?? original.entryDate,
       amountCents: -original.amountCents,
       categoryId: original.categoryId,
       costCenterId: original.costCenterId,
@@ -209,6 +210,8 @@ export function mirrorEntries(input: { originals: readonly LedgerEntryRow[]; set
  */
 export function cancellationEntries(input: {
   document: PostingDocument; allocations: readonly PostingAllocation[]; installmentId: string; amountCents: number; cancelledBeforeCents: number; actorId: string;
+  /** Mês da competência fechado: o dia em que o cancelamento entra. */
+  entryDate?: string;
 }): NewLedgerEntry[] {
   const { document } = input;
   const sign = directionSign(document.direction);
@@ -221,7 +224,7 @@ export function cancellationEntries(input: {
     createdBy: input.actorId };
   return lines.flatMap((line, index) => {
     const delta = after[index]! - before[index]!;
-    return delta === 0 ? [] : [entry(base, { id: entryId([installmentId, 'cancelamento', String(index)]), basis: 'competencia', entryDate: document.competenceDate,
+    return delta === 0 ? [] : [entry(base, { id: entryId([installmentId, 'cancelamento', String(index)]), basis: 'competencia', entryDate: input.entryDate ?? document.competenceDate,
       amountCents: -sign * delta, categoryId: line.categoryId, costCenterId: line.costCenterId, bankAccountId: null, sourceKind: 'cancelamento',
       description: describe('Parcela cancelada: ', document.description) })];
   });

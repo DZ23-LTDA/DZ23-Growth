@@ -11,7 +11,7 @@ import { TenantContext, type TenantContextValue } from "@/contexts/tenant-contex
 import { apiError, ok } from "@/test/parties";
 import type { Tenant } from "@/types/tenant";
 
-import type { ApprovalPolicies, ApprovalPolicy, FinanceCategory, FinanceCostCenter, FinanceSettings, LegacyReport, SavedDunningPolicy } from "./api";
+import type { ApprovalPolicies, ApprovalPolicy, FinanceCategory, FinanceCostCenter, FinanceSettings, LateFact, LegacyReport, PeriodState, SavedDunningPolicy } from "./api";
 
 export { apiError, ok };
 
@@ -58,6 +58,8 @@ export interface FakeSettingsServer {
   dunning: SavedDunningPolicy;
   approvals: ApprovalPolicies;
   legacy: LegacyReport;
+  /** R27 DIN-1: fechamento do mês (outubro e novembro de 2026 já terminaram). */
+  period: { closedThrough: string | null; history: PeriodState["history"]; lateFacts: LateFact[] };
   company: { businessTimezone?: string };
   calls: Array<{ method: string; path: string; body?: unknown }>;
   overrides: Map<string, (body: unknown) => unknown>;
@@ -88,9 +90,20 @@ export function newFake(): FakeSettingsServer {
     },
     approvals: { policies: [{ minCents: 0, maxCents: 500_000, requiredApprovals: 1 }, { minCents: 500_001, maxCents: null, requiredApprovals: 2 }], isDefault: false, version: "v1" },
     legacy: { notMigratedCount: 0, items: [], generatedAt: null },
+    period: { closedThrough: null, history: [], lateFacts: [] },
     company: { businessTimezone: "America/Sao_Paulo" },
     calls: [],
     overrides: new Map(),
+  };
+}
+
+const PERIOD_MONTHS = ["2026-11-30", "2026-10-31", "2026-09-30"];
+function periodState(server: FakeSettingsServer): PeriodState {
+  const { closedThrough, history } = server.period;
+  return {
+    closedThrough, history: [...history],
+    closeOptions: PERIOD_MONTHS.filter((month) => closedThrough === null || month > closedThrough).map((month) => ({ month, closedThrough: month })),
+    reopenOptions: PERIOD_MONTHS.slice(0, -1).filter((month) => closedThrough !== null && month <= closedThrough).map((month) => ({ month, closedThrough: PERIOD_MONTHS[PERIOD_MONTHS.indexOf(month) + 1]! })),
   };
 }
 
@@ -114,6 +127,8 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
       if (path === "/api/finance/bank-accounts") return ok({ items: server.accounts });
       if (path === "/api/finance/dunning-policy") return ok({ policy: server.dunning });
       if (path === "/api/finance/approval-policies") return ok(server.approvals);
+      if (path === "/api/finance/period-lock") return ok(periodState(server));
+      if (path.startsWith("/api/finance/late-facts?")) return ok({ items: server.period.lateFacts, total: server.period.lateFacts.length });
       if (path === "/api/legacy-migration-report") return ok(server.legacy);
       throw new Error(`chamada inesperada: GET ${path}`);
     },
@@ -144,6 +159,19 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
         const found = server.costCenters.find((c) => c.id === offCc[1])!;
         found.active = false;
         return ok({ costCenter: found });
+      }
+      if (path === "/api/finance/period-lock/preview") return ok({ preview: { previewHash: "a".repeat(64), summary: { entries: 3, cashInCents: 100_001, cashOutCents: 50, openLateFacts: 0, pendingStatementLines: 2 } } });
+      if (path === "/api/finance/period-lock/close" || path === "/api/finance/period-lock/reopen") {
+        const input = body as { closedThrough: string; reason?: string };
+        const event = { id: `e${server.period.history.length}`, action: path.endsWith("close") ? "fechar" as const : "reabrir" as const, toThrough: input.closedThrough, reason: input.reason ?? null, createdAt: "2026-12-01T12:00:00.000Z" };
+        server.period.history.unshift(event);
+        server.period.closedThrough = input.closedThrough;
+        return ok({ event });
+      }
+      const resolved = /^\/api\/finance\/late-facts\/([^/]+)\/resolve$/u.exec(path);
+      if (resolved) {
+        server.period.lateFacts = server.period.lateFacts.filter((fact) => fact.id !== resolved[1]);
+        return ok({});
       }
       throw new Error(`chamada inesperada: POST ${path}`);
     },

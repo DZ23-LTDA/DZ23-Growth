@@ -51,6 +51,8 @@ function itemOf(item: NfeItemView): FocusNfeItemInput {
   const icms = item.icms;
   // R27-JAN: a tabela da Focus não tem CRT 4 (o MEI vai como 1); a devolução do MEI com CSOSN 900 não foi provada ali.
   if (icms.group === 'ICMSSN900') unsupported(`itens[${item.number - 1}].impostos.icms`, 'Devolução do MEI com CSOSN 900 não sai pela Focus. Emita pelo open_notas_br.');
+  const { pis, cofins } = item;
+  if (!pis || !cofins) return unsupported('tributosExtintos', 'A Focus ainda não leva a nota sem PIS e COFINS. Emita pelo open_notas_br.');
   const out: FocusNfeItemInput = {
     number: item.number, productCode: item.code, description: item.description, ncm: item.ncm, cfop: item.cfop, unit: item.unit, quantity: item.quantityDec,
     unitPriceCents: item.unitCents, grossCents: item.grossCents,
@@ -70,9 +72,9 @@ function itemOf(item: NfeItemView): FocusNfeItemInput {
       ...(icms.st ? { st: { modBCST: icms.st.modBCST, mvaPpm: icms.st.mvaPpm, ...(icms.st.baseReductionPpm !== null ? { baseReductionPpm: icms.st.baseReductionPpm } : {}),
         baseCents: icms.st.baseCents, ratePpm: icms.st.ratePpm, valueCents: icms.st.valueCents } } : {}),
     },
-    pis: item.pis.group === 'Aliq' ? { cst: item.pis.cst, baseCents: item.pis.baseCents, ratePpm: item.pis.ratePpm, valueCents: item.pis.valueCents } : { cst: item.pis.cst },
-    cofins: item.cofins.group === 'Aliq'
-      ? { cst: item.cofins.cst, baseCents: item.cofins.baseCents, ratePpm: item.cofins.ratePpm, valueCents: item.cofins.valueCents } : { cst: item.cofins.cst },
+    pis: pis.group === 'Aliq' ? { cst: pis.cst, baseCents: pis.baseCents, ratePpm: pis.ratePpm, valueCents: pis.valueCents } : { cst: pis.cst },
+    cofins: cofins.group === 'Aliq'
+      ? { cst: cofins.cst, baseCents: cofins.baseCents, ratePpm: cofins.ratePpm, valueCents: cofins.valueCents } : { cst: cofins.cst },
   };
   // ONB-T13: ipi_situacao_tributaria, ipi_base_calculo, ipi_aliquota, ipi_valor e ipi_codigo_enquadramento_legal (cEnq; tabela de campos da Focus).
   if (item.ipi) {

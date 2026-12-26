@@ -353,7 +353,9 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     // NF-e, NFC-e e NFS-e chegam no documento interno do DZ23 (compositor da C5): traduzidos aqui para o envelope v2,
     // antes de qualquer conferência (o que falta recusa com `FiscalTranslationError`, nada sai). O mesmo documento guardado
     // dá o mesmo corpo no reenvio com a mesma referência (tradução pura).
-    const document = isDz23FiscalDocument(req.document) ? translateDz23ToOpenNotasV2(req.document, req.type) as unknown as ProviderDocument : req.document;
+    const document = isDz23FiscalDocument(req.document)
+      ? translateDz23ToOpenNotasV2(req.document, req.type, { semPisCofins: await this.acceptsWithoutPisCofins(ctx, req.type, req.document) }) as unknown as ProviderDocument
+      : req.document;
     const emitter = emitterDocumentOf(document);
     if (emitter !== null && emitter !== ctx.emitterCnpj.toUpperCase()) {
       throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'O emitente do documento é outro CNPJ, diferente da empresa desta conexão. Nada foi enviado.' });
@@ -768,6 +770,29 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
   }
 
   // -------------------------------------------------------------------------------------------
+
+  /**
+   * R27: o emissor declara que aceita a NF-e sem os grupos PIS e COFINS (pedido ONB-R27-12, em aberto: `conteudo_fiscal.pis_cofins_opcional`
+   * com `disponivel` e `desde`)? Só pergunta quando a nota tem os dois extintos. Leitura ANTES do envio: falhou, nada saiu. Sem a
+   * declaração, ou com ela fora do formato, vale `false`.
+   */
+  private async acceptsWithoutPisCofins(ctx: ProviderContext, type: DocumentKind, document: ProviderDocument): Promise<boolean> {
+    const { tributosExtintos, identificacao } = document as { tributosExtintos?: unknown[]; identificacao?: { dhEmi?: unknown } };
+    if (type !== 'nfe' || !Array.isArray(tributosExtintos) || tributosExtintos.length === 0) return false;
+    const unreachable = (cause?: unknown) => new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br não informou o que aceita na NF-e. Nada foi enviado; tente de novo em alguns minutos.', cause });
+    let response: HttpResult;
+    try {
+      response = await this.request(ctx, 'GET', '/v2/capacidades', {});
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (response.status === 401 || response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    const json = parseJson(response.bytes) as { modelos?: Array<{ modelo?: unknown; conteudo_fiscal?: { pis_cofins_opcional?: { disponivel?: unknown; desde?: unknown } } | null }> } | null;
+    if (response.status !== 200 || !Array.isArray(json?.modelos)) throw unreachable();
+    const declared = json.modelos.find((entry) => entry?.modelo === OPEN_NOTAS_V2_ROUTE.nfe)?.conteudo_fiscal?.pis_cofins_opcional;
+    const issueDate = String(identificacao?.dhEmi ?? '').slice(0, 10);
+    return declared?.disponivel === true && typeof declared.desde === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(declared.desde) && declared.desde <= issueDate;
+  }
 
   /** Modelo, credencial e ambiente antes de qualquer chamada. */
   private guardContext(ctx: ProviderContext, type: DocumentKind | null): void {

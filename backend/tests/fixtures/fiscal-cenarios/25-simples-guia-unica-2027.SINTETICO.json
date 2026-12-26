@@ -1,0 +1,100 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "25",
+  "titulo": "Simples Nacional na guia única em 2027: nota sem valor de CBS e IBS e total igual",
+  "porque": "V32 do plano: quem não optou pelo regime regular paga CBS e IBS no DAS. A nota leva CST e cClassTrib sem valores e o cliente paga os mesmos 1.000,00.",
+  "fonte": [
+    {
+      "act": "Nota Técnica NF-e 2026.005 v1.01",
+      "article": "item 2.3",
+      "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8="
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 41, § 2º",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.cbs.desde-2027.simples-nacional",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-uf.desde-2027.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": null
+    }
+  ],
+  "perfil": {
+    "regime": "simples_nacional",
+    "crt": "1",
+    "pisCofinsRegime": "simples",
+    "ibsCbsRegime": "simples"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    },
+    "icms": {
+      "cst": null,
+      "csosn": "102"
+    },
+    "pisCofins": {
+      "cst": null
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "factDate": "2027-01-04",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 100000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "5102",
+        "impostos": []
+      }
+    ],
+    "totais": {
+      "produtos": 100000,
+      "documento": 100000,
+      "retido": 0,
+      "liquidoEsperado": 100000,
+      "impostos": {}
+    },
+    "motor": "fiscal-engine:v2"
+  }
+}

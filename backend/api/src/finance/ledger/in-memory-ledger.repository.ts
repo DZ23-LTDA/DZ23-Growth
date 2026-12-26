@@ -1,6 +1,7 @@
 import { LOCKED_ORIGINS, businessToday } from '../../../../shared/src/finance.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 
+import { lateFactId } from './ledger.repository.js';
 import {
   FinanceLedgerError,
   UNIQUE_SETTLEMENT_SOURCES,
@@ -10,6 +11,7 @@ import {
   normalizeTitleFilter,
   openCentsOf,
   overdueCutoff,
+  periodClosedError,
   searchNormalize,
   validateAllocations,
   validateAttachment,
@@ -36,11 +38,14 @@ import type {
   IdempotencyKind,
   InstallmentPatch,
   InstallmentRow,
+  LateFactRef,
   LedgerEntryRow,
   NewAllocation,
   NewAttachment,
   NewDocument,
   NewInstallment,
+  NewLateFact,
+  StoredLateFact,
   NewLedgerEntry,
   NewRenegotiation,
   NewRenegotiationItem,
@@ -56,6 +61,7 @@ import type {
   TransferListRow,
   TransferRow,
 } from './ledger.types.js';
+import type { LateFact } from '../period-lock/period-lock.types.js';
 import type { FinanceSetupRepository } from '../setup/setup.repository.js';
 
 type Stored<T> = T & { seq: number };
@@ -70,6 +76,8 @@ type Store = {
   renegotiations: Map<string, NewRenegotiation>;
   renegotiatedInstallments: Map<string, string>;
   attachments: Map<string, Stored<AttachmentRow>>;
+  closedThrough: string | null;
+  lateFacts: LateFact[];
 };
 
 /**
@@ -95,10 +103,53 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     let store = this.companies.get(key);
     if (!store) {
       store = { documents: new Map(), allocations: new Map(), installments: new Map(), settlements: new Map(), entries: new Map(), transfers: new Map(),
-        renegotiations: new Map(), renegotiatedInstallments: new Map(), attachments: new Map() };
+        renegotiations: new Map(), renegotiatedInstallments: new Map(), attachments: new Map(), closedThrough: null, lateFacts: [] };
       this.companies.set(key, store);
     }
     return store;
+  }
+
+  // ---- R27 DIN-1: mês fechado (a mesma recusa dos gatilhos do banco) ----------------------------------
+
+  async closedThrough(_tx: unknown, scope: FinanceScope): Promise<string | null> {
+    return this.store(scope).closedThrough;
+  }
+
+  /** Só o repositório da trava em memória muda (no banco, o gatilho do histórico). */
+  setClosedThrough(scope: FinanceScope, day: string | null): void {
+    this.store(scope).closedThrough = day;
+  }
+
+  lateFacts(scope: FinanceScope): LateFact[] {
+    return this.store(scope).lateFacts;
+  }
+
+  async insertLateFact(_tx: unknown, scope: FinanceScope, fact: NewLateFact): Promise<void> {
+    const store = this.store(scope);
+    const id = lateFactId(scope, fact);
+    if (store.lateFacts.some((row) => row.id === id)) return;
+    const { createdBy: _createdBy, ...rest } = fact;
+    store.lateFacts.push({ ...rest, id, kind: fact.kind ?? 'fato_atrasado', description: fact.documentId ? store.documents.get(fact.documentId.toLowerCase())?.description ?? null : null,
+      status: 'aberta', resolvedBy: null, resolvedAt: null, resolutionNote: null, createdAt: this.stamp() });
+  }
+
+  async findLateFact(_tx: unknown, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null> {
+    const id = lateFactId(scope, ref);
+    const fact = this.store(scope).lateFacts.find((row) => row.id === id);
+    return fact ? { factDate: fact.factDate, postedOn: fact.postedOn, amountCents: fact.amountCents, status: fact.status } : null;
+  }
+
+  async resolveLateFact(_tx: unknown, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean> {
+    const id = lateFactId(scope, ref);
+    const store = this.store(scope);
+    const index = store.lateFacts.findIndex((row) => row.id === id && row.status === 'aberta');
+    if (index < 0) return false;
+    store.lateFacts[index] = { ...store.lateFacts[index]!, status: 'resolvida', resolvedBy: input.resolvedBy, resolvedAt: this.stamp(), resolutionNote: input.note };
+    return true;
+  }
+
+  private assertOpenPeriod(store: Store, day: string): void {
+    if (store.closedThrough !== null && day <= store.closedThrough) throw periodClosedError(store.closedThrough);
   }
 
   private stamp(): string {
@@ -153,6 +204,7 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async insertDocument(_tx: unknown, scope: FinanceScope, doc: NewDocument, allocations: NewAllocation[], installments: NewInstallment[]): Promise<void> {
     validateNewDocument(doc, allocations, installments);
     const store = this.store(scope);
+    this.assertOpenPeriod(store, doc.competenceDate);
     const all = [...this.companies.values()];
     // Mesma ordem do banco: documento (únicos e FK), rateio (FK), parcelas (únicos e FK) e, no COMMIT, o tipo da categoria.
     if (all.some((company) => company.documents.has(doc.id.toLowerCase()))) throw new FinanceLedgerError('FINANCE_DUPLICATE_SOURCE');
@@ -219,6 +271,7 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async insertSettlement(_tx: unknown, scope: FinanceScope, row: NewSettlement): Promise<void> {
     validateSettlement(row);
     const store = this.store(scope);
+    this.assertOpenPeriod(store, row.paidOn);
     const id = row.id.toLowerCase();
     const settlements = [...store.settlements.values()];
     // Banco: únicos (id, chave, origem, estorno) → FK (parcela, conta, baixa estornada) → gatilho da baixa.
@@ -274,7 +327,8 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     const known = (id: string | null) => (id ? store.entries.get(id.toLowerCase()) ?? staged.get(id.toLowerCase()) : undefined);
     for (const row of rows) {
       const entry: Stored<LedgerEntryRow> = { ...lowerIds(row), competence: row.entryDate.slice(0, 7), createdAt: stamp, seq: batch };
-      // Banco: gatilho BEFORE (abertura e espelho) → únicos → FK.
+      // Banco: gatilho BEFORE (abertura, espelho e mês fechado) → únicos → FK.
+      this.assertOpenPeriod(store, entry.entryDate);
       const opening = entry.basis === 'caixa' && entry.bankAccountId ? accounts?.get(entry.bankAccountId) : undefined;
       if (opening && entry.entryDate < opening) throw new FinanceLedgerError('FINANCE_BEFORE_OPENING');
       const original = known(entry.reversalOf);
@@ -304,6 +358,7 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async insertTransfer(_tx: unknown, scope: FinanceScope, row: NewTransfer): Promise<void> {
     validateTransfer(row);
     const store = this.store(scope);
+    this.assertOpenPeriod(store, row.transferDate);
     const transfer: TransferRow = { ...row, id: row.id.toLowerCase(), fromAccountId: row.fromAccountId.toLowerCase(), toAccountId: row.toAccountId.toLowerCase(),
       reversalOf: row.reversalOf?.toLowerCase() ?? null, createdAt: this.stamp() };
     const accounts = await this.accounts(scope);
@@ -563,6 +618,11 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     const current = isLedgerUuid(id) ? store.documents.get(id.toLowerCase()) : undefined;
     if (!current) throw new FinanceLedgerError('FINANCE_DOCUMENT_NOT_FOUND');
     if (patch.status !== undefined && patch.status !== current.status && current.status !== 'ativo') throw new FinanceLedgerError('FINANCE_DOCUMENT_STATUS_INVALID');
+    const newCompetence = patch.competenceDate ?? current.competenceDate;
+    if (newCompetence !== current.competenceDate || patch.allocations !== undefined) {
+      this.assertOpenPeriod(store, current.competenceDate);
+      this.assertOpenPeriod(store, newCompetence);
+    }
     if (patch.allocations !== undefined) {
       validateAllocations(patch.allocations, current.totalCents);
       await this.checkAllocationRefs(scope, current.direction, patch.allocations);

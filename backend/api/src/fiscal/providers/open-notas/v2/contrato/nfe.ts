@@ -82,10 +82,10 @@ function item(det: Leitor, indice: number): Json {
   }
   for (const tag of ['cEAN', 'cEANTrib']) if (prod.texto(tag) !== SEM_GTIN) prod.semLugar(tag, SEM_LUGAR.gtin);
   // O emissor repete a unidade comercial na tributável: diferente disso, a nota sairia com outro dado.
-  for (const [tributavel, comercial] of [['uTrib', 'uCom'], ['qTrib_dec', 'qCom_dec'], ['vUnTrib_cents', 'vUnCom_cents']] as const) {
+  for (const [tributavel, comercial] of [['uTrib', 'uCom'], ['qTrib_dec', 'qCom_dec'], ['vUnTrib_cents', 'vUnCom_cents'], ['vUnTrib_dec', 'vUnCom_dec']] as const) {
     if (prod.tem(tributavel) && prod.cru(tributavel) !== prod.cru(comercial)) prod.problema(tributavel, `o emissor só aceita a unidade tributável igual à comercial (${comercial})`);
   }
-  prod.derivado('uTrib', 'qTrib_dec', 'vUnTrib_cents');
+  prod.derivado('uTrib', 'qTrib_dec', 'vUnTrib_cents', 'vUnTrib_dec');
   return semVazio({
     ...prod.copiar(...ITEM), ICMS: achatado(imposto, 'ICMS'), IPI: ipi(imposto), PIS: achatado(imposto, 'PIS'), COFINS: achatado(imposto, 'COFINS'), ...imposto.copiar(...IMPOSTO),
     infAdProd: det.texto('infAdProd'), vItem_cents: det.inteiro('vItem_cents'),

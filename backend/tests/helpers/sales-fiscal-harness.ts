@@ -68,7 +68,8 @@ export function matrizSintetica(overrides: Partial<Establishment> = {}): Establi
 }
 
 /** `providers`: o emissor da emissão (padrão: o provedor falso que autoriza); o teste ponta a ponta passa o adaptador real. */
-export async function salesFiscalHarness(scope: FiscalScope, options: { providers?: FiscalProviderResolver } = {}) {
+export async function salesFiscalHarness(scope: FiscalScope, options: { providers?: FiscalProviderResolver;
+  liveReturn?: (saleId: string) => Promise<SaleFiscalDocumentSummary | null> } = {}) {
   const parties = new InMemoryPartiesRepository();
   const catalog = new InMemoryCatalogRepository();
   const pricing = new InMemoryPricingRepository();
@@ -87,7 +88,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
       attempt: row.attempt, createdAt: row.createdAt,
     }));
   };
-  const store = inMemorySalesStore(salesRepository, { fiscal: staticSaleFiscalView(documentsForSale) });
+  const store = inMemorySalesStore(salesRepository, { fiscal: staticSaleFiscalView(documentsForSale, options.liveReturn ? (_scope, saleId) => options.liveReturn!(saleId) : undefined) });
   const sales = new SalesService({
     store, lookups: { parties, catalog, pricing }, receivables: new RecordingReceivablesPort(scope), commissions: new RecordingCommissionsPort(),
     inventory: new RecordingInventoryPort(), today: () => TODAY,

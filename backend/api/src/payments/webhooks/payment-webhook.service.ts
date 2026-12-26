@@ -852,7 +852,7 @@ export class PaymentWebhookService<Tx = unknown> {
         const account = await this.deps.ledger.chargesAccount(tx, scope);
         if (!account) throw new PaymentWebhookError('PAYMENT_WEBHOOK_NO_ACCOUNT');
         const charge = await this.deps.repository.findCharge(tx, scope, { chargeId: row.chargeId });
-        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca' }, {
+        const settled = await this.deps.ledger.settle(tx, scope, { actorId: actor.actorId, access: actor.access, via: 'cobranca', lateFacts: 'data_aberta' }, {
           installmentId: installment.id, paidOn: row.paidOn, bankAccountId: account.accountId, method: charge ? METHOD_BY_KIND[charge.kind] ?? 'outro' : 'outro',
           principalCents: split.principalCents, fineCents: split.fineCents, interestCents: split.interestCents, discountCents: split.discountCents,
           source: 'cobranca', sourceRef: `sem-titulo:${row.id}`, idempotencyKey: `sem-titulo:${row.id}`,

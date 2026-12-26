@@ -1,0 +1,178 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "24",
+  "titulo": "Lucro Real em 2027: CBS e IBS por fora, sem PIS e COFINS e sem CST deles",
+  "porque": "V01 do plano da Reforma: produto de 1.000,00 com ICMS de 18% e CBS e IBS fora da base do ICMS (regra SINTETICO da empresa). O total da nota (vNF) continua 1.000,00; o cliente paga 1.086,10. A regra de operação não diz o CST do PIS/COFINS, e isso não trava.",
+  "fonte": [
+    {
+      "act": "Resolução do Senado Federal nº 61, de 2026",
+      "article": "art. 1º (CBS de referência de 2027: 10,5%), com a redução de 0,1 ponto do art. 347 da LC 214/2025",
+      "url": "https://legis.senado.leg.br/sdleg-getter/documento/download/7f4d3873-8d5d-4886-9fa6-c94f650ae982"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 12, § 2º, V (base sem o ICMS); art. 344 (IBS de 0,05% + 0,05%); art. 542 (fim do PIS e da COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.icms.interna.mg.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "ufOrigin": "MG",
+        "ufDestination": "MG"
+      },
+      "ratePpm": 180000
+    },
+    {
+      "id": "empresa.icms.base-com-cbs-ibs.mg.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "operationId": "base-do-icms:cbs-ibs"
+      },
+      "ratePpm": null,
+      "etiquetas": [
+        "efeito:cbs-ibs-fora-da-base-do-icms"
+      ]
+    },
+    {
+      "id": "nacional.cbs.referencia-2027",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 104000
+    },
+    {
+      "id": "nacional.ibs-uf.transicao-2027-2028",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 500
+    },
+    {
+      "id": "nacional.ibs-mun.transicao-2027-2028",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 500
+    },
+    {
+      "id": "nacional.pis.extinto-desde-2027",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.cofins.extinto-desde-2027",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": null
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_real",
+    "crt": "3",
+    "pisCofinsRegime": "nao_cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    },
+    "pisCofins": {
+      "cst": null
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "factDate": "2027-01-04",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "MG",
+      "cityIbge": "3106200"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "MG",
+      "cityIbge": "3106200",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 100000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "5102",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 100000,
+            "aliquotaPpm": 180000,
+            "valor": 18000,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.mg.SINTETICO@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 82000,
+            "aliquotaPpm": 104000,
+            "valor": 8528,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cbs.referencia-2027@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 82000,
+            "aliquotaPpm": 500,
+            "valor": 41,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.ibs-uf.transicao-2027-2028@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 82000,
+            "aliquotaPpm": 500,
+            "valor": 41,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.ibs-mun.transicao-2027-2028@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 100000,
+      "documento": 100000,
+      "porFora": 8610,
+      "aPagar": 108610,
+      "retido": 0,
+      "liquidoEsperado": 108610,
+      "impostos": {
+        "icms": 18000,
+        "cbs": 8528,
+        "ibs_uf": 41,
+        "ibs_mun": 41
+      }
+    },
+    "motor": "fiscal-engine:v2"
+  }
+}

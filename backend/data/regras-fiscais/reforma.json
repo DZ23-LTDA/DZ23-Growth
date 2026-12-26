@@ -1,6 +1,6 @@
 {
   "formato": "dz23-regras-fiscais/1",
-  "descricao": "F4-C4 (ADR-0004 §2.7 e §2.8): regras nacionais do IBS, da CBS e do Imposto Seletivo. Cada regra cita o ato, o artigo, a URL oficial e o SHA-256 do arquivo guardado pela K1 em referencia/tabelas-fiscais/originais/ (regras pendente_fonte citam a lei que exige o ato que falta). O que vale em cada data sai da vigência da regra, nunca de \"ano\" no código. scenarios com o prefixo \"efeito:\" dizem o efeito da linha: \"efeito:destaque-sem-recolhimento\" (ano-teste: destaque informativo, LC 214 art. 348 § 1º) e \"efeito:provisoria-mp\" (regra baseada em medida provisória não convertida). Nenhuma regra validada pelo contador ainda (validatedBy nulo, PEND-31). Junção: estas regras entram no catálogo nacional (acréscimo em nacionais.json ou carga com --arquivo data/regras-fiscais/reforma.json).",
+  "descricao": "F4-C4 (ADR-0004 §2.7 e §2.8): regras nacionais do IBS, da CBS e do Imposto Seletivo. Cada regra cita o ato, o artigo, a URL oficial e o SHA-256 do arquivo guardado pela K1 em referencia/tabelas-fiscais/originais/ (regras pendente_fonte citam a lei que exige o ato que falta). O que vale em cada data sai da vigência da regra, nunca de \"ano\" no código. scenarios com o prefixo \"efeito:\" dizem o efeito da linha: \"efeito:destaque-sem-recolhimento\" (ano-teste: destaque informativo, LC 214 art. 348 § 1º), \"efeito:provisoria-mp\" (regra baseada em medida provisória não convertida), \"efeito:apurado-na-guia-unica\" (Simples: CBS e IBS no DAS, nota sem valores) e \"efeito:grupo-nao-informado\" (MEI: nota sem o grupo). Nenhuma regra validada pelo contador ainda (validatedBy nulo, PEND-31). Junção: estas regras entram no catálogo nacional (acréscimo em nacionais.json ou carga com --arquivo data/regras-fiscais/reforma.json).",
   "regras": [
     {
       "id": "nacional.cbs.ano-teste-2026",
@@ -434,13 +434,13 @@
     },
     {
       "id": "nacional.cbs.referencia-2027",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/senado-rsf-61-2026/rsf-61-2026.pdf",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
       },
       "match": {},
-      "ratePpm": null,
+      "ratePpm": 104000,
       "baseReductionPpm": 0,
       "mvaPpm": null,
       "cst": null,
@@ -449,17 +449,17 @@
       "validFrom": "2027-01-01",
       "validTo": "2028-01-01",
       "source": {
-        "act": "Resolução do Senado Federal com a alíquota de referência da CBS de 2027 (exigida pela LC 214/2025): NÃO PUBLICADA (PRS 76/2026 aprovado em 09/12/2026, sem promulgação)",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "arts. 347 e 349, I e § 1º (alíquota de referência fixada por resolução do Senado; em 2027 reduzida em 0,1 ponto percentual)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Resolução do Senado Federal nº 61, de 2026 (alíquota de referência da CBS de 2027)",
+        "url": "https://legis.senado.leg.br/sdleg-getter/documento/download/7f4d3873-8d5d-4886-9fa6-c94f650ae982",
+        "article": "art. 1º (10,5%), com a redução de 0,1 ponto percentual do art. 347 da LC 214/2025: 10,4%",
+        "publishedOn": null,
+        "capturedOn": "2026-12-25",
+        "documentSha256": "5e097cd805addcc17842e45c402cfd98af0d8a16c61f6d767b988204a891d4e6",
+        "status": "oficial",
         "validatedBy": null
       },
       "scenarios": [],
-      "notes": "PEND-36. Valores de notícia (10,5%, 10,4%, 11,3% do TCU) são pista, não fonte. Ao promulgar: baixar a resolução, gravar regra oficial com o arquivo e o hash, e uma versão nova desta com validTo. Atenção ao art. 349, § 2º: sem fixação até 22/12 do ano anterior, valem as alíquotas calculadas pelo TCU (ato a baixar) até a resolução, que vigora no 2º mês seguinte ao da fixação."
+      "notes": "Cobrança. PEND-36 encerrada pela resolução. A redução do art. 347 é proporcional nos regimes diferenciados (§ 1º, I): por isso a cClassTrib reduz a alíquota de 10,4%. O redutor de compras públicas (art. 2º da resolução, 39,7%) não é aplicado: o DZ23 não identifica o órgão público comprador. Ainda não validada por contador."
     },
     {
       "id": "nacional.cbs.referencia-desde-2028",
@@ -550,7 +550,7 @@
     },
     {
       "id": "nacional.cbs.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
@@ -567,21 +567,23 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: CBS do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-uf.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "ibs_uf",
       "scope": {
         "kind": "nacional"
@@ -598,21 +600,23 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS estadual do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-mun.desde-2027.simples-nacional",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "ibs_mun",
       "scope": {
         "kind": "nacional"
@@ -629,17 +633,19 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS municipal do Simples Nacional sem opção pelo regime regular",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 1 sem Regime Regular do IBS/CBS: não informar gIBSCBS); LC 214/2025, art. 41, § 2º (apuração pela LC 123/2006)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:apurado-na-guia-unica"
+      ],
+      "notes": "O optante recolhe CBS e IBS no DAS: a nota leva CST e cClassTrib, sem valores, e o total não muda. Quem opta pelo regime regular (simples_hibrido) não usa esta regra: sem regra própria o cálculo recusa. Ainda não validada por contador."
     },
     {
       "id": "nacional.cbs.desde-2027.simples-excesso-sublimite",
@@ -736,7 +742,7 @@
     },
     {
       "id": "nacional.cbs.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "cbs",
       "scope": {
         "kind": "nacional"
@@ -753,21 +759,23 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: CBS do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-uf.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "ibs_uf",
       "scope": {
         "kind": "nacional"
@@ -784,21 +792,23 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS estadual do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador."
     },
     {
       "id": "nacional.ibs-mun.desde-2027.mei",
-      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "documentFile": "regras-fiscais/nfe-nt-2026-005-v1.01/NT_2026.005_v1.01.pdf",
       "taxKind": "ibs_mun",
       "scope": {
         "kind": "nacional"
@@ -815,17 +825,19 @@
       "validFrom": "2027-01-01",
       "validTo": null,
       "source": {
-        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
-        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
-        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
-        "publishedOn": "2025-01-16",
-        "capturedOn": "2026-12-10",
-        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
-        "status": "pendente_fonte",
+        "act": "Nota Técnica NF-e 2026.005 v1.01: IBS municipal do MEI",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+        "article": "item 2.3 (CRT 4: não informar o grupo IBSCBS)",
+        "publishedOn": "2026-12-02",
+        "capturedOn": "2026-12-22",
+        "documentSha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897",
+        "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": [],
-      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+      "scenarios": [
+        "efeito:grupo-nao-informado"
+      ],
+      "notes": "O MEI recolhe pelo valor fixo do DAS-MEI: a nota não leva o grupo de CBS e IBS. Ainda não validada por contador."
     },
     {
       "id": "nacional.is.veiculos.8703",

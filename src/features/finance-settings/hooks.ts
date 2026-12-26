@@ -8,6 +8,7 @@ import { useSignedOut } from "@/hooks/useSignedOut";
 import { CompanySettingsApiClient } from "@/services/company-settings.service";
 
 import {
+  changePeriod,
   createCategory,
   createCostCenter,
   deactivateCategory,
@@ -15,19 +16,25 @@ import {
   getApprovalPolicies,
   getDunningPolicy,
   getLegacyReport,
+  getPeriodLock,
   getSettings,
   listBankAccountOptions,
   listCategories,
   listCostCenters,
+  listLateFacts,
+  previewPeriod,
   putApprovalPolicies,
   putDunningPolicy,
   reactivateCostCenter,
+  resolveLateFact,
   updateCategory,
   updateCostCenter,
   updateSettings,
   type ApprovalPolicy,
   type CategoryBody,
   type FinanceSettingsPatch,
+  type PeriodAction,
+  type PeriodChange,
   type SavedDunningPolicy,
 } from "./api";
 import { financeSettingsKeys } from "./keys";
@@ -207,4 +214,47 @@ export function useReloadApprovalPolicies() {
   const client = useQueryClient();
   const companyId = useFinanceSettingsCompanyId();
   return () => client.fetchQuery({ queryKey: financeSettingsKeys.approvals(companyId), queryFn: getApprovalPolicies, staleTime: 0 });
+}
+
+/* R27 DIN-1: fechar o mês */
+
+export function usePeriodLock() {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "state"], queryFn: getPeriodLock });
+}
+
+/** Prévia sempre nova ao abrir o painel ou trocar o mês. */
+export function usePeriodPreview(action: PeriodAction | null, closedThrough: string | undefined) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({
+    queryKey: [...financeSettingsKeys.period(companyId), "preview", action, closedThrough],
+    queryFn: () => previewPeriod(action!, closedThrough!),
+    enabled: action !== null && closedThrough !== undefined,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useLateFacts(page: number, pageSize: number) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "late-facts", page, pageSize], queryFn: () => listLateFacts(page, pageSize) });
+}
+
+export function useChangePeriod() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return useMutation({
+    mutationFn: ({ action, body }: { action: PeriodAction; body: PeriodChange }) => changePeriod(action, body),
+    onSuccess: () => client.invalidateQueries({ queryKey: [...financeSettingsKeys.period(companyId), "state"] }),
+  });
+}
+
+export function useResolveLateFact() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return useMutation({
+    mutationFn: ({ id, note }: { id: string; note: string }) => resolveLateFact(id, note),
+    onSuccess: () => client.invalidateQueries({ queryKey: [...financeSettingsKeys.period(companyId), "late-facts"] }),
+  });
 }

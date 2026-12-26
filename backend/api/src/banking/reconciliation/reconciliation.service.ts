@@ -376,6 +376,13 @@ export class ReconciliationService<Tx = unknown> {
     if (candidates.settlements.length > 0) return false;
     const direction = directionOfAmount(line.amountCents);
     const amount = Math.abs(line.amountCents);
+    // R27 DIN-1: linha de mês fechado não é lançada sozinha: vira pendência de quem criou a regra e continua no extrato para conferir.
+    const closed = await this.deps.ledgerRepository.closedThrough(tx, scope);
+    if (closed !== null && line.postedOn <= closed) {
+      await this.deps.ledgerRepository.insertLateFact(tx, scope, { source: 'conciliacao', subjectKind: 'linha_extrato', subjectId: line.id, documentId: null, factDate: line.postedOn,
+        postedOn: null, direction, amountCents: amount, ownerId: rule.createdBy, createdBy: actor.actorId });
+      return false;
+    }
     const exact = candidates.installments.filter((row) => row.direction === direction && row.openCents === amount);
     const options: WriteOptions = { auto: true, ruleId: rule.id, confidence: 95 };
     const key = `auto:${line.id}:${await this.deps.store.countReconciliations(tx, scope, line.id)}`;
@@ -708,7 +715,8 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   private ledgerActor(actor: ReconciliationActor): FinanceActor {
-    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao' };
+    // R27 DIN-1: o dinheiro já passou no banco. Linha de mês fechado confirmada por pessoa entra no dia aberto, com pendência.
+    return { actorId: actor.actorId, access: actor.access, via: 'conciliacao', lateFacts: 'data_aberta' };
   }
 
   private write(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, plan: WritePlan): Promise<ReconciliationView> {

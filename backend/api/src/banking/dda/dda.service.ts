@@ -403,7 +403,7 @@ export class DdaService<Tx = unknown> {
 
       const supplier = await this.supplierFor(tx, context, row, partyId);
       const ledger = this.ledgerService(context);
-      const actor: FinanceActor = { actorId: context.actorId, access: context.access, via: 'api' };
+      const actor: FinanceActor = { actorId: context.actorId, access: context.access, via: 'api', ...(competenceDate === undefined ? { lateFacts: 'data_aberta' as const } : {}) };
       const document = await ledger.createDocument(tx, actor, context.scope, {
         direction: 'pagar', partyId: supplier.id, description: description ?? `Boleto DDA — ${row.beneficiaryName}`.slice(0, 250),
         competenceDate: competenceDate ?? row.dueDate, origin: 'dda', originRef: `dda:${row.id}`, ownerId: context.actorId,

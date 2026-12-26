@@ -66,7 +66,16 @@ export const OFFICIAL_SOURCE_HOSTS = [
 export const RULE_EFFECT_TAGS = {
   informative: 'efeito:destaque-sem-recolhimento',
   provisional: 'efeito:provisoria-mp',
+  /** R27: o tributo acabou (LC 214, art. 542). Sem linha, sem CST e sem valor. */
+  ended: 'efeito:tributo-extinto',
+  /** R27: Simples Nacional sem opção por fora: CBS e IBS recolhidos no DAS; a nota leva CST e cClassTrib, sem valores. */
+  singleGuide: 'efeito:apurado-na-guia-unica',
+  /** R27: MEI: a nota não leva o grupo de CBS e IBS. */
+  groupOmitted: 'efeito:grupo-nao-informado',
 } as const;
+/** Etiquetas que passam o cálculo para a versão v2 do motor (plano, 4.6). */
+const REFORM_ENGINE_TAGS: ReadonlySet<string> = new Set([RULE_EFFECT_TAGS.ended, RULE_EFFECT_TAGS.singleGuide, RULE_EFFECT_TAGS.groupOmitted]);
+export const usesReformEngine = (rule: Pick<TaxRule, 'scenarios'>): boolean => rule.scenarios.some((tag) => REFORM_ENGINE_TAGS.has(tag));
 const EFFECT_PREFIX = 'efeito:';
 const KNOWN_EFFECTS: ReadonlySet<string> = new Set(Object.values(RULE_EFFECT_TAGS));
 
@@ -191,6 +200,8 @@ export interface IbsCbsResult {
   items: IbsCbsItemResult[];
   totals: { cbs: AmountTotals; ibs_uf: AmountTotals; ibs_mun: AmountTotals; ibsCents: number; informativeCents: number; chargedCents: number };
   rules: Array<{ id: string; version: number }>;
+  /** Alguma regra usada tem efeito novo da Reforma (`usesReformEngine`). */
+  reformEffect: boolean;
   /** Data usada para as regras (a do fato ou, na devolução/complementar, a da nota original). */
   rulesFactDate: string;
 }
@@ -223,7 +234,7 @@ export type ReformTaxErrorCode = 'REFORM_INPUT_INVALID' | 'REFORM_RULE_EFFECT_IN
 
 const ERROR_MESSAGES: Readonly<Record<ReformTaxErrorCode, string>> = {
   REFORM_INPUT_INVALID: 'Dados inválidos para o cálculo do IBS, da CBS ou do IS: confira datas, valores em centavos e itens.',
-  REFORM_RULE_EFFECT_INVALID: 'A regra traz um efeito desconhecido: corrija a regra (efeitos aceitos: destaque sem recolhimento e provisória por MP).',
+  REFORM_RULE_EFFECT_INVALID: 'A regra traz um efeito desconhecido: corrija a regra (efeitos aceitos: destaque sem recolhimento, provisória por MP, tributo extinto, apurado na guia única e grupo não informado).',
   REFORM_RULE_SOURCE_NOT_OFFICIAL: 'A regra do IBS, da CBS ou do IS cita uma fonte fora dos domínios oficiais: cadastre o ato oficial.',
 };
 
@@ -283,6 +294,16 @@ export function ruleEffect(rule: Pick<TaxRule, 'id' | 'version' | 'scenarios'>):
     }
   }
   return { informative: rule.scenarios.includes(RULE_EFFECT_TAGS.informative), provisional: rule.scenarios.includes(RULE_EFFECT_TAGS.provisional) };
+}
+
+/**
+ * R27: a regra da guia única é do Simples que paga CBS e IBS dentro do DAS. Quem optou por pagar por fora (`simples_hibrido`) tem o
+ * mesmo regime tributário e casaria com ela: para essa empresa a regra não serve, e sem regra própria o cálculo recusa.
+ */
+export function outcomeForRegime(outcome: ResolveOutcome, ibsCbsRegime: string): ResolveOutcome {
+  if (!outcome.ok || ibsCbsRegime !== 'simples_hibrido' || !outcome.rule.scenarios.includes(RULE_EFFECT_TAGS.singleGuide)) return outcome;
+  return { ok: false, code: 'TAX_RULE_NOT_FOUND', taxKind: outcome.rule.taxKind, ruleIds: [`${outcome.rule.id}@v${outcome.rule.version}`],
+    missing: 'a empresa é do Simples e optou por pagar CBS e IBS por fora da guia única, e o DZ23 ainda não tem a regra dessa opção. Nada foi calculado. Fale com o contador.' };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -563,6 +584,7 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
   const gaps: ReformGap[] = [];
   const used = new Map<string, { id: string; version: number }>();
   const results: IbsCbsItemResult[] = [];
+  let reformEffect = false;
 
   for (const item of items) {
     const label = itemLabel(item.itemId);
@@ -580,7 +602,9 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
         continue;
       }
       const checked = checkedRule(outcome.rule, item.itemId, failed);
-      if (checked) resolved.push({ kind, ...checked });
+      if (!checked) continue;
+      resolved.push({ kind, ...checked });
+      reformEffect ||= usesReformEngine(checked.rule);
     }
     const withRate = resolved.filter((entry) => entry.rule.ratePpm !== null);
     for (const entry of resolved.filter((candidate) => candidate.rule.ratePpm === null)) {
@@ -627,7 +651,7 @@ export function calculateIbsCbs(context: ReformContext, items: readonly IbsCbsIt
   }
 
   if (gaps.length > 0) return failure(gaps);
-  return { ok: true, result: { items: results, totals: totalsOf(results), rules: sortedRefs(used), rulesFactDate: date } };
+  return { ok: true, result: { items: results, totals: totalsOf(results), rules: sortedRefs(used), reformEffect, rulesFactDate: date } };
 }
 
 export function sortedRefs(used: Map<string, { id: string; version: number }>): Array<{ id: string; version: number }> {

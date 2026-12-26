@@ -181,6 +181,10 @@ import { postgresServiceOrderBackend } from './service-orders/index.js';
 import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
 import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
+import { registerFinancePeriodLockRoutes } from './plugins/finance-period-lock.js';
+import { registerFinanceCancelledReturnsRoutes } from './plugins/finance-cancelled-returns.js';
+import type { FinancePeriodLockPluginDependencies } from './plugins/finance-period-lock.js';
+import type { FinanceCancelledReturnsPluginDependencies } from './plugins/finance-cancelled-returns.js';
 import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
 import type { FinanceSetupPluginDependencies } from './plugins/finance-setup.js';
 import { registerBankingStatementPdfRoutes, registerBankingStatementsRoutes } from './plugins/banking-statements.js';
@@ -245,7 +249,7 @@ import { registerFiscalAutoIssueRoutes, type FiscalAutoIssuePluginDependencies }
 import { registerFiscalRulesRoutes, type FiscalRulesPluginDependencies } from './plugins/fiscal-rules.js';
 import { registerFiscalReceivedPayableRoutes, type FiscalReceivedPayablePluginDependencies } from './plugins/fiscal-received-payables.js';
 import { registerFiscalBellRoutes, type FiscalBellPluginDependencies } from './plugins/fiscal-bell.js';
-import { postgresFiscalFinanceContract, withSettlementEffects, type SettlementLinkService } from './fiscal/settlement/index.js';
+import { postgresCancelledReturnsBackend, postgresFiscalFinanceContract, withSettlementEffects, type CancelledReturnsBackend, type SettlementLinkService } from './fiscal/settlement/index.js';
 import { returnFinanceEffects, type FinanceReturnPort } from './fiscal/events/returns/index.js';
 import { postgresCertificateStore, withCertificateRemovalGuard, type CertificateStore } from './fiscal/certificates/index.js';
 import { postgresFiscalReturnBackend, withFiscalReturns } from './fiscal/events/returns/index.js';
@@ -430,7 +434,7 @@ export async function buildApp(
   fiscalRules: FiscalRulesPluginDependencies = {},
   // F4-F3 + F4-H4: conta a pagar da nota recebida, vínculo nota × liquidação e o contrato F3↔F4 (retenção na autorização, estorno no
   // cancelamento, devolução no financeiro). `contract: null` desliga o contrato (app de teste). Padrão: Postgres.
-  fiscalReceivedPayables: FiscalReceivedPayablePluginDependencies & { contract?: { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> } | null } = {},
+  fiscalReceivedPayables: FiscalReceivedPayablePluginDependencies & { contract?: { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown>; cancellations?: CancelledReturnsBackend['cancellations'] } | null } = {},
   // F4-PEND-SRV (item 5): fontes do sino fiscal (vendas sem nota viva, alertas de manifestação). Padrão: Postgres.
   fiscalBell: FiscalBellPluginDependencies = {},
   // F4-M5: NFCom do ciclo do contrato (perfil por serviço, assinante e prévia). App de teste: em memória. Padrão: Postgres.
@@ -501,6 +505,10 @@ export async function buildApp(
   reportsSchedules: ReportsSchedulesPluginDependencies = {},
   // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
   customerHealth: CustomerHealthPluginDependencies = {},
+  // R27 DIN-1: trava do mês no financeiro. App de teste: em memória, sobre o razão dos títulos do teste. Padrão: Postgres.
+  financePeriodLock: FinancePeriodLockPluginDependencies = {},
+  // R27 DIN-1: notas de devolução canceladas que ainda pesam no financeiro. App de teste: sem notas. Padrão: Postgres, com o contrato F3↔F4.
+  financeCancelledReturns: Partial<FinanceCancelledReturnsPluginDependencies> = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -674,6 +682,8 @@ export async function buildApp(
   await registerLegacyMigrationReportRoutes(app);
   // F3-B4: categorias, centros de custo, contas bancárias e configurações do financeiro.
   await registerFinanceSetupRoutes(app, financeSetup);
+  // R27 DIN-1: fechar e reabrir o mês no financeiro e pendências de fatos de mês fechado.
+  await registerFinancePeriodLockRoutes(app, financePeriodLock);
   // F3-B6: saldos por conta e fluxo de caixa diário/mensal (previsto × realizado), só do razão.
   await registerFinanceCashFlowRoutes(app, financeCashFlow);
   // F3-B7: DRE por competência e por caixa (lê só o razão) e modelos do DRE gerencial.
@@ -810,8 +820,13 @@ export async function buildApp(
         await recordAuditMaybeInForeignTransaction(sink, fiscalContractRequest, { ...event, actorKind: 'system', actorId: actor.actorId }, tx);
       },
       calculations: fiscalCalculationReader as unknown as Parameters<typeof postgresFiscalFinanceContract>[0]['calculations'],
-    }) as unknown as { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> }
+    }) as unknown as { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown>; cancellations: CancelledReturnsBackend['cancellations'] }
     : fiscalReceivedPayables.contract;
+  // R27 DIN-1: a rotina das devoluções já canceladas usa as MESMAS peças do cancelamento.
+  const cancelledReturnsBackend = financeCancelledReturns.backend
+    ?? (fiscalContract?.cancellations ? postgresCancelledReturnsBackend(app.database, fiscalContract.cancellations as Parameters<typeof postgresCancelledReturnsBackend>[1]) as unknown as CancelledReturnsBackend : undefined);
+  if (!cancelledReturnsBackend) throw new Error('FINANCE_CANCELLED_RETURNS_NOT_CONFIGURED');
+  await registerFinanceCancelledReturnsRoutes(app, { ...financeCancelledReturns, backend: cancelledReturnsBackend });
   const fiscalAccountingFor = (calculations?: unknown) => {
     const recorder = fiscalDocuments.accounting
       ?? new FiscalAccountingRecorder({ calculations: readerOf(calculations) ?? fiscalCalculationReader, events: fiscalAccountingEvents });

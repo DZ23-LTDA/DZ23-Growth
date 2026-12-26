@@ -214,6 +214,8 @@ const FORWARD_MIGRATIONS = [
   '20261222000898_f6_dia_da_venda_do_caixa.sql', // FIX-F6-RISCO: f6-risco-dia-da-venda-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20261222000899_f6_abertura_da_conta_no_fuso.sql', // F6-FIX-ABERTURA-FUSO: f3-regua-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20261228000100_r27_preco_e_tributos.sql', // R27-A3: r27-preco-e-tributos-migration.test.ts, r27-preco-e-tributos.integration.test.ts
+  '20261228000200_r27_trava_do_mes.sql', // R27 DIN-1: r27-din1-trava-do-mes-migration.test.ts, r27-din1-trava-do-mes.integration.test.ts
+  '20261228000210_r27_devolucao_cancelada.sql', // R27 DIN-1: r27-din1-devolucao-cancelada-migration.test.ts, r27-din1-devolucao-cancelada.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

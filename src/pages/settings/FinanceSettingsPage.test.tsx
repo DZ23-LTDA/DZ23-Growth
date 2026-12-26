@@ -28,12 +28,12 @@ afterEach(() => restoreViewport());
 const URL = "/dashboard/configuracoes/financeiro";
 
 describe("Configurações › Financeiro (F3-I7)", () => {
-  it("abre em Categorias, com o título da página e as seis abas", async () => {
+  it("abre em Categorias, com o título da página e as sete abas", async () => {
     renderSettings(<FinanceSettingsPage />, URL);
     expect(screen.getByRole("heading", { level: 1, name: "Configurações do financeiro" })).toBeInTheDocument();
     expect(await screen.findByRole("tree", { name: "Categorias de despesa" })).toBeInTheDocument();
     const abas = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(abas).toEqual(["Categorias", "Centros de custo", "Padrões", "Régua de cobrança", "Alçadas", "Do sistema antigo"]);
+    expect(abas).toEqual(["Categorias", "Centros de custo", "Padrões", "Régua de cobrança", "Alçadas", "Fechar o mês", "Do sistema antigo"]);
     expect(document.title).toMatch(/Configurações do financeiro/u);
   });
 
@@ -98,6 +98,7 @@ describe("Configurações › Financeiro (F3-I7)", () => {
     ["padroes", "form"],
     ["regua", "form"],
     ["alcadas", "form"],
+    ["fechamento", "list"],
   ])("axe: aba %s sem violações", async (aba) => {
     const { container } = renderSettings(<FinanceSettingsPage />, `${URL}?aba=${aba}`);
     await screen.findAllByRole("tabpanel");

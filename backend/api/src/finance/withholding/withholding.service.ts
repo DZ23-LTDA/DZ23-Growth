@@ -95,7 +95,7 @@ export interface FinanceWithholdingPort<Tx> {
   recordWithholding(tx: Tx, scope: FinanceScope, input: RecordWithholdingInput): Promise<WithholdingResult>;
   /** Todas as retenções de uma nota de uma vez: confere o aberto de todas antes de gravar a primeira. */
   recordWithholdings(tx: Tx, scope: FinanceScope, inputs: readonly RecordWithholdingInput[]): Promise<WithholdingResult[]>;
-  reverseWithholding(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }>;
+  reverseWithholding(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; reason: string; happenedOn?: string }): Promise<{ reversed: number }>;
   /** Títulos a receber da venda (direta ou de contrato) ou da venda do PDV que originou a nota. */
   titlesForSale(tx: Tx, scope: FinanceScope, input: { salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
   titleState(tx: Tx, scope: FinanceScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<TitleSettlementState | null>;
@@ -188,7 +188,7 @@ export class FinanceWithholdingService<Tx = unknown> implements FinanceWithholdi
         paidOn: input.factDate, categoryKey: FINANCE_SYSTEM_CATEGORIES.withholding.key,
         event: ({ settlement, document, entries }) => withholdingRecordedAccountingEvent(scope, {
           settlementId: settlement.id, fiscalDocumentId: input.fiscalDocumentId, financeDocumentId: document.id, installmentId: input.installmentId, taxKind: input.kind,
-          direction: document.direction, occurredOn: input.factDate, fiscalEnvironment: input.fiscalEnvironment, ledgerEntries: entries,
+          direction: document.direction, occurredOn: settlement.paidOn, fiscalEnvironment: input.fiscalEnvironment, ledgerEntries: entries,
           actor: { actorId: this.actor.actorId, actorKind: 'sistema' },
         }),
       });
@@ -197,7 +197,7 @@ export class FinanceWithholdingService<Tx = unknown> implements FinanceWithholdi
     return results;
   }
 
-  async reverseWithholding(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }> {
+  async reverseWithholding(tx: Tx, scope: FinanceScope, input: { fiscalDocumentId: string; reason: string; happenedOn?: string }): Promise<{ reversed: number }> {
     if (!input || !isLedgerUuid(input.fiscalDocumentId)) throw invalid('Nota: identificador inválido.');
     if (typeof input.reason !== 'string' || input.reason.trim() === '' || input.reason.length > 500) throw invalid('Motivo do estorno: até 500 caracteres.');
     const rows = await this.deps.repository.listSettlementsBySource(tx, scope, 'retencao', input.fiscalDocumentId.toLowerCase());
@@ -208,8 +208,8 @@ export class FinanceWithholdingService<Tx = unknown> implements FinanceWithholdi
       const recorded = await this.deps.ledger.accountingEvents.findBySource(tx, scope, 'finance', original.id);
       if (!recorded) throw invalid('Retenção sem o evento contábil original: nada foi estornado.');
       const view = await this.deps.ledger.reverseNoCashSettlement(tx, this.actor, scope, {
-        settlementId: original.id, reason: input.reason,
-        event: ({ reversal, entries, occurredOn }) => withholdingReversedAccountingEvent(scope, { original: recorded, reversalSettlementId: reversal.id, occurredOn,
+        settlementId: original.id, reason: input.reason, ...(input.happenedOn === undefined ? {} : { happenedOn: input.happenedOn }),
+        event: ({ reversal, entries }) => withholdingReversedAccountingEvent(scope, { original: recorded, reversalSettlementId: reversal.id, occurredOn: reversal.paidOn,
           ledgerEntries: entries, actor: { actorId: this.actor.actorId, actorKind: 'sistema' } }),
       });
       if (!view.replayed) count += 1;

@@ -1,9 +1,12 @@
 import { sql } from 'drizzle-orm';
 
-import { DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../shared/src/business-date.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessDateOf, isBusinessTimeZone } from '../../../shared/src/business-date.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { reversalDate } from '../finance/period-lock/reversal-date.js';
 import { AccountingEventError } from './accounting-event.js';
 import { AutoAccountingEventSink } from './accounting-event.repository.js';
 import {
+  dateOfInstant,
   fiscalAccountingFactId,
   fiscalCancellationAccountingEvent,
   fiscalDocumentAccountingEvent,
@@ -13,6 +16,7 @@ import {
 } from './fiscal.events.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
+import type { ReversalDateRule } from '../finance/period-lock/reversal-date.js';
 import type { AccountingEventPayload, AccountingScope } from './accounting-event.js';
 import type { AccountingEventSink } from './accounting-event.repository.js';
 import type { FiscalAccountingActor, FiscalDocumentFact, FiscalReceivedFact } from './fiscal.events.js';
@@ -55,6 +59,15 @@ export interface FiscalAccountingRecorderDeps<Tx> {
   events?: AccountingEventSink<unknown>;
   /** Padrão: transação do Postgres → `company_establishments.time_zone`; outra → o fuso padrão. */
   timeZones?: EstablishmentTimeZoneReader<Tx>;
+  /** R27 DIN-1: até que dia o financeiro está fechado e o fuso da empresa. Padrão: no Postgres, a trava do mês; outra → nada fechado. */
+  periods?: FinancePeriodReader<Tx>;
+  now?: () => Date;
+  /** Só os testes trocam; a regra que vale está em `REVERSAL_DATE_RULE`. */
+  reversalDateRule?: ReversalDateRule;
+}
+
+export interface FinancePeriodReader<Tx> {
+  read(tx: Tx, scope: AccountingScope): Promise<{ closedThrough: string | null; timeZone: string }>;
 }
 
 const NONE: FiscalAccountingRecordResult = { recorded: false, eventId: null };
@@ -80,13 +93,23 @@ const autoTimeZones: EstablishmentTimeZoneReader<unknown> = {
   of: (tx, scope, establishmentId) => (isDatabaseTransaction(tx) ? postgresEstablishmentTimeZones.of(tx, scope, establishmentId) : Promise.resolve(DEFAULT_BUSINESS_TIME_ZONE)),
 };
 
+const autoPeriods: FinancePeriodReader<unknown> = {
+  async read(tx, scope) {
+    if (!isDatabaseTransaction(tx)) return { closedThrough: null, timeZone: DEFAULT_BUSINESS_TIME_ZONE };
+    const result = await tx.execute(sql`SELECT dz23_private.fin_period_closed_through(${scope.tenantId}, ${scope.companyId})::text AS day`);
+    return { closedThrough: (result.rows[0] as { day: string | null } | undefined)?.day ?? null, timeZone: await readCompanyTimeZone(tx, scope) };
+  },
+};
+
 export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingPort {
   private readonly events: AccountingEventSink<unknown>;
   private readonly timeZones: EstablishmentTimeZoneReader<Tx>;
+  private readonly periods: FinancePeriodReader<Tx>;
 
   constructor(private readonly deps: FiscalAccountingRecorderDeps<Tx>) {
     this.events = deps.events ?? new AutoAccountingEventSink();
     this.timeZones = deps.timeZones ?? (autoTimeZones as EstablishmentTimeZoneReader<Tx>);
+    this.periods = deps.periods ?? (autoPeriods as FinancePeriodReader<Tx>);
   }
 
   async onDocumentAuthorized(tx: Tx, scope: AccountingScope, document: FiscalDocumentFact, actor: FiscalAccountingActor): Promise<FiscalAccountingRecordResult> {
@@ -109,7 +132,8 @@ export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingP
       await this.record(tx, original);
     }
     const timeZone = await this.timeZones.of(tx, scope, document.establishmentId);
-    return this.record(tx, fiscalCancellationAccountingEvent(scope, { document, original, cancelledAt: document.cancelledAt, timeZone, actor }));
+    return this.record(tx, fiscalCancellationAccountingEvent(scope, { document, original, cancelledAt: document.cancelledAt, timeZone, actor,
+      ...(original.type === 'fiscal.document.returned' ? { reversedOn: await this.reversedOn(tx, scope, original.occurredOn, dateOfInstant(document.cancelledAt, timeZone, 'Registro do cancelamento')) } : {}) }));
   }
 
   async onReceivedRegistered(tx: Tx, scope: AccountingScope, received: FiscalReceivedFact, actor: FiscalAccountingActor): Promise<FiscalAccountingRecordResult> {
@@ -117,6 +141,13 @@ export class FiscalAccountingRecorder<Tx = unknown> implements FiscalAccountingP
     const timeZone = await this.timeZones.of(tx, scope, received.establishmentId);
     const event = fiscalReceivedAccountingEvent(scope, { received, timeZone, actor });
     return event ? this.record(tx, event) : NONE;
+  }
+
+  /** R27 DIN-1: a devolução cancelada sai da contabilidade no mesmo dia em que o financeiro desfaz o efeito dela. */
+  private async reversedOn(tx: Tx, scope: AccountingScope, originalDate: string, happenedOn: string): Promise<string> {
+    const { closedThrough, timeZone } = await this.periods.read(tx, scope);
+    return reversalDate({ originalDate, happenedOn, closedThrough, today: businessDateOf(this.deps.now?.() ?? new Date(), timeZone),
+      ...(this.deps.reversalDateRule ? { rule: this.deps.reversalDateRule } : {}) });
   }
 
   /** O evento da autorização a partir do snapshot do cálculo gravado na nota (nunca recalculado). */

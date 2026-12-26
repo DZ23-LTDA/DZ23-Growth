@@ -53,6 +53,15 @@ export const FINANCE_ACCESS_MATRIX: Readonly<Record<string, MatrixRow>> = Object
   'POST /api/finance/bank-accounts/:id/deactivate': row(one('bank_accounts', 'delete'), ['conta']),
   'GET /api/finance/settings': row(SETUP_READERS),
   'PATCH /api/finance/settings': row(one('finance_setup', 'edit')),
+  // r27-trava-do-mes (DIN-1)
+  'GET /api/finance/period-lock': row(one('finance_setup', 'view')),
+  'POST /api/finance/period-lock/preview': row(anyOf(c('finance_setup', 'edit'), c('finance_setup', 'approve'))),
+  'POST /api/finance/period-lock/close': row(one('finance_setup', 'edit')),
+  'POST /api/finance/period-lock/reopen': row(one('finance_setup', 'approve')),
+  'GET /api/finance/late-facts': row(one('finance_setup', 'view')),
+  'POST /api/finance/late-facts/:id/resolve': row(one('finance_setup', 'edit')),
+  'GET /api/finance/cancelled-returns': row(one('finance_setup', 'approve')),
+  'POST /api/finance/cancelled-returns/fix': row(one('finance_setup', 'approve')),
   // f3-cobrancas (E1)
   'POST /api/finance/installments/:id/charges': row(one('charges', 'create'), ALL_SCOPES),
   'GET /api/finance/charges': row(one('charges', 'view'), ALL_SCOPES),
@@ -191,7 +200,7 @@ export const READ_LIKE_WRITES: readonly string[] = ['POST /api/finance/charges/:
 export function inventoryF3Routes(): Map<string, { fragment: string; decision: (typeof ROUTE_ACCESS_FRAGMENTS)[number]['routes'][string] }> {
   const routes = new Map<string, { fragment: string; decision: (typeof ROUTE_ACCESS_FRAGMENTS)[number]['routes'][string] }>();
   for (const fragment of ROUTE_ACCESS_FRAGMENTS) {
-    if (!fragment.name.startsWith('f3-')) continue;
+    if (!fragment.name.startsWith('f3-') && fragment.name !== 'r27-trava-do-mes') continue;
     for (const [route, decision] of Object.entries(fragment.routes)) routes.set(route, { fragment: fragment.name, decision });
   }
   return routes;

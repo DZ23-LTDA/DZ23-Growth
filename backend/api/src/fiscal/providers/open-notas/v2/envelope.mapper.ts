@@ -12,7 +12,7 @@
  * decimal (a conversão é do `open_notas_br`, ONB-011) e sem recalcular; antes de enviar, as mesmas conferências da
  * ONB-013 (unidades, totais = soma dos itens, base × alíquota pela NBR 5891). `referencia` = 32 posições [A-Za-z0-9]
  * (ONB-020); tentativa nova depois de rejeição leva `substitui_referencia` (ONB-021). `calculo` leva o id do snapshot do
- * motor e os dois rótulos fixos (ONB-015). Função pura: sem relógio, sem rede.
+ * motor, a versão dele e o arredondamento (ONB-015). Função pura: sem relógio, sem rede.
  */
 import type { DocumentKind, FiscalEnvironment, ProviderDocument } from '../../fiscal-provider.port.js';
 import { OPEN_NOTAS_V2_MODELS } from './models/index.js';
@@ -25,7 +25,7 @@ export interface OpenNotasV2Body {
   referencia: string;
   substitui_referencia: string | null;
   ambiente: FiscalEnvironment;
-  calculo: { id: string; motor: typeof OPEN_NOTAS_V2_ENGINE; arredondamento: typeof OPEN_NOTAS_V2_ROUNDING };
+  calculo: { id: string; motor: string; arredondamento: typeof OPEN_NOTAS_V2_ROUNDING };
   dhEmi: string;
   emitente: Record<string, unknown>;
   /** Corpo do modelo (ONB-012). */
@@ -34,7 +34,8 @@ export interface OpenNotasV2Body {
 
 /** O que a D4 monta para o adaptador v2 (formato de `ProviderDocument` neste provedor). */
 export interface OpenNotasV2DocumentInput {
-  calculo: { id: string };
+  /** `motor`: versão do motor quando não é a primeira (R27). */
+  calculo: { id: string; motor?: string };
   dhEmi: string;
   emitente: Record<string, unknown>;
   documento: Record<string, unknown>;
@@ -46,6 +47,7 @@ export const OPEN_NOTAS_V2_REFERENCE_PATTERN = /^[A-Za-z0-9]{32}$/u;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 /** ISO 8601 com fuso (ONB-011): `2026-12-10T14:30:00-03:00` (ou `Z`). */
 const DATE_TIME_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/u;
+const ENGINE_PATTERN = /^fiscal-engine:v[1-9]\d{0,3}$/u;
 const ENVELOPE_KEYS: ReadonlySet<string> = new Set(['calculo', 'dhEmi', 'emitente', 'documento', 'substitui_referencia', 'conferencia_dz23']);
 
 export function isOpenNotasV2Reference(value: unknown): value is string {
@@ -94,6 +96,8 @@ export function toOpenNotasV2(
   if (!isRecord(calculo) || typeof calculo.id !== 'string' || !UUID_PATTERN.test(calculo.id)) {
     throw invalid('Falta o id do cálculo do DZ23 (`calculo.id`, uuid do snapshot do motor — ONB-015).');
   }
+  const engine = calculo.motor ?? OPEN_NOTAS_V2_ENGINE;
+  if (typeof engine !== 'string' || !ENGINE_PATTERN.test(engine)) throw invalid('Versão do motor de impostos fora do formato (fiscal-engine:vN).');
   const dhEmi = (doc as Record<string, unknown>).dhEmi;
   if (typeof dhEmi !== 'string' || !DATE_TIME_WITH_OFFSET.test(dhEmi) || Number.isNaN(Date.parse(dhEmi))) {
     throw invalid('dhEmi tem de ser data e hora ISO 8601 com fuso (ONB-011).');
@@ -109,7 +113,7 @@ export function toOpenNotasV2(
     referencia: ref.reference,
     substitui_referencia: ref.replaces,
     ambiente: ref.environment,
-    calculo: { id: calculo.id.toLowerCase(), motor: OPEN_NOTAS_V2_ENGINE, arredondamento: OPEN_NOTAS_V2_ROUNDING },
+    calculo: { id: calculo.id.toLowerCase(), motor: engine, arredondamento: OPEN_NOTAS_V2_ROUNDING },
     dhEmi,
     emitente: JSON.parse(JSON.stringify(emitente)) as Record<string, unknown>,
     documento,
