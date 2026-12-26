@@ -10,16 +10,15 @@ import { personLabel } from "@/components/inbox/inbox-labels";
 import { Button } from "@/components/ui/button";
 import { useCompanyZone } from "@/contexts/company-zone";
 import { NativeSelect } from "@/features/catalog/fields";
-import { SITUATION_LABELS, isRefused, releaseTime, type AiRequest, type AiRequestView } from "@/features/connection-actions/api";
-import { useAiRequest, useAiRequests } from "@/features/connection-actions/hooks";
+import { SITUATION_LABELS, finishedAfterAnswer, isRefused, releaseTime, type AiRequest, type AiRequestView } from "@/features/connection-actions/api";
+import { useAiRequest, useAiRequestPages } from "@/features/connection-actions/hooks";
 import { ResolveDialog } from "@/features/connection-actions/ResolveDialog";
 import { formatCents } from "@/features/parties/format";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { formatInstant } from "@/lib/instante";
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import { useAuthStore } from "@/stores/authStore";
 
-const FIRST = 20;
-const ALL = 50;
+const PAGE = 20;
 
 const money = (cents: number | null): string => (cents === null ? "Sem valor" : formatCents(cents));
 
@@ -38,7 +37,14 @@ const BASE_COLUMNS: DataTableColumn<AiRequest>[] = [
 function Answer({ request, userId }: { request: AiRequest; userId: string | undefined }) {
   if (!request.conferencia) return null;
   const { quando, quem, aconteceu } = request.conferencia;
-  return <>{aconteceu ? "Aconteceu" : "Não aconteceu"} · {personLabel(quem, { currentUserId: userId })}, em <When at={quando} /></>;
+  return <>{aconteceu ? "Aconteceu" : "Não aconteceu"} · {personLabel(quem, { currentUserId: userId })}, em <When at={quando} />{finishedAfterAnswer(request) ? ". Atenção: a ação terminou depois desta resposta" : ""}</>;
+}
+
+/** O que a pessoa pode responder agora, e por quê. */
+function howToAnswer({ naoAconteceuApos, efeitoGravadoEm }: AiRequest, zone: InstantZone): string {
+  if (efeitoGravadoEm) return `A ação terminou: o DZ23 gravou às ${formatInstant(efeitoGravadoEm, zone, "hora")}. Confira o que foi gravado e responda "Aconteceu". Se não era para ter feito, desfaça pela tela.`;
+  if (naoAconteceuApos) return `A ação ainda pode terminar. "Não aconteceu" libera às ${releaseTime(naoAconteceuApos, zone)}. Se você já viu que aconteceu, pode responder agora.`;
+  return "Já conferiu? Diga o que houve.";
 }
 
 /** O que conferir antes de responder. Só o que dá para dizer do pedido: a pessoa é quem olha. */
@@ -76,12 +82,10 @@ function Detail({ request, userId, onAnswer }: { request: AiRequest; userId: str
         <>
           <WhatToCheck check={request.conferir} />
           {/* O texto muda sozinho quando libera: quem usa leitor de tela precisa ouvir. */}
-          <p id={waitId} role="status" className="text-foreground">
-            {request.naoAconteceuApos ? `A ação ainda pode estar rodando. "Não aconteceu" libera às ${releaseTime(request.naoAconteceuApos, zone)}. Se você já viu que aconteceu, pode responder agora.` : "Já conferiu? Diga o que houve."}
-          </p>
+          <p id={waitId} role="status" className="text-foreground">{howToAnswer(request, zone)}</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" className="min-h-11" onClick={() => onAnswer(true)}>Aconteceu</Button>
-            <Button type="button" variant="outline" className="min-h-11" disabled={request.naoAconteceuApos !== null} aria-describedby={waitId} onClick={() => onAnswer(false)}>Não aconteceu</Button>
+            <Button type="button" variant="outline" className="min-h-11" disabled={request.naoAconteceuApos !== null || request.efeitoGravadoEm !== null} aria-describedby={waitId} onClick={() => onAnswer(false)}>Não aconteceu</Button>
           </div>
         </>
       ) : null}
@@ -100,9 +104,8 @@ export function AiRequestsPage() {
   const [params, setParams] = useSearchParams();
   const view: AiRequestView = params.get("ver") === "historico" ? "historico" : "duvida";
   const selected = params.get("pedido");
-  const [limit, setLimit] = useState(FIRST);
   const [answering, setAnswering] = useState<boolean | null>(null);
-  const list = useAiRequests(view, limit);
+  const list = useAiRequestPages(view, PAGE);
   const one = useAiRequest(selected);
 
   const change = (name: string, value: string | null) => setParams((current) => {
@@ -112,7 +115,7 @@ export function AiRequestsPage() {
   }, { replace: true });
   const openRequest = (id: string | null) => { setAnswering(null); change("pedido", id); };
 
-  const items = list.data?.itens ?? [];
+  const items = list.data ?? [];
   const columns = view === "duvida" ? BASE_COLUMNS : [...BASE_COLUMNS, { id: "resposta", header: "Resposta", cell: (row: AiRequest) => <Answer request={row} userId={userId} /> }];
 
   let content;
@@ -134,8 +137,8 @@ export function AiRequestsPage() {
             : <ScreenState kind="empty" headingLevel="h2" title="Nenhum pedido conferido" description="Aqui ficam os pedidos que alguém da empresa conferiu nos últimos 90 dias." />}
           onRowClick={(row) => openRequest(row.pedido)}
         />
-        {list.data?.haMais && limit < ALL ? <Button type="button" variant="outline" className="min-h-11" disabled={list.isFetching} onClick={() => setLimit(ALL)}>Mostrar mais</Button> : null}
-        {list.data?.haMais && limit === ALL ? <p className="text-sm text-muted-foreground">{view === "duvida" ? "Há mais pedidos. Responda estes para ver os próximos." : "Há mais pedidos. Aqui aparecem os mais recentes."}</p> : null}
+        {list.isFetchNextPageError ? <p role="alert" className="text-sm text-foreground">Não foi possível carregar mais pedidos. Tente de novo.</p> : null}
+        {list.hasNextPage ? <Button type="button" variant="outline" className="min-h-11" disabled={list.isFetching} onClick={() => void list.fetchNextPage()}>{list.isFetchingNextPage ? "Carregando…" : "Mostrar mais"}</Button> : null}
       </div>
     );
   }
@@ -153,7 +156,7 @@ export function AiRequestsPage() {
       <PageHeader title="Pedidos de IA para conferir" description="Ações pedidas por uma IA que ficaram sem resultado. Confira se aconteceu e responda: até lá, um pedido igual espera." />
       <div className="max-w-xs">
         <Field label="Mostrar" id={viewId}>
-          <NativeSelect value={view} onChange={(event) => { setLimit(FIRST); change("ver", event.target.value === "historico" ? "historico" : null); }}>
+          <NativeSelect value={view} onChange={(event) => change("ver", event.target.value === "historico" ? "historico" : null)}>
             <option value="duvida">Para conferir</option>
             <option value="historico">Já conferidos</option>
           </NativeSelect>

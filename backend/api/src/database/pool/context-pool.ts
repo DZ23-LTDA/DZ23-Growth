@@ -6,7 +6,8 @@
  *   ação despachada (SEG2-3)       a transação leva a origem (`dz23.via_*`), e as trilhas a gravam sozinhas pelo valor padrão das colunas.
  *
  *   ação confirmada (F7-FIX-K4)     a transação só segue se os registros conferidos continuam iguais, e só termina se não mudou outros (`../record-guard.ts`);
- *                                   depois da primeira gravação, ou de algo ter saído do DZ23, ela segue sem travar, e a conta do que mudou continua.
+ *                                   depois da primeira gravação, ou de algo ter saído do DZ23, ela segue sem travar, e a conta do que mudou continua;
+ *   a ação ainda é dona (R-F7-87)   antes de todo `commit` que grava, na mesma transação, o pedido é travado e conferido: perdeu, desfaz tudo (`guard.fence`).
  *
  * Pedido comum não passa por nada disto: usa o pool como sempre. Não abre segunda conexão.
  */
@@ -84,7 +85,7 @@ function scopedClient(client: PoolClient): PoolClient {
   let before: Map<string, string> | undefined;
   let allowed: ReadonlySet<string> = new Set();
   /** A conferência dos registros nesta transação; `denied` = ela não pode fazer nada; `points` = a conta em cada `savepoint` aberto. */
-  let guarding: { guard: RecordGuard; owner: object; locked: boolean; base: Counts; points: { name: string; counts: Counts }[]; denied?: unknown } | undefined;
+  let guarding: { guard: RecordGuard; /** O pedido em nome de quem a transação abriu. */ operation: string | null; owner: object; locked: boolean; base: Counts; points: { name: string; counts: Counts }[]; denied?: unknown } | undefined;
 
   const written = async (): Promise<Counts> => new Map((await send(WRITTEN) as { rows: { name: string; rows: string }[] }).rows.map((row) => [row.name, row.rows]));
 
@@ -100,10 +101,10 @@ function scopedClient(client: PoolClient): PoolClient {
   };
 
   /** A recusa espera o próximo comando: quem abriu a transação só devolve a conexão ao pool se o `begin` responder. */
-  const guardRecords = async (guard: RecordGuard, text: string): Promise<void> => {
+  const guardRecords = async (guard: RecordGuard, operation: string | null, text: string): Promise<void> => {
     const owner = {};
     const main = guard.hold(owner);
-    guarding = { guard, owner, locked: false, base: new Map(), points: [] };
+    guarding = { guard, operation, owner, locked: false, base: new Map(), points: [] };
     try {
       if (guard.refused !== undefined) throw new RecordGuardError(guard.refused);
       // Já gravou, ou já falou com alguém de fora: não trava nem para no meio. O que ela mudar continua na conta.
@@ -128,7 +129,7 @@ function scopedClient(client: PoolClient): PoolClient {
     guarding = undefined;
     open = false;
     if (!current) return send(...args);
-    const { guard, owner, locked, base, denied } = current;
+    const { guard, operation, owner, locked, base, denied } = current;
     try {
       if (denied !== undefined) {
         const answer = await send('rollback');
@@ -143,6 +144,7 @@ function scopedClient(client: PoolClient): PoolClient {
         const writes = writesBetween(base, await written());
         if (writes.size > 0) {
           await guard.settle(send, writes, locked);
+          await guard.fence(send, operation, writes);
           settled = guard.commit(writes);
         }
       } catch (error) {
@@ -187,7 +189,7 @@ function scopedClient(client: PoolClient): PoolClient {
       await send("SELECT set_config('dz23.via_connection_id', $1, true), set_config('dz23.via_client_name', $2, true), set_config('dz23.via_function_key', $3, true), set_config('dz23.via_operation_id', $4, true)",
         [origin.connectionId, origin.clientName, origin.functionKey, origin.operationId ?? '']);
       const guard = currentRecordGuard();
-      if (guard) await guardRecords(guard, text);
+      if (guard) await guardRecords(guard, origin.operationId, text);
     }
     return answer;
   };

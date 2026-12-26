@@ -129,7 +129,7 @@ export const sofiaExtractionSchemas = {
       413: failure('Arquivo grande demais'), 415: failure('Tipo não aceito ou diferente do declarado'), 422: failure('Arquivo que não deu para ler'), 503: failure('Leitor ocupado, armazenamento ou trilha fora do ar') } },
   get: { ...base, summary: 'Leitura de um arquivo, com a origem e a situação de cada campo', params, response: { 200: envelope('Leitura'), ...errors } },
   confirm: { ...base, summary: 'Mostra a prévia do título e, com o previewHash dela, cria um título em aberto',
-    description: '{ fields, previewHash? }. Sem previewHash: { confirmed: false, preview, previewHash } e nada é gravado. Com ele: um título em aberto, com o arquivo anexado (PDF, PNG ou JPEG). '
+    description: '{ fields, previewHash? }. Sem previewHash: { confirmed: false, preview, previewHash } e nada é gravado. Com ele: um título em aberto, com o arquivo anexado (XML da nota, PDF, PNG ou JPEG; áudio não). '
       + 'Dados diferentes dos da prévia: 409 SOFIA_EXTRACTION_PREVIEW_STALE com a prévia nova em details. Repetir a mesma confirmação devolve o mesmo título.', params,
     response: { 200: envelope('Prévia, ou o título já criado (replayed: true)'), 201: envelope('{ confirmed: true, documentId, attached, replayed: false }'), ...errors, 409: failure('Prévia vencida ou leitura já concluída'), 422: failure('Campo faltando ou fora do formato') } },
   refuse: { ...base, summary: 'Recusa a leitura: apaga os trechos e o arquivo', params, response: { 200: envelope('Leitura recusada'), ...errors, 409: failure('Leitura já concluída') } },

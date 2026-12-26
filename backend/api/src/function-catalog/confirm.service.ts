@@ -26,7 +26,7 @@ import { screenOf } from './search.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConnectionScope } from '../connection-permissions/types.js';
-import type { ConnectionOperation, NewOperation, OperationEvent, OperationList, OperationOutput, ScreenFacts } from './connection-operation.repository.js';
+import type { ConnectionOperation, ListCursor, NewOperation, OperationEvent, OperationList, OperationOutput, ScreenFacts } from './connection-operation.repository.js';
 import type { DispatchPrincipal, FunctionDispatcher } from './dispatcher.js';
 import type { OperationScreenView, OperationView } from './outcome.service.js';
 import type { Draft, OperationActor, OperationCaller, OperationPerson, OperationSources } from './prepare.service.js';
@@ -119,29 +119,34 @@ export class ConnectionOperations {
     return view;
   }
 
-  /** F7-FIX-K4F: o que esta pessoa pode resolver, ou o que já foi resolvido, sem nada dos outros. Nada é consultado fora daqui: abrir o pedido é que confere. */
-  async list(person: OperationPerson, which: OperationList, limit: number): Promise<{ itens: OperationScreenView[]; haMais: boolean }> {
+  /**
+   * F7-FIX-K4F: o que esta pessoa pode resolver, ou o que já foi resolvido, sem nada dos outros. Nada é consultado fora daqui: abrir o pedido é que confere.
+   * `proxima` continua do último pedido examinado, mostrado ou não: uma página curta, ou vazia, não esconde as seguintes (F7-FIX-K4G).
+   */
+  async list(person: OperationPerson, which: OperationList, limit: number, after?: string): Promise<OperationPage> {
     const reaches = async (key: string): Promise<boolean> => {
       const card = this.options.cardOf(key);
       return card !== undefined && this.drafts.assertProfile(this.drafts.bySession(person, ''), card).then(() => true, (error: unknown) => { if (error instanceof OperationError) return false; throw error; });
     };
-    const ids = await this.repository.list(person, which, person.userId, reaches, MAX_LISTED);
+    const rows = await this.repository.list(person, which, person.userId, reaches, MAX_LISTED, after === undefined ? undefined : cursorIn(after));
     const itens: OperationScreenView[] = [];
-    for (const id of ids) {
-      const found = await this.reachable(person, id).catch((error: unknown) => { if (error instanceof OperationError && error.code === 'OPERATION_NOT_FOUND') return undefined; throw error; });
+    let last: ListCursor | undefined;
+    for (const row of rows) {
+      if (itens.length === limit) return { itens, haMais: true, proxima: cursorOut(last!) };
+      last = row;
+      const found = await this.reachable(person, row.id).catch((error: unknown) => { if (error instanceof OperationError && error.code === 'OPERATION_NOT_FOUND') return undefined; throw error; });
       if (!found || (which === 'duvida' && !isDoubtful(found.operation))) continue;
-      if (itens.length === limit) return { itens, haMais: true };
       itens.push(await this.onScreen(person, found.operation, found.card, found.visible));
     }
-    return { itens, haMais: ids.length === MAX_LISTED };
+    return rows.length === MAX_LISTED ? { itens, haMais: true, proxima: cursorOut(last!) } : { itens, haMais: false, proxima: null };
   }
 
   private async onScreen(person: OperationPerson, operation: ConnectionOperation, card: FunctionCard | undefined, visible: boolean): Promise<OperationScreenView> {
-    const { startedAt, runningUntil, answered }: ScreenFacts = (await this.repository.screenFacts(operation, [operation.id])).get(operation.id) ?? NO_FACTS;
+    const { startedAt, runningUntil, effectAt, answered }: ScreenFacts = (await this.repository.screenFacts(operation, [operation.id])).get(operation.id) ?? NO_FACTS;
     return {
-      ...this.view(operation, !visible), conexao: await this.nameOf(person, operation.connectionId), quando: startedAt?.toISOString() ?? null,
+      ...this.view(operation, !visible, true), conexao: await this.nameOf(person, operation.connectionId), quando: startedAt?.toISOString() ?? null,
       conferir: card && visible && isDoubtful(operation) ? { deFora: card.sendsOut ?? null, tela: screenOf({ route: card.route, area: card.area, group: card.groups[0]! }) } : null,
-      naoAconteceuApos: runningUntil?.toISOString() ?? null,
+      naoAconteceuApos: runningUntil?.toISOString() ?? null, efeitoGravadoEm: effectAt?.toISOString() ?? null,
       conferencia: answered && { quando: answered.at.toISOString(), quem: answered.by, aconteceu: answered.happened },
     };
   }
@@ -150,6 +155,7 @@ export class ConnectionOperations {
    * F7-FIX-K4E: uma pessoa conferiu por fora e diz o que houve com o pedido sem resultado. A prova que o servidor ainda conseguir vale mais do que ela; nada
    * é executado, e o limite que o pedido gastou não volta. Fica na trilha quem disse, e o motivo no próprio pedido. A conexão não tem esta porta.
    * F7-FIX-K4F: "não aconteceu" libera um pedido igual, então só vale depois que a ação não pode mais estar rodando.
+   * F7-FIX-K4G: e nunca com a gravação da ação na trilha. Depois da resposta, a ação que ainda estivesse viva encontra o pedido fechado e desfaz tudo.
    */
   async resolve(person: OperationPerson, id: string, { aconteceu, motivo }: { aconteceu: boolean; motivo: string }): Promise<OperationScreenView> {
     const { operation, card, actor, visible } = await this.reachable(person, id);
@@ -162,13 +168,15 @@ export class ConnectionOperations {
     }
     const message = `Uma pessoa conferiu e disse que ${aconteceu ? 'aconteceu' : 'não aconteceu'}. Motivo: ${quoted(motivo, 500)}.`;
     const said = event(aconteceu ? 'resolve_done' : 'resolve_not_done', 'success', aconteceu ? undefined : 'OPERATION_UNFINISHED');
-    const saved = await this.repository.resolve(current, aconteceu, { ...(current.output ?? emptyOutput(null)), message }, said);
+    const saved = await this.repository.resolve(current, aconteceu, { ...(current.output ?? emptyOutput(null)), message, byPerson: true }, said);
     if (saved instanceof Date) {
       throw new OperationError('OPERATION_STILL_RUNNING', {
         message: `A ação ainda pode estar rodando. "Não aconteceu" só é aceito depois das ${await this.clockOf(person, saved)}. Confira de novo depois dessa hora.`, details: { liberaEm: saved.toISOString() },
       });
     }
-    if (!saved) throw new OperationError('OPERATION_NOT_IN_DOUBT');
+    if (saved === 'ocupado') throw new OperationError('OPERATION_STILL_RUNNING', { message: 'A ação está gravando agora. Espere alguns segundos e confira de novo.' });
+    if (saved === 'efeito') throw new OperationError('OPERATION_EFFECT_RECORDED');
+    if (saved !== 'gravada') throw new OperationError('OPERATION_NOT_IN_DOUBT');
     return this.onScreen(person, await this.again(current), card, visible);
   }
 
@@ -249,8 +257,8 @@ export class ConnectionOperations {
     return (action: string, outcome: OperationEvent['outcome'], errorCode?: string): OperationEvent => ({ action: `connection.operation.${action}`, outcome, actorId, requestId, ...(errorCode === undefined ? {} : { errorCode }) });
   }
 
-  private view(operation: ConnectionOperation, hidden = false): OperationView {
-    return viewOf(operation, this.options.cardOf(operation.functionKey), { base: this.app.config.get('APP_PUBLIC_URL'), touchMessage: touchMessage(operation.touchReason), hidden });
+  private view(operation: ConnectionOperation, hidden = false, person = false): OperationView {
+    return viewOf(operation, this.options.cardOf(operation.functionKey), { base: this.app.config.get('APP_PUBLIC_URL'), touchMessage: touchMessage(operation.touchReason), hidden, person });
   }
 
   private async find(scope: ConnectionScope, id: string, mine: (operation: ConnectionOperation) => boolean): Promise<ConnectionOperation> {
@@ -374,7 +382,8 @@ export class ConnectionOperations {
 
   /**
    * Descobre o que houve sem executar nada. "Não aconteceu" pela rota de consulta só vale depois que ninguém mais pode estar rodando; antes disso,
-   * a primeira vez ainda pode chegar lá.
+   * a primeira vez ainda pode chegar lá. F7-FIX-K4G: e só é gravado como a resposta de uma pessoa seria, com o pedido travado, sem a marca do efeito e
+   * fora do prazo da ação; se ela ainda estiver viva, encontra o pedido fechado e desfaz tudo.
    */
   private async reconcile(operation: ConnectionOperation, card: FunctionCard, actor: OperationActor, event: ReturnType<ConnectionOperations['event']>): Promise<ConnectionOperation> {
     let from: 'running' | 'uncertain';
@@ -407,9 +416,25 @@ export class ConnectionOperations {
     const to = stateOf(verdict);
     if (to === from) return operation;
     const message = to === 'completed' ? 'O resultado foi conferido depois.' : to === 'failed' ? 'Conferido depois: nada foi feito.' : null;
-    await this.repository.finish(operation, from, to, { ...(operation.output ?? emptyOutput(null)), message }, event('reconcile', to === 'completed' ? 'success' : 'failed', to === 'completed' ? undefined : 'OPERATION_UNFINISHED'));
+    const output = { ...(operation.output ?? emptyOutput(null)), message };
+    const said = event('reconcile', to === 'completed' ? 'success' : 'failed', to === 'completed' ? undefined : 'OPERATION_UNFINISHED');
+    if (to === 'failed') await this.repository.resolve(operation, false, output, said, {
+      ended: stored === 'nao_aconteceu', registered: card.outcome?.outsideProof === undefined ? undefined : { ...output, message: 'Quem recebe fora do DZ23 respondeu que não fez. A tentativa ficou gravada aqui: confira antes de pedir de novo.' },
+    });
+    else await this.repository.finish(operation, from, to, output, said, { looking: true });
     return this.again(operation);
   }
+}
+
+/** Uma página da lista. `proxima`: o que mandar para receber a seguinte. */
+export interface OperationPage { itens: OperationScreenView[]; haMais: boolean; proxima: string | null }
+/** `1~2027-01-01T00:00:00.000000Z~código`: a ordem da lista, sem nada que a pessoa já não veja. */
+export const CURSOR = /^([01])~(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)~([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/u;
+const cursorOut = ({ mine, at, id }: ListCursor): string => `${mine ? 1 : 0}~${at}~${id}`;
+function cursorIn(text: string): ListCursor {
+  const [, mine, at, id] = CURSOR.exec(text) ?? [];
+  if (at === undefined || id === undefined || Number.isNaN(Date.parse(at))) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'A continuação da lista não serve. Abra a lista de novo.' });
+  return { mine: mine === '1', at, id };
 }
 
 /** Sem resultado, também o que já teve o conteúdo apagado: um pedido igual ainda espera por ele. */

@@ -293,8 +293,8 @@ const schemas = {
   refresh: { tags, security, params, summary: 'Reconsulta a nota no emissor', description: 'Só consulta; nunca reenvia. Exige notas fiscais: editar.', response: write },
   retry: { tags, security, params, summary: 'Nova tentativa depois de rejeição',
     description: 'Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com '
-      + 'substitui_referencia. F4-E5: a nota com erro de envio que o emissor disse não ter recebido (sameReferenceResend) é reenviada ELA MESMA, '
-      + 'com a mesma referência e o mesmo corpo. Exige notas fiscais: criar.', response: write },
+      + 'substitui_referencia. Com erro de envio, o DZ23 antes pergunta ao emissor: se ele não a recebeu, ELA MESMA é reenviada, com a mesma referência e os '
+      + 'dados atuais da operação; se ele a tem, nada é enviado (409 FISCAL_DOCUMENT_ALREADY_ISSUED); se ele não responde, 409 FISCAL_LAST_ATTEMPT_UNCONFIRMED. Exige notas fiscais: criar.', response: write },
 } as const;
 
 /* ------------------------------------------------------------------------------------------------

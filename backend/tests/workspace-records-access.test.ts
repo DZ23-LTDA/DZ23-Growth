@@ -12,6 +12,7 @@ import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index
 import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
+import { MemoryRateWindowStore } from '../api/src/public-api/v1/rate-limit.js';
 import type { FinanceReadBackend } from '../api/src/finance/finance-read-backend.js';
 import {
   handleCreateWorkspaceRecord,
@@ -179,6 +180,9 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
   app.decorate('billing', { features: { requireFeature: options.requireFeature ?? (async () => ({})) } } as unknown as FastifyInstance['billing']);
   app.decorate('access', new AccessService(access));
   app.decorate('config', options.config ?? config);
+  // F7-LOTE-IA: sem Redis não há análise do painel. Aqui a janela é contada em memória.
+  const windows = new MemoryRateWindowStore();
+  app.decorate('redis', { consumeWindows: windows.consume.bind(windows) } as unknown as FastifyInstance['redis']);
   app.addHook('onRequest', async (request) => {
     const name = request.headers['x-test-actor'];
     const actor = typeof name === 'string' ? actors[name] : undefined;

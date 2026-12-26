@@ -117,7 +117,7 @@ describe('F4-D4: migração dos documentos fiscais v2 (estático)', () => {
     const literal = block(code, 'v_transitions constant text[] := ARRAY[', ']');
     const pairs = quoted(literal).map((pair) => pair.split('>') as [string, string]);
     // F4-E5: erro_envio > enviando entrou na 001320 (reenvio com a mesma referência).
-    const later = ['situacao_incerta>erro_envio', 'erro_envio>enviando'];
+    const later = ['situacao_incerta>erro_envio', 'erro_envio>enviando', 'erro_envio>situacao_incerta'];
     expect(pairs.map((pair) => pair.join('>')).sort())
       .toEqual(fiscalTransitionPairs().map((pair) => pair.join('>')).filter((pair) => !later.includes(pair)).sort());
   });

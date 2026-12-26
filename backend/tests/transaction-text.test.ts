@@ -6,6 +6,8 @@ import { transactionCommand } from '../api/src/database/pool/transaction-text.js
 describe('comando de transação dentro de um texto SQL', () => {
   it.each([
     ['BEGIN', { kind: 'begin' }], ['begin isolation level serializable read only', { kind: 'begin' }], ['/* c */ start /* d */ transaction read only', { kind: 'begin' }],
+    ['savepoint ÉA', { kind: 'savepoint', name: 'Éa' }], ['rollback to éA', { kind: 'rollback_to', name: 'éa' }],
+    ['-- c\rsavepoint a', { kind: 'savepoint', name: 'a' }], ['-- c\r\nrollback to a', { kind: 'rollback_to', name: 'a' }],
     ['commit;', { kind: 'commit' }], ['END', { kind: 'commit' }], ['-- fim\ncommit work', { kind: 'commit' }], ['commit and no chain', { kind: 'commit' }],
     ['rollback', { kind: 'rollback' }], ['/* a /* b */ c */ ROLLBACK TRANSACTION;', { kind: 'rollback' }], ['abort', { kind: 'rollback' }],
     ['savepoint a', { kind: 'savepoint', name: 'a' }], ['/* c */ savepoint A', { kind: 'savepoint', name: 'a' }], ['savepoint "A b;c"', { kind: 'savepoint', name: 'A b;c' }], ['savepoint"x""y"', { kind: 'savepoint', name: 'x"y' }],
@@ -14,10 +16,13 @@ describe('comando de transação dentro de um texto SQL', () => {
   ] as [string, object][])('%s', (text, command) => { expect(transactionCommand(text)).toEqual(command); });
 
   it.each([
+    // Encerrar e já abrir outra, ou vários comandos juntos: a conta do que mudou se perderia no meio. Recusado de propósito.
+    'rollback and chain', 'COMMIT WORK AND CHAIN', 'abort and chain', 'select 1 as a$b$; savepoint a; select 2 as c$b$', 'select 1 as é$b$; savepoint a; select 2 as c$b$', 'select 1 -- x\r; savepoint a', 'select t.a$1$; commit; select t.b$1$',
     'commit and chain', 'prepare transaction \'x\'', 'commit prepared \'x\'', 'rollback prepared \'x\'', 'select 1; commit', 'savepoint a; savepoint b', 'rollback to a; select 1', 'savepoint', 'savepoint 1a', "select 'x'; /* c */ rollback",
   ])('não reconhecido: %s', (text) => { expect(transactionCommand(text)).toEqual({ kind: 'desconhecido' }); });
 
   it.each([
+    'select 1 as a$b$, 2 as c$b$', 'select $é$ ; commit; $é$', "select e'a'\n'\\'; commit; --'", 'select a$commit from t', 'select é$b from t -- ; commit\r',
     'select 1', 'SELECT * FROM t WHERE status = \'commit\'', "select 'a; commit'", "select E'\\'; commit; --'", 'select $$ ; rollback; $$', 'select $x$ ; commit; $$ $x$', 'update t set "release" = 1 -- ; commit', '/* ; commit; */ select 1',
     'insert into t (start, "end") values (1, 2)', 'prepare plano as select 1', 'select "a;commit" from t', "select 'it''s; commit'", 'create function f() returns trigger as $guard$ begin return new; end $guard$ language plpgsql',
   ])('comando comum: %s', (text) => { expect(transactionCommand(text)).toBeUndefined(); });

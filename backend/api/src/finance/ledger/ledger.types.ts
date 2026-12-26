@@ -34,7 +34,8 @@ export const UNIQUE_SETTLEMENT_SOURCES = ['cobranca', 'lote', 'pdv', 'migracao']
 export const LEDGER_BASES = ['competencia', 'caixa'] as const;
 export type LedgerBasis = (typeof LEDGER_BASES)[number];
 
-export const ATTACHMENT_MIMES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
+/** O XML entra só pela leitura conferida da nota (F7-LOTE-IA); o envio manual aceita os outros três (`sniffAttachmentMime`). */
+export const ATTACHMENT_MIMES = ['application/pdf', 'image/png', 'image/jpeg', 'application/xml'] as const;
 export type AttachmentMime = (typeof ATTACHMENT_MIMES)[number];
 
 export const MAX_ATTACHMENT_BYTES = 10_485_760;
@@ -708,7 +709,7 @@ export function validateAttachment(row: NewAttachment): void {
   uuid(row.documentId, 'Título');
   text(row.storageKey, 'Chave do arquivo', 500);
   text(row.fileName, 'Nome do arquivo', 255);
-  oneOf(row.mime, ATTACHMENT_MIMES, 'Tipo do arquivo (PDF, PNG ou JPEG)');
+  oneOf(row.mime, ATTACHMENT_MIMES, 'Tipo do arquivo (PDF, PNG, JPEG ou XML da nota)');
   if (!Number.isInteger(row.sizeBytes) || row.sizeBytes < 1 || row.sizeBytes > MAX_ATTACHMENT_BYTES) throw invalid('Arquivo: até 10 MB.');
   text(row.createdBy, 'Autor', 200);
 }

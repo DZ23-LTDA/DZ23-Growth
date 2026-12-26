@@ -2810,6 +2810,16 @@
             "name": "limit",
             "required": false,
             "description": "Máximo de itens na resposta."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^([01])~(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z)~([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+            },
+            "in": "query",
+            "name": "depois",
+            "required": false,
+            "description": "O valor de proxima da página anterior."
           }
         ],
         "security": [
@@ -3002,6 +3012,13 @@
                                 "format": "date-time",
                                 "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                               },
+                              "efeitoGravadoEm": {
+                                "nullable": true,
+                                "description": "Quando o DZ23 gravou a ação. No pedido sem resultado, \"não aconteceu\" é recusado.",
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              },
                               "conferencia": {
                                 "nullable": true,
                                 "description": "A pessoa que conferiu por fora e respondeu.",
@@ -3044,17 +3061,24 @@
                               "quando",
                               "conferir",
                               "naoAconteceuApos",
+                              "efeitoGravadoEm",
                               "conferencia"
                             ]
                           }
                         },
                         "haMais": {
                           "type": "boolean"
+                        },
+                        "proxima": {
+                          "nullable": true,
+                          "description": "Mande em depois para receber a próxima página. Vazio: acabou.",
+                          "type": "string"
                         }
                       },
                       "required": [
                         "itens",
-                        "haMais"
+                        "haMais",
+                        "proxima"
                       ]
                     },
                     "requestId": {
@@ -3285,6 +3309,13 @@
                           "format": "date-time",
                           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                         },
+                        "efeitoGravadoEm": {
+                          "nullable": true,
+                          "description": "Quando o DZ23 gravou a ação. No pedido sem resultado, \"não aconteceu\" é recusado.",
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
                         "conferencia": {
                           "nullable": true,
                           "description": "A pessoa que conferiu por fora e respondeu.",
@@ -3327,6 +3358,7 @@
                         "quando",
                         "conferir",
                         "naoAconteceuApos",
+                        "efeitoGravadoEm",
                         "conferencia"
                       ]
                     },
@@ -3599,7 +3631,7 @@
         "tags": [
           "Conexões de IA"
         ],
-        "description": "Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê, e a conexão lê o motivo. Pedido que já tem resultado → 409. \"Não aconteceu\" com a ação ainda podendo estar rodando → 409, com a hora em que libera.",
+        "description": "Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê, e a conexão lê o motivo sem documento, telefone nem e-mail. Pedido que já tem resultado → 409. \"Não aconteceu\" com a ação ainda podendo estar rodando → 409, com a hora em que libera. \"Não aconteceu\" quando o DZ23 já gravou a ação → 409.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3820,6 +3852,13 @@
                           "format": "date-time",
                           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
                         },
+                        "efeitoGravadoEm": {
+                          "nullable": true,
+                          "description": "Quando o DZ23 gravou a ação. No pedido sem resultado, \"não aconteceu\" é recusado.",
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
                         "conferencia": {
                           "nullable": true,
                           "description": "A pessoa que conferiu por fora e respondeu.",
@@ -3862,6 +3901,7 @@
                         "quando",
                         "conferir",
                         "naoAconteceuApos",
+                        "efeitoGravadoEm",
                         "conferencia"
                       ]
                     },
@@ -3878,11 +3918,11 @@
             }
           },
           "409": {
-            "description": "OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_NOT_IN_DOUBT: não há o que resolver.",
+            "description": "OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_EFFECT_RECORDED: o DZ23 já gravou a ação, e só \"aconteceu\" é aceito. OPERATION_NOT_IN_DOUBT: não há o que resolver.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_NOT_IN_DOUBT: não há o que resolver.",
+                  "description": "OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_EFFECT_RECORDED: o DZ23 já gravou a ação, e só \"aconteceu\" é aceito. OPERATION_NOT_IN_DOUBT: não há o que resolver.",
                   "type": "object",
                   "required": [
                     "success",
@@ -13365,10 +13405,14 @@
                                 "pattern": "^\\d{4}-\\d{2}$"
                               },
                               "revenue": {
-                                "type": "number"
+                                "type": "number",
+                                "description": "null = o perfil não vê as contas a receber",
+                                "nullable": true
                               },
                               "expenses": {
-                                "type": "number"
+                                "type": "number",
+                                "description": "null = o perfil não vê as contas a pagar",
+                                "nullable": true
                               }
                             },
                             "additionalProperties": false
@@ -13553,6 +13597,7 @@
                           "type": "object",
                           "required": [
                             "status",
+                            "notice",
                             "received",
                             "receivableForecast",
                             "receivableOverdue",
@@ -13568,6 +13613,11 @@
                                 "available",
                                 "unavailable"
                               ]
+                            },
+                            "notice": {
+                              "type": "string",
+                              "description": "Por que há valor null com o bloco disponível: o lado do financeiro que o perfil não vê",
+                              "nullable": true
                             },
                             "received": {
                               "type": "number",
@@ -101323,7 +101373,7 @@
         "tags": [
           "sofia"
         ],
-        "description": "{ fields, previewHash? }. Sem previewHash: { confirmed: false, preview, previewHash } e nada é gravado. Com ele: um título em aberto, com o arquivo anexado (PDF, PNG ou JPEG). Dados diferentes dos da prévia: 409 SOFIA_EXTRACTION_PREVIEW_STALE com a prévia nova em details. Repetir a mesma confirmação devolve o mesmo título.",
+        "description": "{ fields, previewHash? }. Sem previewHash: { confirmed: false, preview, previewHash } e nada é gravado. Com ele: um título em aberto, com o arquivo anexado (XML da nota, PDF, PNG ou JPEG; áudio não). Dados diferentes dos da prévia: 409 SOFIA_EXTRACTION_PREVIEW_STALE com a prévia nova em details. Repetir a mesma confirmação devolve o mesmo título.",
         "parameters": [
           {
             "schema": {
@@ -125941,6 +125991,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -125948,6 +125999,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
@@ -127413,6 +127465,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -127420,6 +127473,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
@@ -127586,7 +127640,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com substitui_referencia. F4-E5: a nota com erro de envio que o emissor disse não ter recebido (sameReferenceResend) é reenviada ELA MESMA, com a mesma referência e o mesmo corpo. Exige notas fiscais: criar.",
+        "description": "Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com substitui_referencia. Com erro de envio, o DZ23 antes pergunta ao emissor: se ele não a recebeu, ELA MESMA é reenviada, com a mesma referência e os dados atuais da operação; se ele a tem, nada é enviado (409 FISCAL_DOCUMENT_ALREADY_ISSUED); se ele não responde, 409 FISCAL_LAST_ATTEMPT_UNCONFIRMED. Exige notas fiscais: criar.",
         "parameters": [
           {
             "schema": {
@@ -127893,6 +127947,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -127900,6 +127955,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
@@ -128360,6 +128416,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -128367,6 +128424,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -128785,6 +128843,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -128792,6 +128851,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -129483,6 +129543,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -129490,6 +129551,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -129916,6 +129978,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -129923,6 +129986,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -130614,6 +130678,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -130621,6 +130686,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -131039,6 +131105,7 @@
                           "enum": [
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -131046,6 +131113,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "SALE_NOT_CONFIRMED",
                             "CONTRACT_CYCLE_NOT_BILLED",
@@ -150708,6 +150776,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -150715,6 +150784,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
@@ -151181,6 +151251,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -151188,6 +151259,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
@@ -151654,6 +151726,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -151661,6 +151734,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
@@ -152127,6 +152201,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -152134,6 +152209,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
@@ -152600,6 +152676,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -152607,6 +152684,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]
@@ -153073,6 +153151,7 @@
                             "FISCAL_RETURN_IDEMPOTENCY_CONFLICT",
                             "FISCAL_DOCUMENT_ALREADY_ISSUED",
                             "FISCAL_IDEMPOTENCY_CONFLICT",
+                            "FISCAL_SCREEN_ONLY",
                             "FISCAL_PREVIEW_STALE",
                             "FISCAL_RETRY_NOT_ALLOWED",
                             "FISCAL_RETRY_SUPERSEDED",
@@ -153080,6 +153159,7 @@
                             "FISCAL_ORIGIN_KIND_NOT_AVAILABLE",
                             "FISCAL_ENGINE_NOT_READY",
                             "FISCAL_TRANSITION_FORBIDDEN",
+                            "FISCAL_LAST_ATTEMPT_UNCONFIRMED",
                             "FISCAL_DOCUMENT_CONCURRENT_UPDATE",
                             "FISCAL_PROVIDER_NOT_CONNECTED"
                           ]

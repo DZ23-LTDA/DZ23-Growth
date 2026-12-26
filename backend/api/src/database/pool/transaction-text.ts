@@ -10,7 +10,12 @@ export type TransactionCommand =
 
 /** Sem nenhuma destas palavras não há o que ler: é o caso de quase todo comando. */
 const MENTIONS = /\b(?:begin|start|commit|end|abort|rollback|savepoint|release|prepare)\b/iu;
-const SPECIAL = /--[^\n]*|\/\*|\be'(?:[^'\\]|\\[\s\S]|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|\$(?:[a-z_]\w*)?\$/giu;
+/**
+ * Como o Postgres lê: o comentário de linha acaba em `\n` ou em `\r`, e o `$` no meio de um nome (`a$b$`, `é$b$`) é parte do nome, e não o começo de um
+ * texto. Por isso o nome é lido inteiro. O texto `e'...'` continua com as mesmas regras na linha de baixo.
+ */
+const SPECIAL = /--[^\r\n]*|\/\*|\be'(?:[^'\\]|\\[\s\S]|'')*'(?:\s*[\r\n]\s*'(?:[^'\\]|\\[\s\S]|'')*')*|'(?:[^']|'')*'|"(?:[^"]|"")*"|[a-z_\u0080-\uffff][\w$\u0080-\uffff]*|\$(?:[a-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/giu;
+const WORD = /^[a-z_\u0080-\uffff]/iu;
 const CONTROL = /^(?:begin|start\s+transaction|commit|end|abort|rollback|savepoint|release|prepare\s+transaction)\b/iu;
 const END = /^(commit|end|rollback|abort)(?:\s+(?:work|transaction))?(?:\s+and\s+no\s+chain)?$/iu;
 const NAME = String.raw`(?:\s+|(?="))("(?:[^"]|"")+"|[a-z_\u0080-\uffff][\w$\u0080-\uffff]*)$`;
@@ -41,6 +46,7 @@ function statementsOf(text: string): string[] {
     code += text.slice(at, found.index);
     at = SPECIAL.lastIndex;
     if (token === '/*') at = afterComment(text, found.index);
+    else if (!token.endsWith("'") && WORD.test(token)) { code += token; continue; }
     else if (token.startsWith('$')) { const close = text.indexOf(token, at); at = close === -1 ? text.length : close + token.length; }
     // Nome entre aspas fica inteiro; um ponto e vírgula nele não separa comandos.
     code += token.startsWith('"') ? token.replaceAll(';', '\u0000') : token.endsWith("'") ? "''" : ' ';
@@ -50,6 +56,7 @@ function statementsOf(text: string): string[] {
 }
 
 /** `undefined` = comando comum. */
+/** O nome sem aspas perde a maiúscula só de A a Z, como no Postgres: `É` e `é` são dois pontos. */
 export function transactionCommand(text: string): TransactionCommand | undefined {
   if (!MENTIONS.test(text)) return undefined;
   const statements = statementsOf(text);
@@ -61,7 +68,7 @@ export function transactionCommand(text: string): TransactionCommand | undefined
   if (end !== undefined) return { kind: end === 'commit' || end === 'end' ? 'commit' : 'rollback' };
   for (const [kind, pattern] of POINTS) {
     const name = pattern.exec(only)?.[1];
-    if (name !== undefined) return { kind, name: name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"').replaceAll('\u0000', ';') : name.toLowerCase() };
+    if (name !== undefined) return { kind, name: name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"').replaceAll('\u0000', ';') : name.replaceAll(/[A-Z]/gu, (letter) => letter.toLowerCase()) };
   }
   return { kind: 'desconhecido' };
 }

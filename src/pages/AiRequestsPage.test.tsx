@@ -20,12 +20,13 @@ const request = (over: Partial<AiRequest> = {}): AiRequest => ({
   pedido: "p1", situacao: "incerto", titulo: "Enviar a proposta por e-mail", resumo: "Proposta 12 para SINTETICO Loja",
   valorCents: 125_000, efeitos: ["Manda um e-mail para o cliente"], destinatarios: ["loja@exemplo.test"],
   mensagem: "Ficou sem resultado. Confira antes de pedir de novo.", conexao: "SINTETICO Assistente", quando: "2026-12-20T15:00:00.000Z",
-  conferir: { deFora: "o e-mail para o cliente", tela: "/dashboard/vendas" }, naoAconteceuApos: null, conferencia: null, ...over,
+  conferir: { deFora: "o e-mail para o cliente", tela: "/dashboard/vendas" }, naoAconteceuApos: null, efeitoGravadoEm: null, conferencia: null, ...over,
 });
 const answered = request({ pedido: "p2", situacao: "falhou", conferir: null, mensagem: "Uma pessoa conferiu: não saiu.", conferencia: { quando: "2026-12-21T12:00:00.000Z", quem: "ana", aconteceu: false } });
 
 let current: AiRequest;
-let more: boolean;
+let next: string | null;
+let second: () => unknown;
 let listError: unknown;
 let postError: unknown;
 let posts: Array<{ path: string; body: unknown }>;
@@ -36,13 +37,15 @@ const panel = () => screen.findByRole("dialog", { name: "Enviar a proposta por e
 
 describe("Pedidos de IA para conferir (F7-FIX-K4F)", () => {
   beforeEach(() => {
-    current = request(); more = false; listError = null; postError = null; posts = [];
+    current = request(); next = null; second = () => ok({ itens: [answered, request({ ...answered, pedido: "p3", titulo: "Emitir a nota da venda" })], haMais: false, proxima: null }); listError = null; postError = null; posts = [];
     for (const fn of Object.values(mocked)) fn.mockReset();
     routeApi(mocked, {
       get: (path, options) => {
         if (path === LIST) {
           if (listError) throw listError;
-          return ok({ itens: (options as { query: { situacao: string } }).query.situacao === "historico" ? [answered] : [current], haMais: more });
+          const { situacao, depois } = (options as { query: { situacao: string; depois?: string } }).query;
+          if (depois !== undefined) return second();
+          return ok({ itens: situacao === "historico" ? [answered] : [current], haMais: next !== null, proxima: next });
         }
         if (path === `${LIST}/p1`) return ok(current);
         throw apiError(404, "OPERATION_NOT_FOUND", "Pedido não encontrado.");
@@ -76,7 +79,13 @@ describe("Pedidos de IA para conferir (F7-FIX-K4F)", () => {
     const empty = open("/");
     expect(await screen.findByText("Nada para conferir")).toBeInTheDocument();
     empty.unmount();
-    // Resposta sem a lista é erro, nunca "nada para conferir".
+    // Resposta sem a lista, ou com pedido incompleto, é erro, nunca "nada para conferir" nem botão liberado.
+    for (const wrong of [{ naoAconteceuApos: undefined }, { efeitoGravadoEm: undefined }, { situacao: "outra" }, { efeitos: null }, { valorCents: "1250" }, { quando: "ontem" }, { conferencia: { quem: "ana" } }]) {
+      mocked.get.mockImplementation(async () => ok({ itens: [{ ...request(), ...wrong }], proxima: null }));
+      const partial = open("/");
+      expect(await screen.findByText("Não foi possível carregar os pedidos"), JSON.stringify(wrong)).toBeInTheDocument();
+      partial.unmount();
+    }
     mocked.get.mockImplementation(async () => ok({}));
     const broken = open("/");
     expect(await screen.findByText("Não foi possível carregar os pedidos")).toBeInTheDocument();
@@ -130,12 +139,33 @@ describe("Pedidos de IA para conferir (F7-FIX-K4F)", () => {
     const dialog = await panel();
     const blocked = within(dialog).getByRole("button", { name: "Não aconteceu" });
     expect(blocked).toBeDisabled();
-    expect(blocked).toHaveAccessibleDescription(expect.stringContaining(`libera às ${releaseTime(until, "America/Sao_Paulo")}`));
+    expect(blocked).toHaveAccessibleDescription(expect.stringContaining(`A ação ainda pode terminar. "Não aconteceu" libera às ${releaseTime(until, "America/Sao_Paulo")}`));
     // Arredonda para cima: na hora mostrada já pode.
     expect(releaseTime(until, "America/Sao_Paulo")).toBe("12:11");
     // No relógio da empresa, não no do computador.
     expect(releaseTime(until, "America/Manaus")).toBe("11:11");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Aconteceu" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("A ação ainda pode terminar: responda só se você já viu o resultado.");
+  });
+
+  it("a ação terminou depois: a tela diz a hora e só aceita 'aconteceu'", async () => {
+    current = request({ efeitoGravadoEm: "2026-12-20T15:08:00.000Z" });
+    open();
+    const dialog = await panel();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("A ação terminou: o DZ23 gravou às 12:08.");
+    expect(within(dialog).getByRole("button", { name: "Não aconteceu" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Aconteceu" })).toBeEnabled();
+    await expectNoAxeViolations(dialog);
+  });
+
+  it("o aviso de 'não aconteceu' diz o que acontece se a ação ainda tentar terminar; e o histórico mostra a que terminou depois", async () => {
+    const asked = open();
+    await userEvent.click(within(await panel()).getByRole("button", { name: "Não aconteceu" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Se a ação ainda tentar terminar, o DZ23 desfaz a gravação ou avisa aqui.");
+    asked.unmount();
+    current = { ...answered, pedido: "p1", efeitoGravadoEm: "2026-12-21T12:05:00.000Z" };
+    open("/?pedido=p1");
+    await waitFor(async () => expect(await panel()).toHaveTextContent("Atenção: a ação terminou depois desta resposta"));
   });
 
   it("recusa do servidor aparece no aviso, o texto escrito fica e o pedido é lido de novo", async () => {
@@ -154,13 +184,22 @@ describe("Pedidos de IA para conferir (F7-FIX-K4F)", () => {
   });
 
   it("histórico: diz a resposta, quem deu e quando; e pede mais quando há", async () => {
-    more = true;
+    next = "0~2026-12-21T12:00:00.000000Z~p2";
     open("/?ver=historico");
     const table = await screen.findByRole("table", { name: "Pedidos já conferidos" });
     await waitFor(() => expect(table).toHaveTextContent("Não aconteceu · Você, em 21/12/2026"));
+    const good = second;
+    second = () => { throw apiError(500, "INTERNAL", "Falhou."); };
     await userEvent.click(screen.getByRole("button", { name: "Mostrar mais" }));
-    expect(await screen.findByText(/Aqui aparecem os mais recentes/u)).toBeInTheDocument();
-    expect(listQueries().at(-1)).toEqual({ situacao: "historico", limit: 50 });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível carregar mais pedidos.");
+    expect(table).toHaveTextContent("Enviar a proposta por e-mail");
+    second = good;
+    await userEvent.click(screen.getByRole("button", { name: "Mostrar mais" }));
+    await waitFor(() => expect(table).toHaveTextContent("Emitir a nota da venda"));
+    expect(listQueries().at(-1)).toEqual({ situacao: "historico", limit: 20, depois: next });
+    // O pedido que veio nas duas páginas aparece uma vez, e no fim não há mais o que pedir.
+    expect(within(table).getAllByText("Enviar a proposta por e-mail")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Mostrar mais" })).not.toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText("Mostrar"), "duvida");
     expect(await screen.findByRole("table", { name: "Pedidos para conferir" })).toBeInTheDocument();
   });

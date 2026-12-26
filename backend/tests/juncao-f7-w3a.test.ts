@@ -49,7 +49,7 @@ describe('JUNCAO-W3A: servidor montado', () => {
     }
   });
 
-  it('nota em XML pela rota: confirmar lança o título (201) e a prévia e a resposta dizem que o arquivo não ficou anexado', async () => {
+  it('nota em XML pela rota: confirmar lança o título (201) com o XML anexado, e o arquivo baixado é o mesmo que entrou', async () => {
     const scope = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
     const setup = inMemoryFinanceSetupBackend();
     await setup.memory.repository.provisionDefaults(scope);
@@ -66,12 +66,18 @@ describe('JUNCAO-W3A: servidor montado', () => {
       const url = `/api/sofia/extractions/${sent.json().data.id}/confirm`;
       const fields = { direction: 'pagar', amountCents: 123456, installments: [{ dueDate: '2027-01-20', amountCents: 123456 }], description: 'Conta SINTETICA', categoryId: defaultCategoryId(scope, 'aluguel'), competenceDate: '2027-01-10' };
       const shown = await sendAs(context.app, 'admin-1', { method: 'POST', url, payload: { fields } });
-      expect([shown.statusCode, shown.json().data.preview?.attached], shown.body).toEqual([200, false]);
+      expect([shown.statusCode, shown.json().data.preview?.attached], shown.body).toEqual([200, true]);
       const done = await sendAs(context.app, 'admin-1', { method: 'POST', url, payload: { fields, previewHash: shown.json().data.previewHash } });
-      expect([done.statusCode, done.json().data.attached], done.body).toEqual([201, false]);
+      expect([done.statusCode, done.json().data.attached], done.body).toEqual([201, true]);
       // O título está no razão do próprio aplicativo, o mesmo que a tela consulta.
       const title = await sendAs(context.app, 'admin-1', { method: 'GET', url: `/api/finance/documents/${done.json().data.documentId}` });
       expect(title.statusCode, title.body).toBe(200);
+      const [attachment] = title.json().data.document.attachments as Array<{ id: string; mime: string; fileName: string }>;
+      expect(attachment).toMatchObject({ mime: 'application/xml', fileName: 'nota.xml' });
+      const file = await sendAs(context.app, 'admin-1', { method: 'GET', url: `/api/finance/documents/${done.json().data.documentId}/attachments/${attachment!.id}` });
+      expect([file.statusCode, file.headers['content-type'], file.headers['x-content-type-options']], file.body.slice(0, 200)).toEqual([200, 'application/xml', 'nosniff']);
+      expect(file.headers['content-disposition']).toMatch(/^attachment/u);
+      expect(file.rawPayload.equals(Buffer.from(nota2026Xml()))).toBe(true);
     } finally {
       await context.close();
     }

@@ -3,6 +3,7 @@
  */
 import { fieldProblems } from './action-fields.js';
 import { CATALOG_LISTS, deferredCardsOf, pendingCardsOf } from './exclusions.js';
+import { outsideProblem } from './external-effects.js';
 import { acceptsList, canonicalJson, fieldNamesOf, operationOf, requestBodySchema, toContractSchema } from './json-schema.js';
 import { createSearch } from './search.js';
 import { versionProblem } from './versions.js';
@@ -70,6 +71,8 @@ function cardProblems(card: FunctionCard, known: ReadonlySet<string>, keys: Read
     if (!card.preview) problems.push('ação sem prévia.');
     if (!card.describe) problems.push('ação sem o resumo que a pessoa confirma.');
     problems.push(...measureProblems(card), ...fieldProblems(card));
+    const outside = outsideProblem(card);
+    if (outside) problems.push(outside);
   }
   if ((card.risk === 'tela') !== (card.exception !== undefined)) problems.push('risco tela e exceção andam juntos: ou os dois, ou nenhum.');
   if (card.exception !== undefined && card.directory) problems.push('exceção não pode aparecer na vitrine publicada.');

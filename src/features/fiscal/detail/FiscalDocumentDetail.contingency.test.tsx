@@ -103,13 +103,15 @@ describe("FiscalDocumentDetail — contingência e situação incerta (F4-E5)", 
     expect(await screen.findByRole("dialog", { name: /Emitir NF-e/u })).toBeInTheDocument();
   });
 
-  it("não enviada por outro motivo continua com Corrigir e reenviar e sem o aviso da mesma referência", async () => {
+  it("não enviada por outro motivo: diz o que a pessoa faz e o que o DZ23 confere antes de mandar", async () => {
     renderDetail(makeDetail({
       status: "erro_envio", ...pending, sameReferenceResend: false, origin: { kind: "venda", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
       rejection: { code: "CERTIFICADO_INVALIDO", message: "Não saiu do emissor." },
     }));
     expect(await screen.findByRole("button", { name: "Corrigir e reenviar" })).toBeInTheDocument();
-    expect(screen.queryByRole("status", { name: "Situação da emissão" })).toBeNull();
+    expect(await situation()).toHaveTextContent(/Esta nota não saiu/u);
+    expect(await situation()).toHaveTextContent(/corrija o que for preciso e emita de novo/u);
+    expect(await situation()).toHaveTextContent(/pergunta ao emissor se ele recebeu/u);
   });
 
   it("autorizada não mostra aviso de contingência nem de incerteza", async () => {

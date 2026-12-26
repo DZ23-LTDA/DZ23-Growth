@@ -30,6 +30,7 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const upSql = readFileSync(new URL('20270101001000_f7_extracoes.sql', scripts), 'utf8');
 const downSql = readFileSync(new URL('down/20270101001000_f7_extracoes.sql', scripts), 'utf8');
+const attachmentDownSql = readFileSync(new URL('down/20270101001800_f7_anexo_xml_da_nota.sql', scripts), 'utf8');
 const BOLETO = '00190500954014481606906809350314415000000012345';
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
@@ -112,16 +113,23 @@ describeWithDatabase('F7-C4: leitura com conferência no Postgres real', () => {
     expect((await rows("SELECT action FROM public.audit_trail WHERE record_id = $1 ORDER BY action", [read.id])).map((row) => row.action)).toEqual(['sofia.extraction.confirm', 'sofia.extraction.create']);
   });
 
-  it('nota em XML: confirmar lança o título sem erro e responde que o arquivo não ficou anexado; o XML segue guardado na leitura', async () => {
+  it('nota em XML: confirmar lança o título com o XML anexado, uma vez só; a volta da migração recusa enquanto houver XML e nada muda', async () => {
     const before = await totals();
     const read = await serviceOn(databases[0]!).submit(contextOn(databases[0]!), { content: Buffer.from(nota2026Xml()), fileName: 'nota.xml', declaredType: null, documentKind: null, allowExternalReading: false });
     const shown = await previewOf(read.id);
-    expect(shown.preview.attached).toBe(false);
+    expect(shown.preview.attached).toBe(true);
     const done = await confirm(read.id, fields(), shown.previewHash);
-    expect(done).toMatchObject({ confirmed: true, attached: false, replayed: false });
+    expect(done).toMatchObject({ confirmed: true, attached: true, replayed: false });
     expect(await confirm(read.id, fields(), shown.previewHash)).toEqual({ ...done, replayed: true });
-    expect(await totals()).toEqual({ titles: before.titles + 1, installments: before.installments + 1, attachments: before.attachments });
+    expect(await totals()).toEqual({ titles: before.titles + 1, installments: before.installments + 1, attachments: before.attachments + 1 });
+    expect(await rows("SELECT mime, file_name FROM public.fin_document_attachments WHERE document_id = $1", [done.confirmed ? done.documentId : ''])).toEqual([{ mime: 'application/xml', file_name: 'nota.xml' }]);
     expect(await rows('SELECT status, media_type, document_id IS NOT NULL AS linked FROM public.sofia_extractions WHERE id = $1', [read.id])).toEqual([{ status: 'confirmada', media_type: 'application/xml', linked: true }]);
+    const check = async () => (await admin.query("SELECT pg_catalog.pg_get_constraintdef(oid) AS def FROM pg_catalog.pg_constraint WHERE conname = 'fin_document_attachments_mime_check'")).rows;
+    const current = await check();
+    await admin.query('BEGIN');
+    await expect(admin.query(attachmentDownSql)).rejects.toThrow(/DZ23_F7_ANEXO_XML_DOWN_COM_DADOS/u);
+    await admin.query('ROLLBACK');
+    expect(await check()).toEqual(current);
   });
 
   it('dois confirmar ao mesmo tempo, em conexões diferentes: 1 título, e a segunda resposta é o mesmo', async () => {

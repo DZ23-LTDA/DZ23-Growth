@@ -34,6 +34,15 @@ describe('developer service API event dispatcher', () => {
     expect(api.get).toHaveBeenCalledWith('/api/developer/logs', { retry: false });
   });
 
+  it('mudar permissões e gerar segredo: a janela mostra o motivo da recusa, sem o aviso geral repetido', async () => {
+    vi.mocked(api.patch).mockResolvedValueOnce({ data: { id: 'key-1' } });
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { oneTimeToken: 'SINTETICO' } });
+    await developerService.updateApiKey('key-1', { permissions: ['contacts:read'] });
+    await developerService.rotateApiKey('key-1');
+    expect(api.patch).toHaveBeenCalledWith('/api/developer/api-keys/key-1', { permissions: ['contacts:read'] }, { retry: false, skipGlobalErrorHandler: true });
+    expect(api.post).toHaveBeenCalledWith('/api/developer/api-keys/key-1/rotate', undefined, { retry: false, skipGlobalErrorHandler: true });
+  });
+
   it('clears delivery logs through the audited backend contract', async () => {
     vi.mocked(api.delete).mockResolvedValueOnce({ data: { deleted: 3 } });
     await expect(developerService.clearApiLogs()).resolves.toBe(3);

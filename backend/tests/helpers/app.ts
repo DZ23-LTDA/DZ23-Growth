@@ -899,7 +899,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     // F7-C4: o título criado pela conferência nasce no mesmo razão em memória dos títulos.
     options.sofiaExtractions ?? {
       ...(financeTitles.backend ? { titles: financeTitles.backend } : {}),
-      repository: new InMemoryExtractionRepository(), files: new InMemoryFinanceAttachmentStore(), mediaReader: null,
+      repository: new InMemoryExtractionRepository(), files: financeTitles.attachments ?? new InMemoryFinanceAttachmentStore(), mediaReader: null,
     },
   );
 

@@ -30,9 +30,7 @@ interface State {
   resume: (id: string) => SuspendedSale | undefined;
   removeSuspended: (id: string) => void;
 
-  addQuote: (q: Omit<Quote, "id" | "number" | "createdAt" | "status">) => Quote;
   updateQuote: (id: string, patch: Partial<Quote>) => void;
-  removeQuote: (id: string) => void;
 
   addReturn: (r: Omit<ReturnRecord, "id" | "createdAt">) => ReturnRecord;
 
@@ -88,24 +86,10 @@ export const usePosAdvancedStore = create<State>()(
       removeSuspended: (id) =>
         set((st) => ({ suspended: st.suspended.filter((x) => x.id !== id) })),
 
-      addQuote: (q) => {
-        const num = String(get().quotes.length + 1).padStart(4, "0");
-        const quote: Quote = {
-          id: uid(),
-          number: num,
-          createdAt: new Date().toISOString(),
-          status: "aberto",
-          ...q,
-        };
-        set((st) => ({ quotes: [quote, ...st.quotes] }));
-        return quote;
-      },
       updateQuote: (id, patch) =>
         set((st) => ({
           quotes: st.quotes.map((q) => (q.id === id ? { ...q, ...patch } : q)),
         })),
-      removeQuote: (id) =>
-        set((st) => ({ quotes: st.quotes.filter((q) => q.id !== id) })),
 
       addReturn: (r) => {
         const rec: ReturnRecord = { id: uid(), createdAt: new Date().toISOString(), ...r };

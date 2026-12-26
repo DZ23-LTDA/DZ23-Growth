@@ -8,6 +8,7 @@ import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { InMemoryWorkspaceModuleAccessService, WorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
+import { seedPosQuote } from './helpers/pos-quotes-domain.js';
 import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -296,11 +297,13 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
 
   it('PDV avançado (F1-FIX15 item 1): vendedor não altera nem vê o orçamento de outro vendedor', async () => {
     // F2-F2: o orçamento é `sales_documents` orcamento/pdv (dono do domínio), não mais workspace_records.
-    const created = await call('vendedor', 'POST', '/api/pos/advanced/quotes', {
-      validUntil: '2099-12-31', items: [{ productId: PRODUTO, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}`,
-    });
-    expect(created.statusCode, created.body).toBe(200);
-    const quoteId = created.json().data.id as string;
+    const input = { validUntil: '2099-12-31', items: [{ productId: PRODUTO, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}` };
+    // F7-LOTE-IA: a rota antiga que criava responde 410 e nada é gravado.
+    const legacy = await call('vendedor', 'POST', '/api/pos/advanced/quotes', input);
+    expect(legacy.statusCode, legacy.body).toBe(410);
+    expect(legacy.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/sales/documents' } });
+    expect(await asApp("SELECT id FROM sales_documents WHERE tenant_id = $1 AND kind = 'orcamento'", [tenantId])).toEqual([]);
+    const { id: quoteId } = await seedPosQuote(context.app, { tenantId, companyId }, users.vendedor, input);
     const stored = async () => asApp<{ status: string; owner: string }>(
       "SELECT status, owner_id AS owner FROM sales_documents WHERE id = $1 AND kind = 'orcamento' AND origin = 'pdv'", [quoteId],
     );

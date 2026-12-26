@@ -197,7 +197,7 @@ export class InMemoryFiscalDocumentRepository implements FiscalDocumentRepositor
       if (this.visible(scope).some((item) => item.id !== id && (sameOrigin(item, key) || sameItemGroup(item, row)) && isLiveFiscalStatus(item.status))) return null;
     }
     const next: FiscalDocumentRow = {
-      ...row,
+      ...row, ...(patch.content ? clone(patch.content) : {}),
       status: patch.status, providerStatus: patch.providerStatus, providerHttpStatus: patch.providerHttpStatus, providerResponse: clone(patch.providerResponse),
       accessKey: patch.accessKey, number: patch.number, series: patch.series, verificationCode: patch.verificationCode, protocol: patch.protocol,
       authorizedAt: patch.authorizedAt, processedAt: patch.processedAt, authorityStatusCode: patch.authorityStatusCode,
@@ -209,9 +209,10 @@ export class InMemoryFiscalDocumentRepository implements FiscalDocumentRepositor
       cancelledAt: patch.cancelledAt !== undefined ? patch.cancelledAt : (row.cancelledAt ?? null),
       cancelIdempotencyKeyHash: patch.cancelRequest !== undefined ? (patch.cancelRequest?.keyHash ?? null) : (row.cancelIdempotencyKeyHash ?? null),
       cancelRequestHash: patch.cancelRequest !== undefined ? (patch.cancelRequest?.requestHash ?? null) : (row.cancelRequestHash ?? null),
-      providerRequestStored: patch.clearProviderRequest === true ? false : (row.providerRequestStored ?? false),
+      providerRequestStored: patch.providerRequest !== undefined ? patch.providerRequest !== null : patch.clearProviderRequest === true ? false : (row.providerRequestStored ?? false),
     };
-    if (patch.clearProviderRequest === true) this.state.requests.delete(id);
+    if (patch.providerRequest) this.state.requests.set(id, clone(patch.providerRequest));
+    else if (patch.clearProviderRequest === true || patch.providerRequest === null) this.state.requests.delete(id);
     this.state.documents.set(id, next);
     return clone(next);
   }

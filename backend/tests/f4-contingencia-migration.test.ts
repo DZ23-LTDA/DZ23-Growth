@@ -91,7 +91,8 @@ describe('F4-E5: migração da contingência e da saída da situação incerta (
 
   it('o gatilho novo tem exatamente os pares da máquina de estados do TS (com erro_envio > enviando)', () => {
     const guard = guardOf(code);
-    expect(pairsOf(guard)).toEqual(fiscalTransitionPairs().map((pair) => pair.join('>')).sort());
+    // O par da 20270101001835 (F7-K4I) veio depois: f7-nota-reenvio-migration.test.ts.
+    expect(pairsOf(guard)).toEqual(fiscalTransitionPairs().map((pair) => pair.join('>')).filter((pair) => pair !== 'erro_envio>situacao_incerta').sort());
     expect(pairsOf(guard)).toContain('erro_envio>enviando');
     expect(pairsOf(guard)).toContain('situacao_incerta>erro_envio');
   });

@@ -127,6 +127,7 @@ export const developerService = {
     if (runtime.USE_REST_API) {
       const result = await api.patch<ApiEnvelope<ApiKey>>(`/api/developer/api-keys/${id}`, patch, {
         retry: false,
+        skipGlobalErrorHandler: true,
       });
       return unwrap(result);
     }
@@ -166,6 +167,7 @@ export const developerService = {
     if (runtime.USE_REST_API) {
       const result = await api.post<ApiEnvelope<CreateApiKeyResponse>>(`/api/developer/api-keys/${id}/rotate`, undefined, {
         retry: false,
+        skipGlobalErrorHandler: true,
       });
       return unwrap(result).oneTimeToken;
     }

@@ -345,7 +345,11 @@ function EmissionSituation({ note, contingency }: {
       + "recebeu, a nota fica como não enviada e pode ser reenviada com a mesma referência, sem risco de nota em dobro.";
   } else if (note.status === "erro_envio" && note.sameReferenceResend) {
     title = "O emissor confirmou que não recebeu esta nota";
-    text = "Ao reenviar, o DZ23 manda a mesma nota, com a mesma referência e o mesmo conteúdo da primeira vez: o emissor reconhece e não cria outra.";
+    text = "Clique em Reenviar a mesma nota. O DZ23 manda com a mesma referência e o mesmo conteúdo (ou com os dados novos, se a operação mudou): o emissor reconhece e não cria outra.";
+  } else if (note.status === "erro_envio") {
+    title = "Esta nota não saiu";
+    text = "Veja o motivo, corrija o que for preciso e emita de novo. Antes de mandar, o DZ23 pergunta ao emissor se ele recebeu esta: se não recebeu, ela vai com a "
+      + "mesma referência; se recebeu, o DZ23 mostra a que já existe. Ela não sai em dobro.";
   }
   if (title === null && noContingency === null) return null;
   return (

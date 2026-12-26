@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -301,6 +302,7 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
   const ANTES_DA_MEIA_NOITE = '2026-12-25T02:30:00Z';
   const MIGRATION = '20261222000899_f6_abertura_da_conta_no_fuso.sql';
   const script = (path: string) => readFileSync(new URL(`../api/src/database/migration/scripts/${path}${MIGRATION}`, import.meta.url), 'utf8');
+  const trailScript = (path: string) => readFileSync(new URL(`../api/src/database/migration/scripts/${path}20270101001802_f7_trilha_troca_de_fuso.sql`, import.meta.url), 'utf8');
   const admin = new Client({ connectionString: migrationUrl });
   let database: DatabaseService;
   const tenants: Array<{ tenantId: string; scopes: EstoqueScope[] }> = [];
@@ -415,6 +417,18 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
     expect(await settled(scope)).toEqual([{ cents: 1234, day: businessDateOf(new Date(instant), name) }]);
   }));
 
+  /** O que a troca de fuso gravou na trilha da empresa. */
+  const trail = async (scope: EstoqueScope) => {
+    await adminCompanyScope(admin, scope);
+    return (await admin.query("SELECT actor_kind AS kind, action, resource, record_id = $3 AS same, summary, changes FROM public.audit_trail WHERE tenant_id = $1 AND company_id = $2 AND actor_id = 'sistema:troca-de-fuso' ORDER BY occurred_at, id",
+      [scope.tenantId, scope.companyId, defaultBankAccountId(scope)])).rows as Array<Record<string, unknown>>;
+  };
+  const br = (date: string) => date.split('-').reverse().join('/');
+  const moved = (before: string, after: string) => ({
+    kind: 'system', action: 'finance.bank_account.update', resource: 'fin_bank_accounts', same: true, changes: { openingDate: [before, after] },
+    summary: `Abertura do Caixa da empresa passou de ${br(before)} para ${br(after)} porque o fuso horário da empresa mudou`,
+  });
+
   it('trocar de fuso várias vezes só recua: Brasília → Acre → Noronha → Brasília; e o mesmo fuso de novo não mexe', () => undone(async () => {
     const [scope] = await companies(1) as [EstoqueScope];
     await clock(APOS_MEIA_NOITE);
@@ -423,9 +437,12 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
       await zone(scope, name);
       expect(await opening(scope), name).toBe('2026-12-24');
     }
+    // F7-LOTE-IA: só o recuo (o primeiro) vai para a trilha.
+    expect(await trail(scope)).toEqual([moved('2026-12-25', '2026-12-24')]);
     await openOn(scope, '2026-12-30');
     await zone(scope, 'America/Sao_Paulo');
     expect(await opening(scope)).toBe('2026-12-30');
+    expect(await trail(scope)).toHaveLength(1);
   }));
 
   it('não mexe em conta alterada pela pessoa, em conta com saldo inicial, em conta criada pela pessoa nem em outra empresa', () => undone(async () => {
@@ -442,6 +459,8 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
     for (const scope of [plain, edited, withBalance]) await zone(scope, 'America/Manaus');
     expect(await openings(plain)).toEqual({ 'Caixa da empresa': '2026-12-24', 'Conta da pessoa': '2026-12-25' });
     for (const scope of [edited, withBalance, neighbour, stranger]) expect(await openings(scope)).toEqual({ 'Caixa da empresa': '2026-12-25' });
+    for (const scope of [edited, withBalance, neighbour, stranger]) expect(await trail(scope)).toEqual([]);
+    expect(await trail(plain)).toEqual([moved('2026-12-25', '2026-12-24')]);
   }));
 
   it('caminho real, como dz23_app: escolher Manaus nas configurações acerta a abertura na mesma transação e a venda entra; a vizinha não muda', async () => {
@@ -456,6 +475,11 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
     const today = [before, businessToday(new Date(), 'America/Manaus')];
     expect(today).toContain(await opening(scope));
     expect(await opening(neighbour)).toBe(tomorrow);
+    expect(await trail(scope)).toEqual([moved(tomorrow, (await opening(scope))!)]);
+    expect(await trail(neighbour)).toEqual([]);
+    // A trilha pertence à empresa: a vizinha, pela conexão da aplicação, não a lê.
+    const seenBy = (reader: EstoqueScope) => database.withTenantScope(reader, async (tx) => (await tx.execute(sql`SELECT 1 FROM public.audit_trail WHERE actor_id = 'sistema:troca-de-fuso' AND record_id = ${defaultBankAccountId(scope)}`)).rows.length);
+    expect([await seenBy(scope), await seenBy(neighbour)]).toEqual([1, 0]);
     expect(await settled(scope)).toEqual([{ cents: 1234, day: expect.toBeOneOf(today) as string }]);
   });
 
@@ -469,6 +493,11 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
     const applied = await catalog();
     expect(applied.map((row) => row.name)).toEqual(['companies_timezone_opening_date', 'f3_provision_finance_defaults', 'trg_companies_timezone_opening_date']);
 
+    // F7-LOTE-IA: a 20270101001802 vem depois; a volta dela repõe a função da 899, e a ida a traz de novo no fim.
+    await admin.query(trailScript('down/'));
+    const previous = (await catalog()).find((row) => row.name === 'companies_timezone_opening_date')!;
+    const bodyOf = (text: string) => /AS \$opening\$([\s\S]+?)\$opening\$;/u.exec(text)![1];
+    expect(previous.definition).toContain(bodyOf(script(''))!.trim());
     await admin.query(script('down/'));
     const reverted = await catalog();
     expect(reverted.map((row) => row.name)).toEqual(['f3_provision_finance_defaults']);
@@ -480,6 +509,8 @@ describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da e
     await openOn(past, '2026-01-01');
 
     await admin.query(script(''));
+    expect((await catalog()).find((row) => row.name === 'companies_timezone_opening_date')).toEqual(previous);
+    await admin.query(trailScript(''));
     expect(await catalog()).toEqual(applied);
     const after = businessToday(new Date(), 'America/Manaus');
     expect([today, after]).toContain(await opening(stuck));

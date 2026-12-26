@@ -4,6 +4,8 @@
  * Resultado desconhecido fica `incerto` e só é CONSULTADO: primeiro o que o limite da conexão gravou, depois a rota de `outcome` da ficha.
  * Nada aqui executa de novo.
  */
+import { maskPersonalDocuments } from '../audit-trail/redact.js';
+import { maskForProvider } from '../ai/safety/provider-data-policy.js';
 import { isRecord } from './json-schema.js';
 
 import type { FunctionCard } from './types.js';
@@ -25,6 +27,7 @@ const ERRORS = {
   OPERATION_SESSION_NOT_RECENT: [403, 'Por segurança, entre de novo no DZ23 para confirmar esta ação.'],
   OPERATION_NOT_IN_DOUBT: [409, 'Este pedido já tem resultado, ou ainda está em andamento. Não há o que resolver.'],
   OPERATION_STILL_RUNNING: [409, 'A ação ainda pode estar rodando. Espere alguns minutos e confira de novo antes de dizer que não aconteceu.'],
+  OPERATION_EFFECT_RECORDED: [409, 'O DZ23 já gravou esta ação, então "não aconteceu" não vale. Abra a tela, confira o que foi gravado e responda que aconteceu. Se não era para ter feito, desfaça por lá.'],
   OPERATION_UNAVAILABLE: [503, 'Não foi possível conferir o pedido agora. Tente de novo em instantes.'],
 } as const satisfies Record<string, readonly [number, string]>;
 export type OperationErrorCode = keyof typeof ERRORS;
@@ -79,6 +82,8 @@ export interface OperationScreenView extends OperationView {
   conferir: { /** Quem está fora do DZ23 e pode ter recebido. */ deFora: string | null; /** O endereço da tela do DZ23. */ tela: string | null } | null;
   /** Até esta hora a ação ainda pode estar rodando, e "não aconteceu" não é aceito. */
   naoAconteceuApos: string | null;
+  /** O DZ23 já gravou a ação, e a hora. No pedido sem resultado, só "aconteceu" é aceito. */
+  efeitoGravadoEm: string | null;
   /** A pessoa que conferiu por fora e respondeu. O motivo está em `mensagem`. */
   conferencia: { quando: string; quem: string; aconteceu: boolean } | null;
 }
@@ -110,10 +115,19 @@ function situationOf(operation: ConnectionOperation): OperationSituation {
 /** Desistir é sempre livre, e saber em que pé está também. O que o pedido dizia, só para quem ainda alcança o registro. */
 const HIDDEN: Pick<OperationView, 'resumo' | 'valorCents' | 'efeitos' | 'destinatarios' | 'comoDesfazer'> = { resumo: 'O seu perfil não mostra mais o conteúdo deste pedido.', valorCents: null, efeitos: [], destinatarios: [], comoDesfazer: null };
 
-export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 'title'> | undefined, links: { base: string; touchMessage?: string | undefined; hidden?: boolean }): OperationView {
+const EMAIL = /[^\s<>"'“”(),;:]+@[^\s<>"'“”(),;:]+\.[\p{L}\d-]{2,}/gu;
+/** O telefone sem o DDD, que a máscara geral não pega: "98765-4321". */
+const LOCAL_PHONE = /(?<![\d.-])9?\d{4}[- ]\d{4}(?![\d-])/gu;
+
+/** F7-FIX-K4G: a pessoa escreve o motivo para a empresa, e a IA também o lê: documento, telefone, e-mail, conta e segredo não chegam a ela. */
+export const reasonForConnection = (text: string): string => maskPersonalDocuments(maskForProvider(text).text.replace(EMAIL, '[e-mail ocultado]')).replace(LOCAL_PHONE, '[telefone ocultado]');
+
+/** `person`: quem lê é uma pessoa na tela do DZ23. Sem isto, o texto que outra pessoa escreveu sai mascarado. */
+export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 'title'> | undefined, links: { base: string; touchMessage?: string | undefined; hidden?: boolean; person?: boolean }): OperationView {
   const { preview, output } = operation;
   const situacao = situationOf(operation);
-  const detail = situacao === 'precisa_toque' ? links.touchMessage : output?.message ?? output?.notice ?? undefined;
+  const said = output?.message && output.byPerson && !links.person ? reasonForConnection(output.message) : output?.message;
+  const detail = situacao === 'precisa_toque' ? links.touchMessage : said ?? output?.notice ?? undefined;
   const view: OperationView = {
     pedido: operation.id, situacao, funcao: operation.functionKey, titulo: card?.title ?? operation.functionKey, resumo: preview.summary, valorCents: preview.amountCents, efeitos: preview.effects,
     destinatarios: preview.recipients, desfaz: preview.reversible, comoDesfazer: preview.undoNote, previewHash: operation.previewHash, validoAte: operation.expiresAt.toISOString(),

@@ -221,10 +221,11 @@ export interface FiscalProviderClientV2 {
    * `replacesReference` (F4-D5, PEND-51, ONB-021): referência da tentativa anterior que esta tentativa substitui (a D4
    * manda na tentativa 2 em diante). O `open_notas_br` v2 envia como `substitui_referencia`; a Focus ignora (não tem o
    * conceito: cada referência é uma nota).
+   * `beforeSend` (K4I): chamado com o corpo pronto, logo antes do POST; se lançar, nada é enviado.
    */
   issue(
     ctx: ProviderContext,
-    req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null },
+    req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null; beforeSend?: () => void },
   ): Promise<ProviderOutcome>;
   consult(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderOutcome>;
   /**

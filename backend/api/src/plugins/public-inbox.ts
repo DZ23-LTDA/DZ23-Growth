@@ -328,7 +328,7 @@ export async function registerPublicInboxRoutes(
     requireAuthentication(request);
     const scope = await writable(request, inboxTarget('create'));
     // A própria rota manda enviar o que está na fila: para uma ação de IA, é falar com alguém de fora.
-    markLeaving('mensagem');
+    await markLeaving('mensagem');
     return successResponse(await app.omnichannelOutbox.runOnce(scope), request.id);
   });
   app.post('/api/inbox/queues', mutation, async (request) => {

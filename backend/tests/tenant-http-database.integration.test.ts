@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import { buildTestApp } from './helpers/app.js';
+import { seedPosQuote } from './helpers/pos-quotes-domain.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.js';
 
@@ -153,9 +154,12 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
 
       // F2-F2: validade no futuro (o domínio recusa validade antes da emissão); a empresa B não mexe no
       // orçamento da A; converter exige a venda concluída do caixa (abaixo, depois da venda).
-      const quote = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/quotes', headers: headersA, payload: { validUntil: '2099-12-31', items: suspendedPayload.items, discount: 0, total: 100, idempotencyKey: 'quote-a-00000001' } });
-      expect(quote.statusCode, quote.body).toBe(200);
-      const crossQuote = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersB, payload: { status: 'cancelado' } });
+      const quoteInput = { validUntil: '2099-12-31', items: suspendedPayload.items, discount: 0, total: 100, idempotencyKey: 'quote-a-00000001' };
+      // F7-LOTE-IA: a rota antiga de criar responde 410; o orçamento do caixa que já existe continua sendo alterado por aqui.
+      const legacyQuote = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/quotes', headers: headersA, payload: quoteInput });
+      expect(legacyQuote.statusCode, legacyQuote.body).toBe(410);
+      const quote = await seedPosQuote(context.app, scopeA, scopeA.userId, quoteInput);
+      const crossQuote = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.id}`, headers: headersB, payload: { status: 'cancelado' } });
       expect(crossQuote.statusCode, crossQuote.body).toBe(404);
       // F5-L1 (antigo → novo): abrir o caixa, vender e cancelar pelas rotas antigas responde 410 RESOURCE_MOVED com o caminho novo e
       // nada é gravado; o turno abre no terminal (v2) e a venda usa centavos e milésimos inteiros calculados no servidor (v2).
@@ -189,7 +193,7 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       const saleReply = await sell(headersA, [line()], [{ method: 'pix', amountCents: 10_000 }]);
       expect(saleReply.statusCode, saleReply.body).toBe(201);
       const saleId = String(saleReply.json().data.sale.id);
-      const converted = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersA, payload: { status: 'convertido', convertedSaleId: saleId } });
+      const converted = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.id}`, headers: headersA, payload: { status: 'convertido', convertedSaleId: saleId } });
       expect(converted.statusCode, converted.body).toBe(200);
       expect(converted.json().data).toMatchObject({ status: 'convertido', convertedSaleId: saleId });
       expect(await stockOf(scopeA, recordA.id)).toBe(6);

@@ -88,6 +88,8 @@ export const EMITIR: FunctionCard = {
   preview: { kind: 'rota', route: 'POST /api/sales/:saleId/fiscal-documents/preview', body: z.strictObject({ type: z.string() }), input: (input: Json) => ({ params: input.params, body: { type: input.body.type } }) },
   fields: { type: texto('Tipo de nota'), previewHash: SERVIDOR, idempotencyKey: SERVIDOR, establishmentId: registro('Estabelecimento emissor') },
   records: (input: Json) => [{ table: 'sales_documents', id: input.params.saleId }],
+  // K4I: a nota que não saiu vai de novo ela mesma, com a mesma referência: a linha dela muda.
+  alsoUpdates: [{ table: 'fiscal_documents', of: 'sales_documents', column: 'origin_id', why: 'a nota desta venda que não saiu, enviada de novo com a mesma referência' }],
   releaseAfterWrite: 'a nota é gravada antes de ir para a SEFAZ; parar no meio deixaria uma nota enviada sem registro',
   sendsOut: 'a nota segue para a SEFAZ pelo emissor da empresa',
   fromBefore: (_input, before: Json) => ({ previewHash: before.preview.previewHash }),

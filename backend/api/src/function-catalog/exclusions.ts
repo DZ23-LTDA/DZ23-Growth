@@ -295,7 +295,6 @@ const REASONS: readonly { reason: string; routes: readonly string[] }[] = [
 ];
 
 const DESLIGADO = 'Caminho antigo desligado: o servidor já recusa e aponta o novo.';
-const SEM_USO = 'Caminho antigo que nenhuma tela usa mais; o novo faz a mesma operação.';
 
 /** Caminho antigo ao lado do novo (§3.3): cada operação tem uma ficha só. */
 const REPLACED: readonly FunctionExclusion[] = [
@@ -313,11 +312,11 @@ const REPLACED: readonly FunctionExclusion[] = [
   { route: 'PATCH /api/calendar/:id', replacedBy: 'POST /api/appointments/:id/reschedule', reason: DESLIGADO },
   { route: 'DELETE /api/calendar/:id', replacedBy: 'POST /api/appointments/:id/status', reason: DESLIGADO },
   { route: 'POST /api/fiscal/documents', replacedBy: 'POST /api/fiscal/v2/documents', reason: DESLIGADO },
-  { route: 'POST /api/inventory', replacedBy: 'POST /api/inventory/v2/movements', reason: SEM_USO },
-  { route: 'PATCH /api/inventory/:id', replacedBy: 'POST /api/inventory/v2/movements', reason: SEM_USO },
-  { route: 'DELETE /api/inventory/:id', replacedBy: 'POST /api/inventory/v2/movements/:id/reverse', reason: SEM_USO },
-  { route: 'POST /api/pos/advanced/quotes', replacedBy: 'POST /api/sales/documents', reason: SEM_USO },
-  { route: 'DELETE /api/pos/advanced/quotes/:id', replacedBy: 'POST /api/sales/documents/:id/status', reason: SEM_USO },
+  { route: 'POST /api/inventory', replacedBy: 'POST /api/inventory/v2/movements', reason: DESLIGADO },
+  { route: 'PATCH /api/inventory/:id', replacedBy: 'POST /api/inventory/v2/movements', reason: DESLIGADO },
+  { route: 'DELETE /api/inventory/:id', replacedBy: 'POST /api/inventory/v2/movements/:id/reverse', reason: DESLIGADO },
+  { route: 'POST /api/pos/advanced/quotes', replacedBy: 'POST /api/sales/documents', reason: DESLIGADO },
+  { route: 'DELETE /api/pos/advanced/quotes/:id', replacedBy: 'POST /api/sales/documents/:id/status', reason: DESLIGADO },
 ];
 
 type WaitingBlock = Pick<WaitingFunction, 'phase' | 'group' | 'area' | 'risk' | 'exception'> & {

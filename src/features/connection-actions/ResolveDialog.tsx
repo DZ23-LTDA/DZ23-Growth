@@ -19,7 +19,7 @@ import { REASON_MAX, REASON_MIN, aiRequestErrorMessage, type AiRequest } from ".
 import { useResolveAiRequest } from "./hooks";
 
 export interface ResolveDialogProps {
-  request: Pick<AiRequest, "pedido" | "titulo" | "conexao">;
+  request: Pick<AiRequest, "pedido" | "titulo" | "conexao" | "naoAconteceuApos">;
   happened: boolean;
   onClose: () => void;
 }
@@ -55,7 +55,8 @@ export function ResolveDialog({ request, happened, onClose }: ResolveDialogProps
         <AlertDialogHeader>
           <AlertDialogTitle>{answer}: {request.titulo}</AlertDialogTitle>
           <AlertDialogDescription>
-            {happened ? "O pedido fica como feito. " : "O pedido fica como não feito, e a IA pode pedir de novo. "}
+            {happened ? "O pedido fica como feito. " : "O pedido fica como não feito, e a IA pode pedir de novo. Se a ação ainda tentar terminar, o DZ23 desfaz a gravação ou avisa aqui. "}
+            {happened && request.naoAconteceuApos ? "A ação ainda pode terminar: responda só se você já viu o resultado. " : ""}
             Nada é executado agora. Seu nome fica registrado, e a resposta não pode ser trocada depois.
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -74,7 +75,7 @@ export function ResolveDialog({ request, happened, onClose }: ResolveDialogProps
           />
           <FieldError id={`${fieldId}-erro`} message={fieldError} />
           <p id={`${fieldId}-aviso`} className="text-xs text-muted-foreground">
-            A IA da conexão {request.conexao} vai ler este texto. Não escreva senha, documento nem dado de outra pessoa.
+            A IA da conexão {request.conexao} vai ler este texto. O DZ23 esconde dela documento, telefone e e-mail, mas não escreva senha nem dado de outra pessoa.
           </p>
         </div>
         {serverError ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-foreground">{serverError}</p> : null}

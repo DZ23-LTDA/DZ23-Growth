@@ -21,6 +21,9 @@
  * Tentativa nova (`retryAfterRejection`): só da ÚLTIMA tentativa, e só se ela foi rejeitada, denegada ou não saiu.
  * Documento novo com `attempt + 1`, referência nova e `substitui_referencia` = a anterior (enviado ao provedor em
  * `replacesReference`, ONB-021, PEND-51).
+ * K4I: se a última não saiu, o preparo pergunta ao emissor. Ele nunca a teve → a MESMA nota vai de novo, com a mesma referência e os dados atuais;
+ * tem e recusou → tentativa nova; tem de outro jeito → nada é enviado e a nota volta à incerteza; não respondeu → nada é enviado. O emissor só aceita
+ * substituir o que tem: `substitui_referencia` é a tentativa anterior mais próxima que ele conhece (`replacesReference` da nota é o histórico daqui).
  *
  * Reconsulta (`refresh`, worker): só consulta, nunca reenvia; transição pela máquina de estados (causa `consulta`; o
  * "documento não encontrado" inequívoco do emissor usa `consulta_nao_localizada`, A-02: a nota vira `erro_envio`, a cota
@@ -36,6 +39,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { currentRecordGuard, withoutAuditOrigin } from '../../audit-trail/audit-origin.js';
 import {
   FISCAL_MODEL_INFO,
   accessKeyMatchesModel,
@@ -46,7 +50,8 @@ import {
 import { cancellationProofFromOutcome } from '../events/cancellation-proof.js';
 import { contingencyTransitionEvent, keepsProviderRequest, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
-import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
+import { isOpenNotasV2Error } from '../providers/open-notas/v2/errors-v2.js';
+import { ProviderError, cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
@@ -62,6 +67,9 @@ import {
   purposeForOrigin,
 } from './reference.js';
 import {
+  PROVIDER_STATUS_FOUND_LATER,
+  PROVIDER_STATUS_NOT_FOUND,
+  PROVIDER_STATUS_OTHER_CONTENT,
   RECHECK_ALERT_AFTER_MS,
   RECHECK_STUCK_RESERVATION_MS,
   canTransition,
@@ -85,6 +93,7 @@ import type {
   FiscalComposePreflight,
   FiscalDocumentComposer,
   FiscalDocumentComposition,
+  FiscalDocumentContent,
   FiscalDocumentEvent,
   FiscalDocumentEventResult,
   FiscalDocumentList,
@@ -104,7 +113,7 @@ import type {
 import type { CancellationEventProof } from '../events/cancellation-proof.js';
 import type { ProviderRequestVault } from './provider-request-vault.js';
 import type { FiscalOriginRef, ManualFiscalDraft } from './manual-origin.js';
-import type { ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
+import type { DocumentKind, FiscalProviderId, ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
 import type { FiscalAccountingPort } from '../../accounting-events/fiscal-accounting.recorder.js';
 
 export interface FiscalIssuanceLogger {
@@ -132,8 +141,8 @@ export interface FiscalIssuanceServiceDeps<Tx = unknown> {
   /** F4-E4 / ADR-0006 §2.4: efeito da nota de devolução que entra em `autorizada` (H4 liga o financeiro), na MESMA transação. */
   returnEffects?: FiscalReturnEffectsPort;
   /**
-   * F4-E5: cofre do corpo da 1ª transmissão (cifrado; só o reenvio com a mesma referência abre). Sem cofre, nada é guardado e
-   * a reemissão de uma nota que não chegou vira tentativa nova.
+   * F4-E5: cofre do corpo da 1ª transmissão (cifrado; só o reenvio com a mesma referência abre). Sem cofre, nada é guardado e a nota que não chegou
+   * vai de novo com o corpo montado na hora.
    */
   requestVault?: ProviderRequestVault;
   /** F4-H3: AccountingEvent da nota autorizada (devolução inclusive) e cancelada, na MESMA transação da transição. */
@@ -166,17 +175,37 @@ type IssuePlan = {
 };
 type ResendReason = NonNullable<ReturnType<typeof sameReferenceResendReason>>;
 /** F4-E5: o reenvio com a mesma referência, com o emissor que emitiu e o corpo guardado (decididos no preparo). */
-type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> };
+type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>>; /** K4I: vai com o conteúdo atual, e não com o guardado. */ refill?: true };
+type ReservedIssue = {
+  row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>>;
+  /** K4I: o conteúdo que a nota tinha antes do reenvio, se ele mudou. */
+  previous?: FiscalDocumentContent;
+};
 /** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */
 type PreparedIssue = {
   origin: FiscalOriginSnapshot; latest: FiscalDocumentRow | null; knownAt: Date; composition: FiscalDocumentComposition;
   resend: ResendPlan | null; route: ResolvedFiscalProvider | null;
+  /** K4I: a tentativa anterior mais próxima que o emissor conhece. */
+  replaces: string | null;
 };
 export type FiscalRecheckReport = { processed: number; failed: number; alerted: number };
 export type FiscalSystemAudit = (scope: FiscalScope, event: FiscalAuditEventInput, tx: unknown) => Promise<void>;
 
 const SYSTEM_ACTOR = 'sistema:reconsulta-fiscal';
 const MAX_PROVIDER_STATUS = 100;
+/**
+ * K4H: entre reservar a nota e mandar. Depois de `RECHECK_STUCK_RESERVATION_MS` (5 min) a consulta pode liberar outra tentativa; o envio que ficou parado
+ * tem de desistir bem antes, já contando os 15 s que o emissor tem para responder. Vale também para a tela.
+ */
+export const SEND_WITHIN_MS = 2 * 60_000;
+/**
+ * K4H: modelos em que falta a prova de que o emissor reconhece a referência repetida (a documentação da Focus só diz "referência única"). Uma IA não os
+ * emite por ele. Pelo Open Notas, o emissor principal, a referência tem índice único em todos os modelos.
+ */
+export const UNPROVEN_REPEAT: Readonly<Partial<Record<FiscalProviderId, readonly DocumentKind[]>>> = { focus_nfe: ['dce', 'nfcom', 'nfgas'] };
+function assertRepeatable(providerId: FiscalProviderId, type: DocumentKind): void {
+  if (currentRecordGuard() && UNPROVEN_REPEAT[providerId]?.includes(type)) throw new FiscalIssuanceError('FISCAL_SCREEN_ONLY');
+}
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_MESSAGE = 500;
 const PROTOCOL = /^[0-9A-Za-z./-]{1,60}$/u;
@@ -328,8 +357,21 @@ export function toFiscalDocumentView(row: FiscalDocumentRow): FiscalDocumentV2 {
     ...view, cancelledAt: row.cancelledAt ?? null,
     legallyValid: isLegallyValid({ status: row.status, environment: row.environment, authority: row.authority }),
     // F4-E5: emitir de novo reenvia ESTA nota (mesma referência e corpo) — a tela diz isso antes de confirmar.
-    sameReferenceResend: row.providerRequestStored === true && sameReferenceResendReason(row) !== null,
+    sameReferenceResend: sameReferenceResendReason(row) === 'nao_localizada' || (row.providerRequestStored === true && sameReferenceResendReason(row) !== null),
   };
+}
+
+function contentOf(row: FiscalDocumentContent): FiscalDocumentContent {
+  return {
+    calculationId: row.calculationId, previewHash: row.previewHash, factDate: row.factDate, totals: row.totals, recipientPartyId: row.recipientPartyId,
+    referencedDocumentId: row.referencedDocumentId, standingApprovalId: row.standingApprovalId, originOwnerId: row.originOwnerId,
+    providerConnectionRef: row.providerConnectionRef ?? null,
+  };
+}
+
+/** O emissor que vai receber a tentativa nova é o mesmo que recebeu (ou deveria ter recebido) esta? */
+function sameIssuer(row: FiscalDocumentRow, route: ResolvedFiscalProvider, establishmentId: string): boolean {
+  return row.providerId === route.providerId && row.environment === route.environment && row.establishmentId === establishmentId;
 }
 
 export class FiscalIssuanceService<Tx = unknown> {
@@ -402,7 +444,7 @@ export class FiscalIssuanceService<Tx = unknown> {
   private async reserveAndSend(ctx: FiscalActorContext, plan: IssuePlan): Promise<FiscalIssueResult> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     let consumed = false;
-    let reserved: { row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> } | { replay: FiscalDocumentRow };
+    let reserved: ReservedIssue | { replay: FiscalDocumentRow };
     // FIX-O16 (item 2): replay idempotente primeiro (como `retryAfterRejection`): a mesma chave devolve o resultado gravado SEM
     // perguntar ao emissor — nem uma ida HTTP, nem um "indisponível" que transformasse o replay legítimo em erro.
     const earlier = await this.deps.backend.transaction(scope, (tx) => this.repository.findByIdempotencyKey(tx, scope, plan.keyHash));
@@ -431,7 +473,7 @@ export class FiscalIssuanceService<Tx = unknown> {
         const { composition, knownAt } = prepared;
         // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
         if (latest && prepared.resend) {
-          const resend = await this.applySameReferenceResend(tx, ctx, latest, prepared.resend);
+          const resend = await this.applySameReferenceResend(tx, ctx, latest, prepared.resend, plan, prepared);
           await ctx.audit({
             action: 'fiscal.issue.resend', resource: 'fiscal_document', recordId: resend.row.id,
             summary: `Nota ${FISCAL_MODEL_INFO[resend.row.type].label} reenviada com a mesma referência (o emissor não a tinha recebido).`,
@@ -492,21 +534,29 @@ export class FiscalIssuanceService<Tx = unknown> {
     }
 
     const { row, resolved } = reserved;
-    const sent = await this.send(resolved, row, reserved.document);
+    const { previous } = reserved;
+    const sent = await this.send(resolved, row, reserved.document, prepared.replaces);
+    let [reopened, unsettled] = [false, false];
     const updated = await this.deps.backend.transaction(scope, async (tx) => {
       // FIX-CODEX-O6 (C1): a nota mudou enquanto o POST estava em voo (reconsulta depois do prazo da reserva): o resultado do
       // POST é reconciliado com a nota como ela está agora, nunca descartado.
       const current = await this.repository.findById(tx, scope, row.id);
       if (!current) throw new FiscalIssuanceError('FISCAL_DOCUMENT_NOT_FOUND');
-      const applied = current.rowVersion === row.rowVersion
-        ? await this.applyResult(tx, ctx, row, sent, 'emissao')
-        : await this.applyLateSendResult(tx, ctx, current, sent);
+      // Ficou parado e não saiu, e a nota já seguiu por outro caminho: o que ela é agora não é resultado deste pedido.
+      if (sent.expired && current.rowVersion !== row.rowVersion && current.status !== 'erro_envio') throw new FiscalIssuanceError('FISCAL_RETRY_SUPERSEDED', undefined, { documentId: current.id });
+      let applied: FiscalDocumentRow;
+      if (current.rowVersion === row.rowVersion) applied = await this.applyResult(tx, ctx, row, sent, 'emissao', previous);
+      else ({ row: applied, unsettled } = await this.applyLateSendResult(tx, ctx, current, row, sent));
+      reopened = current.status === 'erro_envio' && applied.status === 'situacao_incerta';
       await ctx.audit({
         action: 'fiscal.issue.result', resource: 'fiscal_document', recordId: row.id,
         summary: `Resultado do envio: ${applied.status}.`, before: { status: current.status }, after: { status: applied.status, rejection: applied.rejection },
       }, tx);
       return applied;
     });
+    // A resposta já está na linha do tempo da nota. Quem pediu recebe dúvida: dizer "não saiu" seria falso.
+    if (unsettled) throw new FiscalIssuanceError('FISCAL_PROVIDER_UNAVAILABLE', 'O emissor respondeu depois do prazo, quando esta nota já tinha outra situação no DZ23. Não emita de novo: confira a nota no emissor.', { documentId: updated.id });
+    if (reopened) await this.consumeAgain(scope, updated.id);
     if (updated.status === 'erro_envio') await this.settleQuotaRefunds(scope, ctx.actorId, updated.id);
     if (updated.status === 'autorizada') await this.archiveAfter(ctx, updated.id);
     return { document: toFiscalDocumentView(updated), replayed: false };
@@ -516,11 +566,21 @@ export class FiscalIssuanceService<Tx = unknown> {
    * FIX-CODEX-O6 (C1): resultado de um POST que voltou depois de outra gravação na nota. Ainda `enviando` → vale como o
    * resultado do envio; pendente (`processando`, incerta, contingência) → a resposta do emissor conta como uma consulta da
    * mesma referência (a máquina de estados decide); final ou já autorizada → só fica registrado na linha do tempo e no log.
+   *
+   * K4I: a nota pode ter voltado a `enviando` pelo reenvio de outra pessoa: a falha deste envio não diz nada sobre o dela. Se o conteúdo mudou no meio, o
+   * emissor ficou com o deste envio, e a nota volta a ele. Dada como não enviada, e o emissor a tem: volta à incerteza e a reconsulta termina.
+   * `unsettled`: o emissor a tem, mas a nota já terminou de outro jeito aqui.
    */
-  private async applyLateSendResult(tx: Tx, ctx: FiscalActorContext, current: FiscalDocumentRow, sent: SendResult): Promise<FiscalDocumentRow> {
-    if (current.status === 'enviando' || (isPendingFiscalStatus(current.status) && current.status !== 'cancelamento_pendente')) {
-      return this.applyResult(tx, ctx, current, sent, 'emissao');
-    }
+  private async applyLateSendResult(
+    tx: Tx, ctx: FiscalActorContext, current: FiscalDocumentRow, row: FiscalDocumentRow, sent: SendResult,
+  ): Promise<{ row: FiscalDocumentRow; unsettled: boolean }> {
+    const received = sent.outcome !== undefined && sent.outcome.status !== 'erro_envio';
+    const has = received && !REJECTION_FAMILY.includes(sent.outcome!.status);
+    const content = current.calculationId === row.calculationId ? undefined : contentOf(row);
+    const pending = current.status !== 'enviando' && current.status !== 'cancelamento_pendente' && isPendingFiscalStatus(current.status);
+    if (received && content && (pending || current.status === 'enviando')) return { row: await this.reopen(tx, ctx, current, 'emissao', sent.outcome!, content), unsettled: false };
+    if (pending || (received && current.status === 'enviando')) return { row: await this.applyResult(tx, ctx, current, sent, 'emissao'), unsettled: false };
+    if (has && current.status === 'erro_envio' && !await this.liveNoteOf(tx, ctx, current)) return { row: await this.reopen(tx, ctx, current, 'emissao', sent.outcome!, content), unsettled: false };
     const said = sent.outcome?.status ?? (sent.notReached ? 'nao_enviada' : 'sem_resposta');
     this.deps.logger?.error({ event: 'fiscal.issue.late_send_result', documentId: current.id, status: current.status, providerSaid: said },
       'o resultado do envio chegou depois de a nota mudar de situação; a nota foi mantida e a resposta ficou registrada');
@@ -537,7 +597,44 @@ export class FiscalIssuanceService<Tx = unknown> {
       outcome: sent.outcome ? 'success' : 'failure', httpStatus: sent.outcome ? sent.outcome.httpStatus : null, errorCode: 'FISCAL_LATE_SEND_RESULT',
       actorId: ctx.actorId, requestId: ctx.requestId ?? null,
     });
-    return current;
+    return { row: current, unsettled: has && REJECTION_FAMILY.includes(current.status) };
+  }
+
+  private async liveNoteOf(tx: Tx, scope: FiscalScope, row: FiscalDocumentRow): Promise<FiscalDocumentRow | null> {
+    return this.repository.findLiveByOrigin(tx, scope, { originKind: row.origin.kind, originId: row.origin.id, type: row.type, purpose: row.purpose });
+  }
+
+  /** K4I: o emissor tem a nota: ela fica incerta e a reconsulta diz o fim. `content` = o que ele recebeu, quando não é o que está gravado. */
+  private async reopen(
+    tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, kind: 'emissao' | 'consulta', said: ProviderOutcome, content?: FiscalDocumentContent,
+  ): Promise<FiscalDocumentRow> {
+    const at = this.now();
+    const providerStatus = content ? PROVIDER_STATUS_OTHER_CONTENT : PROVIDER_STATUS_FOUND_LATER;
+    const httpStatus = Number.isSafeInteger(said.httpStatus) ? said.httpStatus : 0;
+    const updated = await this.repository.applyOutcome(tx, ctx, row.id, row.rowVersion, {
+      status: 'situacao_incerta', providerStatus, providerHttpStatus: httpStatus, providerResponse: boundedResponse(said.raw), ...EMPTY_PROOF, rejection: null,
+      pendingSince: at.toISOString(), nextCheckAt: new Date(at.getTime() + nextRecheckDelayMs(0)).toISOString(), checkCount: 0, alertAt: null,
+      lastCheckedAt: row.recheck.lastCheckedAt, ...(content ? { content, clearProviderRequest: true } : {}),
+    }, at);
+    if (!updated) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
+    await this.repository.appendEvent(tx, ctx, {
+      documentId: row.id, kind, result: 'situacao_incerta', statusBefore: row.status, statusAfter: 'situacao_incerta', protocol: null, providerStatus, httpStatus,
+      errorCode: null, message: 'O emissor tem esta nota. O DZ23 consulta de novo até confirmar a situação dela; não emita outra.',
+      actorId: ctx.actorId, actorKind: ctx.actorKind, occurredAt: at.toISOString(),
+    });
+    await this.repository.recordProviderCall(tx, ctx, {
+      documentId: row.id, providerId: row.providerId, type: row.type, reference: row.reference, operation: kind === 'emissao' ? 'issue' : 'consult',
+      outcome: 'success', httpStatus, errorCode: null, actorId: ctx.actorId, requestId: ctx.requestId ?? null,
+    });
+    return updated;
+  }
+
+  /** K4I: a cota da nota dada como não enviada já tinha voltado. Ela existe no emissor, então conta de novo; sem cota, a nota não deixa de existir. */
+  private async consumeAgain(scope: FiscalScope, documentId: string): Promise<void> {
+    await this.deps.quota?.consume(scope).catch((error: unknown) => {
+      this.deps.logger?.error({ event: 'fiscal_quota_consume_after_found', documentId, code: (error as { code?: string }).code ?? null },
+        'a nota existe no emissor, mas a cota dela não foi contada');
+    });
   }
 
   /**
@@ -572,10 +669,117 @@ export class FiscalIssuanceService<Tx = unknown> {
     const base = { origin: read.origin, latest: read.latest, knownAt, composition };
     // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
     const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash) : null;
-    if (resend) return { ...base, resend, route: null };
+    if (resend) assertRepeatable(resend.resolved.providerId, plan.type);
+    if (resend) return { ...base, resend, route: null, replaces: await this.replacedBy(ctx, read.latest!.replacesDocumentId, resend.resolved, plan.establishmentId) };
     const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
+    assertRepeatable(route.providerId, plan.type);
+    if (read.latest?.status === 'erro_envio' && sameIssuer(read.latest, route, plan.establishmentId)) {
+      const said = await this.askIssuer(route, read.latest);
+      if (isProviderNotFound(said)) {
+        const latest = await this.confirmNeverReceived(ctx, read.latest, said);
+        await this.deps.quota?.assertAvailable(scope);
+        return {
+          ...base, latest, resend: { reason: 'nao_localizada', resolved: route, document: composition.document, refill: true }, route: null,
+          replaces: await this.replacedBy(ctx, latest.replacesDocumentId, route, plan.establishmentId),
+        };
+      }
+      if (!endedAtIssuer(route.providerId, said)) await this.refuseFound(ctx, read.latest, said, route);
+      await this.deps.quota?.assertAvailable(scope);
+      return { ...base, resend: null, route, replaces: read.latest.reference };
+    }
+    const replaces = await this.replacedBy(ctx, read.latest?.id ?? null, route, plan.establishmentId);
     await this.deps.quota?.assertAvailable(scope);
-    return { ...base, resend: null, route };
+    return { ...base, resend: null, route, replaces };
+  }
+
+  /** K4I: só pergunta. Sem resposta que decida, nada é enviado. Perguntar não é a saída da ação de uma IA: o que ela ainda não mandou não vira "pode ter ido". */
+  private async askIssuer(route: ResolvedFiscalProvider, row: FiscalDocumentRow): Promise<ProviderOutcome> {
+    let said: ProviderOutcome;
+    try {
+      said = await withoutAuditOrigin(() => route.client.consult(route.context, { type: row.type, reference: row.reference }));
+    } catch (error) {
+      this.deps.logger?.error({ event: 'fiscal.issue.last_attempt_unconfirmed', documentId: row.id, code: capabilityErrorCode(error) }, 'o emissor não disse se recebeu a tentativa anterior; nada foi enviado');
+      if (isProviderError(error) && error.code === 'FISCAL_PROVIDER_NOT_CONNECTED') throw error;
+      throw new FiscalIssuanceError('FISCAL_LAST_ATTEMPT_UNCONFIRMED', undefined, { documentId: row.id });
+    }
+    // Resposta de erro (4xx, 5xx, 404 sem a garantia de que nada foi processado) não diz se ele a tem.
+    const answered = said.httpStatus >= 200 && said.httpStatus < 300 && (said.status !== 'erro_envio' || isProviderNotSent(route.providerId, said));
+    if (!isProviderNotFound(said) && !answered) throw new FiscalIssuanceError('FISCAL_LAST_ATTEMPT_UNCONFIRMED', undefined, { documentId: row.id });
+    return said;
+  }
+
+  /**
+   * K4I: a tentativa anterior mais próxima que ESTE emissor conhece, subindo de `id`; `null` = nenhuma. Ele recusa a que diz substituir o que nunca viu. A
+   * Focus não tem substituição: vale o histórico daqui.
+   */
+  private async replacedBy(ctx: FiscalActorContext, id: string | null, route: ResolvedFiscalProvider, establishmentId: string): Promise<string | null> {
+    for (let next = id; next !== null;) {
+      const wanted = next;
+      const row = await this.deps.backend.transaction(ctx, (tx) => this.repository.findById(tx, ctx, wanted));
+      // Cancelada não se substitui: a nota seguinte é outra.
+      if (!row || !isRetryableFiscalStatus(row.status)) return null;
+      if (route.providerId !== 'open_notas_br') return row.reference;
+      if (sameIssuer(row, route, establishmentId)) {
+        const refusedHere = row.status !== 'erro_envio' && row.providerConnectionRef != null && row.providerConnectionRef === route.context.credential.connectionRef;
+        if (refusedHere) return row.reference;
+        const said = await this.askIssuer(route, row);
+        if (endedAtIssuer(route.providerId, said)) return row.reference;
+        if (!isProviderNotFound(said)) await this.refuseFound(ctx, row, said, route);
+      }
+      next = row.replacesDocumentId;
+    }
+    return null;
+  }
+
+  /** K4I: o "não tenho" do emissor fica gravado antes do reenvio (o gatilho do banco o exige). Se outra pessoa chegou antes, vale o que ela gravou. */
+  private async confirmNeverReceived(ctx: FiscalActorContext, row: FiscalDocumentRow, said: ProviderOutcome): Promise<FiscalDocumentRow> {
+    return this.deps.backend.transaction(ctx, async (tx) => {
+      const current = await this.repository.findById(tx, ctx, row.id);
+      if (!current) throw new FiscalIssuanceError('FISCAL_DOCUMENT_NOT_FOUND');
+      if (isLiveFiscalStatus(current.status)) throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: current.id });
+      if (current.status !== 'erro_envio') throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
+      if (current.providerStatus === PROVIDER_STATUS_NOT_FOUND) return current;
+      const at = this.now();
+      const rejection = { code: PROVIDER_STATUS_NOT_FOUND, message: (said.rejection?.message ?? 'O emissor não tem esta nota: o envio não chegou.').slice(0, MAX_MESSAGE) };
+      const updated = await this.repository.applyOutcome(tx, ctx, current.id, current.rowVersion, {
+        status: 'erro_envio', providerStatus: PROVIDER_STATUS_NOT_FOUND, providerHttpStatus: 404, providerResponse: boundedResponse(said.raw), ...EMPTY_PROOF, rejection,
+        pendingSince: null, nextCheckAt: null, checkCount: current.recheck.checkCount, alertAt: null, lastCheckedAt: at.toISOString(),
+      }, at);
+      if (!updated) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
+      await this.repository.appendEvent(tx, ctx, {
+        documentId: row.id, kind: 'consulta', result: 'falha', statusBefore: 'erro_envio', statusAfter: 'erro_envio', protocol: null, providerStatus: PROVIDER_STATUS_NOT_FOUND,
+        httpStatus: 404, errorCode: null, message: rejection.message, actorId: ctx.actorId, actorKind: ctx.actorKind, occurredAt: at.toISOString(),
+      });
+      await this.repository.recordProviderCall(tx, ctx, {
+        documentId: row.id, providerId: row.providerId, type: row.type, reference: row.reference, operation: 'consult', outcome: 'success', httpStatus: 404, errorCode: null,
+        actorId: ctx.actorId, requestId: ctx.requestId ?? null,
+      });
+      return updated;
+    });
+  }
+
+  /** K4I: o emissor tem a nota que aqui não valia. Ela volta a contar, com o que ele respondeu, e quem pediu recebe a que já existe. */
+  private async refuseFound(ctx: FiscalActorContext, row: FiscalDocumentRow, said: ProviderOutcome, route: ResolvedFiscalProvider): Promise<never> {
+    // Recusada numa conta e de pé noutra: não há como dizer qual vale. Quem confere é a pessoa.
+    if (row.status !== 'erro_envio') throw new FiscalIssuanceError('FISCAL_LAST_ATTEMPT_UNCONFIRMED', 'O emissor tem uma tentativa anterior desta nota numa situação diferente da que está no DZ23. Nada foi enviado. Confira a nota no emissor.', { documentId: row.id });
+    const updated = await this.deps.backend.transaction(ctx, async (tx) => {
+      const live = await this.liveNoteOf(tx, ctx, row);
+      if (live) return live;
+      const current = await this.repository.findById(tx, ctx, row.id);
+      if (!current || current.rowVersion !== row.rowVersion) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
+      const open = await this.reopen(tx, ctx, current, 'consulta', said);
+      const applied = await this.applyResult(tx, ctx, open, { outcome: said, notReached: false, connectionRef: route.context.credential.connectionRef ?? null }, 'consulta');
+      await ctx.audit({
+        action: 'fiscal.issue.refresh', resource: 'fiscal_document', recordId: row.id, summary: `O emissor tem a nota dada como não enviada: ${row.status} → ${applied.status}.`,
+        before: { status: row.status }, after: { status: applied.status },
+      }, tx);
+      return applied;
+    });
+    if (updated.id === row.id) {
+      await this.consumeAgain({ tenantId: ctx.tenantId, companyId: ctx.companyId }, row.id);
+      if (updated.status === 'autorizada') await this.archiveAfter(ctx, updated.id);
+    }
+    throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: updated.id });
   }
 
   /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */
@@ -597,7 +801,7 @@ export class FiscalIssuanceService<Tx = unknown> {
   /**
    * F4-E5: a nota `erro_envio` volta a `enviando` para ser reenviada com a MESMA referência e o MESMO corpo, só quando: o
    * emissor disse que não a tem (ou que a autoridade não a recebeu), a prévia confirmada é a mesma da nota, o corpo da 1ª
-   * transmissão está guardado e a conexão do emissor é a mesma do envio. Fora disso, `null`: segue a tentativa nova.
+   * transmissão está guardado e a conexão do emissor é a mesma do envio. Fora disso, `null`: o preparo pergunta ao emissor (K4I).
    */
   private resendCandidate(latest: FiscalDocumentRow, previewHash: string): ResendReason | null {
     const reason = sameReferenceResendReason(latest);
@@ -622,21 +826,34 @@ export class FiscalIssuanceService<Tx = unknown> {
 
   /** Na transação da emissão: a nota volta a `enviando` (a versão tem de ser a do preparo) e o reenvio entra na linha do tempo. */
   private async applySameReferenceResend(
-    tx: Tx, ctx: FiscalActorContext, latest: FiscalDocumentRow, plan: ResendPlan,
-  ): Promise<{ row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> }> {
+    tx: Tx, ctx: FiscalActorContext, latest: FiscalDocumentRow, plan: ResendPlan, issue: IssuePlan, prepared: PreparedIssue,
+  ): Promise<ReservedIssue> {
     const at = this.now();
+    let refill: Pick<FiscalDocumentOutcomePatch, 'content' | 'providerRequest'> = {};
+    if (plan.refill) {
+      const { origin, composition } = prepared;
+      const calculation = await this.deps.calculations.insert(tx, composition.calculation);
+      refill = {
+        content: {
+          calculationId: calculation.id, previewHash: issue.previewHash, factDate: origin.factDate, totals: { ...composition.totals }, recipientPartyId: origin.recipientPartyId,
+          referencedDocumentId: origin.referencedDocumentId, standingApprovalId: issue.standingApprovalId, originOwnerId: origin.ownerUserId,
+          providerConnectionRef: plan.resolved.context.credential.connectionRef ?? null,
+        },
+        providerRequest: this.deps.requestVault?.seal(ctx, latest.id, plan.document) ?? null,
+      };
+    }
     const updated = await this.repository.applyOutcome(tx, ctx, latest.id, latest.rowVersion, {
       status: 'enviando', providerStatus: 'enviando', providerHttpStatus: 0, providerResponse: {}, ...EMPTY_PROOF, rejection: null,
       pendingSince: at.toISOString(), nextCheckAt: new Date(at.getTime() + RECHECK_STUCK_RESERVATION_MS).toISOString(), checkCount: 0, alertAt: null,
-      lastCheckedAt: latest.recheck.lastCheckedAt,
+      lastCheckedAt: latest.recheck.lastCheckedAt, ...refill,
     }, at);
     if (!updated) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
     await this.repository.appendEvent(tx, ctx, {
       documentId: latest.id, kind: 'reenvio', result: 'processando', statusBefore: latest.status, statusAfter: 'enviando', protocol: null,
-      providerStatus: null, httpStatus: null, errorCode: null, message: sameReferenceResendMessage(plan.reason), actorId: ctx.actorId, actorKind: ctx.actorKind,
+      providerStatus: null, httpStatus: null, errorCode: null, message: sameReferenceResendMessage(plan.reason, plan.refill), actorId: ctx.actorId, actorKind: ctx.actorKind,
       occurredAt: at.toISOString(),
     });
-    return { row: updated, resolved: plan.resolved, document: plan.document };
+    return { row: updated, resolved: plan.resolved, document: plan.document, ...(plan.refill ? { previous: contentOf(latest) } : {}) };
   }
 
   /** F4-E1 + G1: arquiva o que faltar (XML autorizado, PDF, XML do evento). Nunca lança: a rotina tenta de novo. */
@@ -697,21 +914,22 @@ export class FiscalIssuanceService<Tx = unknown> {
   }
 
   /** Chama o provedor; nunca lança. `notReached` só quando é certo que não saiu (regra de NOT_ISSUED_CODES). */
-  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, document: Readonly<Record<string, unknown>>): Promise<SendResult> {
-    // `replacesReference` (ONB-021, `substitui_referencia`): o adaptador v2 do open_notas_br (D3b) lê este campo.
-    const request: Parameters<ResolvedFiscalProvider['client']['issue']>[1] & { replacesReference: string | null } = {
-      type: row.type, reference: row.reference, document, replacesReference: row.replacesReference,
-    };
+  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, document: Readonly<Record<string, unknown>>, replacesReference: string | null): Promise<SendResult> {
+    const stopped = new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'A nota ficou parada antes do envio e não saiu do DZ23. Emita de novo: o DZ23 confere com o emissor antes de mandar, e ela não sai em dobro.' });
+    const beforeSend = () => { if (this.now().getTime() - Date.parse(row.updatedAt) > SEND_WITHIN_MS) throw stopped; };
     try {
-      return { outcome: await resolved.client.issue(resolved.context, request), notReached: false };
+      beforeSend();
+      // `replacesReference` (ONB-021, `substitui_referencia`): o adaptador v2 do open_notas_br (D3b) lê este campo.
+      return { outcome: await resolved.client.issue(resolved.context, { type: row.type, reference: row.reference, document, replacesReference, beforeSend }), notReached: false };
     } catch (error) {
-      return providerFailure(error);
+      return error === stopped ? { error: stopped, notReached: true, expired: true } : providerFailure(error);
     }
   }
 
   /** Grava o resultado (envio ou consulta) com a máquina de estados; transição proibida mantém o estado e registra. */
-  private async applyResult(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, sent: SendResult, kind: 'emissao' | 'consulta'): Promise<FiscalDocumentRow> {
+  private async applyResult(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, sent: SendResult, kind: 'emissao' | 'consulta', previous?: FiscalDocumentContent): Promise<FiscalDocumentRow> {
     const at = this.now();
+    const conflict = kind === 'emissao' && sent.conflict === true;
     // A-02 + F4-FIX-DS-D (itens 7 e 8): só o "não encontrado" inequívoco ou o "não saiu" explícito do emissor tiram a nota
     // da incerteza para `erro_envio` — e só se a consulta foi feita pela MESMA conexão/credencial do envio.
     const claim = kind === 'consulta' && sent.outcome ? neverIssuedClaim(row, sent.outcome) : null;
@@ -773,7 +991,7 @@ export class FiscalIssuanceService<Tx = unknown> {
       if (sendResult) {
         status = sent.notReached ? 'erro_envio' : 'situacao_incerta';
         rejection = sent.notReached ? { code: sent.error.code, message: sent.error.message.slice(0, MAX_MESSAGE) } : null;
-        providerStatus = sent.notReached ? 'nao_enviado' : 'sem_resposta';
+        providerStatus = conflict ? PROVIDER_STATUS_OTHER_CONTENT : sent.notReached ? 'nao_enviado' : 'sem_resposta';
         result = sent.notReached ? 'falha' : 'situacao_incerta';
       } else {
         result = 'falha';
@@ -796,6 +1014,8 @@ export class FiscalIssuanceService<Tx = unknown> {
       ...(cancelRejected && status === 'autorizada' ? { cancelRequest: null } : {}),
       // F4-E5 (retenção LGPD): fora da incerteza (e fora do erro_envio que pede o reenvio), o corpo guardado sai junto.
       ...(row.providerRequestStored === true && !keepsProviderRequest({ status, providerStatus, providerResponse }) ? { clearProviderRequest: true } : {}),
+      // K4I: ele ficou com o que foi mandado antes do reenvio.
+      ...(conflict && sendResult && previous ? { content: previous, clearProviderRequest: true } : {}),
     };
     const updated = await this.repository.applyOutcome(tx, ctx, row.id, row.rowVersion, patch, at);
     if (!updated) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
@@ -969,6 +1189,10 @@ export class FiscalIssuanceService<Tx = unknown> {
 
 type SendResult = {
   outcome?: ProviderOutcome; error?: { code: string; message: string; statusCode?: number } & Error; notReached: boolean;
+  /** Ficou parado antes do envio, e por isso não saiu. */
+  expired?: true;
+  /** K4I: o emissor já tem esta referência com outro conteúdo. */
+  conflict?: true;
   /** F4-FIX-DS-D (item 7): identidade da conexão usada na consulta. */
   connectionRef?: string | null;
   /**
@@ -985,6 +1209,11 @@ function neverIssuedClaim(row: FiscalDocumentRow, outcome: ProviderOutcome): 'co
   return null;
 }
 
+/** K4I: o emissor a tem e ela terminou sem nota (recusada ou não transmitida): é o que ele aceita substituir. */
+function endedAtIssuer(providerId: FiscalProviderId, said: ProviderOutcome): boolean {
+  return said.status === 'rejeitada' || said.status === 'denegada' || isProviderNotSent(providerId, said);
+}
+
 /** A consulta foi pela mesma conexão/credencial do envio? Sem a identidade de um dos lados, não se sabe: não. */
 function isSameConnection(row: FiscalDocumentRow, sent: SendResult): boolean {
   const sentWith = row.providerConnectionRef ?? null;
@@ -992,6 +1221,8 @@ function isSameConnection(row: FiscalDocumentRow, sent: SendResult): boolean {
 }
 
 function providerFailure(error: unknown): SendResult {
+  // K4I: ter a referência com outro conteúdo é ter a nota: nunca "não saiu".
+  if (isOpenNotasV2Error(error) && error.providerCode === 'IDEMPOTENCIA_CONFLITO') return { error, notReached: false, conflict: true };
   if (isProviderError(error)) return { error, notReached: !mayHaveReachedProvider(error.code) };
   // Erro inesperado do adaptador (bug, resposta ilegível): trata como "pode ter saído".
   const wrapped = Object.assign(new Error('Falha inesperada ao falar com o emissor fiscal.'), { code: 'FISCAL_PROVIDER_UNEXPECTED_ERROR' });

@@ -137,7 +137,7 @@ describe('F7-C4: documento repetido', () => {
 
     f.repository.addReceivedNotePayable(SCOPE, NOTA_2026_KEY);
     const note = await f.service.submit(f.as(), file(Buffer.from(nota2026Xml()), { fileName: 'nota.xml' }));
-    expect((await preview(f, note.id)).preview).toMatchObject({ attached: false, warnings: ['documento_ja_lancado'] });
+    expect((await preview(f, note.id)).preview).toMatchObject({ attached: true, warnings: ['documento_ja_lancado'] });
   });
 
   it('leitura parada há mais de dois minutos é retomada; antes disso, não', async () => {

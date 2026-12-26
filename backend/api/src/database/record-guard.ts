@@ -14,6 +14,11 @@
  *   gravar de novo      uma segunda transação que grava só passa se a ficha avisou (`releaseAfterWrite`).
  *   falar com terceiro  o que sai do DZ23 é marcado no ponto de saída (`leaving-port.ts`), e não pela ficha. Saiu: nenhuma falha depois disso vira "nada
  *                       foi feito". O que só entra na fila de envio conta como saída quando o banco aceita a gravação.
+ *   ainda ser dona      antes de cada `commit`, na mesma transação, o pedido é travado e conferido (`fence`, R-F7-87). Alguém já disse que não aconteceu:
+ *                       a gravação é desfeita inteira. Valeu: a trilha do pedido ganha a marca do efeito junto, e "não aconteceu" deixa de ser aceito.
+ *
+ *   sair ainda dona     antes de cada saída, o pedido é travado e conferido outra vez, e a hora vai para a trilha (`claim`, K4H): a ação que ficou parada
+ *                       entre gravar e enviar não envia por um pedido que já tem resposta, e ninguém responde por ela com o envio no ar.
  *
  * Uma parte que já valeu (gravada, ou lá fora) nunca é escondida: a resposta vira "incerto", e o limite não volta.
  *
@@ -56,6 +61,26 @@ export interface RecordVersion extends RecordRef { version: string | null; owner
  * `from` = a coluna de `of` que guarda o código de `table` (o título da parcela).
  */
 export type RecordLink = { table: string; of: string } & ({ column: string; from?: undefined } | { from: string; column?: undefined });
+
+/** A marca, na trilha do pedido, de que uma gravação da ação valeu. Uma por pedido (índice da migração 001260), gravada na transação do efeito. */
+export const EFFECT_EVENT = 'connection.operation.effect';
+/** Gravado antes de cada saída do DZ23: o prazo da ação conta de novo dali (K4H). */
+export const LEAVING_EVENT = 'connection.operation.leaving';
+/** Enquanto o pedido está assim, a ação pode terminar. `completed`: alguém disse que aconteceu, e terminar só confirma. */
+const OWNING: ReadonlySet<unknown> = new Set(['running', 'uncertain', 'completed']);
+/**
+ * Trava o pedido e, se a gravação é efeito, põe a marca. A trava espera quem está respondendo pela pessoa, e lê o estado que ela deixou.
+ * `$5`: algo já valeu ou já saiu, então a marca entra mesmo que o pedido não seja mais da ação.
+ */
+const FENCE = `WITH mine AS MATERIALIZED (SELECT o.tenant_id, o.company_id, o.id, o.agent_id, COALESCE(o.approved_by, o.requested_by) AS actor_id, o.request_id, o.status FROM public.agent_tool_operations AS o
+    WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.id = $3::uuid AND o.connection_id IS NOT NULL FOR NO KEY UPDATE),
+  mark AS (INSERT INTO public.agent_tool_audit_events (id, tenant_id, company_id, operation_id, agent_id, actor_id, request_id, action, outcome, occurred_at)
+    SELECT pg_catalog.gen_random_uuid(), mine.tenant_id, mine.company_id, mine.id, mine.agent_id, mine.actor_id, mine.request_id, '${EFFECT_EVENT}', 'success', pg_catalog.clock_timestamp() FROM mine
+     WHERE $4::boolean AND ($5::boolean OR mine.status IN ('running', 'uncertain', 'completed')) ON CONFLICT DO NOTHING)
+  SELECT mine.status FROM mine`;
+
+/** O que impede de fazer duas vezes lá fora (`function-catalog/external-effects.ts`). `fila`: só sai pela fila. `chave`: só sai depois de registrado aqui. */
+export type OutsideGuarantee = 'fila' | 'chave' | 'nenhuma';
 
 export interface RecordScope { tenantId: string; companyId: string }
 type Send = (text: string, values?: unknown[]) => Promise<unknown>;
@@ -149,7 +174,7 @@ const REFUSALS = {
   ficha: ['OPERATION_CARD_INVALID', 'Esta função tentou mudar um registro que não estava na prévia. Nada foi feito. Use a tela do DZ23.'],
   etapas: ['OPERATION_CARD_INVALID', 'Esta função tentou gravar em mais de uma etapa sem avisar. Use a tela do DZ23.'],
   terceiro: ['OPERATION_CARD_INVALID', 'Esta função tentou falar com um serviço de fora sem avisar na prévia. Nada foi feito. Use a tela do DZ23.'],
-  parado: ['OPERATION_STOPPED', 'A ação demorou demais e foi parada antes de gravar. Nada foi feito. Prepare de novo.'],
+  parado: ['OPERATION_STOPPED', 'A ação demorou demais, ou já tinha resposta, e foi parada antes de gravar. Nada foi feito. Prepare de novo.'],
 } as const;
 export type RecordRefusal = keyof typeof REFUSALS;
 
@@ -173,6 +198,13 @@ export interface RecordGuardOptions {
   untilWrite?: boolean;
   /** A ficha disse com quem a rota fala fora do DZ23 (`sendsOut`). */
   sendsOut?: boolean;
+  /** A garantia da rota com quem está de fora. Sem ela, vale só o aviso. */
+  outside?: OutsideGuarantee | undefined;
+  /**
+   * K4H: antes de falar com alguém de fora, numa transação própria, o pedido é travado e a hora da saída fica na trilha. `false` = ele não é mais desta
+   * ação, e nada sai. Sem isto vale só a memória do processo; toda ação de verdade o passa (`prepare.service.ts`, há teste).
+   */
+  claim?: () => Promise<boolean>;
   /** Os outros registros que a rota muda, e como se chega a eles (`alsoUpdates`). */
   links?: readonly RecordLink[];
   /** Avisa quem guarda a ficha, mesmo que ninguém mais espere pela rota. */
@@ -182,6 +214,8 @@ export interface RecordGuardOptions {
 }
 
 const RETRY_MS = 100;
+/** Entre pedir para sair e sair. Passou disto, o processo ficou parado: a hora gravada já não vale. */
+const LEAVE_WITHIN_MS = 60_000;
 /** Quanto qualquer outra trava pode segurar a ação depois que ela já tem os registros. */
 export const LOCK_TIMEOUT_MS = 5_000;
 
@@ -239,10 +273,27 @@ export class RecordGuard {
     this.options.onProblem?.(problem, detail);
   }
 
-  /** Algo vai sair por uma porta do sistema. Sem a ficha avisar, ou com a ação já recusada, não sai. */
-  leaving(port: string): void {
-    this.mayLeave(port);
+  /** Algo vai sair por uma porta do sistema. Sem a ficha avisar, com a ação já recusada, ou com o pedido respondido por outra pessoa, não sai. */
+  async leaving(port: string): Promise<void> {
+    const check = () => { this.mayLeave(port, this.direct ? undefined : `${port}, antes de ficar registrado no DZ23`); };
+    check();
+    const asked = Date.now();
+    let mine: boolean;
+    try {
+      mine = await this.options.claim?.() ?? true;
+    } catch (error) {
+      throw this.held(isBusy(error) ? 'ocupado' : 'parado', error);
+    }
+    if (!mine || Date.now() - asked > LEAVE_WITHIN_MS) throw this.held('parado');
+    // Quem esperava pode ter desistido enquanto o banco respondia.
+    check();
     this.out ??= port;
+  }
+
+  /** Esta saída não acontece. Se outra já aconteceu, a rota ainda precisa registrar o que houve com ela. */
+  private held(refusal: RecordRefusal, cause?: unknown): RecordGuardError {
+    if (this.out === undefined) this.refused ??= refusal;
+    return Object.assign(new RecordGuardError(refusal), cause === undefined ? {} : { cause });
   }
 
   /** Algo entra na fila de envio: quem decide enviar é esta ação, embora outro trabalho envie depois. Vale como saída quando o banco aceitar a gravação. */
@@ -254,20 +305,27 @@ export class RecordGuard {
   /** A transação acabou: o que ela pôs na fila já contou como saída, ou não existe. */
   undone(): void { this.queued = undefined; }
 
-  private mayLeave(port: string): void {
+  /** Pode falar com quem está de fora sem passar pela fila? Com chave de repetição, só depois de a gravação que guarda a chave ter valido. */
+  private get direct(): boolean {
+    const { outside } = this.options;
+    return this.out !== undefined || (outside === 'chave' ? this.kept : outside !== 'fila');
+  }
+
+  private mayLeave(port: string, early?: string): void {
     if (this.refused !== undefined) throw new RecordGuardError(this.refused);
-    if (this.sendsOut) return;
+    if (this.sendsOut && early === undefined) return;
     this.refused = 'terceiro';
-    this.report('terceiro', port);
+    this.report('terceiro', this.sendsOut ? early! : port);
     throw new RecordGuardError('terceiro');
   }
 
   /** Já saiu: a rede viu um pedido que não passou por porta nenhuma. Não dá mais para impedir, só para dizer a verdade: sem o aviso da ficha, nem "feito" serve. */
   wentOut(port: string): void {
     const first = this.out === undefined;
+    const allowed = this.sendsOut && this.direct;
     this.out ??= port;
-    if (!this.sendsOut) this.doubt = true;
-    if (first && !this.sendsOut) this.report('terceiro', port);
+    if (!allowed) this.doubt = true;
+    if (first && !allowed) this.report('terceiro', port);
     else if (this.refused !== undefined) this.report('terceiro', `${port}, depois da recusa`);
   }
 
@@ -339,6 +397,27 @@ export class RecordGuard {
     const strays = await this.strays(send, writes, seen, locked);
     if (strays.length > 0) this.wrong('registros', strays.join(', '));
     if (this.untilWrite || this.released) await this.remember(send, writes, seen);
+  }
+
+  /**
+   * R-F7-87: a última conferência antes do `commit`, na mesma transação. O pedido fica travado até ele valer, então ninguém responde por ele no meio.
+   * Não é mais da ação: desfaz tudo. Se uma parte já valeu ou já saiu do DZ23, desfazer o registro esconderia o que houve: grava, com a marca.
+   */
+  async fence(send: Send, operation: string | null, writes: ReadonlyMap<string, TableWrites>): Promise<void> {
+    if (operation === null) throw new Error('OPERATION_MISSING: ação com registros conferidos e sem pedido');
+    const past = this.kept || this.out !== undefined || this.doubt;
+    const effect = past || this.queued !== undefined || [...writes.keys()].some((name) => !TRAIL_TABLES.has(name));
+    let status: unknown;
+    try {
+      ({ rows: [{ status } = { status: undefined }] } = await send(FENCE, [this.scope.tenantId, this.scope.companyId, operation, effect, past]) as { rows: { status?: unknown }[] });
+    } catch (error) {
+      if (isLockFailure(error)) this.blocked = true;
+      // 40001: o pedido mudou depois do retrato desta transação. Ela não sabe o que virou, e não grava.
+      if (codeOf(error) !== '40001' || past) throw error;
+    }
+    if (past || OWNING.has(status)) return;
+    this.refused = 'parado';
+    throw new RecordGuardError('parado');
   }
 
   /** O `commit` vai sair agora. Devolve quem anota o que o banco respondeu. */
@@ -422,7 +501,7 @@ export class RecordGuard {
   }
 
   private async enter(send: Send): Promise<void> {
-    await send("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [this.scope.tenantId, this.scope.companyId]);
+    await send("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('lock_timeout', $3, true)", [this.scope.tenantId, this.scope.companyId, String(LOCK_TIMEOUT_MS)]);
   }
 }
 
@@ -438,6 +517,8 @@ export type CommitAnswer = 'aceito' | 'desfeito' | 'sem resposta';
 export const isUndone = (error: unknown): boolean => /^(?:40001|40P01|23[0-9A-Z]{3})$/u.test(String(codeOf(error)));
 /** Outra pessoa estava com o que a rota precisava. */
 export const isLockFailure = (error: unknown): boolean => codeOf(error) === LOCK_NOT_AVAILABLE || codeOf(error) === DEADLOCK;
+/** O mesmo, também quando a biblioteca do banco embrulhou o erro. */
+export const isBusy = (error: unknown): boolean => isLockFailure(error) || isLockFailure((error as { cause?: unknown } | null)?.cause);
 
 export const OUTSIDE_UNKNOWN = 'OPERATION_OUTSIDE_UNKNOWN';
 type GuardedAnswer = { status: number; body: { success: false; error: { code: string; message: string } } };

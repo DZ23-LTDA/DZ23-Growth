@@ -7,7 +7,7 @@ const read = (name: string) => readFileSync(new URL(`../api/src/database/migrati
 const up = read('20270101001250_f7_resolver_duvida_antiga.sql');
 const down = read('down/20270101001250_f7_resolver_duvida_antiga.sql');
 const before = read('20270101001220_f7_guarda_pedidos.sql');
-const between = (sql: string, start: string, end: string) => { const at = sql.indexOf(start); expect(at, start).toBeGreaterThan(-1); return sql.slice(at + start.length, sql.indexOf(end, at)); };
+const between = (sql: string, start: string, end: string) => { const at = sql.indexOf(start); const to = sql.indexOf(end, at); expect([at, to], start).not.toContain(-1); return sql.slice(at + start.length, to); };
 const guardOf = (sql: string) => between(sql, 'FUNCTION dz23_private.agent_tool_connection_operation_guard() RETURNS trigger', '$guard$;');
 const purgeOf = (sql: string) => between(sql, 'FUNCTION dz23_private.connection_operations_purge(p_tenant_id text', '$purge$;');
 

@@ -307,7 +307,16 @@ export class PostgresFiscalDocumentRepository implements FiscalDocumentRepositor
       cancelParts.push(sql`, cancel_idempotency_key_hash = ${patch.cancelRequest?.keyHash ?? null}, cancel_request_hash = ${patch.cancelRequest?.requestHash ?? null}`);
     }
     // F4-E5: a nota saiu da incerteza: o corpo guardado (dado pessoal) sai na mesma gravação.
-    if (patch.clearProviderRequest === true) cancelParts.push(sql`, provider_request = NULL`);
+    if (patch.providerRequest !== undefined) cancelParts.push(sql`, provider_request = ${patch.providerRequest ? JSON.stringify(patch.providerRequest) : null}::jsonb`);
+    else if (patch.clearProviderRequest === true) cancelParts.push(sql`, provider_request = NULL`);
+    if (patch.content) {
+      const { content } = patch;
+      cancelParts.push(sql`, calculation_id = ${content.calculationId}::uuid, preview_hash = ${content.previewHash}, fact_date = ${content.factDate}::date,
+          document_cents = ${content.totals.documentCents}, withheld_cents = ${content.totals.withheldCents}, expected_net_cents = ${content.totals.expectedNetCents},
+          recipient_party_id = ${content.recipientPartyId}::uuid, referenced_document_id = ${content.referencedDocumentId}::uuid,
+          standing_approval_id = ${content.standingApprovalId}::uuid, origin_owner_id = ${content.originOwnerId},
+          provider_connection_ref = ${content.providerConnectionRef ?? null}`);
+    }
     const cancelSet = sql.join(cancelParts, sql``);
     const updated = await (tx as unknown as Executor).execute(sql`
       UPDATE public.fiscal_documents AS d SET

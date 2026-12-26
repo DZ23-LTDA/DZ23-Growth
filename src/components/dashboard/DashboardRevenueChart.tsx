@@ -15,14 +15,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 interface RevenuePoint {
   period: string;
-  revenue: number;
-  expenses: number;
+  /** `null` = o perfil não vê esse lado. */
+  revenue: number | null;
+  expenses: number | null;
 }
 
 export function DashboardRevenueChart({ data, loading }: { data: RevenuePoint[]; loading: boolean }) {
-  const description = data.length
-    ? `Total recebido de ${formatMoney(data.reduce((sum, point) => sum + point.revenue, 0))} e despesas de ${formatMoney(data.reduce((sum, point) => sum + point.expenses, 0))}.`
-    : "Sem movimentações financeiras autorizadas no período.";
+  const seesRevenue = data.some((point) => point.revenue !== null);
+  const seesExpenses = data.some((point) => point.expenses !== null);
+  const parts = [
+    ...(seesRevenue ? [`recebido de ${formatMoney(data.reduce((sum, point) => sum + (point.revenue ?? 0), 0))}`] : []),
+    ...(seesExpenses ? [`despesas de ${formatMoney(data.reduce((sum, point) => sum + (point.expenses ?? 0), 0))}`] : []),
+  ];
+  const description = parts.length ? `Total: ${parts.join(" e ")}.` : "Sem movimentações financeiras autorizadas no período.";
+  const subject = [...(seesRevenue ? ["do recebido"] : []), ...(seesExpenses ? ["das despesas"] : [])].join(" e ");
   return (
     <Card className="rounded-xl">
       <CardHeader>
@@ -34,15 +40,15 @@ export function DashboardRevenueChart({ data, loading }: { data: RevenuePoint[];
         ) : (
           <>
             <p id="revenue-chart-description" className="mb-3 text-sm text-muted-foreground">{description}</p>
-            <div className="h-72 min-w-0 overflow-hidden" role="img" aria-label="Gráfico mensal do recebido e das despesas" aria-describedby="revenue-chart-description">
+            <div className="h-72 min-w-0 overflow-hidden" role="img" aria-label={`Gráfico mensal ${subject}`} aria-describedby="revenue-chart-description">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={data} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
                   <CartesianGrid stroke="var(--color-border)" vertical={false} />
                   <XAxis dataKey="period" tickLine={false} axisLine={false} stroke="var(--color-muted-foreground)" />
                   <YAxis tickLine={false} axisLine={false} stroke="var(--color-muted-foreground)" tickFormatter={formatCompactMoney} />
                   <Tooltip formatter={(value) => formatMoney(Number(value))} />
-                  <Area type="monotone" dataKey="revenue" name="Recebido" stroke="var(--color-primary)" fill="var(--color-primary)" fillOpacity={0.2} strokeWidth={3} />
-                  <Area type="monotone" dataKey="expenses" name="Despesas" stroke="var(--color-accent)" fill="var(--color-accent)" fillOpacity={0.15} strokeWidth={2} />
+                  {seesRevenue ? <Area type="monotone" dataKey="revenue" name="Recebido" stroke="var(--color-primary)" fill="var(--color-primary)" fillOpacity={0.2} strokeWidth={3} /> : null}
+                  {seesExpenses ? <Area type="monotone" dataKey="expenses" name="Despesas" stroke="var(--color-accent)" fill="var(--color-accent)" fillOpacity={0.15} strokeWidth={2} /> : null}
                 </AreaChart>
               </ResponsiveContainer>
             </div>
@@ -50,11 +56,11 @@ export function DashboardRevenueChart({ data, loading }: { data: RevenuePoint[];
                 itself still widens the page. The wrapper keeps it out of the layout. */}
             <div className="sr-only">
               <table>
-                <caption>Valores mensais do gráfico do recebido e das despesas</caption>
-                <thead><tr><th scope="col">Mês</th><th scope="col">Recebido</th><th scope="col">Despesas</th></tr></thead>
+                <caption>{`Valores mensais do gráfico ${subject}`}</caption>
+                <thead><tr><th scope="col">Mês</th>{seesRevenue ? <th scope="col">Recebido</th> : null}{seesExpenses ? <th scope="col">Despesas</th> : null}</tr></thead>
                 <tbody>
                   {data.map((point) => (
-                    <tr key={point.period}><th scope="row">{point.period}</th><td>{formatMoney(point.revenue)}</td><td>{formatMoney(point.expenses)}</td></tr>
+                    <tr key={point.period}><th scope="row">{point.period}</th>{point.revenue === null ? null : <td>{formatMoney(point.revenue)}</td>}{point.expenses === null ? null : <td>{formatMoney(point.expenses)}</td>}</tr>
                   ))}
                 </tbody>
               </table>

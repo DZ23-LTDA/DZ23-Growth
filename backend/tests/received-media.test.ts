@@ -9,6 +9,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SofiaEnterpriseActionsService } from '../api/src/ai/sofia/enterprise/sofia-enterprise.actions.js';
+import { withPrivateLinks } from '../api/src/function-catalog/private-links.js';
 import { noteDownload, recordDownloads } from '../api/src/storage/signed-url/download-recorder.js';
 import { withMediaLinks, withoutMediaLinks } from '../api/src/workspace-records/received-media.js';
 import { buildTestApp } from './helpers/app.js';
@@ -107,6 +108,40 @@ describe('nas rotas da tela', () => {
     expect(JSON.stringify(stored)).not.toMatch(/X-Amz/u);
     expect(mediaOf(stored)[0]).toMatchObject({ objectKey: KEY });
   });
+});
+
+describe('volume (PEND-211)', () => {
+  it('100 conversas com 2.000 mídias: cada uma sai com o endereço da sua, e o despacho troca todas pelo link privado', async () => {
+    const { app, close } = await buildTestApp();
+    try {
+      const now = Math.floor(Date.now() / 1_000);
+      const authorization = `Bearer ${await new SignJWT({ tenantId: scope.tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [scope] })
+        .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject('manager-1').setIssuedAt(now).setExpirationTime(now + 3_600).sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'))}`;
+      const { signedUrlEndpoint, bucket } = app.storage.getConfig();
+      const keyFor = (conversation: number, message: number) => KEY.replace('wamid-foto', `c${conversation}-m${message}`);
+      const conversations = Array.from({ length: 100 }, (_, conversation) => ({ ...thread(...Array.from({ length: 20 }, (__, message) => ({ objectKey: keyFor(conversation, message), mimeType: 'image/jpeg' }))), id: randomUUID() }));
+      vi.spyOn(app.workspaceRecords, 'list').mockImplementation(async (input) => ({ items: input.resource === 'whatsapp' ? conversations : [], total: 100, page: 1, pageSize: 100 }));
+      vi.spyOn(app.storage, 'createSignedDownloadUrl').mockImplementation(async ({ key, ttlSeconds }) => { const url = `${signedUrlEndpoint}/${bucket}/${key}?X-Amz-Signature=NOVA`; noteDownload(url, { key, ttlSeconds }); return url; });
+      await recordDownloads(async (links) => {
+        const answer = await app.inject({ method: 'GET', url: '/api/whatsapp?companyId=company-1&pageSize=100', headers: { authorization } });
+        expect(answer.statusCode, answer.body.slice(0, 300)).toBe(200);
+        const { data } = answer.json() as { data: { items: unknown[] } };
+        expect(data.items.length).toBeGreaterThanOrEqual(100);
+        const own = data.items.filter((item) => conversations.some(({ id }) => id === (item as { id: string }).id));
+        own.forEach((item, conversation) => mediaOf(item).forEach((media, message) => expect(media).toEqual({ mimeType: 'image/jpeg', url: `${signedUrlEndpoint}/${bucket}/${keyFor(conversation, message)}?X-Amz-Signature=NOVA` })));
+        expect([own.length, links.size]).toEqual([100, 2_000]);
+        const sent = JSON.stringify(withPrivateLinks(data, links, () => ({
+          tenantId: scope.tenantId, companyId: scope.companyId, userId: 'manager-1', connectionId: randomUUID(), scopes: [], functionKey: 'atendimento.conversas', baseUrl: 'https://api.exemplo', secret: 'x'.repeat(32), now: new Date(),
+          storage: { bucket, endpoints: [signedUrlEndpoint] },
+        })));
+        expect(sent.match(/X-Amz|tenants\//gu)).toBeNull();
+        expect(new Set(sent.match(/https:\/\/api\.exemplo\/api\/public\/function-files\?t=[\w-]+/gu)).size).toBe(2_000);
+      });
+    } finally {
+      vi.restoreAllMocks();
+      await close();
+    }
+  }, 60_000);
 });
 
 describe('a origem', () => {

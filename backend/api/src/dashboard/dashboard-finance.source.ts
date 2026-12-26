@@ -27,7 +27,7 @@ import type { DashboardFinanceLoadInput, DashboardFinanceLoader, DashboardFinanc
  * - "a receber", "a pagar", vencidas e previsto = aberto (`valor − pago`) das parcelas `aberta`/`parcial`
  *   (`fin_installments`), pela lista de títulos (mesmo corte de vencida e mesmo "hoje" de São Paulo).
  *
- * Visibilidade (falha fechada, a mesma de `titleVisibilities`): direção sem `view` não entra (soma 0);
+ * Visibilidade (falha fechada, a mesma de `titleVisibilities`): direção sem `view` não entra e vai em `hidden` (sai `null`, nunca 0);
  * "só os seus" = só as parcelas do ator; centro restrito = só título com TODO o rateio no escopo; conta
  * restrita = linha de caixa e baixa só em conta do escopo, parcela com conta esperada fora some.
  * Nada de `workspace_records`.
@@ -216,6 +216,7 @@ export function createDashboardFinanceSource<Tx>(options: {
         const today = businessToday(options.now?.() ?? new Date(), await businessTimeZoneOf(backend.ledger as BusinessTimeZoneSource<Tx>, tx, scope));
         const forecast = { from: period.from > today ? period.from : today, to: period.to };
         const snapshot: DashboardFinanceSnapshot = {
+          hidden: FINANCE_DIRECTIONS.filter((direction) => !input.visibility[direction]),
           titleCount: 0, receivedCents: 0, previousReceivedCents: 0, receiptsCount: 0, paidCents: 0, monthly: [],
           receivablesOpenCents: 0, receivableOverdueCents: 0, receivableForecastCents: 0, payablesOpenCents: 0, payableForecastCents: 0,
           overdueReceivables: [], overdueReceivablesTotal: 0,

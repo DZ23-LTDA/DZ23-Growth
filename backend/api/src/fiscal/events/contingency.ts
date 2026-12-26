@@ -18,7 +18,8 @@
  * recebeu"), nunca referência nova sem consulta. Vale para:
  *   - `nao_localizada`: o emissor respondeu 404 "documento não encontrado" (não tem nada com a referência);
  *   - `reenvio_mesma_referencia`: o open_notas_br disse que a autoridade não recebeu e pediu o reenvio com a mesma referência.
- * Qualquer outro `erro_envio` (validação, certificado, recusa antes de enviar) segue a tentativa nova com referência nova.
+ * K4I: em qualquer outro `erro_envio` (validação, certificado, recusa antes de enviar) a emissão seguinte pergunta ao emissor; se ele nunca teve a
+ * referência, a nota vai de novo com ela e com os dados atuais da operação.
  */
 import type { CanonicalFiscalStatus, ProviderOutcome } from '../providers/fiscal-provider.port.js';
 import type { FiscalDocumentEventResult } from '../issuance/fiscal-document.types.js';
@@ -135,9 +136,9 @@ export function keepsProviderRequest(row: {
   return RESEND_PENDING.includes(row.status) || sameReferenceResendReason(row) !== null;
 }
 
-export function sameReferenceResendMessage(reason: SameReferenceResendReason): string {
+export function sameReferenceResendMessage(reason: SameReferenceResendReason, refilled = false): string {
   const why = reason === 'nao_localizada'
     ? 'O emissor confirmou que não recebeu esta nota (documento não encontrado).'
     : 'O emissor confirmou que a autoridade não recebeu esta nota e pediu o reenvio com a mesma referência.';
-  return `${why} Reenviada com a MESMA referência e o mesmo conteúdo da primeira transmissão: o emissor deduplica, sem nota em dobro.`;
+  return `${why} Reenviada com a MESMA referência e ${refilled ? 'os dados atuais da operação' : 'o mesmo conteúdo da primeira transmissão'}: o emissor deduplica, sem nota em dobro.`;
 }

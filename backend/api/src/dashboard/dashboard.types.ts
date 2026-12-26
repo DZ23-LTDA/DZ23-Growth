@@ -1,3 +1,4 @@
+import type { FinanceDirection } from '../finance/ledger/ledger.types.js';
 import type { WorkspaceRecordResource } from '../workspace-records/index.js';
 
 /**
@@ -34,6 +35,8 @@ export function isDashboardLedgerResource(resource: DashboardResource): resource
  * e pelo calendário bancário, como a lista de títulos).
  */
 export type DashboardFinanceSnapshot = {
+  /** F7-LOTE-IA: lados que o perfil não vê. As somas deles ficam em 0 aqui e saem `null` na resposta. Ausente = vê os dois. */
+  hidden?: readonly FinanceDirection[];
   /** Parcelas visíveis (todas as situações), para o estado do dataset. */
   titleCount: number;
   /** Σ das linhas de CAIXA dos títulos a receber no período (baixas − estornos, com multa e juros). */
@@ -117,8 +120,9 @@ export type DashboardMetric = {
 
 export type DashboardRevenuePoint = {
   period: string;
-  revenue: number;
-  expenses: number;
+  /** `null` = o perfil não vê esse lado. */
+  revenue: number | null;
+  expenses: number | null;
 };
 
 export type DashboardActivity = {
@@ -160,6 +164,8 @@ export type DashboardJourneyStage = {
 
 export type DashboardFinanceOverview = {
   status: 'available' | 'unavailable';
+  /** Por que há valor `null` com o bloco disponível: o lado que o perfil não vê. `null` = nada escondido. */
+  notice: string | null;
   received: number | null;
   receivableForecast: number | null;
   receivableOverdue: number | null;

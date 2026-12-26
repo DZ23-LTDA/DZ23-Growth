@@ -345,7 +345,7 @@ async function createPinnedSmtpTransport(
   credentials: ParsedSmtpCredentials,
   options: SmtpValidationOptions,
 ): Promise<MailTransport> {
-  markLeaving("e-mail");
+  await markLeaving("e-mail");
   const addresses = await resolvePublicAddresses(
     credentials.host,
     options.resolve ?? defaultResolver,

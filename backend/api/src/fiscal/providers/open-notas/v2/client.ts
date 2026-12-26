@@ -297,7 +297,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
 
   async issue(
     ctx: ProviderContext,
-    req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null },
+    req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null; beforeSend?: () => void },
   ): Promise<OpenNotasV2Outcome> {
     this.guardContext(ctx, req.type);
     const reference = this.checkedReference(req.reference);
@@ -318,6 +318,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     }
     const body = toOpenNotasV2(document, req.type, { reference, replaces: fromRequest ?? fromDocument, environment: ctx.environment });
     const expected = conferenciaOf(document);
+    req.beforeSend?.();
     const response = await this.request(ctx, 'POST', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos`, { body, idempotencyKey: reference });
     return this.documentResponse(ctx, req.type, reference, response, 'emissão', expected);
   }
@@ -338,7 +339,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       if (problem?.code === 'DOCUMENTO_NAO_ENCONTRADO' && problem.processedDeclared === false) {
         return {
           ...outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'erro_envio', providerStatus: 'nao_localizada' }),
-          rejection: { code: 'nao_localizada', message: 'O open_notas_br não tem documento com esta referência: o envio não chegou. A nota pode ser emitida de novo (tentativa nova).' },
+          rejection: { code: 'nao_localizada', message: 'O open_notas_br não tem documento com esta referência: o envio não chegou. Emita a nota de novo: ela vai com a mesma referência, sem risco de sair em dobro.' },
         };
       }
       return outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'situacao_incerta', providerStatus: 'nao_localizada' });

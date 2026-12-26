@@ -42,6 +42,7 @@ const WITHOUT_ORIGIN: Record<string, string> = {
   billing_events: 'cobrança do próprio DZ23', invoice_history: 'espelho do Stripe',
   inbox_channel_delivery_events: 'aviso do provedor', inbox_channel_events: 'aviso do provedor', provider_webhook_events: 'aviso do provedor', webhook_events: 'aviso do provedor',
   webhook_outbound_events: 'fila de saída', privacy_purge_events: 'rotina de guarda', sofia_conversation_log: 'conversa com a Sofia',
+  fin_payment_approvals: 'a decisão é da pessoa na tela, e a trilha geral, gravada junto, leva a origem', fiscal_standing_approvals: 'autorização permanente que o dono dá na tela; a trilha fiscal leva a origem',
 };
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -86,7 +87,7 @@ describeWithDatabase('F7-FIX-SEG-3: origem nas trilhas das rotas, exceção do G
     const seen = (await admin.query<{ name: string; defaults: number }>(`SELECT c.relname AS name,
         (SELECT count(*)::int FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
           WHERE a.attrelid = c.oid AND a.attname LIKE 'via\\_%' AND pg_get_expr(d.adbin, d.adrelid) LIKE '%dz23.via_%') AS defaults
-      FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relname ~ '(audit|_events?$|_history$|event_cursors$|_log$|login_attempts$)' ORDER BY 1`)).rows;
+      FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relname ~ '(audit|_events?$|_history$|event_cursors$|_log$|login_attempts$|_approvals$)' ORDER BY 1`)).rows;
     expect(seen.filter(({ name, defaults }) => defaults !== 4 && WITHOUT_ORIGIN[name] === undefined)).toEqual([]);
     expect(seen.filter(({ name, defaults }) => defaults > 0 && WITHOUT_ORIGIN[name] !== undefined)).toEqual([]);
     expect(TRAILS.filter((name) => !seen.some((row) => row.name === name && row.defaults === 4))).toEqual([]);

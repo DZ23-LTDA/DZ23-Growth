@@ -7,6 +7,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FiscalIssuanceService, PostgresFiscalDocumentRepository, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
+import { OpenNotasV2Error } from '../api/src/fiscal/providers/open-notas/v2/errors-v2.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { validEnv } from './helpers/env.js';
 import {
@@ -117,14 +118,20 @@ describeWithDatabase('F4-E5: contingência e saída da situação incerta (Postg
     expect(events.rows).toEqual([{ kind: 'reenvio', status_before: 'erro_envio', status_after: 'enviando' }]);
   });
 
-  it('o gatilho só deixa erro_envio > enviando com o "não tenho" do emissor e o corpo guardado; o corpo é imutável', async () => {
+  it('o gatilho só deixa erro_envio > enviando com o "não tenho" do emissor; o corpo é imutável fora do reenvio', async () => {
     // erro_envio comum (o pedido não saiu do DZ23): final de verdade.
     provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
     const { document: unreached } = await issue(randomUUID());
     expect(unreached.status).toBe('erro_envio');
     expect(await forceUpdate(unreached.id, "canonical_status = 'enviando'")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
+    // K4I: só a confirmação do emissor entra numa nota que não saiu, e nada mais junto; e ela só volta à incerteza com a marca de que ele a tem.
+    expect(await forceUpdate(unreached.id, "provider_status = 'nao_localizada', provider_http_status = 200")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
+    expect(await forceUpdate(unreached.id, "provider_status = 'nao_localizada', provider_http_status = 404, document_cents = 1")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
+    expect(await forceUpdate(unreached.id, "canonical_status = 'situacao_incerta'")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
+    expect(await forceUpdate(unreached.id, "canonical_status = 'situacao_incerta', provider_status = 'localizada_depois', document_cents = 1")).toBe('DZ23_FISCAL_DOCUMENT_IMMUTABLE');
+    expect(await forceUpdate(unreached.id, "canonical_status = 'autorizada', provider_status = 'localizada_depois'")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
 
-    // "não encontrado" mas sem o corpo guardado (nota anterior à coluna): final.
+    // "não encontrado" mas sem o corpo guardado (nota anterior à coluna): vai de novo, montada na hora.
     provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
     const { document: uncertain } = await issue(randomUUID());
     expect(await forceUpdate(uncertain.id, "provider_request = '{\"outro\": true}'::jsonb")).toBe('DZ23_FISCAL_DOCUMENT_IMMUTABLE');
@@ -136,11 +143,13 @@ describeWithDatabase('F4-E5: contingência e saída da situação incerta (Postg
     await admin.query('UPDATE fiscal_documents SET provider_request = NULL WHERE id = $1', [uncertain.id]);
     await admin.query('ALTER TABLE public.fiscal_documents ENABLE TRIGGER trg_fiscal_documents_v2_guard');
     await admin.query('COMMIT');
-    expect(await forceUpdate(uncertain.id, "canonical_status = 'enviando'")).toBe('DZ23_FISCAL_DOCUMENT_FINAL');
-    // E a reemissão vira tentativa nova (referência nova com substitui_referencia), sem tocar a nota antiga.
+    // Nem no reenvio mudam a referência, a tentativa, a origem e o ambiente.
+    for (const fixed of ["reference = 'outra-SINTETICO'", 'attempt = 9', "origin_id = 'outra'", "environment = 'producao'", "provider_id = 'focus_nfe'"]) {
+      expect(await forceUpdate(uncertain.id, `canonical_status = 'enviando', ${fixed}`), fixed).toBe('DZ23_FISCAL_DOCUMENT_IMMUTABLE');
+    }
     provider.issueScript = (_reference, type) => outcome('processando', { providerStatus: `processando-${type}` });
     const retry = await issuance.retryAfterRejection(actor, uncertain.id, { previewHash: composer.previewHash(), idempotencyKey: `e5-contingencia-${++sequence}-SINTETICO` });
-    expect(retry.document).toMatchObject({ attempt: 2, replacesReference: uncertain.reference });
+    expect(retry.document).toMatchObject({ id: uncertain.id, attempt: 1, reference: uncertain.reference, replacesReference: null, status: 'processando' });
   });
 
   it('o banco recusa corpo em claro e corpo guardado numa nota que já saiu da incerteza', async () => {
@@ -163,19 +172,41 @@ describeWithDatabase('F4-E5: contingência e saída da situação incerta (Postg
     expect(await refusedWith(authorized.id, envelope)).toBe('fiscal_documents_provider_request_retention_check');
   });
 
-  it('a tentativa nova apaga o corpo guardado da tentativa substituída (nota final: só o corpo muda)', async () => {
+  it('K4I: a operação mudou: a mesma nota leva o conteúdo e o corpo novos; o envio antigo que aparece devolve os dela', async () => {
     provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
     const { document } = await issue(randomUUID());
     provider.consultScript = () => outcome('erro_envio', { providerStatus: 'nao_localizada', httpStatus: 404, rejection: { code: 'nao_localizada', message: 'SINTETICO' } });
     await issuance.refresh(actor, document.id);
     expect((await stored(document.id)).provider_request).not.toBeNull();
-    // A operação mudou (prévia nova): a reemissão é tentativa nova, e a tentativa 1 não será mais reenviada.
+    const before = await stored(document.id);
     composer.state.version += 1;
     provider.issueScript = () => outcome('processando');
     const retry = await issuance.retryAfterRejection(actor, document.id, { previewHash: composer.previewHash(), idempotencyKey: `e5-contingencia-${++sequence}-SINTETICO` });
-    expect(retry.document).toMatchObject({ attempt: 2, replacesReference: document.reference });
-    expect(await stored(document.id)).toMatchObject({ canonical_status: 'erro_envio', provider_request: null });
+    expect(retry.document).toMatchObject({ id: document.id, attempt: 1, reference: document.reference, previewHash: composer.previewHash(), status: 'processando' });
+    expect(retry.document.calculationId).not.toBe(document.calculationId);
+    const after = await stored(document.id);
+    expect(after.provider_request).toMatchObject({ algorithm: 'AES-256-GCM' });
+    expect(after.provider_request).not.toEqual(before.provider_request);
     composer.state.version -= 1;
+
+    // De novo, e desta vez o emissor já tinha a referência com o conteúdo antigo.
+    provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
+    const { document: other } = await issue(randomUUID());
+    composer.state.version += 1;
+    provider.issueScript = () => new OpenNotasV2Error('IDEMPOTENCIA_CONFLITO');
+    const conflict = await issuance.retryAfterRejection(actor, other.id, { previewHash: composer.previewHash(), idempotencyKey: `e5-contingencia-${++sequence}-SINTETICO` });
+    expect(conflict.document).toMatchObject({ id: other.id, status: 'situacao_incerta', calculationId: other.calculationId, previewHash: other.previewHash });
+    provider.consultScript = (_reference, type) => authorizedOutcome(type, 11);
+    expect((await issuance.refresh(actor, other.id)).status).toBe('autorizada');
+    composer.state.version -= 1;
+
+    // E a que o emissor tinha o tempo todo volta a valer.
+    provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
+    const { document: found } = await issue(randomUUID());
+    provider.consultScript = (_reference, type) => authorizedOutcome(type, 12);
+    await expect(issuance.retryAfterRejection(actor, found.id, { previewHash: composer.previewHash(), idempotencyKey: `e5-contingencia-${++sequence}-SINTETICO` }))
+      .rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED' });
+    expect((await stored(found.id)).canonical_status).toBe('autorizada');
   });
 
   it('contingência informada pelo emissor: em_contingencia → autorizada, com a entrada e a saída na linha do tempo', async () => {

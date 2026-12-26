@@ -33,7 +33,7 @@ function catalogWith(card: FunctionCard): FunctionCatalog {
 }
 const issueCard: FunctionCard = {
   key: 'notas.emitir_da_venda', title: 'Emitir a nota de uma venda', description: 'Emite a nota fiscal de uma venda já registrada.',
-  keywords: ['emitir nota', 'tirar nota', 'fazer nota', 'faturar'], route: 'POST /api/sales/:saleId/fiscal-documents', groups: ['fiscal'], area: 'fiscal',
+  keywords: ['emitir nota', 'tirar nota', 'fazer nota', 'faturar'], route: 'POST /api/sales/:saleId/fiscal-documents', sendsOut: 'a nota segue para a SEFAZ', groups: ['fiscal'], area: 'fiscal',
   risk: 'alto', input: {}, noBody: true, foreignText: false, preview: { kind: 'rota', route: 'POST /api/sales/:saleId/fiscal-documents/preview' },
   records: (input) => [{ table: 'sales_documents', id: (input as { params: { saleId: string } }).params.saleId }], // F7-FIX-K4: toda ação que lê antes diz qual registro leu.
   releaseAfterWrite: 'a nota é gravada antes de ir à SEFAZ', // F7-FIX-K4B: toda ação diz se a rota grava de uma vez.
@@ -106,9 +106,9 @@ describe('busca de funções', () => {
   });
 
   it('função que termina na tela avisa do toque', () => {
-    const card: FunctionCard = { ...issueCard, key: 'financeiro.enviar_lote', title: 'Enviar o lote de pagamentos ao banco', keywords: ['pagar'], groups: ['financeiro'],
-      area: 'financeiro', risk: 'tela', exception: 'dinheiro', route: 'POST /api/finance/payment-batches/:id/send', preview: { kind: 'entrada' } };
-    expect(catalogWith(card).search('enviar lote de pagamentos', everything)[0]).toMatchObject({ key: 'financeiro.enviar_lote', note: 'Termina com um toque no DZ23.' });
+    const card: FunctionCard = { ...issueCard, sendsOut: undefined, key: 'financeiro.aprovar_lote', title: 'Aprovar o lote de pagamentos', keywords: ['pagar'], groups: ['financeiro'],
+      area: 'financeiro', risk: 'tela', exception: 'aprovacao', route: 'POST /api/finance/payment-batches/:id/approve', preview: { kind: 'entrada' } };
+    expect(catalogWith(card).search('aprovar lote de pagamentos', everything)[0]).toMatchObject({ key: 'financeiro.aprovar_lote', note: 'Termina com um toque no DZ23.' });
   });
 
   it('dado do sistema anterior fica depois do atual', () => {

@@ -23,16 +23,14 @@ export function usePosAdvancedActions() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["pos", companyId, "advanced"] });
   const useMutationAction = <TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) => useMutation({ mutationFn: fn, onSuccess: refresh });
   const logMutation = useMutationAction(posAdvancedService.log); const suspendMutation = useMutationAction(posAdvancedService.suspend); const resumeMutation = useMutationAction(posAdvancedService.resume); const removeSuspendedMutation = useMutationAction(posAdvancedService.removeSuspended);
-  const addQuoteMutation = useMutationAction(posAdvancedService.addQuote); const updateQuoteMutation = useMutationAction(({ id, patch }: { id: string; patch: Partial<Pick<Quote, "status" | "convertedSaleId">> }) => posAdvancedService.updateQuote(id, patch)); const removeQuoteMutation = useMutationAction(posAdvancedService.removeQuote);
+  const updateQuoteMutation = useMutationAction(({ id, patch }: { id: string; patch: Partial<Pick<Quote, "status" | "convertedSaleId">> }) => posAdvancedService.updateQuote(id, patch));
   const addReturnMutation = useMutationAction(posAdvancedService.addReturn); const addRuleMutation = useMutationAction(posAdvancedService.addCommissionRule); const removeRuleMutation = useMutationAction(posAdvancedService.removeCommissionRule); const addCommissionMutation = useMutationAction(posAdvancedService.addCommission); const payCommissionMutation = useMutationAction(posAdvancedService.payCommission); const addOperatorMutation = useMutationAction(posAdvancedService.addOperator); const removeOperatorMutation = useMutationAction(posAdvancedService.removeOperator);
   return {
     log: (entry: Omit<AuditEntry, "id" | "createdAt">) => runtime.USE_REST_API ? logMutation.mutateAsync(entry) : Promise.resolve(local.getState().log(entry)),
     suspend: (entry: Omit<SuspendedSale, "id" | "createdAt">) => runtime.USE_REST_API ? suspendMutation.mutateAsync(entry) : Promise.resolve(local.getState().suspend(entry)),
     resume: (id: string) => runtime.USE_REST_API ? resumeMutation.mutateAsync(id) : Promise.resolve(local.getState().resume(id)),
     removeSuspended: (id: string) => runtime.USE_REST_API ? removeSuspendedMutation.mutateAsync(id) : Promise.resolve(local.getState().removeSuspended(id)),
-    addQuote: (entry: Omit<Quote, "id" | "number" | "createdAt" | "status">) => runtime.USE_REST_API ? addQuoteMutation.mutateAsync(entry) : Promise.resolve(local.getState().addQuote(entry)),
     updateQuote: (id: string, patch: Partial<Pick<Quote, "status" | "convertedSaleId">>) => runtime.USE_REST_API ? updateQuoteMutation.mutateAsync({ id, patch }) : Promise.resolve(local.getState().updateQuote(id, patch)),
-    removeQuote: (id: string) => runtime.USE_REST_API ? removeQuoteMutation.mutateAsync(id) : Promise.resolve(local.getState().removeQuote(id)),
     addReturn: (entry: Omit<ReturnRecord, "id" | "createdAt">) => runtime.USE_REST_API ? addReturnMutation.mutateAsync(entry) : Promise.resolve(local.getState().addReturn(entry)),
     addCommissionRule: (entry: Omit<CommissionRule, "id">) => runtime.USE_REST_API ? addRuleMutation.mutateAsync(entry) : Promise.resolve(local.getState().addCommissionRule(entry)),
     removeCommissionRule: (id: string) => runtime.USE_REST_API ? removeRuleMutation.mutateAsync(id) : Promise.resolve(local.getState().removeCommissionRule(id)),

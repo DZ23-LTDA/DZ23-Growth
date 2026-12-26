@@ -273,9 +273,9 @@ const posRoutes: Route[] = [
   { method: 'POST', url: '/api/pos/advanced/suspended', payload: { operator: 'Caixa', items: [item], idempotencyKey: 'suspensa-0001' }, target: ['pos', 'create'] },
   { method: 'POST', url: `/api/pos/advanced/suspended/${id}/resume`, target: ['pos', 'edit'] },
   { method: 'DELETE', url: `/api/pos/advanced/suspended/${id}`, target: ['pos', 'delete'] },
-  { method: 'POST', url: '/api/pos/advanced/quotes', payload: { validUntil: '2026-12-31', items: [item], total: 10, idempotencyKey: 'orcamento-0001' }, target: ['sales', 'create'] },
+  { method: 'POST', url: '/api/pos/advanced/quotes', payload: { validUntil: '2026-12-31', items: [item], total: 10, idempotencyKey: 'orcamento-0001' }, target: ['sales', 'create'], moved: true },
   { method: 'PATCH', url: `/api/pos/advanced/quotes/${id}`, payload: { status: 'cancelado' }, target: ['sales', 'edit'] },
-  { method: 'DELETE', url: `/api/pos/advanced/quotes/${id}`, target: ['sales', 'delete'] },
+  { method: 'DELETE', url: `/api/pos/advanced/quotes/${id}`, target: ['sales', 'delete'], moved: true },
   { method: 'POST', url: '/api/pos/advanced/returns', payload: { saleId: id, operator: 'Caixa', refundMethod: 'dinheiro', reason: 'defeito', idempotencyKey: 'devolucao-0001' }, target: ['pos', 'create'] },
   // F2-I3: regra e pagamento de comissão antigos saíram (410 para qualquer perfil, legacy-resources-moved.test.ts).
   { method: 'POST', url: '/api/pos/advanced/commissions', payload: { saleId: id, idempotencyKey: 'comissao-0001' }, target: ['pos', 'create'] },

@@ -21,6 +21,7 @@
  *    identidade gravada na nota); consulta comum nunca leva a `erro_envio` (nem da reserva parada em `enviando`).
  *  - F4-E5: `erro_envio` só volta a `enviando` pelo reenvio da MESMA nota (causa `reenvio_mesma_referencia`), quando o
  *    emissor disse que não a tem ou que a autoridade não a recebeu; nenhum outro estado final sai.
+ *  - K4I: e vai para `situacao_incerta` (causa `consulta_localizada`) quando se descobre que o emissor a tem.
  */
 
 import { FiscalIssuanceError } from './fiscal-document.types.js';
@@ -28,10 +29,14 @@ import { FiscalIssuanceError } from './fiscal-document.types.js';
 import type { CanonicalFiscalStatus, ProviderOutcome } from '../providers/fiscal-provider.port.js';
 
 export type FiscalTransitionCause = 'reserva' | 'resultado_envio' | 'consulta' | 'consulta_nao_localizada' | 'consulta_nao_enviada' | 'pedido_cancelamento'
-  | 'resultado_cancelamento' | 'reenvio_mesma_referencia';
+  | 'resultado_cancelamento' | 'reenvio_mesma_referencia' | 'consulta_localizada';
 
 /** `providerStatus` que os adaptadores (open_notas_br v2 e Focus) gravam quando a consulta diz "documento não encontrado". */
 export const PROVIDER_STATUS_NOT_FOUND = 'nao_localizada';
+/** K4I: a nota dada como não enviada que o emissor tem. O gatilho do banco só a deixa voltar à incerteza com esta marca ou a de baixo. */
+export const PROVIDER_STATUS_FOUND_LATER = 'localizada_depois';
+/** K4I: o emissor tem esta referência com outro conteúdo: a nota volta ao conteúdo que ele recebeu. */
+export const PROVIDER_STATUS_OTHER_CONTENT = 'conteudo_diferente';
 
 /** A consulta trouxe o "não encontrado" inequívoco do emissor (A-02)? */
 export function isProviderNotFound(outcome: Pick<ProviderOutcome, 'status' | 'providerStatus' | 'httpStatus'>): boolean {
@@ -80,7 +85,7 @@ const RULES: Readonly<Record<CanonicalFiscalStatus, readonly Rule[]>> = Object.f
   denegada: [],
   // F4-E5: a única saída de `erro_envio` é o reenvio da MESMA nota (mesma referência, mesmo corpo) quando o emissor disse
   // que não a tem ou que a autoridade não a recebeu (`events/contingency.ts`); o gatilho do banco exige o mesmo.
-  erro_envio: [{ to: 'enviando', causes: ['reenvio_mesma_referencia'] }],
+  erro_envio: [{ to: 'enviando', causes: ['reenvio_mesma_referencia'] }, { to: 'situacao_incerta', causes: ['consulta_localizada'] }],
 });
 
 /** Estados finais: não ficam "no mesmo estado" por consulta (a reconsulta não os visita). */

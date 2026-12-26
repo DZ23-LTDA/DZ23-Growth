@@ -1,8 +1,10 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentRecordGuard, runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
 import { RecordGuard, TECHNICAL_TABLES, guardedStatus } from '../api/src/database/record-guard.js';
@@ -31,7 +33,60 @@ describe('F7-FIX-K4C: as portas de saída', () => {
     const provider = new Provider();
     const port = leavingPort('prova', provider, ['verify']);
     expect([port.id, await port.send('a'), port.verify(), port.sent, port instanceof Provider]).toEqual(['prova', 1, 1, ['a'], true]);
-    expect(() => { markLeaving('prova'); }).not.toThrow();
+    await expect(markLeaving('prova')).resolves.toBeUndefined();
+  });
+
+  const claiming = (claim: () => Promise<boolean>) => new RecordGuard({ tenantId: 't', companyId: 'e' }, [], { sendsOut: true, claim });
+
+  it('K4H: antes de cada saída o pedido é conferido no banco; não é mais dela, ou o banco não respondeu: não sai', async () => {
+    const provider = new Provider();
+    const port = leavingPort('prova', provider);
+    const answers = [true, true, false];
+    const guard = claiming(async () => answers.shift()!);
+    await under(guard, async () => {
+      await port.send('a'); await port.send('b');
+      await expect(port.send('c')).rejects.toMatchObject({ code: 'OPERATION_STOPPED' });
+    });
+    // A primeira já saiu: a rota ainda registra o que houve com ela.
+    expect([provider.sent, guard.refused, guardedStatus(guard, 409)?.status]).toEqual([['a', 'b'], undefined, 500]);
+    for (const [claim, code] of [[async () => false, 'OPERATION_STOPPED'], [async () => { throw new Error('caiu'); }, 'OPERATION_STOPPED'], [async () => { throw Object.assign(new Error('embrulho'), { cause: { code: '55P03' } }); }, 'OPERATION_RECORD_BUSY']] as const) {
+      const lost = claiming(claim);
+      await under(lost, async () => { await expect(port.send('d')).rejects.toMatchObject({ code }); await expect(port.send('d')).rejects.toMatchObject({ code }); });
+      expect([lost.out, lost.left, guardedStatus(lost, 200)?.status]).toEqual([undefined, false, 409]);
+    }
+    expect(provider.sent).toEqual(['a', 'b']);
+  });
+
+  it('K4H: quem esperava desistiu, ou o processo parou, enquanto o banco respondia: não sai', async () => {
+    const provider = new Provider();
+    const port = leavingPort('prova', provider);
+    let guard: RecordGuard = claiming(async () => { guard.abandon(); return true; });
+    await under(guard, async () => { await expect(port.send('a')).rejects.toMatchObject({ code: 'OPERATION_STOPPED' }); });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(now).mockReturnValue(now + 61_000);
+    guard = claiming(async () => true);
+    try { await under(guard, async () => { await expect(port.send('a')).rejects.toMatchObject({ code: 'OPERATION_STOPPED' }); }); } finally { clock.mockRestore(); }
+    expect(provider.sent).toEqual([]);
+  });
+
+  it('K4H: perguntar ao emissor o que ele sabe fazer usa a rede, e não é uma saída da ação', async () => {
+    const server = createServer((_request, answer) => { answer.end('ok'); }).listen(0, '127.0.0.1');
+    await new Promise((ready) => { server.once('listening', ready); });
+    const ask = async () => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`)).text();
+    const { guard, problems } = guardOf(true);
+    const port = leavingPort('prova', { capabilities: ask, issue: ask }, ['capabilities']);
+    try {
+      await under(guard, async () => { expect(await port.capabilities()).toBe('ok'); expect(currentRecordGuard()).toBe(guard); });
+      expect([guard.out, guard.doubt, problems]).toEqual([undefined, false, []]);
+      await under(guard, port.issue);
+      expect(guard.out).toBe('prova');
+    } finally { server.closeAllConnections(); server.close(); }
+  });
+
+  it('vigia: a ação de verdade sempre leva a conferência da saída, e ninguém marca a saída sem esperar', () => {
+    expect(textOf('function-catalog/prepare.service.ts')).toMatch(/new RecordGuard\([^;]*claim: \(\) => this\.repository\.leave\(/u);
+    expect(files.filter((file) => /new RecordGuard\(/u.test(textOf(file)))).toEqual(['function-catalog/prepare.service.ts']);
+    for (const file of files.filter((name) => name !== 'security/leaving-port.ts')) for (const line of textOf(file).split('\n').filter((text) => /markLeaving\(/u.test(text))) expect(line, file).toMatch(/await markLeaving\(/u);
   });
 
   it('sem a ficha avisar, não sai; avisando, sai marcado; o que é local não conta', async () => {
@@ -117,7 +172,7 @@ describe('F7-FIX-K4C: as portas de saída', () => {
     };
     const raw = /from ['"](?:nodemailer|redis|ioredis|ws|node:dgram|ssh2[^'"]*|imapflow)['"]|\b(?:tls|net)\.(?:connect|createConnection|Socket)\b|import \{[^}]*\b(?:connect|createConnection|Socket)\b[^}]*\} from ['"]node:(?:tls|net)['"]/u;
     expect(files.filter((file) => raw.test(textOf(file))).sort()).toEqual(Object.keys(known).sort());
-    expect(textOf('integration-connections/email-integration.consumer.ts')).toMatch(/async function createPinnedSmtpTransport\([^{]*\{\s*markLeaving\("e-mail"\);/u);
+    expect(textOf('integration-connections/email-integration.consumer.ts')).toMatch(/async function createPinnedSmtpTransport\([^{]*\{\s*await markLeaving\("e-mail"\);/u);
   });
 
   it('vigia: os pontos que criam ou usam um provedor passam pela porta', () => {

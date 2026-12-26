@@ -259,9 +259,12 @@ export function sniffAttachmentMime(content: Buffer): AttachmentMime | null {
 /** Nome exibido do arquivo: só o nome (sem pasta), sem caracteres de controle, até 255. */
 export function attachmentFileName(raw: string, mime: AttachmentMime): string {
   const base = raw.replace(/^.*[\\/]/u, '').replace(/[\p{Cc}\p{Cf}"]/gu, '').trim().slice(0, 255);
-  if (base) return base;
-  return mime === 'application/pdf' ? 'anexo.pdf' : mime === 'image/png' ? 'anexo.png' : 'anexo.jpg';
+  return base || DEFAULT_ATTACHMENT_NAMES[mime];
 }
+
+const DEFAULT_ATTACHMENT_NAMES: Readonly<Record<AttachmentMime, string>> = Object.freeze({
+  'application/pdf': 'anexo.pdf', 'image/png': 'anexo.png', 'image/jpeg': 'anexo.jpg', 'application/xml': 'anexo.xml',
+});
 
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]{1,200}$/u;
 const segment = (value: string) => (SAFE_SEGMENT.test(value) ? value : Buffer.from(value, 'utf8').toString('hex').slice(0, 200));

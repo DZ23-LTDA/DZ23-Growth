@@ -12,7 +12,7 @@ import { ShiftService, inMemoryShiftBackend } from '../api/src/pos/shifts/index.
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
-import { POS_QUOTE_PRODUCT_ID, posQuotesDomain } from './helpers/pos-quotes-domain.js';
+import { POS_QUOTE_PRODUCT_ID, posQuotesDomain, seedPosQuote } from './helpers/pos-quotes-domain.js';
 import { PRODUTO, fakeSaleV2Backend, shiftId, terminalId } from './helpers/pos-sale-v2-fake.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -139,11 +139,10 @@ describe('FIX-F5-O4c M1: devolução, comissão e conversão buscam a venda pelo
     expect(commission.json().data).toMatchObject({ saleId: context.sales.other, created: true });
     expect(context.recorded).toEqual([context.sales.other]);
 
-    const quote = await send(context.app, 'POST', '/api/pos/advanced/quotes', {
+    const quote = await seedPosQuote(context.app, { tenantId: tenant, companyId: company }, 'admin-1', {
       validUntil: '2026-12-31', items: [{ productId: POS_QUOTE_PRODUCT_ID, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: 'orcamento-o4c-0001',
     });
-    expect(quote.statusCode, quote.body).toBe(200);
-    const converted = await send(context.app, 'PATCH', `/api/pos/advanced/quotes/${quote.json().data.id as string}`, { status: 'convertido', convertedSaleId: context.sales.company });
+    const converted = await send(context.app, 'PATCH', `/api/pos/advanced/quotes/${quote.id}`, { status: 'convertido', convertedSaleId: context.sales.company });
     expect(converted.statusCode, converted.body).toBe(200);
     expect(converted.json().data).toMatchObject({ status: 'convertido', convertedSaleId: context.sales.company });
     // Nenhuma das três leu a lista inteira.
@@ -165,10 +164,10 @@ describe('FIX-F5-O4c M1: devolução, comissão e conversão buscam a venda pelo
     expect(context.recorded).toEqual([]);
     expect([...context.store.values()].filter((item) => item.resource === 'pos-returns')).toEqual([]);
 
-    const quote = await send(context.app, 'POST', '/api/pos/advanced/quotes', {
+    const quote = await seedPosQuote(context.app, { tenantId: tenant, companyId: company }, 'admin-1', {
       validUntil: '2026-12-31', items: [{ productId: POS_QUOTE_PRODUCT_ID, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: 'orcamento-o4c-0002',
     });
-    const quoteId = quote.json().data.id as string;
+    const quoteId = quote.id;
     for (const saleId of [...missing, 'nao-e-uuid']) {
       const converted = await send(context.app, 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'convertido', convertedSaleId: saleId });
       expect(converted.statusCode, `${saleId}: ${converted.body}`).toBe(422);

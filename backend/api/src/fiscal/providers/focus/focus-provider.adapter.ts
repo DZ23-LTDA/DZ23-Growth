@@ -561,11 +561,13 @@ export class FocusProviderAdapter implements FiscalProviderClientV2 {
     };
   }
 
-  async issue(ctx: ProviderContext, req: { type: DocumentKind; reference: string; document: ProviderDocument }): Promise<ProviderOutcome> {
+  async issue(ctx: ProviderContext, req: { type: DocumentKind; reference: string; document: ProviderDocument; beforeSend?: () => void }): Promise<ProviderOutcome> {
     assertReference(req.reference);
     assertKind(req.type);
     const call = this.callContext(ctx);
     const body = await this.payloadFor(ctx, req.type, req.document);
+    // Montar o corpo lê o banco e pode demorar.
+    req.beforeSend?.();
     const response = await this.exchange(call, {
       method: 'POST',
       path: `/v2/${FOCUS_EMIT_PATH[req.type]}`,

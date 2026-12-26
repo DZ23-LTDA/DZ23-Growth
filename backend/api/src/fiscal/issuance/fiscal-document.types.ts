@@ -122,7 +122,7 @@ export interface FiscalDocumentV2 {
   reformTaxes?: FiscalReformTaxes | null;
   /**
    * F4-E5: nota em `erro_envio` que o emissor disse não ter (ou que a autoridade não recebeu): emitir de novo reenvia ESTA
-   * nota com a mesma referência e o mesmo conteúdo (sem nota em dobro), em vez de criar uma tentativa nova.
+   * nota com a mesma referência (sem nota em dobro), em vez de criar uma tentativa nova. K4I: se a operação mudou, vai com os dados novos.
    */
   sameReferenceResend?: boolean;
 }
@@ -181,6 +181,10 @@ export interface FiscalDocumentRow extends Omit<FiscalDocumentV2, 'legallyValid'
   providerRequestStored?: boolean;
 }
 
+/** K4I: o que a nota leva da operação. Só muda quando o emissor nunca a recebeu e ela vai de novo, ou para voltar ao que ele de fato recebeu. */
+export type FiscalDocumentContent = Pick<FiscalDocumentRow, 'calculationId' | 'previewHash' | 'factDate' | 'totals' | 'recipientPartyId' | 'referencedDocumentId'
+  | 'standingApprovalId' | 'originOwnerId' | 'providerConnectionRef'>;
+
 /** O que muda numa transição (estado e prova); tudo o mais é imutável depois da reserva. */
 export interface FiscalDocumentOutcomePatch {
   status: CanonicalFiscalStatus;
@@ -208,6 +212,10 @@ export interface FiscalDocumentOutcomePatch {
   cancelRequest?: { keyHash: string; requestHash: string } | null;
   /** F4-E5: apaga o corpo guardado (a nota saiu da incerteza: retenção LGPD). Ausente = não muda. */
   clearProviderRequest?: boolean;
+  /** K4I: ausente = não muda. */
+  content?: FiscalDocumentContent;
+  /** K4I: o corpo cifrado do reenvio com conteúdo novo. Ausente = não muda. */
+  providerRequest?: Record<string, unknown> | null;
 }
 
 export interface FiscalDocumentListQuery {
@@ -410,6 +418,7 @@ const ERRORS = {
     status: 400,
     message: 'Chave de envio inválida: o começo "auto:" é reservado à emissão automática. Atualize a tela e emita de novo (uma chave nova é gerada).',
   },
+  FISCAL_SCREEN_ONLY: { status: 409, message: 'Pelo emissor desta empresa, este modelo de nota só pode ser emitido na tela do DZ23. Nada foi enviado.' },
   FISCAL_PREVIEW_STALE: {
     status: 409,
     message: 'A operação mudou depois da prévia dos impostos. Abra a prévia de novo, confira os valores e confirme.',
@@ -438,6 +447,12 @@ const ERRORS = {
   },
   FISCAL_ESTABLISHMENT_NOT_FOUND: { status: 404, message: 'Estabelecimento não encontrado nesta empresa. Confira em Configurações fiscais.' },
   FISCAL_TRANSITION_FORBIDDEN: { status: 409, message: 'Esta mudança de situação da nota não é permitida. A situação atual foi mantida.' },
+  // K4I: 409, e não 503: é certo que nada foi enviado agora.
+  FISCAL_LAST_ATTEMPT_UNCONFIRMED: {
+    status: 409,
+    message: 'O emissor ainda não confirmou se recebeu a tentativa anterior desta nota. Nada foi enviado agora, para não sair nota em dobro. '
+      + 'Tente de novo em alguns minutos: o DZ23 pergunta ao emissor outra vez antes de mandar.',
+  },
   FISCAL_DOCUMENT_CONCURRENT_UPDATE: { status: 409, message: 'A nota mudou enquanto o DZ23 consultava. Atualize a tela para ver a situação mais recente.' },
   FISCAL_PROVIDER_UNAVAILABLE: { status: 503, message: 'O emissor fiscal não respondeu. A situação da nota foi mantida; o DZ23 vai consultar de novo automaticamente.' },
 } as const;

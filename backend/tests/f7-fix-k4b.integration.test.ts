@@ -11,6 +11,7 @@ import { buildApp } from '../api/src/app.js';
 import { runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { transactionCommand } from '../api/src/database/pool/transaction-text.js';
 import { GUARDED_TABLES, RecordGuard, guardedStatus, readRecords } from '../api/src/database/record-guard.js';
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { ConnectionOperations } from '../api/src/function-catalog/confirm.service.js';
@@ -153,9 +154,15 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     account = (await create('/api/finance/bank-accounts', { name: 'Banco SINTETICO', kind: 'corrente', openingDate: '2026-11-01', openingBalanceCents: 100_000 })).bankAccount.id;
   });
   // Conexão nova em cada teste: limite, leituras e trocas de contato de um não contam no outro.
+  /** O que um teste segurou é solto mesmo que ele falhe no meio: uma transação presa pararia os outros. */
+  const holds: (() => void)[] = [];
+  const letGo = () => { for (const free of holds.splice(0)) free(); };
+  // Sessão e contagem de e-mails novas: o limite por minuto e o de 20 por hora são de cada teste, não da soma.
+  beforeEach(async () => { letGo(); session = await openSession(); await rows('DELETE FROM public.quote_share_email_sends WHERE company_id = $1', A.companyId); });
   beforeEach(async () => { vi.restoreAllMocks(); Object.assign(outside, { mails: [], canceled: [], after: undefined }); await rows('DELETE FROM public.function_card_incidents WHERE tenant_id = $1', A.tenantId); main = await connect(); });
 
   afterAll(async () => {
+    letGo();
     vi.restoreAllMocks();
     await app?.close().catch(() => undefined);
     await admin.query('ROLLBACK').catch(() => undefined);
@@ -345,8 +352,9 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       const records = await database.withTenantScope(A, (tx) => readRecords(tx, A, [{ table: 'parties', id: target }]));
       const guard = new RecordGuard(A, records, { untilWrite });
       const steps: string[] = [];
+      const operationId = await operationIn('running');
       await runWithAuditOrigin(async (mark) => {
-        mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard);
+        mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId }, guard);
         for (const step of ['um', 'dois']) {
           await database.withTenantScope(A, (tx) => tx.execute(sqlTag`UPDATE public.parties SET notes = ${step} WHERE id = ${target}::uuid`)).then(() => steps.push(step), () => steps.push(`${step} recusada`));
           if (step === 'um') await between?.();
@@ -574,7 +582,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const [{ installment_id: owner }] = await rows('SELECT installment_id::text AS installment_id FROM public.fin_charges WHERE id::text = $1', id);
     const seen = await database.withTenantScope(A, (tx) => readRecords(tx, A, [{ table: 'fin_installments', id: owner }]));
     const guard = new RecordGuard(A, seen, { sendsOut, waitMs: 500 } as never);
-    const answer = await runWithAuditOrigin(async (mark) => { mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard); return screen('POST', `/api/finance/charges/${id}/cancel`, { reason: 'SINTETICO' }); });
+    const operationId = await operationIn('running');
+    const answer = await runWithAuditOrigin(async (mark) => { mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId }, guard); return screen('POST', `/api/finance/charges/${id}/cancel`, { reason: 'SINTETICO' }); });
     return { owner, answer: guardedStatus(guard, answer.statusCode) ?? { status: answer.statusCode, body: answer.json() } };
   };
 
@@ -621,11 +630,21 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(await settled(prepare(liar, { body: { defaultFineBp: 901 } }, using(liar)))).toMatchObject(off);
   });
 
-  /** Uma "rota" qualquer: o que o trabalho faz no banco, sob a trava. */
-  const underGuard = async (guard: RecordGuard, work: (tx: Json) => Promise<unknown>): Promise<string> => runWithAuditOrigin(async (mark) => {
-    mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard);
-    return database.withTenantScope(A, work).then(() => 'gravou', (error: { code?: string; cause?: { code?: string } }) => error.code ?? error.cause?.code ?? 'recusou');
-  });
+  /** Um pedido na situação pedida, sem passar pela rota. */
+  const operationIn = async (status: string): Promise<string> => {
+    const { pedido } = await prepare(CADASTRAR, person(`Pedido ${randomUUID().slice(0, 8)} SINTETICO`));
+    await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
+    try { await rows("UPDATE public.agent_tool_operations SET status = $2, started_at = clock_timestamp(), completed_at = CASE WHEN $2 IN ('completed', 'failed') THEN clock_timestamp() END WHERE id::text = $1", pedido, status); } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
+    return pedido;
+  };
+  /** Uma "rota" qualquer: o que o trabalho faz no banco, sob a trava, em nome de um pedido em andamento. */
+  const underGuard = async (guard: RecordGuard, work: (tx: Json) => Promise<unknown>, operation?: string | null): Promise<string> => {
+    const operationId = operation === undefined ? await operationIn('running') : operation;
+    return runWithAuditOrigin(async (mark) => {
+      mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId }, guard);
+      return database.withTenantScope(A, work).then(() => 'gravou', (error: { code?: string; cause?: { code?: string } }) => error.code ?? error.cause?.code ?? 'recusou');
+    });
+  };
   const notes = async (id: string) => (await rows('SELECT notes FROM public.parties WHERE id::text = $1', id))[0].notes;
   const newParty = () => sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${randomUUID()}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, 'Criada SINTETICO', ${ana}, ${ana})`;
   const setNotes = (id: string) => sqlTag`UPDATE public.parties SET notes = 'mexida' WHERE id = ${id}::uuid`;
@@ -743,6 +762,11 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     try {
       await rows('UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(days => $2), expires_at = expires_at - make_interval(days => $2), started_at = started_at - make_interval(days => $2), completed_at = completed_at - make_interval(days => $2) WHERE id::text = $1', pedido, days);
     } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
+    // K4H: o prazo conta da última saída do DZ23, que também ficou para trás.
+    await admin.query('ALTER TABLE public.agent_tool_audit_events DISABLE TRIGGER USER');
+    try {
+      await rows("UPDATE public.agent_tool_audit_events SET occurred_at = occurred_at - make_interval(days => $2) WHERE operation_id::text = $1 AND action = 'connection.operation.leaving'", pedido, days);
+    } finally { await admin.query('ALTER TABLE public.agent_tool_audit_events ENABLE TRIGGER USER'); }
   };
 
   it('A5: o pedido incerto não trava a função para sempre: depois de 7 dias só avisa', async () => {
@@ -1084,7 +1108,10 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     try {
       const shown = (await viewer(`/${view.pedido}`)).json().data;
       expect(shown).toMatchObject({ situacao: 'incerto', conexao: 'Assistente SINTETICO', conferencia: null, conferir: { deFora: ENVIAR.sendsOut ?? null } });
-      expect(Date.parse(shown.naoAconteceuApos) - Date.parse(shown.quando)).toBe(600_000);
+      // K4H: conta da saída, que vem logo depois do começo.
+      const [{ occurred_at: left }] = await rows("SELECT occurred_at FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.leaving'", view.pedido);
+      expect(Date.parse(shown.naoAconteceuApos) - new Date(left).getTime()).toBe(600_000);
+      expect(new Date(left).getTime()).toBeGreaterThanOrEqual(Date.parse(shown.quando));
       const refused = await resolve(view.pedido, false);
       expect([refused.statusCode, refused.json().error.code, refused.json().error.details], refused.body).toEqual([409, 'OPERATION_STILL_RUNNING', { liberaEm: shown.naoAconteceuApos }]);
       expect(refused.json().error.message).toMatch(/depois das \d{2}:\d{2}:\d{2}/u);
@@ -1093,10 +1120,14 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     } finally { sending.soltar(); }
     await vi.waitFor(() => { expect(sending.entregues).toEqual([1]); }, { timeout: 10_000 });
     expect(await prepare(ENVIAR, input, service)).toMatchObject({ situacao: 'precisa_toque' });
-    // Passado o prazo, vale, e a tela diz que já pode.
+    // Passado o prazo, a tela diz que a ação terminou depois, e "não aconteceu" continua recusado: o DZ23 já gravou.
+    await vi.waitFor(async () => { expect(await effects(view.pedido)).toBe(1); }, { timeout: 10_000 });
     await age(view, 1);
-    expect((await viewer(`/${view.pedido}`)).json().data.naoAconteceuApos).toBeNull();
-    expect((await resolve(view.pedido, false)).statusCode).toBe(200);
+    expect((await viewer(`/${view.pedido}`)).json().data).toMatchObject({ situacao: 'incerto', naoAconteceuApos: null, efeitoGravadoEm: expect.any(String) });
+    const late = await resolve(view.pedido, false);
+    expect([late.statusCode, late.json().error.code], late.body).toEqual([409, 'OPERATION_EFFECT_RECORDED']);
+    expect(await trail(view.pedido)).toEqual([]);
+    expect((await resolve(view.pedido, true)).json().data).toMatchObject({ situacao: 'concluida' });
   });
 
   it('K4F-N1: "aconteceu" vale na hora; e a reserva ainda aberta também segura o "não aconteceu"', async () => {
@@ -1137,6 +1168,9 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(await waiting).toMatchObject({ situacao: 'concluida' });
     expect(await rows("SELECT outcome FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.late_result'", view.pedido)).toEqual([{ outcome: 'success' }]);
     expect(errors.mock.calls.filter(([entry]) => (entry as Json)?.event === 'connection_operation_late_result')).toHaveLength(1);
+    // O e-mail já tinha saído: o que ficou registrado não é desfeito, e a tela mostra que terminou depois da resposta.
+    const { conferencia, efeitoGravadoEm } = (await viewer(`/${view.pedido}`)).json().data;
+    expect([conferencia.aconteceu, Date.parse(efeitoGravadoEm) > Date.parse(conferencia.quando)]).toEqual([false, true]);
   });
 
   it('K4F-N2: a dúvida com o conteúdo já apagado ainda se resolve; o conteúdo não volta, e o motivo também tem prazo', async () => {
@@ -1191,9 +1225,9 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(listed.json().data.itens[0]).toMatchObject({ situacao: 'incerto', conexao: 'Assistente SINTETICO', conferir: { tela: expect.stringMatching(/^\//u) }, conferencia: null });
     const short = await viewer('?limit=1');
     expect([ids(short).length, short.json().data.haMais]).toEqual([1, true]);
-    await asRole('viewer', null, async () => { expect((await viewer('', token)).json().data).toEqual({ itens: [], haMais: false }); }, [beto, 'sales']);
+    await asRole('viewer', null, async () => { expect((await viewer('', token)).json().data).toEqual({ itens: [], haMais: false, proxima: null }); }, [beto, 'sales']);
     expect((await viewer('', main.token)).statusCode).toBe(401);
-    for (const wrong of ['?situacao=tudo', '?limit=0', '?limit=51', '?outro=1']) expect((await viewer(wrong)).statusCode, wrong).toBe(400);
+    for (const wrong of ['?situacao=tudo', '?limit=0', '?limit=51', '?outro=1', '?depois=x', `?depois=1~2027-99-01T00:00:00.000000Z~${randomUUID()}`]) expect((await viewer(wrong)).statusCode, wrong).toBe(400);
 
     expect((await resolve(one.pedido, true)).statusCode).toBe(200);
     expect(ids(await viewer(''))).toEqual([two.pedido]);
@@ -1208,7 +1242,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     await asRole('viewer', null, async () => { expect([(await viewer(`/${one.pedido}`, token)).statusCode, ids(await viewer('?situacao=historico', token))]).toEqual([404, []]); }, [beto, 'sales']);
     // A conexão não recebe nada do que é só da tela.
     const mine = await using(ENVIAR).status(principal(), two.pedido);
-    for (const field of ['conexao', 'quando', 'conferir', 'naoAconteceuApos', 'conferencia']) expect(mine).not.toHaveProperty(field);
+    for (const field of ['conexao', 'quando', 'conferir', 'naoAconteceuApos', 'efeitoGravadoEm', 'conferencia']) expect(mine).not.toHaveProperty(field);
   });
 
   it('K4F-N3: ponto com comentário na frente do comando é o mesmo ponto; vários comandos juntos nem rodam', async () => {
@@ -1222,5 +1256,338 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     // Desfeito e sem mexer em mais nada: grava normalmente.
     const guard = new RecordGuard(A, []);
     expect(await underGuard(guard, (tx) => mark(tx, ['/* c */ savepoint a', newParty(), '/* c */ rollback to a', newParty()]))).toBe('gravou');
+  });
+
+  /* ------------------------------------------------------------------------------------------------ F7-FIX-K4G */
+
+  /** Quantas marcas de efeito a trilha do pedido tem: nenhuma ou uma. */
+  const effects = async (pedido: string) => (await rows("SELECT 1 FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.effect'", pedido)).length;
+  const situationIn = async (pedido: string) => (await rows('SELECT status FROM public.agent_tool_operations WHERE id::text = $1', pedido))[0].status;
+  /** Um título a receber: a rota grava tudo numa transação só, e cada vez cria mais um. */
+  const titleCard = (more: object = {}) => ({
+    key: 'financeiro.prova_titulo', title: 'Criar conta a receber', description: 'Prova.', route: 'POST /api/finance/documents', keywords: [], foreignText: false, directory: false, since: 1, version: 1, groups: ['financeiro'], area: 'financeiro',
+    risk: 'alto', retry: { kind: 'chave', field: 'idempotencyKey' }, writesOnce: true, createsOnly: 'o título ainda não existe', preview: { kind: 'entrada' }, countItems: () => 1, resultItems: () => 1, maxItems: 1,
+    input: { body: z.strictObject({ idempotencyKey: z.string(), direction: z.literal('receber'), partyId: z.uuid(), description: z.string(), competenceDate: z.string(), expectedBankAccountId: z.uuid(), allocations: z.array(z.strictObject({ categoryId: z.uuid(), amountCents: z.number().int() })), installments: z.array(z.strictObject({ dueDate: z.string(), amountCents: z.number().int() })) }) },
+    fields: { idempotencyKey: 'servidor', direction: { label: 'Tipo', as: 'texto' }, partyId: { label: 'Cliente', as: 'registro', table: 'parties' }, description: { label: 'Descrição', as: 'texto' }, competenceDate: { label: 'Competência', as: 'data' }, expectedBankAccountId: { label: 'Conta', as: 'registro', table: 'fin_bank_accounts' },
+      'allocations[].categoryId': { label: 'Categoria', as: 'registro', table: 'fin_categories' }, 'allocations[].amountCents': { label: 'Valor', as: 'centavos', outsideAmount: 'soma das parcelas' }, 'installments[].dueDate': { label: 'Vencimento', as: 'data' }, 'installments[].amountCents': { label: 'Parcela', as: 'centavos' } },
+    amountCents: (input: Json) => input.body.installments[0].amountCents, describe: (input: Json) => ({ summary: `Criar ${input.body.description}.`, amountCents: input.body.installments[0].amountCents, effects: ['Entra em Contas a receber.'], reversible: true }), ...more,
+  }) as unknown as FunctionCard;
+  const ON_SCREEN = { risk: 'tela', exception: 'dinheiro' };
+  const titleInput = (description: string) => ({ body: { direction: 'receber', partyId: customer, description, competenceDate: '2026-12-01', expectedBankAccountId: account, allocations: [{ categoryId: defaultCategoryId(A, 'vendas_produtos'), amountCents: 5_000 }], installments: [{ dueDate: '2027-12-20', amountCents: 5_000 }] } });
+  const titles = async (description: string) => Number((await rows('SELECT count(*) AS n FROM public.fin_documents WHERE company_id = $1 AND description = $2', A.companyId, description))[0].n);
+  const titleName = () => `Título ${randomUUID().slice(0, 8)} SINTETICO`;
+  const serving = (card: FunctionCard) => {
+    const service = new ConnectionOperations(app, { cardOf: () => card, keyedRoutes: { ...COM_CHAVE, 'POST /api/finance/documents': 'idempotencyKey' } });
+    onPersonScreen(card, service);
+    vi.spyOn(app.connectionOperations, 'touch').mockImplementation((...args) => service.touch(...args));
+    return service;
+  };
+  const gate = () => { let open = () => undefined as void; const opened = new Promise<void>((done) => { open = done; }); holds.push(() => { open(); }); return { open: () => open(), opened }; };
+  /** A ação já está em andamento e a rota espera; `wake` a deixa seguir. */
+  const asleep = (service: ConnectionOperations) => { const [arrived, wake] = [gate(), gate()]; betweenCheckAndRoute(async () => { arrived.open(); await wake.opened; }, service); return { arrived: arrived.opened, wake: wake.open }; };
+  /** A transação da ação que grava o título para no comando `point`, com tudo gravado e aberto. */
+  const heldAt = (point: RegExp) => {
+    const [arrived, free] = [gate(), gate()];
+    const real = Client.prototype.query as (...args: unknown[]) => Promise<unknown>;
+    const owner = new Set<Client>(); let done = false;
+    const spy = vi.spyOn(Client.prototype, 'query').mockImplementation((function held(this: Client, ...args: unknown[]) {
+      const text = String((args[0] as { text?: string })?.text ?? args[0]).trim();
+      if (owner.size === 0 && /insert into (?:public\.|"public"\.)?"?fin_documents"?/iu.test(text)) owner.add(this);
+      if (point.test(text) && owner.has(this) && !done) { done = true; arrived.open(); return free.opened.then(() => real.apply(this, args)); }
+      return real.apply(this, args);
+    }) as never);
+    return { arrived: arrived.opened, release: () => { free.open(); }, end: () => { spy.mockRestore(); } };
+  };
+  const lostResult = (service: ConnectionOperations) => vi.spyOn((service as unknown as { repository: Json }).repository, 'finish').mockRejectedValue(new Error('o processo caiu SINTETICO'));
+
+  it('K4G R-F7-87: toque: respondido "não aconteceu" antes da conferência final, a gravação da ação é desfeita inteira', async () => {
+    const [name, card] = [titleName(), titleCard(ON_SCREEN)];
+    const service = serving(card);
+    const view = await prepare(card, titleInput(name), service);
+    const held = heldAt(/^set constraints all immediate/iu);
+    const first = touch(view);
+    await held.arrived;
+    await age(view, 1);
+    expect((await resolve(view.pedido, false)).statusCode).toBe(200);
+    expect((await touch(await prepare(card, titleInput(name), service))).json().data).toMatchObject({ situacao: 'concluida' });
+    held.release();
+    const late = (await first).json();
+    held.end();
+    expect(late.data, JSON.stringify(late)).toMatchObject({ situacao: 'falhou' });
+    expect([await titles(name), await situationIn(view.pedido), await effects(view.pedido)]).toEqual([1, 'failed', 0]);
+  });
+
+  it('K4G R-F7-87: toque: depois da conferência final, a resposta espera a gravação e é recusada', async () => {
+    const [name, card] = [titleName(), titleCard(ON_SCREEN)];
+    const service = serving(card);
+    const view = await prepare(card, titleInput(name), service);
+    betweenCheckAndRoute(() => age(view, 1), service);
+    const held = heldAt(/^commit$/iu);
+    const first = touch(view);
+    await held.arrived;
+    const answer = resolve(view.pedido, false);
+    expect(await Promise.race([answer.then(({ statusCode }) => statusCode), new Promise((done) => { setTimeout(() => { done('esperando'); }, 1_000); })])).toBe('esperando');
+    // Mais do que a pessoa espera: a tela diz para tentar de novo, e nada muda.
+    const busy = await answer;
+    expect([busy.statusCode, busy.json().error.code], busy.body).toEqual([409, 'OPERATION_STILL_RUNNING']);
+    // Quem só abre o pedido não espera a gravação, nem recebe erro.
+    const opened = await viewer(`/${view.pedido}`);
+    expect([opened.statusCode, opened.json().data?.efeitoGravadoEm], opened.body).toEqual([200, null]);
+    const second = resolve(view.pedido, false);
+    await new Promise((done) => { setTimeout(done, 900); });
+    held.release();
+    expect((await first).json().data).toMatchObject({ situacao: 'concluida' });
+    held.end();
+    expect((await second).statusCode).toBe(409);
+    expect([await titles(name), await situationIn(view.pedido), await effects(view.pedido), await trail(view.pedido)]).toEqual([1, 'completed', 1, []]);
+  });
+
+  it('K4G R-F7-87: conexão: a ação parada acorda depois da resposta e não grava; o limite dela volta', async () => {
+    const [name, card] = [titleName(), titleCard()];
+    const service = serving(card);
+    const view = await prepare(card, titleInput(name), service);
+    const { arrived, wake } = asleep(service);
+    const first = settled(confirm(view, service));
+    await arrived;
+    await age(view, 1);
+    expect((await resolve(view.pedido, false)).statusCode).toBe(200);
+    const other = await prepare(card, titleInput(name), service);
+    expect(await confirm(other, service)).toMatchObject({ situacao: 'concluida' });
+    wake();
+    expect(await first).toMatchObject({ situacao: 'falhou' });
+    expect(await titles(name)).toBe(1);
+    expect([await spent(view), await spent(other)]).toEqual([[{ cents: '5000', status: 'devolvida' }], [{ cents: '5000', status: 'concluida' }]]);
+  });
+
+  it('K4G: a consulta do resultado só diz que nada foi feito quando a ação não pode mais terminar', async () => {
+    const [name, card] = [titleName(), titleCard({ outcome: { route: 'GET /api/finance/bank-accounts', judge: (_answer: Json, { touched }: Json) => (touched.length > 0 ? 'aconteceu' : 'nao_aconteceu') } })];
+    const service = serving(card);
+    const view = await prepare(card, titleInput(name), service);
+    const { arrived, wake } = asleep(service);
+    const first = settled(confirm(view, service));
+    await arrived;
+    const early = await service.status(principal(), view.pedido);
+    expect(early.situacao).not.toBe('falhou');
+    expect(early.mensagem).not.toMatch(/nada foi feito|não foi feito/iu);
+    await age(view, 1);
+    expect(await service.status(principal(), view.pedido)).toMatchObject({ situacao: 'falhou' });
+    wake();
+    expect(await first).toMatchObject({ situacao: 'falhou' });
+    expect([await titles(name), await effects(view.pedido)]).toEqual([0, 0]);
+  });
+
+  it('K4G: com a gravação na trilha, "não aconteceu" é recusado mesmo depois do prazo; "aconteceu" encerra', async () => {
+    const [name, card] = [titleName(), titleCard(ON_SCREEN)];
+    const service = serving(card);
+    const view = await prepare(card, titleInput(name), service);
+    const crash = lostResult(service);
+    await touch(view);
+    crash.mockRestore();
+    await age(view, 1);
+    expect((await viewer(`/${view.pedido}`)).json().data).toMatchObject({ situacao: 'incerto', naoAconteceuApos: null, efeitoGravadoEm: expect.any(String) });
+    const refused = await resolve(view.pedido, false);
+    expect([refused.statusCode, refused.json().error.code], refused.body).toEqual([409, 'OPERATION_EFFECT_RECORDED']);
+    expect((await prepare(card, titleInput(name), service)).resumo).toContain('ficou sem resposta, e não se sabe se aconteceu');
+    expect((await resolve(view.pedido, true)).json().data).toMatchObject({ situacao: 'concluida' });
+    expect([await titles(name), await effects(view.pedido)]).toEqual([1, 1]);
+  });
+
+  it('K4G: baixa em parte: a parada não grava depois do igual, e a que gravou sem resultado não é liberada', async () => {
+    const service = serving(BAIXAR);
+    const part = (id: string) => settle(id, { principalCents: 1_000, fineCents: 0, interestCents: 0, discountCents: 0 });
+    const settlements = async (id: string) => (await rows('SELECT 1 FROM public.fin_settlements WHERE installment_id::text = $1', id)).length;
+    const [one, two] = [await installment(10_000), await installment(10_000)];
+    const view = await prepare(BAIXAR, part(one), service);
+    const { arrived, wake } = asleep(service);
+    const first = settled(confirm(view, service));
+    await arrived;
+    await age(view, 1);
+    expect((await resolve(view.pedido, false)).statusCode).toBe(200);
+    expect(await confirm(await prepare(BAIXAR, part(one), service), service)).toMatchObject({ situacao: 'concluida' });
+    wake();
+    expect(await first).toMatchObject({ situacao: 'falhou' });
+    const lost = await prepare(BAIXAR, part(two), service);
+    const crash = lostResult(service);
+    await settled(confirm(lost, service));
+    crash.mockRestore();
+    await reservation(lost, "status = 'reservada', settled_at = NULL, created_at = clock_timestamp() - interval '11 minutes'");
+    await age(lost, 1);
+    expect((await resolve(lost.pedido, false)).statusCode).not.toBe(200);
+    expect([await settlements(one), await settlements(two)]).toEqual([1, 1]);
+  });
+
+  it('K4G R-F7-87: toda gravação sob a trava passa pela conferência: o pedido decide, e a marca é uma só', async () => {
+    const write = async (tx: Json) => tx.execute(newParty());
+    for (const [status, result, marks] of [['running', 'gravou', 1], ['uncertain', 'gravou', 1], ['completed', 'gravou', 1], ['failed', 'OPERATION_STOPPED', 0], ['cancelled', 'OPERATION_STOPPED', 0]] as const) {
+      const [id, guard] = [await operationIn(status), new RecordGuard(A, [])];
+      expect([await underGuard(guard, write, id), await effects(id), guard.wrote], status).toEqual([result, marks, marks === 1]);
+    }
+    // Pedido que não existe, de outra empresa ou nenhum: não grava.
+    for (const id of [randomUUID(), null]) { const guard = new RecordGuard(A, []); expect([await underGuard(guard, write, id), guard.wrote], String(id)).not.toContain('gravou'); }
+    // Consulta não trava nem marca.
+    const reading = await operationIn('failed');
+    expect(await underGuard(new RecordGuard(A, []), async (tx) => tx.execute(sqlTag`SELECT 1`), reading)).toBe('gravou');
+    // Duas transações da mesma ação: uma marca.
+    const [twice, guard] = [await operationIn('running'), new RecordGuard(A, [], { untilWrite: true })];
+    expect([await underGuard(guard, write, twice), await underGuard(guard, write, twice), await effects(twice)]).toEqual(['gravou', 'gravou', 1]);
+    // A primeira parte já valeu: a seguinte é registrada mesmo com o pedido respondido. Desfazer esconderia o que houve.
+    await rows("UPDATE public.agent_tool_operations SET status = 'failed', completed_at = clock_timestamp(), error_code = 'SINTETICO' WHERE id::text = $1", twice);
+    expect(await underGuard(guard, write, twice)).toBe('gravou');
+    // Transação de retrato único que encontra o pedido mudado: não grava.
+    const [old, strict] = [await operationIn('running'), new RecordGuard(A, [])];
+    const repeatable = async (tx: Json) => { await tx.execute(sqlTag`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`); await write(tx); await rows("UPDATE public.agent_tool_operations SET status = 'failed', completed_at = clock_timestamp(), error_code = 'SINTETICO' WHERE id::text = $1", old); };
+    expect(await underGuard(strict, repeatable, old)).not.toBe('gravou');
+    expect([strict.wrote, await effects(old)]).toEqual([false, 0]);
+  });
+
+  it('K4G: a marca é única no banco, e a aplicação não a apaga nem muda', async () => {
+    const [id, guard] = [await operationIn('running'), new RecordGuard(A, [])];
+    await underGuard(guard, async (tx) => tx.execute(newParty()), id);
+    await expect(rows(`INSERT INTO public.agent_tool_audit_events (id, tenant_id, company_id, operation_id, agent_id, actor_id, request_id, action, outcome, occurred_at)
+      SELECT gen_random_uuid(), tenant_id, company_id, operation_id, agent_id, actor_id, request_id, action, outcome, occurred_at FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.effect'`, id)).rejects.toMatchObject({ code: '23505' });
+    for (const change of [sqlTag`DELETE FROM public.agent_tool_audit_events WHERE operation_id = ${id}::uuid`, sqlTag`UPDATE public.agent_tool_audit_events SET action = 'x' WHERE operation_id = ${id}::uuid`]) await expect(database.withTenantScope(A, (tx) => tx.execute(change))).rejects.toMatchObject({ cause: { code: '42501' } });
+  });
+
+  it('K4G: quem só alcança os próprios registros não vê nem resolve o pedido esvaziado de outra pessoa; quem alcança todos, sim', async () => {
+    onPersonScreen(ENVIAR);
+    const { view } = await lostMail();
+    await age(view, 400);
+    await rows('SELECT dz23_private.connection_operations_purge($1, $2, 5000) AS n', A.tenantId, A.companyId);
+    const token = await openSession(beto);
+    const profile = async (ownOnly: boolean): Promise<string> => {
+      const made = await screen('POST', '/api/access/profiles', { name: `Vendas ${randomUUID().slice(0, 6)} SINTETICO`, grants: [{ resource: 'sales', actions: ['view', 'create', 'edit'], ownOnly }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+      expect(made.statusCode, made.body).toBeLessThan(300);
+      return /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/u.exec(JSON.stringify(made.json().data.id ?? made.json().data))![0];
+    };
+    const listed = async () => (await viewer('?limit=50', token)).json().data.itens.map(({ pedido }: Json) => pedido);
+    await asRole('viewer', await profile(true), async () => {
+      expect([(await viewer(`/${view.pedido}`, token)).statusCode, (await resolve(view.pedido, true, undefined, token)).statusCode]).toEqual([404, 404]);
+      expect(await listed()).not.toContain(view.pedido);
+    }, [beto, 'sales']);
+    expect(await trail(view.pedido)).toEqual([]);
+    await asRole('viewer', await profile(false), async () => {
+      expect((await viewer(`/${view.pedido}`, token)).json().data).toMatchObject({ situacao: 'incerto', resumo: 'O conteúdo deste pedido já passou do prazo de guarda.' });
+      expect((await resolve(view.pedido, true, undefined, token)).statusCode).toBe(200);
+    }, [beto, 'sales']);
+  });
+
+  it('K4G: o motivo chega à IA sem documento, telefone, e-mail nem conta; a pessoa lê o que escreveu', async () => {
+    const service = serving(ENVIAR);
+    const { view } = await lostMail();
+    await age(view, 1);
+    const reason = 'Falei com o cliente, CPF 529.982.247-25, fone (11) 98888-7777 ou 98888-7777, e-mail cliente@exemplo.test, e ele não recebeu';
+    expect((await resolve(view.pedido, false, reason)).json().data.mensagem).toContain('529.982.247-25');
+    expect((await viewer(`/${view.pedido}`)).json().data.mensagem).toContain('cliente@exemplo.test');
+    const { mensagem } = await service.status(principal(), view.pedido);
+    expect(mensagem).toMatch(/Falei com o cliente.*ele não recebeu/u);
+    for (const secret of ['529', '982.247', '8888', '7777', 'cliente@exemplo.test']) expect(mensagem).not.toContain(secret);
+  });
+
+  it('K4G: a lista continua até o fim, sem pular nem repetir; o pedido com duas respostas na trilha aparece uma vez', async () => {
+    onPersonScreen(ENVIAR);
+    const made: string[] = [];
+    for (let turn = 0; turn < 3; turn += 1) made.push((await lostMail()).view.pedido);
+    const walk = async (which: string): Promise<string[]> => {
+      const seen: string[] = [];
+      let next: string | null = null;
+      for (let page = 0; page < 200; page += 1) {
+        const { itens, haMais, proxima }: Json = (await viewer(`?situacao=${which}&limit=1${next ? `&depois=${encodeURIComponent(next)}` : ''}`)).json().data;
+        seen.push(...itens.map(({ pedido }: Json) => pedido));
+        expect(haMais).toBe(proxima !== null);
+        if (!proxima) return seen;
+        next = proxima;
+      }
+      throw new Error('a lista não acaba');
+    };
+    const doubts = await walk('duvida');
+    expect(doubts).toEqual(expect.arrayContaining(made));
+    expect(new Set(doubts).size).toBe(doubts.length);
+    for (const pedido of made) expect((await resolve(pedido, true)).statusCode).toBe(200);
+    await rows(`INSERT INTO public.agent_tool_audit_events (id, tenant_id, company_id, operation_id, agent_id, actor_id, request_id, action, outcome, occurred_at)
+      SELECT gen_random_uuid(), tenant_id, company_id, operation_id, agent_id, actor_id, 'outra-SINTETICO', action, outcome, occurred_at + interval '1 millisecond' FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.resolve_done'`, made[0]);
+    const history = await walk('historico');
+    expect(history).toEqual(expect.arrayContaining(made));
+    expect(new Set(history).size).toBe(history.length);
+  });
+
+  it('K4G: o que sai pela fila não sai direto, e o que tem chave só sai depois de registrado aqui', async () => {
+    const problems: string[] = [];
+    const guardFor = (outside: 'fila' | 'chave') => new RecordGuard(A, [], { untilWrite: true, sendsOut: true, outside, onProblem: (problem, detail) => { problems.push(`${problem}:${detail}`); } });
+    for (const outside of ['fila', 'chave'] as const) await expect(guardFor(outside).leaving('prova'), outside).rejects.toMatchObject({ code: 'OPERATION_CARD_INVALID' });
+    expect(problems).toEqual(Array(2).fill('terceiro:prova, antes de ficar registrado no DZ23'));
+    for (const [outside, left] of [['chave', true], ['fila', false]] as const) {
+      const guard = guardFor(outside);
+      expect(await underGuard(guard, async (tx) => tx.execute(newParty()))).toBe('gravou');
+      if (left) await guard.leaving('prova'); else await expect(guard.leaving('prova')).rejects.toThrow();
+      expect(guard.out !== undefined, outside).toBe(left);
+    }
+  });
+
+  it('K4H C1: a saída trava o pedido e conta o prazo dali; respondido por outra pessoa, ou sem pedido, não sai', async () => {
+    const repository = (app.connectionOperations as unknown as { repository: { leave: (scope: object, id: string) => Promise<boolean>; screenFacts: (scope: object, ids: string[]) => Promise<Map<string, Json>>; find: (scope: object, id: string) => Promise<Json> } }).repository;
+    const left = (id: string) => rows("SELECT occurred_at FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.leaving'", id);
+    for (const [status, goes] of [['running', true], ['uncertain', true], ['completed', false], ['failed', false]] as const) {
+      const id = await operationIn(status);
+      expect([await repository.leave(A, id), (await left(id)).length], status).toEqual([goes, goes ? 1 : 0]);
+    }
+    expect([await repository.leave(A, randomUUID()), await repository.leave(B, await operationIn('running'))]).toEqual([false, false]);
+    // Começou ontem e saiu agora: ainda está em andamento, e ninguém pode dizer que não aconteceu.
+    const id = await operationIn('running');
+    await age({ pedido: id }, 1);
+    expect((await repository.find(A, id)).abandoned).toBe(true);
+    expect(await repository.leave(A, id)).toBe(true);
+    expect((await repository.find(A, id)).abandoned).toBe(false);
+    const until = (await repository.screenFacts(A, [id])).get(id).runningUntil as Date;
+    expect(Math.round((until.getTime() - new Date((await left(id))[0].occurred_at).getTime()) / 1_000)).toBe(600);
+    expect((await resolve(id, false)).json().error?.code).toBe('OPERATION_NOT_IN_DOUBT');
+    // Quem está respondendo segura o pedido: a ação espera, e sai só se ele continuar dela.
+    const [other, holder] = [await operationIn('running'), new Client({ connectionString: process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL })];
+    await holder.connect();
+    try {
+      await holder.query('begin');
+      await holder.query("select set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [A.tenantId, A.companyId]);
+      await holder.query('select 1 from public.agent_tool_operations where id::text = $1 for update', [other]);
+      await expect(repository.leave(A, other)).rejects.toThrow();
+      expect(await left(other)).toEqual([]);
+    } finally { await holder.query('rollback'); await holder.end(); }
+  });
+
+  it('K4H C1: a primeira gravação valeu, o pedido foi encerrado, e a ação antiga acorda: não sai do DZ23', async () => {
+    const id = await operationIn('running');
+    const { repository } = app.connectionOperations as unknown as { repository: { leave: (scope: object, id: string) => Promise<boolean> } };
+    const guard = new RecordGuard(A, [], { untilWrite: true, sendsOut: true, outside: 'chave', claim: () => repository.leave(A, id) });
+    expect(await underGuard(guard, async (tx) => tx.execute(newParty()), id)).toBe('gravou');
+    await rows("UPDATE public.agent_tool_operations SET status = 'failed', completed_at = clock_timestamp(), error_code = 'SINTETICO' WHERE id::text = $1", id);
+    await expect(guard.leaving('nota fiscal')).rejects.toMatchObject({ code: 'OPERATION_STOPPED' });
+    expect([guard.out, guardedStatus(guard, 200)?.status]).toEqual([undefined, 500]);
+    expect(await underGuard(guard, async (tx) => tx.execute(newParty()), id)).toBe('OPERATION_STOPPED');
+  });
+
+  it('K4G: ponto com fim de linha antigo, ou com cifrão no meio do nome, também é lido como o Postgres lê', async () => {
+    const stranger = await party('Leitura SINTETICO');
+    for (const [name, steps] of Object.entries({
+      retorno: ['savepoint a', newParty(), '-- c\rrollback to a', setNotes(stranger)], acento: ['savepoint "x"', 'savepoint É', newParty(), 'savepoint é', 'rollback to É', setNotes(stranger)], cifrao: ['savepoint a', newParty(), 'select 1 as a$b$; rollback to a; select 2 as c$b$', setNotes(stranger)],
+    })) {
+      const guard = new RecordGuard(A, []);
+      expect(await underGuard(guard, async (tx) => { for (const step of steps) await tx.execute(typeof step === 'string' ? sqlTag.raw(step) : step); }), name).not.toBe('gravou');
+      expect([await notes(stranger), guard.wrote], name).toEqual([null, false]);
+    }
+  });
+
+  it('K4G: o leitor de comandos de transação contra o Postgres de verdade: nenhum texto passa por outra coisa', async () => {
+    const client = new Client({ connectionString: process.env.TENANT_DATABASE_INTEGRATION_URL });
+    await client.connect();
+    const wrong: Json[] = [];
+    try {
+      for (const text of ['savepoint a', 'SAVEPOINT "a"', 'SavePoint A', '-- c\nsavepoint a', '-- c\rsavepoint a', '-- c\r\nsavepoint a', "select 'savepoint a'", "select 'x''; savepoint a'", "select E'\\'; savepoint a --'", 'select $$; savepoint a$$', 'select $t$ $$ ; savepoint a $t$', 'select $é$ ; savepoint a $é$', 'select 1 as a$b$; savepoint a; select 2 as c$b$', 'select 1 as "x;savepoint a"', '/* /* */ savepoint a */ select 1', '/*/**/*/savepoint a', 'select 1;savepoint a', ';savepoint a', 'savepoint a;', 'savepoint\ta', 'savepoint/**/a', 'savepoint\fa', 'savepoint\u00a0a', 'select 1 as commit', "select N'savepoint'", "select U&'\\0041'; savepoint a", "select b'1'; savepoint a", "select 'a'\n'; savepoint a'", "select e'a'\n'\\'; savepoint a --'", 'select 1 as é$b$; savepoint a; select 2 as c$b$', 'select 1 -- x\r; savepoint a']) {
+        await client.query('begin');
+        const inDatabase = await client.query(text).then(() => client.query('rollback to a').then(() => 'ponto', () => 'nada'), () => 'erro');
+        await client.query('rollback');
+        const command = transactionCommand(text) as Json;
+        const read = !command ? 'nada' : command.kind === 'desconhecido' ? 'recusado' : command.kind === 'savepoint' && command.name === 'a' ? 'ponto' : command.kind;
+        if (inDatabase !== read && read !== 'recusado' && inDatabase !== 'erro') wrong.push({ text, inDatabase, read });
+      }
+    } finally { await client.end(); }
+    expect(wrong).toEqual([]);
   });
 });

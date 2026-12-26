@@ -11,6 +11,8 @@ import { sql } from 'drizzle-orm';
 
 import { canonicalJson, sha256 } from '../agent-executions/action-preview.js';
 import { integerOf, rowsOf } from '../connection-permissions/connection-permissions.repository.js';
+import { withoutAuditOrigin } from '../audit-trail/audit-origin.js';
+import { EFFECT_EVENT, LEAVING_EVENT, LOCK_TIMEOUT_MS, isBusy } from '../database/record-guard.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -33,7 +35,7 @@ export interface OperationPreview {
   recipients: string[];
 }
 
-export interface OperationOutput { status: number | null; data: unknown; foreignText: boolean; notice: string | null; /** O motivo da recusa, como a tela diz. */ message: string | null }
+export interface OperationOutput { status: number | null; data: unknown; foreignText: boolean; notice: string | null; /** O motivo da recusa, como a tela diz. */ message: string | null; /** Uma pessoa escreveu `message`: a conexão a lê sem dado pessoal. */ byPerson?: true }
 
 export interface ConnectionOperation extends ConnectionScope {
   id: string;
@@ -83,21 +85,41 @@ export interface ScreenFacts {
   startedAt: Date | null;
   /** Até quando a ação ainda pode estar rodando. `null` = não pode mais. */
   runningUntil: Date | null;
+  /** Quando a primeira gravação da ação valeu, pela marca na trilha do pedido. `null` = nenhuma. */
+  effectAt: Date | null;
   /** Quem conferiu por fora e respondeu. */
   answered: { at: Date; by: string; happened: boolean } | null;
 }
-export const NO_FACTS: ScreenFacts = { startedAt: null, runningUntil: null, answered: null };
+export const NO_FACTS: ScreenFacts = { startedAt: null, runningUntil: null, effectAt: null, answered: null };
+/** O que uma resposta conseguiu: `gravada`; `sem_duvida`: já havia resultado; `efeito`: a ação já gravou; `ocupado`: ela está gravando agora; data: pode rodar até ali. */
+export type Answered = 'gravada' | 'sem_duvida' | 'efeito' | 'ocupado' | Date;
+/** O ponto da lista onde a página parou: o último pedido examinado. */
+export interface ListCursor { mine: boolean; at: string; id: string }
 /** Os pedidos que uma pessoa pode resolver, ou os que alguém já resolveu. */
 export type OperationList = 'duvida' | 'historico';
 /** O histórico vai até aqui: depois, o motivo escrito é apagado. */
 const HISTORY_DAYS = 90;
+/** Escrito no comando, e não como parâmetro: o índice só vale para este valor. */
+const EFFECT = sql.raw(`'${EFFECT_EVENT}'`);
 const ANSWERS = sql`('connection.operation.resolve_done', 'connection.operation.resolve_not_done')`;
 
 export type NewOperation = Pick<ConnectionOperation, 'tenantId' | 'companyId' | 'id' | 'connectionId' | 'functionKey' | 'requestedBy' | 'requestId' | 'idempotencyKey' | 'payloadHash' | 'input' | 'previewHash' | 'preview' | 'fingerprint' | 'touchReason'>;
 export type OperationEvent = { action: string; outcome: 'success' | 'rejected' | 'failed'; actorId: string; requestId: string; errorCode?: string | undefined };
 
+/** Quanto a resposta de uma pessoa espera pela ação que está gravando. */
+const ANSWER_WAIT_MS = 3_000;
+/** Quanto quem só consulta espera por ela: o pedido continua como está, e a próxima consulta confere. */
+const LOOK_WAIT_MS = 500;
+
+const waitAtMost = (ms: number): SQL => sql`SELECT pg_catalog.set_config('lock_timeout', ${String(ms)}, true)`;
 /** Muito além do tempo de uma rota (30 s). O mesmo prazo do limite (`usage.ts`). */
 const ABANDONED_MINUTES = 10;
+const RUNNING_FOR = sql`pg_catalog.make_interval(mins => ${ABANDONED_MINUTES})`;
+/** A última saída do DZ23 que ainda conta no prazo: o que é mais velho do que ele não muda nada, e a trilha é procurada só nesses minutos. */
+const lastLeft = (operation: 'o' | 'agent_tool_operations'): SQL => sql`(SELECT pg_catalog.max(gone.occurred_at) FROM public.agent_tool_audit_events AS gone WHERE gone.tenant_id = ${sql.raw(operation)}.tenant_id AND gone.company_id = ${sql.raw(operation)}.company_id
+  AND gone.operation_id = ${sql.raw(operation)}.id AND gone.action = ${LEAVING_EVENT} AND gone.occurred_at > pg_catalog.clock_timestamp() - ${RUNNING_FOR})`;
+/** Quem rodava caiu, ou parou: nem começou nem falou com alguém de fora nos últimos minutos. */
+const isAbandoned = (operation: 'o' | 'agent_tool_operations'): SQL => sql`(${sql.raw(operation)}.started_at < pg_catalog.clock_timestamp() - ${RUNNING_FOR} AND ${lastLeft(operation)} IS NULL)`;
 /** Pedidos esperando confirmação, por conexão. Uma pessoa não confere mais do que isto em 10 minutos. */
 export const MAX_PENDING = 50;
 /** Quantos pedidos guardados da função são comparados: os de conteúdo idêntico, depois os sem resultado certo, depois os concluídos mais novos. Se só os sem resultado já enchem a conta, o novo é tratado como parecido. */
@@ -163,38 +185,67 @@ export class ConnectionOperationRepository {
     });
   }
 
-  /** `false` = outra chamada já tinha dito o resultado. */
-  finish(operation: ConnectionOperation, from: 'running' | 'uncertain', to: 'completed' | 'failed' | 'uncertain', output: OperationOutput, event: OperationEvent): Promise<boolean> {
+  /** `false` = outra chamada já tinha dito o resultado. `looking`: quem chama só consulta, e não espera a ação que está gravando agora (F7-FIX-K4G). */
+  async finish(operation: ConnectionOperation, from: 'running' | 'uncertain', to: 'completed' | 'failed' | 'uncertain', output: OperationOutput, event: OperationEvent, { looking = false } = {}): Promise<boolean> {
     const text = canonicalJson(output);
     const envelope = JSON.stringify(this.crypto.encrypt(text, this.context(operation)));
-    return this.inScope(operation, async (tx) => {
+    const saved = this.inScope(operation, async (tx) => {
+      if (looking) await tx.execute(waitAtMost(LOOK_WAIT_MS));
       const done = to === 'uncertain' ? sql`` : sql`, completed_at = pg_catalog.clock_timestamp()`;
       if (!await this.move(tx, operation, from, to, sql`, output_hash = ${sha256(text)}, output_envelope = ${envelope}::jsonb, error_code = ${event.errorCode ?? null}${done}`)) return false;
       await this.record(tx, operation, event);
       return true;
     });
+    return looking ? saved.catch((error: unknown) => { if (isBusy(error)) return false; throw error; }) : saved;
   }
 
   /**
-   * F7-FIX-K4F: a pessoa diz o que houve. `true` = gravado. Data = ainda pode estar rodando até ali, e "não aconteceu" não vale: um pedido igual seria
-   * liberado com o primeiro no meio do caminho. O pedido e a reserva dele ficam travados até o fim, então a conta e a gravação são uma coisa só.
+   * K4H: a ação vai falar com alguém de fora. O pedido é travado e tem de ser dela; a hora fica na trilha, e o prazo dela conta dali. Transação própria, fora
+   * da trava dos registros: vale mesmo que a rota não grave mais nada.
    */
-  resolve(operation: ConnectionOperation, happened: boolean, output: OperationOutput, event: OperationEvent): Promise<boolean | Date> {
-    const text = canonicalJson(output);
-    const envelope = JSON.stringify(this.crypto.encrypt(text, this.context(operation)));
-    return this.inScope(operation, async (tx) => {
-      const [locked] = await rowsOf(tx, sql`SELECT status FROM public.agent_tool_operations WHERE ${this.at(operation)} FOR UPDATE`);
-      if (locked?.status !== 'running' && locked?.status !== 'uncertain') return false;
-      await tx.execute(sql`SELECT 1 FROM public.connection_daily_usage WHERE tenant_id = ${operation.tenantId} AND company_id = ${operation.companyId} AND operation_id = ${operation.id}::uuid FOR UPDATE`);
-      if (!happened) {
-        const until = (await this.factsIn(tx, operation, [operation.id])).get(operation.id)?.runningUntil;
-        if (until) return until;
-      }
-      const moved = await this.move(tx, operation, locked.status, happened ? 'completed' : 'failed',
-        sql`, output_hash = ${sha256(text)}, output_envelope = ${envelope}::jsonb, error_code = ${event.errorCode ?? null}, completed_at = pg_catalog.clock_timestamp()`);
-      if (moved) await this.record(tx, operation, event);
-      return moved;
-    });
+  leave(scope: ConnectionScope, id: string): Promise<boolean> {
+    return withoutAuditOrigin(() => this.inScope(scope, async (tx) => {
+      await tx.execute(waitAtMost(LOCK_TIMEOUT_MS));
+      return (await rowsOf(tx, sql`WITH mine AS MATERIALIZED (SELECT o.tenant_id, o.company_id, o.id, o.agent_id, COALESCE(o.approved_by, o.requested_by) AS actor_id, o.request_id, o.status FROM public.agent_tool_operations AS o
+          WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.id = ${id}::uuid AND o.connection_id IS NOT NULL FOR NO KEY UPDATE)
+        INSERT INTO public.agent_tool_audit_events (id, tenant_id, company_id, operation_id, agent_id, actor_id, request_id, action, outcome, occurred_at)
+        SELECT pg_catalog.gen_random_uuid(), mine.tenant_id, mine.company_id, mine.id, mine.agent_id, mine.actor_id, mine.request_id, ${LEAVING_EVENT}, 'success', pg_catalog.clock_timestamp()
+          FROM mine WHERE mine.status IN ('running', 'uncertain') RETURNING id`)).length === 1;
+    }));
+  }
+
+  /**
+   * F7-FIX-K4F e K4G: a dúvida termina pela resposta de uma pessoa, ou pela consulta que leu "não". "Não aconteceu" libera um pedido igual, então não vale
+   * com a marca do efeito na trilha, nem enquanto a ação puder estar rodando. O pedido e a reserva ficam travados até o fim: a ação trava o mesmo pedido
+   * antes de gravar (`record-guard.ts`), então ou ela grava antes e a marca aparece aqui, ou encontra a resposta e desfaz tudo.
+   * `ended`: a rota já respondeu que não fez, não há o que esperar. `registered`: quem está de fora respondeu que não
+   * fez, mas a marca existe; é o que se diz então, porque a tentativa ficou gravada aqui (K4H). A ação que acordar depois não sai: o pedido já não é dela.
+   */
+  async resolve(operation: ConnectionOperation, happened: boolean, output: OperationOutput, event: OperationEvent, { ended = false, registered }: { ended?: boolean; registered?: OperationOutput | undefined } = {}): Promise<Answered> {
+    try {
+      return await this.inScope(operation, async (tx) => {
+        let said = output;
+        await tx.execute(waitAtMost(ANSWER_WAIT_MS));
+        const [locked] = await rowsOf(tx, sql`SELECT status FROM public.agent_tool_operations WHERE ${this.at(operation)} FOR UPDATE`);
+        if (locked?.status !== 'running' && locked?.status !== 'uncertain') return 'sem_duvida';
+        await tx.execute(sql`SELECT 1 FROM public.connection_daily_usage WHERE tenant_id = ${operation.tenantId} AND company_id = ${operation.companyId} AND operation_id = ${operation.id}::uuid FOR UPDATE`);
+        if (!happened) {
+          const facts = (await this.factsIn(tx, operation, [operation.id])).get(operation.id) ?? NO_FACTS;
+          if (facts.effectAt && !registered) return 'efeito';
+          if (facts.runningUntil && !ended) return facts.runningUntil;
+          if (facts.effectAt) said = registered!;
+        }
+        const text = canonicalJson(said);
+        const envelope = JSON.stringify(this.crypto.encrypt(text, this.context(operation)));
+        const moved = await this.move(tx, operation, locked.status, happened ? 'completed' : 'failed',
+          sql`, output_hash = ${sha256(text)}, output_envelope = ${envelope}::jsonb, error_code = ${event.errorCode ?? null}, completed_at = pg_catalog.clock_timestamp()`);
+        if (moved) await this.record(tx, operation, event);
+        return moved ? 'gravada' : 'sem_duvida';
+      });
+    } catch (error) {
+      if (isBusy(error)) return 'ocupado';
+      throw error;
+    }
   }
 
   screenFacts(scope: ConnectionScope, ids: readonly string[]): Promise<Map<string, ScreenFacts>> {
@@ -202,38 +253,43 @@ export class ConnectionOperationRepository {
   }
 
   private async factsIn(tx: DatabaseTransaction, scope: ConnectionScope, ids: readonly string[]): Promise<Map<string, ScreenFacts>> {
-    const wait = sql`pg_catalog.make_interval(mins => ${ABANDONED_MINUTES})`;
+    const wait = RUNNING_FOR;
     // A resposta da pessoa e o fim do pedido são gravados na mesma transação: a trilha é procurada só em volta daquela hora.
     const rows = await rowsOf(tx, sql`SELECT kept.*, CASE WHEN kept.until > pg_catalog.clock_timestamp() THEN kept.until END AS running_until FROM (
-      SELECT o.id::text AS id, o.started_at, answer.occurred_at, answer.actor_id, answer.action, CASE WHEN o.status IN ('running', 'uncertain') THEN GREATEST(o.started_at + ${wait},
+      SELECT o.id::text AS id, o.started_at, answer.occurred_at, answer.actor_id, answer.action,
+          (SELECT f.occurred_at FROM public.agent_tool_audit_events AS f WHERE f.tenant_id = o.tenant_id AND f.company_id = o.company_id AND f.operation_id = o.id AND f.action = ${EFFECT}) AS effect_at, CASE WHEN o.status IN ('running', 'uncertain') THEN GREATEST(o.started_at + ${wait}, ${lastLeft('o')} + ${wait},
           (SELECT pg_catalog.max(u.created_at) + ${wait} FROM public.connection_daily_usage AS u WHERE u.tenant_id = o.tenant_id AND u.company_id = o.company_id AND u.operation_id = o.id AND u.status = 'reservada')) END AS until
         FROM public.agent_tool_operations AS o LEFT JOIN LATERAL (SELECT e.occurred_at, e.actor_id, e.action FROM public.agent_tool_audit_events AS e
           WHERE e.tenant_id = o.tenant_id AND e.company_id = o.company_id AND e.operation_id = o.id AND e.action IN ${ANSWERS}
             AND e.occurred_at BETWEEN o.completed_at AND o.completed_at + '00:01:00'::interval ORDER BY e.occurred_at LIMIT 1) AS answer ON true
        WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.connection_id IS NOT NULL AND o.id IN (SELECT value::uuid FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))) AS kept`);
     return new Map(rows.map((row) => [String(row.id), {
-      startedAt: dateOf(row.started_at), runningUntil: dateOf(row.running_until),
+      startedAt: dateOf(row.started_at), runningUntil: dateOf(row.running_until), effectAt: dateOf(row.effect_at),
       answered: row.occurred_at ? { at: new Date(String(row.occurred_at)), by: String(row.actor_id), happened: row.action === 'connection.operation.resolve_done' } : null,
     }]));
   }
 
   /**
    * Os códigos dos pedidos da lista: os da própria pessoa primeiro, depois os das funções que `reaches` deixa. O perfil corta aqui, antes do teto, para os
-   * pedidos que ela não pode ver não tomarem o lugar dos que pode.
+   * pedidos que ela não pode ver não tomarem o lugar dos que pode. Cada pedido aparece uma vez, pela resposta mais nova; `after` continua dali em diante.
    */
-  list(scope: ConnectionScope, which: OperationList, userId: string, reaches: (functionKey: string) => Promise<boolean>, max: number): Promise<string[]> {
+  list(scope: ConnectionScope, which: OperationList, userId: string, reaches: (functionKey: string) => Promise<boolean>, max: number, after?: ListCursor): Promise<ListCursor[]> {
     return this.inScope(scope, async (tx) => {
       const from = which === 'duvida'
         ? sql`SELECT o.id, o.function_key, o.requested_by, COALESCE(o.started_at, o.created_at) AS at FROM public.agent_tool_operations AS o WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.connection_id IS NOT NULL
-            AND (o.status = 'uncertain' OR (o.status = 'running' AND o.started_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES})))`
-        : sql`SELECT o.id, o.function_key, o.requested_by, e.occurred_at AS at FROM public.agent_tool_audit_events AS e JOIN public.agent_tool_operations AS o ON o.id = e.operation_id AND o.tenant_id = e.tenant_id AND o.company_id = e.company_id
-            WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.occurred_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${HISTORY_DAYS}) AND e.action IN ${ANSWERS} AND o.connection_id IS NOT NULL`;
+            AND (o.status = 'uncertain' OR (o.status = 'running' AND ${isAbandoned('o')}))`
+        : sql`SELECT o.id, o.function_key, o.requested_by, pg_catalog.max(e.occurred_at) AS at FROM public.agent_tool_audit_events AS e JOIN public.agent_tool_operations AS o ON o.id = e.operation_id AND o.tenant_id = e.tenant_id AND o.company_id = e.company_id
+            WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.occurred_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${HISTORY_DAYS}) AND e.action IN ${ANSWERS} AND o.connection_id IS NOT NULL
+            GROUP BY o.id, o.function_key, o.requested_by`;
       const keys: string[] = [];
       for (const row of await rowsOf(tx, sql`SELECT DISTINCT found.function_key FROM (${from}) AS found`)) if (await reaches(String(row.function_key))) keys.push(String(row.function_key));
-      const rows = await rowsOf(tx, sql`SELECT found.id::text AS id FROM (${from}) AS found
-        WHERE found.requested_by = ${userId} OR found.function_key IN (SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb))
-        ORDER BY ${which === 'duvida' ? sql`found.requested_by = ${userId} DESC, ` : sql``}found.at DESC, found.id LIMIT ${max}`);
-      return rows.map((row) => String(row.id));
+      // Na dúvida, os da própria pessoa vêm antes. No histórico, só a data conta.
+      const mine = which === 'duvida' ? sql`(found.requested_by = ${userId})` : sql`false`;
+      const next = after ? sql`AND (listed.mine < ${after.mine} OR (listed.mine = ${after.mine} AND (listed.at < ${after.at}::timestamptz OR (listed.at = ${after.at}::timestamptz AND listed.id > ${after.id}::uuid))))` : sql``;
+      const rows = await rowsOf(tx, sql`SELECT listed.id::text AS id, listed.mine, pg_catalog.to_char(listed.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at FROM (SELECT found.*, ${mine} AS mine FROM (${from}) AS found) AS listed
+        WHERE (listed.requested_by = ${userId} OR listed.function_key IN (SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb))) ${next}
+        ORDER BY listed.mine DESC, listed.at DESC, listed.id LIMIT ${max}`);
+      return rows.map((row) => ({ id: String(row.id), mine: row.mine === true, at: String(row.at) }));
     });
   }
 
@@ -263,7 +319,7 @@ export class ConnectionOperationRepository {
     const order = sql`CASE kept.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 WHEN 'concluido' THEN 2 ELSE 3 END`;
     const rows = await rowsOf(tx, sql`SELECT * FROM (SELECT id::text AS id, payload_envelope, purged_at IS NOT NULL AS purged, kept.state, ${order} AS place, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
       FROM public.agent_tool_operations CROSS JOIN LATERAL (SELECT CASE WHEN status = 'completed' THEN 'concluido'
-        WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento'
+        WHEN status = 'running' AND NOT ${isAbandoned('agent_tool_operations')} THEN 'em_andamento'
         WHEN ${expires} AND amount_cents IS NULL AND COALESCE(started_at, created_at) < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${UNCERTAIN_DAYS}) THEN 'incerto_antigo' ELSE 'incerto' END AS state) AS kept
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND function_key = ${functionKey} AND id <> ${exceptId}::uuid
         AND (purged_at IS NULL OR (status IN ('running', 'uncertain', 'completed') AND payload_hash = ${payloadHash} AND NOT (${expires} AND amount_cents IS NULL)))
@@ -341,7 +397,7 @@ export class ConnectionOperationRepository {
   private async read(tx: DatabaseTransaction, scope: ConnectionScope, where: SQL): Promise<ConnectionOperation | undefined> {
     const [row] = await rowsOf(tx, sql`SELECT id::text AS id, connection_id::text AS connection_id, function_key, requested_by, request_id, idempotency_key, status, payload_hash, payload_envelope, preview_hash, preview_envelope,
         record_fingerprint, needs_screen, touch_reason, approved_by, expires_at, completed_at, error_code, output_envelope, amount_cents, purged_at, expires_at <= pg_catalog.clock_timestamp() AS expired,
-        COALESCE(started_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}), false) AS abandoned
+        COALESCE(${isAbandoned('agent_tool_operations')}, false) AS abandoned
       FROM public.agent_tool_operations WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND ${where}`);
     if (!row) return undefined;
     const id = String(row.id);

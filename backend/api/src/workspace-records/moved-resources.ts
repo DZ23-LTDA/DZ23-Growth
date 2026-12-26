@@ -98,8 +98,10 @@ export function assertWorkspaceResourceNotMoved(resource: string): void {
  * editar e excluir respondem 410 RESOURCE_MOVED com o caminho novo em `details.next`, depois do perfil e antes do corpo,
  * do módulo e do banco; o banco também recusa, gatilho da migração 20261213001200). A LEITURA continua ("Registros do
  * sistema anterior") até a dona decidir.
+ *
+ * F7-LOTE-IA: o registro genérico de estoque (`inventory`) também deixa de ser gravado. O estoque só muda por movimento, no controle da F5.
  */
-export const F5_WRITE_RETIRED_WORKSPACE_RESOURCES = ['purchases', 'calendar'] as const satisfies readonly WorkspaceRecordResource[];
+export const F5_WRITE_RETIRED_WORKSPACE_RESOURCES = ['purchases', 'calendar', 'inventory'] as const satisfies readonly WorkspaceRecordResource[];
 
 export type F5WriteRetiredResource = typeof F5_WRITE_RETIRED_WORKSPACE_RESOURCES[number];
 
@@ -107,6 +109,13 @@ export type F5WriteRetiredResource = typeof F5_WRITE_RETIRED_WORKSPACE_RESOURCES
 export const F5_WRITE_RETIRED_DESTINATIONS: Readonly<Record<F5WriteRetiredResource, string>> = Object.freeze({
   purchases: '/api/purchases/orders',
   calendar: '/api/appointments',
+  inventory: '/api/inventory/v2/movements',
+});
+
+const F5_WRITE_RETIRED_MESSAGES: Readonly<Record<F5WriteRetiredResource, (next: string) => string>> = Object.freeze({
+  purchases: (next) => `Pedidos de compra não são mais gravados aqui: use Compras (${next}). Os pedidos do sistema anterior continuam para consulta.`,
+  calendar: (next) => `A agenda não é mais gravada aqui: use a Agenda (${next}). Os compromissos do sistema anterior continuam para consulta.`,
+  inventory: (next) => `O estoque não é mais gravado aqui: registre a entrada, a saída ou o acerto em Estoque (${next}). Os registros do sistema anterior continuam para consulta.`,
 });
 
 const F5_WRITE_RETIRED: ReadonlySet<string> = new Set(F5_WRITE_RETIRED_WORKSPACE_RESOURCES);
@@ -115,7 +124,7 @@ export function isF5WriteRetiredResource(resource: string): resource is F5WriteR
   return F5_WRITE_RETIRED.has(resource);
 }
 
-/** 410 da escrita antiga de compras e agenda: `details.next` (padrão da F4-L1) e `details.movedTo` (padrão da F2-I3). */
+/** 410 da escrita antiga de compras, agenda e estoque: `details.next` (padrão da F4-L1) e `details.movedTo` (padrão da F2-I3). */
 export class ResourceWriteMovedError extends Error {
   readonly code = 'RESOURCE_MOVED';
   readonly statusCode = 410;
@@ -123,15 +132,13 @@ export class ResourceWriteMovedError extends Error {
 
   constructor(resource: F5WriteRetiredResource) {
     const next = F5_WRITE_RETIRED_DESTINATIONS[resource];
-    super(resource === 'purchases'
-      ? `Pedidos de compra não são mais gravados aqui: use Compras (${next}). Os pedidos do sistema anterior continuam para consulta.`
-      : `A agenda não é mais gravada aqui: use a Agenda (${next}). Os compromissos do sistema anterior continuam para consulta.`);
+    super(F5_WRITE_RETIRED_MESSAGES[resource](next));
     this.name = 'ResourceWriteMovedError';
     this.details = { resource, next, movedTo: next };
   }
 }
 
-/** Lança o 410 da escrita antiga (compras e agenda, F5-L1); a leitura não passa por aqui. */
+/** Lança o 410 da escrita antiga (compras, agenda e estoque); a leitura não passa por aqui. */
 export function assertWorkspaceResourceWritable(resource: string): void {
   if (isF5WriteRetiredResource(resource)) throw new ResourceWriteMovedError(resource);
 }

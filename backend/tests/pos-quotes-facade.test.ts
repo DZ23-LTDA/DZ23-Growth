@@ -13,6 +13,7 @@ import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-recor
 import { SalesService, inMemorySalesStore } from '../api/src/sales/sales.service.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { seedPosQuote } from './helpers/pos-quotes-domain.js';
 import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -316,6 +317,8 @@ function routePayload(key: string) {
   return { validUntil: '2026-12-09', items: [{ productId: CORTE, name: 'Corte', quantity: 1, unitPrice: 60 }], discount: 0, total: 60, idempotencyKey: key };
 }
 
+const seed = (app: FastifyInstance, key: string) => seedPosQuote(app, { tenantId: tenant, companyId: company }, 'vendedor-1', routePayload(key));
+
 function quoteWritesTo(writes: { create: { mock: { calls: Array<[{ resource: string }]> } } }) {
   return writes.create.mock.calls.map(([input]) => input.resource).filter((resource) => resource !== 'pos-audit');
 }
@@ -327,25 +330,24 @@ describe('F2-F2: rota /api/pos/advanced/quotes como fachada do domínio', () => 
     while (contexts.length) await contexts.pop()!.close();
   });
 
-  it('criar pelo PDV aparece em GET /api/sales/documents?kind=orcamento com origem pdv; nada vai para pos-quotes; idempotente', async () => {
+  it('orçamento do PDV aparece em GET /api/sales/documents?kind=orcamento com origem pdv; nada vai para pos-quotes; idempotente; criar pela rota antiga responde 410', async () => {
     const context = await appWithDomain();
     contexts.push(context);
-    const created = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0001'));
-    expect(created.statusCode, created.body).toBe(200);
-    const quote = created.json().data as { id: string; number: string; status: string };
-    expect(quote).toMatchObject({ number: '0001', status: 'aberto' });
+    const legacy = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0001'));
+    expect(legacy.statusCode, legacy.body).toBe(410);
+    expect(legacy.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/sales/documents' } });
+    expect((await send(context.app, 'vendedor-1', 'GET', '/api/sales/documents?kind=orcamento')).json().data.items).toEqual([]);
 
-    const repeated = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0001'));
-    expect(repeated.statusCode, repeated.body).toBe(200);
-    expect(repeated.json().data.id).toBe(quote.id);
+    const quote = await seed(context.app, 'orcamento-rota-0001');
+    expect(quote).toMatchObject({ number: '0001', status: 'aberto' });
+    expect((await seed(context.app, 'orcamento-rota-0001')).id).toBe(quote.id);
 
     const listed = await send(context.app, 'vendedor-1', 'GET', '/api/sales/documents?kind=orcamento');
     expect(listed.statusCode, listed.body).toBe(200);
     expect(listed.json().data.items.map((item: { id: string; origin: string; status: string }) => [item.id, item.origin, item.status])).toEqual([[quote.id, 'pdv', 'enviado']]);
 
-    // Repositório espião: nenhuma gravação de orçamento no JSON antigo (só a trilha do caixa).
-    expect(quoteWritesTo(context.writes)).toEqual([]);
-    expect(context.writes.create.mock.calls.filter(([input]) => input.resource === 'pos-audit')).toHaveLength(1);
+    // Repositório espião: nenhuma gravação no JSON antigo, nem da trilha do caixa.
+    expect(context.writes.create).not.toHaveBeenCalled();
     expect(context.writes.update).not.toHaveBeenCalled();
     expect(context.writes.delete).not.toHaveBeenCalled();
 
@@ -361,8 +363,8 @@ describe('F2-F2: rota /api/pos/advanced/quotes como fachada do domínio', () => 
     // FIX-F5-O4c (M1): a conversão busca a venda concluída pelo id (`findSale`), não mais pela lista inteira do caixa.
     const sale: PosSale = { id: saleId, registerId: randomUUID(), items: [], discount: 0, subtotal: 10, total: 10, payments: [], createdAt: '2026-12-14T10:00:00.000Z', status: 'concluida', synced: true };
     const findSale = vi.spyOn(context.app.pos, 'findSale').mockImplementation(async (_scope, id) => (id === saleId ? sale : undefined));
-    const first = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0002'))).json().data as { id: string };
-    const second = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0003'))).json().data as { id: string };
+    const first = await seed(context.app, 'orcamento-rota-0002');
+    const second = await seed(context.app, 'orcamento-rota-0003');
 
     const cancelled = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${first.id}`, { status: 'cancelado' });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
@@ -388,29 +390,32 @@ describe('F2-F2: rota /api/pos/advanced/quotes como fachada do domínio', () => 
     expect(again.json().error.code).toBe('SALES_QUOTE_CONVERTED_AT_POS');
     expect(context.d.receivables.calls).toEqual([]);
 
-    // Excluir pela rota antiga: recusa o orçamento convertido (409) e não apaga nada.
-    // DELETE pede "vendas: excluir" (como antes): o administrador.
+    // Excluir pela rota antiga: 410 com o caminho novo (F7-LOTE-IA); o convertido continua convertido.
     const removeConverted = await send(context.app, 'admin-1', 'DELETE', `/api/pos/advanced/quotes/${second.id}`);
-    expect(removeConverted.statusCode, removeConverted.body).toBe(409);
-    expect(removeConverted.json().error.code).toBe('POS_QUOTE_CONVERTED');
+    expect(removeConverted.statusCode, removeConverted.body).toBe(410);
+    expect((await send(context.app, 'vendedor-1', 'GET', `/api/sales/documents/${second.id}`)).json().data.status).toBe('convertido');
     expect(quoteWritesTo(context.writes)).toEqual([]);
     expect(context.writes.update).not.toHaveBeenCalled();
     expect(context.writes.delete).not.toHaveBeenCalled();
   });
 
-  it('excluir pela rota antiga: o orçamento vira recusado no domínio (continua em Vendas) e responde { deleted: true }', async () => {
+  it('excluir pela rota antiga: 410 com o caminho novo e nada muda; pelo caminho novo o orçamento vira recusado', async () => {
     const context = await appWithDomain();
     contexts.push(context);
-    const quote = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0004'))).json().data as { id: string };
+    const quote = await seed(context.app, 'orcamento-rota-0004');
+    const current = async () => (await send(context.app, 'vendedor-1', 'GET', `/api/sales/documents/${quote.id}`)).json().data.status as string;
     // O vendedor não tem "vendas: excluir" (como antes): 403 antes de tudo; ele cancela pelo PATCH.
     const denied = await send(context.app, 'vendedor-1', 'DELETE', `/api/pos/advanced/quotes/${quote.id}`);
     expect(denied.statusCode, denied.body).toBe(403);
     expect(denied.json().error.code).toBe('ACCESS_ACTION_DENIED');
     const removed = await send(context.app, 'admin-1', 'DELETE', `/api/pos/advanced/quotes/${quote.id}`);
-    expect(removed.statusCode, removed.body).toBe(200);
-    expect(removed.json().data).toMatchObject({ deleted: true, id: quote.id, status: 'cancelado' });
-    const doc = (await send(context.app, 'vendedor-1', 'GET', `/api/sales/documents/${quote.id}`)).json().data;
-    expect(doc.status).toBe('recusado');
+    expect(removed.statusCode, removed.body).toBe(410);
+    const next = `/api/sales/documents/${quote.id}/status`;
+    expect(removed.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next } });
+    expect(await current()).toBe('enviado');
+    const refused = await send(context.app, 'vendedor-1', 'POST', next, { status: 'recusado' });
+    expect(refused.statusCode, refused.body).toBe(200);
+    expect(await current()).toBe('recusado');
     expect(context.writes.delete).not.toHaveBeenCalled();
   });
 });

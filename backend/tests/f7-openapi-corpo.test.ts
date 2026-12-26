@@ -35,9 +35,9 @@ describe('PONTOS-W2: corpo declarado na documentação da API', () => {
     // F7-FIX-K4F: e a resposta, para quem monta a tela não adivinhar.
     type Answer = { responses: Record<string, { content: Record<string, { schema: { properties: Record<string, { properties: Record<string, unknown> }> } }> }> };
     const answerOf = (path: string, method: string, status = '200') => (artifact.paths[path]![method] as unknown as Answer).responses[status]!.content['application/json']!.schema.properties;
-    for (const [path, method] of [['/api/connection-operations/{id}', 'get'], ['/api/connection-operations/{id}/resolve', 'post']] as const) expect(Object.keys(answerOf(path, method).data!.properties), path).toEqual(expect.arrayContaining(['pedido', 'situacao', 'mensagem', 'conferir', 'naoAconteceuApos', 'conferencia']));
+    for (const [path, method] of [['/api/connection-operations/{id}', 'get'], ['/api/connection-operations/{id}/resolve', 'post']] as const) expect(Object.keys(answerOf(path, method).data!.properties), path).toEqual(expect.arrayContaining(['pedido', 'situacao', 'mensagem', 'conferir', 'naoAconteceuApos', 'efeitoGravadoEm', 'conferencia']));
     expect(Object.keys((answerOf('/api/connection-operations/{id}/resolve', 'post', '409').error!.properties.details as { properties: object }).properties)).toEqual(['liberaEm']);
-    expect(Object.keys(answerOf('/api/connection-operations', 'get').data!.properties)).toEqual(['itens', 'haMais']);
+    expect(Object.keys(answerOf('/api/connection-operations', 'get').data!.properties)).toEqual(['itens', 'haMais', 'proxima']);
     const limited = Object.values(artifact.paths).flatMap((item) => Object.values(item)).flatMap((operation) => (operation as { responses?: Record<string, { headers?: object }> }).responses?.['429'] ?? []);
     expect(limited.length).toBeGreaterThan(20);
     expect(limited.filter(({ headers }) => !headers || !('Retry-After' in headers))).toEqual([]);

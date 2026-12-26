@@ -100,14 +100,16 @@ describe('F4-D4: máquina de estados do documento fiscal', () => {
     expect(isProviderNotSent('open_notas_br', { ...sent, status: 'situacao_incerta' })).toBe(false);
   });
 
-  it('estados finais não saem para lugar nenhum (F4-E5: erro_envio só volta a enviando pelo reenvio com a mesma referência)', () => {
+  it('estados finais não saem para lugar nenhum (F4-E5: erro_envio só volta a enviando pelo reenvio com a mesma referência, e a incerta quando o emissor tem a nota)', () => {
     for (const final of ['cancelada', 'rejeitada', 'denegada'] as const) {
       expect(FISCAL_STATUS_TRANSITIONS[final]).toEqual([]);
     }
-    expect(FISCAL_STATUS_TRANSITIONS.erro_envio).toEqual(['enviando']);
+    expect(FISCAL_STATUS_TRANSITIONS.erro_envio).toEqual(['enviando', 'situacao_incerta']);
     expect(canTransition('erro_envio', 'enviando', 'reenvio_mesma_referencia')).toBe(true);
+    expect(canTransition('erro_envio', 'situacao_incerta', 'consulta_localizada')).toBe(true);
     for (const cause of ['reserva', 'resultado_envio', 'consulta', 'consulta_nao_localizada', 'consulta_nao_enviada'] as const) {
       expect(canTransition('erro_envio', 'enviando', cause)).toBe(false);
+      expect(canTransition('erro_envio', 'situacao_incerta', cause)).toBe(false);
     }
     for (const final of ['cancelada', 'rejeitada', 'denegada', 'erro_envio'] as const) {
       expect(canTransition(final, final, 'consulta')).toBe(false);

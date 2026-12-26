@@ -6,6 +6,7 @@ import { ResourceMovedError, assertWorkspaceResourceNotMoved } from '../../works
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { auditedRecordWritesFor } from '../../audit-trail/workspace-record-audit.js';
 import { successResponse } from '../../core/responses.js';
+import { RouteMovedError, movedPathWithId } from '../../core/route-moved.js';
 import { canApproveSales, decideSalesRecord, salesFinanceScopes, salesListScope } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { listAllWorkspaceRecordItems, resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
@@ -28,7 +29,6 @@ const idempotencySchema = z.string().trim().min(8).max(200);
 // único comparam o texto — o mesmo id em MAIÚSCULAS não pode virar uma segunda devolução ou comissão).
 const saleIdSchema = z.string().uuid().transform((value) => value.toLowerCase());
 const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
-const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), total: posAdvancedMoneySchema, notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
 const quotePatchSchema = z.object({ status: z.enum(['aberto', 'convertido', 'expirado', 'cancelado']), convertedSaleId: z.string().max(200).transform((value) => value.toLowerCase()).optional() }).strict();
 const returnSchema = z.object({ saleId: saleIdSchema, operator: z.string().trim().min(1).max(200), refundMethod: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']), reason: z.enum(['defeito', 'arrependimento', 'troca', 'outro']), notes: z.string().max(2_000).optional(), exchangeSaleId: saleIdSchema.optional(), idempotencyKey: idempotencySchema }).strict();
 const commissionSchema = z.object({ saleId: saleIdSchema, idempotencyKey: idempotencySchema }).strict();
@@ -112,11 +112,14 @@ export async function handleDeleteAdvanced(request: FastifyRequest, app: Fastify
  * Ordem: sessão → RBAC → perfil (orçamento → vendas) antes do corpo → módulo PDV → zod → domínio;
  * lido o documento, o dono decide ("só os seus": 403 ACCESS_OWN_ONLY, como antes).
  */
-export async function handleCreateQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'create' }); await requirePosModule(app, scope); const body = quoteSchema.parse(request.body);
-  const { quote, created } = await app.posQuotes.create(await quoteContext(request, app, scope, actor.id), body);
-  if (created) await audit(request, app, scope, actor.id, { operator: body.vendor ?? actor.id, action: 'orcamento_criado', reference: quote.number, amount: quote.total });
-  return successResponse(quote, request.id);
+/**
+ * F7-LOTE-IA: criar e excluir orçamento pelo caminho antigo do caixa foi desligado. Perfil, módulo do PDV e depois 410 RESOURCE_MOVED com o caminho
+ * novo; nada é lido nem gravado. Mudar a situação (converter na venda do caixa, cancelar) e listar continuam aqui.
+ */
+export async function handleCreateQuote(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  await requireQuoteWrite(request, app, 'create');
+  const next = '/api/sales/documents';
+  throw new RouteMovedError(next, `Criar orçamento por este caminho foi desligado: crie em Vendas (${next}).`);
 }
 
 export async function handleUpdateQuote(request: FastifyRequest, app: FastifyInstance) {
@@ -136,12 +139,17 @@ export async function handleUpdateQuote(request: FastifyRequest, app: FastifyIns
   return successResponse(quote, request.id);
 }
 
-/** F2-F2: "Excluir" no PDV não apaga — o orçamento vira `recusado` e continua no histórico de Vendas. */
-export async function handleDeleteQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'delete' }); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
-  const { quote, changed } = await app.posQuotes.cancel(await quoteContext(request, app, scope, actor.id), id);
-  if (changed) await audit(request, app, scope, actor.id, { operator: actor.id, action: 'orcamento_excluido', reference: quote.number, amount: quote.total });
-  return successResponse({ deleted: true, id, status: quote.status }, request.id);
+export async function handleDeleteQuote(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  await requireQuoteWrite(request, app, 'delete');
+  const next = movedPathWithId('/api/sales/documents/:id/status', request.params);
+  throw new RouteMovedError(next, `Excluir orçamento por este caminho foi desligado: recuse o orçamento em Vendas (${next}).`);
+}
+
+async function requireQuoteWrite(request: FastifyRequest, app: FastifyInstance, action: 'create' | 'delete'): Promise<void> {
+  requireAuthentication(request);
+  const scope = resolveScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'sales', action });
+  await requirePosModule(app, scope);
 }
 
 /** Contexto do domínio de vendas para o PDV: quem age é o usuário (dono = ele ou o vendedor dele). */

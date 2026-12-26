@@ -198,7 +198,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const origins = await trail(view.pedido);
     expect(origins.length).toBeGreaterThan(0);
     expect(origins.every((row) => row.conexao === connections.ana && row.aplicativo === 'Assistente SINTETICO' && row.funcao === CONVERTER.key)).toBe(true);
-    expect(await steps(view.pedido)).toEqual(['prepare', 'confirm', 'result']);
+    expect(await steps(view.pedido)).toEqual(['prepare', 'confirm', 'effect', 'result']);
   });
 
   it('FINANCEIRO: a baixa entra uma vez, com valor, conta e origem certos', async () => {
@@ -354,7 +354,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const origins = await trail(view.pedido);
     expect(origins.length).toBeGreaterThan(0);
     expect(origins.every((row) => row.conexao === connections.ana && row.funcao === CONVERTER.key)).toBe(true);
-    expect(await steps(view.pedido)).toEqual(['prepare', 'confirm', 'touch', 'result']);
+    expect(await steps(view.pedido)).toEqual(['prepare', 'confirm', 'touch', 'effect', 'result']);
     // O `confirm` é a tentativa com um centavo a menos: recusada, e na trilha.
     expect(await rows("SELECT outcome, error_code FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action = 'connection.operation.confirm'", view.pedido)).toEqual([{ outcome: 'rejected', error_code: 'OPERATION_CONFIRMATION_MISMATCH' }]);
     expect(await one.status(principal('ana'), view.pedido)).toMatchObject({ situacao: 'concluida' });

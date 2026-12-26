@@ -15,12 +15,10 @@ describe("posAdvancedService", () => {
     expect(api.get).toHaveBeenCalledWith("/api/pos/advanced");
   });
 
-  it("adds an idempotency key to suspended sales and quotes", async () => {
+  it("adds an idempotency key to suspended sales", async () => {
     vi.mocked(api.post).mockResolvedValue({ data: { id: "record-1" } });
     await posAdvancedService.suspend({ operator: "Ana", items: [{ productId: "product-1", name: "Produto", quantity: 1, unitPrice: 10 }], discount: 0 });
-    await posAdvancedService.addQuote({ validUntil: "2026-08-10", items: [{ productId: "product-1", name: "Produto", quantity: 1, unitPrice: 10 }], discount: 0, total: 10 });
     expect(api.post).toHaveBeenNthCalledWith(1, "/api/pos/advanced/suspended", expect.objectContaining({ idempotencyKey: expect.stringMatching(/.+/u) }));
-    expect(api.post).toHaveBeenNthCalledWith(2, "/api/pos/advanced/quotes", expect.objectContaining({ idempotencyKey: expect.stringMatching(/.+/u) }));
   });
 
   it("sends a PIN only to the protected operator endpoints", async () => {

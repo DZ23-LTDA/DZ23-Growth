@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
-import { POS_QUOTE_PRODUCT_ID, posQuotesDomain } from './helpers/pos-quotes-domain.js';
+import { POS_QUOTE_PRODUCT_ID, posQuotesDomain, seedPosQuote } from './helpers/pos-quotes-domain.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -142,11 +142,10 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     // FIX-F5-O4c (M1): a conversão busca a venda concluída pelo id (`findSale`), não mais pela lista inteira do caixa.
     const sale: PosSale = { id: saleId, registerId: randomUUID(), items: [], discount: 0, subtotal: 10, total: 10, payments: [], createdAt: '2026-12-14T10:00:00.000Z', status: 'concluida', synced: true };
     vi.spyOn(context.app.pos, 'findSale').mockImplementation(async (_scope, id) => (id === saleId ? sale : undefined));
-    const created = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1'));
-    expect(created.statusCode, created.body).toBe(200);
-    const quoteId = created.json().data.id as string;
+    const seed = async (key: string) => (await seedPosQuote(context.app, { tenantId: tenant, companyId: company }, 'vendedor-1', quotePayload(key))).id;
+    const quoteId = await seed('orcamento-vendedor-1');
     expect((await context.quoteDoc(quoteId))?.ownerId).toBe('vendedor-1');
-    const other = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1-b'))).json().data.id as string;
+    const other = await seed('orcamento-vendedor-1-b');
 
     const foreign = await send(context.app, 'vendedor-2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(foreign.statusCode, foreign.body).toBe(403);
@@ -175,10 +174,7 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     const context = await appWithRecords();
     contexts.push(context);
     // A E3 grava o antigo sem criador com o dono `system:migracao-f2-e3`.
-    const legacy = await context.app.posQuotes.create({
-      scope: { tenantId: tenant, companyId: company }, actorId: 'system:migracao-f2-e3', canApprove: true,
-      audit: async () => undefined, authorize: () => undefined,
-    }, { ...quotePayload('orcamento-migrado'), discount: 0 });
+    const legacy = { quote: await seedPosQuote(context.app, { tenantId: tenant, companyId: company }, 'system:migracao-f2-e3', quotePayload('orcamento-migrado')) };
     const denied = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${legacy.quote.id}`, { status: 'cancelado' });
     expect(denied.statusCode, denied.body).toBe(403);
     expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
@@ -242,11 +238,11 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     expect(resumed.statusCode, resumed.body).toBe(200);
   });
 
-  it('o corpo não escolhe o dono (campo extra recusado)', async () => {
+  it('o corpo não escolhe o dono: a rota antiga de criar orçamento responde 410 e nada é gravado', async () => {
     const context = await appWithRecords();
     contexts.push(context);
     const response = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', { ...quotePayload('orcamento-com-dono'), ownerId: 'vendedor-2' });
-    expect(response.statusCode, response.body).toBe(400);
+    expect(response.statusCode, response.body).toBe(410);
     expect(context.spies.create).not.toHaveBeenCalled();
     expect((await context.domain.store.repository.list({ tenantId: tenant, companyId: company }, {})).total).toBe(0);
   });

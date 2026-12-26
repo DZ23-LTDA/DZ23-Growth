@@ -19,7 +19,7 @@ import type { HttpMethod } from './helpers/access-members.js';
  * F5-L1 (REQ-F5-114, 054, 105, 123): corte do caminho antigo.
  *   - Escrita antiga do PDV e do estoque → 410 RESOURCE_MOVED com o caminho novo em `details.next`, DEPOIS do perfil (quem não
  *     pode recebe 403 antes) e sem chegar ao serviço; a leitura antiga continua.
- *   - Recursos JSON `purchases` e `calendar`: criar, editar e excluir → 410 com `next`; a leitura antiga ainda lista.
+ *   - Recursos JSON `purchases`, `calendar` e `inventory` (F7-LOTE-IA): criar, editar e excluir → 410 com `next`; a leitura antiga ainda lista.
  *   - A importação de produtos da NF-e (F2-I2) não grava estoque e a resposta aponta a entrada por XML.
  *   - Varredura estática: nenhuma instrução do backend grava as colunas antigas em reais do PDV (ADR-0008 §2.5 (5)).
  *   - A migração 20261213001200 (estático): itens 1–7 do plano e o down/ num único bloco DO.
@@ -39,9 +39,12 @@ const POS_AND_STOCK_WRITES: MovedRoute[] = [
   { method: 'POST', url: `/api/pos/sales/${ID}/cancel`, check: ['pos', 'delete'], next: `/api/pos/v2/sales/${ID}/cancel`, payload: { reason: 'Cliente desistiu', operator: 'Caixa' } },
   { method: 'POST', url: '/api/pos/cash-movements', check: ['pos', 'create'], next: '/api/pos/v2/shifts/:id/cash-movements', payload: { type: 'sangria', amount: 5, operator: 'Caixa' } },
   { method: 'POST', url: '/api/inventory/movements', check: ['inventory', 'create'], next: '/api/inventory/v2/movements', payload: { productId: ID, type: 'entry', quantity: 1 } },
+  // F7-LOTE-IA: o orçamento do caixa se cria e se recusa em Vendas.
+  { method: 'POST', url: '/api/pos/advanced/quotes', check: ['sales', 'create'], next: '/api/sales/documents', payload: { validUntil: '2099-12-31', items: [{ productId: ID, name: 'Produto SINTETICO', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: 'orcamento-antigo-0001' } },
+  { method: 'DELETE', url: `/api/pos/advanced/quotes/${ID}`, check: ['sales', 'delete'], next: `/api/sales/documents/${ID}/status` },
 ];
 
-const JSON_WRITES: MovedRoute[] = (['purchases', 'calendar'] as const).flatMap((resource) => [
+const JSON_WRITES: MovedRoute[] = (['purchases', 'calendar', 'inventory'] as const).flatMap((resource) => [
   { method: 'POST' as const, url: `/api/${resource}`, check: [resource, 'create'] as [AccessResource, AccessAction], next: F5_WRITE_RETIRED_DESTINATIONS[resource], payload: { title: 'x', status: 'Rascunho' } },
   { method: 'PATCH' as const, url: `/api/${resource}/${ID}`, check: [resource, 'edit'] as [AccessResource, AccessAction], next: F5_WRITE_RETIRED_DESTINATIONS[resource], payload: { title: 'y' } },
   { method: 'DELETE' as const, url: `/api/${resource}/${ID}`, check: [resource, 'delete'] as [AccessResource, AccessAction], next: F5_WRITE_RETIRED_DESTINATIONS[resource] },
@@ -66,12 +69,14 @@ describe('F5-L1: rotas antigas de escrita → 410 RESOURCE_MOVED com o caminho n
       vi.spyOn(pos, method).mockImplementation(async () => { reached.push(`pos.${method}`); throw new Error('a escrita antiga não pode chegar ao serviço'); });
     }
     vi.spyOn(context.app.inventoryStock, 'recordManualMovement').mockImplementation(async () => { reached.push('inventoryStock.recordManualMovement'); throw new Error('não'); });
+    const quotes = context.app.posQuotes as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const method of ['create', 'cancel']) vi.spyOn(quotes, method).mockImplementation(async () => { reached.push(`posQuotes.${method}`); throw new Error('não'); });
     const records = context.app.workspaceRecords as unknown as Record<string, (...args: unknown[]) => unknown>;
     for (const method of ['create', 'update', 'delete']) {
       const original = records[method]!.bind(records);
       vi.spyOn(records, method).mockImplementation(async (...args: unknown[]) => {
         const resource = (args[0] as { resource?: string }).resource;
-        if (resource === 'purchases' || resource === 'calendar') reached.push(`workspaceRecords.${method}:${resource}`);
+        if (resource === 'purchases' || resource === 'calendar' || resource === 'inventory') reached.push(`workspaceRecords.${method}:${resource}`);
         return original(...args);
       });
     }
@@ -113,17 +118,18 @@ describe('F5-L1: rotas antigas de escrita → 410 RESOURCE_MOVED com o caminho n
     expect(body(response.body).error?.details).toEqual({ next: '/api/pos/v2/shifts/:id/close' });
   });
 
-  it('a leitura antiga continua: GET /api/calendar e /api/purchases chegam ao repositório e listam os registros do sistema anterior', async () => {
+  it('a leitura antiga continua: GET /api/calendar, /api/purchases e /api/inventory chegam ao repositório e listam os registros do sistema anterior', async () => {
     const records = context.app.workspaceRecords as unknown as Record<string, (...args: unknown[]) => unknown>;
     const old = { calendar: { id: '55555555-5555-4555-8555-555555555555', title: 'Compromisso antigo SINTETICO', status: 'agendado' },
-      purchases: { id: '66666666-6666-4666-8666-666666666666', number: 'PC-001', status: 'Recebido', supplier: 'Fornecedor SINTETICO' } };
+      purchases: { id: '66666666-6666-4666-8666-666666666666', number: 'PC-001', status: 'Recebido', supplier: 'Fornecedor SINTETICO' },
+      inventory: { id: '77777777-7777-4777-8777-777777777777', name: 'Saldo antigo SINTETICO', quantity: 3 } };
     const list = vi.spyOn(records, 'list').mockImplementation(async (...args: unknown[]) => {
-      const resource = (args[0] as { resource: 'calendar' | 'purchases' }).resource;
+      const resource = (args[0] as { resource: keyof typeof old }).resource;
       return { items: [old[resource]], total: 1, page: 1, pageSize: 50 };
     });
-    const get = vi.spyOn(records, 'get').mockImplementation(async (...args: unknown[]) => old[(args[0] as { resource: 'calendar' | 'purchases' }).resource]);
+    const get = vi.spyOn(records, 'get').mockImplementation(async (...args: unknown[]) => old[(args[0] as { resource: keyof typeof old }).resource]);
     try {
-      for (const resource of ['calendar', 'purchases'] as const) {
+      for (const resource of ['calendar', 'purchases', 'inventory'] as const) {
         const response = await sendAs(context.app, 'dono-1', { method: 'GET', url: `/api/${resource}` });
         expect(response.statusCode, response.body).toBe(200);
         expect(JSON.stringify(body(response.body).data)).toContain(old[resource].id);
@@ -145,7 +151,7 @@ describe('F5-L1: rotas antigas de escrita → 410 RESOURCE_MOVED com o caminho n
 });
 
 describe('F5-L1: assertWorkspaceResourceWritable', () => {
-  it('compras e agenda → ResourceWriteMovedError com next; os outros recursos passam', () => {
+  it('compras, agenda e estoque → ResourceWriteMovedError com next; os outros recursos passam', () => {
     for (const [resource, next] of Object.entries(F5_WRITE_RETIRED_DESTINATIONS)) {
       expect(() => assertWorkspaceResourceWritable(resource)).toThrow(ResourceWriteMovedError);
       try {
@@ -154,7 +160,7 @@ describe('F5-L1: assertWorkspaceResourceWritable', () => {
         expect(error).toMatchObject({ statusCode: 410, code: 'RESOURCE_MOVED', details: { resource, next, movedTo: next } });
       }
     }
-    for (const resource of ['tasks', 'projects', 'inventory', 'pos-suspended-sales']) expect(() => assertWorkspaceResourceWritable(resource)).not.toThrow();
+    for (const resource of ['tasks', 'projects', 'pos-suspended-sales']) expect(() => assertWorkspaceResourceWritable(resource)).not.toThrow();
   });
 });
 

@@ -78,8 +78,8 @@ export class DashboardInsightService {
     /** Rejections are otherwise invisible in production: the loop used to swallow them. */
     private readonly onAttemptRejected: (info: { attempt: number; reason: DashboardInsightReasonCode }) => void = () => {},
     private readonly cacheTtlMs = 5 * 60_000,
-    /** Antes de gastar IA paga: lança se a empresa ou a conexão passou do limite. Resposta guardada não passa por aqui. */
-    private readonly beforePaidAnalysis: (scope: DashboardInsightScope) => Promise<void> = async () => {},
+    /** Antes de gastar IA paga: lança se a empresa ou a conexão passou do limite; `false` se não dá para contar. Resposta guardada não passa por aqui. */
+    private readonly beforePaidAnalysis: (scope: DashboardInsightScope) => Promise<boolean> = async () => true,
   ) {}
 
   /**
@@ -127,7 +127,7 @@ export class DashboardInsightService {
     if (cached && this.now().getTime() - cached.at < this.cacheTtlMs) {
       return cached.value;
     }
-    await this.beforePaidAnalysis(scope);
+    if (!(await this.beforePaidAnalysis(scope))) return this.unavailable(summary, facts, 'SOFIA_LLM_UNAVAILABLE');
 
     let lastReason: DashboardInsightReasonCode = 'SOFIA_LLM_UNAVAILABLE';
 

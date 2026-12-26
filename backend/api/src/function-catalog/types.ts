@@ -116,7 +116,8 @@ export interface FunctionCard {
   alsoUpdates?: readonly AlsoUpdates[];
   /**
    * A rota fala com alguém fora do DZ23 (e-mail, cobrança, banco, SEFAZ, loja), ou deixa na fila o que vai sair depois (a mensagem do atendimento): com
-   * quem e o quê, na frase que a pessoa lê na prévia. Sem isto, nada sai nem entra na fila.
+   * quem e o quê, na frase que a pessoa lê na prévia. Sem isto, nada sai nem entra na fila. A rota também precisa estar em `external-effects.ts` com a
+   * garantia de não fazer duas vezes; sem garantia, a ficha não sobe (F7-FIX-K4G).
    */
   sendsOut?: string;
   /** Toda ação diz UM dos dois. `writesOnce`: a rota grava tudo numa transação só (há prova em teste). O servidor conta, e ficha que mentiu para de valer. */

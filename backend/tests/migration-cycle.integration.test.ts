@@ -464,4 +464,43 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
     const differences = diff(afterUp.at(-1)!, await snapshot());
     expect(differences, differences.join('\n')).toEqual([]);
   }, STEP_TIMEOUT);
+
+  // F7-LOTE-IA (PEND-211): alguém gravando na hora da migração. Trava de gravação comum numa das tabelas: a ida desiste sem mudar nada, e passa depois.
+  it('6. com uma gravação aberta na tabela, a migração desiste inteira e nada muda; quando a gravação termina, ela passa', async () => {
+    const trails = readUp('20270101001830_f7_origem_trilhas_rotas.sql');
+    const trailTables = [.../v_tables CONSTANT text\[\] := ARRAY\[([^\]]+)\]/u.exec(trails)![1]!.matchAll(/'(\w+)'/gu)].map(([, table]) => table!);
+    expect(trailTables.length).toBeGreaterThan(20);
+    const busy: Record<string, string[]> = {
+      '20270101001800_f7_anexo_xml_da_nota.sql': ['fin_document_attachments'],
+      '20270101001801_f7_credenciais_de_uso.sql': ['developer_api_keys'],
+      '20270101001820_f7_origem_trilhas.sql': ['inbox_audit_events', 'audit_trail'],
+      '20270101001830_f7_origem_trilhas_rotas.sql': [trailTables[0]!, trailTables.at(-1)!],
+    };
+    const first = ups.indexOf('20270101001800_f7_anexo_xml_da_nota.sql');
+    for (let index = ups.length - 1; index >= first; index -= 1) await runDown(ups[index]!);
+    const writer = new Client({ connectionString: migrationUrl });
+    await writer.connect();
+    try {
+      for (let index = first; index < ups.length; index += 1) {
+        const name = ups[index]!;
+        for (const table of busy[name] ?? []) {
+          await writer.query('BEGIN');
+          await writer.query(`LOCK TABLE public.${table} IN ROW EXCLUSIVE MODE`);
+          await client.query('BEGIN');
+          const code = await client.query(readUp(name)).then(() => 'PASSOU', (error: { code?: string }) => error.code);
+          await client.query('ROLLBACK');
+          await writer.query('COMMIT');
+          expect(code, `${name} com ${table} em uso`).toBe('55P03');
+          expect(diff(afterUp[index - 1]!, await snapshot())).toEqual([]);
+        }
+        await client.query('BEGIN');
+        await client.query(readUp(name));
+        await client.query("INSERT INTO schema_migrations (filename, checksum, execution_time_ms, status, error) VALUES ($1, $2, 0, 'applied', NULL)", [name, checksum(readUp(name))]);
+        await client.query('COMMIT');
+      }
+    } finally {
+      await writer.end();
+    }
+    expect(diff(afterUp.at(-1)!, await snapshot())).toEqual([]);
+  }, STEP_TIMEOUT);
 });

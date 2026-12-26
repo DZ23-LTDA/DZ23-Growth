@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useAccess } from "@/features/access/useAccess";
-import { AI_REQUESTS_PATH, aiRequestPath, type AiRequestList } from "@/features/connection-actions/api";
+import { AI_REQUESTS_PATH, aiRequestPath, type AiRequest, type AiRequestList } from "@/features/connection-actions/api";
 import { useAiRequests } from "@/features/connection-actions/hooks";
 import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
 import { useReportsCompanyId } from "@/features/reports/hooks";
@@ -52,16 +52,19 @@ const webhookAlert = (item: PausedWebhookDto): ScheduleAlert => ({
 const AI_REQUESTS_IN_BELL = 5;
 /** F7-FIX-K4F: quem recebe a lista é quem pode resolver; o servidor já filtrou. */
 function aiRequestAlerts({ itens, haMais }: AiRequestList): ScheduleAlert[] {
-  const [first] = itens;
-  if (!first) return [];
-  const one = itens.length === 1 && !haMais;
-  return [{
-    id: `pedidos-de-ia:${itens.map(({ pedido }) => pedido).join(",")}`,
-    title: one ? `Pedido de IA sem resultado: ${first.titulo}` : `${haMais ? "Mais de " : ""}${itens.length} pedidos de IA sem resultado`,
-    detail: "Não dá para saber se aconteceu. Confira e responda, para não fazer duas vezes.",
-    to: one ? aiRequestPath(first.pedido) : AI_REQUESTS_PATH,
-    actionLabel: one ? "Conferir o pedido" : "Ver os pedidos",
-  }];
+  const notice = (kind: string, list: AiRequest[], more: boolean, title: (first: AiRequest | null) => string, detail: string): ScheduleAlert[] => {
+    const [first] = list;
+    if (!first) return [];
+    const only = list.length === 1 && !more ? first : null;
+    return [{ id: `${kind}:${list.map(({ pedido }) => pedido).join(",")}`, title: title(only), detail, to: only ? aiRequestPath(only.pedido) : AI_REQUESTS_PATH, actionLabel: only ? "Conferir o pedido" : "Ver os pedidos" }];
+  };
+  // A ação que parecia perdida terminou: aviso próprio, com outro id, que conta de novo mesmo para quem já viu o primeiro.
+  const finished = itens.filter(({ efeitoGravadoEm }) => efeitoGravadoEm !== null);
+  const waiting = haMais ? itens : itens.filter(({ efeitoGravadoEm }) => efeitoGravadoEm === null);
+  return [
+    ...notice("pedidos-de-ia-terminaram", finished, false, (only) => (only ? `Pedido de IA terminou: ${only.titulo}` : `${finished.length} pedidos de IA terminaram`), "O DZ23 gravou a ação. Confira e responda."),
+    ...notice("pedidos-de-ia", waiting, haMais, (only) => (only ? `Pedido de IA sem resultado: ${only.titulo}` : `${haMais ? "Mais de " : ""}${waiting.length} pedidos de IA sem resultado`), "Não dá para saber se aconteceu. Confira e responda, para não fazer duas vezes."),
+  ];
 }
 
 /**

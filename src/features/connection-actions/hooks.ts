@@ -1,6 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { keepWithinCompany } from "@/features/keep-within-company";
 import { usePartiesCompanyId } from "@/features/parties/hooks";
 
 import { getAiRequest, listAiRequests, resolveAiRequest, type AiRequestView } from "./api";
@@ -9,15 +8,29 @@ import { getAiRequest, listAiRequests, resolveAiRequest, type AiRequestView } fr
 const keys = {
   all: (companyId: string) => ["ai-requests", companyId] as const,
   list: (companyId: string, view: AiRequestView, limit: number) => ["ai-requests", companyId, "list", view, limit] as const,
+  pages: (companyId: string, view: AiRequestView, limit: number) => ["ai-requests", companyId, "pages", view, limit] as const,
   one: (companyId: string, id: string) => ["ai-requests", companyId, "one", id] as const,
 };
 
+/** Enquanto alguma ação ainda puder terminar, pergunta de novo: é assim que o sino avisa que ela terminou. */
+const WATCH_MS = 60_000;
+
+/** Os primeiros, para o sino. */
 export function useAiRequests(view: AiRequestView, limit: number, options: { enabled?: boolean; staleTime?: number } = {}) {
   const companyId = usePartiesCompanyId();
   return useQuery({
     queryKey: keys.list(companyId, view, limit), queryFn: () => listAiRequests(view, limit), retry: false, ...options,
-    // "Mostrar mais" não pisca; trocar de aba não mostra a lista da outra.
-    placeholderData: (previous, query) => (query?.queryKey[3] === view ? keepWithinCompany(companyId)(previous, query) : undefined),
+    refetchInterval: (query) => (query.state.data?.itens.some(({ naoAconteceuApos }) => naoAconteceuApos !== null) ? WATCH_MS : false),
+  });
+}
+
+/** A lista inteira, uma página por vez. Um pedido que mudou de lugar entre duas páginas aparece uma vez só. */
+export function useAiRequestPages(view: AiRequestView, limit: number) {
+  const companyId = usePartiesCompanyId();
+  return useInfiniteQuery({
+    queryKey: keys.pages(companyId, view, limit), queryFn: ({ pageParam }) => listAiRequests(view, limit, pageParam), retry: false,
+    initialPageParam: undefined as string | undefined, getNextPageParam: ({ proxima }) => proxima ?? undefined,
+    select: ({ pages }) => [...new Map(pages.flatMap(({ itens }) => itens).map((item) => [item.pedido, item])).values()],
   });
 }
 

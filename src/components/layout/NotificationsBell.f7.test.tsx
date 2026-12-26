@@ -21,7 +21,10 @@ vi.mock("@/features/access/useAccess", async () => {
 const CONSENT = "/api/finance/dunning/whatsapp-consent/alerts";
 const WEBHOOKS = "/api/developer/webhooks/alerts";
 const REQUESTS = "/api/connection-operations";
-const aiRequest = (pedido: string) => ({ pedido, titulo: "Enviar a proposta por e-mail", situacao: "incerto" });
+const aiRequest = (pedido: string) => ({
+  pedido, titulo: "Enviar a proposta por e-mail", situacao: "incerto", resumo: "Proposta SINTETICO", valorCents: null, efeitos: [], destinatarios: [], mensagem: "Sem resultado.", conexao: "SINTETICO Assistente",
+  quando: "2026-12-20T15:00:00.000Z", conferir: null, naoAconteceuApos: null as string | null, efeitoGravadoEm: null as string | null, conferencia: null,
+});
 const mocked = apiMock(api);
 let calls: string[];
 let answers: Record<string, () => unknown>;
@@ -100,13 +103,37 @@ describe("sino — autorização na cobrança por WhatsApp e webhook pausado (F7
     expect(within((await open()).menu).getByRole("menuitem", { name: /Pedido de IA sem resultado: Enviar a proposta por e-mail/u })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias?pedido=p1");
     expect(mocked.get).toHaveBeenCalledWith(REQUESTS, expect.objectContaining({ query: { situacao: "duvida", limit: 5 } }));
     one.unmount();
-    answers[REQUESTS] = () => ok({ itens: ["p1", "p2", "p3", "p4", "p5"].map(aiRequest), haMais: true });
+    answers[REQUESTS] = () => ok({ itens: ["p1", "p2", "p3", "p4", "p5"].map(aiRequest), haMais: true, proxima: "1~x" });
     const many = renderOperations(<NotificationsBell phase="F7" />);
     await screen.findByRole("button", { name: "Notificações, 1 aviso" });
     expect(within((await open()).menu).getByRole("menuitem", { name: /Mais de 5 pedidos de IA sem resultado/u })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias");
     many.unmount();
+    // Quem o servidor não deixa ver recebe a lista vazia: nenhum aviso, e nenhum erro.
+    answers[REQUESTS] = () => ok({ itens: [], haMais: false, proxima: null });
+    const none = renderOperations(<NotificationsBell phase="F7" />);
+    expect(await within((await open()).menu).findByText("Nenhum aviso agora.")).toBeInTheDocument();
+    none.unmount();
     answers[REQUESTS] = () => { throw apiError(500, "INTERNAL", "Falhou."); };
     renderOperations(<NotificationsBell phase="F7" />);
     expect(await within((await open()).menu).findByText("Não foi possível ler os avisos de pedidos de IA. Tente de novo.")).toBeInTheDocument();
+  });
+
+  it("F7-FIX-K4G: enquanto a ação pode terminar, o sino pergunta de novo; terminou, avisa com outro texto", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      accessState.options = { allow: [] };
+      answers[REQUESTS] = () => ok({ itens: [{ ...aiRequest("p1"), naoAconteceuApos: "2099-01-01T00:00:00.000Z" }, aiRequest("p2")], haMais: false, proxima: null });
+      renderOperations(<NotificationsBell phase="F7" />);
+      await screen.findByRole("button", { name: "Notificações, 1 aviso" });
+      answers[REQUESTS] = () => ok({ itens: [{ ...aiRequest("p1"), efeitoGravadoEm: "2026-12-20T15:08:00.000Z" }, aiRequest("p2")], haMais: false, proxima: null });
+      await vi.advanceTimersByTimeAsync(61_000);
+      await screen.findByRole("button", { name: "Notificações, 2 avisos" });
+      const before = calls.filter((path) => path === REQUESTS).length;
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(calls.filter((path) => path === REQUESTS)).toHaveLength(before);
+    } finally { vi.useRealTimers(); }
+    const { menu } = await open();
+    expect(within(menu).getByRole("menuitem", { name: /Pedido de IA terminou: Enviar a proposta por e-mail/u })).toHaveAttribute("href", "/dashboard/desenvolvedores/pedidos-das-ias?pedido=p1");
+    expect(within(menu).getByRole("menuitem", { name: /Pedido de IA sem resultado: Enviar a proposta por e-mail/u })).toBeInTheDocument();
   });
 });

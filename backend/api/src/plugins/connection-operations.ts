@@ -13,7 +13,7 @@
 import { z } from 'zod';
 
 import { successResponse } from '../core/responses.js';
-import { ConnectionOperations } from '../function-catalog/confirm.service.js';
+import { CURSOR, ConnectionOperations } from '../function-catalog/confirm.service.js';
 import { isRecentSession } from '../oauth-server/consent.service.js';
 import { requireHumanSession } from './delegated-auth.js';
 import { sessionPerson } from './oauth-server.js';
@@ -42,6 +42,7 @@ const resolveBody = z.strictObject({ aconteceu: z.boolean(), motivo: z.string().
 const listQuery = z.strictObject({
   situacao: z.enum(['duvida', 'historico']).default('duvida').describe('duvida: os sem resultado, que ainda precisam de uma pessoa. historico: os que alguém resolveu nos últimos 90 dias.'),
   limit: z.coerce.number().int().min(1).max(50).default(20),
+  depois: z.string().regex(CURSOR).optional().describe('O valor de proxima da página anterior.'),
 });
 
 /** O contrato do que volta. O tipo segura: campo novo na resposta não compila enquanto não estiver aqui. */
@@ -61,9 +62,10 @@ const screenAnswer = z.object({
   conexao: z.string().describe('O nome da conexão que pediu.'), quando: instant.nullable().describe('Quando a ação começou.'),
   conferir: z.object({ deFora: z.string().nullable().describe('Quem está fora do DZ23 e pode ter recebido.'), tela: z.string().nullable().describe('A tela do DZ23 onde conferir.') }).nullable().describe('Só no pedido sem resultado.'),
   naoAconteceuApos: instant.nullable().describe('Até esta hora a ação ainda pode estar rodando, e "não aconteceu" é recusado. Vazio: já pode.'),
+  efeitoGravadoEm: instant.nullable().describe('Quando o DZ23 gravou a ação. No pedido sem resultado, "não aconteceu" é recusado.'),
   conferencia: z.object({ quando: instant, quem: z.string(), aconteceu: z.boolean() }).nullable().describe('A pessoa que conferiu por fora e respondeu.'),
 } satisfies Record<keyof OperationScreenView, z.ZodType>);
-const listAnswer = z.object({ itens: z.array(screenAnswer), haMais: z.boolean() });
+const listAnswer = z.object({ itens: z.array(screenAnswer), haMais: z.boolean(), proxima: z.string().nullable().describe('Mande em depois para receber a próxima página. Vazio: acabou.') });
 
 const docs = (summary: string, description: string) => ({ tags: ['Conexões de IA'], security: [{ bearerAuth: [] }], summary, description });
 
@@ -83,8 +85,8 @@ export async function registerConnectionOperationRoutes(app: FastifyInstance, { 
     schema: { ...docs('Pedidos de IA para conferir', 'Os pedidos que ficaram sem resultado e que esta pessoa pode resolver, ou os que alguém já resolveu. Só os que ela pediu e os que o perfil dela deixa fazer.'), ...documentQuery(listQuery), ...documentResponse({ 200: { description: 'A lista. haMais: há outros além do limite.', schema: listAnswer } }) },
   }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
-    const { situacao, limit } = listQuery.parse(request.query);
-    return successResponse(await operations.list(await personOf(request), situacao, limit), request.id);
+    const { situacao, limit, depois } = listQuery.parse(request.query);
+    return successResponse(await operations.list(await personOf(request), situacao, limit, depois), request.id);
   });
 
   app.get('/api/connection-operations/:id', { ...human, schema: { ...docs('Pedido preparado por uma IA', 'O que vai acontecer, o valor e por que precisa do toque. Quem pediu vê o próprio pedido, na empresa da sessão. Se ele ficou sem resultado, ou se alguém já o resolveu, também o vê quem tem perfil para fazer a mesma ação. Para os outros, 404.'), ...semFiltros(), ...documentResponse({ 200: { description: 'O pedido.', schema: screenAnswer } }) } }, async (request, reply) => {
@@ -102,9 +104,9 @@ export async function registerConnectionOperationRoutes(app: FastifyInstance, { 
 
   app.post('/api/connection-operations/:id/resolve', {
     ...human, config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
-    schema: { ...docs('Diz o que houve com um pedido sem resultado', 'Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê, e a conexão lê o motivo. Pedido que já tem resultado → 409. "Não aconteceu" com a ação ainda podendo estar rodando → 409, com a hora em que libera.'), ...documentBody(resolveBody), ...documentResponse({
+    schema: { ...docs('Diz o que houve com um pedido sem resultado', 'Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê, e a conexão lê o motivo sem documento, telefone nem e-mail. Pedido que já tem resultado → 409. "Não aconteceu" com a ação ainda podendo estar rodando → 409, com a hora em que libera. "Não aconteceu" quando o DZ23 já gravou a ação → 409.'), ...documentBody(resolveBody), ...documentResponse({
       200: { description: 'O pedido, já com a resposta da pessoa ou com o resultado que o DZ23 conseguiu provar.', schema: screenAnswer },
-      409: { description: 'OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_NOT_IN_DOUBT: não há o que resolver.', schema: z.object({ liberaEm: instant.optional() }) },
+      409: { description: 'OPERATION_STILL_RUNNING: a ação ainda pode estar rodando; details.liberaEm diz quando tentar. OPERATION_EFFECT_RECORDED: o DZ23 já gravou a ação, e só "aconteceu" é aceito. OPERATION_NOT_IN_DOUBT: não há o que resolver.', schema: z.object({ liberaEm: instant.optional() }) },
     }) },
   }, async (request, reply) => {
     reply.header('cache-control', 'no-store');

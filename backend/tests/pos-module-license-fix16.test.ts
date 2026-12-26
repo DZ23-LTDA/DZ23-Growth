@@ -132,6 +132,8 @@ const posRoutes: Route[] = [
 const legacyWriteRoutes = new Set([
   'POST /api/pos/registers/open', `POST /api/pos/registers/${id}/close`, `POST /api/pos/registers/${id}/reopen`,
   'POST /api/pos/sales/finalize', `POST /api/pos/sales/${id}/cancel`, 'POST /api/pos/cash-movements',
+  // F7-LOTE-IA: o orçamento se cria e se recusa em Vendas.
+  'POST /api/pos/advanced/quotes', `DELETE /api/pos/advanced/quotes/${id}`,
 ]);
 
 async function send(app: FastifyInstance, actor: Member, route: Route) {
@@ -218,7 +220,7 @@ describe('F1-FIX16: o PDV confere módulo e licença em todas as rotas', () => {
         if (legacyWriteRoutes.has(`${route.method} ${route.url}`)) {
           expect(response.statusCode, `${route.method} ${route.url}`).toBe(410);
           expect(code).toBe('RESOURCE_MOVED');
-          expect((JSON.parse(response.body) as { error?: { details?: { next?: string } } }).error?.details?.next ?? '').toMatch(/^\/api\/pos\/v2\//u);
+          expect((JSON.parse(response.body) as { error?: { details?: { next?: string } } }).error?.details?.next ?? '').toMatch(route.url.includes('/quotes') ? /^\/api\/sales\/documents/u : /^\/api\/pos\/v2\//u);
           expect(context.serviceCalls() - before, `${route.method} ${route.url}`).toBe(0);
         }
       }

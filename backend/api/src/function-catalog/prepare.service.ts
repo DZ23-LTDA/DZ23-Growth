@@ -24,6 +24,7 @@ import { AUDITED_READS } from './audited-reads.js';
 import { CardIncidents } from './card-incidents.js';
 import { TooManyPendingError, isOpen } from './connection-operation.repository.js';
 import { DispatchError, actionCall, amountOf, countOf, createFunctionDispatcher, databaseUsage, dispatchProblem, screenCall } from './dispatcher.js';
+import { outsideGuarantee } from './external-effects.js';
 import { GUARD_TOUCH, cleanText, guardReason, inputProblem, quoted, recipientsHaveRecord } from './external-text-guard.js';
 import { fingerprintOf } from './fingerprint.js';
 import { isRecord } from './json-schema.js';
@@ -159,7 +160,7 @@ export class OperationDrafts {
   guardOf(card: FunctionCard, { id, tenantId, companyId }: ConnectionScope & { id: string }, { records }: Draft): { guard: RecordGuard; reported: () => Promise<void> } {
     let saving = Promise.resolve();
     const guard = new RecordGuard({ tenantId, companyId }, records, {
-      untilWrite: card.releaseAfterWrite !== undefined, sendsOut: card.sendsOut !== undefined, links: card.alsoUpdates ?? [],
+      untilWrite: card.releaseAfterWrite !== undefined, sendsOut: card.sendsOut !== undefined, outside: outsideGuarantee(card.route), links: card.alsoUpdates ?? [], claim: () => this.repository.leave({ tenantId, companyId }, id),
       onProblem: (problem, detail) => { saving = saving.then(() => this.incidents.report({ tenantId, companyId }, card, problem, detail, id)); },
     });
     return { guard, reported: () => saving };

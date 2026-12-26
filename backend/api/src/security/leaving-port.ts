@@ -5,10 +5,10 @@
  * Quem marca é a porta, e não a ficha nem a rota. Porta esquecida não passa calada: a rede é vista por baixo (`audit-trail/audit-origin.ts`); só o que não
  * é HTTP (SMTP, simulador em memória) depende de estar aqui, e há teste que confere a lista. Fora de uma ação confirmada isto não faz nada.
  */
-import { currentRecordGuard } from '../audit-trail/audit-origin.js';
+import { currentRecordGuard, withoutAuditOrigin } from '../audit-trail/audit-origin.js';
 
-/** Antes de chamar alguém de fora. Lança quando a ação não pode falar com ele. */
-export const markLeaving = (port: string): void => { currentRecordGuard()?.leaving(port); };
+/** Antes de chamar alguém de fora, com `await`. Falha quando a ação não pode falar com ele, ou quando o pedido já não é dela. */
+export const markLeaving = async (port: string): Promise<void> => { await currentRecordGuard()?.leaving(port); };
 
 /**
  * Antes de pôr numa fila algo que outro trabalho do servidor vai mandar para fora (a mensagem do atendimento): a decisão de enviar é da ação, e a fila
@@ -16,18 +16,16 @@ export const markLeaving = (port: string): void => { currentRecordGuard()?.leavi
  */
 export const markQueued = (port: string): void => { currentRecordGuard()?.queueing(port); };
 
-/** A mesma porta, com cada método marcado. `local`: os que só respondem, sem falar com ninguém. */
+/** A mesma porta, com cada método marcado. `local`: os que não pedem nada a ninguém, só perguntam o que o serviço sabe fazer ou conferem um aviso; a rede deles não conta como saída. */
 export function leavingPort<Port extends object>(name: string, port: Port, local: readonly (keyof Port & string)[] = []): Port {
   return new Proxy(Object.create(port) as Port, {
     get(_shell, property) {
       const value = Reflect.get(port, property, port) as unknown;
       if (typeof value !== 'function') return value;
       const call = (value as (...args: unknown[]) => unknown).bind(port);
-      if (typeof property !== 'string' || (local as readonly string[]).includes(property)) return call;
-      return (...args: unknown[]) => {
-        try { markLeaving(name); } catch (error) { return Promise.reject(error as Error); }
-        return call(...args);
-      };
+      if (typeof property !== 'string' || (local as readonly string[]).includes(property)) return (...args: unknown[]) => withoutAuditOrigin(() => call(...args));
+      // Fora de uma ação a chamada é a mesma, sem espera nenhuma.
+      return (...args: unknown[]) => (currentRecordGuard() ? markLeaving(name).then(() => call(...args)) : call(...args));
     },
   });
 }

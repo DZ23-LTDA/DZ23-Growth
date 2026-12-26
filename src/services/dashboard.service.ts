@@ -44,7 +44,8 @@ export interface DashboardSummaryDto {
     reasonCode?: "DASHBOARD_DATASET_UNAVAILABLE" | "PERMISSION_DENIED";
   }>;
   metrics: DashboardMetricDto[];
-  revenue: Array<{ period: string; revenue: number; expenses: number }>;
+  /** `null` = o perfil não vê esse lado. */
+  revenue: Array<{ period: string; revenue: number | null; expenses: number | null }>;
   attention: {
     items: DashboardAttentionItemDto[];
     total: number;

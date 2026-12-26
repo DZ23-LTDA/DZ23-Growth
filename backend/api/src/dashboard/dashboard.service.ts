@@ -4,6 +4,7 @@ import { ratioBp } from '../../../shared/src/report-compare.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
 
+import type { FinanceDirection } from '../finance/ledger/ledger.types.js';
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
 import type {
   DashboardActivity,
@@ -105,8 +106,8 @@ export class DashboardService {
     const previousCustomers = this.inPeriod(byResource.get('customers')?.records ?? [], previousQuery, 'created');
 
     // `value` é inteiro (centavos do razão ou contagem): a comparação usa o inteiro, e `shown` só converte o que sai na resposta.
-    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[], shown: (value: number) => number = (count) => count): DashboardMetric => {
-      const available = byResource.get(source)?.available === true;
+    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[], shown: (value: number) => number = (count) => count, visible = true): DashboardMetric => {
+      const available = visible && byResource.get(source)?.available === true;
       const comparison = compare(value, previousValue);
       return {
         key, value: available ? shown(value) : null, previousValue: available && previousValue !== null ? shown(previousValue) : null,
@@ -123,8 +124,8 @@ export class DashboardService {
       metric('contacts_created', 'customers', customers.length, previousCustomers.length, byResource.get('customers')?.records ?? []),
       metric('open_deals', 'opportunities', openOpportunities, null, opportunities),
       // F3-C4: do razão (centavos → reais só aqui); sem data de atualização por registro.
-      metric('revenue_received', 'finance', ledger?.receivedCents ?? 0, ledger?.previousReceivedCents ?? 0, [], reais),
-      metric('receivables_open', 'finance', ledger?.receivablesOpenCents ?? 0, null, [], reais),
+      metric('revenue_received', 'finance', ledger?.receivedCents ?? 0, ledger?.previousReceivedCents ?? 0, [], reais, sees(ledger, 'receber')),
+      metric('receivables_open', 'finance', ledger?.receivablesOpenCents ?? 0, null, [], reais, sees(ledger, 'receber')),
       metric('tasks_open', 'tasks', openTasks, null, tasks),
       metric('automations_configured', 'automations', automationRules.length, null, automationRules),
     ];
@@ -304,9 +305,15 @@ function activity(resource: DashboardResource, record: DashboardRecord): Dashboa
   };
 }
 
+/** F7-LOTE-IA: o perfil vê esse lado do financeiro? O que ele não vê sai `null` (não autorizado), nunca 0 (não houve). */
+function sees(ledger: DashboardFinanceSnapshot | undefined, direction: FinanceDirection): boolean {
+  return !ledger?.hidden?.includes(direction);
+}
+
 /** F3-C4: série mensal do caixa dos títulos (o mês da data do lançamento, já no dia de São Paulo). */
 function revenueSeries(ledger: DashboardFinanceSnapshot): DashboardRevenuePoint[] {
-  return ledger.monthly.map((month) => ({ period: month.period, revenue: reais(month.inCents), expenses: reais(month.outCents) }));
+  const [receber, pagar] = [sees(ledger, 'receber'), sees(ledger, 'pagar')];
+  return ledger.monthly.map((month) => ({ period: month.period, revenue: receber ? reais(month.inCents) : null, expenses: pagar ? reais(month.outCents) : null }));
 }
 
 function commercialJourney(resources: Map<DashboardResource, ResourceResult>, finance: ResourceResult | undefined, query: DashboardQuery): DashboardJourneyStage[] {
@@ -334,22 +341,26 @@ function commercialJourney(resources: Map<DashboardResource, ResourceResult>, fi
     stage('proposals', opportunities, proposals.length, sumCents(proposals, 'valueCents'), 'current', '/dashboard/funil'),
     stage('sales', sales, periodSales.length, sumCents(periodSales, 'totalCents'), 'period', '/dashboard/vendas'),
     // F3-C4: baixas de títulos a receber no período (sem as estornadas) e o caixa recebido do razão.
-    stage('receipts', finance, ledger?.receiptsCount ?? 0, reais(ledger?.receivedCents ?? 0), 'period', '/dashboard/financeiro'),
+    stage('receipts', sees(ledger, 'receber') ? finance : undefined, ledger?.receiptsCount ?? 0, reais(ledger?.receivedCents ?? 0), 'period', '/dashboard/financeiro'),
   ];
 }
 
 /** F3-C4: visão financeira do razão (somas em centavos; reais só no fim). */
 function financeOverview(ledger: DashboardFinanceSnapshot | undefined): DashboardFinanceOverview {
-  if (!ledger) return { status: 'unavailable', received: null, receivableForecast: null, receivableOverdue: null, payablesOpen: null, expensesPaid: null, netCashFlow: null, projectedNetFlow: null };
+  if (!ledger) return { status: 'unavailable', notice: null, received: null, receivableForecast: null, receivableOverdue: null, payablesOpen: null, expensesPaid: null, netCashFlow: null, projectedNetFlow: null };
+  const [receber, pagar] = [sees(ledger, 'receber'), sees(ledger, 'pagar')];
+  const shown = (visible: boolean, cents: number): number | null => (visible ? reais(cents) : null);
   return {
     status: 'available',
-    received: reais(ledger.receivedCents),
-    receivableForecast: reais(ledger.receivableForecastCents),
-    receivableOverdue: reais(ledger.receivableOverdueCents),
-    payablesOpen: reais(ledger.payablesOpenCents),
-    expensesPaid: reais(ledger.paidCents),
-    netCashFlow: reais(addCents([ledger.receivedCents, -ledger.paidCents])),
-    projectedNetFlow: reais(addCents([ledger.receivableForecastCents, -ledger.payableForecastCents])),
+    notice: receber && pagar ? null : `Seu perfil não vê as contas a ${receber ? 'pagar' : 'receber'}: esses valores e os saldos vêm vazios.`,
+    received: shown(receber, ledger.receivedCents),
+    receivableForecast: shown(receber, ledger.receivableForecastCents),
+    receivableOverdue: shown(receber, ledger.receivableOverdueCents),
+    payablesOpen: shown(pagar, ledger.payablesOpenCents),
+    expensesPaid: shown(pagar, ledger.paidCents),
+    // Saldo precisa dos dois lados: com um só, sairia pela metade.
+    netCashFlow: shown(receber && pagar, addCents([ledger.receivedCents, -ledger.paidCents])),
+    projectedNetFlow: shown(receber && pagar, addCents([ledger.receivableForecastCents, -ledger.payableForecastCents])),
   };
 }
 

@@ -53,7 +53,7 @@ describe('FIX-DS-A: migração da nota presa e do perfil coerente (estático)', 
   it('A-02: o gatilho novo tem exatamente os pares da máquina de estados do TS (com situacao_incerta > erro_envio)', () => {
     const guard = guardOf(code, 'CREATE OR REPLACE FUNCTION');
     // F4-E5: erro_envio > enviando entrou depois, na 001320 (f4-contingencia-migration.test.ts confere o gatilho vigente).
-    const later = ['erro_envio>enviando'];
+    const later = ['erro_envio>enviando', 'erro_envio>situacao_incerta'];
     expect(pairsOf(guard)).toEqual(fiscalTransitionPairs().map((pair) => pair.join('>')).filter((pair) => !later.includes(pair)).sort());
     expect(pairsOf(guard)).toContain('situacao_incerta>erro_envio');
   });

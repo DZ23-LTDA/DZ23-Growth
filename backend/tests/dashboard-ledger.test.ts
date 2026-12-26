@@ -86,7 +86,7 @@ describe('F3-C4: painel lê o razão', () => {
     expect(summary.metrics.find((item) => item.key === 'revenue_received')).toMatchObject({ value: 408.27, previousValue: 0, unit: 'BRL', status: 'available', source: 'finance' });
     expect(summary.metrics.find((item) => item.key === 'receivables_open')).toMatchObject({ value: 800, status: 'available' });
     expect(summary.financeOverview).toEqual({
-      status: 'available', received: 408.27, receivableForecast: 0, receivableOverdue: 0, payablesOpen: 0,
+      status: 'available', notice: null, received: 408.27, receivableForecast: 0, receivableOverdue: 0, payablesOpen: 0,
       expensesPaid: 350, netCashFlow: 58.27, projectedNetFlow: 0,
     });
     expect(summary.revenue).toEqual([{ period: '2027-03', revenue: 408.27, expenses: 350 }]);
@@ -123,7 +123,7 @@ describe('F3-C4: painel lê o razão', () => {
     expect(summary.metrics.find((item) => item.key === 'receivables_open')).toMatchObject({ value: 1200 });
   });
 
-  it('visibilidade da B5: "só os seus" de outra pessoa soma 0; sem "a pagar" o pago fica 0; centro fora do escopo some', async () => {
+  it('visibilidade da B5: "só os seus" de outra pessoa soma 0; sem "a pagar" o pago sai vazio, com o motivo; centro fora do escopo some', async () => {
     const { harness, ledger } = harnessAt(() => CASH_FLOW_NOW);
     const fx = await j2Scenario(harness);
     const seller: EffectiveAccess = {
@@ -134,7 +134,11 @@ describe('F3-C4: painel lê o razão', () => {
     const sellerView = dashboardFinanceVisibility('outra-pessoa', seller);
     expect(sellerView.pagar).toBeNull();
     const asSeller = await dashboard(ledger, CASH_FLOW_NOW, sellerView).summary({ ...fx.scope, ...MARCH }, ALL_DATASETS);
-    expect(asSeller.financeOverview).toMatchObject({ received: 0, expensesPaid: 0, payablesOpen: 0 });
+    expect(asSeller.financeOverview).toEqual({
+      status: 'available', notice: 'Seu perfil não vê as contas a pagar: esses valores e os saldos vêm vazios.', received: 0, receivableForecast: 0, receivableOverdue: 0,
+      payablesOpen: null, expensesPaid: null, netCashFlow: null, projectedNetFlow: null,
+    });
+    expect(asSeller.revenue.map((point) => point.expenses)).toEqual(asSeller.revenue.map(() => null));
     expect(asSeller.metrics.find((item) => item.key === 'receivables_open')).toMatchObject({ value: 0 });
 
     // Perfil só do centro B: o recebível (centro A) some; o aluguel (centro B) aparece.
@@ -143,6 +147,20 @@ describe('F3-C4: painel lê o razão', () => {
     const restricted = await dashboard(ledger, CASH_FLOW_NOW, centerB).summary({ ...fx.scope, ...MARCH }, ALL_DATASETS);
     expect(restricted.financeOverview).toMatchObject({ received: 0, expensesPaid: 350 });
     expect(restricted.commercialJourney.find((stage) => stage.key === 'receipts')).toMatchObject({ count: 0 });
+  });
+
+  it('quem só vê "a pagar": o que é de receber sai vazio, nunca 0, nos valores, nas métricas, na jornada e no gráfico', async () => {
+    const { harness, ledger } = harnessAt(() => CASH_FLOW_NOW);
+    const fx = await j2Scenario(harness);
+    const payer: EffectiveAccess = { profileId: 'p-pagar', profileName: 'Contas a pagar', isOwner: false, grants: [{ resource: 'finance_payables', actions: ['view'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const summary = await dashboard(ledger, CASH_FLOW_NOW, dashboardFinanceVisibility('quem-paga', payer)).summary({ ...fx.scope, ...MARCH }, ALL_DATASETS);
+    expect(summary.financeOverview).toEqual({
+      status: 'available', notice: 'Seu perfil não vê as contas a receber: esses valores e os saldos vêm vazios.', received: null, receivableForecast: null, receivableOverdue: null,
+      payablesOpen: 0, expensesPaid: 350, netCashFlow: null, projectedNetFlow: null,
+    });
+    for (const key of ['revenue_received', 'receivables_open']) expect(summary.metrics.find((item) => item.key === key), key).toMatchObject({ value: null, status: 'unavailable' });
+    expect(summary.commercialJourney.find((stage) => stage.key === 'receipts')).toMatchObject({ count: null, value: null, status: 'unavailable' });
+    expect(summary.revenue).toEqual([{ period: '2027-03', revenue: null, expenses: 350 }]);
   });
 
   it('sem nenhuma direção: dataset PERMISSION_DENIED (nunca zero falso) e sem acesso no perfil do Início', async () => {

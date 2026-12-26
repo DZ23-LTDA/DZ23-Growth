@@ -170,7 +170,7 @@ describe('F4-E5: saída da situação incerta', () => {
     expect(again.document).toMatchObject({ id: document.id, reference: document.reference, attempt: 1, status: 'autorizada' });
   });
 
-  it('não saiu por outro motivo, ou a operação mudou depois → tentativa nova com referência nova (substitui_referencia)', async () => {
+  it('K4I: a operação mudou depois do "não tenho" → a mesma nota, com a mesma referência e os dados novos', async () => {
     const env = setup();
     env.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
     const { document } = await env.issue();
@@ -179,8 +179,7 @@ describe('F4-E5: saída da situação incerta', () => {
     env.composer.state.version = 2;
     env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
     const again = await env.issue();
-    expect(again.document).toMatchObject({ attempt: 2, replacesReference: document.reference, status: 'autorizada' });
-    expect(again.document.reference).not.toBe(document.reference);
+    expect(again.document).toMatchObject({ id: document.id, attempt: 1, reference: document.reference, replacesReference: null, status: 'autorizada', previewHash: env.composer.previewHash() });
 
     const other = setup();
     other.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
@@ -206,7 +205,7 @@ describe('F4-E5: saída da situação incerta', () => {
     expect(env.provider.issued).toHaveLength(1);
   });
 
-  it('reenvio pela mesma referência só pela MESMA conexão do envio; outra conta → tentativa nova', async () => {
+  it('K4I: a conta do emissor mudou → o DZ23 pergunta à conta nova; ela não tem → a mesma referência, montada de novo', async () => {
     const env = setup();
     env.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
     const { document } = await env.issue();
@@ -215,8 +214,8 @@ describe('F4-E5: saída da situação incerta', () => {
     env.resolver.connectionRef = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2:fedcba9876543210fedcba9876543210';
     env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
     const again = await env.issue();
-    expect(again.document.attempt).toBe(2);
-    expect(again.document.reference).not.toBe(document.reference);
+    expect(again.document).toMatchObject({ id: document.id, attempt: 1, reference: document.reference, status: 'autorizada' });
+    expect(env.provider.consulted).toHaveLength(2);
     env.resolver.connectionRef = SINTETICO_CONNECTION_REF;
   });
 });
@@ -307,7 +306,7 @@ describe('F4-E5: o corpo guardado para o reenvio é dado pessoal — cifrado, nu
     expect(await lost.env.backend.repository.findProviderRequest(undefined, SCOPE, incerta.id)).toBeNull();
   });
 
-  it('sem cofre, nada é guardado e a reemissão depois do "não existe" vira tentativa nova (nunca corpo em claro)', async () => {
+  it('sem cofre, nada é guardado (nunca corpo em claro); a nota incerta não se diz reenviável', async () => {
     const env = setup();
     const service = new FiscalIssuanceService({
       backend: env.backend, origins: fakeOrigins(), composer: env.composer, calculations: calculations(), providers: env.resolver, quota: env.quota,
