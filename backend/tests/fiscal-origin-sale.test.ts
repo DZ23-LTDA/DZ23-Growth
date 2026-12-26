@@ -232,6 +232,7 @@ describe('F4-FIX-O8 item 9: a pessoa da nota é lida na data do fato', () => {
       sale: async () => sale,
       party: async (...args: unknown[]) => { asked.push(args[3] as string | undefined); return null; },
       product: async () => null,
+      priceComposition: async () => null,
     } as unknown as FiscalOriginSources;
     const snapshot = await createSaleOriginReader(sources).read(undefined, SCOPE, { kind: 'venda', id: sale.id }, { userId: 'dono-1', ownOnly: false } as never);
     expect(snapshot.factDate).toBe('2026-12-31');

@@ -7,12 +7,13 @@
  * 3. Só valem as regras cujos critérios TODOS batem com o item. Vence o escopo mais específico e, no mesmo escopo, o
  *    maior vetor de especificidade. Empate → `TAX_RULE_AMBIGUOUS` (o motor nunca escolhe calado).
  * 4. Regra da empresa não traz de volta tributo que o catálogo diz extinto → `TAX_RULE_NOT_APPLICABLE`.
+ *    CBS e IBS na base do ICMS: só respondem as regras com esse critério, e o ato publicado do estado vence a escolha da empresa.
  * 5. A vencedora `pendente_fonte` → `TAX_RULE_PENDING_OFFICIAL_SOURCE` com o que falta; nenhuma → `TAX_RULE_NOT_FOUND`
  *    com o imposto e os critérios.
  */
 
 import { brDate, compareSpecificity, endedTaxWithin, isCalendarDate, isEndedTaxRule, isTaxKind, isVisibleAt, matchApplies, normalizeMatch } from './tax-rule.model.js';
-import { TaxRuleError } from './tax-rule.types.js';
+import { CATALOG_SCOPE_KINDS, ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, TaxRuleError } from './tax-rule.types.js';
 
 import type { TaxRuleContent } from './tax-rule.model.js';
 import type { TaxRuleRepository } from './tax-rule.repository.js';
@@ -76,6 +77,28 @@ export function assertTaxNotEnded(content: Pick<TaxRuleContent, 'taxKind' | 'val
     + (content.validFrom < ended.validFrom ? `Grave a regra com fim de vigência em ${brDate(ended.validFrom)}.` : 'Esta regra não é necessária.'));
 }
 
+const isCompanyRule = (rule: Pick<TaxRule, 'scope'>): boolean => rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento';
+
+/**
+ * Cadastro: a empresa só escolhe se a CBS e o IBS entram na base do ICMS onde o estado não publicou ato, um estado por regra, com o
+ * motivo. Quem decidiu fica em `source.validatedBy`, na validação. `catalog`: regras correntes do catálogo.
+ */
+export function assertIcmsBaseChoice(content: TaxRuleContent, catalog: readonly TaxRule[]): void {
+  if (content.taxKind !== 'icms' || content.match.operationId !== ICMS_BASE_DECISION_CRITERION) return;
+  const refuse = (detail: string) => new TaxRuleError('TAX_RULE_INVALID', `CBS e IBS na base do ICMS: ${detail}`);
+  const uf = content.match.ufOrigin;
+  if (!uf || uf === 'EX' || Object.keys(content.match).length !== 2) throw refuse('a escolha vale para um estado. Informe só ele, uma regra para cada.');
+  if (content.ratePpm !== null || content.scenarios.includes(ICMS_BASE_TAGS.included) === content.scenarios.includes(ICMS_BASE_TAGS.excluded)) {
+    throw refuse('a escolha diz dentro ou fora, sem alíquota.');
+  }
+  if (!content.notes) throw refuse('escreva o motivo da escolha.');
+  const act = catalog.find((rule) => rule.match.operationId === ICMS_BASE_DECISION_CRITERION && rule.source.status === 'oficial' && rule.scope.kind === 'uf' && rule.scope.uf === uf
+    && (content.validTo === null || rule.validFrom < content.validTo) && (rule.validTo === null || content.validFrom < rule.validTo));
+  if (act) {
+    throw refuse(`${uf} já respondeu por ato oficial (${act.source.act}), que vale de ${brDate(act.validFrom)}${act.validTo ? ` até antes de ${brDate(act.validTo)}` : ' em diante'}. A escolha da empresa não entra nesse período.`);
+  }
+}
+
 function scopeApplies(rule: TaxRule, scope: TaxRuleResolverScope, jurisdiction: { uf: string | null; cityIbge: string | null }): boolean {
   switch (rule.scope.kind) {
     case 'nacional': return true;
@@ -114,10 +137,14 @@ export function validateQuery(query: TaxRuleQuery): { match: TaxRuleMatch; juris
  */
 export function selectTaxRule(candidates: readonly TaxRule[], scope: TaxRuleResolverScope, query: TaxRuleQuery): ResolveOutcome {
   const { match, jurisdiction } = validateQuery(query);
-  const applicable = candidates.filter((rule) => rule.taxKind === query.taxKind
+  const asksIcmsBase = query.taxKind === 'icms' && match.operationId === ICMS_BASE_DECISION_CRITERION;
+  const matching = candidates.filter((rule) => rule.taxKind === query.taxKind
+    && (!asksIcmsBase || rule.match.operationId === ICMS_BASE_DECISION_CRITERION)
     && isVisibleAt(rule, query.factDate, query.knownAt)
     && scopeApplies(rule, scope, jurisdiction)
     && matchApplies(rule.match, match));
+  const stateActs = asksIcmsBase ? matching.filter((rule) => rule.source.status === 'oficial' && (CATALOG_SCOPE_KINDS as readonly string[]).includes(rule.scope.kind)) : [];
+  const applicable = stateActs.length > 0 ? stateActs : matching;
 
   if (applicable.length === 0) {
     return {
@@ -132,7 +159,7 @@ export function selectTaxRule(candidates: readonly TaxRule[], scope: TaxRuleReso
   const ordered = [...applicable].sort((a, b) => compareSpecificity(b, a));
   const best = ordered[0]!;
   const ended = applicable.find(isEndedTaxRule);
-  const revived = ended ? ordered.filter((rule) => rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento') : [];
+  const revived = ended ? ordered.filter(isCompanyRule) : [];
   if (ended && revived.length > 0) {
     return {
       ok: false,

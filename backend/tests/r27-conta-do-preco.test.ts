@@ -74,6 +74,12 @@ function regra({ dentro, cbs, ibs }: Aliquotas): EvaluateLine {
 const linha = (solved: SolvedLine) => [solved.netCents, solved.taxes.cbs.baseCents, solved.taxes.cbs.amountCents, solved.taxes.ibs_uf.amountCents,
   solved.taxes.ibs_mun.amountCents, solved.payableCents];
 
+/** O insumo da nota com as partes da composição, como o serviço entrega ao motor. */
+const comPreco = (input: TaxCalculationInput, value: ComposedAmounts): TaxCalculationInput => ({ ...input, items: input.items.map((item, index) => {
+  const { totalCents: _total, ...net } = value.lines[index]!.net;
+  return { ...item, composedPrice: { ...net, adjusted: value.lines[index]!.adjusted } };
+}) });
+
 const recusa = (code: string) => expect.objectContaining({ name: 'PriceCompositionError', code });
 
 describe('preço sem imposto ("sem"): o imposto soma por cima', () => {
@@ -238,7 +244,7 @@ describe('devolução parcial pelo acumulado', () => {
 const CBS_2027 = 'nacional.cbs.referencia-2027';
 /** São Paulo não tem ato sobre a base do ICMS: quem responde é a regra da empresa (R27-B1). */
 const baseDoIcms = (etiqueta: string) => ({ id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: null,
-  match: { operationId: 'base-do-icms:cbs-ibs' }, etiquetas: [etiqueta] });
+  match: { operationId: 'base-do-icms:cbs-ibs', ufOrigin: 'SP' }, etiquetas: [etiqueta], motivo: 'Escolha SINTETICO: orientação do contador para o estado' });
 const ICMS_SP = { id: 'empresa.icms.interna.sp.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: 180_000, match: { ufOrigin: 'SP', ufDestination: 'SP' } };
 
 /** Catálogo de verdade, com a CBS de 2027 que a B1 carregou, e a CBS e o IBS fora da base do ICMS. */
@@ -497,8 +503,39 @@ describe('o caminho de hoje não muda: cenários do motor, byte a byte', () => {
     expect(composta(await composePrice(input, deps(scenario), { mode: 'sem' })).payableCents).toBe(aPagar);
     const inclui = composta(await composePrice(input, deps(scenario), { mode: 'inclui' }));
     expect(inclui.payableCents).toBe(documento);
-    const nota = await calculateTaxes({ ...input, items: input.items.map((item, index) => ({ ...item, unitCents: inclui.lines[index]!.net.productCents, discountCents: 0 })) }, deps(scenario));
-    expect(Math.abs(nota.totals.payableCents! - documento)).toBeLessThanOrEqual(1);
+    const nota = await calculateTaxes(comPreco(input, inclui), deps(scenario));
+    expect(nota.totals.payableCents, 'a nota dá o preço combinado, sem um centavo de diferença').toBe(documento);
+  });
+
+  it.each([
+    ['V02', 100_000, [100_000]], ['V03: o centavo vai para a CBS', 5_000, [5_000]], ['V04: um centavo em cada IBS', 1_326, [1_326]],
+    ['V27', 29_980, [9_990, 19_990]], ['preços miúdos', 3_333, [1, 7, 99, 1_326, 1_900]],
+  ])('%s: a nota com o preço composto dá exatamente o que o cliente paga, no total e em cada linha', async (_nome, total, precos) => {
+    const input = venda(precos.map((unitCents, index) => ({ itemId: `i${index}`, unitCents })));
+    const value = composta(await composePrice(input, motor(catalogo2027(semId)), { mode: 'inclui' }));
+    const nota = await calculateTaxes(comPreco(input, value), motor(catalogo2027(semId)));
+    expect([value.payableCents, nota.totals.payableCents]).toEqual([total, total]);
+    expect(nota.items.map((item) => item.payableCents)).toEqual(precos);
+    expect(nota.items.map((item) => item.taxes.filter((tax) => ['cbs', 'ibs_uf', 'ibs_mun'].includes(tax.taxKind)).map((tax) => tax.amountCents)))
+      .toEqual(value.lines.map((line) => [line.taxes.cbsCents, line.taxes.ibsUfCents, line.taxes.ibsMunCents]));
+  });
+
+  it('desconto, frete e outras despesas: a nota leva as partes da composição e fecha com o combinado', async () => {
+    const input = venda([{ itemId: 'a', unitCents: 33_333, quantity: '3', discountCents: 1_001 }, { itemId: 'b', unitCents: 5_000 }], { header: { freightCents: 1_999, otherCents: 777 } });
+    const value = composta(await composePrice(input, motor(catalogo2027(semId)), { mode: 'inclui' }));
+    const nota = await calculateTaxes(comPreco(input, value), motor(catalogo2027(semId)));
+    expect(nota.totals.payableCents).toBe(99_999 - 1_001 + 5_000 + 1_999 + 777);
+    expect(nota.items.map((item) => [item.grossCents, item.allocated.freightCents, item.allocated.otherCents])).toEqual(value.lines.map(({ net }) => [net.productCents, net.freightCents, net.otherCents]));
+  });
+
+  it('composição quebrada não vira nota: só em parte dos itens, centavo repetido ou centavo em tributo que a linha não cobra', async () => {
+    const input = venda([{ itemId: 'a', unitCents: 5_000 }, { itemId: 'b', unitCents: 5_000 }]);
+    const pronto = comPreco(input, composta(await composePrice(input, motor(catalogo2027(semId)), { mode: 'inclui' })));
+    const [a, b] = pronto.items;
+    const recusado = async (entrada: TaxCalculationInput, repository = catalogo2027(semId)) => expect(calculateTaxes(entrada, motor(repository))).rejects.toMatchObject({ code: 'TAX_CALCULATION_INPUT_INVALID' });
+    await recusado({ ...pronto, items: [a!, input.items[1]!] });
+    await recusado({ ...pronto, items: [{ ...a!, composedPrice: { ...a!.composedPrice!, adjusted: ['cbs', 'cbs'] } }, b!] });
+    await recusado({ ...pronto, factDate: '2026-12-31', items: [{ ...a!, composedPrice: { ...a!.composedPrice!, adjusted: ['cbs'] } }, b!] });
   });
 
   it('observeRules pergunta cada regra uma vez só e devolve as de CBS e IBS', async () => {
@@ -543,23 +580,28 @@ describe('tributo por fora em geral (R-27-06), desligado por padrão', () => {
     const value = composta(await composePrice(input, dependencies, { mode: 'sem', otherOnTop: 'soma' }));
     expect(value).toMatchObject({ netCents: 100_000, otherOnTopCents: 3_250, cbsCents: 8_528, ibsCents: 82, payableCents: 111_860 });
     const dentro = composta(await composePrice(input, dependencies, { mode: 'inclui', otherOnTop: 'soma' }));
-    expect(dentro.payableCents).toBe(100_000);
-    expect(dentro.netCents + dentro.otherOnTopCents! + dentro.cbsCents + dentro.ibsCents).toBe(100_000);
+    // "Inclui" é sobre CBS e IBS: o IPI soma por cima do combinado, como o banco exige (PRICE_COMPOSITION_MODE_MISMATCH).
+    expect(dentro.netCents + dentro.cbsCents + dentro.ibsCents).toBe(100_000);
+    expect(dentro).toMatchObject({ netCents: 92_072, otherOnTopCents: 2_992, payableCents: 102_992 });
+    const nota = await calculateTaxes(comPreco(input, dentro), dependencies);
+    expect(nota.totals.payableCents, 'a nota dá o mesmo').toBe(102_992);
   });
 
-  it('o centavo que falta nunca vai para o IPI nem para a ST: sem CBS e IBS para ajustar, recusa', () => {
+  it('o IPI e a ST não entram na busca do preço: somam por cima, e nunca recebem o centavo que falta', () => {
     const soIpi: EvaluateLine = (net) => ({ cbs: { baseCents: 0, ratePpm: 0, amountCents: 0 }, ibs_uf: { baseCents: 0, ratePpm: 0, amountCents: 0 },
       ibs_mun: { baseCents: 0, ratePpm: 0, amountCents: 0 }, otherOnTop: [{ taxKind: 'ipi', amountCents: Number(par(BigInt(net) * 100_000n)) }] });
-    expect(solveInclusive(110, soIpi, 'tributo')).toMatchObject({ netCents: 100, payableCents: 110 });
-    // 5 → 5 (0,5 empata para 0) e 6 → 7: não existe 6.
-    expect(() => solveInclusive(6, soIpi, 'tributo')).toThrow(recusa('PRICE_COMPOSITION_NOT_CLOSABLE'));
-    expect(solveInclusive(6, soIpi, 'desconta')).toMatchObject({ netCents: 5, payableCents: 5, unadjustedCents: 1 });
+    for (const residue of ['tributo', 'desconta'] as const) {
+      expect(solveInclusive(110, soIpi, residue)).toMatchObject({ netCents: 110, payableCents: 121, adjusted: [], unadjustedCents: 0 });
+      expect(solveInclusive(6, soIpi, residue)).toMatchObject({ netCents: 6, payableCents: 7, adjusted: [], unadjustedCents: 0 });
+    }
   });
-  it('se o centavo que falta veio do IPI e a CBS e o IBS já arredondaram para cima, recusa em vez de passar de 1 centavo do valor exato', () => {
+  it('com IPI, todo preço fecha: o cliente paga o combinado mais o IPI', () => {
     const comIpi: EvaluateLine = (net) => ({ ...regra({ dentro: [], cbs: 104_000, ibs: 500 })(net), otherOnTop: [{ taxKind: 'ipi', amountCents: Number(par(BigInt(net) * 100_000n)) }] });
-    // 10,05 dá 12,12 e 10,06 dá 12,14: 12,13 só sairia com CBS a mais de 1 centavo do valor exato.
-    expect(() => solveInclusive(1_213, comIpi, 'tributo')).toThrow(recusa('PRICE_COMPOSITION_NOT_CLOSABLE'));
-    expect(solveInclusive(1_212, comIpi, 'tributo')).toMatchObject({ netCents: 1_005, payableCents: 1_212, adjusted: [] });
+    for (let combinado = 1; combinado <= 3_000; combinado += 1) {
+      const solved = solveInclusive(combinado, comIpi, 'tributo');
+      expect(solved.payableCents).toBe(combinado + Number(par(BigInt(solved.netCents) * 100_000n)));
+      expect(solved.netCents + solved.taxes.cbs.amountCents + solved.taxes.ibs_uf.amountCents + solved.taxes.ibs_mun.amountCents).toBe(combinado);
+    }
   });
 });
 

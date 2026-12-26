@@ -51,7 +51,7 @@ describe('CST 20 com a redução da regra do ICMS (ONB-T12)', () => {
 
 describe('DIFAL do Simples (ONB-T17)', () => {
   it('CSOSN 102 com DIFAL: ICMSUFDest com a alíquota interestadual da linha da DIFAL', async () => {
-    const doc = dz23Documento({ simples: true, destinatario: 'pf', ufDestino: 'BA', itens: [{ quantidade: '1', unitario: 10_000, pis: false }] }) as Json;
+    const doc = dz23Documento({ simples: true, destinatario: 'pf', ufDestino: 'BA', cfop: '6108', itens: [{ quantidade: '1', unitario: 10_000, pis: false }] }) as Json;
     doc.itens[0].impostos.push(tax('icms_difal', null, 10_000, 135_000, 1_350, { detalhe: { aliquotaInterestadualPpm: 70_000 } }));
     const body = openNotas(doc);
     expect(body.ide.idDest).toBe('2');
@@ -70,6 +70,7 @@ describe('ICMS-ST com MVA (ONB-T11)', () => {
     doc.itens[0].impostos.push(tax('icms_st', cst, 14_000, 180_000, 720, { detalhe: { mvaPpm: 400_000 } }));
     doc.totais.documentoCents += 720;
     doc.totais.liquidoEsperadoCents += 720;
+    doc.identificacao.pagamentos[0].valorCents += 720;
     return doc;
   };
 

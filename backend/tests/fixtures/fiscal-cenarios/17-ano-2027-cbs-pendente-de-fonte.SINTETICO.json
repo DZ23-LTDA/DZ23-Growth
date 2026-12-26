@@ -31,8 +31,10 @@
       "sintetico": true,
       "taxKind": "icms",
       "match": {
-        "operationId": "base-do-icms:cbs-ibs"
+        "operationId": "base-do-icms:cbs-ibs",
+        "ufOrigin": "SP"
       },
+      "motivo": "Escolha SINTETICO: orientação do contador para o estado",
       "ratePpm": null,
       "etiquetas": [
         "efeito:cbs-ibs-na-base-do-icms"

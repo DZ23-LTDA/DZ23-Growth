@@ -1,0 +1,56 @@
+/**
+ * R27-B6 (C1): da composição do preço para a nota. A nota não refaz a conta: leva ao motor as partes que a composição separou, e o
+ * resultado tem de dar o mesmo valor, em centavos.
+ */
+import { formatBRL, multiplyQuantity } from '../../../../shared/src/money.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { PriceCompositionError } from './composition.types.js';
+
+import type { SaleTaxSplit } from '../../../../shared/src/price-tax.js';
+import type { TaxCalculationInput, TaxCalculationResult } from '../tax-engine/calculation.types.js';
+import type { ComposedAmounts } from './composition.types.js';
+
+/** O insumo da nota. No preço "sem", as partes são as combinadas: o insumo é o de sempre. */
+export function withComposedPrice(input: TaxCalculationInput, amounts: ComposedAmounts): TaxCalculationInput {
+  if (amounts.mode === 'sem') return input;
+  return { ...input, items: input.items.map((item, index) => {
+    const { net: { totalCents: _total, ...parts }, adjusted } = amounts.lines[index]!;
+    return { ...item, composedPrice: { ...parts, adjusted } };
+  }) };
+}
+
+/** O que o cliente paga pela nota calculada: o total do documento mais CBS e IBS cobrados por fora. */
+export const payableOf = (totals: Pick<TaxCalculationResult['totals'], 'documentCents' | 'payableCents'>): number => totals.payableCents ?? totals.documentCents;
+
+/**
+ * A conta de agora é a que foi gravada quando a pessoa confirmou? Confere só as linhas desta nota (a venda com produto e serviço tem duas).
+ * Regra, cadastro ou item mudou → recusa com os dois valores; nunca nota de um valor e cobrança de outro.
+ */
+export function assertSameAsRecorded(recorded: SaleTaxSplit, now: ComposedAmounts, itemIds: readonly string[]): void {
+  const saved = itemIds.map((itemId) => recorded.lines.find((line) => line.itemId === itemId));
+  const same = recorded.mode === now.mode && saved.every((line, index) => {
+    const current = now.lines[index]!;
+    return line !== undefined && line.netCents === current.net.totalCents && line.cbsCents === current.taxes.cbsCents
+      && line.ibsCents === current.taxes.ibsUfCents + current.taxes.ibsMunCents && line.payableCents === current.payableCents;
+  });
+  if (!same) throw stalePrice(saved.reduce((sum, line) => sum + (line?.payableCents ?? 0), 0), now.payableCents);
+}
+
+export const stalePrice = (recordedCents: number, nowCents: number): PriceCompositionError =>
+  new PriceCompositionError('PRICE_COMPOSITION_STALE', `valor combinado: ${formatBRL(recordedCents)}; valor de agora: ${formatBRL(nowCents)}`);
+
+const SCALE = 10n ** 10n;
+
+/**
+ * Valor unitário da linha composta. Em centavos quando quantidade × unitário já dá o total do produto; senão com até 10 casas (vUnCom,
+ * MOC 7.0, Anexo I, I10a), que é o que a nota aceita.
+ */
+export function composedUnitPrice(productCents: number, quantity: string): { unitCents: number; unitDec?: string } {
+  const [whole = '0', fraction = ''] = quantity.split('.');
+  const units = BigInt(`${whole}${fraction.padEnd(4, '0')}`);
+  const unitCents = Number(divideRoundHalfEven(BigInt(productCents) * 10_000n, units));
+  if (multiplyQuantity(unitCents, quantity) === productCents) return { unitCents };
+  // Centavos ÷ quantidade, em reais com 10 casas.
+  const scaled = divideRoundHalfEven(BigInt(productCents) * 10_000n * (SCALE / 100n), units);
+  return { unitCents, unitDec: `${scaled / SCALE}.${String(scaled % SCALE).padStart(10, '0')}` };
+}

@@ -7,6 +7,9 @@ export { composePrice, compositionEffect, observeRules, residueFor, solveInclusi
 export type { ComposePriceOptions } from './solve-inclusive.js';
 export { splitNet } from './split-components.js';
 export type { SplitNetInput } from './split-components.js';
+export { assertSameAsRecorded, composedUnitPrice, payableOf, withComposedPrice } from './composition-input.js';
+export { PriceCompositionService } from './composition.service.js';
+export type { CompositionDocument, CompositionRequest, PreparedComposition, PreparedPrice } from './composition.service.js';
 export { returnedShare } from './proportional-return.js';
 export type { ReturnComponents } from './proportional-return.js';
 export { CompositionRecordError, PostgresPriceCompositionRepository } from './composition.repository.js';

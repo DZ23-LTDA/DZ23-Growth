@@ -34,7 +34,8 @@ export function createPosOriginReader<Tx>(sources: FiscalOriginSources<Tx>): Fis
         throw new FiscalOriginError('SALE_NOT_CONFIRMED', 'Esta venda foi cancelada no caixa. Venda cancelada não emite NFC-e.', { kind: sale.kind, status: 'cancelada', source: 'caixa' });
       }
       const consumer = sale.partyId === posConsumerPartyId(scope);
-      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: 'Venda do PDV', posSaleId, consumer, factDate: sale.issueDate });
+      const changeCents = await sources.posSaleChange(tx as Tx, scope, posSaleId);
+      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: 'Venda do PDV', posSaleId, consumer, factDate: sale.issueDate, priceOrigin: { kind: 'pdv', id: posSaleId } });
       return {
         kind: 'pdv',
         id: posSaleId,
@@ -42,7 +43,7 @@ export function createPosOriginReader<Tx>(sources: FiscalOriginSources<Tx>): Fis
         factDate: sale.issueDate,
         recipientPartyId: consumer ? null : sale.partyId,
         referencedDocumentId: null,
-        payload: { origin: payload },
+        payload: { origin: { ...payload, ...(changeCents > 0 ? { changeCents } : {}) } },
       };
     },
   };

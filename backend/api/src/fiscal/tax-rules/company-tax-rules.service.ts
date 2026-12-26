@@ -16,7 +16,7 @@ import { sql } from 'drizzle-orm';
 
 import { CATALOG_COLUMNS, COMPANY_COLUMNS, recordCompanyTaxRuleVersion, ruleFromRow } from './tax-rule.repository.js';
 import { instantKey } from './tax-rule.model.js';
-import { assertTaxNotEnded } from './tax-rule.resolver.js';
+import { assertIcmsBaseChoice, assertTaxNotEnded } from './tax-rule.resolver.js';
 import { TaxRuleError } from './tax-rule.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -180,7 +180,9 @@ export function inMemoryCompanyTaxRulesBackend(clock: TaxClock): InMemoryCompany
     async recordVersion(_tx, scope, rule, content, _actorId) {
       const current = rows.find((item) => same(item.owner, scope) && item.rule.id === rule.id && item.rule.supersededAt === null);
       if (!current || current.rule.version !== rule.version) throw new TaxRuleError('TAX_RULE_VERSION_CONFLICT');
-      assertTaxNotEnded(content as TaxRule, rows.filter((item) => item.owner === null && item.rule.supersededAt === null).map((item) => item.rule));
+      const catalog = rows.filter((item) => item.owner === null && item.rule.supersededAt === null).map((item) => item.rule);
+      assertTaxNotEnded(content as TaxRule, catalog);
+      assertIcmsBaseChoice(content as TaxRule, catalog);
       const at = instantKey(clock.now());
       current.rule = { ...current.rule, supersededAt: at };
       const next: TaxRule = { ...(content as Omit<TaxRule, 'id' | 'version' | 'recordedAt' | 'supersededAt'>), id: rule.id, version: rule.version + 1, recordedAt: at, supersededAt: null };

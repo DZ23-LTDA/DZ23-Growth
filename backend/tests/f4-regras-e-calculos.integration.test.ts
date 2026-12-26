@@ -429,6 +429,14 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
       const versions = await asApp(companyA, async () => (await app.query('SELECT version, superseded_at FROM fiscal_company_tax_rules WHERE rule_id = $1', [ruleId])).rows);
       expect(versions).toEqual([{ version: 1, superseded_at: null }]);
     }
+    // R27-B6: base do ICMS com CBS e IBS. Onde o estado publicou a resposta, a empresa não grava outra; nos demais, só por estado e com motivo.
+    const escolha = (ufOrigin: string | undefined, notes: string | null) => database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA, { ruleId: randomUUID(), expectedVersion: null,
+      content: companyContent(companyA, { taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs', ...(ufOrigin ? { ufOrigin } : {}) }, cst: null, ratePpm: null, validFrom: '2027-01-01', validTo: null,
+        scenarios: ['efeito:cbs-ibs-fora-da-base-do-icms'], notes }) }, 'teste:contador-SINTETICO'));
+    await expect(escolha('PR', 'Motivo SINTETICO')).rejects.toMatchObject({ code: 'TAX_RULE_INVALID', detail: expect.stringMatching(/PR já respondeu/u) });
+    await expect(escolha(undefined, 'Motivo SINTETICO')).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+    await expect(escolha('MG', null)).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+    expect(await escolha('SP', 'Motivo SINTETICO')).toMatchObject({ version: 1, match: { ufOrigin: 'SP' } });
   }
 
   it('nacionais.json real (originais sintéticos) carrega, o resolvedor recusa o que ainda não tem fonte e sem o arquivo a carga é recusada', async () => {

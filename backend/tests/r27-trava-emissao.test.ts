@@ -111,7 +111,8 @@ function rules2027(scope: FiscalScope, options: { cbs?: boolean } = {}) {
   recordScenarioRules(repository, [
     { id: 'empresa.icms.interna.sp.SINTETICO', sintetico: true, taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180000 },
     // R27-B1: o catálogo já traz o fim do PIS e da COFINS; em São Paulo a base do ICMS depende da regra do contador.
-    { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: null, match: { operationId: 'base-do-icms:cbs-ibs' }, etiquetas: ['efeito:cbs-ibs-fora-da-base-do-icms'] },
+    { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', sintetico: true, taxKind: 'icms', ratePpm: null, match: { operationId: 'base-do-icms:cbs-ibs', ufOrigin: 'SP' }, etiquetas: ['efeito:cbs-ibs-fora-da-base-do-icms'],
+      motivo: 'Escolha SINTETICO: orientação do contador para o estado' },
   ], scope);
   const official = (id: string, ratePpm: number | null, status: 'oficial' | 'pendente_fonte' = 'oficial') => {
     const { id: _id, documentFile: _file, ...entry } = catalogEntry(id);

@@ -56,7 +56,7 @@ function invalidParty(input: PartyInput): PartiesRepositoryError {
 
 /** NF-e para cliente no exterior com o país BACEN e o NIF (ou o motivo de não ter). */
 function exportDoc(options: { nif?: string | null; motivo?: '0' | '1' | '2' | null; pais?: typeof US | null; modelo?: 'nfe' | 'nfse_nacional' } = {}): Json {
-  const doc = dz23Documento({ destinatario: 'exterior', ...(options.modelo ? { modelo: options.modelo } : {}) }) as Json;
+  const doc = dz23Documento({ destinatario: 'exterior', cfop: '7102', ...(options.modelo ? { modelo: options.modelo } : {}) }) as Json;
   const party = doc.identificacao.destinatario;
   if (options.nif !== null) party.nif = options.nif ?? 'NIF-US 123456';
   if (options.motivo) party.motivoSemNif = options.motivo;

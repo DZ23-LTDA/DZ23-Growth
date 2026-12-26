@@ -55,8 +55,8 @@ const noTaxes = (): LineTaxes => ({ cbs: { ...NO_TAX }, ibs_uf: { ...NO_TAX }, i
 /** Quanto falta (+) ou sobra (−) no tributo arredondado em relação a base × alíquota, em milionésimos de centavo. */
 const shortfall = (piece: TaxPiece) => BigInt(piece.baseCents) * BigInt(piece.ratePpm) - BigInt(piece.amountCents) * PPM_BIG;
 
-/** Soma dos tributos por fora, conferindo a resposta do motor. */
-function onTopOf(taxes: LineTaxes): bigint {
+/** CBS e IBS da linha, conferindo a resposta do motor. É o que o preço "inclui" tem dentro. */
+function reformOf(taxes: LineTaxes): bigint {
   let total = 0n;
   for (const kind of ADJUSTABLE_TAXES) {
     const piece = taxes[kind];
@@ -66,6 +66,12 @@ function onTopOf(taxes: LineTaxes): bigint {
     if (difference > PPM_BIG || difference < -PPM_BIG) throw fail('PRICE_COMPOSITION_ENGINE_INVALID', kind);
     total += BigInt(piece.amountCents);
   }
+  return total;
+}
+
+/** IPI e ICMS-ST: somam por cima do combinado nos dois modos. */
+function othersOf(taxes: LineTaxes): bigint {
+  let total = 0n;
   for (const piece of taxes.otherOnTop ?? []) {
     if (!Number.isSafeInteger(piece.amountCents) || piece.amountCents < 0) throw fail('PRICE_COMPOSITION_ENGINE_INVALID', piece.taxKind);
     total += BigInt(piece.amountCents);
@@ -82,7 +88,7 @@ function* onTopSolver(agreedCents: number): LineSolver {
   const agreed = safeCents(agreedCents);
   if (agreed === 0n) return zeroLine();
   const taxes = yield agreedCents;
-  return { agreedCents, netCents: agreedCents, taxes, adjusted: [], payableCents: toCents(agreed + onTopOf(taxes)), unadjustedCents: 0 };
+  return { agreedCents, netCents: agreedCents, taxes, adjusted: [], payableCents: toCents(agreed + reformOf(taxes) + othersOf(taxes)), unadjustedCents: 0 };
 }
 
 function* inclusiveSolver(agreedCents: number, residue: ResiduePolicy): LineSolver {
@@ -94,7 +100,7 @@ function* inclusiveSolver(agreedCents: number, residue: ResiduePolicy): LineSolv
     let known = asked.get(net);
     if (!known) {
       const taxes = yield Number(net);
-      known = { taxes, total: net + onTopOf(taxes) };
+      known = { taxes, total: net + reformOf(taxes) };
       asked.set(net, known);
     }
     return known.total;
@@ -142,12 +148,14 @@ function* inclusiveSolver(agreedCents: number, residue: ResiduePolicy): LineSolv
 /** Fecha o centavo que falta: nos tributos (no máximo 1 em cada, começando por quem mais perdeu no arredondamento) ou fora. */
 function close(agreedCents: number, net: bigint, found: { taxes: LineTaxes; total: bigint }, residue: ResiduePolicy): SolvedLine {
   const missing = Number(BigInt(agreedCents) - found.total);
+  const others = othersOf(found.taxes);
   const line = { agreedCents, netCents: Number(net), taxes: found.taxes };
   if (residue === 'desconta') {
-    if (missing > ADJUSTABLE_TAXES.length + (found.taxes.otherOnTop?.length ?? 0)) throw fail('PRICE_COMPOSITION_NOT_CLOSABLE');
-    return { ...line, adjusted: [], payableCents: Number(found.total), unadjustedCents: missing };
+    if (missing > ADJUSTABLE_TAXES.length) throw fail('PRICE_COMPOSITION_NOT_CLOSABLE');
+    return { ...line, adjusted: [], payableCents: toCents(found.total + others), unadjustedCents: missing };
   }
-  if (missing === 0) return { ...line, adjusted: [], payableCents: agreedCents, unadjustedCents: 0 };
+  const payableCents = toCents(BigInt(agreedCents) + others);
+  if (missing === 0) return { ...line, adjusted: [], payableCents, unadjustedCents: 0 };
   // `sort` é estável: no empate fica a ordem CBS, IBS da UF, IBS do município.
   const candidates = ADJUSTABLE_TAXES.map((kind) => ({ kind, short: shortfall(found.taxes[kind]) }))
     .filter(({ kind, short }) => found.taxes[kind].ratePpm > 0 && short >= 0n)
@@ -157,7 +165,7 @@ function close(agreedCents: number, net: bigint, found: { taxes: LineTaxes; tota
   const adjusted = ADJUSTABLE_TAXES.filter((kind) => chosen.has(kind));
   const taxes = { ...found.taxes };
   for (const kind of adjusted) taxes[kind] = { ...taxes[kind], amountCents: taxes[kind].amountCents + 1 };
-  return { ...line, taxes, adjusted, payableCents: agreedCents, unadjustedCents: 0 };
+  return { ...line, taxes, adjusted, payableCents, unadjustedCents: 0 };
 }
 
 function run(solver: LineSolver, evaluate: EvaluateLine): SolvedLine {
@@ -166,7 +174,7 @@ function run(solver: LineSolver, evaluate: EvaluateLine): SolvedLine {
   return state.value;
 }
 
-/** Preço com imposto dentro: o cliente paga `agreedCents` (ou até 3 centavos a menos, com `desconta`). */
+/** Preço com CBS e IBS dentro: o cliente paga `agreedCents` (ou até 3 centavos a menos, com `desconta`) mais IPI e ICMS-ST, se houver. */
 export function solveInclusive(agreedCents: number, evaluate: EvaluateLine, residue: ResiduePolicy): SolvedLine {
   return run(inclusiveSolver(agreedCents, residue), evaluate);
 }
@@ -282,10 +290,12 @@ export const residueFor = (documentType: TaxCalculationInput['documentType']): R
 export interface ComposePriceOptions {
   mode: PriceTaxMode;
   /**
-   * R-27-06: somar também IPI e ICMS-ST no que o cliente paga. Desligado (`recusa`) por padrão: com CBS/IBS cobrados e IPI
-   * ou ST na venda, a conta recusa. Quem liga é a tarefa D7.
+   * R-27-06: somar também IPI e ICMS-ST no que o cliente paga, por cima do combinado nos dois modos. O serviço (`composition.service.ts`)
+   * soma sempre; a conta pura, sem o pedido, recusa em vez de esconder.
    */
   otherOnTop?: 'recusa' | 'soma';
+  /** Responde com valores mesmo sem tributo por fora (a outra nota da mesma venda tem). */
+  always?: boolean;
 }
 
 /**
@@ -293,14 +303,16 @@ export interface ComposePriceOptions {
  * A primeira conta é a de hoje, sem mudar nada; se a regra vigente não cobra tributo por fora, a resposta é `sem_efeito`.
  */
 export async function composePrice(input: TaxCalculationInput, dependencies: TaxEngineDependencies, options: ComposePriceOptions): Promise<PriceComposition> {
-  const { mode, otherOnTop = 'recusa' } = options;
+  const { otherOnTop = 'recusa' } = options;
   const residue = residueFor(input.documentType);
   const engine = observeRules(dependencies);
   const today = await calculateTaxes(input, engine.dependencies);
 
   const effect = compositionEffect(input.emitter.profile, engine.onTopRules());
   const hasOthers = otherOnTop === 'soma' && OTHER_ON_TOP_TAXES.some((kind) => today.items.some((item) => item.taxes.some((line) => line.taxKind === kind && !line.informative && line.amountCents > 0)));
-  if (effect.kind === 'sem_efeito' && !hasOthers) return effect;
+  if (effect.kind === 'sem_efeito' && !hasOthers && !options.always) return effect;
+  // O modo é sobre CBS e IBS. Sem eles, IPI e ICMS-ST somam por cima do combinado, como na nota de sempre.
+  const mode = effect.kind === 'sem_efeito' ? 'sem' : options.mode;
 
   // Valor combinado de cada linha, com o rateio que o motor já fez.
   const parts = today.items.map((item, index) => ({

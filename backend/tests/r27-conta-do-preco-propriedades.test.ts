@@ -152,7 +152,7 @@ describe('a busca acha o mesmo que a força bruta', () => {
         perguntas += 1;
         if (!lixo.has(net)) lixo.set(net, dado(0, net));
         const zero = { baseCents: 0, ratePpm: 0, amountCents: 0 };
-        return { cbs: zero, ibs_uf: zero, ibs_mun: zero, otherOnTop: [{ taxKind: 'ipi', amountCents: lixo.get(net)! }] };
+        return { cbs: { baseCents: lixo.get(net)!, ratePpm: 1_000_000, amountCents: lixo.get(net)! }, ibs_uf: zero, ibs_mun: zero };
       };
       try {
         expect(solveInclusive(dado(1, 1_000_000), evaluate, 'tributo').payableCents).toBeGreaterThan(0);

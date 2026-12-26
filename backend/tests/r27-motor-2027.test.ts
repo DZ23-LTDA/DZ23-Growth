@@ -35,7 +35,9 @@ const DENTRO = 'efeito:cbs-ibs-na-base-do-icms';
 const FORA = 'efeito:cbs-ibs-fora-da-base-do-icms';
 const BASE_DO_ICMS = { operationId: 'base-do-icms:cbs-ibs' };
 const icms = (uf: string, ratePpm: number, to = uf): ScenarioRule => ({ id: `empresa.icms.${uf}.${to}.SINTETICO`, taxKind: 'icms', ratePpm, match: { ufOrigin: uf, ufDestination: to } });
-const contador = (etiquetas: string[], extra: Partial<ScenarioRule> = {}): ScenarioRule => ({ id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', taxKind: 'icms', ratePpm: null, match: BASE_DO_ICMS, etiquetas, ...extra });
+/** Escolha da empresa para um estado, com o motivo. Quem decidiu está na fonte SINTETICO (`validatedBy`). */
+const contador = (etiquetas: string[], extra: Partial<ScenarioRule> = {}, uf = 'MG'): ScenarioRule => ({ id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', taxKind: 'icms', ratePpm: null,
+  match: { ...BASE_DO_ICMS, ufOrigin: uf }, etiquetas, motivo: 'Orientação SINTETICO do contador para o estado', ...extra });
 
 const REAL = { regime: 'lucro_real', pisCofinsRegime: 'nao_cumulativo' } as const;
 const SIMPLES = { regime: 'simples_nacional', crt: '1', pisCofinsRegime: 'simples', ibsCbsRegime: 'simples' } as const;
@@ -153,6 +155,8 @@ describe('Real e Presumido em 2027: CBS e IBS por fora (tabela da K1)', () => {
     expect([valor(result, 'iss')!.amountCents, valor(result, 'cbs')!.baseCents, ...['cbs', 'ibs_uf', 'ibs_mun'].map((kind) => valor(result, kind)!.amountCents)])
       .toEqual([linha.dentroCents[0], linha.baseCents, ...Object.values(linha.calculadoCents)]);
     expect(result.totals.payableCents).toBe(linha.pagaCents);
+    expect(result.warnings.join(' '), 'a base do ISS não tem ato próprio').toMatch(/ISS foi calculado sem a CBS e o IBS na base/u);
+    expect((await vender({ service: true, date: '2026-12-31', operation: { pisCofins: { cst: '01' } } })).warnings.join(' ')).not.toMatch(/ISS foi calculado/u);
   });
 
   it('V12: três itens com reduções de 0, 60 e 100 %, desconto e frete da composição: cada linha e o total batem', async () => {
@@ -278,6 +282,28 @@ describe('o que ainda não tem regra recusa com o motivo', () => {
     expect((await vender({ service: true, date: '2026-12-31', operation: { pisCofins: { cst: '01' } }, header: { withholding } })).totals.withheldCents).toBeGreaterThan(0);
   });
 
+  it('venda para o exterior é imune: com a classificação comum recusa, com a de exportação sai sem CBS e IBS', async () => {
+    const exportacao: Venda = { ufDestination: 'EX', recipient: { kind: 'exterior', cityIbge: null, icmsTaxpayer: '9' }, operation: { icms: { cst: '41' } } };
+    const gaps = await lacunas(exportacao);
+    expect(resumo(gaps)).toEqual(['TAX_CALCULATION_UNSUPPORTED cbs']);
+    expect(gaps[0]!.message).toMatch(/exterior.*imune.*410004/u);
+    const certa = await vender({ ...exportacao, items: [{ unitCents: 100_000, cclasstrib: '410004' }] });
+    expect('payableCents' in certa.totals).toBe(false);
+    expect((await vender({ ...exportacao, date: '2026-12-31', operation: { icms: { cst: '41' }, pisCofins: { cst: '08' } } })).totals.documentCents).toBe(100_000);
+    const servico = await lacunas({ ...exportacao, service: true, operation: {} });
+    expect(servico.map((gap) => gap.message).join(' ')).toMatch(/consumido no Brasil/u);
+  });
+
+  it('empresa imune ou isenta: com a classificação comum recusa, com a de imunidade sai sem CBS e IBS', async () => {
+    const imune: Venda = { profile: { regime: 'imune_isenta', pisCofinsRegime: 'cumulativo' }, operation: { icms: { cst: '41' } } };
+    const gaps = await lacunas(imune);
+    expect(resumo(gaps)).toEqual(['TAX_CALCULATION_UNSUPPORTED cbs']);
+    expect(gaps[0]!.message).toMatch(/imune ou isenta.*410007/u);
+    const certa = await vender({ ...imune, items: [{ unitCents: 100_000, cclasstrib: '410007' }] });
+    expect('payableCents' in certa.totals).toBe(false);
+    expect((await vender({ ...imune, date: '2026-12-31', operation: { icms: { cst: '41' }, pisCofins: { cst: '08' } } })).totals.documentCents).toBe(100_000);
+  });
+
   it('Imposto Seletivo a cobrar: ainda não entra no total que o cliente paga, então recusa', async () => {
     const gaps = await lacunas({ rules: [...FORA_MG, { id: 'empresa.is.SINTETICO', taxKind: 'is', ratePpm: 10_000 }], selective: true });
     expect(resumo(gaps)).toContain('TAX_CALCULATION_UNSUPPORTED is');
@@ -314,14 +340,33 @@ describe('CBS e IBS na base do ICMS: a resposta é do estado, por ato com vigên
     await vender({ uf: 'SP', rules: [icms('SP', 180_000)], items: [{ unitCents: 100_000, cclasstrib: '200003' }] });
   });
 
-  it('a escolha do contador vence a do estado e troca por versão, sem mexer em código', async () => {
-    expect(conta(await vender({ uf: 'PR', rules: [icms('PR', 180_000), contador([FORA])] }))[1]).toBe(18_000);
-    expect(conta(await vender({ uf: 'SP', rules: [icms('SP', 180_000), contador([DENTRO])] })).slice(0, 2)).toEqual([108_450, 19_521]);
+  it('estado com ato publicado: o ato vence a escolha da empresa, com ou sem estado nela, e a regra geral de ICMS não atrapalha', async () => {
+    const base = { uf: 'PR', rules: [icms('PR', 195_000)] };
+    const lei = conta(await vender(base));
+    const geral: ScenarioRule = { id: 'empresa.icms.geral.SINTETICO', taxKind: 'icms', ratePpm: 180_000 };
+    for (const rule of [contador([FORA], {}, 'PR'), contador([FORA], { match: BASE_DO_ICMS }), geral]) {
+      const result = await vender({ ...base, rules: [...base.rules, rule] });
+      expect(conta(result), JSON.stringify(rule)).toEqual(lei);
+      expect(result.rules.map(({ id }) => id)).toContain('uf.pr.icms.base-com-cbs-ibs.2027-2032');
+      expect(result.rules.map(({ id }) => id)).not.toContain(rule.id);
+    }
+  });
+
+  it('sem ato do estado: vale a escolha da empresa para aquele estado, e só para ele', async () => {
+    expect(conta(await vender({ uf: 'SP', rules: [icms('SP', 180_000), contador([DENTRO], {}, 'SP')] })).slice(0, 2)).toEqual([108_450, 19_521]);
+    expect(resumo(await lacunas({ uf: 'RJ', rules: [icms('RJ', 180_000), contador([DENTRO], {}, 'SP')] }))).toEqual(['TAX_RULE_NOT_FOUND icms']);
+  });
+
+  it.each([
+    ['sem estado', { match: BASE_DO_ICMS }, /não diz de qual estado/u], ['sem o motivo', { motivo: null }, /quem decidiu e por quê/u],
+  ] as Array<[string, Partial<ScenarioRule>, RegExp]>)('escolha da empresa %s: não vale', async (_name, extra, message) => {
+    const gaps = await lacunas({ rules: [icms('MG', 180_000), contador([FORA], extra)] });
+    expect(resumo(gaps)).toEqual(['TAX_RULE_NOT_APPLICABLE icms']);
+    expect(gaps[0]!.message).toMatch(message);
   });
 
   it.each([
     ['sem etiqueta', contador([])], ['com as duas etiquetas', contador([DENTRO, FORA])], ['com alíquota', contador([DENTRO], { ratePpm: 180_000 })],
-    ['regra geral de ICMS da empresa, sem critério nenhum', { id: 'empresa.icms.geral.SINTETICO', taxKind: 'icms', ratePpm: 180_000 }],
   ] as Array<[string, ScenarioRule]>)('regra que não responde (%s): recusa e cita a regra', async (_name, rule) => {
     const gaps = await lacunas({ rules: [icms('MG', 180_000), rule] });
     expect(resumo(gaps)).toEqual(['TAX_RULE_NOT_APPLICABLE icms']);
@@ -375,7 +420,7 @@ describe('CBS e IBS na base do ICMS: a resposta é do estado, por ato com vigên
     it('consumidor final (DIFAL): os dois estados precisam responder, e igual', async () => {
       const rules = [icms('PR', 120_000, 'RJ'), difal];
       expect(resumo(await lacunas({ uf: 'PR', ufDestination: 'RJ', recipient: consumer, rules }))).toEqual(['TAX_RULE_NOT_FOUND icms']);
-      const both = await vender({ uf: 'PR', ufDestination: 'RJ', recipient: consumer, rules: [...rules, contador([DENTRO])] });
+      const both = await vender({ uf: 'PR', ufDestination: 'RJ', recipient: consumer, rules: [...rules, contador([DENTRO], {}, 'RJ')] });
       expect(valor(both, 'icms_difal')!.baseCents).toBe(valor(both, 'icms')!.baseCents);
       expect(valor(both, 'icms')!.baseCents).toBe(100_000 + both.totals.taxesOnTopCents!);
     });
@@ -407,6 +452,32 @@ describe('devolução em 2027 de nota de 2026', () => {
   });
 });
 
+describe('complementar em 2027: vale a data do fato da nota original', () => {
+  const complemento = (extra: Venda = {}): Venda => ({ purpose: 'complementar', originalFactDate: '2026-12-15', rules: [icms('MG', 180_000)], operation: { pisCofins: { cst: '01' } }, ...extra });
+
+  it('nota de 2026: PIS e COFINS da época e CBS só informativa, com aviso', async () => {
+    const result = await vender(complemento());
+    expect(['pis', 'cofins'].map((kind) => valor(result, kind)!.amountCents)).toEqual([1_650, 7_600]);
+    expect(valor(result, 'cbs')!.informative).toBe(true);
+    expect(Object.keys(result.totals)).not.toContain('payableCents');
+    expect(result.endedTaxes).toBeUndefined();
+    expect(result.warnings.join(' ')).toMatch(/data da nota original/u);
+    expect(resumo(await lacunas(complemento({ operation: {} }))), 'sem CST a nota não sai sem dizer nada').toEqual(['TAX_SETUP_MISSING pis']);
+  });
+
+  it('nota de 2027: sem PIS e COFINS, com CBS e IBS a cobrar', async () => {
+    const result = await vender(complemento({ originalFactDate: '2027-01-04', rules: FORA_MG }));
+    expect(kinds(result)).toEqual(['icms', 'cbs', 'ibs_uf', 'ibs_mun']);
+    expect(result.totals.payableCents).toBe(108_610);
+  });
+
+  it('a alíquota do ICMS também é a da nota original', async () => {
+    const antes = { ...icms('MG', 180_000), validTo: '2027-01-01' };
+    const depois = { ...icms('MG', 190_000), id: 'empresa.icms.MG.nova.SINTETICO', validFrom: '2027-01-01' };
+    expect(valor(await vender(complemento({ rules: [antes, depois] })), 'icms')!.ratePpm).toBe(180_000);
+  });
+});
+
 describe('NFCom e NFGas: mesma extinção, com a trava fechada', () => {
   function cycle(patch: { date?: string; uf?: string; profile?: Partial<FiscalProfileVersion>; pisCst?: string | null } = {}): UtilityTaxInput {
     const uf = patch.uf ?? 'MG';
@@ -434,6 +505,19 @@ describe('NFCom e NFGas: mesma extinção, com a trava fechada', () => {
   it('estado sem resposta recusa; CBS e IBS dentro da base também, porque esta nota ainda não faz a conta', async () => {
     expect(await calcular(cycle(), [icms('MG', 180_000)])).toMatchObject({ ok: false, gaps: [{ code: 'TAX_RULE_NOT_FOUND', taxKind: 'icms' }] });
     expect(await calcular(cycle({ uf: 'PR' }), [icms('PR', 120_000)])).toMatchObject({ ok: false, gaps: [{ code: 'TAX_CALCULATION_UNSUPPORTED', taxKind: 'icms' }] });
+  });
+
+  it('sem CBS a cobrar, com o PIS e a COFINS extintos, a versão do motor é a nova', async () => {
+    const input = cycle();
+    input.operation = { ...input.operation, ibsCbs: { ...input.operation.ibsCbs, cstIbsCbs: '410', cclasstrib: '410999' } };
+    const result = await calcular(input, FORA_MG);
+    if (!result.ok) throw new Error(JSON.stringify(result.gaps));
+    expect(result.engineVersion).toBe('fiscal-engine:v2');
+  });
+
+  it('empresa imune ou isenta com classificação que cobra recusa', async () => {
+    const result = await calcular(cycle({ profile: { regime: 'imune_isenta', pisCofinsRegime: 'cumulativo' } }), FORA_MG);
+    expect(result.ok ? [] : result.gaps.map((gap) => gap.message).join(' ')).toMatch(/imune ou isenta/u);
   });
 
   it('Simples por fora não usa a regra da guia única', async () => {

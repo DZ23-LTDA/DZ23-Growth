@@ -262,6 +262,8 @@ export interface ScenarioRule {
   baseReductionPpm?: number;
   /** Etiquetas `efeito:*` da regra. */
   etiquetas?: string[];
+  /** Por que a empresa decidiu assim. */
+  motivo?: string | null;
   validFrom?: string;
   validTo?: string | null;
   versoes?: Array<{ gravadaEm: string; ratePpm: number }>;
@@ -326,7 +328,7 @@ export function recordScenarioRules(repository: InMemoryTaxRuleRepository, rules
     const base = {
       taxKind: rule.taxKind, scope, match: rule.match ?? {}, ratePpm: rule.ratePpm ?? null, baseReductionPpm: rule.baseReductionPpm ?? 0,
       mvaPpm: rule.mvaPpm ?? null, cst: null, csosn: null, cstIbsCbs: null, validFrom: rule.validFrom ?? '2026-01-01', validTo: rule.validTo ?? null,
-      source: SOURCE_SINTETICO, scenarios: ['SINTETICO-c5', ...(rule.etiquetas ?? [])],
+      source: SOURCE_SINTETICO, scenarios: ['SINTETICO-c5', ...(rule.etiquetas ?? [])], ...(rule.motivo ? { notes: rule.motivo } : {}),
     };
     const versions = rule.versoes ?? [{ gravadaEm: CATALOG_RECORDED_AT.toISOString(), ratePpm: rule.ratePpm ?? 0 }];
     for (const version of versions) {

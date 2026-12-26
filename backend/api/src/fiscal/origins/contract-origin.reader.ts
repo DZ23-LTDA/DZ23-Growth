@@ -54,7 +54,7 @@ export function createContractOriginReader<Tx>(sources: FiscalOriginSources<Tx>,
       const competenceDate = `${billing.competence}-01`;
       const payload = await payloadFromSale(sources, tx as Tx, scope, sale, {
         label: `Contrato nº ${contract.number} — competência ${billing.competence}`, contractId: contract.id, contractBillingId: billing.id,
-        serviceCompetenceDate: competenceDate, factDate: competenceDate,
+        serviceCompetenceDate: competenceDate, factDate: competenceDate, priceOrigin: { kind: 'contrato_ciclo', id: contractCycleOriginId(contract.id, billing.id) },
       });
       const snapshot: FiscalOriginSnapshot = {
         kind: 'contrato_ciclo',

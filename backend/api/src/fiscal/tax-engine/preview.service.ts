@@ -28,7 +28,12 @@ import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
 import { OPERATION_PURPOSES } from '../profile/fiscal-profile.types.js';
 import { bindTaxRuleResolver } from './engine-ports.js';
+import { assertSameAsRecorded, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
+import { PriceCompositionError } from '../price-composition/composition.types.js';
+import { composePrice } from '../price-composition/solve-inclusive.js';
 
+import type { PriceTaxMode, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
+import type { ComposedAmounts, PriceComposition } from '../price-composition/composition.types.js';
 import type { FiscalProfileVersion, OperationRule } from '../profile/fiscal-profile.types.js';
 import type { TaxClock, TaxRule, TaxRuleResolver, TaxRuleSourceStatus } from '../tax-rules/tax-rule.types.js';
 import type {
@@ -142,6 +147,14 @@ export interface FiscalPreviewRequest {
   /** Data do fato gerador (AAAA-MM-DD, no fuso do estabelecimento). */
   factDate: string;
   draft: ReturnCalculationDraft;
+  /** R27-B6: o preço da operação (só o servidor preenche). Os valores do rascunho são os combinados; a nota sai com os da composição. */
+  price?: DocumentPrice;
+}
+
+export interface DocumentPrice {
+  mode: PriceTaxMode;
+  /** Composição gravada quando a pessoa confirmou: a conta de agora tem de ser igual a ela. */
+  recorded?: SaleTaxSplit;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -240,6 +253,7 @@ export function fiscalEngineDependencies(base: { resolve: BoundTaxRuleResolve; c
   return {
     resolve: base.resolve,
     codes: base.codes,
+    originalFactDate: reform.originalFactDate,
     extraItemTaxes: [createReformItemTaxes({
       selectiveTaxTrigger: (context) => reform.selectiveTaxTrigger(context.item.itemId),
       originalFactDate: () => reform.originalFactDate,
@@ -317,6 +331,8 @@ export interface FiscalPreview {
   knownAt: string;
   input: TaxCalculationInput;
   result: TaxCalculationResult;
+  /** Preço separado em valor da empresa e tributos por fora; ausente quando a operação não tem composição. */
+  composition?: ComposedAmounts;
   items: Array<{ itemId: string; cfop: string | null; taxes: ExplainedTaxLine[]; warnings: string[] }>;
   rules: Array<{ id: string; version: number; source: RuleSourceView }>;
   warnings: string[];
@@ -371,8 +387,18 @@ export class FiscalPreviewService {
     }
   }
 
-  /** Calcula a prévia (nada é gravado). `knownAt` padrão: o relógio injetado. */
-  async preview(scope: FiscalPreviewScope, request: FiscalPreviewRequest, options: { knownAt?: Date } = {}): Promise<FiscalPreview> {
+  /** Quanto o cliente paga por este documento, com os valores combinados do rascunho. Nada é gravado. */
+  async composePrice(scope: FiscalPreviewScope, request: Omit<FiscalPreviewRequest, 'price'>, options: { mode: PriceTaxMode; knownAt?: Date; always?: boolean }): Promise<{ price: PriceComposition; knownAt: Date }> {
+    const { input, engine, knownAt } = await this.assemble(scope, request, options);
+    try {
+      return { price: await composePrice(input, engine, { mode: options.mode, otherOnTop: 'soma', always: options.always ?? false }), knownAt };
+    } catch (error) {
+      throw translate(error);
+    }
+  }
+
+  /** Lê empresa, perfil e regra e monta o que o motor precisa (uma montagem só para a prévia, a nota e o preço). */
+  private async assemble(scope: FiscalPreviewScope, request: FiscalPreviewRequest, options: { knownAt?: Date }) {
     const now = this.deps.clock.now();
     const knownAt = options.knownAt ?? now;
     if (!(knownAt instanceof Date) || Number.isNaN(knownAt.getTime())) throw new TaxRuleError('TAX_KNOWN_AT_INVALID');
@@ -444,11 +470,29 @@ export class FiscalPreviewService {
       return status;
     };
 
+    const engine = fiscalEngineDependencies({ resolve, codes }, { selectiveTaxTrigger: (itemId) => triggers[itemId] === true, originalFactDate });
+    return { knownAt, establishmentId, operation, input, triggers, originalFactDate, seen, tables, engine };
+  }
+
+  /** Calcula a prévia (nada é gravado). `knownAt` padrão: o relógio injetado. */
+  async preview(scope: FiscalPreviewScope, request: FiscalPreviewRequest, options: { knownAt?: Date } = {}): Promise<FiscalPreview> {
+    const assembled = await this.assemble(scope, request, options);
+    const { knownAt, establishmentId, operation, triggers, originalFactDate, seen, tables, engine } = assembled;
+    let { input } = assembled;
+    let composition: ComposedAmounts | undefined;
     let result: TaxCalculationResult;
     try {
-      result = await calculateTaxes(input, fiscalEngineDependencies({ resolve, codes }, {
-        selectiveTaxTrigger: (itemId) => triggers[itemId] === true, originalFactDate,
-      }));
+      if (request.price) {
+        const { mode, recorded } = request.price;
+        const price = await composePrice(input, engine, { mode, otherOnTop: 'soma', always: recorded !== undefined });
+        if (price.kind === 'composta') {
+          composition = price.value;
+          if (recorded) assertSameAsRecorded(recorded, composition, input.items.map((item) => item.itemId));
+          input = withComposedPrice(input, composition);
+        }
+      }
+      result = await calculateTaxes(input, engine);
+      if (composition && payableOf(result.totals) !== composition.payableCents) throw new PriceCompositionError('PRICE_COMPOSITION_ENGINE_INVALID');
     } catch (error) {
       throw translate(error);
     }
@@ -492,6 +536,7 @@ export class FiscalPreviewService {
       knownAt: knownAt.toISOString(),
       input,
       result,
+      ...(composition ? { composition } : {}),
       items,
       rules,
       warnings: [...result.warnings, ...pendingWarnings(result, rules)],

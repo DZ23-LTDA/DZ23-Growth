@@ -46,7 +46,7 @@ describe('o que fecha é aceito', () => {
     expect(recusa(corpo(venda2027('V02', { unidades: [{ quantidade: '3', unitarioDec: '306.9066666667' }] })))).toBe('aceito');
     expect(recusa(corpo(caixa2027()))).toBe('aceito');
     for (const crt of ['1', '4'] as const) for (const data of [VIRADA.ultimo, VIRADA.primeiro]) expect(recusa(corpo(guiaUnica(crt, data), false)), `${crt} ${data}`).toBe('aceito');
-    expect(recusa(corpo(dz23Referenciado('devolucao', { itens: [REFORMA] }) as Json, false))).toBe('aceito');
+    expect(recusa(corpo(dz23Referenciado('devolucao', { cfop: '1202', itens: [REFORMA] }) as Json, false))).toBe('aceito');
     expect(recusa(corpo(comData(dz23Documento({ itens: [REFORMA] }) as Json, VIRADA.ultimo), false), new Set())).toBe('aceito');
   });
 });
@@ -88,7 +88,7 @@ describe('o que não fecha é recusado', () => {
   });
 
   it('devolução: só tPag 90, com valor zero', () => {
-    const body = corpo(dz23Referenciado('devolucao', { itens: [REFORMA] }) as Json, false);
+    const body = corpo(dz23Referenciado('devolucao', { cfop: '1202', itens: [REFORMA] }) as Json, false);
     body.pag.detPag[0].tPag = '01';
     expect(recusa(body)).toMatch(/^REGRA_LEIAUTE.*871/u);
     body.pag.detPag[0] = { ...body.pag.detPag[0], tPag: '90', vPag_cents: 1 };
@@ -114,6 +114,131 @@ describe('o que não fecha é recusado', () => {
     antes.total.vPIS_cents = 0;
     antes.total.vCOFINS_cents = 0;
     expect(recusa(antes)).toMatch(/^REGRA_LEIAUTE.*745.*748/u);
+  });
+});
+
+/** Os corpos que o emissor recusa (`app/contrato_v2/regras.py` e `regras_rtc.py`) e o simulador aceitava. */
+describe('operação, destinatário e classificação: o que o emissor recusa', () => {
+  const nota = () => corpo(venda2027('V01'));
+  const caixa = () => corpo(caixa2027());
+  it.each<[string, () => Json, (body: Json) => void, RegExp]>([
+    ['CFOP interestadual em venda interna', nota, (body) => { body.itens[0].CFOP = '6102'; }, /^REGRA_LEIAUTE.*732/u],
+    ['CFOP interno em venda interestadual', nota, (body) => { body.idDest = '2'; body.destinatario.uf = 'RJ'; }, /^REGRA_LEIAUTE.*733/u],
+    ['CFOP do exterior em venda interna', nota, (body) => { body.itens[0].CFOP = '7102'; }, /^REGRA_LEIAUTE.*731/u],
+    ['CFOP de entrada em nota de saída', nota, (body) => { body.itens[0].CFOP = '1102'; }, /^REGRA_LEIAUTE.*518/u],
+    ['CFOP de saída em nota de entrada', nota, (body) => { body.tpNF = '0'; }, /^REGRA_LEIAUTE.*519/u],
+    ['idDest 2 na mesma UF', nota, (body) => { body.idDest = '2'; body.itens[0].CFOP = '6102'; }, /^REGRA_LEIAUTE.*772/u],
+    ['idDest 1 com outra UF', nota, (body) => { body.destinatario.uf = 'RJ'; }, /^REGRA_LEIAUTE.*773/u],
+    ['contribuinte sem inscrição estadual', nota, (body) => { delete body.destinatario.IE; }, /^REGRA_LEIAUTE.*728/u],
+    ['isento de inscrição com a inscrição', nota, (body) => { body.destinatario.indIEDest = '2'; }, /^REGRA_LEIAUTE.*791/u],
+    ['total do IBS do município', nota, (body) => { body.total.IBSCBSTot.gIBS.gIBSMun.vIBSMun_cents += 7; }, /^TOTAL_DIVERGENTE.*vIBSMun/u],
+    ['alíquota da CBS que não é a do ano', nota, (body) => { body.itens[0].IBSCBS.gIBSCBS.gCBS.pCBS_ppm = 87_000; }, /^REGRA_LEIAUTE.*1037/u],
+    ['alíquota do IBS do estado', nota, (body) => { body.itens[0].IBSCBS.gIBSCBS.gIBSUF.pIBSUF_ppm = 1_000; }, /^REGRA_LEIAUTE.*1026/u],
+    ['alíquota do IBS do município', nota, (body) => { body.itens[0].IBSCBS.gIBSCBS.gIBSMun.pIBSMun_ppm = 0; }, /^REGRA_LEIAUTE.*1036/u],
+    ['CST que não é o do cClassTrib', nota, (body) => { body.itens[0].IBSCBS.cClassTrib = '200003'; }, /^REGRA_LEIAUTE.*1024/u],
+    ['ICMS sem a origem', nota, (body) => { delete body.itens[0].ICMS.orig; }, /^REGRA_LEIAUTE.*966/u],
+    ['NFC-e: Pix sem o grupo card', caixa, (body) => { for (const pagamento of body.pag.detPag) delete pagamento.card; }, /^REGRA_LEIAUTE.*391/u],
+    ['NFC-e: CFOP 6102', caixa, (body) => { body.itens[0].CFOP = '6102'; }, /^REGRA_LEIAUTE.*382/u],
+    ['NFC-e: frete sem entrega', caixa, (body) => { body.transp = { modFrete: '0' }; }, /^REGRA_LEIAUTE.*753/u],
+    ['NFC-e: idDest 2', caixa, (body) => { body.idDest = '2'; }, /^REGRA_LEIAUTE.*707/u],
+    ['NFC-e: CST 10', caixa, (body) => { body.itens[0].ICMS.CST = '10'; }, /^REGRA_LEIAUTE.*766/u],
+    ['NFC-e: pagamento 99', caixa, (body) => { body.pag.detPag[0].tPag = '99'; }, /^REGRA_LEIAUTE.*436/u],
+  ])('%s', (_nome, montar, mudar, esperado) => {
+    const body = montar();
+    expect(recusa(body), 'antes da mudança').toBe('aceito');
+    mudar(body);
+    expect(recusa(body)).toMatch(esperado);
+  });
+
+  it('MEI não informa a origem, e 31/12/2026 usa as alíquotas daquele ano', () => {
+    const mei = corpo(guiaUnica('4', VIRADA.primeiro), false);
+    delete mei.itens[0].ICMS.orig;
+    expect(recusa(mei)).toBe('aceito');
+    const antes = corpo(comData(dz23Documento({ itens: [REFORMA] }) as Json, VIRADA.ultimo), false);
+    expect(recusa(antes)).toBe('aceito');
+    antes.itens[0].IBSCBS.gIBSCBS.gCBS.pCBS_ppm = 104_000;
+    expect(recusa(antes)).toMatch(/^REGRA_LEIAUTE.*1037/u);
+  });
+});
+
+describe('vItem: a soma inteira da VB01-10', () => {
+  it.each<[string, (item: Json) => void, number]>([
+    ['ICMS desonerado que abate', (item) => { Object.assign(item.ICMS, { vICMSDeson_cents: 1_000, indDeduzDeson: '1' }); }, -1_000],
+    ['ICMS desonerado que não abate', (item) => { Object.assign(item.ICMS, { vICMSDeson_cents: 1_000, indDeduzDeson: '0' }); }, 0],
+    ['ICMS monofásico com retenção', (item) => { item.ICMS.vICMSMonoReten_cents = 300; }, 300],
+    ['Imposto de Importação', (item) => { item.II = { vBC_cents: 0, vDespAdu_cents: 0, vII_cents: 400, vIOF_cents: 0 }; }, 400],
+    ['IPI devolvido', (item) => { item.impostoDevol = { pDevol_ppm: 1_000_000, IPI: { vIPIDevol_cents: 500 } }; }, 500],
+    ['PIS-ST que soma', (item) => { item.PISST = { vPIS_cents: 60, indSomaPISST: '1' }; }, 60],
+    ['COFINS-ST que não soma', (item) => { item.COFINSST = { vCOFINS_cents: 60, indSomaCOFINSST: '0' }; }, 0],
+    ['Imposto Seletivo', (item) => { item.IS = { vIS_cents: 700 }; }, 700],
+    ['CBS e IBS monofásicos', (item) => { item.IBSCBS.gIBSCBSMono = { vTotIBSMonoItem_cents: 20, vTotCBSMonoItem_cents: 80 }; }, 100],
+    ['FCP próprio, que já está no preço', (item) => { item.ICMS.vFCP_cents = 900; }, 0],
+  ])('%s', (_nome, mudar, diferenca) => {
+    const body = corpo(venda2027('V01'));
+    mudar(body.itens[0]);
+    body.itens[0].vItem_cents = 1;
+    expect(recusa(body)).toContain(`"esperado":${108_610 + diferenca},"recebido":1}`);
+  });
+
+  it('importação: desde 2027 vale o vItem informado; em 2026 a soma é conferida', () => {
+    for (const [data, esperado] of [[VIRADA.primeiro, /^(?!.*1105)/u], [VIRADA.ultimo, /1105/u]] as const) {
+      const body = corpo(venda2027('V01'));
+      Object.assign(body, { dhEmi: `${data}T09:00:00-03:00`, tpNF: '0', idDest: '3' });
+      Object.assign(body.destinatario, { idEstrangeiro: 'SINTETICO1', cPais: '2496', xPais: 'ESTADOS UNIDOS', uf: 'EX', codigo_municipio: '9999999', indIEDest: '9' });
+      delete body.destinatario.IE;
+      delete body.itens[0].IBSCBS.gIBSCBS;
+      delete body.total.IBSCBSTot;
+      body.itens[0].CFOP = '3102';
+      Object.assign(body.itens[0], { PIS: { CST: '07' }, COFINS: { CST: '07' } });
+      body.itens[0].vItem_cents = 150_000;
+      body.total.vNFTot_cents = 150_000;
+      body.pag.detPag[0].vPag_cents = 150_000;
+      expect(recusa(body), data).toMatch(esperado);
+    }
+  });
+});
+
+describe('pagamento e entrada malformada', () => {
+  it('sem pagamento (90) ao lado de outro meio não dispensa o total; posterior (91) dispensa', () => {
+    const body = corpo(venda2027('V01'));
+    body.pag.detPag = [{ tPag: '90', vPag_cents: 0 }, { tPag: '01', vPag_cents: 50_000 }];
+    expect(recusa(body)).toMatch(/^REGRA_LEIAUTE.*865/u);
+    body.pag.detPag = [{ tPag: '91', vPag_cents: 50_000 }];
+    expect(recusa(body)).toBe('aceito');
+    body.pag.vTroco_cents = 10;
+    expect(recusa(body), 'o emissor confere o troco informado também aqui').toMatch(/^REGRA_LEIAUTE.*869/u);
+  });
+
+  it.each([['qCom_dec', '1,5'], ['qCom_dec', undefined], ['vUnCom_dec', 'mil']])('%s = %s é recusa, não erro interno', (campo, valor) => {
+    const body = corpo(venda2027('V01'));
+    if (campo === 'vUnCom_dec') delete body.itens[0].vUnCom_cents;
+    body.itens[0][campo!] = valor;
+    expect(recusa(body)).toMatch(/^REGRA_LEIAUTE.*fora do formato/u);
+  });
+});
+
+describe('a base da CBS e do IBS é conferida antes de enviar', () => {
+  const traduzir = (doc: Json) => () => translateDz23ToOpenNotasV2(doc as never, doc.modelo, { semPisCofins: true });
+  const comBase = (doc: Json, baseCents: number) => {
+    for (const linha of doc.itens[0].impostos) {
+      if (linha.tipo === 'icms') continue;
+      linha.baseCents = baseCents;
+      linha.valorCents = Math.round((baseCents * linha.aliquotaPpm) / 1_000_000);
+    }
+    return doc;
+  };
+
+  it('ICMS deixado dentro da base, ou 1 centavo de diferença: recusa com os dois valores', () => {
+    expect(traduzir(comBase(venda2027('V01'), 82_000))).not.toThrow();
+    expect(traduzir(comBase(venda2027('V01'), 100_000))).toThrow(/base.*1\.000,00.*820,00/u);
+    expect(traduzir(comBase(venda2027('V01'), 82_001))).toThrow(/base.*820,01.*820,00/u);
+  });
+
+  it('desconto e frete entram na conta; 2026 e a devolução, que copia a base da original, seguem como estavam', () => {
+    for (const caso of Object.keys(K1).filter((nome) => K1[nome]!.linhas?.every((linha) => [104_000, 41_600, 0].includes(linha.aliquotasPpm.cbs) && linha.dentroCents.length === 1))) {
+      expect(traduzir(venda2027(caso)), caso).not.toThrow();
+    }
+    expect(traduzir(comBase(comData(dz23Documento({ itens: [REFORMA] }) as Json, VIRADA.ultimo), 100_000))).not.toThrow();
   });
 });
 

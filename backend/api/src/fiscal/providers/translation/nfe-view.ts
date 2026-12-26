@@ -62,6 +62,7 @@ import {
   type PaymentLine,
 } from './dz23-document.js';
 import { taxOf } from '../../../../../shared/src/fiscal-math.js';
+import { formatBRL } from '../../../../../shared/src/money.js';
 import { CENQ_PATTERN, cenqCstConflict } from '../../../../../shared/src/ipi-cenq.js';
 import { BACEN_BRAZIL, NFE_FOREIGN_ID_PATTERN, isBacenCountryCode } from '../../../../../shared/src/pais-bacen.js';
 
@@ -447,8 +448,27 @@ const chargedLines = (item: Dz23Item): Dz23TaxLine[] => REFORM_KINDS.flatMap((ki
  * R27: cada valor cobrado é base × alíquota efetiva. A autoridade aceita R$ 0,01 de diferença (NT 2025.002 v1.61, 1041, 1052 e 1069); o
  * DZ23 só usa esse centavo quando a composição do preço o declarou ou quando a nota copia a parte de uma nota original.
  */
+const IN_PRICE_KINDS: readonly string[] = ['icms', 'icms_difal', 'fcp', 'iss', 'pis', 'cofins'];
+
+/**
+ * R27: a base de CBS e IBS cobrados é o valor do item, com frete, seguro e outras despesas, sem o desconto e sem os tributos que estão dentro
+ * do preço (LC 214, art. 12). O emissor não confere a base, então a conta é feita aqui, à parte do motor. A nota que copia a base de uma
+ * nota original não entra.
+ */
+function assertReformBase(item: Dz23Item, index: number): void {
+  const [charged] = chargedLines(item);
+  if (!charged) return;
+  const inside = item.impostos.filter((line) => IN_PRICE_KINDS.includes(line.tipo) && !line.informativo).reduce((total, line) => total + line.valorCents, 0);
+  const { freteCents, seguroCents, outrasCents, descontoCents } = item.rateio;
+  const due = item.valorBrutoCents - item.descontoCents - descontoCents + freteCents + seguroCents + outrasCents - inside;
+  if (charged.baseCents !== due) {
+    invalidDocument(`itens[${index}].impostos.${charged.tipo}`, `A base de CBS e IBS do item está em ${formatBRL(charged.baseCents)}, e a conta da lei dá ${formatBRL(due)}. Nada foi enviado. Abra a prévia e emita de novo.`);
+  }
+}
+
 function assertReformAmounts(doc: Dz23FiscalDocument, item: Dz23Item, index: number): void {
   const copies = doc.finalidade === 'devolucao' || doc.finalidade === 'complementar';
+  if (!copies) assertReformBase(item, index);
   for (const line of chargedLines(item)) {
     const kind = line.tipo as (typeof REFORM_KINDS)[number];
     const tolerance = copies || item.ajusteCentavo?.includes(kind) ? 1 : 0;
@@ -520,6 +540,8 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
   const cfop = item.cfop?.replace(/\D/gu, '') ?? '';
   if (!/^\d{4}$/u.test(cfop)) missing(`itens[${index}].cfop`, 'Falta o CFOP da regra de operação. O contador completa a regra.');
   const { icms, ufDest } = icmsView(doc, item, index);
+  const pis = pisCofinsView(doc, item, index, 'pis', omitPisCofins);
+  const cofins = pisCofinsView(doc, item, index, 'cofins', omitPisCofins);
   assertReformAmounts(doc, item, index);
   return {
     number: index + 1,
@@ -542,8 +564,8 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
     otherCents: item.rateio.outrasCents,
     icms,
     ufDest,
-    pis: pisCofinsView(doc, item, index, 'pis', omitPisCofins),
-    cofins: pisCofinsView(doc, item, index, 'cofins', omitPisCofins),
+    pis,
+    cofins,
     // O MEI não informa o grupo IBSCBS (NT 2026.005 v1.01, 2.3) desde que a regra dele no catálogo passa a valer; o motor avisa pela versão.
     ibsCbs: doc.estabelecimento.crt === '4' && doc.motorCalculo ? null : ibsCbsView(item, index),
     ipi,

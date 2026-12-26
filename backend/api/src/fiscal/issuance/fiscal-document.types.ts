@@ -13,6 +13,7 @@
  */
 
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
+import type { PriceTaxMode } from '../../../../shared/src/price-tax.js';
 import type { EmitterDeclaration, EmitterUnavailable } from '../providers/capability-error-code.js';
 import type {
   CanonicalFiscalStatus,
@@ -307,6 +308,8 @@ export interface FiscalOriginReader {
  */
 export interface FiscalDocumentComposition {
   previewHash: string;
+  /** Modo da composição do preço da operação (R27-B6); ausente = a operação não tem composição. */
+  priceMode?: PriceTaxMode;
   calculation: TaxCalculationSnapshotInput;
   totals: FiscalDocumentTotals;
   document: ProviderDocument;

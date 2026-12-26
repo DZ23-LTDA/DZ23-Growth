@@ -97,6 +97,16 @@ export interface TaxRule {
 /** Etiqueta (`scenarios`) da regra do catálogo que diz que o tributo acabou (LC 214, arts. 502, 509 e 542). */
 export const ENDED_TAX_TAG = 'efeito:tributo-extinto';
 
+/**
+ * Critério reservado (`operationId`) da regra de ICMS que responde se a CBS e o IBS entram na base do imposto. A regra da empresa diz o
+ * estado em `ufOrigin`: na pergunta, ele é o estado cuja legislação se consulta (o de destino, no DIFAL).
+ */
+export const ICMS_BASE_DECISION_CRITERION = 'base-do-icms:cbs-ibs';
+export const ICMS_BASE_TAGS = {
+  included: 'efeito:cbs-ibs-na-base-do-icms',
+  excluded: 'efeito:cbs-ibs-fora-da-base-do-icms',
+} as const;
+
 /** `TAX_RULE_NOT_APPLICABLE`: há regra da empresa, mas o tributo está extinto na data do fato. */
 export type ResolveFailureCode = 'TAX_RULE_NOT_APPLICABLE' | 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';
 export type ResolveOutcome = { ok: true; rule: TaxRule } | { ok: false; code: ResolveFailureCode; taxKind: TaxKind; missing: string;

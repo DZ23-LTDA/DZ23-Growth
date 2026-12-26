@@ -14,6 +14,7 @@
  *  - nada é inventado: campo sem fonte no documento recusa (a lacuna fica no relatório e nas "Pendências do tradutor" de
  *    `planos/open-notas-br-requisitos-dz23.md`).
  */
+import { formatBRL } from '../../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../../shared/src/rounding.js';
 import { ProviderError } from '../provider-errors.js';
 
@@ -364,6 +365,12 @@ export const PAYMENT_TPAG: Readonly<Record<string, { tPag: string; xPag?: string
   outro: { tPag: '99', xPag: 'Outros' },
 });
 
+/**
+ * NFC-e (modelo 65): 99 "Outros" é recusado pela autoridade (MOC 7.0, Anexo I, YA02-50, rejeição 436). No caixa, "a combinar" é o fiado e o
+ * crediário (`posPaymentMethod`): 05, crédito da loja. "Outro" não diz a forma, e o código não é adivinhado.
+ */
+const NFCE_PAYMENT_TPAG: Readonly<Record<string, { tPag: string; xPag?: string }>> = Object.freeze({ a_combinar: { tPag: '05' } });
+
 /** tPag do grupo card (cartões, Pix e pagamentos eletrônicos): o DZ23 não integra TEF/POS → tpIntegra 2 (não integrado). */
 export const CARD_TPAG: ReadonlySet<string> = new Set(['03', '04', '17', '18']);
 
@@ -374,23 +381,6 @@ export interface PaymentLine {
   indPag: '0' | '1';
   valorCents: number;
   card: boolean;
-}
-
-/** Rateio por maior resto (pesos inteiros ≥ 0; total = soma das partes). */
-export function largestRemainder(totalCents: number, weights: readonly number[]): number[] {
-  const sum = weights.reduce((acc, weight) => acc + weight, 0);
-  if (sum === 0) return weights.map((_, index) => (index === 0 ? totalCents : 0));
-  const exact = weights.map((weight) => BigInt(totalCents) * BigInt(weight));
-  const shares = exact.map((value) => Number(value / BigInt(sum)));
-  let rest = totalCents - shares.reduce((acc, value) => acc + value, 0);
-  const order = exact.map((value, index) => ({ index, remainder: value % BigInt(sum) }))
-    .sort((a, b) => (a.remainder === b.remainder ? a.index - b.index : a.remainder > b.remainder ? -1 : 1));
-  for (const { index } of order) {
-    if (rest <= 0) break;
-    shares[index]! += 1;
-    rest -= 1;
-  }
-  return shares;
 }
 
 /**
@@ -408,8 +398,8 @@ export function changeOf(doc: Dz23FiscalDocument, identification: Dz23Identifica
 
 /**
  * Pagamentos da nota. Devolução e ajuste: "sem pagamento" (tPag 90, MOC 7.0 Anexo I, regra do grupo YA para finNFe 3 e 4).
- * Senão as parcelas da operação, rateadas até o valor da nota quando a operação é maior (venda mista: produtos na NF-e e
- * serviços na NFS-e) [decisão DZ23].
+ * Senão as parcelas da operação, como vieram: a soma, menos o troco, é o total da nota (YA03-10). Diferença é cobrança errada e a nota não sai;
+ * nada é ajustado aqui. A venda que sai em duas notas já chega com a parte de cada uma (`origins/origin-identification.ts`).
  */
 export function paymentLines(doc: Dz23FiscalDocument, identification: Dz23Identification, totalCents: number, changeCents: number | null = null): PaymentLine[] {
   if (doc.finalidade === 'devolucao' || doc.finalidade === 'ajuste') return [{ tPag: '90', indPag: '0', valorCents: 0, card: false }];
@@ -418,12 +408,19 @@ export function paymentLines(doc: Dz23FiscalDocument, identification: Dz23Identi
     missing('identificacao.pagamentos', 'A operação não tem forma de pagamento (parcelas). Informe o pagamento na venda e emita de novo.');
   }
   const sum = installments.reduce((acc, entry) => acc + entry.valorCents, 0);
-  const amounts = sum - (changeCents ?? 0) === totalCents ? installments.map((entry) => entry.valorCents) : largestRemainder(totalCents, installments.map((entry) => entry.valorCents));
+  const paidCents = sum - (changeCents ?? 0);
+  if (paidCents !== totalCents) {
+    throw new FiscalTranslationError('FISCAL_TRANSLATION_TOTALS_MISMATCH', 'identificacao.pagamentos', `A nota dá ${formatBRL(totalCents)}, e os pagamentos somam `
+      + `${formatBRL(paidCents)}. A cobrança tem de ser igual à nota, com os impostos cobrados por fora do preço. Acerte o pagamento e emita de novo.`);
+  }
   return installments.map((entry, index): PaymentLine => {
-    const mapped = PAYMENT_TPAG[entry.forma];
+    const mapped = (doc.modelo === 'nfce' ? NFCE_PAYMENT_TPAG[entry.forma] : undefined) ?? PAYMENT_TPAG[entry.forma];
     if (!mapped) invalidDocument(`identificacao.pagamentos[${index}].forma`, 'Forma de pagamento desconhecida. Confira a venda.');
+    if (doc.modelo === 'nfce' && mapped.tPag === '99') {
+      unsupported(`identificacao.pagamentos[${index}].forma`, 'A NFC-e não aceita pagamento em "Outros", e o DZ23 ainda não informa o código de vale, voucher ou link na nota. Nada foi enviado.');
+    }
     return {
-      tPag: mapped.tPag, ...(mapped.xPag ? { xPag: mapped.xPag } : {}), indPag: entry.vencimento > doc.dataFato ? '1' : '0', valorCents: amounts[index]!,
+      tPag: mapped.tPag, ...(mapped.xPag ? { xPag: mapped.xPag } : {}), indPag: entry.vencimento > doc.dataFato ? '1' : '0', valorCents: entry.valorCents,
       card: CARD_TPAG.has(mapped.tPag),
     };
   }).filter((entry) => entry.valorCents > 0);

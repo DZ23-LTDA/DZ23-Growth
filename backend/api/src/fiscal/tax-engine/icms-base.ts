@@ -1,7 +1,7 @@
 /**
  * R27-B1 (R-27-15, R-DIN-04): a CBS e o IBS cobrados entram ou não na base do ICMS. Quem diz é o ESTADO, por ato com vigência:
- * a resposta é uma regra do catálogo (escopo `uf`) ou, quando o contador decide, uma regra da empresa. Este é o único lugar
- * que lê essa resposta; trocar de opção é gravar outra versão da regra, sem mexer em código.
+ * a resposta é uma regra do catálogo (escopo `uf`). Onde o estado não publicou ato, vale a escolha da empresa para aquele estado, com
+ * quem decidiu e o motivo. Este é o único lugar que lê essa resposta; trocar de opção é gravar outra versão da regra.
  *
  * - A regra é de `icms`, sem alíquota, com o critério reservado `operationId = 'base-do-icms:cbs-ibs'`. Uma consulta de alíquota
  *   leva o id da regra de operação (uuid), então nunca acha esta regra por engano.
@@ -11,17 +11,12 @@
  * - Sem regra, com regra sem fonte ou com regra que não responde: lacuna. O motor não presume nenhum dos dois lados.
  */
 
+import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS } from '../tax-rules/tax-rule.types.js';
 import { itemLabel } from './rule-lookup.js';
 
 import type { TaxKind } from '../tax-rules/tax-rule.types.js';
 import type { BoundTaxRuleResolve, ItemTaxLine } from './calculation.types.js';
 import type { CalculationLog } from './rule-lookup.js';
-
-export const ICMS_BASE_DECISION_CRITERION = 'base-do-icms:cbs-ibs';
-export const ICMS_BASE_TAGS = {
-  included: 'efeito:cbs-ibs-na-base-do-icms',
-  excluded: 'efeito:cbs-ibs-fora-da-base-do-icms',
-} as const;
 
 const ON_TOP_KINDS: ReadonlySet<TaxKind> = new Set(['cbs', 'ibs_uf', 'ibs_mun']);
 /** Impostos calculados sobre a base do ICMS, e de qual estado é a regra de cada um. */
@@ -34,16 +29,19 @@ export function chargedOnTopCents(lines: readonly ItemTaxLine[]): number {
 }
 
 async function stateDecision(resolve: BoundTaxRuleResolve, uf: string, query: { itemId: string; factDate: string; knownAt: Date }, log: CalculationLog): Promise<boolean | null> {
-  const outcome = await resolve({ taxKind: 'icms', factDate: query.factDate, knownAt: query.knownAt, match: { operationId: ICMS_BASE_DECISION_CRITERION }, jurisdiction: { uf } });
-  const next = 'Nada foi calculado. O contador confirma e cadastra a regra da empresa.';
+  const outcome = await resolve({ taxKind: 'icms', factDate: query.factDate, knownAt: query.knownAt, match: { operationId: ICMS_BASE_DECISION_CRITERION, ufOrigin: uf }, jurisdiction: { uf } });
+  const next = `Nada foi calculado. O contador confirma e registra a escolha da empresa para ${uf}, com o motivo.`;
   const doubt = `${itemLabel(query.itemId)}: não há regra que diga se a CBS e o IBS entram na base do ICMS em ${uf}.`;
   if (!outcome.ok) return log.gap(outcome.code, query.itemId, 'icms', `${doubt} ${next}`, outcome.ruleIds);
   const { rule } = outcome;
-  // Sem resposta do estado, a busca cai na alíquota interestadual nacional, que não tem critério: é falta de regra.
-  if (rule.scope.kind === 'nacional') return log.gap('TAX_RULE_NOT_FOUND', query.itemId, 'icms', `${doubt} ${next}`);
+  const refuse = (why: string) => log.gap('TAX_RULE_NOT_APPLICABLE', query.itemId, 'icms', `${doubt} A regra ${rule.id}@v${rule.version} ${why} ${next}`, [`${rule.id}@v${rule.version}`]);
+  if (rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento') {
+    if (rule.match.ufOrigin === undefined) return refuse('não diz de qual estado é.');
+    if (!rule.source.validatedBy || !rule.notes) return refuse('não diz quem decidiu e por quê.');
+  }
   const included = rule.scenarios.includes(ICMS_BASE_TAGS.included);
   if (rule.ratePpm !== null || included === rule.scenarios.includes(ICMS_BASE_TAGS.excluded)) {
-    return log.gap('TAX_RULE_NOT_APPLICABLE', query.itemId, 'icms', `${doubt} A regra ${rule.id}@v${rule.version} vale para o item, mas não responde isso. ${next}`, [`${rule.id}@v${rule.version}`]);
+    return refuse('vale para o item, mas não responde isso.');
   }
   log.use({ id: rule.id, version: rule.version });
   return included;

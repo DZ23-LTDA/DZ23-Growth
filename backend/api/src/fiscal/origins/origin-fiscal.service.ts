@@ -15,6 +15,7 @@
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { originPriceOf } from '../issuance/tax-composer.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
 import { issueDayOf } from '../issuance/issue-day.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
@@ -147,7 +148,7 @@ export class OriginFiscalService<Tx = unknown> {
     const issuedOn = issueDayOf(this.deps.clock.now(), establishment?.timeZone);
     const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
     const preview = await this.deps.preview.preview(scope, {
-      establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft,
+      establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft, ...originPriceOf(snapshot),
     }).catch((error: unknown) => {
       // JUNCAO-R27-W1: sem isto a pessoa seria mandada cadastrar regra para uma nota que a trava recusa de qualquer jeito. FIX-R27-W1: só no
       // lugar de uma recusa de negócio (4xx); falha passageira (banco, rede) sobe como ela é, para a pessoa tentar de novo e o log mostrar.

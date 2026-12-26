@@ -25,8 +25,11 @@ import { parties, partyAddresses } from '../../parties/parties.schema.js';
 import { DrizzleContractsRepository } from '../../recurring-contracts/contracts.repository.js';
 import { DrizzleSalesRepository } from '../../sales/sales.repository.js';
 import { partyAddressFiscalRank } from '../party-address-order.js';
+import { PostgresPriceCompositionRepository } from '../price-composition/composition.repository.js';
 
+import type { SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { SalesDocument } from '../../../../shared/src/sales.js';
+import type { CompositionOriginRef } from '../price-composition/composition.repository.js';
 import type { CatalogItem, CatalogOrigin } from '../../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { Party, PartyAddress } from '../../parties/parties.types.js';
@@ -58,6 +61,8 @@ export interface FiscalOriginSources<Tx = unknown> {
    */
   party(tx: Tx, scope: FiscalScope, id: string, factDate: string): Promise<OriginParty | null>;
   product(tx: Tx, scope: FiscalScope, id: string): Promise<OriginProduct | null>;
+  /** R27-B6: composição do preço gravada da operação; `null` = nada é cobrado por fora. */
+  priceComposition(tx: Tx, scope: FiscalScope, origin: CompositionOriginRef): Promise<SaleTaxSplit | null>;
   contract(tx: Tx, scope: FiscalScope, id: string): Promise<RecurringContract | null>;
   contractBillings(tx: Tx, scope: FiscalScope, contractId: string): Promise<ContractBilling[]>;
   /**
@@ -65,6 +70,8 @@ export interface FiscalOriginSources<Tx = unknown> {
    * Chamar depois de `sale` (a trava do espelho põe a emissão e o cancelamento no caixa em fila).
    */
   posSaleStatus(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<PosSaleFiscalStatus | null>;
+  /** Troco que o caixa devolveu (0 = sem troco). A venda espelhada guarda o dinheiro já sem ele. */
+  posSaleChange(tx: Tx, scope: FiscalScope, posSaleId: string): Promise<number>;
 }
 
 export type PosSaleFiscalStatus = 'concluida' | 'cancelada';
@@ -77,7 +84,9 @@ const FACT_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 export function postgresFiscalOriginSources(database: DatabaseService): FiscalOriginSources<DatabaseTransaction> {
   const sales = new DrizzleSalesRepository(database);
   const contracts = new DrizzleContractsRepository(database);
+  const compositions = new PostgresPriceCompositionRepository();
   return {
+    priceComposition: (tx, scope, origin) => compositions.find(tx, scope, origin),
     async sale(tx, scope, id) {
       if (!UUID.test(id)) return null;
       const [held] = await tx.select({ id: salesDocuments.id }).from(salesDocuments)
@@ -149,6 +158,12 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
     },
     contract: (tx, scope, id) => contracts.get(scope, id, tx),
     contractBillings: (tx, scope, contractId) => contracts.listBillings(scope, contractId, tx),
+    async posSaleChange(tx, scope, posSaleId) {
+      if (!UUID.test(posSaleId)) return 0;
+      const [row] = await tx.select({ changeCents: posSales.changeCents }).from(posSales)
+        .where(and(eq(posSales.tenantId, scope.tenantId), eq(posSales.companyId, scope.companyId), eq(posSales.id, posSaleId)));
+      return row?.changeCents ?? 0;
+    },
     async posSaleStatus(tx, scope, posSaleId) {
       if (!UUID.test(posSaleId)) return null;
       const [row] = await tx.select({ status: posSales.status, deletedAt: posSales.deletedAt }).from(posSales)
@@ -170,8 +185,13 @@ export function inMemoryFiscalOriginSources(repositories: {
   };
   /** Vendas do caixa (id → situação); sem o mapa, nenhuma venda tem registro no caixa. */
   posSales?: ReadonlyMap<string, PosSaleFiscalStatus>;
+  /** Troco das vendas do caixa (id → centavos). */
+  posChange?: ReadonlyMap<string, number>;
+  /** Composições do preço (`tipo:id` da operação); sem o mapa, nenhuma operação tem. */
+  compositions?: ReadonlyMap<string, SaleTaxSplit>;
 }): FiscalOriginSources<unknown> {
   return {
+    priceComposition: async (_tx, _scope, origin) => repositories.compositions?.get(`${origin.kind}:${origin.id.toLowerCase()}`) ?? null,
     sale: (_tx, scope, id) => repositories.sales.get(scope, id),
     party: async (_tx, scope, id) => {
       const party = await repositories.parties.get(scope, id);
@@ -180,6 +200,7 @@ export function inMemoryFiscalOriginSources(repositories: {
     product: (_tx, scope, id) => repositories.catalog.get(scope, id),
     contract: async (_tx, scope, id) => (repositories.contracts ? repositories.contracts.get(scope, id) : null),
     contractBillings: async (_tx, scope, contractId) => (repositories.contracts ? repositories.contracts.listBillings(scope, contractId) : []),
+    posSaleChange: async (_tx, _scope, posSaleId) => repositories.posChange?.get(posSaleId.toLowerCase()) ?? 0,
     posSaleStatus: async (_tx, _scope, posSaleId) => repositories.posSales?.get(posSaleId.toLowerCase()) ?? null,
   };
 }

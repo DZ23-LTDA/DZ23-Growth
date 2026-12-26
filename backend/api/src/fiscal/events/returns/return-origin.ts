@@ -14,6 +14,7 @@
  * - `withFiscalReturns(routing, backend, establishments)`: embrulha o despachante e o compositor da junção O4 (`fiscalIssuanceRouting`).
  */
 
+import { allocateProportionally } from '../../../../../shared/src/money.js';
 import { generatesFinancialEffect } from '../../issuance/financial-effects.js';
 import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
 import { identificationFor } from '../../origins/origin-identification.js';
@@ -97,7 +98,12 @@ export function fiscalReturnComposer(base: FiscalDocumentComposer, establishment
       if (info.identity) {
         const establishment = await establishments.establishment(input.scope, input.establishmentId, tx);
         if (!establishment) throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND');
-        identificacao = identificationFor({ presenca: 'nao_presencial', ...info.identity, informacoesAdicionais: null }, establishment, input.knownAt);
+        // A cobrança do complemento nasce desta nota: as formas são as da venda, no valor dela. A devolução não tem pagamento.
+        const { payableCents, documentCents } = composition.totals;
+        const amounts = info.identity.pagamentos.map((payment) => payment.valorCents);
+        const shares = input.origin.kind === 'complementar' && amounts.some((amount) => amount > 0) ? allocateProportionally(payableCents ?? documentCents, amounts) : amounts;
+        const pagamentos = info.identity.pagamentos.map((payment, index) => ({ ...payment, valorCents: shares[index]! }));
+        identificacao = identificationFor({ presenca: 'nao_presencial', ...info.identity, pagamentos, informacoesAdicionais: null }, establishment, input.knownAt);
       }
       return {
         ...composition,

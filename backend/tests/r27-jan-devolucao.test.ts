@@ -193,7 +193,7 @@ describe('R27-JAN: complementar de preço', () => {
     // 391.750 ÷ 500.000 do valor da venda: R$ 100,00 de complemento têm R$ 78,35 de base.
     expect(cbs(lines)).toMatchObject({ baseCents: 7_835, ratePpm: 9_000, amountCents: taxOf(7_835, 9_000) });
     expect(lines.map((line) => line.baseCents)).toEqual([7_835, 7_835, 7_835]);
-    expect(seen.consequences.join(' ')).toMatch(/alíquota da nota original/u);
+    expect(seen.consequences.join(' ')).toMatch(/alíquota da nota original; os demais impostos seguem as regras da data da nota original/u);
   });
 });
 

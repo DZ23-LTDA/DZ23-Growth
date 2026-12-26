@@ -6,7 +6,6 @@
  * "qual é o valor sem imposto e quanto o cliente paga". Dinheiro em centavos inteiros (`*Cents`).
  */
 
-import type { FiscalPreviewRequest, FiscalPreviewScope } from '../tax-engine/preview.service.js';
 import type { TaxCalculationResult } from '../tax-engine/index.js';
 import type { PriceTaxMode, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 
@@ -119,31 +118,6 @@ export type PriceComposition =
   | { kind: 'composta'; value: ComposedAmounts };
 
 /* ------------------------------------------------------------------------------------------------
- * Porta do serviço (quem implementa é a C1; quem grava é o repositório da A3)
- * ---------------------------------------------------------------------------------------------- */
-
-export type CompositionInput = FiscalPreviewRequest & { mode: PriceTaxMode };
-
-/** A conta pura com o hash do insumo e das regras (o serviço da C1 calcula o hash). */
-export interface ComposedPrice extends ComposedAmounts {
-  compositionHash: string;
-}
-
-export type CompositionResult =
-  | { kind: 'sem_efeito'; reason: NoEffectReason }
-  | { kind: 'bloqueada'; gateId: string; message: string; nextStep: string }
-  | { kind: 'composta'; value: ComposedPrice };
-
-export interface PriceCompositionPort<Tx> {
-  /** Fora da transação: lê perfil, regra e cliente, calcula e devolve o resultado com hash. Não grava. */
-  prepare(scope: FiscalPreviewScope, input: CompositionInput): Promise<CompositionResult>;
-  /** Dentro da transação da venda: confere o hash com o que está gravado agora e grava. Mudou → 409 PRICE_COMPOSITION_STALE. */
-  commit(tx: Tx, scope: FiscalPreviewScope, prepared: ComposedPrice, origin: { kind: string; id: string }): Promise<SaleTaxSplit>;
-  /** Composição gravada da origem; `null` = a regra vigente não cobra tributo por fora naquele fato. */
-  find(tx: Tx, scope: FiscalPreviewScope, origin: { kind: string; id: string }): Promise<SaleTaxSplit | null>;
-}
-
-/* ------------------------------------------------------------------------------------------------
  * Erros
  * ---------------------------------------------------------------------------------------------- */
 
@@ -155,6 +129,8 @@ const ERRORS = {
   PRICE_COMPOSITION_NOT_CLOSABLE: [422, 'Este preço não fecha em centavos com os impostos dentro. Mude o preço em alguns centavos ou use o preço sem imposto.'],
   PRICE_COMPOSITION_OTHER_ON_TOP_NOT_ENABLED: [422, 'A venda tem IPI ou ICMS-ST por fora, e a cobrança desses impostos ainda não está liberada aqui. Fale com o contador.'],
   PRICE_COMPOSITION_SELECTIVE_TAX_UNSUPPORTED: [422, 'A venda tem Imposto Seletivo, que o DZ23 ainda não soma no preço. Fale com o contador.'],
+  PRICE_COMPOSITION_DOCUMENTS_INVALID: [400, 'A venda tem uma nota de produtos, uma de serviços ou as duas, na mesma data e no mesmo estabelecimento. Confira a venda.'],
+  PRICE_COMPOSITION_STALE: [409, 'O valor com impostos mudou desde que a venda foi conferida. Abra de novo, confira o total e confirme outra vez.'],
   PRICE_RETURN_QUANTITY_INVALID: [400, 'Quantidade da devolução inválida: informe uma quantidade maior que zero.'],
   PRICE_RETURN_OVER_SOLD: [409, 'A devolução passa da quantidade vendida. Confira o que já foi devolvido.'],
 } as const satisfies Record<string, readonly [number, string]>;

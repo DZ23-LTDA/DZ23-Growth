@@ -225,7 +225,7 @@ export function withOriginDrafts(base: FiscalDocumentComposer, deps: OriginDraft
       // O estabelecimento lido para o rascunho serve à identificação (uma leitura só, na mesma transação).
       const { draft: fiscal, establishment } = await originDraftWithEstablishment(deps, input.scope, input.origin, input.type, input.establishmentId, tx);
       const composition = await base.compose(tx, { ...input, origin: { ...input.origin, payload: { ...input.origin.payload, fiscal } } });
-      const identificacao = originIdentificationOf(input.origin, originPayloadOf(input.origin), establishment, input.knownAt);
+      const identificacao = originIdentificationOf(input.origin, originPayloadOf(input.origin), establishment, input.knownAt, groupOfType(input.type as OriginDocumentType));
       return { ...composition, document: withNationalTaxCodes({ ...composition.document, identificacao }, originPayloadOf(input.origin).items) };
     },
   };

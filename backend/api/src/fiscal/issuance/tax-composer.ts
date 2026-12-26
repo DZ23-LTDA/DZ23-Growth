@@ -18,11 +18,13 @@ import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { taxCalculationId, taxInputSha256 } from '../tax-engine/calculation.repository.js';
 import { FISCAL_ENGINE_VERSION } from '../tax-engine/calculation.types.js';
 import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel, returnCalculationDraftSchema } from '../tax-engine/preview.service.js';
+import { sumCents } from '../../../../shared/src/money.js';
+import { composedUnitPrice } from '../price-composition/composition-input.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 
-import type { ItemTaxLineDetail } from '../tax-engine/calculation.types.js';
+import type { ComposedItemPrice, ItemTaxLineDetail } from '../tax-engine/calculation.types.js';
 import type { Dz23TaxLineDetail } from '../providers/translation/dz23-document.js';
-import type { FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
+import type { DocumentPrice, FiscalPreview, FiscalPreviewService } from '../tax-engine/preview.service.js';
 import type { TaxCalculationSnapshotInput } from '../tax-engine/calculation.repository.js';
 import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginSnapshot } from './fiscal-document.types.js';
 
@@ -79,6 +81,8 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
     .filter((kind) => result.items.some((item) => item.taxes.some((line) => line.taxKind === kind)))
     .map((kind) => [kind, { baseCents: result.totals[kind].baseCents, valorCents: result.totals[kind].amountCents }]));
   const operation = input.operation;
+  // R27-B6: com o preço composto, frete e despesas da nota são a soma das linhas, já sem CBS e IBS.
+  const header = (pick: (parts: ComposedItemPrice) => number, agreed: number) => (input.items[0]?.composedPrice ? sumCents(input.items.map((item) => pick(item.composedPrice!))) : agreed);
   return {
     formato: FISCAL_PROVIDER_DOCUMENT_FORMAT,
     modelo: preview.model,
@@ -101,18 +105,21 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
         pisCofins: { cst: operation.pisCofins.cst },
         ibsCbs: { cst: operation.ibsCbs.cstIbsCbs, cClassTrib: operation.ibsCbs.cclasstrib },
       } },
-    cabecalho: { freteCents: input.header.freightCents, seguroCents: input.header.insuranceCents, outrasCents: input.header.otherCents,
-      descontoCents: input.header.discountCents, municipioIssIbge: input.header.serviceCityIbge ?? null },
+    cabecalho: { freteCents: header((item) => item.freightCents, input.header.freightCents), seguroCents: header((item) => item.insuranceCents, input.header.insuranceCents),
+      outrasCents: header((item) => item.otherCents, input.header.otherCents), descontoCents: header(() => 0, input.header.discountCents), municipioIssIbge: input.header.serviceCityIbge ?? null },
     itens: result.items.map((item) => {
       const source = input.items.find((entry) => entry.itemId === item.itemId)!;
       // R27-JAN: o MEI não informa IBSCBS (NT 2026.005) e original sem CBS e IBS não tem o que copiar (NT 2025.002, UB12-10, exceção 1).
       const original = source.originalIbsCbs;
       const withoutGroup = original !== undefined && (input.emitter.profile.crt === '4' || original?.lines.length === 0);
       const classification = withoutGroup ? null : source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
+      const composed = source.composedPrice;
+      const unit = composed ? composedUnitPrice(composed.productCents, source.quantity) : { unitCents: source.unitCents };
       return {
         itemId: item.itemId, descricao: source.description, ncm: source.ncm, cest: source.cest, origem: source.origin, nbs: source.nbs,
-        lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: source.unitCents,
-        valorBrutoCents: item.grossCents, descontoCents: source.discountCents, cfop: item.cfop,
+        lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: unit.unitCents,
+        ...(unit.unitDec === undefined ? {} : { valorUnitarioDec: unit.unitDec }), ...(composed && composed.adjusted.length > 0 ? { ajusteCentavo: [...composed.adjusted] } : {}),
+        valorBrutoCents: item.grossCents, descontoCents: composed?.discountCents ?? source.discountCents, cfop: item.cfop,
         rateio: { freteCents: item.allocated.freightCents, seguroCents: item.allocated.insuranceCents, outrasCents: item.allocated.otherCents,
           descontoCents: item.allocated.discountCents },
         impostos: item.taxes.map((line) => ({ tipo: line.taxKind, cst: line.cst, baseCents: line.baseCents, aliquotaPpm: line.ratePpm,
@@ -143,6 +150,13 @@ export function dz23TaxLineDetailOf(detail: ItemTaxLineDetail): Dz23TaxLineDetai
   return out;
 }
 
+/** Preço gravado da venda, do ciclo ou do caixa (o leitor da origem, no servidor, é quem põe). Devolução e emissão manual não têm. */
+export function originPriceOf(origin: Pick<FiscalOriginSnapshot, 'kind' | 'payload'>): { price?: DocumentPrice } {
+  if (origin.kind !== 'venda' && origin.kind !== 'contrato_ciclo' && origin.kind !== 'pdv') return {};
+  const price = (origin.payload.origin as { price?: DocumentPrice } | undefined)?.price;
+  return price ? { price } : {};
+}
+
 /** Compositor ligado à prévia da C5 (a mesma conta que a tela mostrou). */
 export function createTaxFiscalDocumentComposer(preview: Pick<FiscalPreviewService, 'preview'>, options: TaxComposerOptions = {}): FiscalDocumentComposer {
   const draftOf = options.draftOf ?? defaultDraftOf;
@@ -168,9 +182,11 @@ export function createTaxFiscalDocumentComposer(preview: Pick<FiscalPreviewServi
       }
       const result = await preview.preview(input.scope, {
         establishmentId: input.establishmentId, model: input.type, purpose: input.purpose, factDate: input.origin.factDate, draft: parsed.data,
+        ...originPriceOf(input.origin),
       }, { knownAt: input.knownAt });
       return {
         previewHash: result.previewHash,
+        ...(result.composition ? { priceMode: result.composition.mode } : {}),
         calculation: calculationSnapshotOf(result, input.scope, input.actorId),
         totals: { documentCents: result.result.totals.documentCents, withheldCents: result.result.totals.withheldCents,
           expectedNetCents: result.result.totals.expectedNetCents,

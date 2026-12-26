@@ -26,8 +26,12 @@ const cityCtx: FocusTranslationContext = { cityName: async (city) => (city === '
 let sequence = 0;
 const reference = () => `TRAD${String(++sequence).padStart(28, '0')}`;
 
+/** Venda do caixa, sem frete: com frete a NFC-e só sai como entrega a domicílio (MOC 7.0, Anexo I, X02-10). */
+const caixa = (pagamentos?: Array<{ forma: string; valorCents: number; vencimento: string }>): Json =>
+  dz23Documento({ modelo: 'nfce', destinatario: 'nao_identificado', itens: [{ quantidade: '2', unitario: 5_000, icmsPpm: 180_000 }], ...(pagamentos ? { pagamentos } : {}) });
+
 function documentFor(model: 'nfe' | 'nfce' | 'nfse' | 'nfse_nacional'): Json {
-  return model === 'nfce' ? dz23Documento({ modelo: 'nfce', destinatario: 'nao_identificado' }) : dz23Documento({ modelo: model });
+  return model === 'nfce' ? caixa() : dz23Documento({ modelo: model });
 }
 
 /** R27-B0: a NFS-e que o emissor consegue fazer — Simples Nacional, sem PIS/COFINS na nota (não há campo para eles no contrato). */
@@ -76,6 +80,17 @@ describe('open_notas_br v2 (simulador endurecido) × tradutor do DZ23', () => {
     const body = publico(model);
     expect(() => simuladorConfere(body, model)).not.toThrow();
     expect(() => simuladorConfere(semCampo(body, path), model)).toThrow();
+  });
+
+  it('NFC-e: fiado e crediário vão como crédito da loja (05); forma sem código próprio é recusada antes de sair, com o motivo (MOC 7.0, Anexo I, YA02-50)', () => {
+    const pago = (forma: string) => [{ forma, valorCents: 10_000, vencimento: '2026-12-10' }];
+    const traduzida = (doc: Json, model: 'nfe' | 'nfce') => (translateDz23ToOpenNotasV2(doc, model) as Json).documento.pag.detPag as Json[];
+    expect(traduzida(caixa(pago('a_combinar')), 'nfce')).toEqual([expect.objectContaining({ tPag: '05', vPag_cents: 10_000 })]);
+    expect(traduzida(caixa(pago('a_combinar')), 'nfce')[0]).not.toHaveProperty('xPag');
+    expect(() => translateDz23ToOpenNotasV2(caixa(pago('outro')), 'nfce')).toThrow(expect.objectContaining({ field: 'identificacao.pagamentos[0].forma', message: expect.stringMatching(/NFC-e.*vale, voucher ou link/u) as string }));
+    // A NF-e continua como estava: a regra é só do modelo 65.
+    const nfe = dz23Documento({ itens: [{ quantidade: '2', unitario: 5_000, icmsPpm: 180_000 }], pagamentos: pago('outro') }) as Json;
+    expect(traduzida(nfe, 'nfe')).toEqual([expect.objectContaining({ tPag: '99', xPag: 'Outros' })]);
   });
 
   it('NF-e com o modelo trocado no ide: recusada antes de sair (no contrato publicado o modelo é a rota, não um campo)', () => {

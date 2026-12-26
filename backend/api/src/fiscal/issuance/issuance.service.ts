@@ -599,9 +599,9 @@ export class FiscalIssuanceService<Tx = unknown> {
     // R-27-25: daqui em diante vale `knownAt`, a hora que vai na nota (o ano pode ter virado durante as perguntas ao emissor).
     const issuedOn = issueDayOf(knownAt, read.timeZone);
     screenRelease(this.releaseGates, { origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer });
-    /** Decisão final, com o emissor que vai receber a nota. O modo de preço chega com a composição gravada (R27-C1); até lá, `null`. */
+    /** Decisão final, com o emissor que vai receber a nota. O modo de preço é o da composição gravada; sem ela, `null`. */
     const releaseFor = (provider: ResolvedFiscalProvider) => assertReleased(this.releaseGates, {
-      origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer, priceMode: null, provider: provider.providerId,
+      origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer, priceMode: composition.priceMode ?? null, provider: provider.providerId,
       conditions: gateConditionsOf(read.origin, composition.calculation.result, this.releaseGates.startsOn),
     });
     const base = { origin: read.origin, latest: read.latest, knownAt, composition };

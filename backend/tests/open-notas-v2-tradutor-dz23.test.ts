@@ -155,14 +155,14 @@ describe('dz23-documento-fiscal/1 → open_notas_br v2: NF-e (55)', () => {
     expect(error).toMatchObject({ reason: 'FISCAL_TRANSLATION_UNSUPPORTED', field: 'contingencia', code: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', mayHaveReachedProvider: false });
   });
 
-  it('pagamento parcelado de venda mista: as parcelas são rateadas até o valor da NF-e (maior resto), a prazo = indPag 1', () => {
+  it('pagamento parcelado: as parcelas que somam a nota passam como vieram (quem rateia a venda mista é a origem), a prazo = indPag 1', () => {
     const doc = dz23Documento({ pagamentos: [
-      { forma: 'boleto', valorCents: 100_000, vencimento: '2027-01-10' }, { forma: 'boleto', valorCents: 100_001, vencimento: '2027-02-10' },
+      { forma: 'boleto', valorCents: 58_099, vencimento: '2027-01-10' }, { forma: 'boleto', valorCents: 58_101, vencimento: '2027-02-10' },
     ] });
     const detPag = envelope(doc, 'nfe').documento.pag.detPag as Json[];
     expect(detPag.map((item) => item.tPag)).toEqual(['15', '15']);
     expect(detPag.map((item) => item.indPag)).toEqual(['1', '1']);
-    expect(detPag.reduce((sum, item) => sum + item.vPag_cents, 0)).toBe(116_200);
+    expect(detPag.map((item) => item.vPag_cents)).toEqual([58_099, 58_101]);
   });
 
   it('dado obrigatório faltando: erro tipado com o campo e a próxima ação, nada é montado', () => {

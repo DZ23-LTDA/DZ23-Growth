@@ -250,7 +250,8 @@ describe('Focus: a nota de 2027 é recusada antes de enviar', () => {
 
 describe('2026 sai igual, byte a byte (retrato tirado antes da B2)', () => {
   const REFORMA = { quantidade: '1', unitario: 100_000, icmsPpm: 180_000, reforma: true };
-  const MISTA = [{ forma: 'dinheiro', valorCents: 90_000, vencimento: '2026-12-10' }, { forma: 'boleto', valorCents: 90_000, vencimento: '2027-01-10' }];
+  // R27-B6: a parte da NF-e em cada parcela já vem da origem; o corpo enviado é o mesmo do retrato.
+  const MISTA = [{ forma: 'dinheiro', valorCents: 58_100, vencimento: '2026-12-10' }, { forma: 'boleto', valorCents: 58_100, vencimento: '2027-01-10' }];
   it.each<[string, () => Record<string, unknown>, string, string]>([
     ['NF-e padrão', () => dz23Documento(), '7c0341389bb408d9bbda857090b6a97bc1acae794ab84b96dfd9a886ad4fe116', '21663bbb626789519ee34414f326dc966ea7c4e742d2a4029c3b21d51d55a4ff'],
     ['NF-e com CBS e IBS destacados', () => dz23Documento({ itens: [REFORMA] }), '0dc5f31da0fe8466012de95f1c955219eba1b5ad7af7d6b27db3f743e9dcdae4', '6f65f76fdd7609ea3f563a970f192434313a2c991cc7790cda8e360e362a7107'],
@@ -272,7 +273,8 @@ describe('do motor ao documento interno (compositor)', () => {
     const repository = catalogRepository();
     recordScenarioRules(repository, [
       { id: 'empresa.icms.interna.sp.SINTETICO', taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180_000 },
-      { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs' }, ratePpm: null, etiquetas: ['efeito:cbs-ibs-fora-da-base-do-icms'] },
+      { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs', ufOrigin: 'SP' }, ratePpm: null, etiquetas: ['efeito:cbs-ibs-fora-da-base-do-icms'],
+        motivo: 'Escolha SINTETICO: orientação do contador para o estado' },
     ]);
     const context = fakePreviewContext();
     const { crt } = options;

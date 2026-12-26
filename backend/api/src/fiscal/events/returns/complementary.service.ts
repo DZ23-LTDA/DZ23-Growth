@@ -59,7 +59,7 @@ export class FiscalComplementaryService extends FiscalReturnCore {
     const preview = await this.calculate(scope, plan);
     const capability = await this.capability(scope, plan.original.establishmentId, establishment.cityIbge, 'complementar');
     const item = plan.original.items.find((entry) => entry.itemId === input.itemId)!;
-    return { ...this.baseView(plan, preview, capability, CONSEQUENCES.map((text, index) => (index === 1 ? taxConsequence(preview, text) : text))), item: { itemId: item.itemId, description: item.description, amountCents: input.amountCents } };
+    return { ...this.baseView(plan, preview, capability, CONSEQUENCES.map((text, index) => (index === 1 ? taxConsequence(preview, text, 'as regras da data da nota original') : text))), item: { itemId: item.itemId, description: item.description, amountCents: input.amountCents } };
   }
 
   async issue(ctx: FiscalActorContext, documentId: string, input: ComplementaryInput & { operationRuleId?: string | null | undefined; previewHash: string; idempotencyKey: string }):

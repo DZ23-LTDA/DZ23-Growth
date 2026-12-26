@@ -30,6 +30,7 @@ import { difalAmount, difalApplies, difalReductionUnsupported, resolveDifalRule,
 import { CSOSN_BEHAVIOR, ICMS_CST_BEHAVIOR, ICMS_MONOPHASE_CSTS, MEI_RETURN_CFOPS, icmsBaseCents, icmsOwn, ipiIntegratesIcmsBase, resolveIcmsRate } from './icms.js';
 import { icmsSt, resolveIcmsStRule } from './icms-st.js';
 import { chargedOnTopCents, onTopInIcmsBase } from './icms-base.js';
+import { refuseImmuneCharge } from './ibs-cbs.js';
 import { originalIcmsConflict } from './original-taxes.js';
 import { IPI_TAXED_CSTS, IPI_UNTAXED_CSTS, ipiAmount, resolveIpiRate } from './ipi.js';
 import { issAmount, resolveIssRate } from './iss.js';
@@ -65,6 +66,7 @@ const IBGE = /^[0-9]{7}$/u;
 const MAX_ITEMS = 990;
 
 const invalid = (detail: string) => new TaxCalculationError('TAX_CALCULATION_INPUT_INVALID', [], detail);
+const ADJUSTABLE: ReadonlySet<string> = new Set(['cbs', 'ibs_uf', 'ibs_mun']);
 const isCents = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const optionalCode = (value: unknown, pattern: RegExp) => value === null || (typeof value === 'string' && pattern.test(value));
 
@@ -115,6 +117,14 @@ function validateInput(input: TaxCalculationInput): void {
       throw invalid(`item ${item.itemId}: NCM, CEST, NBS, LC 116, cClassTrib ou indOp fora do formato canônico.`);
     }
     if (item.origin !== null && !(Number.isSafeInteger(item.origin) && item.origin >= 0 && item.origin <= 8)) throw invalid(`item ${item.itemId}: origem 0 a 8.`);
+    if ((item.composedPrice === undefined) !== (input.items[0]!.composedPrice === undefined)) throw invalid('a composição do preço vale para todos os itens ou para nenhum.');
+    if (item.composedPrice) {
+      const { adjusted, ...parts } = item.composedPrice;
+      if (!Object.values(parts).every(isCents) || new Set(adjusted).size !== adjusted.length || !adjusted.every((kind) => ADJUSTABLE.has(kind))) {
+        throw invalid(`item ${item.itemId}: composição do preço em centavos inteiros, sem sinal, e no máximo 1 centavo em cada tributo.`);
+      }
+      if (item.originalIbsCbs !== undefined || item.originalTaxes !== undefined) throw invalid(`item ${item.itemId}: devolução e complementar copiam a nota original, sem composição do preço.`);
+    }
   }
 }
 
@@ -132,6 +142,9 @@ const ST_BEFORE_WARNING = 'ICMS cobrado anteriormente por substituição tribut�
 
 const validOn = (record: { validFrom: string; validTo: string | null }, factDate: string) =>
   record.validFrom <= factDate && (record.validTo === null || factDate < record.validTo);
+
+/** Desconto da linha: o do preço composto, quando há; senão o combinado. */
+const discountOf = (item: TaxCalculationInput['items'][number]) => item.composedPrice?.discountCents ?? item.discountCents;
 
 function buildMatch(input: TaxCalculationInput, item: TaxCalculationInput['items'][number], cfop: string | null, lc116: string | null): TaxRuleMatch {
   const match: TaxRuleMatch = {
@@ -284,10 +297,14 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   }
   // R27-JAN: devolução e complementar que copiam da original são de depois da extinção do PIS e da COFINS.
   const copiesOriginal = input.items.some((item) => item.originalIbsCbs !== undefined);
+  // Complementar: o imposto é o do fato da nota original (CTN, art. 144). Só muda a conta quando a extinção do PIS e da COFINS ficou no meio.
+  const originalDate = input.purpose === 'complementar' ? dependencies.originalFactDate ?? null : null;
+  const crossed = originalDate !== null && (copiesOriginal || await endedPisCofins(resolve, { factDate, knownAt, ufOrigin, regime: profile.regime }, null) !== null);
+  const rateDate = crossed ? originalDate : factDate;
   let pisCofinsCst: string | null = null;
   let reformEffect = false;
   // Venda depois da extinção: sem PIS, sem COFINS e sem CST. A devolução e a complementar ainda levam o CST sem valor (R27-JAN).
-  const ended = pisCofinsHighlighted(profile) ? await endedPisCofins(resolve, { factDate, knownAt, ufOrigin, regime: profile.regime }, copiesOriginal ? null : log) : null;
+  const ended = pisCofinsHighlighted(profile) ? await endedPisCofins(resolve, { factDate: rateDate, knownAt, ufOrigin, regime: profile.regime }, copiesOriginal ? null : log) : null;
   if (ended && !copiesOriginal) {
     ended.forEach((ref) => log.use(ref));
     reformEffect = true;
@@ -303,21 +320,27 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
     log.warnings.push('O PIS e a COFINS da nota original não voltam nesta nota: eles acabaram. O crédito da devolução (LC 214, art. 379) é apurado pelo contador, fora da nota.');
   }
 
+  if (crossed && !ended && pisCofinsHighlighted(profile)) {
+    log.warnings.push('Complementar: o ICMS, o PIS e a COFINS seguem a data da nota original, quando o PIS e a COFINS ainda existiam. Confira o CST com o contador.');
+  }
+
   // --- Valores e rateio ------------------------------------------------------------------------------------------
   let grosses: number[];
   try {
-    grosses = input.items.map((item) => itemGrossCents(item.unitCents, item.quantity));
+    grosses = input.items.map((item) => item.composedPrice?.productCents ?? itemGrossCents(item.unitCents, item.quantity));
   } catch (error) {
     if (error instanceof MoneyError) throw invalid('quantidade com até 4 casas decimais (ponto) e preço em centavos.');
     throw error;
   }
   input.items.forEach((item, index) => {
     if (grosses[index]! <= 0) throw invalid(`item ${item.itemId}: quantidade e preço precisam dar valor maior que zero.`);
-    if (item.discountCents > grosses[index]!) throw invalid(`item ${item.itemId}: desconto maior que o valor do item.`);
+    if (discountOf(item) > grosses[index]!) throw invalid(`item ${item.itemId}: desconto maior que o valor do item.`);
   });
   let allocation: ReturnType<typeof allocateHeader>;
   try {
-    allocation = allocateHeader(input.items.map((item, index) => ({ grossCents: grosses[index]!, discountCents: item.discountCents })), header);
+    // Com o preço composto, a parte de cada linha no frete e nas despesas já veio da composição.
+    allocation = input.items[0]!.composedPrice ? input.items.map(({ composedPrice }) => ({ freightCents: composedPrice!.freightCents,
+      insuranceCents: composedPrice!.insuranceCents, otherCents: composedPrice!.otherCents, discountCents: 0 })) : allocateHeader(input.items.map((item, index) => ({ grossCents: grosses[index]!, discountCents: item.discountCents })), header);
   } catch (error) {
     if (error instanceof MoneyError) throw invalid('frete, seguro, outras despesas ou desconto do cabeçalho sem item com valor para ratear (todos os itens com 100% de desconto).');
     throw error;
@@ -329,7 +352,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   for (const [index, item] of input.items.entries()) {
     const allocated = allocation[index]!;
     const grossCents = grosses[index]!;
-    const netCents = grossCents - item.discountCents - allocated.discountCents;
+    const netCents = grossCents - discountOf(item) - allocated.discountCents;
     if (netCents < 0) throw invalid(`item ${item.itemId}: os descontos passam do valor do item.`);
     const lc116 = goods ? item.lc116 : (item.lc116 ?? operation.iss.lc116);
     const match = buildMatch(input, item, cfop, lc116);
@@ -359,7 +382,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
       // IPI
       let ipiCents = 0;
       if (ipiOn && item.ncm) {
-        const ipi = await resolveIpiRate({ resolve, codes }, { itemId: id, ncm: item.ncm, factDate, knownAt, ufOrigin, match }, log);
+        const ipi = await resolveIpiRate({ resolve, codes }, { itemId: id, ncm: item.ncm, factDate: rateDate, knownAt, ufOrigin, match }, log);
         if (ipi?.kind === 'nt') {
           log.use(ipi.ref);
           warnings.push(`NCM ${item.ncm} é "NT" na TIPI: IPI não tributado, sem destaque${ipiCst === '50' ? ' (confira o CST 50 da regra de operação)' : ''}.`);
@@ -379,7 +402,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
         let ownRate: IcmsRate | null | undefined;
         const ownRateOnce = async (operationRate: boolean) => {
           if (ownRate === undefined) {
-            ownRate = await resolveIcmsRate(resolve, { itemId: id, factDate, knownAt, ufOrigin, ufDestination, match, goodsOrigin: item.origin,
+            ownRate = await resolveIcmsRate(resolve, { itemId: id, factDate: rateDate, knownAt, ufOrigin, ufDestination, match, goodsOrigin: item.origin,
               operationRate: operationRate ? { ratePpm: operation.icms.ratePpm, baseReductionPpm: operation.icms.baseReductionPpm, ref: operationRef } : null }, log);
           }
           return ownRate;
@@ -425,7 +448,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
                 ...(reducedBase ? { detail: { baseReductionPpm: reduction } } : {}) }));
               difalOk = true;
               if (!interstate) {
-                const fcp = await resolveFcpRule(resolve, { itemId: id, factDate, knownAt, uf: ufOrigin, match }, log);
+                const fcp = await resolveFcpRule(resolve, { itemId: id, factDate: rateDate, knownAt, uf: ufOrigin, match }, log);
                 if (fcp) lines.push(line('fcp', log.use(fcp.ref), { cst: null, baseCents: own.baseCents, ratePpm: fcp.ratePpm, amountCents: taxOf(own.baseCents, fcp.ratePpm) }));
               }
             }
@@ -452,7 +475,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
         }
 
         if (withSt && ownIcmsCents !== null) {
-          const st = await resolveIcmsStRule(resolve, { itemId: id, factDate, knownAt, ufDestination, match }, log);
+          const st = await resolveIcmsStRule(resolve, { itemId: id, factDate: rateDate, knownAt, ufDestination, match }, log);
           if (st) {
             log.use(st.ref);
             const value = icmsSt({ baseBeforeMvaCents: netCents + extras + ipiCents, mvaPpm: st.mvaPpm, baseReductionPpm: st.baseReductionPpm,
@@ -460,7 +483,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
             lines.push(line('icms_st', st.ref, { cst: icmsMode.kind === 'normal' ? icmsMode.cst : icmsMode.csosn, baseCents: value.baseCents,
               ratePpm: st.ratePpm, amountCents: value.amountCents,
               detail: { mvaPpm: st.mvaPpm, ...(st.baseReductionPpm > 0 ? { stBaseReductionPpm: st.baseReductionPpm } : {}) } }));
-            const fcpSt = await resolveFcpRule(resolve, { itemId: id, factDate, knownAt, uf: ufDestination, match }, log);
+            const fcpSt = await resolveFcpRule(resolve, { itemId: id, factDate: rateDate, knownAt, uf: ufDestination, match }, log);
             if (fcpSt) {
               log.gap('TAX_CALCULATION_UNSUPPORTED', id, 'fcp', `${itemLabel(id)}: há FCP de ${ufDestination} para o item e a operação tem ST; o FCP sobre a ST ainda não é calculado pelo DZ23. Fale com o contador.`,
                 [`${fcpSt.ref.id}@v${fcpSt.ref.version}`]);
@@ -477,13 +500,13 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
             log.gap('TAX_CALCULATION_UNSUPPORTED', id, 'icms_difal', difalReductionUnsupported(id));
           } else {
             const interstateRate = await ownRateOnce(icmsMode.kind === 'normal');
-            const difal = await resolveDifalRule(resolve, { itemId: id, factDate, knownAt, ufDestination, match }, log);
+            const difal = await resolveDifalRule(resolve, { itemId: id, factDate: rateDate, knownAt, ufDestination, match }, log);
             if (interstateRate && difal) {
               log.use(interstateRate.ref);
               const value = difalAmount(base0, difal.ratePpm, interstateRate.ratePpm);
               lines.push(line('icms_difal', log.use(difal.ref), { cst: null, baseCents: base0, ratePpm: value.ratePpm, amountCents: value.amountCents,
                 detail: { interstateRatePpm: interstateRate.ratePpm } }));
-              const fcp = await resolveFcpRule(resolve, { itemId: id, factDate, knownAt, uf: ufDestination, match }, log);
+              const fcp = await resolveFcpRule(resolve, { itemId: id, factDate: rateDate, knownAt, uf: ufDestination, match }, log);
               if (fcp) lines.push(line('fcp', log.use(fcp.ref), { cst: null, baseCents: base0, ratePpm: fcp.ratePpm, amountCents: taxOf(base0, fcp.ratePpm) }));
             }
           }
@@ -498,7 +521,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
           iss = { ratePpm: operation.iss.ratePpm, ref: operationRef };
           if (city !== emitter.cityIbge) warnings.push(`ISS em município diferente do estabelecimento (${city}) com a alíquota da regra de operação: confira com o contador.`);
         } else {
-          iss = await resolveIssRate(resolve, { itemId: id, factDate, knownAt, ufOrigin, cityIbge: city, lc116, match }, log);
+          iss = await resolveIssRate(resolve, { itemId: id, factDate: rateDate, knownAt, ufOrigin, cityIbge: city, lc116, match }, log);
         }
         if (iss) {
           const retained = operation.iss.retained ?? profile.issRetentionDefault;
@@ -523,7 +546,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
           log.gap('TAX_RULE_NOT_FOUND', id, taxKind, `${itemLabel(id)}: ${PIS_COFINS_ENDED}`);
           continue;
         }
-        const rate = await resolvePisCofinsRate(resolve, { itemId: id, taxKind, factDate, knownAt, ufOrigin, match, profile }, log, copiesOriginal ? { notFound: PIS_COFINS_ENDED } : {});
+        const rate = await resolvePisCofinsRate(resolve, { itemId: id, taxKind, factDate: rateDate, knownAt, ufOrigin, match, profile }, log, copiesOriginal && !crossed ? { notFound: PIS_COFINS_ENDED } : {});
         if (rate) lines.push(line(taxKind, log.use(rate.ref), { cst: pisCofinsCst, baseCents: base, ratePpm: rate.ratePpm, amountCents: pisCofinsAmount(base, rate.ratePpm) }));
       }
     }
@@ -534,7 +557,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
 
   // --- Retenções (NFS-e) -----------------------------------------------------------------------------------------
   if (!goods && header.withholding) {
-    const withheld = await computeWithholdings(resolve, { factDate, knownAt, ufOrigin, withholding: header.withholding,
+    const withheld = await computeWithholdings(resolve, { factDate: rateDate, knownAt, ufOrigin, withholding: header.withholding,
       simplesProvider: simples || (SIMPLES_REGIMES as readonly string[]).includes(profile.regime), items: contexts }, log);
     for (const result of results) result.taxes.push(...(withheld.get(result.itemId) ?? []));
   }
@@ -567,9 +590,23 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
     if (chargedOnTopCents(result.taxes) > 0 && result.taxes.some((entry) => entry.taxKind === 'is' && !entry.informative && entry.amountCents > 0)) {
       log.gap('TAX_CALCULATION_UNSUPPORTED', item.itemId, 'is', `${itemLabel(item.itemId)}: há Imposto Seletivo a cobrar, e o DZ23 ainda não soma esse imposto no total que o cliente paga. Fale com o contador.`);
     }
+    if (!copiesOriginal) refuseImmuneCharge({ itemId: item.itemId, chargedCents: chargedOnTopCents(result.taxes), regime: profile.regime, ufDestination, service: !goods }, log);
     // Quem copia o ICMS da nota original copia a base dela também.
     onTopInBase.push(item.originalTaxes !== undefined ? 0
-      : await onTopInIcmsBase(resolve, { itemId: item.itemId, factDate, knownAt, ufOrigin, ufDestination, lines: result.taxes }, log) ?? 0);
+      : await onTopInIcmsBase(resolve, { itemId: item.itemId, factDate: rateDate, knownAt, ufOrigin, ufDestination, lines: result.taxes }, log) ?? 0);
+  }
+
+  // O centavo que faz a linha dar o preço combinado entra depois de tudo que depende do imposto (base do ICMS, avisos, retenção).
+  results.forEach((result, index) => {
+    for (const kind of input.items[index]!.composedPrice?.adjusted ?? []) {
+      const charged = result.taxes.findIndex((entry) => entry.taxKind === kind && !entry.informative && entry.ratePpm > 0);
+      if (charged < 0) throw invalid(`item ${result.itemId}: a composição do preço acerta um tributo que a linha não cobra.`);
+      result.taxes[charged] = { ...result.taxes[charged]!, amountCents: result.taxes[charged]!.amountCents + 1 };
+    }
+  });
+
+  if (!copiesOriginal && results.some((result) => chargedOnTopCents(result.taxes) > 0 && result.taxes.some((entry) => entry.taxKind === 'iss'))) {
+    log.warnings.push('O ISS foi calculado sem a CBS e o IBS na base: nenhum ato publicado manda somar. Confirme com o contador.');
   }
 
   // Retenção federal com CBS e IBS cobrados: o motivo de verdade vem sozinho. Regra de retenção que falte não resolveria.

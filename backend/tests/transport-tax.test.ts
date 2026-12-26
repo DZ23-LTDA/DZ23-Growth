@@ -192,7 +192,7 @@ describe('F4-M2: IBS/CBS do CT-e', () => {
     expect(semRegra.map((gap) => [gap.code, gap.taxKind])).toEqual([['TAX_RULE_NOT_FOUND', 'icms']]);
     expect(semRegra[0]!.message).toContain('base do ICMS em GO');
     const base = (tag: string): Parameters<typeof transportRepository>[0][number] => ['empresa.icms.base-com-cbs-ibs.SINTETICO',
-      { taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs' }, ratePpm: null, scenarios: [tag] }];
+      { taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs', ufOrigin: 'GO' }, ratePpm: null, scenarios: [tag], notes: 'Escolha SINTETICO: orientação do contador para o estado' }];
     expect((await gapsOf(input, transportDeps(transportRepository([GO_INTERNA, base('efeito:cbs-ibs-na-base-do-icms')])))).map((gap) => gap.code)).toEqual(['TAX_CALCULATION_UNSUPPORTED']);
     const result = await calculateTransportTaxes(input, transportDeps(transportRepository([GO_INTERNA, base('efeito:cbs-ibs-fora-da-base-do-icms')])));
     if (!result.ok) throw new Error(JSON.stringify(result.gaps));
@@ -202,6 +202,24 @@ describe('F4-M2: IBS/CBS do CT-e', () => {
     expect(result.ibsCbs.totals.baseCents).toBe(result.totals.vTPrest_cents - icms);
     expect(result.totals.vTotDFe_cents).toBe(result.totals.vTPrest_cents + result.ibsCbs.totals.chargedCents);
     expect(result.ibsCbs.totals.chargedCents).toBeGreaterThan(0);
+  });
+
+  it('2027, Simples e MEI: sem CBS e IBS a cobrar, a conta usa as regras novas e diz isso na versão do motor; o Simples por fora recusa', async () => {
+    const calcular = (patch: Parameters<typeof transportProfile>[0], factDate = '2027-01-05') => calculateTransportTaxes(transportInput({ factDate, establishment: { profile: transportProfile({ pisCofinsRegime: 'simples', ibsCbsRegime: 'simples', ...patch }) },
+      operation: transportOperation({ icms: { cst: null, csosn: '102' }, pisCofins: { cst: null } }) }), transportDeps(transportRepository([GO_INTERNA])));
+    for (const patch of [{ regime: 'simples_nacional', crt: '1' }, { regime: 'mei', crt: '4' }] as const) {
+      const result = await calcular(patch);
+      if (!result.ok) throw new Error(JSON.stringify(result.gaps));
+      expect(result.ibsCbs.totals.chargedCents).toBe(0);
+      expect(result.engineVersion, patch.regime).toBe('fiscal-engine:v2');
+    }
+    const porFora = await calcular({ regime: 'simples_nacional', crt: '1', ibsCbsRegime: 'simples_hibrido' });
+    expect(porFora.ok ? [] : porFora.gaps.map((gap) => gap.message).join(' ')).toMatch(/por fora da guia única/u);
+  });
+
+  it('2027: empresa imune ou isenta com classificação que cobra CBS e IBS recusa', async () => {
+    const input = transportInput({ factDate: '2027-01-05', establishment: { profile: transportProfile({ regime: 'imune_isenta' }) }, operation: transportOperation({ icms: { cst: '40' }, pisCofins: { cst: null } }) });
+    expect((await gapsOf(input, transportDeps(transportRepository([GO_INTERNA])))).map((gap) => gap.message).join(' ')).toMatch(/imune ou isenta/u);
   });
 
   it('IBS/CBS com fato gerador em 2028 → CBS pendente de fonte', async () => {

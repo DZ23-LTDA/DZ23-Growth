@@ -68,6 +68,21 @@ export interface TaxCalculationItemInput {
    * normal (outras finalidades e pedidos gravados antes desta versão).
    */
   originalTaxes?: OriginalTaxes | null;
+  /**
+   * R27-B6: preço combinado com CBS e IBS dentro (só o servidor preenche, a partir da composição do preço). As partes da linha já sem esses
+   * tributos valem no lugar de preço × quantidade, desconto e rateio do cabeçalho. Ausente = conta normal. Vale para todos os itens ou nenhum.
+   */
+  composedPrice?: ComposedItemPrice;
+}
+
+export interface ComposedItemPrice {
+  productCents: number;
+  discountCents: number;
+  freightCents: number;
+  insuranceCents: number;
+  otherCents: number;
+  /** Tributos que recebem 1 centavo para a linha dar o preço combinado (NT 2025.002 aceita 1 centavo em cada um). */
+  adjusted: ReadonlyArray<'cbs' | 'ibs_uf' | 'ibs_mun'>;
 }
 
 /** ICMS (próprio, diferencial e fundo de pobreza) e, na devolução de venda, PIS e COFINS da nota original. Regras em `original-taxes.ts`. */
@@ -253,6 +268,8 @@ export interface ExtraItemTaxesResult {
 export interface TaxEngineDependencies {
   resolve: BoundTaxRuleResolve;
   codes: FiscalCodeLookup;
+  /** Data do fato da nota original (devolução e complementar). */
+  originalFactDate?: string | null;
   /** Ponto de extensão (C4: IBS/CBS/IS). Chamado item a item depois do regime atual. */
   extraItemTaxes?: ReadonlyArray<(context: ItemTaxContext, dependencies: Pick<TaxEngineDependencies, 'resolve' | 'codes'>) => Promise<ExtraItemTaxesResult>>;
 }

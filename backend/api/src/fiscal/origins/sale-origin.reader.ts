@@ -13,6 +13,7 @@ import { installmentsOf, itemFromLine, paymentMethodsOf, recipientFromParty } fr
 import { FiscalOriginError, ORIGIN_LINKS } from './origin.types.js';
 
 import type { SalesDocument } from '../../../../shared/src/sales.js';
+import type { CompositionOriginRef } from '../price-composition/composition.repository.js';
 import type { FiscalOriginReader, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { FiscalOriginSources } from './origin-sources.js';
 import type { OriginFiscalPayload } from './origin.types.js';
@@ -35,6 +36,8 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
   serviceCompetenceDate?: string | null;
   /** F4-FIX-O8 (item 9): data do fato da nota (a mesma do snapshot); a pessoa é lida nela (nome do país vigente). */
   factDate: string;
+  /** Operação dona da composição do preço. */
+  priceOrigin: CompositionOriginRef;
 }): Promise<OriginFiscalPayload> {
   const products = new Map<string, Awaited<ReturnType<FiscalOriginSources<Tx>['product']>>>();
   for (const line of sale.items) {
@@ -49,6 +52,7 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
         message: 'O cliente da venda não está mais no cadastro. Cadastre-o de novo ou refaça a venda.', link: ORIGIN_LINKS.sale(sale.id) }],
     };
   }
+  const recorded = await sources.priceComposition(tx, scope, extra.priceOrigin);
   return {
     label: extra.label,
     salesDocumentId: sale.id,
@@ -62,6 +66,7 @@ export async function payloadFromSale<Tx>(sources: FiscalOriginSources<Tx>, tx: 
     freightCents: sale.freightCents,
     otherCents: sale.otherCostsCents,
     totalCents: sale.totals.totalCents,
+    ...(recorded ? { price: { mode: recorded.mode, recorded } } : {}),
     installments: installmentsOf(sale),
     paymentMethods: paymentMethodsOf(sale),
     serviceCompetenceDate: extra.serviceCompetenceDate ?? null,
@@ -80,7 +85,9 @@ export function createSaleOriginReader<Tx>(sources: FiscalOriginSources<Tx>): Fi
       if (sale.origin === 'pdv' || (sale.origin === 'contrato' && sale.contractId)) {
         throw new FiscalOriginError('FISCAL_ORIGIN_USE_OTHER', undefined, { saleOrigin: sale.origin });
       }
-      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: `Venda nº ${sale.number}`, factDate: sale.issueDate });
+      const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: `Venda nº ${sale.number}`, factDate: sale.issueDate,
+        // A venda que faturou uma ordem de serviço tem a composição gravada pela ordem.
+        priceOrigin: sale.serviceOrderId ? { kind: 'ordem_servico', id: sale.serviceOrderId } : { kind: 'venda', id: sale.id } });
       return {
         kind: 'venda',
         id: sale.id,

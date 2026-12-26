@@ -31,7 +31,7 @@ import { reduceBase, taxOf } from '../../../../../shared/src/fiscal-math.js';
 import { isCalendarDate } from '../../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../../tax-rules/tax-rule.resolver.js';
 import { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE } from '../calculation.repository.js';
-import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, outcomeForRegime, ruleRef } from '../ibs-cbs.js';
+import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, outcomeForRegime, refuseImmuneCharge, ruleRef, usesReformEngine } from '../ibs-cbs.js';
 import { refuseOnTopInIcmsBase } from '../icms-base.js';
 import { resolveIcmsRate } from '../icms.js';
 import { PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, endedPisCofins, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from '../pis-cofins.js';
@@ -445,14 +445,14 @@ function ibsCbsXml(cst: string, cclasstrib: string, baseCents: number, lines: Re
 }
 
 async function calculateIbsCbs(input: TransportTaxInput, deps: TransportTaxDependencies, excluded: { icms: number; pis: number; cofins: number },
-  log: CalculationLog, warnings: string[]): Promise<{ parts: TransportIbsCbsPart[]; rules: RuleRef[] }> {
+  log: CalculationLog, warnings: string[]): Promise<{ parts: TransportIbsCbsPart[]; rules: RuleRef[]; reformEffect: boolean }> {
   const { service, establishment, operation, factDate, knownAt, documentType } = input;
   const profile = establishment.profile;
   const reformGaps: ReformGap[] = [];
   const used = new Map<string, RuleRef>();
   if (operation.purpose !== 'normal') {
     log.gap('TAX_CALCULATION_UNSUPPORTED', ID, null, `CT-e de finalidade ${operation.purpose}: o cálculo automático do transporte cobre só a prestação normal. O contador informa os valores.`);
-    return { parts: [], rules: [] };
+    return { parts: [], rules: [], reformEffect: false };
   }
 
   // Partes: a prestação inteira, ou cada entrega do simplificado (det/IBSCBS), com a base rateada.
@@ -476,6 +476,7 @@ async function calculateIbsCbs(input: TransportTaxInput, deps: TransportTaxDepen
   }
 
   const parts: TransportIbsCbsPart[] = [];
+  let reformEffect = false;
   for (const [index, part] of raw.entries()) {
     const ibsPlace = transportIbsPlace(service.kind, service.osService, { uf: service.startUf, cityIbge: service.startCityIbge },
       { uf: service.endUf, cityIbge: part.endCityIbge });
@@ -497,7 +498,9 @@ async function calculateIbsCbs(input: TransportTaxInput, deps: TransportTaxDepen
         continue;
       }
       const checked = checkedRule(outcome.rule, part.partId, failed);
-      if (checked) resolved.push({ kind, ...checked });
+      if (!checked) continue;
+      resolved.push({ kind, ...checked });
+      reformEffect ||= usesReformEngine(checked.rule);
     }
     const notes: string[] = [];
     const withRate = resolved.filter((entry) => entry.rule.ratePpm !== null);
@@ -550,7 +553,7 @@ async function calculateIbsCbs(input: TransportTaxInput, deps: TransportTaxDepen
     seen.add(key);
     log.gaps.push(gap);
   }
-  return { parts, rules: [...used.values()] };
+  return { parts, rules: [...used.values()], reformEffect };
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -593,6 +596,8 @@ export async function calculateTransportTaxes(input: TransportTaxInput, dependen
   const reform = await calculateIbsCbs(input, dependencies, excluded, log, warnings);
   await refuseOnTopInIcmsBase(dependencies.resolve, { itemId: ID, factDate, knownAt: input.knownAt, ufOrigin: icms?.result.ufDue ?? input.establishment.uf, ufDestination: input.service.endUf,
     lines: [...icms?.lines ?? [], ...reform.parts.flatMap((part) => part.lines)] }, log);
+  const chargedCents = reform.parts.flatMap((part) => part.lines).filter((entry) => !entry.informative).reduce((total, entry) => total + entry.amountCents, 0);
+  refuseImmuneCharge({ itemId: ID, chargedCents, regime: profile.regime, ufDestination: input.service.endUf, service: true }, log);
   if (log.gaps.length > 0 || !icms) return { ok: false, gaps: log.gaps };
 
   // Snapshot: a prestação (ICMS, ST, PIS/COFINS e, fora do simplificado, IBS/CBS) e as entregas do simplificado.
@@ -610,7 +615,6 @@ export async function calculateTransportTaxes(input: TransportTaxInput, dependen
   const reformLines = reform.parts.flatMap((part) => part.lines);
   const sum = (kind: IbsCbsTaxKind) => reformLines.filter((entry) => entry.taxKind === kind).reduce((total, entry) => total + entry.amountCents, 0);
   const informativeCents = reformLines.filter((entry) => entry.informative).reduce((total, entry) => total + entry.amountCents, 0);
-  const chargedCents = reformLines.filter((entry) => !entry.informative).reduce((total, entry) => total + entry.amountCents, 0);
   const ibsUf = sum('ibs_uf');
   const ibsMun = sum('ibs_mun');
   const cbs = sum('cbs');
@@ -648,7 +652,7 @@ export async function calculateTransportTaxes(input: TransportTaxInput, dependen
     totals: { vTPrest_cents: vTPrest, vTotDFe_cents: vTotDFe, withheldCents, expectedNetCents: vTotDFe - withheldCents, vTotTrib_cents: null },
     rules,
     warnings: [...log.warnings, ...warnings],
-    engineVersion: ended || chargedCents > 0 ? FISCAL_ENGINE_VERSION_REFORM : FISCAL_ENGINE_VERSION,
+    engineVersion: ended || reform.reformEffect || chargedCents > 0 ? FISCAL_ENGINE_VERSION_REFORM : FISCAL_ENGINE_VERSION,
     roundingRule: FISCAL_ROUNDING_RULE,
   };
 }

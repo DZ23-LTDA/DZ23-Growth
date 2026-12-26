@@ -15,6 +15,7 @@ import { CONTRATO_FIXADO, contratoPublicado, problemasDaResposta, problemasDoPed
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 import { dz23Documento, dz23Referenciado } from './fixtures/dz23-documento-fiscal.js';
 import { CNPJ_SINTETICO, clone, documentoV2 } from './fixtures/open-notas/documentos-v2.js';
+import { caixa2027, venda2027 } from './helpers/r27-nota-2027.js';
 import { buscarRecebidas, RNTRC_SINTETICO, configFiscal, corpoPublico, eventoPublico, type Json } from './helpers/open-notas-contrato.js';
 
 /*
@@ -148,6 +149,56 @@ describe('todo pedido e toda resposta do adaptador, em todos os modelos', () => 
       ['nfe', exterior], ['nfce', dz23Documento({ modelo: 'nfce', destinatario: 'nao_identificado' })],
     ];
     for (const [tipo, doc] of casos) expect(problemasDoPedido('POST', rota(tipo), corpoPublico(envelope(translateDz23ToOpenNotasV2(doc as never, tipo), tipo), tipo))).toEqual([]);
+  });
+});
+
+/*
+ * R27-B6: corpos que cabem no contrato (a forma está certa) e que o emissor recusa pela regra do leiaute (`app/contrato_v2/regras.py` e
+ * `regras_rtc.py`). Vão pelo adaptador, por HTTP, com o corpo alterado na saída.
+ */
+describe('o contrato aceita a forma, a regra do leiaute recusa', () => {
+  const CNPJ = (dz23Documento() as Json).identificacao.emitente.cnpj as string;
+  let simulador: OpenNotasSimulator;
+  beforeAll(async () => { simulador = await startOpenNotasSimulator({ tenants: [{ apiKey: API_KEY, cnpj: CNPJ, pedidosEmAberto: ['pis_cofins_opcional'] }] }); });
+  afterAll(async () => { await simulador.close(); });
+
+  async function emitir(tipo: 'nfe' | 'nfce', mudar: (body: Json) => void) {
+    let visto: { problemas: unknown[]; status: number } | undefined;
+    const naSaida: typeof fetch = async (url, init) => {
+      if (init?.method !== 'POST') return fetch(url, init);
+      const body = JSON.parse(String(init.body)) as Json;
+      mudar(body);
+      const resposta = await fetch(url, { ...init, body: JSON.stringify(body) });
+      visto = { problemas: problemasDoPedido('POST', rota(tipo), body), status: resposta.status };
+      return resposta;
+    };
+    const cliente = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulador.url, fetch: naSaida });
+    const contexto: ProviderContext = { tenantId: 't-b6', companyId: 'c-b6', establishmentId: 'e-b6', emitterCnpj: CNPJ, environment: 'simulacao', credential: { apiKey: API_KEY } };
+    const resultado = await cliente.issue(contexto, { type: tipo, reference: referencia(), document: (tipo === 'nfe' ? venda2027('V01') : caixa2027()) as never }).catch((error: unknown) => error);
+    return { resultado: resultado as Json, visto };
+  }
+
+  it.each<[string, 'nfe' | 'nfce', (body: Json) => void, string, string]>([
+    ['CFOP interestadual em venda interna', 'nfe', (body) => { body.itens[0].CFOP = '6102'; }, 'REGRA_LEIAUTE', '732'],
+    ['CFOP de entrada em nota de saída', 'nfe', (body) => { body.itens[0].CFOP = '1102'; }, 'REGRA_LEIAUTE', '518'],
+    ['idDest 1 com outra UF', 'nfe', (body) => { body.destinatario.uf = 'RJ'; }, 'REGRA_LEIAUTE', '773'],
+    ['contribuinte sem inscrição estadual', 'nfe', (body) => { delete body.destinatario.IE; }, 'REGRA_LEIAUTE', '728'],
+    ['total do IBS do município', 'nfe', (body) => { body.total.IBSCBSTot.gIBS.gIBSMun.vIBSMun_cents += 7; }, 'TOTAL_DIVERGENTE', 'vIBSMun'],
+    ['alíquota da CBS que não é a do ano', 'nfe', (body) => { body.itens[0].IBSCBS.gIBSCBS.gCBS.pCBS_ppm = 87_000; }, 'REGRA_LEIAUTE', '1037'],
+    ['CST que não é o do cClassTrib', 'nfe', (body) => { body.itens[0].IBSCBS.cClassTrib = '200003'; }, 'REGRA_LEIAUTE', '1024'],
+    ['NFC-e: CFOP 6102', 'nfce', (body) => { body.itens[0].CFOP = '6102'; }, 'REGRA_LEIAUTE', '382'],
+    ['NFC-e: frete sem entrega', 'nfce', (body) => { body.transp = { modFrete: '0' }; }, 'REGRA_LEIAUTE', '753'],
+    ['NFC-e: idDest 2', 'nfce', (body) => { body.idDest = '2'; }, 'REGRA_LEIAUTE', '707'],
+    ['NFC-e: CST 10', 'nfce', (body) => { body.itens[0].ICMS.CST = '10'; }, 'REGRA_LEIAUTE', '766'],
+    ['NFC-e: Pix sem o grupo card', 'nfce', (body) => { for (const pagamento of body.pag.detPag) delete pagamento.card; }, 'REGRA_LEIAUTE', '391'],
+    ['NFC-e: pagamento 99', 'nfce', (body) => { body.pag.detPag[0].tPag = '99'; }, 'REGRA_LEIAUTE', '436'],
+  ])('%s', async (_nome, tipo, mudar, codigo, regra) => {
+    expect((await emitir(tipo, () => undefined)).resultado.status, 'sem a mudança').toBe('autorizada');
+    const { resultado, visto } = await emitir(tipo, mudar);
+    expect(visto).toEqual({ problemas: [], status: 422 });
+    expect(resultado).toBeInstanceOf(OpenNotasV2Error);
+    expect(resultado.providerCode).toBe(codigo);
+    expect(JSON.stringify(resultado.details)).toContain(regra);
   });
 });
 

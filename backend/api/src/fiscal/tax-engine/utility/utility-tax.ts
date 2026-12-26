@@ -25,7 +25,7 @@ import { reduceBase, taxOf } from '../../../../../shared/src/fiscal-math.js';
 import { isCalendarDate } from '../../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../../tax-rules/tax-rule.resolver.js';
 import { FISCAL_ENGINE_VERSION, FISCAL_ENGINE_VERSION_REFORM, FISCAL_ROUNDING_RULE } from '../calculation.repository.js';
-import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, outcomeForRegime, ruleRef, usesReformEngine } from '../ibs-cbs.js';
+import { baseOf, checkedRule, classifyIbsCbsItem, effectiveRatePpm, gapOf, IBS_CBS_TAX_KINDS, outcomeForRegime, refuseImmuneCharge, ruleRef, usesReformEngine } from '../ibs-cbs.js';
 import { refuseOnTopInIcmsBase } from '../icms-base.js';
 import { resolveIcmsRate } from '../icms.js';
 import { endedPisCofins, PIS_COFINS_TAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from '../pis-cofins.js';
@@ -274,14 +274,14 @@ interface PisCofinsPart {
 async function calculatePisCofins(input: UtilityTaxInput, deps: UtilityTaxDependencies, log: CalculationLog): Promise<{ parts: Map<string, PisCofinsPart>; ended: boolean }> {
   const { establishment, operation, factDate, knownAt } = input;
   const out = new Map<string, PisCofinsPart>();
-  const none = () => { for (const item of input.items) out.set(item.itemId, { pis: null, cofins: null, lines: [] }); return { parts: out, ended: false }; };
+  const none = (over = false) => { for (const item of input.items) out.set(item.itemId, { pis: null, cofins: null, lines: [] }); return { parts: out, ended: over }; };
   const profile = establishment.profile;
   if (!pisCofinsHighlighted(profile)) return none();
   // LC 214, art. 542: extintos na data do fato, sem grupo e sem exigir CST (mesma regra da NF-e).
   const ended = await endedPisCofins(deps.resolve, { factDate, knownAt, ufOrigin: establishment.uf, regime: profile.regime }, log);
   if (ended) {
     ended.forEach((ref) => log.use(ref));
-    return none();
+    return none(true);
   }
   const cst = operation.pisCofins.cst;
   if (!cst) {
@@ -514,6 +514,8 @@ export async function calculateUtilityTaxes(input: UtilityTaxInput, dependencies
   // Mesmo com o ICMS recusado, o IBS/CBS roda para juntar TODAS as lacunas (o valor não é usado se houver lacuna).
   const reform = await calculateIbsCbs(input, dependencies, excluded, log);
   for (const item of input.items) {
+    const chargedCents = (reform.parts.get(item.itemId)?.lines ?? []).filter((entry) => !entry.informative).reduce((sum, entry) => sum + entry.amountCents, 0);
+    refuseImmuneCharge({ itemId: item.itemId, chargedCents, regime: profile.regime, ufDestination: input.consumer.uf, service: true }, log);
     await refuseOnTopInIcmsBase(dependencies.resolve, { itemId: item.itemId, factDate, knownAt: input.knownAt, ufOrigin: input.establishment.uf, ufDestination: input.consumer.uf,
       lines: [...icms?.get(item.itemId)?.lines ?? [], ...reform.parts.get(item.itemId)?.lines ?? []] }, log);
   }

@@ -273,12 +273,12 @@ const COPIED_LABELS: ReadonlyArray<[label: string, kinds: readonly string[]]> = 
   ['o PIS e a COFINS', ['pis', 'cofins']]];
 
 /** Quando a nota copia impostos da original, a frase dos impostos diz quais. */
-export function taxConsequence(preview: FiscalPreview, recalculated: string): string {
+export function taxConsequence(preview: FiscalPreview, recalculated: string, others = 'as regras de hoje'): string {
   const copied = new Set(preview.result.items.flatMap((item) => item.taxes.filter((line) => line.ruleId.startsWith(ORIGINAL_NOTE_RULE_PREFIX)).map((line) => line.taxKind as string)));
   const labels = COPIED_LABELS.filter(([, kinds]) => kinds.some((kind) => copied.has(kind))).map(([label]) => label);
   if (labels.length === 0) return recalculated;
   const list = new Intl.ListFormat('pt-BR').format(labels);
-  return `${list.charAt(0).toUpperCase()}${list.slice(1)} ${labels.length === 1 && labels[0] === 'o ICMS' ? 'copia' : 'copiam'} a base e a alíquota da nota original; os demais impostos seguem as regras de hoje.`;
+  return `${list.charAt(0).toUpperCase()}${list.slice(1)} ${labels.length === 1 && labels[0] === 'o ICMS' ? 'copia' : 'copiam'} a base e a alíquota da nota original; os demais impostos seguem ${others}.`;
 }
 
 const RETURN_CONSEQUENCES = [

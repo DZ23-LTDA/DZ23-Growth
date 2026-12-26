@@ -31,6 +31,7 @@ import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { taxKindLabel } from '../tax-rules/tax-rule.resolver.js';
 import { ENDED_TAX_TAG, TAX_DOCUMENT_TYPES, TAX_REGIMES } from '../tax-rules/tax-rule.types.js';
 
+import type { CalculationLog } from './rule-lookup.js';
 import type { FiscalAttributes } from '../../fiscal-reference/fiscal-reference.repository.js';
 import type { ResolveFailureCode, ResolveOutcome, TaxDocumentType, TaxKind, TaxRegime, TaxRule, TaxRuleMatch, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
 
@@ -304,6 +305,23 @@ export function outcomeForRegime(outcome: ResolveOutcome, ibsCbsRegime: string):
   if (!outcome.ok || ibsCbsRegime !== 'simples_hibrido' || !outcome.rule.scenarios.includes(RULE_EFFECT_TAGS.singleGuide)) return outcome;
   return { ok: false, code: 'TAX_RULE_NOT_FOUND', taxKind: outcome.rule.taxKind, ruleIds: [`${outcome.rule.id}@v${outcome.rule.version}`],
     missing: 'a empresa é do Simples e optou por pagar CBS e IBS por fora da guia única, e o DZ23 ainda não tem a regra dessa opção. Nada foi calculado. Fale com o contador.' };
+}
+
+/**
+ * R27: CBS e IBS cobrados de quem a lei diz que é imune. Exportação (LC 214, arts. 8º e 79) e fornecedor imune (art. 9º) saem com a
+ * classificação própria, sem valor. O sistema não troca a classificação sozinho: recusa e diz qual usar.
+ */
+export function refuseImmuneCharge(query: { itemId: string; chargedCents: number; regime: TaxRegime; ufDestination: string; service: boolean }, log: CalculationLog): void {
+  if (query.chargedCents === 0) return;
+  const refuse = (text: string) => log.gap('TAX_CALCULATION_UNSUPPORTED', query.itemId, 'cbs', `${itemLabel(query.itemId)}: ${text}`);
+  if (query.ufDestination === 'EX') {
+    refuse('venda para o exterior é imune de CBS e IBS (LC 214, arts. 8º e 79), mas a classificação escolhida cobra. Nada foi calculado. Na regra de operação, use a classificação de exportação (410004).'
+      + (query.service ? ' Serviço consumido no Brasil por cliente do exterior não é exportação (art. 80), e o DZ23 ainda não faz essa conta: fale com o contador.' : ''));
+  }
+  if (query.regime === 'imune_isenta') {
+    refuse('a empresa está cadastrada como imune ou isenta, mas a classificação escolhida cobra CBS e IBS. Nada foi calculado. Entidade imune usa a classificação dela: 410005 (poder público), '
+      + '410006 (religiosa) ou 410007 (partido, sindicato, educação e assistência social), conforme o art. 9º da LC 214. Se esta venda é tributada, fale com o contador.');
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------

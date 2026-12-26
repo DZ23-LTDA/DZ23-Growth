@@ -11,6 +11,7 @@
  * Nada aqui vem do navegador: valores em centavos inteiros da venda; códigos fiscais do cadastro do produto.
  */
 
+import type { PriceTaxMode, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { DocumentKind } from '../providers/fiscal-provider.port.js';
 
 /** Grupo do item: produto (e kit) sai em NF-e ou NFC-e; serviço sai em NFS-e. */
@@ -118,9 +119,13 @@ export interface OriginFiscalPayload {
   freightCents: number;
   otherCents: number;
   totalCents: number;
+  /** R27-B6: composição do preço gravada quando a operação foi confirmada; ausente = nada é cobrado por fora. */
+  price?: { mode: PriceTaxMode; recorded: SaleTaxSplit };
   installments: OriginInstallment[];
   /** Forma de pagamento de cada parcela (mesma ordem de `installments`; vai ao documento do emissor, não à tela). */
   paymentMethods?: string[];
+  /** Caixa: troco devolvido. As parcelas trazem o dinheiro já sem ele. */
+  changeCents?: number;
   /** Competência do serviço (ciclo do contrato: AAAA-MM-01). */
   serviceCompetenceDate: string | null;
   fiscalNotes: string | null;
