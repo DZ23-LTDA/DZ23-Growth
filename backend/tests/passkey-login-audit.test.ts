@@ -105,4 +105,13 @@ describe('F1-FIX5 item 2.8: login por passkey na trilha de auditoria', () => {
     expect(revoked).toEqual([sessionId]);
     expect(response.headers['set-cookie']).toBeUndefined();
   });
+
+  it('chave retirada entre a conferência e a sessão: o login é recusado e a sessão nova, encerrada', async () => {
+    const { app, revoked } = await buildPasskeyApp();
+    Object.assign(app.passkeys, { list: async () => [] });
+    const response = await loginWithPasskey(app);
+    expect(response.statusCode, response.body).toBe(401);
+    expect(revoked).toEqual([sessionId]);
+    expect(response.headers['set-cookie']).toBeUndefined();
+  });
 });

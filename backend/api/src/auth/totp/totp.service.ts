@@ -101,6 +101,11 @@ export class TotpService {
     return Boolean(record?.confirmedAt);
   }
 
+  /** Quando o segundo fator foi ligado; undefined: desligado. */
+  async confirmedAt(userId: string): Promise<Date | undefined> {
+    return (await this.repository.find(userId))?.confirmedAt ?? undefined;
+  }
+
   /** Tira o 2FA sem código: só quando a administração master libera o pedido de quem não o reconhece. */
   async reset(userId: string): Promise<void> {
     await this.repository.remove(userId);

@@ -46,7 +46,7 @@ async function build(proven: boolean | undefined) {
   const context = await buildTestApp({ GOOGLE_AUTH_CLIENT_ID: 'auth-client.apps.googleusercontent.com' }, {
     usersFallbackData: {
       users: people.map(([id]) => ({
-        id, email: `${id}@example.com`, status: 'active' as const, profile: { displayName: `Nome de ${id}` }, createdAt, updatedAt: createdAt,
+        id, email: `${id}@example.com`, status: 'active' as const, profile: { displayName: `Nome de ${id}`, phone: '11 4000-0000' }, createdAt, updatedAt: createdAt,
       })),
     },
     membershipFallbackData: {
@@ -94,17 +94,17 @@ async function signedIn(context: Context, password = PASSWORD, id = 'pessoa'): P
 }
 
 /** Conta que já tem o segundo fator, ligado direto no serviço (como as contas antigas). */
-async function withSecondFactor(context: Context): Promise<string[]> {
+async function withSecondFactor(context: Context, id = 'pessoa'): Promise<string[]> {
   const service = totpServiceFor(context.app);
-  const { otpauthUrl } = await service.beginSetup('pessoa', 'pessoa@example.com');
+  const { otpauthUrl } = await service.beginSetup(id, `${id}@example.com`);
   const secret = base32Decode(new URL(otpauthUrl).searchParams.get('secret') ?? '');
-  const { recoveryCodes } = await service.confirmSetup('pessoa', hotp(secret, Math.floor(Date.now() / 30_000)));
+  const { recoveryCodes } = await service.confirmSetup(id, hotp(secret, Math.floor(Date.now() / 30_000)));
   return recoveryCodes;
 }
 
-async function resetLink(context: Context, name = 'redefinir'): Promise<string> {
+async function resetLink(context: Context, name = 'redefinir', userId = 'pessoa'): Promise<string> {
   const token = name.padEnd(64, 'y');
-  await context.app.accountFlows.seedPasswordResetForTest({ token, userId: 'pessoa' });
+  await context.app.accountFlows.seedPasswordResetForTest({ token, userId });
   return token;
 }
 const confirmReset = (context: Context, token: string, extra: Record<string, unknown> = {}) => call(
@@ -175,9 +175,26 @@ describe('quem não reconhece o segundo fator', () => {
   }).setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject(subject)
     .setIssuedAt(now).setExpirationTime(now + 3600).sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
   const list = async (context: Context, token: string) => call(context, 'GET', '/api/platform/second-factor-requests', undefined, token);
-  const resolve = (context: Context, id: string, decision: string, token: string) => call(
-    context, 'POST', `/api/platform/second-factor-requests/${id}/resolve`, { decision }, token,
+  const resolve = (context: Context, id: string, decision: string, token: string, extra: Record<string, unknown> = {}) => call(
+    context, 'POST', `/api/platform/second-factor-requests/${id}/resolve`,
+    { decision, reason: 'Falei com a pessoa e conferi o cadastro', ...(decision === 'release' ? { identityCheck: 'phone_call' } : {}), ...extra }, token,
   );
+  const openRequest = async (context: Context) => {
+    const { challengeId } = (await login(context, PASSWORD)).json().data as { challengeId: string };
+    return call(context, 'POST', '/api/auth/second-factor-requests', { challengeId });
+  };
+  const ask = async (context: Context) => {
+    const response = await openRequest(context);
+    expect(response.statusCode, response.body).toBe(200);
+    return ((await list(context, await platformToken())).json().data as Array<{ id: string }>)[0]!.id;
+  };
+  const signedInWithChallenge = async (context: Context) => {
+    expect((await login(context, PASSWORD)).json().data).toMatchObject({ status: 'totp_required' });
+  };
+  const HOUR = 60 * 60 * 1000;
+  const realNow = Date.now.bind(Date);
+  /** Anda o relógio dos pedidos. */
+  const at = (offset: number) => vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
 
   it('registra um pedido só, que não libera nada', async () => {
     const context = await build(false);
@@ -210,34 +227,162 @@ describe('quem não reconhece o segundo fator', () => {
     expect((await list(context, await platformToken())).json().data).toEqual([]);
   });
 
-  it('só a administração master resolve: recusar mantém, liberar desliga e encerra as sessões', async () => {
+  it('só a administração master decide, com motivo escrito e a conferência de quem pediu', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    const id = await ask(context);
+    const ownerToken = await signedIn(context, PASSWORD, 'dona');
+    expect((await list(context, ownerToken)).statusCode).toBe(403);
+    expect((await resolve(context, id, 'release', ownerToken)).statusCode).toBe(403);
+    // Sem permissão, a resposta é a mesma com qualquer corpo.
+    expect((await resolve(context, id, 'release', ownerToken, { reason: undefined })).statusCode).toBe(403);
+
+    const token = await platformToken();
+    const incomplete: Array<[string, Record<string, unknown>]> = [
+      ['refuse', { reason: undefined }], ['release', { reason: undefined }], ['release', { identityCheck: undefined }], ['release', { identityCheck: 'e-mail' }], ['refuse', { reason: 'curto' }],
+      ['refuse', { reason: 'Falei com pessoa@example.com hoje' }], ['refuse', { reason: 'Conferi o documento 123.456.789-09' }],
+      ['refuse', { reason: 'Ela leu o código 123456 para mim' }], ['refuse', { reason: 'Liguei para 99999-1234 e falei com ela' }],
+      ['refuse', { outroCampo: true }],
+    ];
+    for (const [decision, extra] of incomplete) {
+      const response = await resolve(context, id, decision, token, extra);
+      expect(response.statusCode, `${decision} ${JSON.stringify(extra)} ${response.body}`).toBe(400);
+    }
+    expect((await list(context, token)).json().data).toHaveLength(1);
+    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
+  });
+
+  it('mostra a empresa e o contato de quem pediu', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    await ask(context);
+    vi.spyOn(context.app.companies, 'getCompanyById').mockResolvedValue({ ...company, id: company.companyId, name: 'Padaria da Ana' } as never);
+
+    expect((await list(context, await platformToken())).json().data).toEqual([expect.objectContaining({
+      userId: 'pessoa', name: 'Nome de pessoa', email: 'pessoa@example.com', phone: '11 4000-0000', companies: ['Padaria da Ana'],
+    })]);
+  });
+
+  it('recusar mantém tudo, e o próximo pedido espera 24 horas', async () => {
     const context = await build(true);
     const session = await signedIn(context);
     await withSecondFactor(context);
-    const ask = async () => {
-      const { challengeId } = (await login(context, PASSWORD)).json().data as { challengeId: string };
-      expect((await call(context, 'POST', '/api/auth/second-factor-requests', { challengeId })).statusCode).toBe(200);
-      return ((await list(context, await platformToken())).json().data as Array<{ id: string }>)[0]!.id;
-    };
-    const first = await ask();
-    const ownerToken = await signedIn(context, PASSWORD, 'dona');
-    expect((await list(context, ownerToken)).statusCode).toBe(403);
-    expect((await resolve(context, first, 'release', ownerToken)).statusCode).toBe(403);
-    expect((await resolve(context, first, 'refuse', await platformToken())).statusCode).toBe(200);
+    const token = await platformToken();
+    const id = await ask(context);
+    expect((await resolve(context, id, 'refuse', token)).statusCode).toBe(200);
+    expect((await resolve(context, id, 'release', token)).statusCode).toBe(409);
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
-    expect((await resolve(context, first, 'release', await platformToken())).statusCode).toBe(409);
-    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
+    expect(await status(context, session)).toBe(200);
 
-    expect((await resolve(context, await ask(), 'release', await platformToken())).statusCode).toBe(200);
+    const again = await openRequest(context);
+    expect(again.statusCode, again.body).toBe(429);
+    expect(again.json()).toMatchObject({ code: 'AUTH_SECOND_FACTOR_REQUEST_RECENT' });
+    expect((await list(context, token)).json().data).toEqual([]);
+    at(24 * HOUR + 60_000);
+    expect((await openRequest(context)).statusCode).toBe(200);
+    expect((await list(context, token)).json().data).toHaveLength(1);
+  });
+
+  it('liberar desliga e aposenta a senha, as sessões e as chaves; a pessoa volta pelo link do e-mail', async () => {
+    const context = await build(true);
+    const session = await signedIn(context);
+    const key = await context.app.developerApiKeys.create({
+      ...company, actorId: 'pessoa', requestId: 'teste', name: 'Chave', environment: 'sandbox', permissions: ['modules:read'], ipAllowlist: [],
+    });
+    await withSecondFactor(context);
+
+    expect((await resolve(context, await ask(context), 'release', await platformToken())).statusCode).toBe(200);
 
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(false);
     expect(await status(context, session)).toBe(401);
+    expect((await login(context, PASSWORD)).statusCode).not.toBe(200);
+    expect((await context.app.developerApiKeys.list(company)).find((item) => item.id === key.record.id)?.active).toBe(false);
     expect((await list(context, await platformToken())).json().data).toEqual([]);
     const events = (await context.app.authSessionAudit.listByUser('pessoa')).map((event) => `${event.action}:${event.reasonCode}`);
-    expect(events).toEqual(expect.arrayContaining(['second_factor_request:SECOND_FACTOR_REQUEST_REFUSED', 'credential_removed:SECOND_FACTOR_RELEASED']));
+    expect(events).toEqual(expect.arrayContaining([
+      'second_factor_request:SECOND_FACTOR_REQUEST_RELEASED', 'credential_removed:SECOND_FACTOR_RELEASED',
+      'credential_removed:PASSWORD_RETIRED', 'credential_removed:API_KEYS_SUSPENDED',
+    ]));
+
+    expect((await confirmReset(context, await resetLink(context))).statusCode).toBe(200);
+    await signedIn(context, NEW_PASSWORD);
+  });
+
+  it('o pedido vale sete dias', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    const id = await ask(context);
+    const token = await platformToken();
+    at(7 * 24 * HOUR - 60_000);
+    expect((await list(context, token)).json().data).toHaveLength(1);
+    at(7 * 24 * HOUR + 60_000);
+    expect((await list(context, token)).json().data).toEqual([]);
+    expect((await resolve(context, id, 'release', token)).statusCode).toBe(409);
+    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
+    expect((await openRequest(context)).statusCode).toBe(200);
+    expect((await list(context, token)).json().data).toHaveLength(1);
+  });
+
+  it.each(['entrar com o código', 'recuperar a senha com o código', 'desligar', 'ligar de novo'])('o pedido é cancelado ao %s', async (action) => {
+    const context = await build(true);
+    const session = await signedIn(context);
+    const [recovery] = await withSecondFactor(context);
+    const id = await ask(context);
+    let response;
+    if (action === 'entrar com o código') {
+      const { challengeId } = (await login(context, PASSWORD)).json().data as { challengeId: string };
+      response = await call(context, 'POST', '/api/auth/login/totp', { challengeId, code: recovery });
+    } else if (action === 'recuperar a senha com o código') {
+      response = await confirmReset(context, await resetLink(context), { code: recovery });
+    } else if (action === 'desligar') {
+      response = await call(context, 'POST', '/api/auth/totp/disable', { code: recovery }, session);
+    } else {
+      await totpServiceFor(context.app).reset('pessoa');
+      const setup = await call(context, 'POST', '/api/auth/totp/setup', { currentPassword: PASSWORD }, session);
+      const secret = base32Decode(new URL(setup.json().data.otpauthUrl).searchParams.get('secret') ?? '');
+      response = await call(context, 'POST', '/api/auth/totp/confirm', { code: hotp(secret, Math.floor(Date.now() / 30_000)) }, session);
+    }
+    expect(response.statusCode, response.body).toBe(200);
+
+    expect((await list(context, await platformToken())).json().data).toEqual([]);
+    expect((await resolve(context, id, 'release', await platformToken())).statusCode).toBe(409);
+    expect((await context.app.authSessionAudit.listByUser('pessoa')).map((event) => event.reasonCode)).toContain('SECOND_FACTOR_REQUEST_CANCELLED');
+  });
+
+  it('o pedido não vale para um segundo fator ligado depois dele', async () => {
+    const context = await build(true);
+    await withSecondFactor(context);
+    at(-60_000);
+    const id = await ask(context);
+    at(0);
+    // Trocado direto no serviço, sem passar pela rota que cancela o pedido.
+    await totpServiceFor(context.app).reset('pessoa');
+    await withSecondFactor(context);
+
+    const response = await resolve(context, id, 'release', await platformToken());
+
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED' });
+    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
+    await signedInWithChallenge(context);
+  });
+
+  it('quem é da administração não decide o próprio pedido', async () => {
+    const context = await build(true);
+    await withSecondFactor(context, 'platform_owner-1');
+    const token = await platformToken();
+    const resetToken = await resetLink(context, 'master', 'platform_owner-1');
+    expect((await call(context, 'POST', '/api/auth/second-factor-requests', { resetToken })).statusCode).toBe(200);
+    const [own] = (await list(context, token)).json().data as Array<{ id: string }>;
+
+    for (const decision of ['release', 'refuse']) {
+      const response = await resolve(context, own!.id, decision, token);
+      expect(response.statusCode, response.body).toBe(403);
+      expect(response.json()).toMatchObject({ code: 'AUTH_SECOND_FACTOR_REQUEST_OWN' });
+    }
+    expect(await totpServiceFor(context.app).isEnabled('platform_owner-1')).toBe(true);
   });
 });
-
 describe('credencial que deixa de valer', () => {
   it('fica na atividade de segurança da pessoa', async () => {
     const context = await build(false);

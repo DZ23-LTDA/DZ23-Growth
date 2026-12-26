@@ -522,6 +522,9 @@ export async function handlePublicSecondFactorRequest(
     await accountChangesFor(app).requestSecondFactorReview({ userId, origin: 'challengeId' in body ? 'login' : 'password_reset' });
   } catch (error) {
     if (!(error instanceof AccountChangeRejected)) throw publicTotpError(error);
+    if (error.reason === 'request_recently_refused') {
+      throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_RECENT', 'O último pedido foi recusado há menos de 24 horas. Espere esse prazo para pedir de novo.');
+    }
     throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_INVALID', 'Este pedido não vale mais. Entre de novo ou abra um link de recuperação novo.');
   }
   request.log.info({ event: 'auth_second_factor_request_opened' }, 'pedido de revisão do segundo fator registrado');
@@ -799,6 +802,7 @@ export async function handlePublicAuthLoginTotp(
     throw publicTotpError(error);
   }
   const context = completed.context;
+  await accountChangesFor(app).cancelSecondFactorRequest(context.user.userId);
 
   // O usuário pode ter sido desativado nos minutos entre a senha e o código.
   const user = await app.users.getUserById(context.user.userId);
@@ -914,6 +918,7 @@ export async function handlePublicAuthTotpConfirm(
     }));
     if (confirmed instanceof TotpError) throw confirmed;
     const { recoveryCodes } = confirmed;
+    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
     request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
     return successResponse({ enabled: true, recoveryCodes }, request.id);
   } catch (error) {
@@ -941,6 +946,7 @@ export async function handlePublicAuthTotpDisable(
       disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
       recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
     });
+    await accountChangesFor(app).cancelSecondFactorRequest(actor.id);
     request.log.info({ event: 'auth_totp_disabled', userId: actor.id }, '2FA desligado');
     return successResponse({ enabled: false }, request.id);
   } catch (error) {
@@ -1553,6 +1559,18 @@ async function listUserTenants(
     }
     return [{ tenantId: current.tenantId, ...(current.tenantRole ? { tenantRole: current.tenantRole } : {}) }];
   }
+}
+
+/** Nomes das empresas em que a pessoa tem vínculo ativo, em todos os inquilinos dela. */
+export async function listUserCompanyNames(app: FastifyInstance, userId: string, currentTenantId: string): Promise<string[]> {
+  const tenants = await listUserTenants(app, userId, { tenantId: currentTenantId });
+  const names = await Promise.all(tenants.map(async ({ tenantId }) => {
+    const context = tenantSystemContext(tenantId);
+    const memberships = (await app.membership.listCompanies(context, { actorId: userId, tenantId })).filter((membership) => membership.status === 'active');
+    const companies = await Promise.all(memberships.map((membership) => app.companies.getCompanyById(context, membership.companyId)));
+    return companies.flatMap((company) => (company?.tenantId === tenantId ? [company.name] : []));
+  }));
+  return [...new Set(names.flat())].sort((left, right) => left.localeCompare(right, 'pt-BR'));
 }
 
 /** Empresas com vínculo ativo (inquilino e empresa) em todos os inquilinos do usuário. */

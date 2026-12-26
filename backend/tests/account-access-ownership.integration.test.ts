@@ -32,6 +32,7 @@ const describeWithDatabase = describeWithIntegrationDatabase([
 
 const FIRST_PASSWORD = 'Primeira#Senha2026';
 const SECOND_PASSWORD = 'Segunda#Senha2026';
+const RELEASE = { decision: 'release', reason: 'Falei com a pessoa e conferi o cadastro', identityCheck: 'phone_call' } as const;
 const browser = { 'user-agent': 'Mozilla/5.0 Chrome/126.0.0.0' };
 
 type Company = { tenantId: string; companyId: string };
@@ -261,12 +262,13 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     await link(user.id, target, 'invited');
     expect((await accept(await invite(user, target), { password: FIRST_PASSWORD })).statusCode).toBe(200);
     const session = await signedIn(user.email, FIRST_PASSWORD);
-    await db.query(
-      "INSERT INTO user_passkeys (id, user_id, credential_id, public_key, device_type, name) VALUES ($1, $2, $3, 'chave', 'singleDevice', 'Aparelho')",
-      [randomUUID(), user.id, randomUUID()],
-    );
+    await addPasskey(user.id);
     return { target, user, session };
   }
+  const addPasskey = (userId: string) => db.query(
+    "INSERT INTO user_passkeys (id, user_id, credential_id, public_key, device_type, name) VALUES ($1, $2, $3, 'chave', 'singleDevice', 'Aparelho')",
+    [randomUUID(), userId, randomUUID()],
+  );
   const passkeys = async (userId: string) => (await db.query('SELECT 1 FROM user_passkeys WHERE user_id = $1', [userId])).rowCount;
 
   it('entrar com o Google derruba senha, sessões e chaves de acesso criadas antes', async () => {
@@ -431,6 +433,8 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     const user = await person('active', FIRST_PASSWORD);
     await link(user.id, target, 'active');
     await secondFactorFor(user);
+    await addPasskey(user.id);
+    const key = await createKey(target, user.id);
     const challengeId = (await login(user.email, FIRST_PASSWORD)).json().data.challengeId as string;
     const answers = await Promise.all([1, 2, 3].map(() => post('/api/auth/second-factor-requests', { challengeId })));
     expect(answers.map((answer) => answer.statusCode)).toEqual([200, 200, 200]);
@@ -443,12 +447,76 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     const request = (await accounts.listSecondFactorRequests('master')).find((item) => item.userId === user.id)!;
     expect(request).toMatchObject({ email: user.email, emailVerified: true, origin: 'login' });
 
-    const resolved = await Promise.allSettled([1, 2].map(() => accounts.resolveSecondFactorRequest({ id: request.id, platformActorId: 'master', decision: 'release' })));
+    const resolved = await Promise.allSettled([1, 2].map(() => accounts.resolveSecondFactorRequest({ id: request.id, platformActorId: 'master', ...RELEASE })));
     expect(resolved.map((item) => item.status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect((await db.query('SELECT status, resolved_by FROM auth_second_factor_requests WHERE user_id = $1', [user.id])).rows).toEqual([{ status: 'released', resolved_by: 'master' }]);
+    expect((await db.query('SELECT status, resolved_by, reason, identity_check FROM auth_second_factor_requests WHERE user_id = $1', [user.id])).rows)
+      .toEqual([{ status: 'released', resolved_by: 'master', reason: RELEASE.reason, identity_check: 'phone_call' }]);
     expect(await secondFactor(user.id)).toBe(0);
-    expect(await audited(user.id)).toEqual(['SECOND_FACTOR_RELEASED', 'SECOND_FACTOR_REQUEST_OPENED', 'SECOND_FACTOR_REQUEST_RELEASED']);
-    await signedIn(user.email, FIRST_PASSWORD);
+    expect(await audited(user.id)).toEqual(['API_KEYS_SUSPENDED', 'PASSKEYS_RETIRED', 'PASSWORD_RETIRED', 'SECOND_FACTOR_RELEASED', 'SECOND_FACTOR_REQUEST_OPENED', 'SECOND_FACTOR_REQUEST_RELEASED']);
+    expect((await login(user.email, FIRST_PASSWORD)).statusCode).not.toBe(200);
+    expect(await passkeys(user.id)).toBe(0);
+    await expect(useKey(key.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
+    expect((await state(user.id, target)).activeSessions).toBe(0);
+  }, 60_000);
+
+  it('pedido vencido, cancelado, recusado há pouco ou da própria pessoa não é liberado', async () => {
+    const accounts = accountChangesFor(context.app);
+    const open = async (userId: string) => (await accounts.listSecondFactorRequests('master')).find((item) => item.userId === userId);
+    const ask = (userId: string) => accounts.requestSecondFactorReview({ userId, origin: 'login' });
+    const history = async (userId: string) => (await db.query(
+      'SELECT status, resolved_by, reason FROM auth_second_factor_requests WHERE user_id = $1 ORDER BY created_at', [userId],
+    )).rows;
+    const user = await person('active', FIRST_PASSWORD);
+    await secondFactorFor(user);
+
+    await ask(user.id);
+    const first = (await open(user.id))!;
+    await db.query("UPDATE auth_second_factor_requests SET created_at = now() - interval '7 days 1 minute' WHERE id = $1", [first.id]);
+    expect(await open(user.id)).toBeUndefined();
+    await expect(accounts.resolveSecondFactorRequest({ id: first.id, platformActorId: 'master', ...RELEASE })).rejects.toMatchObject({ reason: 'request_unavailable' });
+
+    await ask(user.id);
+    await accounts.cancelSecondFactorRequest(user.id);
+    expect(await open(user.id)).toBeUndefined();
+
+    await ask(user.id);
+    const third = (await open(user.id))!;
+    await expect(accounts.resolveSecondFactorRequest({ id: third.id, platformActorId: user.id, ...RELEASE })).rejects.toMatchObject({ reason: 'own_request' });
+    await db.query("UPDATE user_totp SET confirmed_at = now() + interval '1 second' WHERE user_id = $1", [user.id]);
+    await expect(accounts.resolveSecondFactorRequest({ id: third.id, platformActorId: 'master', ...RELEASE })).rejects.toMatchObject({ reason: 'request_outdated' });
+    await accounts.resolveSecondFactorRequest({ id: third.id, platformActorId: 'master', decision: 'refuse', reason: 'Não consegui conferir quem pediu' });
+
+    await expect(ask(user.id)).rejects.toMatchObject({ reason: 'request_recently_refused' });
+    const own = { status: 'cancelled', resolved_by: user.id, reason: null };
+    expect(await history(user.id)).toEqual([own, own, { status: 'refused', resolved_by: 'master', reason: 'Não consegui conferir quem pediu' }]);
+    await db.query("UPDATE auth_second_factor_requests SET resolved_at = now() - interval '24 hours 1 minute' WHERE id = $1", [third.id]);
+    await ask(user.id);
+    expect(await open(user.id)).toBeDefined();
+    expect(await secondFactor(user.id)).toBe(1);
+  }, 60_000);
+
+  it('na tabela de pedidos a pessoa só cancela o próprio; decisão exige motivo e a conferência', async () => {
+    const [user, other] = [await person('active', FIRST_PASSWORD), await person('active', FIRST_PASSWORD)];
+    for (const item of [user, other]) {
+      await secondFactorFor(item);
+      await accountChangesFor(context.app).requestSecondFactorReview({ userId: item.id, origin: 'login' });
+    }
+    const database = context.app.database;
+    const failure = (work: Promise<unknown>) => work.then(() => 'gravou', (error: { cause?: { code?: string }; code?: string }) => error.cause?.code ?? error.code);
+    const own = (set: string, target = user.id) => database.withCredentialUserId(user.id, (tx) => tx.execute(
+      sql`UPDATE auth_second_factor_requests SET ${sql.raw(set)} WHERE user_id = ${target}::uuid RETURNING id`,
+    ));
+    const master = (set: string, actor = 'master') => database.withPlatformScope(actor, (tx) => tx.execute(
+      sql`UPDATE auth_second_factor_requests SET ${sql.raw(set)}, resolved_at = now(), resolved_by = ${actor} WHERE user_id = ${user.id}::uuid RETURNING id`,
+    ));
+    const reason = "reason = 'Falei com a pessoa'";
+
+    expect(await failure(own(`status = 'released', resolved_at = now(), resolved_by = user_id::text, ${reason}, identity_check = 'phone_call'`))).toBe('42501');
+    expect((await own("status = 'cancelled', resolved_at = now(), resolved_by = user_id::text", other.id)).rows).toEqual([]);
+    expect(await failure(master("status = 'refused'"))).toBe('23514');
+    expect(await failure(master(`status = 'released', ${reason}`))).toBe('23514');
+    expect(await failure(master(`status = 'refused', ${reason}`, user.id))).toBe('23514');
+    expect((await own("status = 'cancelled', resolved_at = now(), resolved_by = user_id::text")).rows).toHaveLength(1);
   }, 60_000);
 
   it('ligar o segundo fator exige a sessão ainda ativa e conta o código errado', async () => {
@@ -509,7 +577,7 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     expect(await Promise.all([open(user.id, target), open(user.id, elsewhere), open(other.id, target)])).toEqual([1, 1, 1]);
   }, 60_000);
 
-  it('a migração só marca como não comprovado quem aceitou convite e não comprovou o e-mail depois', async () => {
+  it('a migração vale para toda conta que aceitou convite: marca quem não comprovou o e-mail depois e retira chaves de acesso e sessões', async () => {
     const target = await company();
     const people = {
       semConvite: await person('active', FIRST_PASSWORD),
@@ -545,8 +613,15 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     await context.app.database.withFederatedSubject(subject, (tx) => tx.execute(sql`
       INSERT INTO google_auth_identities (id, user_id, subject, email) VALUES (${randomUUID()}::uuid, ${people.google.id}::uuid, ${subject}, ${people.google.email})
     `));
+    for (const user of Object.values(people)) {
+      await addPasskey(user.id);
+      await db.query(
+        "INSERT INTO auth_sessions (id, user_id, tenant_id, role, status, refresh_token_version, expires_at) VALUES ($1, $2, $3, 'operator', 'active', 1, now() + interval '1 day')",
+        [randomUUID(), user.id, target.tenantId],
+      );
+    }
     const script = readFileSync(new URL('../api/src/database/migration/scripts/20261229000100_seg_email_comprovado_na_credencial.sql', import.meta.url), 'utf8');
-    const effect = script.slice(script.indexOf('CREATE POLICY'), script.indexOf('SET LOCAL search_path TO DEFAULT;'));
+    const effect = script.slice(script.indexOf('UPDATE public.user_credentials'), script.indexOf('SET LOCAL search_path TO DEFAULT;'));
 
     // Numa transação desfeita no fim: as contas dos outros testes não mudam.
     const client = await db.connect();
@@ -555,9 +630,16 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
       const before = await client.query('SELECT user_id, password_hash, status FROM user_credentials ORDER BY user_id');
       await client.query(effect);
       const marked = await client.query('SELECT user_id FROM user_credentials WHERE user_id = ANY($1::uuid[]) AND NOT email_verified', [Object.values(people).map((user) => user.id)]);
-      expect(marked.rows.map((row) => row.user_id as string).sort()).toEqual([people.convite.id, people.linkAntes.id, people.linkSemUso.id].sort());
+      expect(marked.rows.map((row) => row.user_id as string).sort()).toEqual([people.convite.id, people.google.id, people.linkAntes.id, people.linkSemUso.id].sort());
+      const untouched = [people.semConvite.id, people.conviteAberto.id].sort();
+      const ids = Object.values(people).map((user) => user.id);
+      const kept = async (query: string) => (await client.query(query, [ids])).rows.map((row) => row.user_id as string).sort();
+      expect(await kept('SELECT user_id FROM user_passkeys WHERE user_id = ANY($1::uuid[])')).toEqual(untouched);
+      expect(await kept("SELECT user_id FROM auth_sessions WHERE user_id = ANY($1::uuid[]) AND status = 'active'")).toEqual(untouched);
+      const changed = ids.filter((id) => !untouched.includes(id)).sort();
+      expect(await kept("SELECT user_id FROM auth_session_audit_events WHERE user_id = ANY($1::uuid[]) AND reason_code = 'PASSKEYS_BEFORE_EMAIL_PROOF'")).toEqual(changed);
+      expect(await kept("SELECT user_id FROM auth_session_audit_events WHERE user_id = ANY($1::uuid[]) AND reason_code = 'SECURITY_UPDATE'")).toEqual(changed);
       expect((await client.query('SELECT user_id, password_hash, status FROM user_credentials ORDER BY user_id')).rows).toEqual(before.rows);
-      expect((await client.query("SELECT 1 FROM pg_policy WHERE polname = 'seg_email_comprovado_leitura'")).rowCount).toBe(0);
     } finally {
       await client.query('ROLLBACK');
       client.release();

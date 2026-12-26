@@ -29,9 +29,9 @@ import type { CredentialRepository, CredentialsService } from '../credentials/in
 import type { PasswordHash } from '../password/index.js';
 import type {
   SecondFactorRequest,
-  SecondFactorRequestDecision,
   SecondFactorRequestOrigin,
   SecondFactorRequestRepository,
+  SecondFactorRequestResolution,
 } from '../second-factor-requests/second-factor-request.repository.js';
 import type { AuthSessionAuditRepository } from '../session-audit/auth-session-audit.types.js';
 import type { AuthSession, SessionRepository, SessionsService } from '../sessions/index.js';
@@ -50,7 +50,8 @@ import type { User } from '../../users/index.js';
  * - quando o e-mail é comprovado (Google, link de recuperação), a senha, as chaves de acesso e as sessões de
  *   antes disso caem;
  * - o segundo fator nunca cai por aqui: ou a pessoa informa o código, ou a administração master libera o pedido
- *   de quem não o reconhece. Ligar segundo fator ou chave de acesso exige o e-mail comprovado;
+ *   de quem não o reconhece, e então a senha e as chaves caem junto. Ligar segundo fator ou chave de acesso exige
+ *   o e-mail comprovado;
  * - toda credencial que cai deixa auditoria e aviso para a pessoa, na mesma transação.
  *
  * Sem banco, em testes e desenvolvimento, a fila é em memória e as etapas correm em ordem, sem desfazer. Em
@@ -66,6 +67,9 @@ export type AccountChangeRejection =
   | 'second_factor_required'
   | 'email_unproven'
   | 'request_unavailable'
+  | 'request_recently_refused'
+  | 'request_outdated'
+  | 'own_request'
   | 'company_membership_not_found'
   | 'company_membership_inactive'
   | 'membership_unavailable';
@@ -91,7 +95,7 @@ export class AccountChangesUnavailable extends Error {
 }
 
 export type SuspendedApiKey = { name: string; maskedToken: string };
-export type OpenSecondFactorRequest = SecondFactorRequest & { email: string; name: string; emailVerified: boolean };
+export type OpenSecondFactorRequest = SecondFactorRequest & { email: string; phone: string; name: string; emailVerified: boolean };
 
 export type AccountChangeDependencies = {
   config: ConfigService;
@@ -110,6 +114,8 @@ export type AccountChangeDependencies = {
 
 type SecondFactorPort = {
   isEnabled(userId: string): Promise<boolean>;
+  /** Quando foi ligado; undefined: desligado. */
+  confirmedAt(userId: string): Promise<Date | undefined>;
   /** Desliga sem código. */
   reset(userId: string): Promise<void>;
   /** Encerra os logins que esperam o código. */
@@ -188,6 +194,7 @@ export class AccountChangeService {
       if (!credential && (await ports.users.getUserById(userId))?.status !== 'active') throw new AccountChangeRejected('link_unavailable');
       const consumed = await ports.links.consumePasswordResetToken(hashSecret(input.token));
       if (consumed?.userId !== userId) throw new AccountChangeRejected('link_unavailable');
+      if (input.secondFactor) await cancelRequest(ports, userId);
       const removed: string[] = input.secondFactor === 'recovery_code' ? ['RECOVERY_CODE_USED'] : [];
       if (credential) {
         await ports.credentials.rotatePasswordHash({
@@ -340,15 +347,25 @@ export class AccountChangeService {
     });
   }
 
-  /** Quem não reconhece o segundo fator: registra o pedido (um aberto por pessoa) e avisa. Não libera nada. */
+  /**
+   * Quem não reconhece o segundo fator: registra o pedido (um aberto por pessoa) e avisa. Não libera nada. Depois de
+   * uma recusa há um intervalo até o próximo.
+   */
   async requestSecondFactorReview(input: { userId: string; origin: SecondFactorRequestOrigin }): Promise<void> {
     const { userId } = input;
     await this.run(userId, async (ports) => {
       if (!await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('request_unavailable');
-      if (!await ports.requests.open(input)) return;
+      const opening = await ports.requests.open(input);
+      if (opening === 'recently_refused') throw new AccountChangeRejected('request_recently_refused');
+      if (opening === 'already_open') return;
       await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_OPENED' });
       await ports.notify(userId);
     });
+  }
+
+  /** A pessoa usou o código, desligou ou religou o segundo fator: o pedido aberto deixa de valer. */
+  async cancelSecondFactorRequest(userId: string): Promise<void> {
+    await this.run(userId, (ports) => cancelRequest(ports, userId));
   }
 
   async listSecondFactorRequests(platformActorId: string): Promise<OpenSecondFactorRequest[]> {
@@ -359,19 +376,29 @@ export class AccountChangeService {
       return {
         ...request,
         email: user?.email ?? '',
+        phone: user?.profile.phone ?? '',
         name: user?.profile.displayName ?? '',
         emailVerified: credential?.emailVerified !== false,
       };
     }));
   }
 
-  /** Decisão da administração master. Liberar desliga o segundo fator e encerra as sessões da pessoa. */
-  async resolveSecondFactorRequest(input: { id: string; platformActorId: string; decision: SecondFactorRequestDecision }): Promise<void> {
+  /**
+   * Decisão da administração master, nunca sobre o próprio pedido. Liberar desliga o segundo fator e aposenta também
+   * a senha, as chaves de acesso e de API e as sessões: a pessoa volta pela recuperação do e-mail ou pelo Google. Se
+   * o segundo fator foi ligado depois do pedido, o pedido não vale para ele.
+   */
+  async resolveSecondFactorRequest(input: { id: string; platformActorId: string } & SecondFactorRequestResolution): Promise<void> {
     const [request] = await (await this.requests()).listOpen(input.platformActorId, input.id);
     if (!request) throw new AccountChangeRejected('request_unavailable');
     const { userId } = request;
+    if (userId === input.platformActorId) throw new AccountChangeRejected('own_request');
     const release = input.decision === 'release';
     const revoked = await this.run(userId, async (ports) => {
+      if (release) {
+        const confirmedAt = await ports.secondFactor.confirmedAt(userId);
+        if (!confirmedAt || confirmedAt.getTime() > Date.parse(request.createdAt)) throw new AccountChangeRejected('request_outdated');
+      }
       if (!await ports.requests.close(input)) throw new AccountChangeRejected('request_unavailable');
       await ports.audit.record({
         action: 'second_factor_request', status: release ? 'success' : 'denied', userId,
@@ -382,7 +409,15 @@ export class AccountChangeService {
         return undefined;
       }
       await ports.secondFactor.reset(userId);
-      await recordRemoved(ports, userId, ['SECOND_FACTOR_RELEASED']);
+      const removed = ['SECOND_FACTOR_RELEASED'];
+      if (await ports.credentials.getByUserId(userId)) {
+        await ports.credentials.retirePassword(userId);
+        removed.push('PASSWORD_RETIRED');
+      }
+      if (await ports.removePasskeys(userId)) removed.push('PASSKEYS_RETIRED');
+      await suspendApiKeys(ports, userId, removed);
+      await ports.links.revokePendingPasswordResetTokensForUser(userId);
+      await recordRemoved(ports, userId, removed);
       return revokeSessions(ports, userId);
     });
     if (revoked) await this.dependencies.sessions.completeUserRevocation({ userId, revoked, reasonCode: 'SECOND_FACTOR_RELEASED' });
@@ -441,6 +476,7 @@ export class AccountChangeService {
         apiKeys: new DeveloperApiKeyService({ create: async () => apiKeys }),
         secondFactor: {
           isEnabled: async (id) => Boolean((await totp.find(id))?.confirmedAt),
+          confirmedAt: async (id) => (await totp.find(id))?.confirmedAt ?? undefined,
           reset: (id) => totp.remove(id),
           cancelPendingLogins: (id) => totp.cancelChallenges(id),
         },
@@ -506,6 +542,11 @@ export function invitationContext(target: { tenantId: string; companyId: string 
     policy: { requireTenant: true, requireCompany: true, allowSystemOperation: true, allowedCompanyIds: [target.companyId] },
     systemOperation: true,
   });
+}
+
+async function cancelRequest(ports: AccountPorts, userId: string): Promise<void> {
+  if (!await ports.requests.cancelOpen(userId)) return;
+  await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_CANCELLED' });
 }
 
 async function suspendApiKeys(ports: AccountPorts, userId: string, removed: string[]): Promise<SuspendedApiKey[]> {

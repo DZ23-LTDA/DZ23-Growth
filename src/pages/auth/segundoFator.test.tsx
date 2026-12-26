@@ -39,7 +39,11 @@ describe("redefinição de senha com segundo fator", () => {
       .mockResolvedValueOnce({ data: { ok: true, suspendedApiKeys: [{ name: "Loja virtual", maskedToken: "dz23_live_ab…yz" }] } });
     const actor = await submitPassword();
 
-    await actor.type(await screen.findByLabelText("Código do aplicativo autenticador ou de recuperação"), "123456");
+    const field = await screen.findByLabelText("Código do aplicativo autenticador ou de recuperação");
+    expect(field).toHaveAttribute("autocomplete", "one-time-code");
+    // Código de recuperação tem letras.
+    expect(field).toHaveAttribute("inputmode", "text");
+    await actor.type(field, "123456");
     await actor.click(screen.getByRole("button", { name: "Redefinir" }));
 
     expect(await screen.findByText(/Loja virtual/u)).toBeInTheDocument();
@@ -58,6 +62,13 @@ describe("redefinição de senha com segundo fator", () => {
     expect(await screen.findByText(/Pedido registrado/u)).toBeInTheDocument();
     expect(post).toHaveBeenLastCalledWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
     expect(screen.queryByText("Tela de entrada")).not.toBeInTheDocument();
+  });
+
+  it("depois de uma recusa, diz quanto esperar para pedir de novo", async () => {
+    post.mockRejectedValueOnce(refused("AUTH_RESET_SECOND_FACTOR_REQUIRED", 403)).mockRejectedValueOnce(refused("AUTH_SECOND_FACTOR_REQUEST_RECENT", 429));
+    const actor = await submitPassword();
+    await actor.click(await screen.findByRole("button", { name: "Não fui eu que liguei esta verificação" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/24 horas/u);
   });
 
   it("sem segundo fator nem chaves, segue direto para a entrada", async () => {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -324,11 +323,17 @@ describe('lista de pessoas da empresa', () => {
 
 describe('consulta de senha vazada', () => {
   const load = async () => import('../api/src/auth/password/breached-password.js');
+  // Resumos já prontos das frases de exemplo, no formato que o serviço de consulta usa.
+  const SAMPLES = {
+    'Senha Longa Que Vazou 77': '43613E83402FA4BB4E47760567C9FEACD78975A5',
+    'Senha Longa Sem Vazar 77': 'FC053FBCF3152D1BF325D0EF1E4197D15E05A963',
+    'Senha Longa Sem Vazar 78': '6B6B973FF4BFF44D7701678D7B1A237BE2D1DCFD',
+  } as const;
 
   it('só o começo do hash sai, e a comparação do resto é feita aqui', async () => {
     const { RangeBreachedPasswordChecker, checkNewPassword } = await load();
     const password = 'Senha Longa Que Vazou 77';
-    const hash = createHash('sha1').update(password).digest('hex').toUpperCase();
+    const hash = SAMPLES[password];
     const asked: string[] = [];
     const checker = new RangeBreachedPasswordChecker(async (...args) => {
       asked.push(args[0]);
@@ -350,8 +355,8 @@ describe('consulta de senha vazada', () => {
     useBreachedPasswordChecker(context.app, new RangeBreachedPasswordChecker(lookupBreachedPasswordRange));
     const outside = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('')).mockRejectedValueOnce(new Error('fora do ar'));
     try {
-      const passwords = ['Senha Longa Sem Vazar 77', 'Senha Longa Sem Vazar 78'];
-      let currentPassword = PASSWORD;
+      const passwords = ['Senha Longa Sem Vazar 77', 'Senha Longa Sem Vazar 78'] as const;
+      let currentPassword: string = PASSWORD;
       for (const newPassword of passwords) {
         const session = await signedIn(context, 'vendedor', currentPassword);
         const changed = await call(context, 'POST', '/api/auth/password/change', session, { currentPassword, newPassword });
@@ -359,7 +364,7 @@ describe('consulta de senha vazada', () => {
         currentPassword = newPassword;
       }
 
-      const hashes = passwords.map((password) => createHash('sha1').update(password).digest('hex').toUpperCase());
+      const hashes = passwords.map((password) => SAMPLES[password]);
       expect(outside.mock.calls.map(([url]) => String(url))).toEqual(hashes.map((hash) => `https://api.pwnedpasswords.com/range/${hash.slice(0, 5)}`));
       expect(outside.mock.calls.every(([, init]) => init?.body === undefined && !init?.method)).toBe(true);
       expect(lines.length).toBeGreaterThan(0);
@@ -376,7 +381,7 @@ describe('consulta de senha vazada', () => {
   it('linha de enchimento do serviço não conta', async () => {
     const { RangeBreachedPasswordChecker } = await load();
     const password = 'Senha Longa Sem Vazar 77';
-    const suffix = createHash('sha1').update(password).digest('hex').toUpperCase().slice(5);
+    const suffix = SAMPLES[password].slice(5);
     await expect(new RangeBreachedPasswordChecker(async () => `${suffix}:0`).isBreached(password)).resolves.toBe(false);
   });
 

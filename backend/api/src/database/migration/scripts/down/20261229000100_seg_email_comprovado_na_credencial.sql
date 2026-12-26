@@ -3,7 +3,8 @@
 --   BEGIN; \i down/20261229000100_seg_email_comprovado_na_credencial.sql  COMMIT;
 -- Depois apague a linha 20261229000100_seg_email_comprovado_na_credencial.sql de schema_migrations e volte o código de auth/.
 --
--- Perde quais contas ainda não comprovaram o e-mail. Nenhuma senha, conta ou sessão muda.
+-- Perde quais contas ainda não comprovaram o e-mail. Não traz de volta as chaves de acesso retiradas nem as sessões encerradas pela ida:
+-- a pessoa entra de novo e cadastra a chave outra vez. Nenhuma senha ou conta muda.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;

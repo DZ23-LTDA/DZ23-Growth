@@ -27,6 +27,7 @@ import type {
   PlatformServiceHealth,
   PlatformSystemHealth,
   PlatformSecondFactorRequest,
+  PlatformSecondFactorResolution,
   PlatformSettings,
   PlatformTenant,
   PlatformUser,
@@ -46,7 +47,7 @@ export interface PlatformAdminRepository {
   listUsers(): Promise<PlatformUser[]>;
   /** Pedidos de quem não reconhece o segundo fator da própria conta. */
   listSecondFactorRequests(): Promise<PlatformSecondFactorRequest[]>;
-  resolveSecondFactorRequest(id: string, decision: "release" | "refuse"): Promise<{ resolved: true }>;
+  resolveSecondFactorRequest(id: string, resolution: PlatformSecondFactorResolution): Promise<{ resolved: true }>;
   listIntegrations(): Promise<PlatformIntegration[]>;
   listEvolutionInstances(): Promise<PlatformEvolutionInstance[]>;
   testIntegration(id: PlatformIntegrationId): Promise<PlatformIntegrationVerification>;
@@ -102,8 +103,8 @@ export class RestPlatformAdminRepository implements PlatformAdminRepository {
   async listCompanies() { return this.get<PlatformCompany[]>("/companies"); }
   async listUsers() { return this.get<PlatformUser[]>("/users"); }
   async listSecondFactorRequests() { return this.get<PlatformSecondFactorRequest[]>("/second-factor-requests"); }
-  async resolveSecondFactorRequest(id: string, decision: "release" | "refuse") {
-    return this.post<{ resolved: true }>(`/second-factor-requests/${encodeURIComponent(id)}/resolve`, { decision });
+  async resolveSecondFactorRequest(id: string, resolution: PlatformSecondFactorResolution) {
+    return this.post<{ resolved: true }>(`/second-factor-requests/${encodeURIComponent(id)}/resolve`, resolution);
   }
   async listIntegrations() { return this.get<PlatformIntegration[]>("/integrations"); }
   async listEvolutionInstances() { return this.get<PlatformEvolutionInstance[]>("/integrations/evolution/instances"); }

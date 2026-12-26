@@ -3,6 +3,8 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { UnknownSecondFactor } from "@/components/auth/UnknownSecondFactor";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { AuthShell, Field } from "./LoginPage";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { ApiError } from "@/lib/http/ApiError";
@@ -85,7 +87,21 @@ export function ResetPasswordPage() {
           <Field id="password" label="Nova senha" type="password" value={password} onChange={setPassword} />
           <Field id="confirm" label="Confirmar senha" type="password" value={confirm} onChange={setConfirm} />
           {asksCode ? (
-            <Field id="totp-code" label="Código do aplicativo autenticador ou de recuperação" value={code} onChange={setCode} />
+            <div className="space-y-1.5">
+              <Label htmlFor="totp-code">Código do aplicativo autenticador ou de recuperação</Label>
+              {/* Teclado de texto: o código de recuperação tem letras. */}
+              <Input
+                id="totp-code"
+                name="totp-code"
+                inputMode="text"
+                autoComplete="one-time-code"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={32}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </div>
           ) : null}
           <Button type="submit" className="w-full" disabled={submitting}>
             {submitting ? "Redefinindo..." : "Redefinir"}

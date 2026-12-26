@@ -26,20 +26,22 @@ describe(`migração ${name}`, () => {
     expect(sql.trimEnd().endsWith('SET LOCAL search_path TO DEFAULT;')).toBe(true);
   });
 
-  it('só mexe na coluna nova da credencial: não toca em senha nem situação, não abre privilégio e não desliga proteção', () => {
-    // A única política é a leitura temporária do migrador, criada e retirada na mesma transação.
-    expect(code(read(name)).match(/(CREATE|DROP) POLICY[^\n]+/gu)).toEqual([
-      'CREATE POLICY seg_email_comprovado_leitura ON public.google_auth_identities FOR SELECT TO dz23_migrator USING (true);',
-      'DROP POLICY seg_email_comprovado_leitura ON public.google_auth_identities;',
-    ]);
-    expect(code(read(`down/${name}`))).not.toContain('POLICY');
+  it('mexe só na coluna nova, nas chaves de acesso e nas sessões: não toca em senha, não abre privilégio e não desliga proteção', () => {
     for (const text of [read(name), read(`down/${name}`)]) {
-      expect(code(text)).not.toMatch(/DELETE FROM|INSERT INTO|TRUNCATE|DROP TABLE|GRANT |(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|password_hash/u);
+      expect(code(text)).not.toMatch(/POLICY|TRUNCATE|DROP TABLE|GRANT |(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|password_hash/u);
       expect(new Set([...code(text).matchAll(/ALTER TABLE (\S+)/gu)].map((match) => match[1]))).toEqual(new Set(['public.user_credentials']));
     }
-    expect([...code(read(name)).matchAll(/UPDATE (public\.\S+) AS \w+\s+SET ([^\n]+)/gu)].map((match) => [match[1], match[2]])).toEqual([['public.user_credentials', 'email_verified = false']]);
+    expect(code(read(`down/${name}`))).not.toMatch(/UPDATE|DELETE FROM|INSERT INTO/u);
+    const sql = code(read(name));
+    expect([...sql.matchAll(/UPDATE (public\.\S+) AS \w+\s+SET ([^\n]+)/gu)].map((match) => [match[1], match[2]])).toEqual([
+      ['public.user_credentials', 'email_verified = false'],
+      ['public.auth_sessions', "status = 'revoked', revoked_at = pg_catalog.now(), updated_at = pg_catalog.now()"],
+    ]);
+    expect([...sql.matchAll(/DELETE FROM (\S+)/gu)].map((match) => match[1])).toEqual(['public.passkey_challenges', 'public.user_passkeys']);
+    expect([...sql.matchAll(/INSERT INTO (\S+)/gu)].map((match) => match[1])).toEqual(['public.auth_session_audit_events', 'public.auth_session_audit_events']);
+    // Cada retirada só alcança conta com convite aceito.
+    expect(sql.match(/invitation\.consumed_at IS NOT NULL/gu)).toHaveLength(4);
   });
-
   it('o down recusa fora de transação e tira a coluna', () => {
     const down = read(`down/${name}`);
     for (const text of ['DZ23_SEG_EMAIL_COMPROVADO_DOWN_NOT_IN_TRANSACTION', 'DROP COLUMN email_verified']) expect(down).toContain(text);

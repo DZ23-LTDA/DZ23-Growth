@@ -36,6 +36,10 @@ const REASON_LABELS: Record<string, string> = {
   SECOND_FACTOR_REQUEST_OPENED: "Pedido para rever a verificação em duas etapas",
   SECOND_FACTOR_REQUEST_RELEASED: "Pedido de revisão aceito",
   SECOND_FACTOR_REQUEST_REFUSED: "Pedido de revisão recusado",
+  SECOND_FACTOR_REQUEST_CANCELLED: "Pedido de revisão cancelado",
+  PASSWORD_RETIRED: "Senha retirada",
+  PASSKEYS_RETIRED: "Passkeys retiradas",
+  SECURITY_UPDATE: "Encerrada por atualização de segurança",
 };
 
 function timeAgo(value: string): string {

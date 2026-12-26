@@ -716,7 +716,7 @@ describe('Billing Backend Enterprise', () => {
       accountFlows: context.app.accountFlows,
       audit: context.app.authSessionAudit,
       apiKeys: context.app.developerApiKeys,
-      secondFactor: { isEnabled: async () => false, reset: async () => undefined, cancelPendingLogins: async () => undefined },
+      secondFactor: { isEnabled: async () => false, confirmedAt: async () => undefined, reset: async () => undefined, cancelPendingLogins: async () => undefined },
       secondFactorRequests: new InMemorySecondFactorRequestRepository(),
     });
     const password = 'FirstAccess#2026Strong';

@@ -67,6 +67,9 @@ export function totpErrorMessage(err: unknown): string {
   if (serverCode === "AUTH_SECOND_FACTOR_REQUEST_INVALID") {
     return "Este pedido não vale mais. Entre de novo ou peça outro link de redefinição.";
   }
+  if (serverCode === "AUTH_SECOND_FACTOR_REQUEST_RECENT") {
+    return "O último pedido foi recusado há menos de 24 horas. Espere esse prazo para pedir de novo.";
+  }
   switch (totpServerCode(err)) {
     case "TOTP_CODE_INVALID":
       return "Código incorreto. Confira o aplicativo autenticador e digite o código que aparece agora.";

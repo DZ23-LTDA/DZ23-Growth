@@ -13454,13 +13454,141 @@
     },
     "/api/auth/second-factor-requests": {
       "post": {
-        "summary": "Submit to /api/auth/second-factor-requests",
+        "summary": "Pede a revisão do segundo fator que a pessoa não reconhece",
         "tags": [
           "auth"
         ],
+        "description": "Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "challengeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "resetToken": {
+                    "type": "string",
+                    "minLength": 24,
+                    "maxLength": 512
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "challengeId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "resetToken"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accepted"
+                      ],
+                      "properties": {
+                        "accepted": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou a verificação ou o link não vale mais.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou a verificação ou o link não vale mais.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitos pedidos, ou o último foi recusado há menos de 24 horas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitos pedidos, ou o último foi recusado há menos de 24 horas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -17204,13 +17332,151 @@
     },
     "/api/platform/second-factor-requests": {
       "get": {
-        "summary": "Read /api/platform/second-factor-requests",
+        "summary": "Lista os pedidos de revisão do segundo fator que ainda valem",
         "tags": [
           "platform"
         ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "userId",
+                          "origin",
+                          "createdAt",
+                          "email",
+                          "phone",
+                          "name",
+                          "emailVerified",
+                          "companies"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "userId": {
+                            "type": "string"
+                          },
+                          "origin": {
+                            "type": "string",
+                            "enum": [
+                              "login",
+                              "password_reset"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "phone": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "emailVerified": {
+                            "type": "boolean"
+                          },
+                          "companies": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -17227,23 +17493,197 @@
     },
     "/api/platform/second-factor-requests/{id}/resolve": {
       "post": {
-        "summary": "Submit to /api/platform/second-factor-requests/:id/resolve",
+        "summary": "Recusa ou libera um pedido de revisão do segundo fator",
         "tags": [
           "platform"
         ],
+        "description": "Liberar desliga o segundo fator e aposenta a senha, as chaves de acesso, as chaves de API e as sessões da pessoa.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision",
+                  "reason"
+                ],
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "release",
+                      "refuse"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 500,
+                    "description": "Motivo escrito, sem e-mail, telefone, documento ou código."
+                  },
+                  "identityCheck": {
+                    "type": "string",
+                    "enum": [
+                      "phone_call",
+                      "video_call",
+                      "in_person"
+                    ],
+                    "description": "Como quem pediu foi conferido. Obrigatório para liberar."
+                  }
+                }
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "format": "uuid"
             },
             "in": "path",
             "name": "id",
             "required": true
           }
         ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "resolved"
+                      ],
+                      "properties": {
+                        "resolved": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Decisão, motivo ou conferência ausente ou inválida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Decisão, motivo ou conferência ausente ou inválida.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master, e nunca sobre o próprio pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master, e nunca sobre o próprio pedido.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Pedido já resolvido, cancelado, vencido, ou anterior à verificação atual.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido já resolvido, cancelado, vencido, ou anterior à verificação atual.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitos pedidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitos pedidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",

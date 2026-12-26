@@ -5,6 +5,9 @@ export type PublicAuthErrorCode =
   | 'AUTH_EMAIL_PROOF_REQUIRED'
   | 'AUTH_SECOND_FACTOR_REQUEST_INVALID'
   | 'AUTH_SECOND_FACTOR_REQUEST_CLOSED'
+  | 'AUTH_SECOND_FACTOR_REQUEST_RECENT'
+  | 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED'
+  | 'AUTH_SECOND_FACTOR_REQUEST_OWN'
   | 'AUTH_OTP_INVALID'
   | 'AUTH_OTP_RATE_LIMITED'
   | 'CLAIM_TOKEN_INVALID'
@@ -129,6 +132,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   if (
     code === 'GOOGLE_IDENTITY_CONFLICT' ||
     code === 'AUTH_SECOND_FACTOR_REQUEST_CLOSED' ||
+    code === 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED' ||
     code === 'LOGIN_TENANT_SELECTION_REQUIRED'
   ) {
     return 409;
@@ -150,7 +154,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
 
   // F1-FIX3 item 4: conta sem senha precisa de login recente para ligar o 2FA.
   if (code === 'AUTH_SESSION_FORBIDDEN' || code === 'OAUTH_REGISTRATION_DISABLED' || code === 'AUTH_REAUTH_REQUIRED'
-    || code === 'AUTH_RESET_SECOND_FACTOR_REQUIRED' || code === 'AUTH_EMAIL_PROOF_REQUIRED') {
+    || code === 'AUTH_RESET_SECOND_FACTOR_REQUIRED' || code === 'AUTH_EMAIL_PROOF_REQUIRED' || code === 'AUTH_SECOND_FACTOR_REQUEST_OWN') {
     return 403;
   }
 
@@ -167,7 +171,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   if (code === 'TOTP_ALREADY_ENABLED' || code === 'TOTP_NOT_ENABLED' || code === 'TOTP_SETUP_REQUIRED') return 409;
   if (code === 'TOTP_UNAVAILABLE') return 503;
 
-  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED') {
+  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED' || code === 'AUTH_SECOND_FACTOR_REQUEST_RECENT') {
     return 429;
   }
 
