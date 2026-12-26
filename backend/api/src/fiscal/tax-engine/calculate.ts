@@ -111,7 +111,7 @@ function validateInput(input: TaxCalculationInput): void {
     if (!item || typeof item.itemId !== 'string' || item.itemId.trim() === '' || item.itemId.length > 100) throw invalid('item sem itemId.');
     if (ids.has(item.itemId)) throw invalid(`itemId repetido (${item.itemId}).`);
     ids.add(item.itemId);
-    if (!isCents(item.unitCents) || !isCents(item.discountCents)) throw invalid(`item ${item.itemId}: preço e desconto em centavos inteiros, sem sinal.`);
+    if (!isCents(item.unitCents) || !isCents(item.discountCents) || ![item.originalGrossCents, item.originalDiscountCents, item.originalOnTop?.ipi, item.originalOnTop?.icms_st].every((cents) => cents === undefined || isCents(cents))) throw invalid(`item ${item.itemId}: preço e desconto em centavos inteiros, sem sinal.`);
     if (!optionalCode(item.ncm, /^[0-9]{8}$/u) || !optionalCode(item.cest, /^[0-9]{7}$/u) || !optionalCode(item.nbs, /^[0-9]{9}$/u)
       || !optionalCode(item.lc116, /^[0-9]{4}$/u) || !optionalCode(item.cclasstrib, /^[0-9]{6}$/u) || !optionalCode(item.indOp, /^[0-9]{6}$/u)) {
       throw invalid(`item ${item.itemId}: NCM, CEST, NBS, LC 116, cClassTrib ou indOp fora do formato canônico.`);
@@ -142,6 +142,13 @@ const ST_BEFORE_WARNING = 'ICMS cobrado anteriormente por substituição tribut�
 
 const validOn = (record: { validFrom: string; validTo: string | null }, factDate: string) =>
   record.validFrom <= factDate && (record.validTo === null || factDate < record.validTo);
+
+/** Centavos de arredondamento que a base, o ICMS próprio e o IPI de uma parte podem somar no valor dela. */
+const RETURN_ROUNDING_CENTS = 5;
+
+/** R-R27-B6-05: a parte do tributo da nota original, quando só o arredondamento a separa do valor recalculado; senão, o recalculado. */
+const originalShare = (partCents: number | undefined, recalculatedCents: number) =>
+  partCents !== undefined && Math.abs(partCents - recalculatedCents) <= RETURN_ROUNDING_CENTS ? partCents : recalculatedCents;
 
 /** Desconto da linha: o do preço composto, quando há; senão o combinado. */
 const discountOf = (item: TaxCalculationInput['items'][number]) => item.composedPrice?.discountCents ?? item.discountCents;
@@ -327,7 +334,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
   // --- Valores e rateio ------------------------------------------------------------------------------------------
   let grosses: number[];
   try {
-    grosses = input.items.map((item) => item.composedPrice?.productCents ?? itemGrossCents(item.unitCents, item.quantity));
+    grosses = input.items.map((item) => item.composedPrice?.productCents ?? item.originalGrossCents ?? itemGrossCents(item.unitCents, item.quantity));
   } catch (error) {
     if (error instanceof MoneyError) throw invalid('quantidade com até 4 casas decimais (ponto) e preço em centavos.');
     throw error;
@@ -388,7 +395,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
           warnings.push(`NCM ${item.ncm} é "NT" na TIPI: IPI não tributado, sem destaque${ipiCst === '50' ? ' (confira o CST 50 da regra de operação)' : ''}.`);
         } else if (ipi) {
           const base = netCents + extras;
-          ipiCents = ipiAmount(base, ipi.ratePpm);
+          ipiCents = originalShare(item.originalOnTop?.ipi, ipiAmount(base, ipi.ratePpm));
           lines.push(line('ipi', log.use(ipi.ref), { cst: ipiCst ?? '50', baseCents: base, ratePpm: ipi.ratePpm, amountCents: ipiCents,
             ...(ipiLegalFramework !== null ? { detail: { legalFrameworkCode: ipiLegalFramework } } : {}) }));
         }
@@ -481,7 +488,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
             const value = icmsSt({ baseBeforeMvaCents: netCents + extras + ipiCents, mvaPpm: st.mvaPpm, baseReductionPpm: st.baseReductionPpm,
               ratePpm: st.ratePpm, ownIcmsCents });
             lines.push(line('icms_st', st.ref, { cst: icmsMode.kind === 'normal' ? icmsMode.cst : icmsMode.csosn, baseCents: value.baseCents,
-              ratePpm: st.ratePpm, amountCents: value.amountCents,
+              ratePpm: st.ratePpm, amountCents: originalShare(item.originalOnTop?.icms_st, value.amountCents),
               detail: { mvaPpm: st.mvaPpm, ...(st.baseReductionPpm > 0 ? { stBaseReductionPpm: st.baseReductionPpm } : {}) } }));
             const fcpSt = await resolveFcpRule(resolve, { itemId: id, factDate: rateDate, knownAt, uf: ufDestination, match }, log);
             if (fcpSt) {
@@ -551,7 +558,7 @@ async function calculateOnce(input: TaxCalculationInput, dependencies: TaxEngine
       }
     }
 
-    results.push({ itemId: id, description: item.description, cfop, grossCents, allocated, taxes: lines, warnings });
+    results.push({ itemId: id, description: item.description, cfop, grossCents, ...(item.originalDiscountCents === undefined ? {} : { discountCents: discountOf(item) }), allocated, taxes: lines, warnings });
     contexts.push({ itemId: id, netCents, match });
   }
 

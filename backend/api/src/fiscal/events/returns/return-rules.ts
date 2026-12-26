@@ -4,8 +4,8 @@
  * - Quantidade em texto decimal de até 4 casas (F2) vira inteiro em décimos de milésimo para somar sem float.
  * - Saldo por item: faturado − devolvido com nota viva; pedir mais → 409 FISCAL_RETURN_EXCEEDS_ORIGINAL com o detalhe.
  * - Desconto do item e frete/seguro/outras/desconto do cabeçalho voltam na proporção DEVOLVIDA, por fração ACUMULADA
- *   (parte = proporção depois − proporção antes, NBR 5891): as devoluções parciais somam exatamente o original e a última
- *   leva o resto. O cabeçalho pesa pelo valor já com o desconto do item, como a venda o dividiu (`allocateHeader`). Ex.: frete de R$ 9,00 em 3 devoluções de 1/3 → 3,00 + 3,00 + 3,00; desconto de 1,00 em 1/3 → 0,33 + 0,34 + 0,33.
+ *   (parte = proporção depois − o que as devoluções vivas já levaram, NBR 5891): as devoluções parciais somam exatamente o original e a
+ *   última leva o resto, mesmo depois de cancelar uma do meio. O valor do produto segue a mesma conta (R27), nunca quantidade × preço. O cabeçalho pesa pelo valor já com o desconto do item, como a venda o dividiu (`allocateHeader`). Ex.: frete de R$ 9,00 em 3 devoluções de 1/3 → 3,00 + 3,00 + 3,00; desconto de 1,00 em 1/3 → 0,33 + 0,34 + 0,33.
  * - Regra de operação (C2): finalidade da nota + sentido pelo 1º dígito do CFOP (1, 2, 3 entrada; 5, 6, 7 saída — Tabela
  *   CFOP do Convênio s/nº de 1970, Ajuste SINIEF 07/01): a devolução de VENDA é entrada (ex.: 1.202/2.202), a devolução de
  *   COMPRA é saída (ex.: 5.202/6.202). Qual CFOP e qual CST ficam na regra que o contador valida (decisão 2 do plano).
@@ -18,7 +18,7 @@ import { FiscalReturnError } from './return.types.js';
 import type { OperationRule } from '../../profile/fiscal-profile.types.js';
 import type { OriginalIbsCbs, OriginalTaxes } from '../../tax-engine/calculation.types.js';
 import type { ReturnCalculationDraft } from '../../tax-engine/preview.service.js';
-import type { ComplementaryInput, ReturnLine, ReturnOriginal, ReturnOriginalItem, ReturnedLine } from './return.types.js';
+import type { ComplementaryInput, ReturnLine, ReturnOriginal, ReturnOriginalItem, ReturnedLine, TakenAmounts } from './return.types.js';
 
 const SCALE = 10_000;
 const QUANTITY = /^(\d{1,9})(?:\.(\d{1,4}))?$/u;
@@ -42,6 +42,17 @@ export function formatUnits(units: number): string {
 function cumulativeShare(totalCents: number, numerator: number, denominator: number): number {
   if (denominator <= 0 || totalCents === 0) return 0;
   return Number(divideRoundHalfEven(BigInt(totalCents) * BigInt(numerator), BigInt(denominator)));
+}
+
+/**
+ * A parte desta devolução: o acumulado até aqui menos o que as devoluções vivas já levaram, pelos valores REAIS delas. Devolução sem o valor
+ * gravado entra pela proporção. `units` e `taken[].units` em décimos de milésimo.
+ */
+function remainingShare(totalCents: number, units: { invoiced: number; before: number; requested: number }, taken: ReadonlyArray<{ units: number; cents: number | undefined }>): number {
+  const recorded = taken.flatMap((entry) => (entry.cents === undefined ? [] : [{ units: entry.units, cents: entry.cents }]));
+  const unrecorded = Math.max(0, units.before - recorded.reduce((sum, entry) => sum + entry.units, 0));
+  return Math.max(0, cumulativeShare(totalCents, units.before + units.requested, units.invoiced) - cumulativeShare(totalCents, unrecorded, units.invoiced)
+    - recorded.reduce((sum, entry) => sum + entry.cents, 0));
 }
 
 /** Linhas pedidas: cada item da original uma vez, quantidade > 0 com até 4 casas. */
@@ -131,33 +142,41 @@ export function buildReturnDraft(original: ReturnOriginal, lines: readonly Retur
   const totalNet = original.items.reduce((sum, item) => sum + item.grossCents - item.discountCents, 0);
   const netBefore = original.items.reduce((sum, item) => sum + netShare(item, before.get(item.itemId) ?? 0), 0);
   const netAfter = original.items.reduce((sum, item) => sum + netShare(item, (before.get(item.itemId) ?? 0) + (now.get(item.itemId) ?? 0)), 0);
-  const header = (cents: number) => cumulativeShare(cents, netAfter, totalNet) - cumulativeShare(cents, netBefore, totalNet);
   const items = lines.map((line) => {
     const item = original.items.find((entry) => entry.itemId === line.itemId)!;
     const invoiced = quantityUnits(item.quantity) ?? 0;
     const already = before.get(item.itemId) ?? 0;
     const requested = quantityUnits(line.quantity) ?? 0;
-    const discount = cumulativeShare(item.discountCents, already + requested, invoiced) - cumulativeShare(item.discountCents, already, invoiced);
     const units = { invoiced, before: already, requested };
     const returned = prior.filter((entry) => entry.itemId === item.itemId).map((entry) => ({ ...entry, units: quantityUnits(entry.quantity) ?? 0 }));
     const mirrored = !mirror ? undefined : !item.ibsCbs ? null
       : mirroredReturnPart(original.accessKey, item.ibsCbs, units, returned.flatMap((entry) => (entry.mirrored ? [{ units: entry.units, part: entry.mirrored }] : [])), mirror.beforeStart);
     // PIS e COFINS acabam na virada: a partir dela a devolução não os leva.
     const source = item.taxes && mirror ? { pisCofins: false, lines: item.taxes.lines.filter((entry) => entry.taxKind !== 'pis' && entry.taxKind !== 'cofins') } : item.taxes;
-    const share = (cents: number) => cumulativeShare(cents, already + requested, invoiced) - cumulativeShare(cents, already, invoiced);
+    const share = (cents: number, taken: (amounts: TakenAmounts) => number | undefined) => remainingShare(cents, units, returned.map((entry) => ({ units: entry.units, cents: entry.taken && taken(entry.taken) })));
+    const gross = share(item.grossCents, (amounts) => amounts.grossCents);
+    const discount = Math.min(gross, share(item.discountCents, (amounts) => amounts.discountCents));
     const { composed } = item;
-    const parts = composed && { productCents: share(composed.productCents), discountCents: share(composed.discountCents), freightCents: share(composed.freightCents),
-      insuranceCents: share(composed.insuranceCents), otherCents: share(composed.otherCents), adjusted: [] as [] };
+    const parts = composed && { productCents: gross, discountCents: discount, freightCents: share(composed.freightCents, (amounts) => amounts.header.freightCents),
+      insuranceCents: share(composed.insuranceCents, (amounts) => amounts.header.insuranceCents), otherCents: share(composed.otherCents, (amounts) => amounts.header.otherCents), adjusted: [] as [] };
     const taxes = source && mirroredTaxesPart(original.accessKey, source, units,
       returned.flatMap((entry) => (entry.mirroredTaxes ? [{ units: entry.units, taxes: entry.mirroredTaxes }] : [])));
-    return { ...draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes), ...(parts ? { composedPrice: parts } : {}) };
+    const st = item.onTop?.icms_st;
+    return { ...draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes), originalGrossCents: gross, ...(item.discountCents > 0 ? { originalDiscountCents: item.discountCents } : {}), ...(parts ? { composedPrice: parts } : {}), ...(st === undefined ? {} : { originalOnTop: { icms_st: share(st, (amounts) => amounts.onTop.icms_st ?? 0) } }) };
   });
+  const net = items.reduce((sum, item) => sum + item.originalGrossCents - item.discountCents, 0);
+  const known = prior.every((line) => line.taken);
+  // Sem valor nas linhas não há como repartir o cabeçalho: ele fica para a próxima parte.
+  const header = (part: keyof ReturnOriginal['header']) => {
+    const taken = known ? prior.reduce((sum, line) => sum + line.taken!.header[part], 0) : cumulativeShare(original.header[part], netBefore, totalNet);
+    return net === 0 ? 0 : Math.max(0, cumulativeShare(original.header[part], netAfter, totalNet) - taken);
+  };
   return {
     operationRuleId,
     recipient: { ...original.recipient },
     header: {
-      freightCents: header(original.header.freightCents), insuranceCents: header(original.header.insuranceCents),
-      otherCents: header(original.header.otherCents), discountCents: header(original.header.discountCents),
+      freightCents: header('freightCents'), insuranceCents: header('insuranceCents'), otherCents: header('otherCents'),
+      discountCents: Math.min(net, header('discountCents')),
     },
     originalFactDate: original.factDate,
     items,

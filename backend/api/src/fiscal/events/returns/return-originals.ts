@@ -16,7 +16,7 @@ import { buildOriginDraft, originPayloadOf } from '../../origins/origin-composer
 import { originIdentificationParts } from '../../origins/origin-identification.js';
 import { FiscalOriginError, isSalesOriginKind } from '../../origins/index.js';
 import { composedUnitPrice } from '../../price-composition/composition-input.js';
-import { REFORM_TAX_KINDS, composedOfSnapshot, reformOfSnapshot, taxesOfSnapshot } from './return-mirror.js';
+import { REFORM_TAX_KINDS, composedOfSnapshot, onTopOfSnapshot, reformOfSnapshot, taxesOfSnapshot } from './return-mirror.js';
 import { receivedOriginalFromXml } from './received-return-xml.js';
 import { FiscalReturnError, RETURNABLE_MODELS } from './return.types.js';
 
@@ -59,6 +59,11 @@ export interface EmittedReturnOriginals {
   /** `owner` = "só os seus" (dono da operação de origem); nota de outra pessoa → 404. */
   load(tx: unknown, scope: FiscalScope, documentId: string, owner?: string): Promise<{ row: FiscalDocumentRow; original: ReturnOriginal }>;
 }
+
+const onTopOf = (item: Parameters<typeof onTopOfSnapshot>[0] | undefined) => {
+  const onTop = item ? onTopOfSnapshot(item) : {};
+  return Object.keys(onTop).length > 0 ? { onTop } : {};
+};
 
 export function emittedReturnOriginals(deps: {
   documents: FiscalIssuanceBackend<unknown>;
@@ -110,6 +115,7 @@ export function emittedReturnOriginals(deps: {
         itemId: item.itemId, description: item.description, ncm: item.ncm, cest: item.cest, origin: item.origin, nbs: item.nbs, lc116: item.lc116,
         cclasstrib: item.cclasstrib, indOp: item.indOp, quantity: item.quantity, unitCents: item.unitCents, discountCents: item.discountCents,
         grossCents: item.composed?.productCents ?? multiplyQuantity(item.unitCents, item.quantity), ...(item.composed ? { composed: item.composed } : {}), ibsCbs: reformOf(item), taxes: taxesOfSnapshot(calculated.get(item.itemId) ?? { taxes: [] }),
+        ...onTopOf(calculated.get(item.itemId)),
       }));
       const same = calculation !== null && invoiced.size === items.length && items.every((item) => invoiced.get(item.itemId) === item.grossCents
         && (!price || (priced.get(item.itemId)?.payableCents === priced.get(item.itemId)?.recordedCents && (item.composed?.discountCents ?? 0) >= 0)));

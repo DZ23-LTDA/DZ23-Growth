@@ -73,6 +73,18 @@ export interface TaxCalculationItemInput {
    * tributos valem no lugar de preço × quantidade, desconto e rateio do cabeçalho. Ausente = conta normal. Vale para todos os itens ou nenhum.
    */
   composedPrice?: ComposedItemPrice;
+  /**
+   * R27: devolução (só o servidor preenche). A parte do valor do produto da nota original que esta nota leva, no lugar de preço × quantidade:
+   * assim as devoluções em partes somam a original. Ausente = conta normal.
+   */
+  originalGrossCents?: number;
+  /** Só na devolução de linha que teve desconto: o desconto dela na nota original. O desta parte fica gravado no resultado. */
+  originalDiscountCents?: number;
+  /**
+   * R-R27-B6-05, só na devolução: a parte do IPI e do ICMS-ST da nota original que esta nota leva. Vale no lugar do valor recalculado quando a
+   * diferença é só de arredondamento: assim as devoluções em partes somam a original.
+   */
+  originalOnTop?: Partial<Record<'ipi' | 'icms_st', number>>;
 }
 
 export interface ComposedItemPrice {
@@ -195,6 +207,8 @@ export type TaxCalculationItemResult = {
   /** CFOP da operação (NF-e/NFC-e); `null` na NFS-e. */
   cfop: string | null;
   grossCents: number;
+  /** R27: desconto do item. Só na devolução, para a próxima parte saber o que já voltou. */
+  discountCents?: number;
   allocated: { freightCents: number; insuranceCents: number; otherCents: number; discountCents: number };
   taxes: ItemTaxLine[];
   warnings: string[];

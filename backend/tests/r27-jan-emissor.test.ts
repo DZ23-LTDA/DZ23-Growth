@@ -7,6 +7,7 @@ import { JANUARY, LUCRO_REAL, MEI, januaryHarness } from './helpers/fiscal-janua
 import { matrizSintetica } from './helpers/sales-fiscal-harness.js';
 import { MATRIZ } from './helpers/fiscal-cenarios.js';
 
+import type { ScenarioRule } from './helpers/fiscal-cenarios.js';
 import type { JanuaryHarness } from './helpers/fiscal-january-harness.js';
 
 /*
@@ -45,7 +46,32 @@ function withCbs(document: Json, delta: number, finNFe = '4'): Json {
   return copy;
 }
 
+const ST: ScenarioRule[] = [{ id: 'empresa.icms-st.sp.SINTETICO', sintetico: true, taxKind: 'icms_st', match: { ufDestination: 'SP' }, mvaPpm: 400_000, ratePpm: 180_000 }];
+const TAXED = [
+  ['ICMS-ST', { rules: ST, sale: { cfopInternal: '5403', icms: { cst: '10' } }, back: { cfopInternal: '1411', icms: { cst: '10' } } }],
+] as unknown as Array<[string, NonNullable<Parameters<typeof januaryHarness>[1]>]>;
+
 describe('R27-JAN: conferência local da devolução antes do emissor', () => {
+  it.each(TAXED)('%s: as notas das partes passam na conferência do contrato e somam a nota da venda', async (_label, options) => {
+    const h = await januaryHarness(SCOPE, options);
+    withRegistration(h);
+    const total = (document: Json) => document.documento.total.ICMSTot;
+    for (const [quantity, unitPriceCents, parts] of [['5.5070', 1_333, ['1.1000', '2.2030', '2.2040']], ['7', 44_057, ['2', '2', '3']], ['3', 9_999, ['1', '1', '1']]] as const) {
+      const sold = await h.invoiced({ freightCents: 1_001, items: [{ itemId: h.mesa.id, quantity, unitPriceCents, discountCents: 101 }] });
+      // O pagamento da venda entra no valor da nota: aqui só interessam os totais dela.
+      const issued = structuredClone(lastSent(h)) as Json;
+      issued.identificacao.pagamentos = [{ ...issued.identificacao.pagamentos[0], valorCents: sold.document.totals.payableCents ?? sold.document.totals.documentCents }];
+      const original = translateDz23ToOpenNotasV2(issued as never, 'nfe') as Json;
+      const sums = { vNF_cents: 0, vProd_cents: 0, vIPI_cents: 0, vST_cents: 0, vFrete_cents: 0, vDesc_cents: 0 };
+      for (const part of parts) {
+        await h.giveBack(sold.document.id, [{ itemId: sold.items[0]!, quantity: part }]);
+        const document = translateDz23ToOpenNotasV2(lastSent(h), 'nfe') as Json;
+        expect(() => mapped(document)).not.toThrow();
+        for (const key of Object.keys(sums) as Array<keyof typeof sums>) sums[key] += total(document)[key] ?? 0;
+      }
+      expect(sums).toEqual(Object.fromEntries(Object.keys(sums).map((key) => [key, total(original)[key] ?? 0])));
+    }
+  });
   it('aceita 1 centavo na CBS e no IBS da devolução; 2 centavos, ou 1 centavo fora da devolução, continuam recusados', async () => {
     const document = await secondPart();
     expect(document.documento.det[0].imposto.IBSCBS.gIBSCBS).toMatchObject({ vBC_cents: 235_050, gCBS: { pCBS_ppm: 9_000, vCBS_cents: 2_116 } });

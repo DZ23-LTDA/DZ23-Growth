@@ -18,7 +18,8 @@ describe('migração 20261228000330 (ajuste de centavo)', () => {
       expect(sql.indexOf('DZ23_R27_AJUSTE_DE_CENTAVO_MIGRATION_ROLE')).toBeGreaterThan(-1);
       expect(sql.indexOf('DZ23_R27_AJUSTE_DE_CENTAVO_MIGRATION_ROLE')).toBeLessThan(sql.search(/^\s*ALTER TABLE/mu));
       expect(sql.trimEnd().endsWith('SET LOCAL search_path TO DEFAULT;')).toBe(true);
-      expect(sql).not.toMatch(/^\s*(?:UPDATE|DELETE|TRUNCATE)\b|DISABLE TRIGGER|NO FORCE|NOT VALID/imu);
+      expect(sql).not.toMatch(/^\s*(?:UPDATE|DELETE|TRUNCATE)\b/imu);
+      expect(sql).not.toMatch(/DISABLE TRIGGER|NO FORCE|NOT VALID/iu);
     }
   });
 

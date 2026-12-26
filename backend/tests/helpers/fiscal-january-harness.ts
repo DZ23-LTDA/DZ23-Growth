@@ -19,6 +19,7 @@ import { NFE_RULE, salesFiscalHarness } from './sales-fiscal-harness.js';
 
 import type { FiscalReturnBackend, ReceivedReturnSource } from '../../api/src/fiscal/events/returns/index.js';
 import type { FiscalIssuanceBackend, FiscalScope } from '../../api/src/fiscal/issuance/index.js';
+import type { FiscalReturnEffectsPort } from '../../api/src/fiscal/issuance/fiscal-document.types.js';
 import type { FiscalProfileVersion } from '../../api/src/fiscal/profile/fiscal-profile.types.js';
 import type { TaxCalculationRepository } from '../../api/src/fiscal/tax-engine/calculation.repository.js';
 import type { ItemTaxLine } from '../../api/src/fiscal/tax-engine/calculation.types.js';
@@ -56,6 +57,8 @@ export async function januaryHarness(scope: FiscalScope, options: {
   icms?: ScenarioRule[];
   /** Armazenamento do Postgres (teste de integração); sem isto, tudo em memória. */
   storage?: JanuaryStorage;
+  /** Efeito financeiro da devolução autorizada. */
+  returnEffects?: FiscalReturnEffectsPort;
 } = {}) {
   const h = await salesFiscalHarness(scope);
   const time = { value: new Date(DECEMBER) };
@@ -82,7 +85,7 @@ export async function januaryHarness(scope: FiscalScope, options: {
   const backend = options.storage?.returns ?? inMemoryFiscalReturnBackend(h.fiscal, h.calculationSink);
   const routing = withFiscalReturns({ origins: h.origins, composer: withOriginDrafts(createTaxFiscalDocumentComposer(preview), h.drafts) }, backend, h.drafts);
   const issuance = new FiscalIssuanceService({ backend: documents, origins: routing.origins, composer: routing.composer, calculations,
-    providers: h.providers, quota: fakeQuota(), clock,
+    providers: h.providers, quota: fakeQuota(), clock, ...(options.returnEffects ? { returnEffects: options.returnEffects } : {}),
     // Em memória não há banco para ler o fuso: vale o do estabelecimento do cenário.
     ...(options.storage ? {} : { timeZones: { of: async (_tx: unknown, _scope: FiscalScope, id: string) => h.establishments.get(id)?.timeZone } }) });
   const service = new OriginFiscalService({ backend: documents, origins: h.origins, drafts: h.drafts, preview, issuance, links: h.links, clock });

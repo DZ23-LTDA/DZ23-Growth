@@ -14,6 +14,7 @@
 
 import type { CollectedTaxes, PriceTaxMode } from '../../../../../shared/src/price-tax.js';
 import type { OriginalTaxes, OriginalTaxLine } from '../../tax-engine/calculation.types.js';
+import type { OtherOnTopTax } from '../../price-composition/composition.types.js';
 import type { FiscalCalculationDraft } from '../../tax-engine/preview.service.js';
 import type { FiscalDocumentV2, FiscalScope } from '../../issuance/fiscal-document.types.js';
 import type { Dz23Identification } from '../../providers/translation/dz23-document.js';
@@ -32,6 +33,9 @@ export type ComplementaryKind = (typeof COMPLEMENTARY_KINDS)[number];
 /** Modelos que podem ser devolvidos (a devolução de NFC-e sai em NF-e referenciando a chave 65). */
 export const RETURNABLE_MODELS = ['nfe', 'nfce'] as const;
 export type ReturnableModel = (typeof RETURNABLE_MODELS)[number];
+
+/** IPI e ICMS-ST de uma linha, em centavos. */
+export type OnTopAmounts = Partial<Record<OtherOnTopTax, number>>;
 
 /** Item da nota original como foi faturado (congelado no pedido). */
 export interface ReturnOriginalItem {
@@ -59,6 +63,8 @@ export interface ReturnOriginalItem {
   ibsCbs?: OriginalReform | null;
   /** FIX-R27-JAN: ICMS (e, na nota emitida, PIS e COFINS) do item na original. `null` = não dá para copiar; ausente = pedido de antes desta versão. */
   taxes?: Omit<OriginalTaxes, 'accessKey'> | null;
+  /** R-R27-B6-05: IPI e ICMS-ST cobrados na linha da nota original. Ausente: sem os dois, nota recebida ou pedido de antes desta versão. */
+  onTop?: OnTopAmounts;
 }
 
 /** CBS e IBS de um item da original. `lines` vazia = a original legitimamente não tem (fornecedor do Simples ou MEI). */
@@ -127,8 +133,22 @@ export interface ReturnLine {
   quantity: string;
 }
 
-/** Linha de devolução já emitida; `mirrored` e `mirroredTaxes` só quando ela copiou CBS e IBS ou os demais da original. Nunca vão para o pedido. */
+/** Os valores que uma devolução viva levou de uma linha, como o cálculo dela gravou. */
+export interface TakenAmounts {
+  grossCents: number;
+  /** Ausente: devolução de antes desta versão, que não gravava o desconto por item. */
+  discountCents?: number;
+  /** Parte da linha no frete, no seguro, nas outras despesas e no desconto do cabeçalho. */
+  header: ReturnOriginal['header'];
+  onTop: OnTopAmounts;
+}
+
+/**
+ * Linha de devolução já emitida; `mirrored` e `mirroredTaxes` só quando ela copiou CBS e IBS ou os demais da original; `taken` só com o
+ * cálculo dela à mão. Nunca vão para o pedido.
+ */
 export interface ReturnedLine extends ReturnLine {
+  taken?: TakenAmounts;
   mirrored?: MirroredPart;
   mirroredTaxes?: MirroredTaxes;
 }

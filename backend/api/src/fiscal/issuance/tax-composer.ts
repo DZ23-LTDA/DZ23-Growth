@@ -18,7 +18,7 @@ import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { taxCalculationId, taxInputSha256 } from '../tax-engine/calculation.repository.js';
 import { FISCAL_ENGINE_VERSION } from '../tax-engine/calculation.types.js';
 import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel, returnCalculationDraftSchema } from '../tax-engine/preview.service.js';
-import { sumCents } from '../../../../shared/src/money.js';
+import { multiplyQuantity, sumCents } from '../../../../shared/src/money.js';
 import { composedUnitPrice } from '../price-composition/composition-input.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 
@@ -114,7 +114,9 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
       const withoutGroup = original !== undefined && (input.emitter.profile.crt === '4' || original?.lines.length === 0);
       const classification = withoutGroup ? null : source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
       const composed = source.composedPrice;
-      const unit = composed ? composedUnitPrice(composed.productCents, source.quantity) : { unitCents: source.unitCents };
+      // Preço × quantidade não dá o valor da linha (preço composto ou parte de uma devolução): o unitário vai com casas decimais.
+      const exact = !composed && multiplyQuantity(source.unitCents, source.quantity) === item.grossCents;
+      const unit = exact ? { unitCents: source.unitCents } : composedUnitPrice(item.grossCents, source.quantity);
       return {
         itemId: item.itemId, descricao: source.description, ncm: source.ncm, cest: source.cest, origem: source.origin, nbs: source.nbs,
         lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: unit.unitCents,

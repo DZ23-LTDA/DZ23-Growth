@@ -89,6 +89,22 @@ describeWithDatabase('R27-JAN: devolução e complementar de janeiro no PostgreS
     await expect(h.returnsBackend.transaction(stranger, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, stranger, original, null))).resolves.toEqual([]);
   });
 
+  it('5,507 unidades a R$ 13,33 em quatro partes, com desconto e frete e a segunda cancelada e refeita: volta exatamente o que foi pago, lido do banco', async () => {
+    const h = await harness();
+    const { document, items } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '5.507', unitPriceCents: 1_333, discountCents: 101 }], freightCents: 1_001 });
+    const itemId = items[0]!;
+    const first = await h.giveBack(document.id, [{ itemId, quantity: '1.836' }]);
+    const second = await h.giveBack(document.id, [{ itemId, quantity: '1.1' }]);
+    const third = await h.giveBack(document.id, [{ itemId, quantity: '0.735' }]);
+    await h.cancel(second.document.id);
+    const last = await h.giveBack(document.id, [{ itemId, quantity: '2.936' }]);
+    const read = await h.returnsBackend.transaction(scope, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, scope, { documentId: document.id, receivedId: null }, null));
+    const total = (pick: (line: NonNullable<(typeof read)[number]['taken']>) => number) => read.reduce((amount, line) => amount + pick(line.taken!), 0);
+    expect([total((line) => line.grossCents), total((line) => line.discountCents!), total((line) => line.header.freightCents)]).toEqual([7_341, 101, 1_001]);
+    expect([first, third, last].reduce((amount, entry) => amount + entry.document.totals.documentCents, 0)).toBe(document.totals.documentCents);
+    expect(document.totals.documentCents).toBe(8_241);
+  });
+
   it('parcial de dezembro refaz a conta e não é lida como cópia; a de janeiro leva o resto da base da original', async () => {
     const h = await harness();
     const { document, items, taxes } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '5', unitPriceCents: 100_000 }] });
@@ -96,7 +112,8 @@ describeWithDatabase('R27-JAN: devolução e complementar de janeiro no PostgreS
     await h.giveBack(document.id, [{ itemId, quantity: '1' }]);
     const read = await h.returnsBackend.transaction(scope, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, scope, { documentId: document.id, receivedId: null }, null));
     // CBS e IBS não foram copiados (mirrored); o ICMS foi, também em 2026 (R-27-34).
-    expect(read).toEqual([{ itemId, quantity: '1', mirroredTaxes: [{ taxKind: 'icms', baseCents: 100_000 }] }]);
+    expect(read).toEqual([{ itemId, quantity: '1', mirroredTaxes: [{ taxKind: 'icms', baseCents: 100_000 }],
+      taken: { grossCents: 100_000, header: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 }, onTop: {} } }]);
     h.at(JANUARY);
     const rest = await h.giveBack(document.id, [{ itemId, quantity: '4' }]);
     const base = reformOf(taxes[itemId]!)[0]!.baseCents;

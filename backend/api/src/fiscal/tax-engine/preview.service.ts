@@ -135,6 +135,11 @@ export const returnCalculationDraftSchema = fiscalCalculationDraftSchema.extend(
     }).strict().nullable().optional(),
     /** R27-B6: as partes da linha da nota original que saiu com o preço composto (já sem CBS e IBS), na proporção devolvida. */
     composedPrice: z.object({ productCents: CENTS, discountCents: CENTS, freightCents: CENTS, insuranceCents: CENTS, otherCents: CENTS, adjusted: z.tuple([]) }).strict().optional(),
+    /** R27: a parte do valor do produto da nota original que esta devolução leva. */
+    originalGrossCents: CENTS.optional(),
+  originalDiscountCents: CENTS.optional(),
+    /** R-R27-B6-05: a parte do IPI e do ICMS-ST da nota original. */
+    originalOnTop: z.object({ ipi: CENTS.optional(), icms_st: CENTS.optional() }).strict().optional(),
   })).min(1).max(990),
 });
 
@@ -449,8 +454,8 @@ export class FiscalPreviewService {
         ...(draft.header.serviceCityIbge !== undefined ? { serviceCityIbge: draft.header.serviceCityIbge } : {}),
         ...(draft.header.withholding ? { withholding: draft.header.withholding } : {}),
       },
-      items: draft.items.map(({ selectiveTaxTrigger: _trigger, originalIbsCbs, originalTaxes, composedPrice, ...item }) => ({
-        ...item, ...(composedPrice ? { composedPrice } : {}), ...(originalIbsCbs === undefined ? {} : { originalIbsCbs: originalIbsCbs as OriginalIbsCbs | null }),
+      items: draft.items.map(({ selectiveTaxTrigger: _trigger, originalIbsCbs, originalTaxes, composedPrice, originalGrossCents, originalDiscountCents, originalOnTop, ...item }) => ({
+        ...item, ...(composedPrice ? { composedPrice } : {}), ...(originalGrossCents === undefined ? {} : { originalGrossCents }), ...(originalDiscountCents === undefined ? {} : { originalDiscountCents }), ...(originalOnTop === undefined ? {} : { originalOnTop: originalOnTop as NonNullable<TaxCalculationInput['items'][number]['originalOnTop']> }), ...(originalIbsCbs === undefined ? {} : { originalIbsCbs: originalIbsCbs as OriginalIbsCbs | null }),
         ...(originalTaxes === undefined ? {} : { originalTaxes: originalTaxes as OriginalTaxes | null }) })),
     };
     const triggers = Object.fromEntries(draft.items.map((item) => [item.itemId, item.selectiveTaxTrigger]));

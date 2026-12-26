@@ -6,7 +6,7 @@
 
 import { sql } from 'drizzle-orm';
 
-import { mirroredPartsOf, mirroredTaxesOf } from './return-mirror.js';
+import { mirroredPartsOf, mirroredTaxesOf, takenOfSnapshot } from './return-mirror.js';
 import { LIVE_FISCAL_STATUSES, isLiveFiscalStatus } from '../../issuance/state-machine.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -20,13 +20,14 @@ type OriginalRef = { documentId: string | null; receivedId: string | null };
 const sameOriginal = (row: ReturnRequestRow, original: OriginalRef) =>
   (original.documentId !== null && row.originalDocumentId === original.documentId) || (original.receivedId !== null && row.originalReceivedId === original.receivedId);
 const sameScope = (row: FiscalScope, scope: FiscalScope) => row.tenantId === scope.tenantId && row.companyId === scope.companyId;
-/** As linhas do pedido com o que a nota viva dele copiou da original (R27-JAN); nota que não copiou fica só com a quantidade. */
+/** As linhas do pedido com os valores que a nota viva dele levou e o que ela copiou da original (R27-JAN). */
 function returnedLines(lines: ReturnLine[], items: ReadonlyArray<{ itemId: string; taxes: TaxCalculationTaxLine[] }>): ReturnedLine[] {
   const parts = mirroredPartsOf(items);
   return lines.map((line) => {
     const mirrored = parts.get(line.itemId);
-    const mirroredTaxes = mirroredTaxesOf(items.find((item) => item.itemId === line.itemId)?.taxes ?? []);
-    return { itemId: line.itemId, quantity: line.quantity, ...(mirrored ? { mirrored } : {}), ...(mirroredTaxes.length > 0 ? { mirroredTaxes } : {}) };
+    const item = items.find((entry) => entry.itemId === line.itemId);
+    const mirroredTaxes = mirroredTaxesOf(item?.taxes ?? []);
+    return { itemId: line.itemId, quantity: line.quantity, ...(item ? { taken: takenOfSnapshot(item) } : {}), ...(mirrored ? { mirrored } : {}), ...(mirroredTaxes.length > 0 ? { mirroredTaxes } : {}) };
   });
 }
 const clone = <T>(value: T): T => structuredClone(value);

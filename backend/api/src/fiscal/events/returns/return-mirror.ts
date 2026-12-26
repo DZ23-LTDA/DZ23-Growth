@@ -13,11 +13,12 @@
  */
 import { taxOf } from '../../../../../shared/src/fiscal-math.js';
 import { divideRoundHalfEven } from '../../../../../shared/src/rounding.js';
+import { OTHER_ON_TOP_TAXES } from '../../price-composition/composition.types.js';
 import { ORIGINAL_NOTE_RULE_PREFIX } from '../../tax-engine/calculation.types.js';
 
 import type { TaxCalculationTaxLine } from '../../tax-engine/calculation.repository.js';
 import type { OriginalIbsCbs, OriginalTaxLine, OriginalTaxes } from '../../tax-engine/calculation.types.js';
-import type { MirroredPart, MirroredTaxes, OriginalReform, ReturnOriginalItem } from './return.types.js';
+import type { MirroredPart, MirroredTaxes, OnTopAmounts, OriginalReform, ReturnOriginalItem, TakenAmounts } from './return.types.js';
 
 const PPM = 1_000_000n;
 export const REFORM_TAX_KINDS = ['cbs', 'ibs_uf', 'ibs_mun'] as const;
@@ -47,6 +48,21 @@ export function reformOfSnapshot(item: SnapshotItem, discountCents: number, ccla
         ...(detail?.nominalRatePpm !== undefined && detail.rateReductionPpm !== undefined ? { nominalRatePpm: detail.nominalRatePpm, rateReductionPpm: detail.rateReductionPpm } : {}) };
     }),
   };
+}
+
+/** Os valores que uma devolução já emitida levou da linha. */
+export function takenOfSnapshot(item: SnapshotItem & { discountCents?: unknown }): TakenAmounts {
+  const allocated = (item.allocated ?? {}) as Record<string, unknown>;
+  return { grossCents: cents(item.grossCents), ...(item.discountCents === undefined ? {} : { discountCents: cents(item.discountCents) }),
+    header: { freightCents: cents(allocated.freightCents), insuranceCents: cents(allocated.insuranceCents), otherCents: cents(allocated.otherCents), discountCents: cents(allocated.discountCents) }, onTop: onTopOfSnapshot(item) };
+}
+
+/** O IPI e o ICMS-ST que a nota cobrou na linha. */
+export function onTopOfSnapshot(item: Pick<SnapshotItem, 'taxes'>): OnTopAmounts {
+  return Object.fromEntries(OTHER_ON_TOP_TAXES.flatMap((kind) => {
+    const line = item.taxes.find((entry) => entry.taxKind === kind && !entry.informative);
+    return line ? [[kind, line.amountCents]] : [];
+  }));
 }
 
 /** As partes da linha que saiu com o preço composto (o desconto é o que falta para o líquido gravado na composição) e o que o cliente pagou por ela. */
@@ -95,8 +111,15 @@ const partOf = (accessKey: string, original: OriginalReform, informative: boolea
     ...(line.nominalRatePpm !== undefined && line.rateReductionPpm !== undefined ? { nominalRatePpm: line.nominalRatePpm, rateReductionPpm: line.rateReductionPpm } : {}) })),
 });
 
-/** Centavo permitido para a nota fechar sozinha: a no máximo 1 centavo de base × alíquota, sem negativo. */
-function withinOneCent(amountCents: number, baseCents: number, ratePpm: number): number {
+/**
+ * Centavo permitido para a nota fechar sozinha: a no máximo 1 centavo de base × alíquota, sem negativo. `rounded`: conta a partir do valor já
+ * arredondado em centavos, como o emissor confere a tolerância da NT 2025.002.
+ */
+function withinOneCent(amountCents: number, baseCents: number, ratePpm: number, rounded: boolean): number {
+  if (rounded) {
+    const due = taxOf(baseCents, ratePpm);
+    return Math.max(0, due - 1, Math.min(due + 1, amountCents));
+  }
   const exact = BigInt(baseCents) * BigInt(ratePpm);
   const most = Number(exact / PPM) + 1;
   const least = Number((exact + PPM - 1n) / PPM) - 1;
@@ -127,9 +150,11 @@ export function mirroredReturnPart(accessKey: string, original: OriginalReform, 
   return partOf(accessKey, original, informative, baseCents, (index) => {
     const line = original.lines[index]!;
     if (last && units.before === 0) return line.amountCents;
-    const cumulative = last ? line.amountCents : taxOf(cumulativeBase, line.ratePpm);
+    // O centavo que a composição do preço pôs no tributo volta na primeira parte: deixado para a última, podia não caber nela.
+    const adjusted = line.amountCents - taxOf(original.baseCents, line.ratePpm);
+    const cumulative = last ? line.amountCents : taxOf(cumulativeBase, line.ratePpm) + adjusted;
     const taken = taxOf(recalculatedBase, line.ratePpm) + mirrored.reduce((sum, entry) => sum + entry.part.amounts[line.taxKind], 0);
-    return withinOneCent(cumulative - taken, baseCents, line.ratePpm);
+    return withinOneCent(cumulative - taken, baseCents, line.ratePpm, last || adjusted !== 0);
   });
 }
 
