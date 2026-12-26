@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -126,10 +126,10 @@ describe("sino — autorização na cobrança por WhatsApp e webhook pausado (F7
       renderOperations(<NotificationsBell phase="F7" />);
       await screen.findByRole("button", { name: "Notificações, 1 aviso" });
       answers[REQUESTS] = () => ok({ itens: [{ ...aiRequest("p1"), efeitoGravadoEm: "2026-12-20T15:08:00.000Z" }, aiRequest("p2")], haMais: false, proxima: null });
-      await vi.advanceTimersByTimeAsync(61_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
       await screen.findByRole("button", { name: "Notificações, 2 avisos" });
       const before = calls.filter((path) => path === REQUESTS).length;
-      await vi.advanceTimersByTimeAsync(61_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
       expect(calls.filter((path) => path === REQUESTS)).toHaveLength(before);
     } finally { vi.useRealTimers(); }
     const { menu } = await open();

@@ -1,5 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DashboardRevenueChart } from "./DashboardRevenueChart";
 
@@ -7,6 +7,10 @@ import { DashboardRevenueChart } from "./DashboardRevenueChart";
 const table = () => screen.getByRole("table");
 const headers = () => within(table()).getAllByRole("columnheader").map((cell) => cell.textContent);
 const money = (text: string | null) => text?.replace(/\s/gu, " ");
+
+// O jsdom não calcula tamanho; sem ele o gráfico mede 0 × 0 e não desenha nada.
+beforeEach(() => { vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300)); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe("DashboardRevenueChart", () => {
   it("quem vê os dois lados: as duas colunas e os dois totais", () => {
