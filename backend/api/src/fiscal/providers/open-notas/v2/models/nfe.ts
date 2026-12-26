@@ -79,7 +79,7 @@ export function nfeSpec(model: Extract<DocumentKind, 'nfe' | 'nfce'>): ModelSpec
     arithmetic: [
       { group: 'imposto.ICMS.*', base: ['vBC_cents'], rate: 'pICMS_ppm', value: 'vICMS_cents', skipIf: ['pDif_ppm', 'vICMSDif_cents'] },
       { group: 'imposto.ICMS.*', base: ['vBCFCP_cents', 'vBC_cents'], rate: 'pFCP_ppm', value: 'vFCP_cents' },
-      { group: 'imposto.IPI.IPITrib', base: ['vBC_cents'], rate: 'pIPI_ppm', value: 'vIPI_cents' },
+      { group: 'imposto.IPI.IPITrib', base: ['vBC_cents'], rate: 'pIPI_ppm', value: 'vIPI_cents', returnToleranceCents: 5 },
       { group: 'imposto.PIS.*', base: ['vBC_cents'], rate: 'pPIS_ppm', value: 'vPIS_cents' },
       { group: 'imposto.COFINS.*', base: ['vBC_cents'], rate: 'pCOFINS_ppm', value: 'vCOFINS_cents' },
       // A parcial que acerta a soma com a original (R27-JAN) e o centavo do preço combinado (R27-B2, conferido na visão) ficam a R$ 0,01 da

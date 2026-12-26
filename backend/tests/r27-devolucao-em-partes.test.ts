@@ -25,7 +25,7 @@ vi.mock('../data/liberacao-fiscal/reforma-2027.json', async (original) => {
   const file = (await original() as { default: Record<string, unknown> }).default;
   const line = (contribuinte: string, modoPreco: string | null) => ({ contribuinte, modelo: 'nfe', modoPreco, finalidades: ['normal', 'devolucao'], emissores: ['open_notas_br'],
     evidencia: 'SINTETICO de teste', liberadoEm: '2026-12-22' });
-  return { default: { ...file, liberacoes: [line('lucro_presumido', 'inclui'), line('lucro_presumido', 'sem'), line('simples_guia_unica', null)] } };
+  return { default: { ...file, liberacoes: [line('lucro_presumido', 'inclui'), { ...line('lucro_presumido', 'sem'), condicoesAceitas: ['ipi_ou_st_por_fora'] }, line('simples_guia_unica', null)] } };
 });
 
 const SCOPE = { tenantId: 'tenant-SINTETICO-r27a3', companyId: 'company-SINTETICO-r27a3' };
@@ -100,15 +100,21 @@ const SIMPLES_OPTIONS = { profile: SIMPLES, sale: { icms: { csosn: '102', cst: n
 const ST: ScenarioRule[] = [{ id: 'empresa.icms-st.sp.SINTETICO', sintetico: true, taxKind: 'icms_st', match: { ufDestination: 'SP' }, mvaPpm: 400_000, ratePpm: 180_000 }];
 const ST_RULES = { sale: { cfopInternal: '5403', icms: { cst: '10' } }, back: { cfopInternal: '1411', icms: { cst: '10' } } };
 const ST_OPTIONS = { rules: ST, ...ST_RULES } as unknown as NonNullable<Scenario['options']>;
+const IPI_OPTIONS = { sale: { ipi: { cst: '50', useTipi: true } }, back: { ipi: { cst: '50', useTipi: true } } } as unknown as NonNullable<Scenario['options']>;
+const BOTH_OPTIONS = { rules: ST, sale: { ...ST_RULES.sale, ipi: { cst: '50', useTipi: true } }, back: { ...ST_RULES.back, ipi: { cst: '50', useTipi: true } } } as unknown as NonNullable<Scenario['options']>;
 const SCENARIOS: Scenario[] = [
   { label: '2026, regime normal', at: DECEMBER, issueDate: '2026-12-20', mode: null, options: {}, seed: 11 },
   { label: '2026, Simples', at: DECEMBER, issueDate: '2026-12-20', mode: null, options: SIMPLES_OPTIONS, seed: 22 },
+  { label: '2026, regime normal, com IPI', at: DECEMBER, issueDate: '2026-12-20', mode: null, options: IPI_OPTIONS, seed: 66 },
   { label: '2026, regime normal, com ICMS-ST', at: DECEMBER, issueDate: '2026-12-20', mode: null, options: ST_OPTIONS, seed: 88 },
+  { label: '2026, regime normal, com IPI e ICMS-ST', at: DECEMBER, issueDate: '2026-12-20', mode: null, options: BOTH_OPTIONS, seed: 99 },
   { label: '2027, regime normal, imposto por fora', at: JANUARY, issueDate: '2027-01-15', mode: 'sem', options: { rules: RULES }, seed: 33 },
   { label: '2027, regime normal, preço que já inclui', at: JANUARY, issueDate: '2027-01-15', mode: 'inclui', options: { rules: RULES }, seed: 44 },
+  { label: '2027, regime normal, imposto por fora e IPI', at: JANUARY, issueDate: '2027-01-15', mode: 'sem', options: { rules: RULES, ...IPI_OPTIONS }, seed: 77 },
   { label: '2027, Simples', at: JANUARY, issueDate: '2027-01-15', mode: null, options: SIMPLES_OPTIONS, seed: 55 },
 ];
-const SALES_PER_SCENARIO = Number(process.env.DZ23_SORTEIO_VENDAS ?? 220);
+/** Vendas por cenário. A rodada grande é à parte: `DZ23_SORTEIO_VENDAS=1000`. */
+const SALES_PER_SCENARIO = Number(process.env.DZ23_SORTEIO_VENDAS ?? 40);
 const SALES_PER_HARNESS = 20;
 
 async function openHarness(scenario: Scenario, finance: ReturnType<typeof fiscalFinanceFixture>, books: { scope: FinanceScope | null }) {
@@ -226,5 +232,5 @@ describe('sorteio: as partes devolvidas somam o que o cliente pagou', () => {
     expect(cancelled).toBeGreaterThan(0);
     expect(partsTotal).toBeGreaterThan(SALES_PER_SCENARIO * 2);
     expect(wrong.slice(0, 5), `${wrong.length} de ${SALES_PER_SCENARIO} vendas com diferença`).toEqual([]);
-  }, 600_000);
+  }, Math.max(120_000, SALES_PER_SCENARIO * 3_000));
 });

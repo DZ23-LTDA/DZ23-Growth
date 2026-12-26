@@ -18,8 +18,11 @@ import { fiscalFactDate } from '../../../../../shared/src/fiscal-dates.js';
 import { deterministicUuid } from '../../../../../shared/src/deterministic-id.js';
 import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
 import { idempotencyKeyHash, sha256Hex } from '../../issuance/reference.js';
+import { isLiveFiscalStatus } from '../../issuance/state-machine.js';
+import { payableOf } from '../../price-composition/index.js';
 import { isProviderError } from '../../providers/index.js';
 import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../../release-gates/index.js';
+import { RETURN_ROUNDING_CENTS } from '../../tax-engine/calculate.js';
 import { canonicalJson } from '../../tax-engine/calculation.repository.js';
 import { ORIGINAL_NOTE_RULE_PREFIX } from '../../tax-engine/calculation.types.js';
 import { draftOfRequest } from './return-origin.js';
@@ -83,6 +86,11 @@ export interface ReturnRequestBaseView {
 
 export interface ReturnPreviewView extends ReturnRequestBaseView {
   items: Array<{ itemId: string; description: string; invoicedQuantity: string; alreadyReturned: string; available: string; quantity: string; unitCents: number; grossCents: number }>;
+  /**
+   * R-R27-B6-05: com esta devolução a nota volta inteira, e a soma das notas de devolução não é o que o cliente pagou. `rounding`: só
+   * centavos de arredondamento; senão, o imposto mudou entre a venda e a devolução. Ausente: soma igual, ou ainda sobra o que devolver.
+   */
+  closing?: { paidCents: number; returnedCents: number; rounding: boolean };
 }
 
 export type ReturnIssueResult = { request: { id: string; kind: ReturnRequestKind }; document: FiscalDocumentV2; replayed: boolean };
@@ -302,18 +310,43 @@ export class FiscalReturnService extends FiscalReturnCore {
     return { plan, establishment };
   }
 
+  /** Esta devolução fecha a nota de venda? Então a soma das notas vivas com esta tem de dar o que o cliente pagou. */
+  private async closingOf(scope: FiscalScope, plan: ReturnPlan, balance: ReturnBalanceLine[], thisCents: number): Promise<ReturnPreviewView['closing']> {
+    const { documentId } = plan.original;
+    const left = (entry: ReturnBalanceLine) => quantityUnits(entry.available) ?? 0;
+    const taken = new Map(plan.lines.map((line) => [line.itemId, quantityUnits(line.quantity)!]));
+    if (documentId === null || balance.some((entry) => left(entry) !== (taken.get(entry.itemId) ?? 0))) return undefined;
+    const { paidCents, priorCents } = await this.deps.documents.transaction(scope, async (tx) => {
+      const { repository } = this.deps.documents;
+      const requests = await this.deps.backend.requests.listForOriginal(tx, scope, { documentId, receivedId: null });
+      let sum = 0;
+      for (const request of requests) {
+        if (request.kind !== 'devolucao' || request.latestDocumentId === null) continue;
+        const note = await repository.findById(tx, scope, request.latestDocumentId);
+        if (note && isLiveFiscalStatus(note.status)) sum += payableOf(note.totals);
+      }
+      const sold = await repository.findById(tx, scope, documentId);
+      return { paidCents: sold ? payableOf(sold.totals) : null, priorCents: sum };
+    });
+    const returnedCents = priorCents + thisCents;
+    if (paidCents === null || paidCents === returnedCents) return undefined;
+    return { paidCents, returnedCents, rounding: Math.abs(paidCents - returnedCents) <= RETURN_ROUNDING_CENTS };
+  }
+
   async preview(ctx: FiscalActorContext, ref: ReturnOriginalRef, input: { lines: ReturnLine[]; operationRuleId?: string | null | undefined }): Promise<ReturnPreviewView> {
     const scope = scopeOf(ctx);
     const { plan, establishment } = await this.plan(ctx, ref, input);
     const preview = await this.calculate(scope, plan);
     const capability = await this.capability(scope, plan.original.establishmentId, establishment.cityIbge, 'devolucao');
     const balance = returnBalance(plan.original, plan.prior);
+    const closing = await this.closingOf(scope, plan, balance, payableOf(preview.result.totals));
     const taxes = taxConsequence(preview, RETURN_CONSEQUENCES[1]!);
     const consequences = plan.original.source === 'recebida'
       ? [RETURN_CONSEQUENCES[0]!, taxes, 'Devolução de compra: o efeito no contas a pagar do fornecedor é conferido no financeiro.', RETURN_CONSEQUENCES[3]!]
       : RETURN_CONSEQUENCES.map((text, index) => (index === 1 ? taxes : text));
     return {
       ...this.baseView(plan, preview, capability, consequences),
+      ...(closing ? { closing } : {}),
       items: plan.lines.map((line) => {
         const item = plan.original.items.find((entry) => entry.itemId === line.itemId)!;
         const saldo = balance.find((entry) => entry.itemId === line.itemId)!;

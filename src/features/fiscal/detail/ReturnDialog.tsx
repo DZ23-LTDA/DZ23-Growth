@@ -211,6 +211,17 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
   );
 }
 
+function ClosingDifference({ paidCents, returnedCents, rounding }: NonNullable<ReturnPreview["closing"]>) {
+  const difference = returnedCents - paidCents;
+  return (
+    <p role="note" aria-label="Diferença para o que o cliente pagou" className="rounded-md border border-warning/40 bg-warning/10 p-3 tabular-nums">
+      O cliente pagou {brl(paidCents)}. Com esta devolução, as notas de devolução somam {brl(returnedCents)}: {brl(Math.abs(difference))} {difference > 0 ? "a mais" : "a menos"}.{" "}
+      {rounding ? "É arredondamento do imposto. Acerte essa diferença com o cliente."
+        : "O imposto calculado hoje é diferente do cobrado na venda. Confirme com o contador antes de devolver."}
+    </p>
+  );
+}
+
 function PreviewSummary({ data }: { data: ReturnPreview }) {
   const cfops = [...new Set(data.preview.items.map((item) => item.cfop).filter((cfop): cfop is string => cfop !== null))];
   return (
@@ -239,6 +250,7 @@ function PreviewSummary({ data }: { data: ReturnPreview }) {
           ))}
         </ul>
       </div>
+      {data.closing ? <ClosingDifference {...data.closing} /> : null}
       {!data.capability.available ? (
         <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3">{data.capability.reason ?? "O emissor desta empresa não faz devolução neste modelo."}</p>
       ) : null}

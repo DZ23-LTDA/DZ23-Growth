@@ -144,7 +144,7 @@ const validOn = (record: { validFrom: string; validTo: string | null }, factDate
   record.validFrom <= factDate && (record.validTo === null || factDate < record.validTo);
 
 /** Centavos de arredondamento que a base, o ICMS próprio e o IPI de uma parte podem somar no valor dela. */
-const RETURN_ROUNDING_CENTS = 5;
+export const RETURN_ROUNDING_CENTS = 5;
 
 /** R-R27-B6-05: a parte do tributo da nota original, quando só o arredondamento a separa do valor recalculado; senão, o recalculado. */
 const originalShare = (partCents: number | undefined, recalculatedCents: number) =>

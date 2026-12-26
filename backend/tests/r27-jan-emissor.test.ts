@@ -47,8 +47,16 @@ function withCbs(document: Json, delta: number, finNFe = '4'): Json {
 }
 
 const ST: ScenarioRule[] = [{ id: 'empresa.icms-st.sp.SINTETICO', sintetico: true, taxKind: 'icms_st', match: { ufDestination: 'SP' }, mvaPpm: 400_000, ratePpm: 180_000 }];
+/** O enquadramento do IPI (cEnq) vem de tabela oficial, que o cenário em memória não carrega. */
+const framed = (sent: unknown): Json => {
+  const document = structuredClone(sent) as Json;
+  for (const item of document.itens) for (const line of item.impostos) if (line.tipo === 'ipi') line.detalhe = { ...line.detalhe, cEnq: '999' };
+  return document;
+};
 const TAXED = [
   ['ICMS-ST', { rules: ST, sale: { cfopInternal: '5403', icms: { cst: '10' } }, back: { cfopInternal: '1411', icms: { cst: '10' } } }],
+  ['IPI', { sale: { ipi: { cst: '50', useTipi: true } }, back: { ipi: { cst: '50', useTipi: true } } }],
+  ['IPI e ICMS-ST', { rules: ST, sale: { cfopInternal: '5403', icms: { cst: '10' }, ipi: { cst: '50', useTipi: true } }, back: { cfopInternal: '1411', icms: { cst: '10' }, ipi: { cst: '50', useTipi: true } } }],
 ] as unknown as Array<[string, NonNullable<Parameters<typeof januaryHarness>[1]>]>;
 
 describe('R27-JAN: conferência local da devolução antes do emissor', () => {
@@ -59,13 +67,13 @@ describe('R27-JAN: conferência local da devolução antes do emissor', () => {
     for (const [quantity, unitPriceCents, parts] of [['5.5070', 1_333, ['1.1000', '2.2030', '2.2040']], ['7', 44_057, ['2', '2', '3']], ['3', 9_999, ['1', '1', '1']]] as const) {
       const sold = await h.invoiced({ freightCents: 1_001, items: [{ itemId: h.mesa.id, quantity, unitPriceCents, discountCents: 101 }] });
       // O pagamento da venda entra no valor da nota: aqui só interessam os totais dela.
-      const issued = structuredClone(lastSent(h)) as Json;
+      const issued = framed(lastSent(h));
       issued.identificacao.pagamentos = [{ ...issued.identificacao.pagamentos[0], valorCents: sold.document.totals.payableCents ?? sold.document.totals.documentCents }];
       const original = translateDz23ToOpenNotasV2(issued as never, 'nfe') as Json;
       const sums = { vNF_cents: 0, vProd_cents: 0, vIPI_cents: 0, vST_cents: 0, vFrete_cents: 0, vDesc_cents: 0 };
       for (const part of parts) {
         await h.giveBack(sold.document.id, [{ itemId: sold.items[0]!, quantity: part }]);
-        const document = translateDz23ToOpenNotasV2(lastSent(h), 'nfe') as Json;
+        const document = translateDz23ToOpenNotasV2(framed(lastSent(h)) as never, 'nfe') as Json;
         expect(() => mapped(document)).not.toThrow();
         for (const key of Object.keys(sums) as Array<keyof typeof sums>) sums[key] += total(document)[key] ?? 0;
       }

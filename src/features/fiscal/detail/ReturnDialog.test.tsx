@@ -77,6 +77,21 @@ describe("ReturnDialog — devolução (F4-E4)", () => {
     expect(posts("/returns")).toHaveLength(0);
   });
 
+  it("R27: a última devolução que não soma o pago mostra a diferença antes de confirmar; centavo de arredondamento e imposto que mudou têm textos próprios", async () => {
+    const user = userEvent.setup();
+    returns.closing = { paidCents: 10_001, returnedCents: 10_000, rounding: true };
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Devolver itens da nota" });
+    await user.click(await within(dialog).findByRole("button", { name: "Devolver tudo o que está disponível" }));
+    const notice = await within(dialog).findByRole("note", { name: "Diferença para o que o cliente pagou" });
+    expect(notice).toHaveTextContent(/O cliente pagou R\$\s*100,01.*somam R\$\s*100,00.*R\$\s*0,01 a menos.*arredondamento/u);
+    expect(within(dialog).getByRole("button", { name: "Confirmar devolução" })).toBeEnabled();
+
+    returns.closing = { paidCents: 10_000, returnedCents: 10_650, rounding: false };
+    await user.clear(within(dialog).getByLabelText("Quantidade a devolver de Cadeira SINTETICA"));
+    await waitFor(() => expect(within(dialog).getByRole("note", { name: "Diferença para o que o cliente pagou" })).toHaveTextContent(/R\$\s*6,50 a mais.*imposto.*contador/u));
+  });
+
   it("quantidade fora do formato fica no campo, sem pedir prévia", async () => {
     const user = userEvent.setup();
     renderDialog();

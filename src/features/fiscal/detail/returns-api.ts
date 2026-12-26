@@ -62,6 +62,8 @@ interface PreviewBase {
 export interface ReturnPreview extends PreviewBase {
   items: Array<{ itemId: string; description: string; invoicedQuantity: string; alreadyReturned: string; available: string; quantity: string;
     unitCents: number; grossCents: number }>;
+  /** A nota volta inteira, mas as devoluções não somam o que o cliente pagou. `rounding`: só centavos de arredondamento. */
+  closing?: { paidCents: number; returnedCents: number; rounding: boolean };
 }
 
 export interface ComplementaryPreview extends PreviewBase {

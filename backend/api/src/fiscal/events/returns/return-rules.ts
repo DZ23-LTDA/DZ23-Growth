@@ -12,6 +12,7 @@
  */
 
 import { divideRoundHalfEven } from '../../../../../shared/src/rounding.js';
+import { OTHER_ON_TOP_TAXES } from '../../price-composition/composition.types.js';
 import { mirroredComplementPart, mirroredReturnPart, mirroredTaxesPart } from './return-mirror.js';
 import { FiscalReturnError } from './return.types.js';
 
@@ -161,8 +162,11 @@ export function buildReturnDraft(original: ReturnOriginal, lines: readonly Retur
       insuranceCents: share(composed.insuranceCents, (amounts) => amounts.header.insuranceCents), otherCents: share(composed.otherCents, (amounts) => amounts.header.otherCents), adjusted: [] as [] };
     const taxes = source && mirroredTaxesPart(original.accessKey, source, units,
       returned.flatMap((entry) => (entry.mirroredTaxes ? [{ units: entry.units, taxes: entry.mirroredTaxes }] : [])));
-    const st = item.onTop?.icms_st;
-    return { ...draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes), originalGrossCents: gross, ...(item.discountCents > 0 ? { originalDiscountCents: item.discountCents } : {}), ...(parts ? { composedPrice: parts } : {}), ...(st === undefined ? {} : { originalOnTop: { icms_st: share(st, (amounts) => amounts.onTop.icms_st ?? 0) } }) };
+    const onTop = item.onTop && Object.fromEntries(OTHER_ON_TOP_TAXES.flatMap((kind) => {
+      const total = item.onTop?.[kind];
+      return total === undefined ? [] : [[kind, share(total, (amounts) => amounts.onTop[kind] ?? 0)]];
+    }));
+    return { ...draftItem(item, formatUnits(requested), item.unitCents, discount, mirrored, taxes), originalGrossCents: gross, ...(item.discountCents > 0 ? { originalDiscountCents: item.discountCents } : {}), ...(parts ? { composedPrice: parts } : {}), ...(onTop ? { originalOnTop: onTop } : {}) };
   });
   const net = items.reduce((sum, item) => sum + item.originalGrossCents - item.discountCents, 0);
   const known = prior.every((line) => line.taken);
