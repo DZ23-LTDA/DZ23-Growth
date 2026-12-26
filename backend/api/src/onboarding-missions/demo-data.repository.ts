@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { isBusinessBranch } from '../../../shared/src/business-branch.js';
+import { companyTimeZoneSql } from '../companies/business-time-zone.js';
 import { crmIdempotentId } from '../crm/crm.service.js';
 import { CRM_DEFAULT_PIPELINE_NAME, CRM_DEFAULT_STAGES } from '../crm/crm.types.js';
 import { DEMO_WORKSPACE_RESOURCES } from './demo-fixtures.js';
@@ -405,7 +406,7 @@ class DemoWriter {
       INSERT INTO public.sales_documents (id, tenant_id, company_id, kind, number, status, party_id, issue_date, valid_until,
         items_total, total, notes, origin, owner_id, is_demo, created_by, updated_by)
       VALUES (${id}::uuid, ${tenantId}, ${companyId}, 'orcamento', ${number}, ${status}, ${partyId}::uuid,
-        (now() AT TIME ZONE 'America/Sao_Paulo')::date, (now() AT TIME ZONE 'America/Sao_Paulo')::date + ${validDays}::int,
+        (now() AT TIME ZONE ${companyTimeZoneSql({ tenantId, companyId })})::date, (now() AT TIME ZONE ${companyTimeZoneSql({ tenantId, companyId })})::date + ${validDays}::int,
         ${centsToNumeric(totalCents)}::numeric, ${centsToNumeric(totalCents)}::numeric, ${text(data.notes)}, 'manual', ${actorId}, true, ${actorId}, ${actorId})
     `);
     for (const [index, line] of lines.entries()) {

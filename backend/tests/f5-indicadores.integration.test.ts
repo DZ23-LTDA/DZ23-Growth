@@ -10,6 +10,7 @@ import { InventoryAnalyticsService, PostgresInventoryAnalyticsRepository, postgr
 import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, databaseErrorCode, findDivergences } from '../api/src/inventory/ledger/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { legacyProductAggregates } from './helpers/f6-fix-perf-estoque-legado.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { AnalyticsContext } from '../api/src/inventory/analytics/index.js';
@@ -308,6 +309,37 @@ describeWithDatabase('F5-B7: indicadores de estoque (Postgres real)', () => {
       value: expect.objectContaining({ cogsCents: 12_347, openingValueCents: 0, closingValueCents: 0, turns: null }) });
   });
 
+  it('F6-FIX-PERF: a soma por produto numa leitura só dá os mesmos números da busca produto a produto', async () => {
+    // Consumo de produção estornado por ajuste (R-F5-17): anula o consumo, então a soma do período continua a mesma para os outros testes.
+    const undone = await createCatalogProduct(admin, A, { name: 'Consumo estornado' });
+    await receipt('durante', undone, 9_000, 1_800);
+    const origin = { kind: 'producao', id: randomUUID(), lineId: 'c1' };
+    const [consumed] = await post('durante', [{ kind: 'production_consume', productId: undone, locationId: main, lotId: null, qtyMilli: 4_000, origin }]);
+    await post('durante', [{ kind: 'adjustment', productId: undone, locationId: main, lotId: null, qtyMilli: 4_000, reversesMovementId: consumed!.id, origin }]);
+    await datePhase('durante');
+    const repository = new PostgresInventoryAnalyticsRepository();
+    // Cheio, cada fase, limites exatos no instante de um movimento (início entra, fim não entra), vazio e tudo depois do período.
+    const periods = [
+      ['2026-12-01T03:00:00.000Z', '2026-12-11T03:00:00.000Z'], ['2026-11-01T03:00:00.000Z', '2026-12-01T03:00:00.000Z'], ['2020-01-01T03:00:00.000Z', '2027-01-01T03:00:00.000Z'],
+      [INSTANTS.durante, INSTANTS.depois], [INSTANTS.antes, INSTANTS.durante], ['2026-12-16T03:00:00.000Z', '2026-12-17T03:00:00.000Z'], ['2020-01-01T03:00:00.000Z', '2020-02-01T03:00:00.000Z'],
+    ] as const;
+    const places = [[main, store, hidden], [main], [store], [hidden], [randomUUID()], []];
+    const seen = new Set<string>();
+    let rows = 0;
+    for (const scope of [A, B]) {
+      await postgresInventoryAnalyticsBackend(database).readTransaction(scope, async (tx) => {
+        for (const [fromInstant, toInstantExclusive] of periods) for (const locationIds of places) for (const productId of [undefined, P.p1, P.p7, undone, randomUUID()]) for (const limit of [3, 10_001]) {
+          const query = { locationIds, fromInstant, toInstantExclusive, today: '2026-12-18', limit, ...(productId === undefined ? {} : { productId }) };
+          const before = await legacyProductAggregates(tx, scope, query);
+          expect(await repository.productAggregates(tx, scope, query), JSON.stringify(query)).toEqual(before);
+          seen.add(JSON.stringify(before));
+          rows += before.length;
+        }
+      });
+    }
+    expect(seen.size).toBeGreaterThan(30);
+    expect(rows).toBeGreaterThan(200);
+  }, 60_000);
   it('com volume no razão, a consulta REAL dos indicadores usa índice por produto (nenhuma varredura sequencial do razão)', async () => {
     // 20.000 movimentos legados (sem depósito, quantidade zero: fora dos indicadores e da conferência) de um produto sem
     // movimento no período, espalhados por 2025, e estatística atualizada: o planejador escolhe com volume, não com 30 linhas.

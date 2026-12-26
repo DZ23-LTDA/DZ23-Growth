@@ -24,6 +24,8 @@ export type ManifestKind = (typeof MANIFEST_KINDS)[number];
 export interface ReceivedNote {
   id: string;
   establishmentId: string;
+  /** Fuso do estabelecimento da nota (FIX-F6-FINAL): a hora dela é a de lá. */
+  timeZone?: string | null;
   providerId: string;
   environment: FiscalEnvironment;
   model: ReceivedModel;

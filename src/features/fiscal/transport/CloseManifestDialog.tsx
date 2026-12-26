@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { FUSO_PADRAO } from "@/lib/date-br";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { Input } from "@/components/ui/input";
@@ -32,8 +33,9 @@ export interface CloseManifestDialogProps {
 export function CloseManifestDialog({ open, onOpenChange, document, manifest }: CloseManifestDialogProps) {
   const [uf, setUf] = useState(manifest?.endUf ?? "");
   const [city, setCity] = useState(manifest?.unloading.at(-1)?.cityIbge ?? "");
-  // FUSO-TELAS: a data do encerramento nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa escolher a dela.
-  const closedField = useBusinessDayField();
+  // FUSO-3: a data do encerramento é a de BRASÍLIA (dtEnc do leiaute): o servidor recusa dia futuro contando por Brasília, então a
+  // empresa em Noronha, já no dia seguinte, não pode receber o dia dela como sugestão. Acompanha a virada até a pessoa escolher.
+  const closedField = useBusinessDayField({ timeZone: FUSO_PADRAO });
   const closedOn = closedField.value;
   const [errors, setErrors] = useState<{ uf?: string; city?: string; closedOn?: string }>({});
   const close = useCloseMdfe(document.id);

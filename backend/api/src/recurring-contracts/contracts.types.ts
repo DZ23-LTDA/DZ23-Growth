@@ -17,6 +17,9 @@ import type { PaymentMethod } from '../../../shared/src/sales.js';
 export { BILLING_FREQUENCIES } from '../../../shared/src/recurrence.js';
 export type { BillingFrequency, ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
 
+/** Quem age nas gravações do gerador (trilha: `actorKind: system`). */
+export const RECURRING_BILLING_ACTOR = 'system:contratos';
+
 export const CONTRACT_STATUSES = ['rascunho', 'ativo', 'suspenso', 'encerrado'] as const;
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
 
@@ -123,6 +126,8 @@ export interface RecurringContract {
   legacySource?: string;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-D: versão da linha (`updated_at` em microssegundos; `updatedAt` só tem milissegundos). Só se compara por igualdade. */
+  version: string;
   createdBy: string;
   updatedBy: string;
 }
@@ -177,6 +182,8 @@ export interface ContractAdjustmentRecord {
   note?: string;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-D: versão da linha do reajuste (editar o percentual não muda a versão do contrato). */
+  version: string;
 }
 
 export type ContractAdjustmentInput = Pick<ContractAdjustmentRecord, 'contractId' | 'competence' | 'mode' | 'beforeCents'>

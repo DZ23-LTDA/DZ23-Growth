@@ -41,10 +41,12 @@ export const CONVERTER: FunctionCard = {
   // Um orçamento por vez, embora `installments` seja lista.
   countItems: () => 1, resultItems: () => 1, maxItems: 1, records: venda,
   fields: {
-    to: texto('Transformar em'), idempotencyKey: SERVIDOR, issueDate: data('Data da venda'), overrideCreditLimit: simNao('Passar do limite de crédito'),
+    to: texto('Transformar em'), idempotencyKey: SERVIDOR, version: SERVIDOR, issueDate: data('Data da venda'), overrideCreditLimit: simNao('Passar do limite de crédito'),
     'installments[].number': quantidade('Número da parcela', { outsideAmount: 'é a ordem da parcela' }), 'installments[].dueDate': data('Vencimento da parcela'),
     'installments[].amountCents': centavos('Valor da parcela', { outsideAmount: 'as parcelas dividem o total da venda, e a rota confere a soma' }), 'installments[].method': texto('Forma de pagamento da parcela'),
   },
+  // A versão lida na prévia vai junto (PEND-179): se o orçamento mudar até a execução, a rota recusa em vez de converter outro valor.
+  fromBefore: (_input, before: Json) => ({ version: before.version }),
   amountCents: (_input, before: Json) => before.totals.totalCents,
   describe: (_input, before: Json) => ({ summary: `Transformar o orçamento ${before.number} em venda de ${reais(before.totals.totalCents)}.`, amountCents: before.totals.totalCents, effects: ['A venda entra em Vendas e as parcelas em Contas a receber.'], reversible: true, undoNote: 'Cancele a venda.' }),
   outcome: { route: 'GET /api/sales/documents/:id', judge: (document: Json) => (document.status === 'convertido' ? 'aconteceu' : 'nao_aconteceu') },

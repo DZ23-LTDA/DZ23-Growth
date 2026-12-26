@@ -128,7 +128,7 @@ describe("erros do servidor", () => {
 describe("quem vê o quê: o servidor diz em `capabilities` (JUNCAO-W6)", () => {
   const LISTA = { create: true, saveView: false };
   it.each([["relatórios", listDefinitions, definitionView()], ["visões", listViews, savedView()]] as const)("%s: item e lista trazem o que a pessoa pode, sem a tela refazer a regra", async (_nome, list, item) => {
-    const capabilities = { edit: false, archive: true, share: false };
+    const capabilities = { open: false, edit: false, archive: true, share: false };
     http.get.mockResolvedValueOnce(ok({ items: [{ ...item, capabilities }], capabilities: LISTA }));
     expect(await list()).toMatchObject({ items: [{ capabilities }], capabilities: LISTA });
   });
@@ -138,8 +138,9 @@ describe("quem vê o quê: o servidor diz em `capabilities` (JUNCAO-W6)", () => 
       { items: [item] },
       { items: [item], capabilities: { create: "sim", saveView: true } },
       { items: [{ ...item, capabilities: undefined }], capabilities: LISTA },
-      { items: [{ ...item, capabilities: { edit: true, archive: true } }], capabilities: LISTA },
-      { items: [{ ...item, capabilities: { edit: 1, archive: true, share: true } }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { open: true, edit: true, archive: true } }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { edit: true, archive: true, share: true } }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { open: true, edit: 1, archive: true, share: true } }], capabilities: LISTA },
     ]) {
       http.get.mockResolvedValueOnce(ok(body));
       await expect(list()).rejects.toMatchObject({ code: "parse" });

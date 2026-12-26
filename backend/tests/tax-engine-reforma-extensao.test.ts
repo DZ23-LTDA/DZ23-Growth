@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { taxOf } from '../shared/src/fiscal-math.js';
 import { createReformItemTaxes } from '../api/src/fiscal/tax-engine/reform-extension.js';
-import { todayInBrazil } from '../api/src/sales/sales.service.js';
+import { businessToday } from '../shared/src/business-date.js';
 import { KNOWN_AT, loadRules, officialTableEntry, ruleById, SCOPE_SINTETICO, syncResolver } from './helpers/reforma-fixtures.js';
 
 import type { FiscalCodeLookup, ItemTaxContext, ItemTaxLine } from '../api/src/fiscal/tax-engine/calculation.types.js';
@@ -93,10 +93,10 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
   });
 
   it('FIX-O13 (item 8): virada do ano no fuso do estabelecimento (São Paulo) — 23h30 de 31/12/2026 usa a regra de 2026; 00h30 de 01/01/2027, a de 2027', async () => {
-    // A data do fato da nota da venda é a data da VENDA (sale.issueDate), gravada pelo dia de São Paulo (`todayInBrazil`, o
+    // A data do fato da nota da venda é a data da VENDA (sale.issueDate), gravada pelo dia de São Paulo (`businessToday`, o
     // mesmo do PDV). 23h30 de 31/12/2026 em Brasília = 2027-01-01T02:30Z; 00h30 de 01/01/2027 = 2027-01-01T03:30Z.
-    const beforeMidnight = todayInBrazil(new Date('2027-01-01T02:30:00.000Z'));
-    const afterMidnight = todayInBrazil(new Date('2027-01-01T03:30:00.000Z'));
+    const beforeMidnight = businessToday(new Date('2027-01-01T02:30:00.000Z'));
+    const afterMidnight = businessToday(new Date('2027-01-01T03:30:00.000Z'));
     expect([beforeMidnight, afterMidnight]).toEqual(['2026-12-31', '2027-01-01']);
     const extension = createReformItemTaxes({ selectiveTaxTrigger: () => false });
     const in2026 = await extension(context({ factDate: beforeMidnight }), { resolve, codes });

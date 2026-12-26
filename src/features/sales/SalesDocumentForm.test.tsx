@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   setQuoteStatus: vi.fn(),
   createContract: vi.fn(),
   activateContract: vi.fn(),
+  getContract: vi.fn(),
   access: { current: null as unknown as UseAccessResult },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
@@ -43,6 +44,7 @@ vi.mock("./api", async (original) => ({
   setQuoteStatus: mocks.setQuoteStatus,
   createContract: mocks.createContract,
   activateContract: mocks.activateContract,
+  getContract: mocks.getContract,
 }));
 vi.mock("@/features/access/useAccess", () => ({ useAccess: () => mocks.access.current }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
@@ -55,7 +57,7 @@ function savedDocument(overrides: Record<string, unknown> = {}) {
     id: "doc-1", kind: "venda", number: 7, status: "confirmada", partyId: CLIENTE.id, issueDate: "2026-12-02", items: [],
     discount: { type: "valor", value: 0 }, freightCents: 0, otherCostsCents: 0,
     totals: { itemsCents: 0, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 0 }, installments: [],
-    origin: "manual", ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...overrides,
+    origin: "manual", ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...overrides,
   };
 }
 
@@ -242,7 +244,7 @@ describe("SalesDocumentForm (F2-G3)", () => {
   });
 
   it("venda recorrente cria o contrato com fim N vezes, mostra a prévia e ativa", async () => {
-    mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho" });
+    mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v1" });
     mocks.activateContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo" });
     const onDone = vi.fn();
     const user = userEvent.setup();
@@ -258,12 +260,51 @@ describe("SalesDocumentForm (F2-G3)", () => {
     expect(within(previa).getAllByRole("listitem")).toHaveLength(3);
     expect(previa).toHaveTextContent("10/01/2027");
     await user.click(within(form).getByRole("button", { name: "Salvar" }));
-    await waitFor(() => expect(mocks.activateContract).toHaveBeenCalledWith("contrato-1"));
+    await waitFor(() => expect(mocks.activateContract).toHaveBeenCalledWith("contrato-1", "v1"));
     const [body, key] = mocks.createContract.mock.calls[0]!;
     expect(key).toMatch(/^contrato_/u);
     expect(body).toMatchObject({ partyId: "cliente-1", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2027-01-01", end: { mode: "n_vezes", count: 3 } } });
     expect(mocks.createSalesDocument).not.toHaveBeenCalled();
     await waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  describe("contrato que mudou entre criar e ativar (FIX-REV-D)", () => {
+    const CHANGED = () => new ApiError({ code: "conflict", httpStatus: 409, message: "Este contrato mudou depois que você abriu a tela.", details: { serverCode: "CONTRACT_CHANGED" } });
+    async function preencherRecorrente(user: UserEvent, onDone: () => void) {
+      mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v1" });
+      mocks.activateContract.mockRejectedValueOnce(CHANGED());
+      renderSales(<SalesDocumentForm initialKind="recorrente" onDone={onDone} />);
+      const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+      await escolherCliente(user, form);
+      await adicionarArroz(user, form, "1");
+      await preencher(user, within(form).getByLabelText("Dia do vencimento"), "10");
+      fireEvent.change(within(form).getByLabelText("Início"), { target: { value: "2027-01-01" } });
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      return form;
+    }
+
+    it("não ativa às cegas: mostra o valor atual e só ativa no segundo Salvar, com a versão nova", async () => {
+      mocks.getContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho", version: "v2", amountCents: 7700 });
+      mocks.activateContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo", version: "v3" });
+      const onDone = vi.fn();
+      const user = userEvent.setup();
+      const form = await preencherRecorrente(user, onDone);
+      expect(await within(form).findByRole("alert")).toHaveTextContent(/cada cobrança vale R\$\s77,00/u);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(mocks.activateContract).toHaveBeenCalledTimes(1);
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(mocks.activateContract).toHaveBeenLastCalledWith("contrato-1", "v2");
+      expect(mocks.createContract).toHaveBeenCalledTimes(1);
+    });
+
+    it("se já está ativo, conclui sem erro e sem ativar de novo", async () => {
+      mocks.getContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo", version: "v2", amountCents: 7700 });
+      const onDone = vi.fn();
+      await preencherRecorrente(userEvent.setup(), onDone);
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(mocks.activateContract).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("orçamento 'Salvar e enviar' grava e marca como enviado", async () => {
@@ -276,7 +317,7 @@ describe("SalesDocumentForm (F2-G3)", () => {
     await escolherCliente(user, form);
     await adicionarArroz(user, form, "1");
     await user.click(within(form).getByRole("button", { name: "Salvar e enviar" }));
-    await waitFor(() => expect(mocks.setQuoteStatus).toHaveBeenCalledWith("doc-1", "enviado"));
+    await waitFor(() => expect(mocks.setQuoteStatus).toHaveBeenCalledWith("doc-1", "enviado", "v1"));
     expect(mocks.createSalesDocument.mock.calls[0]![0]).toMatchObject({ kind: "orcamento", validUntil: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) });
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ status: "enviado" }), { andNew: false, send: true }));
   });

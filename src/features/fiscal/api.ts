@@ -38,6 +38,8 @@ export interface FiscalRejection {
 export interface FiscalDocument {
   id: string;
   establishmentId: string;
+  /** Fuso do estabelecimento da nota (FIX-F6-FINAL): a hora dela é a de lá. */
+  timeZone?: string | null;
   providerId: string;
   environment: FiscalEnvironment;
   type: FiscalDocumentModel;
@@ -161,6 +163,8 @@ export interface FiscalEstablishment {
   name: string;
   isHeadOffice: boolean;
   active: boolean;
+  /** Fuso IANA do estabelecimento: o dia e a hora dos documentos dele. */
+  timeZone?: string | null;
   /** O que falta no cadastro para emitir por este estabelecimento (vazio = completo). */
   missingFiscalData: string[];
 }

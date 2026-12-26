@@ -236,7 +236,7 @@ describe('F6-C3: relatório de contratos recorrentes', () => {
     expect(result.reconciliation).toEqual([{
       label: 'Faturado dos contratos × títulos a receber de origem contrato',
       reportCents: 33000, sourceCents: 33000, differenceCents: 0,
-      source: 'Títulos a receber (fin_documents) de origem contrato, não cancelados, ligados às cobranças da competência',
+      source: 'Títulos a receber de origem contrato, não cancelados, ligados às cobranças da competência',
     }]);
   });
 

@@ -1,17 +1,21 @@
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
 import { buildReportScope, postgresCompanyTimeZone } from '../reports/engine/index.js';
+import { postgresReportExportBackend } from '../reports/export/export.repository.js';
+import { postgresRequesterAccess } from '../reports/export/requester-access.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 import { ReportScheduleService, assertReportsAuthorize, postgresReportScheduleBackend } from '../reports/schedules/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { DATASET_WORKSPACE_MODULE } from './reports-builder.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
-import type { AnyLibraryReport, ReportScopeDependencies } from '../reports/engine/index.js';
-import type { DefinitionExportResolver, ExportContext } from '../reports/export/export.service.js';
-import type { ReportScheduleBackend } from '../reports/schedules/index.js';
+import type { AnyLibraryReport, ReportScope, ReportScopeDependencies } from '../reports/engine/index.js';
+import type { DefinitionExportResolver, RequesterAccessResolver } from '../reports/export/export.service.js';
+import type { ReportScheduleBackend, ScheduleContext } from '../reports/schedules/index.js';
 
 /**
  * F6-E1 (REQ-F6-018, REQ-F6-019, REQ-F6-022, REQ-F6-030; ADR-0009 §2.9): envios agendados de relatórios.
@@ -37,6 +41,8 @@ export type ReportsSchedulesPluginDependencies = {
   backend?: ReportScheduleBackend<unknown>;
   /** Relatório personalizado como fonte (o resolvedor da D1). Sem ele → 404. */
   definitions?: DefinitionExportResolver;
+  /** O acesso atual de cada destinatário, para a prévia da autorização. Padrão: Postgres; com agendamentos de teste, a prévia não confere. */
+  requesterAccess?: RequesterAccessResolver;
   now?: () => Date;
   timeZoneOf?: ReportScopeDependencies['timeZoneOf'];
   moduleEnabled?: (scope: { tenantId: string; companyId: string }, moduleId: string) => Promise<boolean>;
@@ -101,6 +107,17 @@ function sessionOf(request: FastifyRequest, permission: Permission): void {
   requirePermission(request, permission, { ...scope, scope: 'company' });
 }
 
+/** O papel da pessoa grava nesta empresa? A MESMA pergunta das rotas de escrita, sem recusar o pedido (só para `capabilities`). */
+function canWrite(request: FastifyRequest): boolean {
+  try {
+    sessionOf(request, 'workspace:data:write');
+    return true;
+  } catch (error) {
+    if ((error as { statusCode?: unknown })?.statusCode === 403) return false;
+    throw error;
+  }
+}
+
 const reportsFirst = (action: AccessAction, permission: Permission) => async (request: FastifyRequest): Promise<void> => {
   sessionOf(request, permission);
   await requireAccess(request, { resource: 'reports', action });
@@ -141,12 +158,21 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
       throw error;
     }
   });
+  const requesterAccess = dependencies.requesterAccess ?? (dependencies.backend ? undefined : postgresRequesterAccess(postgresReportExportBackend(app.database), app.access));
+  /** O relatório personalizado também é fonte: basta um conjunto do construtor com acesso e módulo ligado para a pessoa ter o que agendar. */
+  const hasDataset = async (scope: ReportScope): Promise<boolean> => {
+    for (const dataset of REPORT_DATASETS) {
+      const moduleId = DATASET_WORKSPACE_MODULE[dataset.module];
+      if (moduleId !== undefined && dataset.access(scope.actorId, scope.access).allowed && await moduleEnabled(scope, moduleId)) return true;
+    }
+    return false;
+  };
   const service = new ReportScheduleService<unknown>({
     backend: dependencies.backend ?? postgresReportScheduleBackend(app.database), reports: dependencies.reports ?? REPORTS_LIBRARY, clock: now, moduleEnabled,
-    ...(dependencies.definitions ? { definitions: dependencies.definitions } : {}),
+    ...(dependencies.definitions ? { definitions: dependencies.definitions, hasDataset } : {}), ...(requesterAccess ? { requesterAccess } : {}),
   });
   const sink = auditSinkOf(app);
-  const contextOf = async (request: FastifyRequest): Promise<ExportContext> => ({ scope: await buildReportScope(request, { now, timeZoneOf }), audit: { sink, request } });
+  const contextOf = async (request: FastifyRequest): Promise<ScheduleContext> => ({ scope: await buildReportScope(request, { now, timeZoneOf }), audit: { sink, request }, canWrite: canWrite(request) });
 
   app.post('/api/reports/schedules', {
     schema: schema('Cria um envio agendado', `${BODY} Nasce aguardando autorização; nada é enviado antes dela. Mesma chave e corpo → 200 replayed.`, { ...write, 201: ok('{ schedule, replayed: false }') }, false),
@@ -157,7 +183,7 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
   });
 
   app.get('/api/reports/schedules', {
-    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo).', read, false),
+    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora. createBlocked "sem_fonte" = criaria, mas não tem nenhum relatório nem conjunto de dados ao alcance.', read, false),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => successResponse(await service.list(await contextOf(request)), request.id));
 
@@ -178,7 +204,7 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
   }, async (request) => successResponse(await service.close(await contextOf(request), idOf(request)), request.id));
 
   app.post('/api/reports/schedules/:id/authorization/preview', {
-    schema: schema('Prévia da autorização', 'Só dono e administrador. Devolve { previewHash, resumo: fonte, filtros, formato, frequência, próximas 3 ocorrências e destinatários }.', write),
+    schema: schema('Prévia da autorização', 'Só dono e administrador. Devolve { previewHash, resumo: fonte, filtros, formato, frequência, próximas 3 ocorrências, destinatários (semAcesso: com o acesso de agora não receberia) e semAcesso { quantidade, mensagem } | null }. O aviso não impede autorizar.', write),
     preValidation: authorizeFirst,
   }, async (request) => successResponse(await service.authorizationPreview(await contextOf(request), idOf(request)), request.id));
 

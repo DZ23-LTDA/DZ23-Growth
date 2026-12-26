@@ -106,6 +106,13 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     expect(accessDecision("vendedor", "/api/integrations/google/calendar/events")).toBeNull();
   });
 
+  it("Relatórios: nega quem não vê o recurso e deixa passar quem vê, inclusive o Financeiro com centro de custo (F6-J1)", () => {
+    for (const path of ["/api/reports/library", "/api/reports/library/vendas", "/api/reports/exports", "/api/reports/schedules"]) {
+      for (const persona of ["vendedor", "operador_caixa", "tecnico", "estoquista"] as const) expect(accessDecision(persona, path), `${persona} ${path}`).toEqual({ kind: "deny" });
+      for (const persona of ["financeiro", "financeiro_centro_custo", "contador", "somente_leitura"] as const) expect(accessDecision(persona, path), `${persona} ${path}`).toBeNull();
+    }
+  });
+
   it("deixa passar quem tem a ação e não nega o que o servidor filtra (F1-FIX14)", () => {
     expect(accessDecision("dono", "/api/automation/rules")).toBeNull();
     for (const path of ["/api/operational-intelligence/timeline", "/api/operational-intelligence/next-best-actions"]) {

@@ -92,6 +92,21 @@ function buildSession(normalized: NormalizedAuthSession): Session {
   };
 }
 
+/**
+ * A resposta do login só traz os ids das empresas. Nome da empresa e perfil de acesso vêm do `/me`; sem
+ * ele a pessoa entrava com "Empresa não identificada" e o menu vazio até recarregar a página. Se o `/me`
+ * falhar, entra com o que o login trouxe: nada de acesso é inventado e a tela oferece tentar de novo.
+ */
+async function completeLoginSession(payload: AuthResponseData, email?: string): Promise<NormalizedAuthSession> {
+  const login = normalizeAuthSession(payload, email);
+  if (login.access || !login.accessToken) return login;
+  try {
+    const me = normalizeAuthSession(await AuthApiClient.me(login.accessToken), login.user.email);
+    return { ...me, accessToken: login.accessToken, sessionId: login.sessionId ?? me.sessionId, expiresAt: login.expiresAt ?? me.expiresAt };
+  } catch {
+    return login;
+  }
+}
 function persistNormalizedSession(normalized: NormalizedAuthSession): void {
   useAuthStore.getState().setSession({
     accessToken: normalized.accessToken,
@@ -314,7 +329,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
 
-      const normalized = normalizeAuthSession(authPayload, email);
+      const normalized = await completeLoginSession(authPayload, email);
+      if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       persistNormalizedSession(normalized);
       setUser(normalized.user);
       setSession(buildSession(normalized));
@@ -332,7 +348,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       assertApiModeConfigured();
       const authPayload = await PasskeyApiClient.login(email);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
-      const normalized = normalizeAuthSession(authPayload, email);
+      const normalized = await completeLoginSession(authPayload, email);
+      if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       persistNormalizedSession(normalized);
       setUser(normalized.user);
       setSession(buildSession(normalized));
@@ -349,7 +366,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       assertApiModeConfigured();
       const authPayload = await AuthApiClient.loginWithGoogle(credential);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
-      const normalized = normalizeAuthSession(authPayload);
+      const normalized = await completeLoginSession(authPayload);
+      if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       persistNormalizedSession(normalized);
       setUser(normalized.user);
       setSession(buildSession(normalized));
@@ -367,7 +385,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       assertApiModeConfigured();
       const authPayload = await TotpApiClient.login(challengeId, code);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
-      const normalized = normalizeAuthSession(authPayload);
+      const normalized = await completeLoginSession(authPayload);
+      if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       persistNormalizedSession(normalized);
       setUser(normalized.user);
       setSession(buildSession(normalized));

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { isForbidden } from "@/components/ds/useScreenState";
@@ -27,6 +28,7 @@ const PARAMS = { status: "ativa", page: 1, pageSize: PAGE_SIZE } as const;
  * painel já passou por essa barreira na tela). Transferência com conta fora do escopo do perfil nem aparece.
  */
 export function TransfersPanel({ open, onOpenChange, accounts }: TransfersPanelProps) {
+  const companyZone = useCompanyZone();
   const query = useTransfers(PARAMS, open);
   const reverse = useReverseTransfer();
   const [target, setTarget] = useState<TransferRow | null>(null);
@@ -57,7 +59,7 @@ export function TransfersPanel({ open, onOpenChange, accounts }: TransfersPanelP
                 <span className="shrink-0 font-semibold tabular-nums">{formatCents(row.amountCents)}</span>
               </div>
               <p className="break-words text-muted-foreground">
-                {`${nameOf(row.fromAccountId)} → ${nameOf(row.toAccountId)} · ${formatDateBR(row.on)}${row.byName ? ` · por ${row.byName}` : ""}`}
+                {`${nameOf(row.fromAccountId)} → ${nameOf(row.toAccountId)} · ${formatDateBR(row.on, companyZone)}${row.byName ? ` · por ${row.byName}` : ""}`}
               </p>
               <Button type="button" variant="outline" size="sm" aria-label={`Desfazer: ${row.description}`} onClick={() => { setProblem(null); setTarget(row); }}>
                 Desfazer
@@ -83,7 +85,7 @@ export function TransfersPanel({ open, onOpenChange, accounts }: TransfersPanelP
         title="Desfazer esta transferência?"
         description={
           <span>
-            {target ? `${formatCents(target.amountCents)} de ${nameOf(target.fromAccountId)} para ${nameOf(target.toAccountId)}, em ${formatDateBR(target.on)}. ` : ""}
+            {target ? `${formatCents(target.amountCents)} de ${nameOf(target.fromAccountId)} para ${nameOf(target.toAccountId)}, em ${formatDateBR(target.on, companyZone)}. ` : ""}
             O dinheiro volta para a conta de origem e a transferência sai da lista. O motivo fica registrado.
           </span>
         }

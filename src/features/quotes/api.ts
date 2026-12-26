@@ -2,9 +2,9 @@
  * F2-G9 — dados do PDF interno do orçamento, pelo cliente HTTP do app (sessão da empresa ativa):
  *
  *   GET /api/sales/documents/:id          (C4; o servidor confere "só os seus" e devolve 404 a quem não vê)
- *   GET /api/parties/:id                  (B3; nome do cliente — sem permissão: "Cliente")
+ *   GET /api/parties/:id                  (B3; nome do cliente — quem não vê clientes não pede: "Cliente")
  *   GET /api/companies/:id/settings       (cabeçalho da empresa — sem permissão: nome da sessão)
- *   GET /api/sales/settings               (C3; rodapé do orçamento — sem permissão: sem rodapé)
+ *   GET /api/sales/rules                  (R-F6-73; rodapé do orçamento — aberta a quem vê vendas)
  *
  * Só a leitura do documento é obrigatória; as outras completam o cabeçalho e caem para o padrão em
  * qualquer erro, para que o PDF saia mesmo com perfil restrito (o servidor já filtrou o documento).
@@ -33,6 +33,8 @@ export interface QuotePdfSession {
   /** Nome da empresa na sessão (quando as configurações não podem ser lidas). */
   companyName: string;
   logoUrl?: string;
+  /** O perfil vê clientes (ou fornecedores)? Sem isso o nome não é pedido: o servidor recusaria. */
+  canSeeParty: boolean;
 }
 
 const LOGO_MAX_BYTES = 2_000_000;
@@ -55,14 +57,14 @@ async function loadLogo(url: string | undefined): Promise<QuotePdfCompany["logo"
 
 export async function loadQuotePdfData(documentId: string, session: QuotePdfSession): Promise<{ document: QuotePdfDocument; company: QuotePdfCompany }> {
   const doc = unwrap<SalesDocument>(await api.get(`/api/sales/documents/${encodeURIComponent(documentId)}`));
-  const [party, settings, salesSettings, logo] = await Promise.all([
-    optional(async () => unwrap<{ name?: string }>(await api.get(`/api/parties/${encodeURIComponent(doc.partyId)}`))),
+  const [party, settings, salesRules, logo] = await Promise.all([
+    session.canSeeParty ? optional(async () => unwrap<{ name?: string }>(await api.get(`/api/parties/${encodeURIComponent(doc.partyId)}`))) : undefined,
     optional(() => CompanySettingsApiClient.get(session.companyId)),
-    optional(async () => unwrap<{ settings?: { quoteFooter?: string } }>(await api.get("/api/sales/settings"))),
+    optional(async () => unwrap<{ rules?: { quoteFooter?: string } }>(await api.get("/api/sales/rules"))),
     loadLogo(session.logoUrl),
   ]);
   const name = settings?.tradeName?.trim() || settings?.legalName?.trim() || session.companyName.trim() || "Empresa";
-  const footer = salesSettings?.settings?.quoteFooter?.trim();
+  const footer = salesRules?.rules?.quoteFooter?.trim();
   const company: QuotePdfCompany = {
     name,
     ...(settings?.cnpj ? { document: settings.cnpj } : {}),

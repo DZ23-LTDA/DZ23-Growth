@@ -41,10 +41,10 @@ const card = (name: string) => screen.getByRole("group", { name });
 describe("OperationalSummary — os números do servidor (rota operational-summary)", () => {
   it("financeiro: 'Recebido' (e não 'Receita (pago)'), em aberto e vencido iguais aos do Início, em reais formatados", async () => {
     renderWithProviders(<OperationalSummary />);
-    await screen.findByRole("group", { name: "Recebido" });
-    expect(card("Recebido")).toHaveTextContent("R$ 300,00");
-    expect(card("A receber em aberto")).toHaveTextContent("R$ 700,00");
-    expect(card("Vencido")).toHaveTextContent("R$ 150,00");
+    await screen.findByRole("group", { name: "Recebido no período" });
+    expect(card("Recebido no período")).toHaveTextContent("R$ 300,00");
+    expect(card("Contas a receber em aberto")).toHaveTextContent("R$ 700,00");
+    expect(card("Contas a receber vencidas")).toHaveTextContent("R$ 150,00");
     expect(screen.queryByText("Receita (pago)")).toBeNull();
   });
 
@@ -53,17 +53,17 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
     await screen.findByRole("group", { name: "Oportunidades abertas" });
     expect(card("Oportunidades abertas")).toHaveTextContent("2");
     expect(card("Valor do funil aberto")).toHaveTextContent("R$ 1.500,00");
-    expect(card("Conversão")).toHaveTextContent("66,67 %");
-    expect(card("Ganhas")).toHaveTextContent("2");
-    expect(card("Perdidas")).toHaveTextContent("1");
+    expect(card("Conversão do funil no período")).toHaveTextContent("66,67 %");
+    expect(card("Oportunidades ganhas no período")).toHaveTextContent("2");
+    expect(card("Oportunidades perdidas no período")).toHaveTextContent("1");
   });
 
   it("conversão sem base (null: nada foi fechado no período) diz 'sem base' e não 0 %", async () => {
     getOperationalSummary.mockResolvedValue(sinteticoSummary({ blocks: { crm: { openCount: 2, wonCount: 0, lostCount: 0, conversionBp: null, openValueCents: 0 } } }));
     renderWithProviders(<OperationalSummary />);
-    await screen.findByRole("group", { name: "Conversão" });
-    expect(card("Conversão")).toHaveTextContent("sem base");
-    expect(card("Conversão")).not.toHaveTextContent("0,00 %");
+    await screen.findByRole("group", { name: "Conversão do funil no período" });
+    expect(card("Conversão do funil no período")).toHaveTextContent("sem base");
+    expect(card("Conversão do funil no período")).not.toHaveTextContent("0,00 %");
   });
 
   it("tarefas atrasadas, clientes, produtos, conversas e caixa vêm prontos do servidor", async () => {
@@ -71,17 +71,17 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
     await screen.findByRole("group", { name: "Tarefas atrasadas" });
     expect(card("Tarefas atrasadas")).toHaveTextContent("1");
     expect(card("Tarefas abertas")).toHaveTextContent("2");
-    expect(card("Clientes")).toHaveTextContent("5");
+    expect(card("Clientes cadastrados")).toHaveTextContent("5");
     expect(card("Clientes novos no período")).toHaveTextContent("2");
-    expect(card("Produtos e serviços ativos")).toHaveTextContent("2");
+    expect(card("Itens ativos (produtos, serviços e kits)")).toHaveTextContent("2");
     expect(card("Atendimentos pendentes")).toHaveTextContent("2");
-    expect(card("Vendas do caixa")).toHaveTextContent("R$ 200,00");
-    expect(card("Vendas do caixa (quantidade)")).toHaveTextContent("2");
+    expect(card("Vendas do caixa no período")).toHaveTextContent("R$ 200,00");
+    expect(card("Quantidade de vendas do caixa no período")).toHaveTextContent("2");
   });
 
   it("pede o resumo dos últimos 30 dias e muda o período pelo seletor", async () => {
     renderWithProviders(<OperationalSummary />);
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(getOperationalSummary).toHaveBeenLastCalledWith(expect.objectContaining({ preset: "ultimos_30_dias" }));
     await userEvent.setup().selectOptions(screen.getByLabelText("Período"), "ultimos_7_dias");
     await waitFor(() => expect(getOperationalSummary).toHaveBeenLastCalledWith(expect.objectContaining({ preset: "ultimos_7_dias" })));
@@ -103,7 +103,7 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
     delete blocks.crm;
     getOperationalSummary.mockResolvedValue(sinteticoSummary({ blocks }));
     renderWithProviders(<OperationalSummary />);
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(screen.queryByRole("group", { name: "Oportunidades abertas" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Funil de vendas" })).toBeNull();
     expect(screen.queryByText(/Restrito ao seu perfil/u)).toBeNull();
@@ -137,13 +137,13 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
     renderWithProviders(<OperationalSummary />);
     expect(await screen.findByText("Não foi possível carregar o resumo")).toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Tentar de novo" }));
-    expect(await screen.findByRole("group", { name: "Recebido" })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Recebido no período" })).toBeInTheDocument();
   });
 
   it("'Sobre esta métrica' no Recebido abre o painel com a métrica do catálogo", async () => {
     renderWithProviders(<OperationalSummary />);
-    const recebido = await screen.findByRole("group", { name: "Recebido" });
-    await userEvent.setup().click(within(recebido).getByRole("button", { name: "Sobre esta métrica: Recebido" }));
+    const recebido = await screen.findByRole("group", { name: "Recebido no período" });
+    await userEvent.setup().click(within(recebido).getByRole("button", { name: "Sobre esta métrica: Recebido no período" }));
     const panel = await screen.findByRole("dialog", { name: "Sobre esta métrica" });
     expect(await within(panel).findByText("Recebido no período")).toBeInTheDocument();
     expect(getMetricDefinition).toHaveBeenCalledWith("operacional_recebido");
@@ -152,7 +152,7 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
   it("acessível e em 390 px a grade vira uma coluna (sem rolagem lateral)", async () => {
     setViewport(390);
     const { container } = renderWithProviders(<OperationalSummary />);
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     for (const grid of screen.getAllByTestId("resumo-grade")) expect(grid.className).toMatch(/\bgrid-cols-1\b/u);
     await expectNoAxeViolations(container);
   });
@@ -161,7 +161,7 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
 describe("FIX-L1 (R-F6-33): o que a tela antiga tinha e voltou", () => {
   const SUMMARY_PERIOD = { preset: "personalizado", from: "2026-11-22", to: "2026-12-21" };
   const inCard = (name: string) => within(screen.getByRole("region", { name }));
-  const ready = () => screen.findByRole("group", { name: "Recebido" });
+  const ready = () => screen.findByRole("group", { name: "Recebido no período" });
 
   it("indicadores: Faturas, Total, Concluídas, Alta prioridade e os do catálogo e do atendimento, como o servidor mandou", async () => {
     renderWithProviders(<OperationalSummary />);
@@ -169,12 +169,12 @@ describe("FIX-L1 (R-F6-33): o que a tela antiga tinha e voltou", () => {
     expect(card("Faturas no período")).toHaveTextContent("1.234");
     expect(card("Total de tarefas")).toHaveTextContent("9");
     expect(card("Tarefas concluídas")).toHaveTextContent("7");
-    expect(card("Alta prioridade")).toHaveTextContent("4");
+    expect(card("Tarefas de alta prioridade")).toHaveTextContent("4");
     expect(card("Itens no catálogo")).toHaveTextContent("6");
-    expect(card("Produtos")).toHaveTextContent("3");
-    expect(card("Serviços")).toHaveTextContent("1");
+    expect(card("Produtos no catálogo")).toHaveTextContent("3");
+    expect(card("Serviços no catálogo")).toHaveTextContent("1");
     expect(card("Total de atendimentos")).toHaveTextContent("8");
-    expect(card("SLA estourado")).toHaveTextContent("1");
+    expect(card("Atendimentos com SLA estourado")).toHaveTextContent("1");
     expect(card("Atendimentos resolvidos")).toHaveTextContent("6");
   });
 

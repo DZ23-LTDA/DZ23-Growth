@@ -2480,6 +2480,10 @@
                 "tracks_expiry": {
                   "type": "boolean"
                 },
+                "version": {
+                  "type": "string",
+                  "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -2506,6 +2510,7 @@
                 "active",
                 "tracks_lots",
                 "tracks_expiry",
+                "version",
                 "created_at",
                 "updated_at"
               ],
@@ -2818,6 +2823,10 @@
               "tracks_expiry": {
                 "type": "boolean"
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -2844,6 +2853,7 @@
               "active",
               "tracks_lots",
               "tracks_expiry",
+              "version",
               "created_at",
               "updated_at"
             ],
@@ -3377,6 +3387,10 @@
               "tracks_expiry": {
                 "type": "boolean"
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -3403,6 +3417,7 @@
               "active",
               "tracks_lots",
               "tracks_expiry",
+              "version",
               "created_at",
               "updated_at"
             ],
@@ -3648,6 +3663,11 @@
                 "type": "null"
               }
             ]
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$",
+            "description": "A versão lida do item. Obrigatória para mudar sale_price_cents, cost_price_cents, variants ou kit."
           }
         },
         "additionalProperties": false
@@ -3937,6 +3957,10 @@
               "tracks_expiry": {
                 "type": "boolean"
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -3963,6 +3987,7 @@
               "active",
               "tracks_lots",
               "tracks_expiry",
+              "version",
               "created_at",
               "updated_at"
             ],
@@ -4204,6 +4229,10 @@
                     "null"
                   ]
                 },
+                "version": {
+                  "type": "string",
+                  "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+                },
                 "created_at": {
                   "type": "string"
                 },
@@ -4229,6 +4258,7 @@
                 "notes",
                 "origin",
                 "source_document_id",
+                "version",
                 "created_at",
                 "updated_at"
               ],
@@ -4423,6 +4453,10 @@
                   "null"
                 ]
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -4539,6 +4573,7 @@
               "notes",
               "origin",
               "source_document_id",
+              "version",
               "created_at",
               "updated_at",
               "items",
@@ -4920,6 +4955,10 @@
                   "null"
                 ]
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -5036,6 +5075,7 @@
               "notes",
               "origin",
               "source_document_id",
+              "version",
               "created_at",
               "updated_at",
               "items",
@@ -5276,6 +5316,11 @@
                 "type": "null"
               }
             ]
+          },
+          "version": {
+            "description": "A versão lida do documento. Obrigatória para mudar items, discount, freight_cents, other_costs_cents ou installments.",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"
           }
         },
         "additionalProperties": false
@@ -5447,6 +5492,10 @@
                   "null"
                 ]
               },
+              "version": {
+                "type": "string",
+                "description": "A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409)."
+              },
               "created_at": {
                 "type": "string"
               },
@@ -5563,6 +5612,7 @@
               "notes",
               "origin",
               "source_document_id",
+              "version",
               "created_at",
               "updated_at",
               "items",
@@ -6813,6 +6863,7 @@
                         "inteiro",
                         "pontos_base",
                         "data",
+                        "mes",
                         "dias"
                       ]
                     }

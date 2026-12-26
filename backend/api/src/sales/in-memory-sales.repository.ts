@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { DEFAULT_SALES_SETTINGS, SALES_CANCELLED_STATUSES } from '../../../shared/src/sales.js';
 
+import { versionAt } from '../database/row-version.js';
 import { SalesError } from './sales.errors.js';
 import {
   checkActor,
@@ -105,7 +106,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
       throw new SalesError('SALES_SERVICE_ORDER_ALREADY_BILLED');
     }
     const now = this.tick();
-    const doc = materialize(prepared, id, now, now);
+    const doc = materialize(prepared, id, now, now, actor);
     this.state.documents.set(id, { scopeKey: key, doc, legacySource: prepared.legacySource });
     this.recordEvent(key, id, undefined, doc.status, actor, undefined, now);
     return structuredClone(doc);
@@ -169,13 +170,13 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
   }
 
   async update(_tx: InMemorySalesTransaction, scope: SalesScope, id: string, patch: SalesDocumentPatch, actorId: string): Promise<Change<SalesDocument>> {
-    checkActor(actorId);
+    const actor = checkActor(actorId);
     const row = this.alive(scope, id);
     if (!row) throw new SalesError('SALES_DOCUMENT_NOT_FOUND');
     const prepared = mergeSalesPatch(row.doc, patch, row.legacySource);
     const before = structuredClone(row.doc);
     const keepLines = patch.items === undefined ? row.doc.items.map((item) => item.id) : undefined;
-    row.doc = materialize(prepared, row.doc.id, row.doc.createdAt, this.tick(), keepLines);
+    row.doc = materialize(prepared, row.doc.id, row.doc.createdAt, this.tick(), actor, keepLines);
     return { before, after: structuredClone(row.doc) };
   }
 
@@ -187,7 +188,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
     assertTransition(row.doc.kind, row.doc.status, to);
     const before = structuredClone(row.doc);
     const now = this.tick();
-    row.doc = { ...row.doc, status: to, updatedAt: now };
+    row.doc = { ...row.doc, status: to, updatedAt: now, version: versionAt(now), updatedBy: actor };
     this.recordEvent(row.scopeKey, row.doc.id, before.status, to, actor, checkedReason, now);
     return { before, after: structuredClone(row.doc) };
   }
@@ -236,7 +237,7 @@ export function compareDocuments(left: SalesDocument, right: SalesDocument): num
   return left.id.localeCompare(right.id);
 }
 
-function materialize(prepared: PreparedSalesDocument, id: string, createdAt: string, updatedAt: string, keepLineIds?: readonly string[]): SalesDocument {
+function materialize(prepared: PreparedSalesDocument, id: string, createdAt: string, updatedAt: string, updatedBy: string, keepLineIds?: readonly string[]): SalesDocument {
   const { legacySource: _legacy, id: _id, ...rest } = prepared;
   return {
     ...rest,
@@ -244,6 +245,8 @@ function materialize(prepared: PreparedSalesDocument, id: string, createdAt: str
     items: prepared.items.map((item, index) => ({ ...item, id: keepLineIds?.[index] ?? randomUUID() })),
     createdAt,
     updatedAt,
+    version: versionAt(updatedAt),
+    updatedBy,
   };
 }
 

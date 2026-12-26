@@ -1,3 +1,4 @@
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import type { IntegrationScope, IntegrationStatus } from "@/types/integrations";
 
 type ManagedConnectionStatus = "connected" | "pending_verification" | "error";
@@ -143,19 +144,10 @@ export function localSnapshot(
   return { source: "navegador", status: connection.status };
 }
 
-const DATE_TIME = new Intl.DateTimeFormat("pt-BR", {
-  day: "2-digit",
-  month: "2-digit",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-export function describeLastTest(connection: IntegrationConnectionSnapshot | null | undefined): string {
+export function describeLastTest(connection: IntegrationConnectionSnapshot | null | undefined, zone: InstantZone): string {
   if (connection?.status === "pending_verification") return "Aguardando verificação";
   if (!connection?.lastTest) return "Nunca testada";
-  const at = Date.parse(connection.lastTest.at);
-  const when = Number.isNaN(at) ? "Data desconhecida" : DATE_TIME.format(new Date(at));
+  const when = formatInstant(connection.lastTest.at, zone, "curto", "Data desconhecida");
   return `${when} · ${connection.lastTest.ok ? "sucesso" : "falhou"}`;
 }
 
@@ -363,11 +355,9 @@ export function describeCheckedAgo(iso: string | null | undefined, now: Date = n
   return days === 1 ? "há 1 dia" : `há ${days} dias`;
 }
 
-/** Data e hora "DD/MM/AAAA HH:MM" (horário local). */
-export function formatProviderDateTime(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const at = Date.parse(iso);
-  return Number.isNaN(at) ? null : DATE_TIME.format(new Date(at)).replace(",", "");
+/** Data e hora "DD/MM/AAAA HH:MM" no fuso da empresa. */
+export function formatProviderDateTime(iso: string | null | undefined, zone: InstantZone): string | null {
+  return formatInstant(iso, zone, "data-hora", "") || null;
 }
 
 /**

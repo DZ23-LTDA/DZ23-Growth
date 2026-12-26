@@ -6,6 +6,7 @@ import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
 import { posLastShiftStorageKey } from "../../src/features/pos/storage-keys";
 import { F5_TERMINAL_ID, f5FixtureFor } from "./f5-fixtures";
 import { F5_SEED_SHIFT_ID } from "./f5-seed";
+import { f6FixtureFor } from "./f6-fixtures";
 import { fiscalFixtureFor } from "./fiscal-fixtures";
 
 /**
@@ -101,9 +102,6 @@ const OBJECT_FIXTURES: Record<string, (branch: OwnerBranch) => unknown> = {
   }),
   // F2-J1: a empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7).
   "/api/crm/pipelines": () => ({ items: [DEFAULT_PIPELINE] }),
-  // JUNCAO-W6 (F2B): as listas dizem o que a pessoa pode criar; os botões de Relatórios seguem `capabilities`.
-  "/api/reports/definitions": () => ({ items: [], capabilities: { create: true, saveView: true } }),
-  "/api/reports/views": () => ({ items: [], capabilities: { create: true, saveView: true } }),
   "/api/profile": () => ({
     name: "Dono A",
     email: "dono.a@teste.local",
@@ -165,6 +163,9 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   if (request.method() === "GET") {
     const f5 = f5FixtureFor(url.pathname, url.searchParams);
     if (f5 !== undefined) return json(200, { success: true, data: f5 });
+    // F6-J1: a biblioteca, um relatório aberto de cada domínio, a visão salva, as exportações e os envios.
+    const f6 = f6FixtureFor(url.pathname);
+    if (f6 !== undefined) return json(200, { success: true, data: f6 });
   }
   const fixture = OBJECT_FIXTURES[url.pathname];
   if (fixture) return json(200, { success: true, data: fixture(branch) });

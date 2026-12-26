@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -15,13 +16,14 @@ import {
   Plug,
   X,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { useCreateTask, useFinance, useTasks } from "@/services/hooks";
-import { addDays, dateBr, dayOf, startOfDayIso, timeBr, todayInAgenda } from "@/features/appointments/api";
+import { addDays, dateBr, dayOf, startOfDayIso, timeBr } from "@/features/appointments/api";
 import { useAppointments } from "@/features/appointments/hooks";
 import { useOpportunityOptions } from "@/features/crm/lookups";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
@@ -62,6 +64,7 @@ const CAPABILITY_LABEL = { llm: "Conversa", rag: "Consulta aos dados", stt: "Ouv
 const NO_APPOINTMENTS: never[] = [];
 
 export function SofiaAiPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Sofia");
 
   const navigate = useNavigate();
@@ -90,9 +93,10 @@ export function SofiaAiPage() {
   const createTask = useCreateTask();
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
-  // F5-L1 (G-28): a agenda nova (/api/appointments), só o dia de hoje no horário de Brasília, com o gate calendar.view.
-  const agendaToday = todayInAgenda();
-  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday), to: startOfDayIso(addDays(agendaToday, 1)) }, canCalendar);
+  // F5-L1 (G-28): a agenda nova (/api/appointments), só o dia de hoje da empresa, com o gate calendar.view.
+  const businessDay = useBusinessDay();
+  const agendaToday = businessDay.today || "1970-01-01";
+  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday, companyZone), to: startOfDayIso(addDays(agendaToday, 1), companyZone) }, canCalendar && businessDay.state === "ready");
   const { data: appointments = NO_APPOINTMENTS } = calendarQuery;
   // F1-B7: a Sofia lê a empresa inteira para sugerir; a tela espera as fontes e explica quando
   // ainda não há nada da empresa para ela olhar (os cartões de configuração continuam na tela).
@@ -102,7 +106,7 @@ export function SofiaAiPage() {
     { query: opportunitiesQuery, enabled: canSales },
     { query: tasksQuery, enabled: canTasks },
     { query: financeQuery, enabled: canFinance },
-    { query: calendarQuery, enabled: canCalendar },
+    { query: calendarQuery, enabled: canCalendar && businessDay.state === "ready" },
   ]);
   const ignored = useIgnored((s) => s.ids);
   const ignore = useIgnored((s) => s.add);
@@ -141,13 +145,13 @@ export function SofiaAiPage() {
           id: `appt-${a.id}`,
           kind: "unconfirmed-appointment",
           title: a.title,
-          description: `Agendado para ${dateBr(dayOf(a.startsAt))} às ${timeBr(a.startsAt)}`,
+          description: `Agendado para ${dateBr(dayOf(a.startsAt, companyZone))} às ${timeBr(a.startsAt, companyZone)}`,
           refId: a.id,
         });
       }
     });
     return out.filter((s) => !ignored.includes(s.id));
-  }, [opportunities, tasks, invoices, appointments, ignored]);
+  }, [opportunities, tasks, invoices, appointments, ignored, companyZone]);
 
   const filtered = tab === "all" ? suggestions : suggestions.filter((s) => s.kind === tab);
 

@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
+import { REFORM_COST_SINCE, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { businessDateOf, instantWithOffset, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { averageUnitCostDisplay } from '../../../../shared/src/inventory-math.js';
+import { allocateProportionally } from '../../../../shared/src/money.js';
 import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { purchaseViewIsOwnOnly } from '../purchase-access.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
@@ -25,7 +29,7 @@ import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
-  ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
+  ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptChargedAmount, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
   ReceiptEnteredNote, ReceiptEnteredNoteView, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
@@ -69,6 +73,14 @@ const BLIND_COMPANY_FIELDS = ['companyQtyMilli', 'companyValueCents', 'averageUn
 const invalid = (message: string, details?: Record<string, unknown>) => new PurchaseReceiptError('PURCHASE_RECEIPT_INVALID', message, details);
 const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
 
+/**
+ * FIX-F6-FINAL (FUSO-3, ponto 4): a emissão da nota com a hora do estabelecimento dela. É o mesmo instante; quem não vê a configuração
+ * fiscal lê o dia certo no próprio texto e não fica sabendo o fuso cadastrado.
+ */
+function issuedAtThere(note: { issuedAt: string | null; timeZone?: string | null }): string | null {
+  return note.issuedAt !== null && isBusinessTimeZone(note.timeZone) ? instantWithOffset(new Date(note.issuedAt), note.timeZone) : note.issuedAt;
+}
+
 function uuidOf(value: unknown, field: string): string {
   if (typeof value !== 'string' || !UUID_PATTERN.test(value)) throw invalid(`${field}: identificador inválido.`);
   return value.toLowerCase();
@@ -91,6 +103,12 @@ function cents(value: unknown, field: string): number {
     throw invalid(`${field}: informe um valor em centavos inteiro, de 0 a ${MAX_CENTS}.`);
   }
   return value;
+}
+
+function chargedCentsOf(value: unknown): number {
+  const amount = cents(value, 'Valor cobrado');
+  if (amount === 0) throw invalid('Valor cobrado: informe um valor maior que zero, ou deixe sem informar.');
+  return amount;
 }
 
 function shapeHeader(header: ReceiptHeaderCosts | undefined, fallback: ReceiptHeaderCosts): ReceiptHeaderCosts {
@@ -152,7 +170,24 @@ function auditState(receipt: Receipt): Record<string, unknown> {
 
 const RECEIVABLE: ReadonlySet<PurchaseOrderStatus> = new Set(['aprovado', 'parcialmente_recebido']);
 
-export type ReceiptListQueryInput = { status?: PurchaseReceiptStatus; purchaseOrderId?: string; limit?: number; offset?: number };
+export type ReceiptListQueryInput = { status?: PurchaseReceiptStatus; purchaseOrderId?: string; withoutNote?: boolean; limit?: number; offset?: number };
+/** FIX-F6-RISCO b: o recebimento da lista "sem nota" diz se o valor cobrado foi informado. */
+export type ReceiptListItem = Receipt & { chargedAmount?: ReceiptChargedAmount };
+
+/** FIX-F6-RISCO b: a parte de cada linha no valor cobrado, pelo peso do custo (a soma é o valor cobrado, ao centavo); sem imposto nem crédito. */
+type Charged = { cents: number; issuedOn: string; fromNote: boolean };
+const NO_TAX = Object.freeze({ treatment: 'soma_ao_custo', cbsCents: 0, ibsCents: 0, monoCbsCents: 0, monoIbsCents: 0, selectiveCents: 0, addedToCostCents: 0,
+  cbsCreditCents: 0, ibsCreditCents: 0, creditStatus: 'sem_credito', amountDueSource: 'informado' } as const);
+const CHARGED_WARNING = 'De 2027 em diante a CBS e o IBS são cobrados por fora do preço. Informe o valor cobrado pelo fornecedor (boleto ou fatura). Sem ele, a conta sai pelo custo digitado, e ligar a nota depois não muda a conta.';
+
+/** Recebimento feito à mão, sem nota e com valor: o único em que o valor cobrado pode faltar. */
+const mayLackCharged = (record: Pick<Receipt, 'source' | 'receivedFiscalDocumentId' | 'totalCostCents'>) =>
+  record.source === 'manual' && record.receivedFiscalDocumentId === null && record.totalCostCents > 0;
+
+function informedShares(record: Pick<Receipt, 'lines'>): number | null {
+  const shares = record.lines.flatMap((line) => (line.reform?.amountDueSource === 'informado' ? [line.reform.payableCents] : []));
+  return shares.length === 0 ? null : shares.reduce((sum, value) => sum + value, 0);
+}
 
 export class PurchaseReceiptService<Tx = unknown> {
   private readonly now: () => Date;
@@ -229,7 +264,7 @@ export class PurchaseReceiptService<Tx = unknown> {
       const orderVisible = note.purchaseOrderId !== null && orders.get(note.purchaseOrderId) === true;
       if ((note.receiptId !== null && !receiptVisible) || (note.purchaseOrderId !== null && !orderVisible)) hidden += 1;
       return {
-        id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, enteredBy: 'entrada_xml',
+        id: note.id, accessKey: note.accessKey, issuedAt: issuedAtThere(note), enteredBy: 'entrada_xml',
         // null continua null (não há o que esconder); o id fora do alcance some (e conta em `hidden`).
         ...(note.receiptId === null || receiptVisible ? { receiptId: note.receiptId } : {}),
         ...(note.purchaseOrderId === null || orderVisible ? { purchaseOrderId: note.purchaseOrderId } : {}),
@@ -373,6 +408,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     requireKey(input?.idempotencyKey);
     if (typeof input.previewHash !== 'string' || !HASH_PATTERN.test(input.previewHash)) throw invalid('previewHash: use o valor de 64 caracteres da prévia.');
     if (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > MAX_LINES * 4) throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
+    if (input.chargedCents !== undefined) chargedCentsOf(input.chargedCents);
     return this.run(ctx.scope, (tx) => this.confirmWithin(tx, ctx, id, input));
   }
 
@@ -389,13 +425,15 @@ export class PurchaseReceiptService<Tx = unknown> {
    * corrida com o vínculo R × N (nota → recebimento) dava impasse (40P01 → 409 CONCURRENT_UPDATE).
    */
   async confirmWithin(tx: Tx, ctx: PurchaseActorContext, id: string, input: ReceiptConfirmInput,
-    options: { linkNote?: { id: string; payableDocumentId: string | null } } = {}): Promise<ReceiptConfirmResult> {
+    options: { linkNote?: { id: string; payableDocumentId: string | null; due?: { cents: number; issuedOn: string | null } } } = {}): Promise<ReceiptConfirmResult> {
     this.assertAction(ctx, 'edit');
     const key = requireKey(input?.idempotencyKey);
     if (typeof input.previewHash !== 'string' || !HASH_PATTERN.test(input.previewHash)) throw invalid('previewHash: use o valor de 64 caracteres da prévia.');
     if (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > MAX_LINES * 4) throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
     const accepted = [...new Set(input.acceptedDivergenceIds.map((value) => uuidOf(value, 'Divergência aceita')))].sort();
-    const confirmFingerprint = purchaseFingerprint({ kind: 'purchase-receipt-confirm-request:v1', previewHash: input.previewHash, accepted });
+    // O valor cobrado só entra na impressão digital quando informado: as chaves já gravadas continuam repetindo.
+    const chargedCents = input.chargedCents === undefined ? null : chargedCentsOf(input.chargedCents);
+    const confirmFingerprint = purchaseFingerprint({ kind: 'purchase-receipt-confirm-request:v1', previewHash: input.previewHash, accepted, ...(chargedCents === null ? {} : { chargedCents }) });
     const linkNote = options.linkNote ?? null;
     const openNotePayables = this.payable?.openNotePayables?.bind(this.payable);
     // FIX-O11A (caminho inverso do M-03): a conta nova do recebimento seria a segunda da compra se o fornecedor já tem nota com
@@ -466,7 +504,7 @@ export class PurchaseReceiptService<Tx = unknown> {
         const costVisible = canViewInventoryCost(ctx.access);
         throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', undefined, {
           receiptId: before.id,
-          openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, payableDocumentId: note.payableDocumentId,
+          openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: issuedAtThere(note), payableDocumentId: note.payableDocumentId,
             ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
           linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals',
         });
@@ -489,7 +527,18 @@ export class PurchaseReceiptService<Tx = unknown> {
         });
       }
     }
-    return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null);
+    const today = businessDateOf(this.now(), await this.timeZone(tx, ctx.scope));
+    let charged: Charged | 'nao_informado' | null = null;
+    if (chargedCents !== null) {
+      if (linkNote || !mayLackCharged(before) || !usesReformCost(today)) {
+        throw invalid('O valor cobrado só é informado no recebimento feito à mão, com valor e sem nota, de 01/01/2027 em diante.');
+      }
+      charged = { cents: chargedCents, issuedOn: today, fromNote: false };
+    } else if (linkNote?.due && linkNote.due.cents > 0 && mayLackCharged(before)) {
+      const issuedOn = linkNote.due.issuedOn ?? today;
+      charged = { cents: linkNote.due.cents, issuedOn: usesReformCost(issuedOn) ? issuedOn : REFORM_COST_SINCE, fromNote: true };
+    } else if (!linkNote && mayLackCharged(before) && usesReformCost(today)) charged = 'nao_informado';
+    return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null, undefined, charged);
   }
 
   /**
@@ -499,7 +548,7 @@ export class PurchaseReceiptService<Tx = unknown> {
    * sem ela, a porta da C4 (se ligada) decide.
    */
   private async finishConfirm(tx: Tx, ctx: PurchaseActorContext, before: ReceiptRecord, accepted: string[], key: string, confirmFingerprint: string,
-    notePayableDocumentId: string | null, noteAmountDue?: NoteAmountDue): Promise<ReceiptConfirmResult> {
+    notePayableDocumentId: string | null, noteAmountDue?: NoteAmountDue, charged: Charged | 'nao_informado' | null = null): Promise<ReceiptConfirmResult> {
     /* T2–T5 — o razão (uma chamada; lote novo e saldos travados pelo próprio post) */
     const requests: StockMovementRequest[] = before.lines.map((line) => ({
       kind: 'purchase_receipt', productId: line.productId, locationId: before.locationId, lotId: null,
@@ -535,6 +584,11 @@ export class PurchaseReceiptService<Tx = unknown> {
     await this.backend.receipts.markLinesPosted(tx, ctx.scope, before.id,
       before.lines.map((line, index) => ({ lineId: line.id, movementId: posted[index]!.id, lotId: posted[index]!.lotId })), ctx.actorId);
     await this.backend.receipts.acceptDivergences(tx, ctx.scope, before.id, accepted, at, ctx.actorId);
+    const shares = charged && charged !== 'nao_informado' ? allocateProportionally(charged.cents, before.lines.map((line) => line.costCents)) : null;
+    const reformOf = (index: number) => (shares && charged && charged !== 'nao_informado' ? { reform: { ...NO_TAX, issuedOn: charged.issuedOn, payableCents: shares[index]! } } : {});
+    if (shares) {
+      await this.backend.receipts.insertChargedShares(tx, ctx.scope, before.id, before.lines.map((line, index) => ({ lineId: line.id, reform: reformOf(index).reform! })), ctx.actorId);
+    }
     const version = before.version + 1;
     if (!await this.backend.receipts.confirm(tx, ctx.scope, before.id, { version, key, fingerprint: confirmFingerprint, at, by: ctx.actorId }, before.version)) {
       throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
@@ -542,7 +596,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     let confirmed: ReceiptRecord = {
       ...before, status: 'confirmado', version, confirmIdempotencyKey: key, confirmFingerprint, confirmedAt: at, confirmedBy: ctx.actorId, updatedAt: at,
       updatedBy: ctx.actorId, divergences: acceptedNow,
-      lines: before.lines.map((line, index) => ({ ...line, stockMovementId: posted[index]!.id, lotId: posted[index]!.lotId })),
+      lines: before.lines.map((line, index) => ({ ...line, ...reformOf(index), stockMovementId: posted[index]!.id, lotId: posted[index]!.lotId })),
     };
     if (order) {
       await this.backend.purchases.orders.insertEvent(tx, ctx.scope, {
@@ -557,12 +611,13 @@ export class PurchaseReceiptService<Tx = unknown> {
         after: { accepted: acceptedNow.filter((item) => accepted.includes(item.id)).map(publicDivergence) } }, auditTx);
     }
     await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.confirm', resource: 'purchase_receipts', recordId: before.id,
-      summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}`,
-      before: auditState(before), after: { ...auditState(confirmed), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
+      summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}${charged === 'nao_informado' ? '; valor cobrado não informado' : charged ? `; valor cobrado ${charged.cents} centavos` : ''}`,
+      before: auditState(before), after: { ...auditState(confirmed), ...(charged ? { chargedCents: charged === 'nao_informado' ? null : charged.cents } : {}), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
     const confirmedFor = (): ConfirmedReceipt => ({
       ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
       paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
       ...(noteAmountDue ? { noteAmountDue } : {}),
+      ...(charged ? { charged: charged === 'nao_informado' ? charged : { cents: charged.cents, fromNote: charged.fromNote } } : {}),
     });
     if (notePayableDocumentId !== null) {
       // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
@@ -589,6 +644,7 @@ export class PurchaseReceiptService<Tx = unknown> {
       receipt: toView(confirmed),
       orderStatus,
       replayed: false,
+      ...(charged === null || (charged !== 'nao_informado' && charged.fromNote) ? {} : { chargedAmount: this.chargedView(ctx, charged === 'nao_informado' ? null : charged.cents) }),
       movements: shapeConfirmedMovements(posted.map((movement, index): ConfirmedMovement => ({
         lineId: before.lines[index]!.id, movementId: movement.id, productId: movement.productId, lotId: movement.lotId, qtyMilli: movement.qtyMilli,
         valueCents: movement.valueCents, companyQtyMilli: movement.resulting.companyQtyMilli, companyValueCents: movement.resulting.companyValueCents,
@@ -719,8 +775,10 @@ export class PurchaseReceiptService<Tx = unknown> {
   /** Repetição do confirm (mesma chave e mesmo corpo): devolve o gravado, sem tocar estoque nem pedido. */
   private async replayConfirm(tx: Tx, ctx: PurchaseReadContext, record: ReceiptRecord): Promise<ReceiptConfirmResult> {
     const order = record.purchaseOrderId ? await this.backend.purchases.orders.find(tx, ctx.scope, record.purchaseOrderId) : null;
+    const chargedAmount = this.chargedOf(ctx, record, await this.timeZone(tx, ctx.scope));
     return {
       receipt: toView(record),
+      ...(chargedAmount ? { chargedAmount } : {}),
       orderStatus: order?.status ?? null,
       replayed: true,
       movements: shapeConfirmedMovements(record.lines.map((line) => ({
@@ -778,10 +836,13 @@ export class PurchaseReceiptService<Tx = unknown> {
       const effects = shaped.map((effect) => hideBlindFields(effect, blind.hidesCompany(effect.productId), ['estimatedAverageCost'])) as ReceiptPreview['stockEffects'];
       const blindCountActive = receipt.lines.some((line) => blind.hidesCompany(line.productId));
       const warning = await this.enteredNotesBefore(tx, ctx, record);
+      const asksCharged = (record.status === 'rascunho' || record.status === 'em_conferencia') && mayLackCharged(record)
+        && usesReformCost(businessDateOf(this.now(), await this.timeZone(tx, ctx.scope)));
       return {
         receipt, stockEffects: effects, previewHash: receiptPreviewHash(receipt), costVisible,
         pendingDivergenceIds: receipt.divergences.filter((item) => item.blocking && item.acceptedAt === null).map((item) => item.id),
         canAcceptDivergences: this.canAccept(ctx, receipt),
+        ...(asksCharged ? { chargedAmount: { status: 'nao_informado' as const, message: CHARGED_WARNING } } : {}),
         ...(blindCountActive ? { blindCountActive: true as const } : {}),
         ...(warning ? { enteredNotesBefore: warning.notes, hiddenEnteredNotesBefore: warning.hidden } : {}),
       };
@@ -804,20 +865,46 @@ export class PurchaseReceiptService<Tx = unknown> {
     return this.enteredNotesView(tx, ctx, notes);
   }
 
-  async list(ctx: PurchaseReadContext, query: ReceiptListQueryInput = {}): Promise<{ items: Receipt[]; total: number; partial: boolean }> {
+  private timeZone(tx: Tx, scope: PurchaseScope): Promise<string> {
+    return businessTimeZoneOf(this.backend, tx, scopeOf(scope));
+  }
+
+  private chargedView(ctx: PurchaseReadContext, cents: number | null): ReceiptChargedAmount {
+    if (cents === null) return { status: 'nao_informado' };
+    return { status: 'informado', ...(canViewInventoryCost(ctx.access) ? { chargedCents: cents } : {}) };
+  }
+
+  /** O valor cobrado de um recebimento já confirmado; o dia que decide é o da confirmação, no fuso da empresa. `null` = não se aplica. */
+  private chargedOf(ctx: PurchaseReadContext, record: ReceiptRecord, timeZone: string): ReceiptChargedAmount | null {
+    if (record.status !== 'confirmado' || record.confirmedAt === null || !mayLackCharged(record)) return null;
+    const informed = informedShares(record);
+    if (informed !== null) return this.chargedView(ctx, informed);
+    return usesReformCost(businessDateOf(new Date(record.confirmedAt), timeZone)) ? { status: 'nao_informado' } : null;
+  }
+
+  /**
+   * `withoutNote` (FIX-F6-RISCO b): os recebimentos feitos à mão e confirmados que nunca receberam a nota, com o que se sabe do valor
+   * cobrado. Mesmo alcance da lista (unidade e "só os seus").
+   */
+  async list(ctx: PurchaseReadContext, query: ReceiptListQueryInput = {}): Promise<{ items: ReceiptListItem[]; total: number; partial: boolean }> {
     this.assertAction(ctx, 'view');
     const ownOnly = purchaseViewIsOwnOnly(ctx);
     const limit = Number.isSafeInteger(query.limit) ? Math.min(Math.max(query.limit!, 1), 100) : DEFAULT_LIMIT;
     const offset = Number.isSafeInteger(query.offset) ? Math.max(query.offset!, 0) : 0;
-    const result = await this.run(ctx.scope, (tx) => this.backend.receipts.list(tx, ctx.scope, {
+    const { result, timeZone } = await this.run(ctx.scope, async (tx) => ({ timeZone: query.withoutNote ? await this.timeZone(tx, ctx.scope) : null, result: await this.backend.receipts.list(tx, ctx.scope, {
+      ...(query.withoutNote ? { withoutNote: true } : {}),
       ...(query.status !== undefined ? { status: query.status } : {}),
       ...(query.purchaseOrderId !== undefined ? { purchaseOrderId: uuidOf(query.purchaseOrderId, 'Pedido de compra') } : {}),
       ...(ownOnly ? { createdBy: ctx.actorId } : {}),
       visibleBusinessUnitIds: ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds],
       limit,
       offset,
-    }));
-    return { items: result.items.map(toView), total: result.total, partial: ownOnly };
+    }) }));
+    const items = result.items.map((record): ReceiptListItem => {
+      const chargedAmount = timeZone === null ? null : this.chargedOf(ctx, record, timeZone);
+      return { ...toView(record), ...(chargedAmount ? { chargedAmount } : {}) };
+    });
+    return { items, total: result.total, partial: ownOnly };
   }
 }
 

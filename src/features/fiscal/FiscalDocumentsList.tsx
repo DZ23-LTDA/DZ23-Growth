@@ -225,7 +225,7 @@ export function FiscalDocumentsList({ type, types }: FiscalDocumentsListProps) {
                 className={highlightedId === note.id ? "space-y-2 rounded-lg border border-primary bg-primary/10 p-3" : "space-y-2 rounded-lg border border-border p-3"}
               >
                 <div className="flex items-start gap-3">
-                  <input type="checkbox" className="mt-1 size-5 accent-primary" aria-label={`Selecionar a nota ${numberLabel(note)}`} checked={selected.has(note.id)} onChange={() => toggle(note)} />
+                  <label className="ux-caixa-alvo"><input type="checkbox" className="size-5 accent-primary" aria-label={`Selecionar a nota ${numberLabel(note)}`} checked={selected.has(note.id)} onChange={() => toggle(note)} /></label>
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="break-words text-sm font-semibold">{openLink(note)}</p>
                     <p className="text-sm text-muted-foreground">{clientName(note)}</p>
@@ -246,7 +246,7 @@ export function FiscalDocumentsList({ type, types }: FiscalDocumentsListProps) {
           <thead className="bg-muted/50 text-left text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
               <th scope="col" className="w-10 px-3 py-2">
-                <input type="checkbox" className="size-4 accent-primary" aria-label="Selecionar todas as notas desta página" checked={allChosen} onChange={toggleAll} />
+                <label className="ux-caixa-alvo"><input type="checkbox" className="size-4 accent-primary" aria-label="Selecionar todas as notas desta página" checked={allChosen} onChange={toggleAll} /></label>
               </th>
               <th scope="col" className="px-3 py-2">Série-Nº</th>
               <th scope="col" className="px-3 py-2">Emissão</th>
@@ -265,7 +265,7 @@ export function FiscalDocumentsList({ type, types }: FiscalDocumentsListProps) {
                 className={highlightedId === note.id ? "bg-primary/10" : selected.has(note.id) ? "bg-primary/5" : undefined}
               >
                 <td className="px-3 py-2 align-top">
-                  <input type="checkbox" className="size-4 accent-primary" aria-label={`Selecionar a nota ${numberLabel(note)}`} checked={selected.has(note.id)} onChange={() => toggle(note)} />
+                  <label className="ux-caixa-alvo"><input type="checkbox" className="size-4 accent-primary" aria-label={`Selecionar a nota ${numberLabel(note)}`} checked={selected.has(note.id)} onChange={() => toggle(note)} /></label>
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 align-top">{openLink(note)}</td>
                 <td className="whitespace-nowrap px-3 py-2 align-top">{dateBr(note.factDate)}</td>

@@ -96,6 +96,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   const toSale = (id: string, body: object = {}) => ({ params: { id }, body: { to: 'venda', ...body } });
   const settle = (id: string, body: object = {}) => ({ params: { id }, body: { paidOn: '2026-12-15', bankAccountId: account, method: 'pix', ...body } });
   const person = (name: string, extra: object = {}) => ({ body: { kind: 'pf', roles: ['customer'], name, ...extra } });
+  const versionOf = async (id: string): Promise<string> => (await screen('GET', `/api/sales/documents/${id}`)).json().data.version;
   const sales = (quoteId: string) => rows("SELECT (total * 100)::bigint::text AS cents FROM public.sales_documents WHERE company_id = $1 AND kind = 'venda' AND source_document_id::text = $2", A.companyId, quoteId);
   const spent = (view: OperationView) => rows('SELECT amount_cents::text AS cents, status FROM public.connection_daily_usage WHERE operation_id::text = $1', view.pedido);
   const people = async (name: string) => Number((await rows('SELECT count(*) AS n FROM public.parties WHERE company_id = $1 AND name = $2', A.companyId, name))[0].n);
@@ -197,7 +198,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   it('2a: o orçamento passa de R$ 100 para R$ 50.000 entre a conferência e a rota: nenhuma venda nasce', async () => {
     const id = await quote(10_000);
     const view = await prepare(CONVERTER, toSale(id));
-    betweenCheckAndRoute(async () => { const changed = await v1('PATCH', `sales/${id}`, { items: [{ product_id: product, quantity: '1', unit_price_cents: 5_000_000 }] }); expect(changed.statusCode, changed.body).toBe(200); });
+    betweenCheckAndRoute(async () => { const changed = await v1('PATCH', `sales/${id}`, { version: await versionOf(id), items: [{ product_id: product, quantity: '1', unit_price_cents: 5_000_000 }] }); expect(changed.statusCode, changed.body).toBe(200); });
     const answer = await confirm(view);
     expect(await sales(id)).toEqual([]);
     expect(answer).toMatchObject({ situacao: 'falhou' });
@@ -211,7 +212,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const id = await quote(500_001);
     const view = await prepare(CONVERTER, toSale(id));
     expect(view).toMatchObject({ situacao: 'precisa_toque' });
-    betweenCheckAndRoute(() => screen('PATCH', `/api/sales/documents/${id}`, { items: [{ itemId: product, quantity: '1', unitPriceCents: 5_000_000 }] }));
+    betweenCheckAndRoute(async () => { const changed = await screen('PATCH', `/api/sales/documents/${id}`, { version: await versionOf(id), items: [{ itemId: product, quantity: '1', unitPriceCents: 5_000_000 }] }); expect(changed.statusCode, changed.body).toBe(200); });
     const answer = await touch(view);
     expect(await sales(id)).toEqual([]);
     expect(answer).toMatchObject({ situacao: 'falhou' });
@@ -244,7 +245,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const contact = (await v1('POST', 'contacts', { kind: 'pf', name: 'Criado na v1 SINTETICO', email: 'v1@exemplo.test' })).json().data;
     const item = (await v1('POST', 'products', { type: 'servico', name: 'Item v1 SINTETICO', sku: `V1-${randomUUID().slice(0, 8)}`, unit: 'UN', sale_price_cents: 1_000 })).json().data;
     const sale = (await v1('POST', 'sales', { kind: 'orcamento', contact_id: contact.id, items: [{ product_id: item.id, quantity: '1' }] })).json().data;
-    for (const answer of [await v1('PATCH', `contacts/${contact.id}`, { phone: '11999990000' }), await v1('PATCH', `products/${item.id}`, { sale_price_cents: 1_100 }), await v1('PATCH', `sales/${sale.id}`, { notes: 'SINTETICO' })]) expect(answer.statusCode, answer.body).toBe(200);
+    for (const answer of [await v1('PATCH', `contacts/${contact.id}`, { phone: '11999990000' }), await v1('PATCH', `products/${item.id}`, { sale_price_cents: 1_100, version: item.version }), await v1('PATCH', `sales/${sale.id}`, { notes: 'SINTETICO' })]) expect(answer.statusCode, answer.body).toBe(200);
     for (const id of [contact.id, item.id, sale.id]) {
       const trail = await rows('SELECT via_connection_id::text AS conexao, via_client_name AS nome, via_function_key AS funcao FROM public.audit_trail WHERE company_id = $1 AND record_id = $2', A.companyId, id);
       expect(trail.length, id).toBeGreaterThanOrEqual(2);

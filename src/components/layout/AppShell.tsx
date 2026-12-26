@@ -3,6 +3,7 @@ import { Outlet, useLocation } from "react-router";
 
 import { MainLandmarkProvider } from "@/components/layout/main-landmark";
 import { MobileNav } from "@/components/layout/MobileNav";
+import { PosQueueSync } from "@/components/layout/PosQueueSync";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { APP_MAIN_CONTENT_ID, SkipLink } from "@/components/layout/SkipLink";
 import { Topbar } from "@/components/layout/Topbar";
@@ -86,6 +87,7 @@ export function AppShell() {
       <SkipLink />
       {runtime.USE_REST_API && <MeBootstrap />}
       {runtime.USE_REST_API && <ModulesBootstrap />}
+      {runtime.USE_REST_API && <PosQueueSync />}
       <div className="flex min-h-screen min-w-0 flex-col">
         <OfflineBanner />
         <Topbar />

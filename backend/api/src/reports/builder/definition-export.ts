@@ -2,12 +2,14 @@ import { reportFiltersSchema } from '../engine/index.js';
 import { isUuid } from './compile.js';
 import { REPORT_DATASETS } from './datasets/index.js';
 import { reportsItemVisible } from './definitions.service.js';
-import { BUILDER_REPORT_KEY, runDefinition } from './run-definition.js';
+import { BUILDER_REPORT_KEY, readDefinitionRows, runDefinition } from './run-definition.js';
 
 import type { AnyLibraryReport, MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
+import type { ReportResult } from '../types.js';
 import type { DefinitionExportResolver } from '../export/export.service.js';
 import type { Dataset } from './dataset.types.js';
 import type { DefinitionsRepository } from './definitions.repository.js';
+import type { BuilderRow } from './run-definition.js';
 
 /*
  * JUNCAO-W4 (F6-D2 J13 × F6-D1): o relatório PERSONALIZADO como fonte da exportação.
@@ -21,7 +23,10 @@ import type { DefinitionsRepository } from './definitions.repository.js';
  *   do construtor): sem módulo conhecido → `null`;
  * - `run` executa a definição pelo `runDefinition` da D1 DENTRO da transação de leitura que o motor já abriu (o mesmo `tx`,
  *   o mesmo retrato e o mesmo "gerado em"): nenhuma conexão nova. O período e a página vêm dos filtros da exportação; a
- *   comparação fica desligada (a exportação leva só o período).
+ *   comparação fica desligada (a exportação leva só o período);
+ * - FIX-REV-C 1B-1: a primeira página conta e confere até 50.000 linhas (acima, 50.001: o serviço recusa) e fica guardada
+ *   pela execução (`ctx`); as páginas seguintes saem de UMA leitura do resto, no mesmo retrato, em vez de repetir a contagem,
+ *   os totais e a conferência a cada 500 linhas. Recusa por tamanho nunca lê o resto.
  * Só lê (pasta vigiada pelo "relatório só lê"): a leitura da definição usa a porta do repositório numa transação própria,
  * ANTES da transação de leitura do relatório (nunca aninhada).
  */
@@ -60,24 +65,38 @@ export function definitionExportResolver<Tx>(options: DefinitionExportResolverOp
     const moduleId = dataset ? options.workspaceModuleOf(dataset) : undefined;
     if (!dataset || moduleId === undefined) return null;
 
+    const heads = new WeakMap<object, { result: ReportResult<BuilderRow>; rest?: Promise<BuilderRow[]> }>();
     const report: AnyLibraryReport = {
       key: BUILDER_REPORT_KEY,
       title: chosen.name,
       module: moduleId,
       access: (actorId, access) => dataset.access(actorId, access),
       filters: reportFiltersSchema({}),
-      run: (ctx, filters) => {
+      run: async (ctx, filters) => {
+        const { page, pageSize, period } = filters;
+        const head = heads.get(ctx);
+        const first = head?.result;
+        if (head && first?.page && page > 1 && first.page.pageSize === pageSize && first.period.from === period.from && first.period.to === period.to) {
+          const total = first.page.total;
+          head.rest ??= total > pageSize
+            ? readDefinitionRows({ dataset, definition: chosen.definition, scope, period, offset: pageSize, limit: total - pageSize }, ctx.tx)
+            : Promise.resolve([]);
+          const rest = await head.rest;
+          return { ...first, rows: rest.slice((page - 2) * pageSize, (page - 1) * pageSize), page: { page, pageSize, total } };
+        }
         // O retrato que o motor já abriu: o mesmo `tx`, o mesmo `dataAsOf` e o mesmo "gerado em" (o envelope é conferido contra eles).
         const sameSnapshot: ReportReadExecutor = { run: (_input, work) => work({ tx: ctx.tx, dataAsOf: new Date(ctx.dataAsOf) }) };
-        return runDefinition({
-          dataset, definition: chosen.definition, scope, title: chosen.name,
-          query: { page: filters.page, pageSize: filters.pageSize },
-          overrides: { period: filters.period, comparison: 'nenhuma' },
+        const result = await runDefinition({
+          dataset, definition: chosen.definition, scope, title: chosen.name, forExport: true,
+          query: { page, pageSize },
+          overrides: { period, comparison: 'nenhuma' },
         }, {
           executor: sameSnapshot,
           now: () => new Date(ctx.generatedAt),
           ...(options.metricLookup ? { metricLookup: options.metricLookup } : {}),
         });
+        if (page === 1) heads.set(ctx, { result });
+        return result;
       },
     };
     return { report, definitionVersion: chosen.version };

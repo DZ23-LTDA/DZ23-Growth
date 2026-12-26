@@ -17,7 +17,7 @@ export const purchasesKeys = {
   quotations: (companyId: string, status: QuotationStatus | undefined, offset = 0) => ["purchases", companyId, "quotations", "list", status ?? "todas", offset] as const,
   quotation: (companyId: string, id: string) => ["purchases", companyId, "quotations", "detail", id] as const,
   comparison: (companyId: string, id: string, version: number) => ["purchases", companyId, "quotations", "comparison", id, version] as const,
-  receipts: (companyId: string, status: ReceiptStatus | undefined, offset = 0) => ["purchases", companyId, "receipts", "list", status ?? "todos", offset] as const,
+  receipts: (companyId: string, status: ReceiptStatus | "sem_nota" | undefined, offset = 0) => ["purchases", companyId, "receipts", "list", status ?? "todos", offset] as const,
   receipt: (companyId: string, id: string) => ["purchases", companyId, "receipts", "detail", id] as const,
   returns: (companyId: string, offset = 0) => ["purchases", companyId, "returns", "list", offset] as const,
   returnDetail: (companyId: string, id: string) => ["purchases", companyId, "returns", "detail", id] as const,

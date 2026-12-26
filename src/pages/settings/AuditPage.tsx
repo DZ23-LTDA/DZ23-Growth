@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Download, Filter, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
@@ -88,6 +89,7 @@ function exportErrorMessage(error: unknown): string {
 }
 
 function AuditTrailView() {
+  const companyZone = useCompanyZone();
   const { tenant } = useTenant();
   const companyId = tenant?.company?.id ?? "";
   const [searchParams, setSearchParams] = useSearchParams();
@@ -129,7 +131,7 @@ function AuditTrailView() {
   };
 
   const columns: DataTableColumn<AuditEventDto>[] = [
-    { id: "quando", header: "Quando", cell: (event) => formatAuditDateTime(event.occurredAt), className: "whitespace-nowrap" },
+    { id: "quando", header: "Quando", cell: (event) => formatAuditDateTime(event.occurredAt, companyZone), className: "whitespace-nowrap" },
     { id: "quem", header: "Quem", cell: (event) => auditAuthor(event, nameOf(event)) },
     { id: "oque", header: "O que aconteceu", cell: (event) => event.summary || actionLabel(event.action) },
     { id: "area", header: "Área", cell: (event) => resourceLabel(event.resource) },
@@ -340,15 +342,16 @@ function AuditFiltersForm({ initial, members, hasFilters, onApply }: AuditFilter
 }
 
 function AuditEventPanel({ event, who, onClose }: { event: AuditEventDto | null; who: string; onClose: () => void }) {
+  const companyZone = useCompanyZone();
   // F1-FIX5: dado pessoal aparece como "alterado", sem valor; área que o perfil não vê vem sem detalhes.
-  const changes = describeAuditChanges(event?.changes);
+  const changes = describeAuditChanges(event?.changes, companyZone);
   return (
     <SidePanel open={event !== null} onOpenChange={(open) => { if (!open) onClose(); }} title="Detalhe do evento">
       {event ? (
         <div className="space-y-4 text-sm">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
             <dt className="text-muted-foreground">Quando</dt>
-            <dd>{formatAuditDateTime(event.occurredAt)}</dd>
+            <dd>{formatAuditDateTime(event.occurredAt, companyZone)}</dd>
             <dt className="text-muted-foreground">Quem</dt>
             <dd>{who}</dd>
             <dt className="text-muted-foreground">O que aconteceu</dt>

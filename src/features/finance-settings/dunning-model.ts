@@ -3,6 +3,7 @@
  * de exemplo. A prévia nunca leva CPF nem CNPJ: o exemplo não tem documento e qualquer sequência com cara de
  * documento (no nome da empresa, por exemplo) é cortada, como o servidor faz antes de enviar.
  */
+import type { ChangedRow } from "@/components/ds/ChangedMeanwhile";
 import { brl } from "@/features/finance/format";
 
 import { DUNNING_CHANNELS, DUNNING_TEMPLATE_KEYS, type DunningChannel, type DunningPolicy, type DunningStep, type DunningTemplateKey } from "./api";
@@ -129,6 +130,44 @@ export function checkDunning(draft: PolicyDraft): DunningCheck {
 export function removedOffsets(saved: readonly DunningStep[], next: readonly DunningStep[]): number[] {
   const kept = new Set(next.map((s) => s.offsetDays));
   return saved.map((s) => s.offsetDays).filter((offset) => !kept.has(offset)).sort((a, b) => a - b);
+}
+
+const stepsKey = (steps: readonly StepDraft[]) => JSON.stringify(steps.map(({ key: _key, ...step }) => step));
+
+/** FIX-REV-E: a régua mudou no meio. O que a pessoa mexeu fica; o que ela não mexeu passa a ser o que vale agora. */
+export function rebaseDraft(draft: PolicyDraft, opened: DunningPolicy, current: DunningPolicy): PolicyDraft {
+  const before = draftFromPolicy(opened);
+  const now = draftFromPolicy(current);
+  const pick = <K extends keyof PolicyDraft>(key: K): PolicyDraft[K] => (draft[key] === before[key] ? now[key] : draft[key]);
+  return {
+    active: pick("active"),
+    quietStart: pick("quietStart"),
+    quietEnd: pick("quietEnd"),
+    allowSunday: pick("allowSunday"),
+    whatsappTemplateName: pick("whatsappTemplateName"),
+    whatsappTemplateLanguage: pick("whatsappTemplateLanguage"),
+    steps: stepsKey(draft.steps) === stepsKey(before.steps) ? now.steps : draft.steps,
+  };
+}
+
+/** O que muda na régua de AGORA se a pessoa salvar o que está na tela. */
+export function dunningDifferences(current: DunningPolicy, draft: PolicyDraft): ChangedRow[] {
+  const now = draftFromPolicy(current);
+  const yesNo = (value: boolean) => (value ? "sim" : "não");
+  const steps = (list: readonly StepDraft[]) => list.map((step) => {
+    const offset = parseOffset(step.offsetText);
+    return `${offset === null ? "dia a informar" : offsetPhrase(offset).toLowerCase()}, ${step.channels.map((channel) => CHANNEL_LABELS[channel]).join(" e ") || "sem canal"}, ${TEMPLATE_LABELS[step.templateKey]}${step.attachCharge ? "" : ", sem link"}`;
+  }).join("; ");
+  const fields: Array<[string, (value: PolicyDraft) => string]> = [
+    ["Régua ligada", (value) => yesNo(value.active)],
+    ["Começa a enviar às", (value) => value.quietStart || "em branco"],
+    ["Para de enviar às", (value) => value.quietEnd || "em branco"],
+    ["Envia aos domingos", (value) => yesNo(value.allowSunday)],
+    ["Passos", (value) => steps(value.steps)],
+    ["Modelo do WhatsApp", (value) => value.whatsappTemplateName.trim() || "em branco"],
+    ["Idioma do modelo", (value) => value.whatsappTemplateLanguage.trim() || "em branco"],
+  ];
+  return fields.map(([label, read]) => ({ label, now: read(now), typed: read(draft) })).filter((row) => row.now !== row.typed);
 }
 
 /* ------------------------------------------------------------------------------------------------

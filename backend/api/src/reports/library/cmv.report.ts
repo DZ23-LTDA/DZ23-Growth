@@ -6,7 +6,7 @@ import { decideAccess } from '../../access-control/access-policy.js';
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { CMV_METRICS } from '../catalog/metrics/cmv.metrics.js';
-import { buildReportResult, metricLookupOf, reportFiltersSchema } from '../engine/index.js';
+import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
 import { CMV_ORIGINS, postgresCmvReader } from './cmv.reader.js';
 
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -84,37 +84,38 @@ type Totals = Pick<CmvReportRow, 'saidasCents' | 'estornosCents' | 'cmvCents'>;
 
 const COLUMNS: readonly ReportColumn[] = Object.freeze([
   { key: 'rotulo', label: 'Produto, origem ou mês', kind: 'texto' },
-  { key: 'saidasCents', label: 'Saídas a custo (venda, PDV e OS)', kind: 'centavos', metricKey: 'cmv_saidas' },
-  { key: 'estornosCents', label: 'Estornos e devoluções', kind: 'centavos', metricKey: 'cmv_estornos' },
-  { key: 'cmvCents', label: 'CMV', kind: 'centavos', metricKey: 'cmv' },
+  { key: 'saidasCents', label: 'CMV: saídas a custo por venda, PDV e OS', kind: 'centavos', metricKey: 'cmv_saidas' },
+  { key: 'estornosCents', label: 'CMV: estornos e devoluções das saídas', kind: 'centavos', metricKey: 'cmv_estornos' },
+  { key: 'cmvCents', label: 'CMV (custo das mercadorias vendidas)', kind: 'centavos', metricKey: 'cmv' },
 ] satisfies ReportColumn[]);
 
 const METRIC_KEYS: readonly string[] = CMV_METRICS.map((metric) => metric.key);
 
 const RECONCILIATION_LABEL = 'CMV × evento contábil do estoque';
-const RECONCILIATION_SOURCE = 'accounting_events do domínio inventory (inventory.cogs.posted, inventory.service_order.consumed e inventory.movement.reversed '
-  + 'dessas saídas): −Σ amountCents das linhas, pela data do evento (occurred_on), com os mesmos filtros';
+const RECONCILIATION_SOURCE = 'Lançamentos contábeis do estoque (custo das vendas, consumo em ordem de serviço e estornos '
+  + 'dessas saídas), pela data do lançamento, com os mesmos filtros';
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'CMV pela data do movimento no razão de estoque, no fuso da empresa (base movimento).',
-  'Usa o custo gravado em cada movimento (custo médio ponderado móvel da empresa, ADR-0007) e não recalcula nada.',
-  'Entradas por XML confirmadas desde a FIX-PEND-78 (22/12/2026) já abatem do custo os créditos recuperáveis conforme o regime (CPC 16); entradas anteriores '
+  'Usa o custo gravado em cada movimento (custo médio ponderado móvel da empresa) e não recalcula nada.',
+  'Entradas por XML confirmadas desde 22/12/2026 já abatem do custo os créditos recuperáveis conforme o regime (CPC 16); entradas anteriores '
     + 'ficaram com o custo da regra anterior (sem abater), e o custo médio — e por ele o CMV — mistura as duas regras enquanto houver estoque dessas entradas.',
-  'Não inclui perdas, ajustes de inventário, contagens, transferências entre depósitos nem consumo de produção; a classificação contábil do CMV é da F8.',
+  'Não inclui perdas, ajustes de inventário, contagens, transferências entre depósitos nem consumo de produção; esta conta é gerencial, não a classificação contábil do CMV.',
   'O estorno ou a devolução abate o CMV na data em que acontece, pelo valor da saída original, mesmo quando a saída é de outro período.',
-  'Movimentos antigos sem depósito (legado de antes da F5) não têm valor e não entram; movimentos gravados antes do evento contábil do estoque (F5-H1) aparecem como diferença na conferência.',
+  'Movimentos antigos, de antes do controle por depósito, não têm valor e não entram; movimentos gravados antes do lançamento contábil do estoque aparecem como diferença na conferência.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 const UNIT_LIMITATION = 'Parcial pelo seu acesso: só os depósitos sem unidade de negócio e os das unidades que você vê.';
 
-/** O acesso do CMV: estoque: ver E ver custo. Sem custo → ACCESS_SCOPE_DENIED (a rota responde 403). */
+/** O acesso do CMV: estoque: ver, sem "só os seus" (o estoque não tem dono por registro → ACCESS_OWN_ONLY), E ver custo. Sem custo → ACCESS_SCOPE_DENIED (a rota responde 403). */
 export function cmvAccess(actorId: string, access: EffectiveAccess): AccessDecision {
   const view = decideAccess(actorId, access, { resource: 'inventory', action: 'view' });
   if (!view.allowed) return view;
+  if (reportOwnOnly(access, 'inventory')) return { allowed: false, code: 'ACCESS_OWN_ONLY' };
   return canViewInventoryCost(access) ? { allowed: true } : { allowed: false, code: 'ACCESS_SCOPE_DENIED' };
 }
 
-function nextDate(date: BusinessDate): BusinessDate {
+export function nextDate(date: BusinessDate): BusinessDate {
   const [year, month, day] = date.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
 }

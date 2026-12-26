@@ -5,9 +5,10 @@ import { METRIC_CATALOG } from '../catalog/index.js';
 import {
   ReportEngineError, assertReportResult, buildReportResult, checkedStatementTimeout, comparisonPeriodOf, metricLookupOf, parsePageRequest, withComparison,
 } from '../engine/index.js';
-import { BUILDER_ROW_LIMITS, compileDefinition } from './compile.js';
+import { BUILDER_EXPORT_MAX_LIMIT, BUILDER_ROW_LIMITS, compileDefinition } from './compile.js';
 import { parseReportDefinition } from './definition.schema.js';
 
+import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { ComparisonMode } from '../../../../shared/src/report-compare.js';
 import type { Period } from '../../../../shared/src/report-period.js';
 import type { MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
@@ -25,7 +26,8 @@ import type { Dataset, DatasetMeasure } from './dataset.types.js';
  *   conjunto (a mesma consulta sem agrupar), a conferência e o período de comparação leem o MESMO retrato, numa conexão.
  * - Totais = a consulta sem dimensões (contagem distinta certa, não a soma das linhas). Conferência: para cada medida de
  *   dinheiro somada, Σ das linhas agrupadas × total do conjunto (diferença em centavos; ≠ 0 é alerta, nunca escondido).
- *   Acima de 5.000 linhas agrupadas a conferência não é feita e a limitação diz isso.
+ *   Na tela, acima de 5.000 linhas agrupadas a conferência não é feita e a limitação diz isso. Na exportação (`forExport`) a
+ *   contagem e a conferência vão até 50.000 linhas (FIX-REV-C 1B-1): `page.total` é o número real, ou 50.001 = passou do teto.
  * - O envelope é o `ReportResult` da A3, montado por `buildReportResult` e conferido por `assertReportResult` (métrica fora
  *   do catálogo → 500 de contrato, nada na tela). Comparação por `withComparison` (total nulo fica fora).
  * Só lê: nenhuma escrita (pasta vigiada pelo `f6-relatorios-so-leem.test.ts`).
@@ -54,12 +56,15 @@ export interface RunDefinitionInput {
   /** O que a visão salva troca na definição: o período e a comparação. */
   overrides?: { period?: Period; comparison?: ComparisonMode };
   title: string;
+  /** Leitura do arquivo exportado: conta e confere até 50.000 linhas agrupadas (na tela, até 5.000). */
+  forExport?: boolean;
 }
 
 export const DEFAULT_BUILDER_LOOKUP: MetricLookup = metricLookupOf([...METRIC_CATALOG, ...CONSTRUTOR_METRICS]);
 
 const QUERY_KEYS: ReadonlySet<string> = new Set(['page', 'pageSize', 'companyId']);
-const TOO_MANY_GROUPS = 'Mais de 5.000 linhas agrupadas: a contagem de linhas para em 5.001 e a conferência não é feita. Filtre mais ou agrupe por menos dimensões.';
+const TOO_MANY_GROUPS = 'Mais de 5.000 linhas agrupadas: a tela para de contar em 5.001 e não faz a conferência. O total continua sendo o de todas as linhas. '
+  + 'Para ter todas, exporte em segundo plano (até 50.000 linhas), ou filtre mais ou agrupe por menos dimensões.';
 
 function pageOfQuery(raw: unknown): { page: number; pageSize: number } {
   const query = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
@@ -89,7 +94,7 @@ function rowOf(record: Record<string, unknown>, columns: readonly ReportColumn[]
   const row: BuilderRow = {};
   for (const column of columns) {
     const value = record[column.key];
-    if (column.kind === 'texto' || column.kind === 'data') row[column.key] = value === null || value === undefined ? null : String(value);
+    if (column.kind === 'texto' || column.kind === 'data' || column.kind === 'mes') row[column.key] = value === null || value === undefined ? null : String(value);
     else row[column.key] = value === null || value === undefined ? null : safeInteger(value, column.key);
   }
   return row;
@@ -103,6 +108,15 @@ function totalsOf(record: Record<string, unknown> | undefined, measures: readonl
 
 /** Medidas de dinheiro somadas: as que a conferência confere (contagem distinta não se soma por linha). */
 const moneySums = (measures: readonly DatasetMeasure[]) => measures.filter((measure) => measure.kind === 'centavos' && measure.aggregate.fn === 'sum');
+
+/**
+ * FIX-REV-C 1B-1: as linhas de uma definição a partir de `offset`, numa leitura só, na transação já aberta (`tx`). É o resto
+ * das linhas da exportação: a primeira página, os totais e a conferência já vieram do `runDefinition` no mesmo retrato.
+ */
+export async function readDefinitionRows(input: Pick<RunDefinitionInput, 'dataset' | 'definition' | 'scope'> & { period: Period; offset: number; limit: number }, tx: DatabaseTransaction): Promise<BuilderRow[]> {
+  const compiled = compileDefinition(input.dataset, input.definition, input.scope, { period: input.period, limit: input.limit, offset: input.offset, forExport: true });
+  return rowsOf(await tx.execute(compiled.sql)).map((record) => rowOf(record, compiled.columns));
+}
 
 export async function runDefinition(input: RunDefinitionInput, options: RunDefinitionOptions): Promise<ReportResult<BuilderRow>> {
   const lookup = options.metricLookup ?? DEFAULT_BUILDER_LOOKUP;
@@ -121,11 +135,14 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
   const totalsDefinition = { ...parsed, dimensions: [], sort: [] };
   const totalsCompiled = compileDefinition(dataset, totalsDefinition, scope, { period, limit: 1 });
   const grouped = parsed.dimensions.length > 0;
+  const groupLimit = input.forExport === true ? BUILDER_EXPORT_MAX_LIMIT : BUILDER_ROW_LIMITS.maxLimit;
   const groupsCompiled: CompiledDefinition | null = grouped
-    ? compileDefinition(dataset, parsed, scope, { period, limit: BUILDER_ROW_LIMITS.maxLimit, offset: 0 })
+    ? compileDefinition(dataset, parsed, scope, { period, limit: groupLimit, offset: 0, ...(input.forExport === true ? { forExport: true } : {}) })
     : null;
   const previousPeriod = comparison === 'nenhuma' ? null : comparisonPeriodOf(period, comparison);
   const previousCompiled = previousPeriod ? compileDefinition(dataset, totalsDefinition, scope, { period: previousPeriod, limit: 1 }) : null;
+
+  const blindCondition = dataset.blindCount?.(scope) ?? null;
 
   const measures = parsed.measures.map((key) => dataset.measures.find((measure) => measure.key === key)!);
   const sums = moneySums(measures);
@@ -133,13 +150,25 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
   return options.executor.run({ tenantId: scope.tenantId, companyId: scope.companyId, businessUnitIds: scope.businessUnitIds, statementTimeoutMs },
     async ({ tx, dataAsOf }) => {
       const ctx = { timeZone: scope.timeZone, generatedAt: now().toISOString(), dataAsOf: dataAsOf.toISOString() };
-      const rows = rowsOf(await tx.execute(pageCompiled.sql)).map((record) => rowOf(record, pageCompiled.columns));
+      // F6-H2: na tela as linhas agrupadas (até 5.001) são lidas uma vez e servem à página e à conferência. A exportação não: ela pode
+      // ser recusada pelo tamanho, e a recusa nunca lê as linhas todas. Página além do teto tem leitura própria.
+      const groups = groupsCompiled && input.forExport !== true
+        ? rowsOf(await tx.execute(groupsCompiled.sql)).map((record) => rowOf(record, groupsCompiled.columns)) : null;
+      const from = (page - 1) * pageSize;
+      const rows = groups && (groups.length < groupLimit || from + pageSize <= groupLimit)
+        ? groups.slice(from, from + pageSize)
+        : rowsOf(await tx.execute(pageCompiled.sql)).map((record) => rowOf(record, pageCompiled.columns));
       const totals = totalsOf(rowsOf(await tx.execute(totalsCompiled.sql))[0], measures);
 
       // Conferência: Σ das linhas agrupadas × total do conjunto (mesmo retrato).
       let groupCount = 1;
       const groupSums = new Map<string, number>();
-      if (groupsCompiled) {
+      if (groups) {
+        groupCount = groups.length;
+        for (const measure of sums) {
+          groupSums.set(measure.key, safeInteger(groups.reduce((sum, row) => sum + BigInt(row[measure.key] ?? 0), 0n), measure.key));
+        }
+      } else if (groupsCompiled) {
         const columns = [sql`pg_catalog.count(*)::bigint AS ${sql.identifier('linhas')}`,
           ...sums.map((measure) => sql`COALESCE(SUM(q.${sql.identifier(measure.key)}), 0)::bigint AS ${sql.identifier(measure.key)}`)];
         const summary = rowsOf(await tx.execute(sql`SELECT ${sql.join(columns, sql`, `)} FROM (${groupsCompiled.sql}) AS q`))[0] ?? {};
@@ -152,7 +181,7 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
           groupSums.set(measure.key, typeof value === 'number' ? value : 0);
         }
       }
-      const tooMany = groupCount > BUILDER_ROW_LIMITS.maxLimit - 1;
+      const tooMany = groupCount > groupLimit - 1;
       const reconciliation: ReconciliationLine[] = tooMany ? [] : sums.map((measure) => {
         const reportCents = groupSums.get(measure.key) ?? 0;
         const sourceCents = totals[measure.key] ?? 0;
@@ -165,12 +194,15 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
         };
       });
 
+      // Contagem cega (R-F6-86): mesmo retrato das linhas; o sinal não depende do filtro nem do período.
+      const blindCount = blindCondition !== null && rowsOf(await tx.execute(sql`SELECT ${blindCondition} AS ativa`))[0]?.ativa === true;
       const base = {
         reportKey: BUILDER_REPORT_KEY,
         title: input.title,
         columns: pageCompiled.columns,
         metrics: pageCompiled.metrics,
-        partial: pageCompiled.partial,
+        partial: pageCompiled.partial || blindCount,
+        blindCount,
         restricted: [],
       };
       const result = buildReportResult(ctx, {

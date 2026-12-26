@@ -75,6 +75,9 @@ describeWithDatabase('JUNCAO-W3A da F7: API v1 no Postgres', () => {
     const shirt = await created('products', { type: 'produto', format: 'com_variacao', unit: 'UN', sale_price_cents: 5_000, name: name('Camisa'), sku: `CAM-${keyId}`, variants: [{ attributes: { cor: 'azul' }, sku: `CAM-AZ-${keyId}` }] });
     const quote = await created('sales', { kind: 'orcamento', contact_id: contact, items: [{ product_id: item, quantity: '1' }] });
 
+    // PEND-179: a alteração de valor leva a versão lida antes da queda.
+    const versionOf = async (url: string): Promise<string> => (await call(token, 'GET', url)).body.data.version as string;
+
     // `after`: o que tem de existir, uma vez só, depois da queda e depois da repetição.
     const cases: Array<{ method: Method; url: string; body: object; after: () => Promise<number[]>; expected: number[] }> = [
       { method: 'POST', url: 'contacts', body: { kind: 'pj', name: name('Novo cliente'), addresses: [{ kind: 'principal', city: 'Manaus' }] }, expected: [1, 1],
@@ -84,9 +87,9 @@ describeWithDatabase('JUNCAO-W3A da F7: API v1 no Postgres', () => {
         after: async () => [await count('sales_documents', 'notes = $1', name('Nova venda')), await count('sales_document_items', 'document_id IN (SELECT id FROM public.sales_documents WHERE notes = $1)', name('Nova venda'))] },
       { method: 'PATCH', url: `contacts/${contact}`, body: { addresses: [{ kind: 'principal', city: 'Manaus' }, { kind: 'entrega', city: 'Belém' }], contacts: [{ name: 'Rita SINTETICA' }] }, expected: [2, 1],
         after: async () => [await count('party_addresses', 'party_id = $1', contact), await count('party_contacts', 'party_id = $1', contact)] },
-      { method: 'PATCH', url: `products/${shirt}`, body: { variants: [{ attributes: { cor: 'verde' }, sku: `CAM-VD-${keyId}` }, { attributes: { cor: 'preta' }, sku: `CAM-PR-${keyId}` }] }, expected: [2],
+      { method: 'PATCH', url: `products/${shirt}`, body: { version: await versionOf(`products/${shirt}`), variants: [{ attributes: { cor: 'verde' }, sku: `CAM-VD-${keyId}` }, { attributes: { cor: 'preta' }, sku: `CAM-PR-${keyId}` }] }, expected: [2],
         after: async () => [await count('catalog_item_variants', 'item_id = $1 AND deleted_at IS NULL AND sku = ANY($2::text[])', shirt, [`CAM-VD-${keyId}`, `CAM-PR-${keyId}`])] },
-      { method: 'PATCH', url: `sales/${quote}`, body: { items: [{ product_id: item, quantity: '3' }, { product_id: item, quantity: '4' }] }, expected: [1, 2],
+      { method: 'PATCH', url: `sales/${quote}`, body: { version: await versionOf(`sales/${quote}`), items: [{ product_id: item, quantity: '3' }, { product_id: item, quantity: '4' }] }, expected: [1, 2],
         after: async () => [await count('sales_documents', 'id = $1', quote), await count('sales_document_items', 'document_id = $1', quote)] },
     ];
     const keys = cases.map(nextKey);
@@ -102,15 +105,23 @@ describeWithDatabase('JUNCAO-W3A da F7: API v1 no Postgres', () => {
       ahead = 61_000;
       const other = await call(token, method, url, { ...body, name: 'Outro SINTETICO', notes: undefined }, keys[index]);
       expect([label, other.status], JSON.stringify(other.body)).toEqual([label, url.startsWith('sales') ? 400 : 409]);
-      const retry = await call(token, method, url, body, keys[index]);
+      let sent = body;
+      if ('version' in body) {
+        // A própria gravação que caiu no meio mudou a versão: repetir com a lida antes é recusado, sem gravar de novo. Relendo, a mesma chave conclui.
+        const stale = await call(token, method, url, body, keys[index]);
+        expect([label, stale.status, stale.body.code]).toEqual([label, 409, url.startsWith('sales') ? 'SALES_DOCUMENT_CHANGED' : 'CATALOG_ITEM_CHANGED']);
+        expect([label, await after()]).toEqual([label, expected]);
+        sent = { ...body, version: await versionOf(url) };
+      }
+      const retry = await call(token, method, url, sent, keys[index]);
       expect([label, retry.status, retry.replayed], JSON.stringify(retry.body)).toEqual([label, method === 'POST' ? 201 : 200, false]);
       expect([label, await after()]).toEqual([label, expected]);
-      const again = await call(token, method, url, body, keys[index]);
+      const again = await call(token, method, url, sent, keys[index]);
       expect([label, again.replayed, again.body.data.id]).toEqual([label, true, retry.body.data.id]);
       expect([label, await after()]).toEqual([label, expected]);
     }
     ahead = 0;
-    expect((await rows(A, "SELECT DISTINCT attempt, status FROM public.public_api_idempotency_keys WHERE credential_ref = $1 AND attempt > 1", `chave:${keyId}`))).toEqual([{ attempt: 2, status: 'concluida' }]);
+    expect((await rows(A, "SELECT DISTINCT attempt, status FROM public.public_api_idempotency_keys WHERE credential_ref = $1 AND attempt > 1 ORDER BY attempt", `chave:${keyId}`))).toEqual([{ attempt: 2, status: 'concluida' }, { attempt: 3, status: 'concluida' }]);
   });
 
   /** Um servidor de verdade, em outro processo, que grava cada registro, para antes de concluir a chave e é morto ali. */

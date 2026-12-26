@@ -29,7 +29,7 @@ import {
 } from "./api";
 import { useDrivers, usePartyOptions, useSaveManifest, useVehicles } from "./hooks";
 import { UFS, centsToInput, ibgeOf, invalidKeys, parseKeys } from "./labels";
-import { TransportProblemAlert } from "./shared";
+import { PersonField, TransportProblemAlert } from "./shared";
 
 export interface ManifestFormProps {
   open: boolean;
@@ -110,10 +110,7 @@ type Errors = Partial<Record<string, string>>;
  * A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType = "carga_propria" }: ManifestFormProps) {
-  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa mudá-la (nunca em edição).
-  const day = useBusinessDay();
-  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType, day.today));
-  useSeedDays(day, setValues, ["factDate"], { enabled: !manifest });
+  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType, ""));
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("manifesto"));
@@ -129,6 +126,10 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
 
   const active = (establishments.data ?? []).filter((item) => item.active);
   const establishmentId = values.establishmentId || (active.length === 1 ? active[0]!.id : "");
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO escolhido e acompanha a troca dele e a virada do dia até a pessoa mudá-la
+  // (nunca em edição). Com mais de um estabelecimento e nenhum escolhido, ainda não há dia a sugerir.
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === establishmentId)?.timeZone });
+  useSeedDays(day, setValues, ["factDate"], { enabled: !manifest });
   const provider = values.emitterType === "prestador_servico";
   const docModel = provider ? "cte" : "nfe";
   const docLabel = provider ? "CT-e" : "NF-e";
@@ -378,12 +379,7 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
           {provider ? (
             <fieldset className="grid gap-3 sm:grid-cols-2">
               <legend className="mb-1 font-semibold">Contratante e seguro</legend>
-              <Field label="Contratante">
-                <NativeSelect value={values.contractorId} onChange={(event) => patch({ contractorId: event.target.value })}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Contratante" value={values.contractorId} onChange={(contractorId) => patch({ contractorId })} people={parties.data} />
               <Field label="Responsável pelo seguro">
                 <NativeSelect value={values.insuranceResponsible} onChange={(event) => patch({ insuranceResponsible: event.target.value as ManifestInsuranceResponsible })}>
                   <option value="emitente">Emitente do MDF-e</option>

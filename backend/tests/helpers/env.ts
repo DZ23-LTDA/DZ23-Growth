@@ -68,6 +68,7 @@ export function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     BUILD_SHA: 'test-build',
     CORS_ORIGIN: 'http://localhost:5173',
     RATE_LIMIT_MAX: '300',
+    RATE_LIMIT_SESSION_MAX: '1200',
     RATE_LIMIT_WINDOW: '1 minute',
     METRICS_ENABLED: 'true',
     TRACING_ENABLED: 'false',

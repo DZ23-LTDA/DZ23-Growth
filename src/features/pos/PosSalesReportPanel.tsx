@@ -8,6 +8,8 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { runLibraryReport, type ReportRow } from "@/features/reports/api";
 import { formatDateBR } from "@/features/reports/format";
 import { addDaysIso } from "@/features/sales/sales-form.schema";
@@ -157,7 +159,10 @@ const cellMoney = (value: unknown): string => (typeof value === "number" ? forma
  */
 function SalesOneByOne({ params }: { params: PosSalesReportParams }) {
   const companyId = usePosCompanyId();
+  const { can } = useAccess();
+  const canReports = can("reports");
   const sales = useQuery({
+    enabled: canReports,
     queryKey: [...posKeys.salesReport(companyId, params), "uma-a-uma"],
     queryFn: () => runLibraryReport("vendas_do_caixa", {
       preset: "personalizado", from: params.from, to: params.to, comparison: "nenhuma", page: 1, pageSize: SALES_SHOWN,
@@ -166,6 +171,7 @@ function SalesOneByOne({ params }: { params: PosSalesReportParams }) {
     retry: false,
     placeholderData: (previous) => previous,
   });
+  if (!canReports) return <RestrictedNote what="você não vê os relatórios, então as vendas uma a uma não aparecem" />;
   if (sales.isError && !sales.data) {
     if (sales.error instanceof ApiError && sales.error.httpStatus === 404) return null;
     return (

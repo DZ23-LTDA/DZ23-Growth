@@ -66,6 +66,9 @@ function browserLocks(): SyncOptions["locks"] {
 
 async function round(queue: OfflineQueue, api: SyncApi, attempt: number): Promise<SyncOutcome> {
   const outcome: SyncOutcome = { accepted: 0, pending: 0, rejected: 0, stopped: null, retryInMs: null };
+  // J2-D16: dentro da trava, "enviando" só pode ser sobra de uma página fechada no meio do envio. Fora dela, a segunda aba devolvia
+  // para a fila a venda que a primeira ainda estava mandando.
+  await queue.resetSending();
   const waiting = (await queue.list()).filter((item) => item.state === "na_fila");
   for (const item of waiting) {
     await queue.mark(item.clientSaleId, "enviando");

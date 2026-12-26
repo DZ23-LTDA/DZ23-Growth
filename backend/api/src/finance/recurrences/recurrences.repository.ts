@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 
+import { versionAfter, versionAt, versionOf } from '../../database/row-version.js';
+
 import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../setup/setup.repository.js';
@@ -53,11 +55,13 @@ export interface RecurrenceRow {
   idempotencyKey: string;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-E: a versão lida (`updated_at` com os microssegundos do banco). */
+  version: string;
   createdBy: string;
   updatedBy: string | null;
 }
 
-export type NewRecurrence = Omit<RecurrenceRow, 'createdAt' | 'updatedAt' | 'updatedBy' | 'generatedCount' | 'skippedCount'>;
+export type NewRecurrence = Omit<RecurrenceRow, 'createdAt' | 'updatedAt' | 'version' | 'updatedBy' | 'generatedCount' | 'skippedCount'>;
 
 export type RecurrenceRowPatch = {
   partyId?: string | null;
@@ -195,7 +199,7 @@ type RecurrenceDbRow = {
   id: string; direction: FinanceDirection; party_id: string | null; description: string; template: RecurrenceTemplate; frequency: RecurrenceFrequency;
   day_of_month: number | null; start_date: Date | string; end_mode: RecurrenceEndMode; end_date: Date | string | null; end_count: number | null;
   generated_count: number; skipped_count: number; next_date: Date | string | null; generate_days_before: number; status: RecurrenceStatus;
-  owner_id: string; idempotency_key: string; created_at: Date | string; updated_at: Date | string; created_by: string; updated_by: string | null;
+  owner_id: string; idempotency_key: string; created_at: Date | string; updated_at: Date | string; version: string; created_by: string; updated_by: string | null;
 };
 
 function toRow(row: RecurrenceDbRow): RecurrenceRow {
@@ -218,14 +222,16 @@ function toRow(row: RecurrenceDbRow): RecurrenceRow {
     idempotencyKey: row.idempotency_key,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+    version: row.version,
     createdBy: row.created_by,
     updatedBy: row.updated_by,
   };
 }
 
-const COLUMNS = sql.raw(`r.id::text AS id, r.direction, r.party_id::text AS party_id, r.description, r.template, r.frequency, r.day_of_month,
+const COLUMNS = sql`r.id::text AS id, r.direction, r.party_id::text AS party_id, r.description, r.template, r.frequency, r.day_of_month,
   r.start_date::text AS start_date, r.end_mode, r.end_date::text AS end_date, r.end_count, r.generated_count, r.skipped_count,
-  r.next_date::text AS next_date, r.generate_days_before, r.status, r.owner_id, r.idempotency_key, r.created_at, r.updated_at, r.created_by, r.updated_by`);
+  r.next_date::text AS next_date, r.generate_days_before, r.status, r.owner_id, r.idempotency_key, r.created_at, r.updated_at,
+  ${versionOf(sql.raw('r.updated_at'))} AS version, r.created_by, r.updated_by`;
 
 export class DrizzleRecurrencesRepository implements RecurrencesRepository<DatabaseTransaction> {
   async list(tx: DatabaseTransaction, scope: FinanceScope, filter: { direction?: FinanceDirection; status?: RecurrenceStatus }): Promise<RecurrenceRow[]> {
@@ -407,7 +413,7 @@ export class InMemoryRecurrencesRepository implements RecurrencesRepository<unkn
     const stamp = this.stamp();
     this.state.recurrences.set(id, {
       ...structuredClone(row), id, partyId: row.partyId === null ? null : lower(row.partyId), template: normalizeTemplate(row.template),
-      generatedCount: 0, skippedCount: 0, createdAt: stamp, updatedAt: stamp, updatedBy: row.createdBy,
+      generatedCount: 0, skippedCount: 0, createdAt: stamp, updatedAt: stamp, version: versionAt(stamp), updatedBy: row.createdBy,
       tenantId: scope.tenantId, companyId: scope.companyId, seq: (this.seq += 1),
     });
   }
@@ -417,7 +423,8 @@ export class InMemoryRecurrencesRepository implements RecurrencesRepository<unkn
     if (!current || !this.inScope(scope)(current)) return;
     if (current.status === 'encerrada') throw new RecurrenceRepositoryError('RECURRENCE_ENDED');
     const { updatedBy, ...changes } = patch;
-    const next = { ...current, ...structuredClone(changes), updatedBy, updatedAt: this.stamp() };
+    const stamp = this.stamp();
+    const next = { ...current, ...structuredClone(changes), updatedBy, updatedAt: stamp, version: versionAfter(stamp, current.version) };
     if (changes.template) next.template = normalizeTemplate(changes.template);
     if (changes.partyId !== undefined) next.partyId = changes.partyId === null ? null : lower(changes.partyId);
     if (next.generatedCount < current.generatedCount || next.skippedCount < current.skippedCount) throw new Error('FINANCE_RECURRENCE_COUNT_INVALID');

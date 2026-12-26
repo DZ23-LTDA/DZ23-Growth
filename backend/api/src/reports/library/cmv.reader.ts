@@ -46,7 +46,7 @@ export type CmvGroupBy = 'produto' | 'origem' | 'mes' | 'total';
 export interface CmvReaderQuery {
   tenantId: string;
   companyId: string;
-  /** Fuso da empresa (nome IANA): usado só para a chave do mês. */
+  /** Fuso da empresa (nome IANA): a chave do mês e o dia do evento contábil. */
   timeZone: string;
   /** Início do período (inclusivo), do dia de negócio no fuso da empresa. */
   start: Date;
@@ -159,7 +159,10 @@ export const postgresCmvReader: CmvReader = {
        WHERE e.tenant_id = ${query.tenantId} AND e.company_id = ${query.companyId}
          AND e.source_domain = ${'inventory'}
          AND e.event_type = ANY(${textArray(CMV_EVENT_TYPES)})
-         AND e.occurred_on >= ${query.from}::date AND e.occurred_on <= ${query.to}::date
+         -- FIX-F6-W6: evento gravado noutro fuso (a empresa trocou) tem o dia do fuso antigo; aí vale o instante, como no movimento.
+         AND e.occurred_on BETWEEN ${query.from}::date - 1 AND ${query.to}::date + 1
+         AND CASE WHEN e.timezone = ${query.timeZone} THEN e.occurred_on BETWEEN ${query.from}::date AND ${query.to}::date
+                  ELSE e.recorded_at >= ${query.start} AND e.recorded_at < ${query.end} END
          AND m.movement_type = ANY(${textArray(allTypes(query.origins))})
          ${inList(sql`(line.value ->> 'productId')`, query.productIds)}${inList(sql`(line.value ->> 'locationId')`, query.locationIds)}
          ${unitScope(sql`loc.business_unit_id`, query.businessUnitIds)}`);
@@ -176,3 +179,27 @@ export const postgresCmvReader: CmvReader = {
     return new Map(rows.map((row) => [String(row.id), String(row.name)]));
   },
 };
+
+/**
+ * FIX-REV-A (achado B2): CMV da empresa inteira para a MARGEM, com o custo da venda do caixa no dia gravado NA VENDA — o mesmo dia do
+ * faturamento dela (a venda sem internet chega ao estoque dias depois). A volta da mercadoria de uma venda do caixa desfeita vai para o
+ * mesmo dia. O que não é do caixa segue pela data do movimento, como no relatório de CMV.
+ * F6-H2: a saída do caixa sem venda gravada é uma soma à parte; dentro de um OR, o banco procurava a venda uma vez por saída.
+ * FIX-PERF-2: os movimentos do período são lidos uma vez só: ficam os que não são do caixa (a junção não procura venda para eles) e os do
+ * caixa sem venda gravada.
+ */
+export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
+  const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL`;
+  const pos = textArray(allTypes(['pdv']));
+  const [row] = await rowsOf(tx, sql`
+    SELECT (COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
+                        LEFT JOIN public.pos_sales AS p
+                          ON m.movement_type = ANY(${pos}) AND p.id = m.sale_id AND p.tenant_id = m.tenant_id AND p.company_id = m.company_id
+                       WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end}
+                         AND m.movement_type = ANY(${textArray(allTypes(CMV_ORIGINS))}) AND p.id IS NULL), 0)
+          + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.pos_sales AS p
+                        JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id
+                       WHERE p.tenant_id = ${query.tenantId} AND p.company_id = ${query.companyId} AND p.business_date BETWEEN ${query.from}::date AND ${query.to}::date
+                         AND ${mine} AND m.movement_type = ANY(${pos})), 0))::text AS cents`);
+  return centsOf(row?.cents ?? '0');
+}

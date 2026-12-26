@@ -20,6 +20,9 @@ import {
   setQuoteStatus,
 } from "./api";
 
+/** A própria tela explica a recusa: o aviso geral do canto não aparece junto (J2-D12). */
+const OWN_NOTICE = { skipGlobalErrorHandler: true };
+
 beforeEach(() => vi.clearAllMocks());
 
 describe("API de vendas no navegador (F2-G3)", () => {
@@ -48,12 +51,12 @@ describe("API de vendas no navegador (F2-G3)", () => {
 
   it("muda a situação do orçamento, cria e ativa contrato", async () => {
     mocks.post.mockResolvedValue({ data: { id: "x" } });
-    await setQuoteStatus("doc 1", "enviado");
-    expect(mocks.post).toHaveBeenCalledWith("/api/sales/documents/doc%201/status", { status: "enviado" });
+    await setQuoteStatus("doc 1", "enviado", "v1");
+    expect(mocks.post).toHaveBeenCalledWith("/api/sales/documents/doc%201/status", { status: "enviado", version: "v1" }, OWN_NOTICE);
     await createContract({ partyId: "p", items: [], billing: { frequency: "mensal", startDate: "2027-01-01" } }, "contrato_123456");
     expect(mocks.post).toHaveBeenCalledWith("/api/sales/contracts", expect.objectContaining({ idempotencyKey: "contrato_123456" }), { idempotencyKey: "contrato_123456" });
-    await activateContract("c1");
-    expect(mocks.post).toHaveBeenCalledWith("/api/sales/contracts/c1/activate", {});
+    await activateContract("c1", "2027-01-01T12:00:00.000001Z");
+    expect(mocks.post).toHaveBeenCalledWith("/api/sales/contracts/c1/activate", { version: "2027-01-01T12:00:00.000001Z" }, OWN_NOTICE);
   });
 
   it("preço unitário e clientes pela API real (sem parâmetro vazio)", async () => {
@@ -68,8 +71,9 @@ describe("API de vendas no navegador (F2-G3)", () => {
   it("configurações sem permissão (403) caem no padrão em vez de travar o formulário", async () => {
     mocks.get.mockRejectedValueOnce(new ApiError({ code: "forbidden", httpStatus: 403, message: "x" }));
     expect(await getSalesSettings()).toMatchObject({ maxDiscountBp: 10000, defaultValidityDays: 30, known: false });
-    mocks.get.mockResolvedValueOnce({ data: { settings: { maxDiscountBp: 500, defaultValidityDays: 10, defaultInstallments: 2, defaultIntervalDays: 15 } } });
-    expect(await getSalesSettings()).toMatchObject({ maxDiscountBp: 500, known: true });
+    mocks.get.mockResolvedValueOnce({ data: { rules: { maxDiscountBp: 500, defaultValidityDays: 10 } } });
+    expect(await getSalesSettings()).toEqual({ maxDiscountBp: 500, defaultValidityDays: 10, known: true });
+    expect(mocks.get).toHaveBeenLastCalledWith("/api/sales/rules");
   });
 
   it("lê o erro: código do servidor, detalhes de crédito e campos de parcelas", () => {

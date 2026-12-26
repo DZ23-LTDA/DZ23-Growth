@@ -15,11 +15,13 @@ export type { Comparison, ComparisonMode, MetricBasis, MetricDefinition, Period,
  * Formato das respostas (o mesmo envelope do servidor: `backend/api/src/reports/types.ts`)
  * ---------------------------------------------------------------------------------------------- */
 
-export type ColumnKind = "texto" | "centavos" | "milesimos" | "inteiro" | "pontos_base" | "data" | "dias";
-export const COLUMN_KINDS: readonly ColumnKind[] = ["texto", "centavos", "milesimos", "inteiro", "pontos_base", "data", "dias"];
+export type ColumnKind = "texto" | "centavos" | "milesimos" | "inteiro" | "pontos_base" | "data" | "mes" | "dias";
+export const COLUMN_KINDS: readonly ColumnKind[] = ["texto", "centavos", "milesimos", "inteiro", "pontos_base", "data", "mes", "dias"];
 
 export interface ReportColumn { key: string; label: string; kind: ColumnKind; metricKey?: string }
-export interface ReconciliationLine { label: string; reportCents: number; sourceCents: number; differenceCents: number; source: string }
+/** `unit` diz como ler os três números (contagem, percentual); ausente = centavos. */
+export type ReconciliationUnit = "centavos" | "quantidade" | "pontos_base";
+export interface ReconciliationLine { label: string; reportCents: number; sourceCents: number; differenceCents: number; source: string; unit?: ReconciliationUnit }
 export type ReportRow = Record<string, unknown>;
 
 export interface ReportResult {
@@ -29,7 +31,8 @@ export interface ReportResult {
   comparison: { mode: ComparisonMode; period: Period | null };
   columns: ReportColumn[];
   rows: ReportRow[];
-  page: { page: number; pageSize: number; total: number } | null;
+  /** `nextCursor`: continuação da lista pela última linha; `null` = acabou; ausente = o relatório só pagina por número. */
+  page: { page: number; pageSize: number; total: number; nextCursor?: string | null } | null;
   totals: Record<string, number | null>;
   totalsComparison: Record<string, Comparison> | null;
   reconciliation: ReconciliationLine[];
@@ -37,6 +40,8 @@ export interface ReportResult {
   metricBases: Record<string, MetricBasis>;
   partial: boolean;
   restricted: string[];
+  /** Contagem cega em alguma linha do relatório inteiro, não só desta página. Ausente = nenhuma. */
+  blindCount?: boolean;
   limitations: string[];
   generatedAt: string;
   dataAsOf: string;
@@ -86,6 +91,8 @@ export interface ReportQuery {
   comparison: ComparisonMode;
   page: number;
   pageSize: number;
+  /** Continuação devolvida pelo servidor na página anterior (`nextCursor`); com ela, `page` é só o número mostrado. */
+  cursor?: string | undefined;
   filters: Record<string, string>;
 }
 
@@ -125,7 +132,8 @@ export function isReportResult(value: unknown): value is ReportResult {
     && isRecord(value.comparison) && isText(value.comparison.mode)
     && Array.isArray(value.columns) && value.columns.every((column) => isRecord(column) && isText(column.key) && isText(column.label) && isText(column.kind))
     && Array.isArray(value.rows) && value.rows.every(isRecord)
-    && (value.page === null || (isRecord(value.page) && typeof value.page.page === "number" && typeof value.page.pageSize === "number" && typeof value.page.total === "number"))
+    && (value.page === null || (isRecord(value.page) && typeof value.page.page === "number" && typeof value.page.pageSize === "number" && typeof value.page.total === "number"
+      && (value.page.nextCursor === undefined || value.page.nextCursor === null || isText(value.page.nextCursor))))
     && isRecord(value.totals)
     && (value.totalsComparison === null || isRecord(value.totalsComparison))
     && Array.isArray(value.reconciliation) && value.reconciliation.every((line) => isRecord(line) && isText(line.label) && typeof line.differenceCents === "number")
@@ -143,7 +151,7 @@ function isOperationalSummary(value: unknown): value is OperationalSummary {
  * Consulta
  * ---------------------------------------------------------------------------------------------- */
 
-/** Período e filtros da tela como o servidor lê (datas só no personalizado; filtro vazio não vai). Sem página nem comparação. */
+/** Período e filtros da tela como o servidor lê (datas só no personalizado; filtro vazio não vai). Sem página, cursor nem comparação. */
 function periodAndFilters(query: ReportQuery): Record<string, string> {
   return {
     preset: query.preset,
@@ -153,7 +161,7 @@ function periodAndFilters(query: ReportQuery): Record<string, string> {
 }
 
 export function reportQueryParams(query: ReportQuery): Record<string, string> {
-  return { ...periodAndFilters(query), comparison: query.comparison, page: String(query.page), pageSize: String(query.pageSize) };
+  return { ...periodAndFilters(query), comparison: query.comparison, page: String(query.page), pageSize: String(query.pageSize), ...(query.cursor === undefined ? {} : { cursor: query.cursor }) };
 }
 
 function isArrayOf<T>(value: unknown, guard: (item: unknown) => item is T): value is T[] {

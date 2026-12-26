@@ -2,6 +2,7 @@ import { Ban, Copy, Download, FileText, Mail, PencilLine, PlusCircle, RefreshCw,
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
+import { useEstablishmentZone } from "../establishment-zone";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
@@ -119,6 +120,7 @@ function PageSkeleton({ children }: { children: React.ReactNode }) {
 }
 
 function Loaded({ note }: { note: FiscalDocumentDetailData }) {
+  const noteZone = useEstablishmentZone(note);
   const { can } = useAccess();
   const canEdit = can("fiscal", "edit");
   const canDelete = can("fiscal", "delete");
@@ -221,8 +223,8 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
             </Row>
           ) : null}
           {note.protocol ? <Row label="Protocolo de autorização"><span className="tabular-nums">{note.protocol}</span></Row> : null}
-          {note.authorizedAt ? <Row label="Autorizada em"><span className="tabular-nums">{dateTimeBr(note.authorizedAt)}</span></Row> : null}
-          {note.cancelledAt ? <Row label="Cancelada em"><span className="tabular-nums">{dateTimeBr(note.cancelledAt)}</span></Row> : null}
+          {note.authorizedAt ? <Row label="Autorizada em"><span className="tabular-nums">{dateTimeBr(note.authorizedAt, noteZone)}</span></Row> : null}
+          {note.cancelledAt ? <Row label="Cancelada em"><span className="tabular-nums">{dateTimeBr(note.cancelledAt, noteZone)}</span></Row> : null}
           {note.cancellationProtocol ? <Row label="Protocolo do cancelamento"><span className="tabular-nums">{note.cancellationProtocol}</span></Row> : null}
           {note.verificationCode ? <Row label="Código de verificação">{note.verificationCode}</Row> : null}
           <Row label="Data do fato"><span className="tabular-nums">{dateBr(note.factDate)}</span></Row>
@@ -303,7 +305,7 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
         {notice ? <p role="status" className="text-sm font-medium">{notice}</p> : null}
       </section>
 
-      <FiscalTimeline events={note.timeline} deliveries={deliveries.data ?? []} returns={related.data?.items ?? []} />
+      <FiscalTimeline timeZone={noteZone} events={note.timeline} deliveries={deliveries.data ?? []} returns={related.data?.items ?? []} />
 
       <CancelDialog open={dialog === "cancelar"} onOpenChange={(open) => setDialog(open ? "cancelar" : null)} document={note} recipientName={recipientName} establishmentName={establishmentName ?? "Estabelecimento da nota"} />
       <CorrectionLetterDialog open={dialog === "carta"} onOpenChange={(open) => setDialog(open ? "carta" : null)} document={note} recipientName={recipientName} establishmentName={establishmentName ?? "Estabelecimento da nota"} />

@@ -5,6 +5,7 @@ import { ConversationPanel } from "./ConversationPanel";
 import { ApiError } from "@/lib/api";
 import { useAuthStore } from "@/stores/authStore";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
+import type { FakeAccessOptions } from "@/test/access";
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastError: vi.fn() }));
 // FIX-F7-W2B: nomes (GET /api/users) e destinos (GET .../assignees) vêm do servidor, não da lista guardada no navegador.
@@ -20,6 +21,11 @@ vi.mock("./useInboxAssignees", () => ({
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError }) }));
 
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
 vi.mock("@/services/hooks", () => ({ useKnowledgeBase: () => ({ data: [] }) }));
 
 const thread: InboxThread = {

@@ -82,7 +82,7 @@ async function mockPricing(page: Page, state: State) {
       state.posts.push({ path, body });
       const { idempotencyKey: _key, items = [], ...fields } = body;
       void _key;
-      const list = { ...fields, id: `lista-${state.priceLists.length + 1}`, itemCount: (items as unknown[]).length, createdAt: "", updatedAt: "" };
+      const list = { ...fields, id: `lista-${state.priceLists.length + 1}`, itemCount: (items as unknown[]).length, createdAt: "", updatedAt: "", version: "tabela-v1" };
       state.priceLists.push(list);
       return fulfill(route, 201, { priceList: { ...list, items } });
     }
@@ -213,7 +213,7 @@ test.describe("F2-G4 Configurações › Vendas (API simulada)", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const external = await prepareOwnerSession(context, apiUrl, "comercio");
     const state = newState();
-    state.priceLists.push({ id: "lista-1", name: "Revenda com nome bem comprido para testar a quebra", kind: "fixa", appliesTo: "produtos", active: true, itemCount: 12, validFrom: "2026-12-01", validTo: "2026-12-31", createdAt: "", updatedAt: "" });
+    state.priceLists.push({ id: "lista-1", name: "Revenda com nome bem comprido para testar a quebra", kind: "fixa", appliesTo: "produtos", active: true, itemCount: 12, validFrom: "2026-12-01", validTo: "2026-12-31", createdAt: "", updatedAt: "", version: "tabela-v1" });
     await mockPricing(page, state);
     await openRoute(page, ROTA);
     await expect(page.getByRole("list", { name: "Tabelas de preço" }).getByText(/Revenda com nome/u)).toBeVisible();

@@ -558,7 +558,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     const log = vi.spyOn(app.log, 'error').mockImplementation(((entry: Json) => { if (entry?.event === 'function_dispatch_read_tried_to_write') tried.push(`${entry.functionKey} (${entry.status}): ${entry.statements.join(' ; ')}`); if (entry?.event === 'function_dispatch_direct_address_removed') direct.push(`${entry.functionKey}: retirado pelo despacho`); }) as never);
     vi.stubGlobal('fetch', async () => { throw new Error('sem rede no teste'); });
     const cards = app.getFunctionCatalog().cards.filter(isRead);
-    expect(cards.length).toBe(394);
+    expect(cards.length).toBe(397);
 
     // Um caixa aberto na empresa, sem unidade: a prévia da venda procura o depósito padrão da empresa, que ainda não existe.
     const shiftOf = async (who: string) => {
@@ -720,7 +720,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     expect(direct).toEqual([]);
     expect(count((status) => /^2/u.test(status))).toBeGreaterThanOrEqual(290);
     expect(screenOnly.size).toBe(10);
-    expect(all.length).toBe(384);
+    expect(all.length).toBe(387);
     // As que registram a leitura de propósito são consultas do catálogo.
     expect([...AUDITED_READS].filter((route) => !cards.some((entry) => entry.route === route))).toEqual([]);
   }, 900_000);

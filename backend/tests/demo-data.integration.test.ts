@@ -11,7 +11,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { PostgresDemoDataRepository } from '../api/src/onboarding-missions/demo-data.repository.js';
 import { DemoAlreadyLoadedError, DemoDataService } from '../api/src/onboarding-missions/demo-data.service.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
-import { OnboardingMissionsService } from '../api/src/onboarding-missions/missions.service.js';
+import { OwnerMissionsService } from './helpers/owner-missions.js';
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
 import { SearchService } from '../api/src/search/search.service.js';
 import { validEnv } from './helpers/env.js';
@@ -73,7 +73,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
   let fixtures: Pool;
   let database: DatabaseService;
   let demo: DemoDataService;
-  let missions: OnboardingMissionsService;
+  let missions: OwnerMissionsService;
   let search: SearchService;
   let audit: AuditTrailService;
   const realIds: Record<string, string> = {};
@@ -160,7 +160,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
       DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
     demo = new DemoDataService({ repository: new PostgresDemoDataRepository(database) });
-    missions = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F2' });
+    missions = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F2' });
     search = new SearchService({ repository: new PostgresSearchRepository(database), access: searchAccess });
     audit = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(database), ipSalt: 'sal-de-integracao-da-demonstracao-f3-32-caracteres', nodeEnv: 'test' });
 

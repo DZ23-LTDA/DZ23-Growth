@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { useTenant } from "@/hooks/useTenant";
 import { api } from "@/lib/api";
 
@@ -49,12 +50,13 @@ export function demoDataQueryKey(companyId: string) {
 }
 
 export function useDemoData() {
+  const signedOut = useSignedOut();
   const { tenant } = useTenant();
   const companyId = tenant.company.id;
   return useQuery({
     queryKey: demoDataQueryKey(companyId),
     queryFn: () => DemoDataApi.status(),
-    enabled: Boolean(companyId),
+    enabled: Boolean(companyId) && !signedOut,
     retry: false,
     staleTime: 60_000,
   });

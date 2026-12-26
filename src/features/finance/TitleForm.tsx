@@ -10,12 +10,15 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { RESTRICTED } from "@/features/access/restricted-text";
+import { RestrictedField } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
+import { DraftDayChoice } from "@/features/drafts/DraftDayChoice";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
-import { useParty } from "@/features/parties/hooks";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
@@ -34,7 +37,9 @@ import {
   useCostCenters,
   useCreateDocument,
   useFinanceSettings,
+  partyResource,
   partyResultsHook,
+  useTitleParty,
   useUpdateDocument,
 } from "./hooks";
 import { InstallmentsEditor } from "./InstallmentsEditor";
@@ -54,6 +59,13 @@ import {
   type InstallmentLine,
   type TitleFormValues,
 } from "./title-form.schema";
+
+/** As datas que o título sugere (o dia de hoje), com o nome da tela (P-F6-05). Parcelas editadas uma a uma são escolha da pessoa. */
+const DRAFT_DAY_FIELDS: ReadonlyArray<DraftDayField<TitleFormValues>> = [
+  { label: "Competência", read: (values) => values.competenceDate },
+  { label: "primeiro vencimento", read: (values) => (values.customInstallments ? "" : values.firstDueDate) },
+  { label: "data do pagamento", read: (values) => (values.paidNow ? values.paidOn : "") },
+];
 
 export interface TitleFormProps {
   direction: FinanceDirection;
@@ -86,7 +98,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   const day = useBusinessDay();
   const today = day.today;
   const editingId = editing?.document.id ?? null;
-  const partyQuery = useParty(editing?.document.partyId ?? null);
+  const partyQuery = useTitleParty(editing?.document.partyId ?? null);
 
   const initial = useMemo(() => {
     const fineBp = settings.data?.defaultFineBp ?? 200;
@@ -99,7 +111,9 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
     formKey: editing ? `financeiro:editar:${editingId}:${editing.document.updatedAt}` : `financeiro:novo:${direction}`,
     initial,
     sensitiveFields: ["notes"],
+    ...(editing ? {} : { day }),
   });
+  const draftDay = useDraftDay(form, day, DRAFT_DAY_FIELDS, reseedDays);
   const { values, setValues } = form;
   // FUSO-TELAS: as datas que nascem com "hoje" esperam o fuso da empresa e seguem a virada do dia (edição não troca data gravada).
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
@@ -233,7 +247,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   };
 
   const submit = async (andNew: boolean) => {
-    if (busyRef.current) return;
+    if (busyRef.current || draftDay.requireChoice()) return;
     setProblem(null);
     // FUSO-TELAS: o dia que vale é o do relógio da empresa neste instante (tela aberta desde ontem).
     const submitted = editing ? values : reseedDays(values, day.today, day.todayNow());
@@ -306,6 +320,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
       <SidePanel open={open} onOpenChange={(next) => (next ? onOpenChange(true) : cancel())} title={title} footer={footer} {...(editing ? {} : { initialFocusId: `${formId}-pessoa` })}>
         <form ref={formRef} id={formId} noValidate aria-label={title} className="space-y-5" onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
           <DraftRestoredNotice form={form} />
+          <DraftDayChoice question={draftDay.question} />
           {problem ? (
             <div ref={alertRef} role="alert" tabIndex={-1} className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
               {problem}
@@ -328,12 +343,12 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
             {editing ? (
               <div className="space-y-1">
                 <Field label={partyLabel}>
-                  <Input value={partyQuery.data?.name ?? values.partyName} disabled readOnly aria-describedby={`${baseId}-pessoa-motivo`} />
+                  <Input value={partyQuery.data?.name ?? (can("customers") || can("suppliers") || !editing.document.partyId ? values.partyName : RESTRICTED)} disabled readOnly aria-describedby={`${baseId}-pessoa-motivo`} />
                 </Field>
                 <p id={`${baseId}-pessoa-motivo`} className="text-xs text-muted-foreground">{lockedHint ?? "A pessoa não muda depois de salvar."}</p>
               </div>
             ) : (
-              <SearchPicker
+              can(partyResource(direction)) ? <SearchPicker
                 inputId={`${formId}-pessoa`}
                 label={partyLabel}
                 value={values.partyName}
@@ -343,7 +358,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
                 onChange={(text) => patch({ partyName: text, partyId: "", partyKind: "" })}
                 onPick={(option) => patch({ partyId: option.id, partyName: option.label, partyKind: (option as { kind?: TitleFormValues["partyKind"] }).kind ?? "" })}
                 useResults={partyResultsHook(direction)}
-              />
+              /> : <RestrictedField label={partyLabel} what={`você não vê os ${direction === "receber" ? "clientes" : "fornecedores"}; a conta pode ser salva sem essa pessoa`} />
             )}
             {values.partyId && !editing ? (
               <p className="text-xs text-muted-foreground">
@@ -428,12 +443,12 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
                       {methodOptions}
                     </NativeSelect>
                   </Field>
-                  <Field label="Conta prevista">
+                  {can("bank_accounts") ? <Field label="Conta prevista">
                     <NativeSelect value={values.expectedBankAccountId} onChange={(event) => patch({ expectedBankAccountId: event.target.value })}>
                       <option value="">A definir</option>
                       {(accounts.data ?? []).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
                     </NativeSelect>
-                  </Field>
+                  </Field> : <RestrictedField label="Conta prevista" what="você não vê as contas bancárias; a conta prevista fica como está" />}
                 </div>
                 {canSettleNow ? (
                   <div className="space-y-3">
@@ -450,12 +465,12 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
                           <FieldError id={errId("paidOn")} message={err("paidOn")} />
                         </div>
                         <div className="space-y-1">
-                          <Field label="Conta do pagamento">
+                          {can("bank_accounts") ? <Field label="Conta do pagamento">
                             <NativeSelect value={values.paidBankAccountId} aria-invalid={err("paidBankAccountId") ? true : undefined} aria-describedby={describedBy(err("paidBankAccountId") && errId("paidBankAccountId"))} onChange={(event) => patch({ paidBankAccountId: event.target.value })}>
                               <option value="">Escolha…</option>
                               {(accounts.data ?? []).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
                             </NativeSelect>
-                          </Field>
+                          </Field> : <RestrictedField label="Conta do pagamento" what="você não vê as contas bancárias, e o pagamento precisa de uma" />}
                           <FieldError id={errId("paidBankAccountId")} message={err("paidBankAccountId")} />
                         </div>
                         <Field label="Forma do pagamento">

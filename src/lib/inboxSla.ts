@@ -3,17 +3,20 @@ import { slaMinutes } from "@/stores/serviceSettingsStore";
 import type { InboxChannel, InboxPriority, InboxThread } from "@/stores/inboxStore";
 import type { TeamMember } from "@/stores/teamStore";
 
+import { localTimeOf } from "../../backend/shared/src/business-date";
+
 /** hh:mm -> minutos desde 00:00 */
 function toMin(hhmm: string) {
   const [h, m] = hhmm.split(":").map(Number);
   return (h || 0) * 60 + (m || 0);
 }
 
-export function isWithinBusinessHours(hours: BusinessHours, ref = new Date()): boolean {
-  const day = ref.getDay() as WeekDay;
-  const cfg = hours[day];
+/** Dia da semana e hora no fuso da FILA (FUSO-3), não no do computador de quem atende. */
+export function isWithinBusinessHours(hours: BusinessHours, timeZone: string, ref = new Date()): boolean {
+  const local = localTimeOf(ref, timeZone);
+  const cfg = hours[new Date(`${local.date}T12:00:00Z`).getUTCDay() as WeekDay];
   if (!cfg?.enabled) return false;
-  const cur = ref.getHours() * 60 + ref.getMinutes();
+  const cur = local.hour * 60 + local.minute;
   return cur >= toMin(cfg.from) && cur <= toMin(cfg.to);
 }
 

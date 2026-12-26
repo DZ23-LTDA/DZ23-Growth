@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { kitPriceCents } from '../catalog/catalog-rules.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { DrizzleSalesRepository } from '../sales/sales.repository.js';
 import { DOCUMENT_SEQUENCE_KINDS, DocumentSequenceError, DocumentSequenceService, DrizzleDocumentSequenceRepository } from '../sequences/index.js';
 import { DrizzlePricingRepository } from './pricing.repository.js';
@@ -16,7 +17,7 @@ import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { DocumentSequenceKind, DocumentSequenceRepository } from '../sequences/index.js';
-import type { SalesSettings } from '../../../shared/src/sales.js';
+import type { SalesRules, SalesSettings } from '../../../shared/src/sales.js';
 import type { SalesSettingsPatch } from '../sales/sales.types.js';
 import type { Change, PricingRepository, PricingScope } from './pricing.repository.js';
 import type { UnitPriceSource } from './resolve-price.js';
@@ -170,6 +171,8 @@ export type PricingApiErrorCode =
   | 'PRICING_PARTY_NOT_FOUND'
   | 'PRICING_PATCH_EMPTY'
   | 'PRICING_IDEMPOTENCY_KEY_REUSED'
+  | 'PRICE_LIST_CHANGED'
+  | 'PRICE_LIST_VERSION_REQUIRED'
   | 'SALESPERSON_USER_NOT_MEMBER';
 
 /** `{ code, message }` (+ `details`) com status HTTP, para o tratador de erros devolver como veio. */
@@ -267,18 +270,27 @@ export class PricingApiService<Tx = unknown> {
     }
   }
 
-  updatePriceList(context: PricingContext, id: string, patch: PriceListPatch): Promise<PriceList> {
+  /**
+   * FIX-REV-E: o ajuste percentual (é o preço da tabela) só muda com a versão lida (400 sem ela); nos outros campos ela é conferida se
+   * vier. Conferida com a tabela TRAVADA: mudou no meio → 409 e nada gravado.
+   */
+  async updatePriceList(context: PricingContext, id: string, input: PriceListPatch & { version?: string }): Promise<PriceList> {
+    const { version, ...patch } = input;
     assertPatch(patch);
+    if (version === undefined && patch.adjustmentBp !== undefined) throw versionRequired();
     return this.write(context, async (tx) => {
+      assertVersion(await this.backend.pricing.lockPriceList(tx, context.scope, id), version, context.actorId);
       const { before, after } = await this.backend.pricing.updatePriceList(tx, context.scope, id, patch, context.actorId);
       return { result: after, event: { action: 'pricing.price_list.update', resource: 'price_lists', recordId: id, summary: `Tabela de preço alterada: ${after.name}`, before: priceListAudit(before), after: priceListAudit(after) } };
     });
   }
 
-  replacePriceListItems(context: PricingContext, id: string, items: readonly PriceListItem[]): Promise<PriceList> {
+  /** FIX-REV-E: troca o conjunto inteiro, então a versão lida é obrigatória: sem ela, a segunda pessoa apagaria os preços da primeira. */
+  async replacePriceListItems(context: PricingContext, id: string, items: readonly PriceListItem[], version?: string): Promise<PriceList> {
+    if (version === undefined) throw versionRequired();
     return this.write(context, async (tx) => {
-      const before = await this.backend.pricing.getPriceList(context.scope, id, tx);
-      if (!before) throw new PricingError('PRICE_LIST_NOT_FOUND');
+      const before = await this.backend.pricing.lockPriceList(tx, context.scope, id);
+      assertVersion(before, version, context.actorId);
       await this.assertItems(tx, context.scope, items);
       const after = await this.backend.pricing.replacePriceListItems(tx, context.scope, id, items, context.actorId);
       return { result: after, event: { action: 'pricing.price_list.items', resource: 'price_lists', recordId: id, summary: `Itens da tabela ${after.name}: ${before.items.length} → ${after.items.length}`, before: { itemCount: before.items.length }, after: { itemCount: after.items.length } } };
@@ -434,6 +446,12 @@ export class PricingApiService<Tx = unknown> {
     }));
   }
 
+  /** R-F6-73: só os campos que a venda e o PDF usam, escolhidos um a um: campo novo nas configurações não vaza para cá. */
+  async getSalesRules(scope: PricingScope): Promise<SalesRules> {
+    const { maxDiscountBp, defaultValidityDays, quoteFooter } = await this.backend.transaction(scope, (tx) => this.backend.settings.getSettings(scope, tx));
+    return { maxDiscountBp, defaultValidityDays, ...(quoteFooter !== undefined ? { quoteFooter } : {}) };
+  }
+
   async updateSettings(context: PricingContext, command: SalesSettingsCommand): Promise<SalesSettingsView> {
     const { nextNumbers = {}, ...patch } = command;
     if (Object.keys(patch).length === 0 && Object.keys(nextNumbers).length === 0) assertPatch({});
@@ -505,8 +523,25 @@ function assertPatch(patch: object): void {
   if (Object.keys(patch).length === 0) throw new PricingApiError(400, 'PRICING_PATCH_EMPTY', 'Nada para alterar: envie ao menos um campo.');
 }
 
+function versionRequired(): PricingApiError {
+  return new PricingApiError(400, 'PRICE_LIST_VERSION_REQUIRED',
+    'Para mudar os preços da tabela, envie a versão que você leu (ela vem em "version" ao abrir a tabela). '
+      + 'Sem ela, a mudança poderia apagar os preços que outra pessoa acabou de salvar. Abra a tabela de novo e refaça a mudança.', { fields: ['version'] });
+}
+
+function assertVersion(current: PriceList, version: string | undefined, actorId: string): void {
+  if (version === undefined || current.version === version) return;
+  const { changedBy, who } = whoChanged(current.updatedBy, actorId, { feminine: true });
+  const itemCount = current.items.length;
+  const now = current.kind === 'percentual' ? `o ajuste é ${(current.adjustmentBp ?? 0) / 100}%`.replace('.', ',') : `ela tem ${itemCount} ${itemCount === 1 ? 'preço' : 'preços'}`;
+  throw new PricingApiError(409, 'PRICE_LIST_CHANGED', `Esta tabela de preço mudou depois que você abriu a tela (${who}). Agora ${now}. ${NOTHING_SAVED}`, {
+    changedBy,
+    current: { version: current.version, itemCount, ...(current.adjustmentBp === undefined ? {} : { adjustmentBp: current.adjustmentBp }) },
+  });
+}
+
 function priceListAudit(list: PriceList): Record<string, unknown> {
-  const { items, ...header } = list;
+  const { items, version: _version, updatedBy: _updatedBy, ...header } = list;
   return { ...header, itemCount: items.length };
 }
 

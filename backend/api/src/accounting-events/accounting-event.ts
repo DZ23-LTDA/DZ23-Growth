@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { isBusinessTimeZone } from '../../../shared/src/business-date.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../shared/src/business-date.js';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { MONEY_ROUNDING_RULE_VERSION } from '../../../shared/src/rounding.js';
 
@@ -28,7 +28,7 @@ export const ACCOUNTING_EVENT_ID_INFO = 'dz23:acc-event:v1';
  * EMPRESA (`public.companies.timezone`, nome IANA); o banco confere com `dz23_private.is_business_time_zone` (001801).
  * Eventos gravados antes ficam com `America/Sao_Paulo` (verdade para todos: até a 001799 toda empresa estava no padrão).
  */
-export const ACCOUNTING_EVENT_TIMEZONE = 'America/Sao_Paulo';
+export const ACCOUNTING_EVENT_TIMEZONE = DEFAULT_BUSINESS_TIME_ZONE;
 /**
  * Regras que produziram os valores (ADR-0001 §5): arredondamento e lançamentos do razão. F3-ARRED: o dinheiro passou
  * a arredondar pela NBR 5891 (`nbr5891-half-even-v1`); eventos gravados antes (e o preenchimento da 001770) ficam com

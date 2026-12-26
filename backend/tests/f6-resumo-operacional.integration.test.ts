@@ -277,7 +277,8 @@ describeWithDatabase('F6-I1: resumo operacional no PostgreSQL (RLS, fuso, unidad
       const home = await dashboard.load({ tenantId: A.tenantId, companyId: A.companyId, from: start, to: end, previousFrom: new Date('2026-11-01T03:00:00.000Z'),
         previousTo: new Date('2026-11-22T02:59:59.999Z'), timezone: 'America/Sao_Paulo', visibility });
       const summary = await summaryOf(A, access);
-      expect(summary.blocks.financeiro, access.profileId).toMatchObject({ receivedCents: home.receivedCents, openCents: home.receivablesOpenCents, overdueCents: home.receivableOverdueCents });
+      expect(summary.blocks.financeiro, access.profileId).toEqual({ receivedCents: home.receivedCents, openCents: home.receivablesOpenCents, overdueCents: home.receivableOverdueCents,
+        periodTitlesCount: 1 }); // o Início não tem este número: vale o do caso acima (só a parcela paga)
     }
     const own = await summaryOf(A, ANA_OWN);
     // "Só os seus" no financeiro: só o título da Ana (pago) → recebido 30000, nada em aberto.

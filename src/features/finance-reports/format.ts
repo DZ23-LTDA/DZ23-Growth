@@ -7,12 +7,14 @@ export { formatCents, formatDateBR } from "@/features/banking/format";
 
 const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"] as const;
 
-/** Pontos-base → "71,5%" (uma casa, vírgula). Sem receita no período (`null`) vira traço, nunca zero. */
+/**
+ * Pontos-base inteiros → "71,52%", por corte de dígitos: o servidor já arredondou (NBR 5891) e a tela não arredonda de novo, então
+ * a DRE mostra o mesmo número do relatório, do CSV e da planilha (R-F6-86). Sem receita no período (`null`) vira traço, nunca zero.
+ */
 export function formatBp(bp: number | null | undefined): string {
   if (bp === null || bp === undefined || !Number.isFinite(bp)) return "—";
-  const text = (bp / 100).toFixed(1);
-  const value = Number(text) === 0 ? "0.0" : text;
-  return `${value.replace(".", ",")}%`;
+  const digits = String(Math.abs(bp)).padStart(3, "0");
+  return `${bp < 0 ? "-" : ""}${digits.slice(0, -2)},${digits.slice(-2)}%`;
 }
 
 /** "2026-12" → "dez/2026". */

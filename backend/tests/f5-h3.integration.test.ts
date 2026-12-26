@@ -8,7 +8,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
-import { computeMissions } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 import { PosOverviewService, PostgresPosOverviewReader } from '../api/src/pos/overview/index.js';
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
 import { SearchService } from '../api/src/search/search.service.js';

@@ -268,6 +268,9 @@ const REASONS: readonly { reason: string; routes: readonly string[] }[] = [
     'POST /api/pos/v2/devices/:id/heartbeat',
     'POST /api/pos/v2/devices/:id/sales',
   ] },
+  { reason: 'Só o aparelho que imprimiu registra a via do comprovante.', routes: [
+    'POST /api/pos/v2/sales/:id/receipt/prints',
+  ] },
   { reason: 'Só a sessão de uma pessoa confere e confirma o que foi lido do documento.', routes: [
     'POST /api/sofia/extractions/:id/confirm',
     'POST /api/sofia/extractions/:id/refuse',

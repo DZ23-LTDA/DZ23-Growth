@@ -123,6 +123,8 @@ export interface ReceivedEstablishment {
 export interface ReceivedDocument {
   id: string;
   establishmentId: string;
+  /** FIX-F6-FINAL: fuso do estabelecimento destinatário, para a tela mostrar a hora sem ler a configuração fiscal. */
+  timeZone?: string;
   providerId: FiscalProviderId;
   environment: FiscalEnvironment;
   model: ReceivedModel;

@@ -23,6 +23,7 @@ import type { ReconciliationLine, ReportColumn, ReportResult, ReportRunContext }
 export type ReportEngineErrorCode =
   | 'REPORT_NOT_FOUND'
   | 'REPORT_PAGE_INVALID'
+  | 'REPORT_CURSOR_INVALID'
   | 'REPORT_QUERY_INVALID'
   | 'REPORT_TIMEOUT'
   | 'REPORT_ENGINE_CONTRACT';
@@ -30,6 +31,7 @@ export type ReportEngineErrorCode =
 const STATUS: Readonly<Record<ReportEngineErrorCode, number>> = Object.freeze({
   REPORT_NOT_FOUND: 404,
   REPORT_PAGE_INVALID: 400,
+  REPORT_CURSOR_INVALID: 400,
   REPORT_QUERY_INVALID: 400,
   REPORT_TIMEOUT: 503,
   REPORT_ENGINE_CONTRACT: 500,
@@ -38,6 +40,7 @@ const STATUS: Readonly<Record<ReportEngineErrorCode, number>> = Object.freeze({
 const MESSAGES: Readonly<Record<ReportEngineErrorCode, string>> = Object.freeze({
   REPORT_NOT_FOUND: 'Relatório não encontrado. Volte à biblioteca de relatórios e escolha um da lista.',
   REPORT_PAGE_INVALID: 'Página fora do limite: use página a partir de 1 e de 1 a 500 linhas por página.',
+  REPORT_CURSOR_INVALID: 'Esta continuação da lista não vale para este relatório, período ou filtro. Volte à primeira página e avance de novo.',
   REPORT_QUERY_INVALID: 'Filtros fora do formato. Confira os campos informados e tente de novo.',
   REPORT_TIMEOUT: 'O relatório demorou demais. Escolha um período menor ou menos filtros.',
   REPORT_ENGINE_CONTRACT: 'O relatório devolveu um resultado fora do padrão. Avise o suporte; nenhum número foi mostrado.',
@@ -98,7 +101,7 @@ export interface ReportResultInput<Row> {
   period: Period;
   columns: ReportColumn[];
   rows: Row[];
-  page: { page: number; pageSize: number; total: number } | null;
+  page: ReportResult<Row>['page'];
   totals: Record<string, number | null>;
   reconciliation: ReconciliationLine[];
   metrics: string[];
@@ -106,6 +109,8 @@ export interface ReportResultInput<Row> {
   metricBases?: Record<string, PeriodBasis>;
   partial?: boolean;
   restricted?: string[];
+  /** Alguma linha do conjunto inteiro (qualquer página) está em contagem cega para quem vê. */
+  blindCount?: boolean;
   limitations?: string[];
 }
 
@@ -131,6 +136,7 @@ export function buildReportResult<Row>(ctx: Pick<ReportRunContext, 'timeZone' | 
     metricBases,
     partial: input.partial === true,
     restricted: [...(input.restricted ?? [])],
+    ...(input.blindCount === true ? { blindCount: true as const } : {}),
     limitations: [...(input.limitations ?? [])],
     generatedAt: ctx.generatedAt,
     dataAsOf: ctx.dataAsOf,
@@ -184,6 +190,7 @@ export function assertReportResult<Row>(result: ReportResult<Row>, expected: {
     if (!isSafeInteger(line.reportCents) || !isSafeInteger(line.sourceCents) || !isSafeInteger(line.differenceCents)) {
       throw contract('conferencia_nao_inteira', { label: line.label });
     }
+    if (line.unit !== undefined && !['centavos', 'quantidade', 'pontos_base'].includes(line.unit)) throw contract('conferencia_unidade_invalida', { label: line.label });
     if (line.differenceCents !== line.reportCents - line.sourceCents) throw contract('conferencia_diferenca_errada', { label: line.label });
   }
 
@@ -191,6 +198,7 @@ export function assertReportResult<Row>(result: ReportResult<Row>, expected: {
     const page = result.page;
     if (!page || !isSafeInteger(page.page) || page.page < 1 || !isSafeInteger(page.pageSize) || page.pageSize < 1
       || page.pageSize > expected.maxPageSize || !isSafeInteger(page.total) || page.total < 0) throw contract('pagina_invalida');
+    if (page.nextCursor !== undefined && page.nextCursor !== null && (typeof page.nextCursor !== 'string' || page.nextCursor === '')) throw contract('cursor_invalido');
     if (result.rows.length > page.pageSize) throw contract('pagina_maior_que_o_limite');
   }
 }

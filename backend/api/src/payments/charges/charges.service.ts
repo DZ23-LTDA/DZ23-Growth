@@ -340,17 +340,23 @@ export class ChargesService<Tx = unknown> {
 
     await this.clearInstallment(context, scope, installment.installmentId);
 
-    const draft = this.draft(installment, input.kind, input.dueDateOverride);
+    this.draft(installment, input.kind, input.dueDateOverride); // recusa o que falta no cadastro antes de falar com o provedor
     const chargeId = deterministicUuid('dz23:fin-charge:v1', [scope.tenantId, scope.companyId, context.actorId, input.idempotencyKey]);
     const resolved = await this.options.router.resolve(scope, input.kind, { chargePublicUrl: this.publicUrlOf(chargeId) });
     try {
-      const row: NewCharge = {
-        id: chargeId, installmentId: installment.installmentId, kind: input.kind, provider: resolved.key, simulated: resolved.simulated,
-        amountCents: draft.amountCents, dueDate: draft.dueDate, expiresAt: draft.expiresAt, description: draft.description, terms: draft.terms,
-        maxInstallments: input.maxInstallments, payer: draft.payer, publicTokenHash: chargeTokenHash(this.tokenOf(chargeId)),
-        replacesChargeId: input.replacesChargeId, idempotencyKey: input.idempotencyKey, createdBy: context.actorId,
-      };
       const outcome = await this.tx(scope, async (tx) => {
+        // FIX-F6-RISCO: o valor cobrado sai da parcela TRAVADA. Uma baixa entre a primeira leitura e esta gravação fazia o
+        // cliente ser cobrado de novo pelo que já tinha pago.
+        const current = await this.repo.installmentContext(tx, scope, installment.installmentId, { lock: true });
+        if (!current) throw new ChargeError('FINANCE_INSTALLMENT_NOT_FOUND');
+        assertChargeable(current);
+        const draft = this.draft(current, input.kind, input.dueDateOverride);
+        const row: NewCharge = {
+          id: chargeId, installmentId: installment.installmentId, kind: input.kind, provider: resolved.key, simulated: resolved.simulated,
+          amountCents: draft.amountCents, dueDate: draft.dueDate, expiresAt: draft.expiresAt, description: draft.description, terms: draft.terms,
+          maxInstallments: input.maxInstallments, payer: draft.payer, publicTokenHash: chargeTokenHash(this.tokenOf(chargeId)),
+          replacesChargeId: input.replacesChargeId, idempotencyKey: input.idempotencyKey, createdBy: context.actorId,
+        };
         const inserted = await this.repo.insert(tx, scope, row);
         if (inserted === 'inserted') {
           await context.audit({ action: input.auditAction, resource: 'charges', recordId: chargeId,

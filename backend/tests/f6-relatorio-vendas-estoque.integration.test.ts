@@ -213,8 +213,8 @@ describeWithDatabase('F6-C5: vendas por canal e posição de estoque no PostgreS
   it('por canal: Vendas 50000 (1) e PDV 12000 (1); comparação dez × nov: deltaCents 22000, percentBp 5500', async () => {
     const result = await runSales(A, { query: { comparison: 'periodo_anterior' } });
     expect(result.rows).toEqual([
-      { chave: 'vendas', rotulo: 'Vendas', canal: 'vendas', vendas: 1, faturamentoCents: 50000 },
-      { chave: 'pdv', rotulo: 'PDV (caixa)', canal: 'pdv', vendas: 1, faturamentoCents: 12000 },
+      { chave: 'vendas', rotulo: 'Vendas', canal: 'vendas', vendas: 1, faturamentoCents: 50000, devolucoesCents: 0, faturamentoLiquidoCents: 50000 },
+      { chave: 'pdv', rotulo: 'PDV (caixa)', canal: 'pdv', vendas: 1, faturamentoCents: 12000, devolucoesCents: 0, faturamentoLiquidoCents: 12000 },
     ]);
     expect(result.totalsComparison?.faturamentoCents).toMatchObject({ currentCents: 62000, previousCents: 40000, deltaCents: 22000, percentBp: 5500 });
   });
@@ -228,7 +228,7 @@ describeWithDatabase('F6-C5: vendas por canal e posição de estoque no PostgreS
     const result = await runSales(A);
     expect(result.totals.faturamentoCents).toBe(f2.totals.netCents);
     expect(result.totals.faturamentoPdvCents).toBe(caixa.totals.totalCents);
-    expect(result.reconciliation.map((line) => [line.reportCents, line.sourceCents, line.differenceCents])).toEqual([[62000, 62000, 0], [12000, 12000, 0], [50000, 50000, 0]]);
+    expect(result.reconciliation.map((line) => [line.reportCents, line.sourceCents, line.differenceCents])).toEqual([[62000, 62000, 0], [12000, 12000, 0], [50000, 50000, 0], [0, 0, 0]]);
   });
 
   it('os leitores sobre o tx do relatório dão EXATAMENTE os relatórios das rotas antigas (F2 por item e cliente; caixa)', async () => {
@@ -264,8 +264,8 @@ describeWithDatabase('F6-C5: vendas por canal e posição de estoque no PostgreS
   it('posição em 21/12 (dono): P 17,000 un, 18700, custo médio "11.0000"; Q 5,000, 5000; conferência com inventory_item_stock voltado à data, diferença 0', async () => {
     const result = await runInventory();
     const byProduct = new Map(result.rows.map((row) => [row.produtoId, row]));
-    expect(byProduct.get(ids.P!)).toMatchObject({ depositoId: ids.main, loteId: null, quantidadeMilli: 17_000, valorCents: 18_700, custoMedioExibido: '11.0000' });
-    expect(byProduct.get(ids.Q!)).toMatchObject({ depositoId: ids.store, quantidadeMilli: 5_000, valorCents: 5_000, custoMedioExibido: '10.0000' });
+    expect(byProduct.get(ids.P!)).toMatchObject({ depositoId: ids.main, loteId: null, quantidadeMilli: 17_000, valorCents: 18_700, custoMedioExibido: '11,00' });
+    expect(byProduct.get(ids.Q!)).toMatchObject({ depositoId: ids.store, quantidadeMilli: 5_000, valorCents: 5_000, custoMedioExibido: '10,00' });
     expect(result.totals).toEqual({ estoqueQuantidadeMilli: 22_000, estoqueValorCents: 23_700 });
     expect(result.reconciliation).toEqual([expect.objectContaining({ reportCents: 23_700, sourceCents: 23_700, differenceCents: 0 })]);
     // O valor guardado HOJE inclui a entrada de depois de 21/12 (999): a conferência volta à data.
@@ -299,6 +299,6 @@ describeWithDatabase('F6-C5: vendas por canal e posição de estoque no PostgreS
     expect(result.rows.find((row) => row.produtoId === ids.P)!.curvaAbc).toBe('A');
     const turnover = await service.turnover({ scope: A, canViewCost: true, visible: () => true }, { ...PERIOD, page: 1, pageSize: 200 });
     const turns = new Map(turnover.items.map((item) => [item.productId.toLowerCase(), 'turnsByQuantity' in item ? item.turnsByQuantity ?? null : null]));
-    for (const row of result.rows) expect(row.giroQuantidade, row.produto).toBe(turns.get(row.produtoId));
+    for (const row of result.rows) expect(row.giroQuantidade, row.produto).toBe(turns.get(row.produtoId)?.replace('.', ',') ?? null);
   });
 });

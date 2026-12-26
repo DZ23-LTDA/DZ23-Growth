@@ -4,6 +4,7 @@
  * (estabelecimento, ambiente, chave, origem, competência, versão da política) e "só os seus" pelo dono da origem.
  */
 
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { CONSERVATIVE_RETENTION_POLICY } from './archive.repository.js';
 import { ARCHIVED_EVENT_KINDS, LEGACY_ARCHIVED_EVENT_KINDS } from './archive.types.js';
 
@@ -98,7 +99,7 @@ export class InMemoryFiscalArchiveRepository implements FiscalArchiveRepository<
     const row = this.voids?.voids().find((item) => same(item, scope) && item.id === numberVoidId);
     return row ? {
       id: row.id, model: row.model, series: row.series, from: row.from, to: row.to, state: row.state, protocol: row.protocol, providerId: row.providerId,
-      environment: row.environment, establishmentId: row.establishmentId, registeredAt: row.registeredAt, timeZone: 'America/Sao_Paulo',
+      environment: row.environment, establishmentId: row.establishmentId, registeredAt: row.registeredAt, timeZone: DEFAULT_BUSINESS_TIME_ZONE,
     } : null;
   }
 

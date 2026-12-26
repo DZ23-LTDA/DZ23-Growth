@@ -7,11 +7,12 @@ import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { posSaleV2RouteAccess } from '../api/src/access-control/route-inventory/f5-pdv-venda.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { buildTestApp } from './helpers/app.js';
-import { PRODUTO, companyId as company, fakeSaleV2Backend, shiftId, tenantId as tenant, terminalId } from './helpers/pos-sale-v2-fake.js';
+import { CLIENTE, PRODUTO, companyId as company, fakeSaleV2Backend, shiftId, tenantId as tenant, terminalId } from './helpers/pos-sale-v2-fake.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditEvent, AuditSink } from '../api/src/audit-trail/index.js';
 import type { EffectiveAccess, PresetProfileKey } from '../shared/src/access-control.js';
+import type { ReceiptReader } from '../api/src/pos/receipt/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
 /*
@@ -62,7 +63,7 @@ async function appWith(options: { syncFails?: boolean; ownerUnits?: string[] } =
   // Junção F5 onda 4: o plugin vem do app de teste (opção `posV2Sales`), com as dependências deste teste.
   context = await buildTestApp({}, {
     posV2Sales: {
-      backend: fake.backend, tefProvider: null, audit, requireModule: async () => undefined,
+      backend: fake.backend, receiptReader: fakeReceiptReader(events), tefProvider: null, audit, requireModule: async () => undefined,
       salesSync: async (_request, _scope, sale, action) => { syncs.push(`${action}:${sale.id}`); return !options.syncFails; },
       // FIX-F5-O4 (M5): as unidades da empresa que o DONO alcança (o padrão lê `business_units`).
       ownerBusinessUnitIds: async () => [...(options.ownerUnits ?? [])],
@@ -81,6 +82,20 @@ async function appWith(options: { syncFails?: boolean; ownerUnits?: string[] } =
   return { app, fake, transactions, events, syncs };
 }
 
+/** As impressões são contadas na própria trilha, como no Postgres. */
+function fakeReceiptReader(events: AuditEvent[]): ReceiptReader<unknown> {
+  return {
+    identity: async () => ({
+      timeZone: 'America/Manaus', terminal: 'Caixa 1', companyName: 'Empresa SINTETICO', legalName: null, cnpj: '11222333000181', phone: null,
+      street: null, number: null, complement: null, district: null, city: null, uf: null, postalCode: null, establishment: null,
+    }),
+    facts: async () => ({ operator: 'Caixa 1', soldOfflineAt: null }),
+    client: async () => ({ name: 'Maria SINTETICO', document: { kind: 'cpf', value: '52998224725' }, roles: ['customer'], ownerId: 'dono-1' }),
+    prints: async (_tx, _scope, saleId) => events.filter((event) => event.recordId === saleId && event.action.startsWith('pos.receipt.'))
+      .map((event) => ({ printId: String(event.after?.printId), copy: Number(event.after?.via) })),
+  };
+}
+
 async function call(app: FastifyInstance, person: Person, method: 'GET' | 'POST', url: string, payload?: unknown) {
   const response = await app.inject({ method, url, headers: { authorization: `Bearer ${await token(person)}` }, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
   return { status: response.statusCode, body: response.json() as { data?: Record<string, unknown> & { sale?: Record<string, unknown>; preview?: Record<string, unknown>; items?: Array<Record<string, unknown>> }; error?: { code?: string; message?: string } } };
@@ -93,10 +108,10 @@ const saleBody = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('F5-D3: rotas /api/pos/v2/sales — acesso antes do corpo', () => {
-  it('o fragmento de acesso cobre as 6 rotas do plugin; cancelar exige caixa: excluir', () => {
+  it('o fragmento de acesso cobre as 9 rotas do plugin; cancelar exige caixa: excluir', () => {
     expect(Object.keys(posSaleV2RouteAccess.routes).sort()).toEqual([
-      'GET /api/pos/v2/sales', 'GET /api/pos/v2/sales/:id', 'GET /api/pos/v2/sales/:id/cancel-preview',
-      'POST /api/pos/v2/sales', 'POST /api/pos/v2/sales/:id/cancel', 'POST /api/pos/v2/sales/preview',
+      'GET /api/pos/v2/sales', 'GET /api/pos/v2/sales/:id', 'GET /api/pos/v2/sales/:id/cancel-preview', 'GET /api/pos/v2/sales/:id/receipt', 'GET /api/pos/v2/terminals/:id/receipt-header',
+      'POST /api/pos/v2/sales', 'POST /api/pos/v2/sales/:id/cancel', 'POST /api/pos/v2/sales/:id/receipt/prints', 'POST /api/pos/v2/sales/preview',
     ]);
     // Junção O4 (revisão dos testes da D3): a decisão EXATA de cada rota (antes só "contém delete" no texto da decisão).
     const checks = Object.fromEntries(Object.entries(posSaleV2RouteAccess.routes).map(([route, decision]) => [route, decision.kind === 'profile' ? [decision.probe, decision.checks] : decision.kind]));
@@ -105,6 +120,9 @@ describe('F5-D3: rotas /api/pos/v2/sales — acesso antes do corpo', () => {
       'POST /api/pos/v2/sales': ['deny', [['pos', 'create']]],
       'GET /api/pos/v2/sales': ['deny', [['pos', 'view']]],
       'GET /api/pos/v2/sales/:id': ['deny', [['pos', 'view']]],
+      'GET /api/pos/v2/sales/:id/receipt': ['deny', [['pos', 'view']]],
+      'POST /api/pos/v2/sales/:id/receipt/prints': ['deny', [['pos', 'view']]],
+      'GET /api/pos/v2/terminals/:id/receipt-header': ['deny', [['pos', 'view']]],
       'GET /api/pos/v2/sales/:id/cancel-preview': ['deny', [['pos', 'delete']]],
       'POST /api/pos/v2/sales/:id/cancel': ['deny', [['pos', 'delete']]],
     });
@@ -116,6 +134,7 @@ describe('F5-D3: rotas /api/pos/v2/sales — acesso antes do corpo', () => {
     for (const [method, url] of [
       ['POST', '/api/pos/v2/sales'], ['POST', '/api/pos/v2/sales/preview'], ['GET', '/api/pos/v2/sales'], ['GET', `/api/pos/v2/sales/${id}`],
       ['GET', `/api/pos/v2/sales/${id}/cancel-preview`], ['POST', `/api/pos/v2/sales/${id}/cancel`],
+      ['GET', `/api/pos/v2/sales/${id}/receipt`], ['POST', `/api/pos/v2/sales/${id}/receipt/prints`], ['GET', `/api/pos/v2/terminals/${id}/receipt-header`],
     ] as const) {
       const response = await call(app, 'atendente-1', method, url, method === 'POST' ? { lixo: true } : undefined);
       expect(response.status, url).toBe(403);
@@ -204,6 +223,26 @@ describe('F5-D3: rotas /api/pos/v2/sales — venda, repetição, "só os seus" e
     });
     expect(canceled.status, JSON.stringify(canceled.body)).toBe(200);
     expect(canceled.body.data?.sale).toMatchObject({ status: 'cancelada', fiscal: { canIssue: false } });
+  });
+
+  it('FIX-F6-FINAL: comprovante pela rota — 200 com CPF mascarado, 201 na 1ª via e na segunda via, 200 na repetição, 404 para outro operador, corpo estrito', async () => {
+    const { app, events } = await appWith();
+    const created = await call(app, 'caixa-1', 'POST', '/api/pos/v2/sales', saleBody({ clientId: CLIENTE }));
+    const url = `/api/pos/v2/sales/${created.body.data!.sale!.id as string}/receipt`;
+    const seen = await call(app, 'dono-1', 'GET', url);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    expect(seen.body.data).toMatchObject({ receipt: { totalCents: 5000, changeCents: 1000, timeZone: 'America/Manaus', client: { name: 'Maria SINTETICO', document: '***.982.247-**' }, prints: 0 } });
+    expect((await call(app, 'caixa-1', 'GET', url)).body.data).toMatchObject({ receipt: { client: null, clientHidden: true } });
+    expect((await call(app, 'caixa-2', 'GET', url)).status).toBe(404);
+    expect((await call(app, 'caixa-1', 'GET', `/api/pos/v2/terminals/${terminalId}/receipt-header`)).body.data).toMatchObject({ header: { terminal: 'Caixa 1', timeZone: 'America/Manaus', company: { name: 'Empresa SINTETICO', document: '11.222.333/0001-81' } } });
+    expect((await call(app, 'caixa-1', 'GET', `/api/pos/v2/terminals/${randomUUID()}/receipt-header`)).status).toBe(404);
+    const body = { printId: randomUUID(), paper: '80mm' };
+    expect(await call(app, 'caixa-1', 'POST', `${url}/prints`, body)).toMatchObject({ status: 201, body: { data: { copy: 1, replayed: false } } });
+    expect(await call(app, 'caixa-1', 'POST', `${url}/prints`, body)).toMatchObject({ status: 200, body: { data: { copy: 1, replayed: true } } });
+    expect(await call(app, 'caixa-1', 'POST', `${url}/prints`, { ...body, printId: randomUUID() })).toMatchObject({ status: 201, body: { data: { copy: 2 } } });
+    expect((await call(app, 'caixa-2', 'POST', `${url}/prints`, { ...body, printId: randomUUID() })).status).toBe(404);
+    for (const wrong of [{ ...body, paper: '76mm' }, { ...body, via: 1 }, { paper: '80mm' }]) expect((await call(app, 'caixa-1', 'POST', `${url}/prints`, wrong)).status).toBe(400);
+    expect(events.map((event) => event.action)).toEqual(['pos.sale.created', 'pos.receipt.printed', 'pos.receipt.reprinted']);
   });
 
   it('correção O8 (P-D7-e): venda de turno em fechamento → prévia e cancelamento 409 POS_SHIFT_CLOSING; nada muda; aberto, fechado e divergente cancelam', async () => {

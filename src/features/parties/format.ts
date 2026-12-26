@@ -1,4 +1,5 @@
-/** F2-G1 — textos de exibição do domínio de pessoas (pt-BR, fuso de Brasília). */
+/** F2-G1 — textos de exibição do domínio de pessoas (pt-BR). */
+import { formatDayOrInstant, type InstantZone } from "@/lib/instante";
 import type { ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
 
 import type {
@@ -12,7 +13,6 @@ import type {
 } from "./api";
 
 const BRL = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-const DATE_TIME_BR = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" });
 
 export function formatCents(cents: number): string {
   return BRL.format(cents / 100);
@@ -20,15 +20,9 @@ export function formatCents(cents: number): string {
 
 /**
  * Data para exibir (dd/mm/aaaa). Data pura (AAAA-MM-DD) não passa por fuso — senão 01/12 vira
- * 30/11 —; data-hora é mostrada no dia de Brasília.
+ * 30/11 —; data-hora é mostrada no dia da empresa.
  */
-export function formatDateBR(value: string | null | undefined): string {
-  if (!value) return "—";
-  const pure = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
-  if (pure) return `${pure[3]}/${pure[2]}/${pure[1]}`;
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? "—" : DATE_TIME_BR.format(new Date(time));
-}
+export const formatDateBR = (value: string | null | undefined, zone: InstantZone): string => formatDayOrInstant(value, zone);
 
 export function formatPartyDocument(document: PartyDocument | undefined): string {
   if (!document) return "—";

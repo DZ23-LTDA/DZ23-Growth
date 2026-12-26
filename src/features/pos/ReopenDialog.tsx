@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { posErrorInfo, type ShiftDetail } from "./api";
@@ -20,6 +21,7 @@ export interface ReopenDialogProps {
  * último → `409 POS_SHIFT_REOPEN_NOT_LATEST` (a mensagem do servidor aparece aqui).
  */
 export function ReopenDialog({ open, onOpenChange, detail, onDone }: ReopenDialogProps) {
+  const companyZone = useCompanyZone();
   const mutation = useReopenShift(detail.shift.id);
   const keys = useRef(createIdempotencyKeeper("reabrir")).current;
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function ReopenDialog({ open, onOpenChange, detail, onDone }: ReopenDialo
       }}
     >
       <div className="rounded-md bg-muted p-3">
-        <p>{`O fechamento ${closingSeq} deixa de valer, mas continua no histórico do turno (fechado em ${formatDateTimeBR(detail.shift.closedAt)}).`}</p>
+        <p>{`O fechamento ${closingSeq} deixa de valer, mas continua no histórico do turno (fechado em ${formatDateTimeBR(detail.shift.closedAt, companyZone)}).`}</p>
         <p>Para desfazer, feche o turno de novo: o novo fechamento ganha o número seguinte.</p>
       </div>
     </ReasonDialog>

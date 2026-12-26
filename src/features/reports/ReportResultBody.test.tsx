@@ -52,6 +52,67 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.queryByText("—")).toBeNull();
   });
 
+  it("F6-FIX-TEXTOS: a margem mostra o aviso de serviço e frete aberto, junto do número; sem o número, não há aviso", () => {
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ totals: { margem_bruta_gerencial_bp: 7000 }, limitations: [] })} />);
+    const notice = screen.getByRole("note");
+    expect(notice).toHaveTextContent(/pode aparecer maior.*serviços, frete.*CMV é só o custo da mercadoria.*não use este número sozinho/u);
+    expect(notice.closest("details")).toBeNull();
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult({ totals: { margem_bruta_gerencial_bp: null } })} />);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("J2-D23: a coluna de mês sai como MM/AAAA, na ordem que o servidor mandou; mês vazio continua um traço", () => {
+    renderWithProviders(<ReportResultBody result={sinteticoResult({
+      columns: [{ key: "mes", label: "Mês da emissão", kind: "mes" }], rows: [{ mes: "2025-12" }, { mes: "2026-01" }, { mes: null }], totals: {}, reconciliation: [],
+    })} />);
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["12/2025", "01/2026", "—"]);
+  });
+
+  it("J2-D11: a situação de um indicador sai pelo nome, nunca pelo código que a API devolve", () => {
+    const situations = ["calculado", "sem_base", "sem_acesso", "parcial_pelo_acesso", "indisponivel"];
+    renderWithProviders(<ReportResultBody result={sinteticoResult({
+      columns: [{ key: "situacao", label: "Situação", kind: "texto" }], rows: situations.map((situacao) => ({ situacao })), totals: {}, reconciliation: [],
+    })} />);
+    for (const name of ["Calculado", "Sem base no período", "Sem acesso", "Parcial pelo seu acesso", "Indisponível"]) expect(screen.getByRole("cell", { name })).toBeInTheDocument();
+    for (const code of situations) expect(screen.queryByText(code)).toBeNull();
+  });
+
+  it("J2-D1: a posição de estoque também diz o motivo na quantidade, no custo e nos totais; quem não vê custo não lê que é a contagem", () => {
+    const columns = [
+      { key: "produto", label: "Produto", kind: "texto" as const }, { key: "quantidadeMilli", label: "Quantidade em estoque", kind: "milesimos" as const },
+      { key: "custoMedioExibido", label: "Custo médio unitário (R$)", kind: "texto" as const },
+    ];
+    const row = { produto: "Farinha SINTETICO", quantidadeMilli: null, custoMedioExibido: null, contagemCega: true };
+    const totals = { estoqueQuantidadeMilli: null };
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ columns, rows: [row], totals, reconciliation: [] })} />);
+    expect(screen.getAllByRole("cell", { name: BLIND_COUNT_TEXT })).toHaveLength(2);
+    expect(screen.getByRole("group", { name: "Quantidade em estoque" })).toHaveTextContent(BLIND_COUNT_TEXT);
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult({ columns, rows: [{ ...row, custoRestrito: true }], totals, reconciliation: [] })} />);
+    expect(screen.getAllByRole("cell", { name: BLIND_COUNT_TEXT })).toHaveLength(1);
+    expect(screen.getByRole("cell", { name: "—" })).toBeInTheDocument();
+  });
+
+  it("FIX-AUD-W8: a linha em contagem cega está em OUTRA página: o total diz o motivo pelo sinal do servidor; sem o sinal, continua sem base", () => {
+    const page = {
+      columns: [{ key: "produto", label: "Produto", kind: "texto" as const }, { key: "quantidadeMilli", label: "Quantidade em estoque", kind: "milesimos" as const }],
+      rows: [{ produto: "Açúcar SINTETICO", quantidadeMilli: 5000, contagemCega: false }], page: { page: 2, pageSize: 1, total: 2 }, totals: { estoqueQuantidadeMilli: null }, reconciliation: [],
+    };
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ ...page, blindCount: true })} />);
+    expect(screen.getByRole("group", { name: "Quantidade em estoque" })).toHaveTextContent(BLIND_COUNT_TEXT);
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult(page)} />);
+    expect(screen.getByRole("group", { name: "Quantidade em estoque" })).toHaveTextContent("sem base");
+  });
+
+  it("J2-D7: valor de lista na tabela sai pelo nome, não pelo código", () => {
+    const columns = [{ key: "tipo", label: "Tipo de movimento", kind: "texto" as const }, { key: "origem", label: "Origem", kind: "texto" as const }];
+    renderWithProviders(<ReportResultBody result={sinteticoResult({ columns, rows: [{ tipo: "count_adjustment", origem: "ordem_servico" }], totals: {}, reconciliation: [] })} />);
+    expect(screen.getByRole("cell", { name: "Ajuste de inventário" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Ordem de serviço" })).toBeInTheDocument();
+  });
+
   it("JUNCAO-W6: total que não é coluna nem métrica do catálogo sai com nome em português e no tipo certo (dinheiro em R$, quantidade em milésimos), com e sem catálogo", () => {
     const totals = { ticketMedioCents: 3775, faturamentoVendasCents: 5000, vendasVendas: 1, faturamentoPdvCents: 2550, vendasPdv: 1, estoqueQuantidadeMilli: 1500, estoqueValorCents: 20000 };
     renderWithProviders(<ReportResultBody result={sinteticoResult({ totals })} />);

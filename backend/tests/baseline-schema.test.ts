@@ -210,6 +210,9 @@ const FORWARD_MIGRATIONS = [
   '20261222000600_f6_guarda_classes_19_20.sql', // FIX-GUARDA-19: f6-guarda-classes-19-20-migration.test.ts, f6-guarda-classes-19-20.integration.test.ts
   '20261222000700_f6_exportacoes_recorte_tentativas.sql', // FIX-F6-W4: f6-exportacao-recorte-migration.test.ts, f6-exportacao-recorte.integration.test.ts
   '20261222000870_f6_custo_compra_2027.sql', // FIX-CUSTO-2027: fix-custo-2027-migration.test.ts, fix-custo-2027.integration.test.ts
+  '20261222000897_f6_valor_cobrado_informado.sql', // FIX-F6-RISCO: f6-risco-valor-cobrado-migration.test.ts, f6-risco-recebimento-2027.integration.test.ts
+  '20261222000898_f6_dia_da_venda_do_caixa.sql', // FIX-F6-RISCO: f6-risco-dia-da-venda-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
+  '20261222000899_f6_abertura_da_conta_no_fuso.sql', // F6-FIX-ABERTURA-FUSO: f3-regua-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20270101000100_f7_vinculos_atendimento.sql', // F7-A1: f7-vinculos-atendimento-migration.test.ts, f7-vinculos-atendimento.integration.test.ts
   '20270101000200_f7_politica_mensagens.sql', // F7-A3: f7-politica-mensagens-migration.test.ts, f7-politica-mensagens.integration.test.ts
   '20270101000300_f7_oauth_servidor.sql', // F7-A5: f7-oauth-servidor-migration.test.ts, f7-oauth-servidor.integration.test.ts

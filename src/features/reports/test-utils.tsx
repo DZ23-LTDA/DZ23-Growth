@@ -32,7 +32,7 @@ export const SINTETICO_METRIC: MetricDefinition = {
   label: "Faturamento SINTETICO",
   unit: "centavos",
   basis: "emissao",
-  origin: { tables: ["sales_orders", "pos_sales"], columns: ["total_cents"] },
+  origin: { tables: ["sales_documents", "pos_sales"], columns: ["total_cents"] },
   formula: "Soma do total das vendas confirmadas e das vendas do caixa concluídas, sem as canceladas.",
   refresh: "tempo_real_na_consulta",
   limitations: ["Não inclui venda ainda não confirmada.", "Estimativa de comissão não entra."],

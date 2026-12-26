@@ -6,9 +6,9 @@ import { apiMock, ok, routeApi } from "@/test/parties";
 
 import {
   authorizeSchedule, closeSchedule, createSchedule, deliveryHelp, deliveryStatusText, editSchedule, frequencyText, listDeliveries, listSchedules,
-  occurrenceText, pauseSchedule, previewAuthorization, reportsPermissionsOf, resumeSchedule, scheduleStatusText, type ScheduleInput, type ScheduleStatus,
+  occurrenceText, pauseSchedule, previewAuthorization, resumeSchedule, scheduleStatusText, type ScheduleInput, type ScheduleStatus,
 } from "./api-schedules";
-import { ACCESS, makeDelivery, makePreview, makeSchedule } from "./test-utils-envios";
+import { makeDelivery, makePreview, makeSchedule } from "./test-utils-envios";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 const mocked = apiMock(api);
@@ -26,8 +26,10 @@ beforeEach(() => {
 describe("api-schedules — rotas da E1 como o servidor responde", () => {
   it("lista: GET /api/reports/schedules devolve os envios com a situação e o motivo da suspensão", async () => {
     const suspended = makeSchedule({ status: "suspenso", suspendedReason: "dono_sem_permissao", suspendedMessage: "Quem criou este envio não pode mais criar relatórios. Ajuste o perfil da pessoa e autorize de novo." });
-    routeApi(mocked, { get: () => ok({ items: [makeSchedule(), suspended] }) });
-    const items = await listSchedules();
+    routeApi(mocked, { get: () => ok({ items: [makeSchedule(), suspended], capabilities: { create: true } }) });
+    const { items, capabilities } = await listSchedules();
+    expect(capabilities).toEqual({ create: true });
+    expect(items[0]?.capabilities).toEqual({ edit: true, authorize: true, pause: false, resume: false, close: true });
     expect(mocked.get).toHaveBeenCalledWith("/api/reports/schedules", expect.anything());
     expect(items.map((item) => item.status)).toEqual(["aguardando_autorizacao", "suspenso"]);
     expect(items[1]?.suspendedMessage).toMatch(/Ajuste o perfil/u);
@@ -112,39 +114,18 @@ describe("api-schedules — rotas da E1 como o servidor responde", () => {
   });
 });
 
-describe("api-schedules — quem pode o quê (o servidor decide de novo; a tela só esconde)", () => {
-  it("dono e administrador autorizam; financeiro não; 'autoriza só os seus' não; sem relatórios nada", () => {
-    expect(reportsPermissionsOf(ACCESS.dono).authorize).toBe(true);
-    expect(reportsPermissionsOf(ACCESS.administrador).authorize).toBe(true);
-    expect(reportsPermissionsOf(ACCESS.financeiro).authorize).toBe(false);
-    expect(reportsPermissionsOf(ACCESS.autorizaSoOsSeus).authorize).toBe(false);
-    expect(reportsPermissionsOf(ACCESS.leitura).authorize).toBe(false);
-    expect(reportsPermissionsOf(ACCESS.semRelatorios)).toMatchObject({ view: false, create: false, authorize: false });
-    expect(reportsPermissionsOf(null)).toMatchObject({ view: false, create: false, authorize: false });
-  });
-
-  it("financeiro cria e mexe nos seus; só quem age em qualquer dono mexe no envio dos outros", () => {
-    const mine = makeSchedule({ isMine: true });
-    const theirs = makeSchedule({ isMine: false, ownerId: "u-outro" });
-    const financeiro = reportsPermissionsOf(ACCESS.financeiro);
-    expect(financeiro.create).toBe(true);
-    expect(financeiro.canEdit(mine)).toBe(true);
-    expect(financeiro.canEdit(theirs)).toBe(false);
-    expect(financeiro.canClose(theirs)).toBe(false);
-    expect(financeiro.canOperate(theirs)).toBe(false);
-    const editaTodos = reportsPermissionsOf(ACCESS.editaTodos);
-    expect([editaTodos.canEdit(theirs), editaTodos.canClose(theirs), editaTodos.canOperate(theirs), editaTodos.authorize]).toEqual([true, true, false, false]);
-    const soOsSeus = reportsPermissionsOf(ACCESS.autorizaSoOsSeus);
-    expect(soOsSeus.canEdit(mine)).toBe(true);
-    expect(soOsSeus.canEdit(theirs)).toBe(false);
-    expect(soOsSeus.canOperate(mine)).toBe(true);
-    expect(soOsSeus.canOperate(theirs)).toBe(false);
-    expect(soOsSeus.canClose(theirs)).toBe(false);
-    expect(reportsPermissionsOf(ACCESS.leitura).canEdit(mine)).toBe(false);
-    expect(reportsPermissionsOf(ACCESS.dono).canClose(theirs)).toBe(true);
+describe("api-schedules — quem pode o quê: o servidor diz em `capabilities` (FIX-F6-RISCO c)", () => {
+  // A regra e a prova dela, perfil por perfil e contra a rota, ficam em `backend/tests/f6-risco-envios-permissoes.test.ts`.
+  it.each([
+    ["lista sem `capabilities`", { items: [makeSchedule()] }],
+    ["`create` que não é sim ou não", { items: [makeSchedule()], capabilities: { create: "sim" } }],
+    ["envio sem `capabilities`", { items: [{ ...makeSchedule(), capabilities: undefined }], capabilities: { create: true } }],
+    ["envio com uma ação faltando", { items: [{ ...makeSchedule(), capabilities: { edit: true, authorize: true, pause: true, resume: true } }], capabilities: { create: true } }],
+  ])("%s é resposta inválida, nunca permissão chutada", async (_nome, data) => {
+    routeApi(mocked, { get: () => ok(data) });
+    await expect(listSchedules()).rejects.toMatchObject({ code: "parse" });
   });
 });
-
 describe("api-schedules — textos", () => {
   it("quando o envio acontece: dia da semana, dia do mês ou todos os dias, sempre com a hora", () => {
     expect(frequencyText(makeSchedule())).toBe("Toda segunda-feira às 08:00");

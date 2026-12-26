@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 
 import { fiscalErrorInfo, type FiscalDocument } from "../api";
@@ -33,7 +34,7 @@ export function DcePanel() {
   const [form, setForm] = useState<FormState>(null);
   const [saved, setSaved] = useState(false);
   const items = declarations.data?.items ?? [];
-  const partyName = (id: string | null) => (parties.data ?? []).find((party) => party.id === id)?.name ?? null;
+  const partyName = (id: string | null) => (parties.data ?? []).find((party) => party.id === id)?.name ?? (id !== null && !(can("customers") && can("suppliers")) && !parties.isFetching ? RESTRICTED.toLowerCase() : null);
 
   const body = () => {
     if (!canView) return <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as notas fiscais. Peça acesso a quem administra a empresa." />;

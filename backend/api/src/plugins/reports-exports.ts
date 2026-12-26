@@ -7,6 +7,7 @@ import { successResponse } from '../core/responses.js';
 import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportScopeOf, reportSessionOf } from '../reports/engine/index.js';
 import { postgresExportCompanyName, postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { ReportExportService, ReportExportServiceError } from '../reports/export/export.service.js';
+import { reportDeniedMessage } from '../reports/library/denied-message.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 import { buildContentDisposition } from '../storage/validation/file-content-validation.js';
 
@@ -134,8 +135,8 @@ const schemas = {
     response: { 202: ok('{ export, replayed }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
   },
   list: {
-    tags, security, summary: 'Exportações', description: 'As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto. timeZone é o fuso da empresa, para escrever as datas.',
-    response: { 200: ok('{ items: ReportExport[], timeZone }'), 401: E401, 403: E403 },
+    tags, security, summary: 'Exportações', description: 'As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto. timeZone é o fuso da empresa, para escrever as datas. Cada item traz capabilities { download } e a lista capabilities { seeAll }: o que as rotas aceitam desta pessoa agora.',
+    response: { 200: ok('{ items: ReportExport[], timeZone, capabilities: { seeAll } }'), 401: E401, 403: E403 },
   },
   get: {
     tags, security, params: idParams, summary: 'Uma exportação', description: 'De outra pessoa (sem autorizar) ou de outra empresa → o mesmo 404.',
@@ -243,7 +244,7 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
       const decision = report.access(actorId, access);
       if (!decision.allowed) {
         if (decision.code === 'ACCESS_ACTION_DENIED') throw notFound();
-        throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, VIEW_REPORTS));
+        throw new AccessDeniedError(decision.code, reportDeniedMessage(report.key, decision.code));
       }
       if (!(await moduleEnabled(reportSessionOf(request).scope, report.module))) throw notFound();
     },

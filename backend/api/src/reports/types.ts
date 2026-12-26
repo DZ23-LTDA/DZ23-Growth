@@ -24,9 +24,9 @@ import type { DatabaseTransaction } from '../database/connection/client.js';
 export type { BusinessDate, Comparison, ComparisonMode, MetricBasis, Period };
 
 /** Tipo da coluna: a tela só formata (`formatBRL`, `DD/MM/AAAA`, pontos-base → "20,00 %"); a exportação tipa a célula. */
-export type ColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'dias';
+export type ColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'mes' | 'dias';
 
-export const COLUMN_KINDS: readonly ColumnKind[] = Object.freeze(['texto', 'centavos', 'milesimos', 'inteiro', 'pontos_base', 'data', 'dias'] as const);
+export const COLUMN_KINDS: readonly ColumnKind[] = Object.freeze(['texto', 'centavos', 'milesimos', 'inteiro', 'pontos_base', 'data', 'mes', 'dias'] as const);
 
 export interface ReportColumn {
   key: string;
@@ -35,6 +35,8 @@ export interface ReportColumn {
   /** Chave do catálogo de métricas quando a coluna é uma métrica. */
   metricKey?: string;
 }
+
+export type ReconciliationUnit = 'centavos' | 'quantidade' | 'pontos_base';
 
 /** Uma linha do bloco de conferência: total do relatório × total recalculado da fonte transacional. */
 export interface ReconciliationLine {
@@ -45,6 +47,8 @@ export interface ReconciliationLine {
   differenceCents: number;
   /** Fonte conferida (tabela ou serviço), em texto para gente. */
   source: string;
+  /** O que os três números são. Ausente = centavos; quantidade e percentual (pontos-base) usam os mesmos campos *Cents, sem ser dinheiro. */
+  unit?: ReconciliationUnit;
 }
 
 export interface ReportResult<Row> {
@@ -55,7 +59,13 @@ export interface ReportResult<Row> {
   columns: ReportColumn[];
   rows: Row[];
   /** Paginação das linhas de detalhe (até 500 por página); `null` quando o relatório não pagina. */
-  page: { page: number; pageSize: number; total: number } | null;
+  page: {
+    page: number;
+    pageSize: number;
+    total: number;
+    /** Continuação por chave (REQ-F6-031): devolva em `cursor` para a página seguinte; `null` = última página. Ausente = só por número. */
+    nextCursor?: string | null | undefined;
+  } | null;
   /** Totais por chave de coluna/métrica; `null` = restrito pelo acesso ou sem base. */
   totals: Record<string, number | null>;
   totalsComparison: Record<string, Comparison> | null;
@@ -71,6 +81,9 @@ export interface ReportResult<Row> {
   partial: boolean;
   /** Métricas ou colunas que o acesso de quem vê não revela (saem `null`). */
   restricted: string[];
+  /** Contagem cega em alguma linha do CONJUNTO inteiro, não só desta página: os totais `null` são por ela.
+   * No construtor o produto em contagem sai das linhas e dos totais, e o sinal avisa que falta dado. Ausente = nenhuma. */
+  blindCount?: true;
   limitations: string[];
   /** Instante em que o relatório foi gerado (ISO 8601, UTC). */
   generatedAt: string;
@@ -102,6 +115,9 @@ export interface ReportRunContext {
   dataAsOf: string;
 }
 
+/** Tipo de cada valor da chave de uma lista (os campos do ORDER BY e, por último, o id). */
+export type KeysetKind = 'instante' | 'data' | 'texto' | 'inteiro' | 'booleano' | 'uuid';
+
 /** Um relatório da biblioteca. `access` decide no servidor, ANTES de ler filtros ou dados (primeiro 403). */
 export interface LibraryReport<Filters, Row> {
   key: string;
@@ -112,5 +128,7 @@ export interface LibraryReport<Filters, Row> {
   filters: z.ZodType<Filters>;
   /** Aceita período maior que 366 dias ("todo o período"): só para lista paginada e somada no banco, que o tempo-limite segura (FIX-L1). */
   longPeriod?: true;
+  /** Lista de detalhe paginada por chave: o tipo de cada valor do cursor. Sem isto o relatório só pagina por número. */
+  keyset?: readonly KeysetKind[];
   run(ctx: ReportRunContext, filters: Filters): Promise<ReportResult<Row>>;
 }

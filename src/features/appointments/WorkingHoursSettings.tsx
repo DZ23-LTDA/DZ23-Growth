@@ -2,11 +2,13 @@ import { Loader2 } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import {
@@ -20,7 +22,6 @@ import {
   startOfDayIso,
   timeBr,
   timeToMinute,
-  todayInAgenda,
   type TimeOff,
   type WorkingHours,
   type WorkingInterval,
@@ -169,9 +170,11 @@ function WeekHoursForm({ memberId, hours, canEdit }: { memberId: string; hours: 
 }
 
 function TimeOffSection({ memberId, canEdit }: { memberId: string; canEdit: boolean }) {
-  const [today] = useState(() => todayInAgenda());
-  const range = { from: startOfDayIso(today), to: startOfDayIso(addDays(today, TIME_OFF_WINDOW_DAYS)) };
-  const timeOff = useTimeOff(memberId, range);
+  const companyZone = useCompanyZone();
+  const day = useBusinessDay();
+  const today = day.today || "1970-01-01";
+  const range = { from: startOfDayIso(today, companyZone), to: startOfDayIso(addDays(today, TIME_OFF_WINDOW_DAYS), companyZone) };
+  const timeOff = useTimeOff(memberId, range, day.state === "ready");
   const add = useAddTimeOff(memberId);
   const remove = useRemoveTimeOff();
   const [keeper] = useState(() => createIdempotencyKeeper("agenda-folga"));
@@ -180,8 +183,8 @@ function TimeOffSection({ memberId, canEdit }: { memberId: string; canEdit: bool
   const [reason, setReason] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
 
-  const startIso = brLocalToIso(startsAt);
-  const endIso = brLocalToIso(endsAt);
+  const startIso = brLocalToIso(startsAt, companyZone);
+  const endIso = brLocalToIso(endsAt, companyZone);
   const valid = startIso !== null && endIso !== null;
 
   const submit = async () => {
@@ -210,15 +213,21 @@ function TimeOffSection({ memberId, canEdit }: { memberId: string; canEdit: bool
     }
   };
 
-  const describe = (item: TimeOff) => `${dateBr(dayOf(item.startsAt))} ${timeBr(item.startsAt)} até ${dateBr(dayOf(item.endsAt))} ${timeBr(item.endsAt)}`;
+  const describe = (item: TimeOff) => `${dateBr(dayOf(item.startsAt, companyZone))} ${timeBr(item.startsAt, companyZone)} até ${dateBr(dayOf(item.endsAt, companyZone))} ${timeBr(item.endsAt, companyZone)}`;
 
   return (
     <section aria-labelledby="agenda-folgas-titulo" className="space-y-3">
       <div>
         <h2 id="agenda-folgas-titulo" className="text-lg font-semibold">Folgas</h2>
-        <p className="text-sm text-muted-foreground">Dias e horários em que o profissional não atende (próximos 62 dias). Horário de Brasília.</p>
+        <p className="text-sm text-muted-foreground">Dias e horários em que o profissional não atende (próximos 62 dias), no horário da empresa.</p>
       </div>
-      {timeOff.isPending ? <p role="status" className="text-sm text-muted-foreground">Carregando as folgas…</p> : null}
+      {day.state === "error" ? (
+        <div role="alert" className="space-y-2 text-sm">
+          <p>Não consegui ler o fuso horário da empresa. Sem ele, as folgas não aparecem nem podem ser incluídas.</p>
+          <Button type="button" size="sm" variant="outline" onClick={day.retry}>Tentar de novo</Button>
+        </div>
+      ) : null}
+      {day.state !== "error" && timeOff.isPending ? <p role="status" className="text-sm text-muted-foreground">Carregando as folgas…</p> : null}
       {timeOff.isError ? (
         <div role="alert" className="space-y-2 text-sm">
           <p>{appointmentErrorInfo(timeOff.error, "Não foi possível carregar as folgas.").message}</p>

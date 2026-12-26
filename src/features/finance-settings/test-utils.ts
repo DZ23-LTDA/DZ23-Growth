@@ -11,7 +11,7 @@ import { TenantContext, type TenantContextValue } from "@/contexts/tenant-contex
 import { apiError, ok } from "@/test/parties";
 import type { Tenant } from "@/types/tenant";
 
-import type { ApprovalPolicy, DunningPolicy, FinanceCategory, ManualCollection, WhatsappConsentSituation, FinanceCostCenter, FinanceSettings, LegacyReport } from "./api";
+import type { ApprovalPolicies, ApprovalPolicy, FinanceCategory, FinanceCostCenter, FinanceSettings, LegacyReport, ManualCollection, SavedDunningPolicy, WhatsappConsentSituation } from "./api";
 
 export { apiError, ok };
 
@@ -55,10 +55,10 @@ export interface FakeSettingsServer {
   costCenters: FinanceCostCenter[];
   settings: FinanceSettings;
   accounts: Array<{ id: string; name: string; kind: string; active: boolean }>;
-  dunning: DunningPolicy;
+  dunning: SavedDunningPolicy;
   consent: WhatsappConsentSituation;
   manual: ManualCollection;
-  approvals: { policies: ApprovalPolicy[]; isDefault: boolean };
+  approvals: ApprovalPolicies;
   legacy: LegacyReport;
   company: { businessTimezone?: string };
   calls: Array<{ method: string; path: string; body?: unknown }>;
@@ -75,6 +75,7 @@ export function newFake(): FakeSettingsServer {
       { id: CONTA_CAIXA, name: "Caixa da empresa", kind: "caixa", active: true },
     ],
     dunning: {
+      version: "v1",
       active: true,
       quietStart: "08:00",
       quietEnd: "20:00",
@@ -89,7 +90,7 @@ export function newFake(): FakeSettingsServer {
     },
     consent: { mode: "exigida", deadline: null, daysLeft: null, customers: 0, withoutConsent: 0, template: null },
     manual: { count: 0, items: [] },
-    approvals: { policies: [{ minCents: 0, maxCents: 500_000, requiredApprovals: 1 }, { minCents: 500_001, maxCents: null, requiredApprovals: 2 }], isDefault: false },
+    approvals: { policies: [{ minCents: 0, maxCents: 500_000, requiredApprovals: 1 }, { minCents: 500_001, maxCents: null, requiredApprovals: 2 }], isDefault: false, version: "v1" },
     legacy: { notMigratedCount: 0, items: [], generatedAt: null },
     company: { businessTimezone: "America/Sao_Paulo" },
     calls: [],
@@ -178,8 +179,8 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
       record("PUT", path, body);
       const f = forced("PUT", path, body);
       if (f.hit) return f.value;
-      if (path === "/api/finance/dunning-policy") { server.dunning = body as DunningPolicy; return ok({ policy: server.dunning }); }
-      if (path === "/api/finance/approval-policies") { server.approvals = { policies: (body as { policies: ApprovalPolicy[] }).policies, isDefault: false }; return ok(server.approvals); }
+      if (path === "/api/finance/dunning-policy") { server.dunning = { ...(body as SavedDunningPolicy), version: `${server.dunning.version}+` }; return ok({ policy: server.dunning }); }
+      if (path === "/api/finance/approval-policies") { server.approvals = { policies: (body as { policies: ApprovalPolicy[] }).policies, isDefault: false, version: `${server.approvals.version}+` }; return ok(server.approvals); }
       throw new Error(`chamada inesperada: PUT ${path}`);
     },
     delete: (path) => { throw new Error(`chamada inesperada: DELETE ${path}`); },

@@ -386,8 +386,11 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
   const [alert, setAlert] = useState<ReactNode>(null);
   const keeper = useMemo(() => createIdempotencyKeeper("pessoa"), []);
   const save = useSaveParty();
-  const priceLists = usePriceLists(open);
-  const salespeople = useSalespeople(open);
+  // FIX-J2: as duas listas abrem para quem vê vendas ou produtos; para os outros não são pedidas e o motivo aparece no lugar.
+  const access = useAccess();
+  const canCommercial = access.can("sales") || access.can("products");
+  const priceLists = usePriceLists(open && canCommercial);
+  const salespeople = useSalespeople(open && canCommercial);
 
   // Ao (re)abrir, começa sem erros antigos.
   useEffect(() => {
@@ -764,7 +767,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
           </FormSection>
 
           <FormSection title="Comercial">
-            {priceLists.isError ? (
+            {!canCommercial || priceLists.isError ? (
               <p className="text-sm text-muted-foreground">Sem acesso às tabelas de preço: a tabela padrão fica como está.</p>
             ) : (
               <SelectField id={ids.priceList} label="Tabela de preço" value={values.defaultPriceListId} onChange={(value) => update("defaultPriceListId", value)} disabled={priceLists.isPending}>
@@ -772,7 +775,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
                 {(priceLists.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </SelectField>
             )}
-            {salespeople.isError ? (
+            {!canCommercial || salespeople.isError ? (
               <p className="text-sm text-muted-foreground">Sem acesso à lista de vendedores: o vendedor padrão fica como está.</p>
             ) : (
               <SelectField id={ids.salesperson} label="Vendedor" value={values.defaultSalespersonId} onChange={(value) => update("defaultSalespersonId", value)} disabled={salespeople.isPending}>

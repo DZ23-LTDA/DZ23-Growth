@@ -1,3 +1,4 @@
+import { CARD_NOTE, OFFLINE_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { instantOfLocalText } from '../../../../shared/src/business-date.js';
 import { ratioBp } from '../../../../shared/src/report-compare.js';
 import { decideAccess } from '../../access-control/access-policy.js';
@@ -8,6 +9,7 @@ import { salesListScope } from '../../sales/sales-access.js';
 import { OPERATIONAL_METRICS } from '../catalog/metrics/operacional.metrics.js';
 import { ReportEngineError } from '../engine/report-envelope.js';
 import { reportOwnOnly } from '../engine/report-scope.js';
+import { restrictedNames } from '../restricted-names.js';
 
 import type { MetricBasis } from '../../../../shared/src/report-metric.types.js';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -37,8 +39,8 @@ import type { OperationalPeriodSource, OperationalReadScope, OperationalSummaryR
  *   - caixa = vendas concluídas do PDV v2 lidas no servidor (não o `usePosSales` legado do navegador).
  *
  * FIX-L1 (R-F6-33) devolve o que a tela antiga mostrava: Faturas, Total/Concluídas/Alta prioridade das tarefas, Itens/Produtos/Serviços
- * do catálogo e Total/SLA estourado/Resolvidas dos atendimentos. "Todo o período" começa no primeiro registro das fontes que a
- * pessoa vê e termina hoje. O que o segura com muito dado: as somas são do banco (a resposta tem tamanho fixo) e `timeBudgetMs`
+ * do catálogo e Total/SLA estourado/Resolvidas dos atendimentos. "Todo o período" começa no primeiro registro que a pessoa
+ * vê e termina hoje. O que o segura com muito dado: as somas são do banco (a resposta tem tamanho fixo) e `timeBudgetMs`
  * limita o resumo INTEIRO, não cada consulta; estourou → 503 REPORT_TIMEOUT.
  */
 
@@ -151,14 +153,14 @@ type Definitions = { [Block in OperationalBlockKey]: ReadonlyArray<Omit<Operatio
 
 const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
   clientes: [
-    { metricKey: 'operacional_clientes_cadastrados', label: 'Clientes', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_clientes_cadastrados', label: 'Clientes cadastrados', kind: 'inteiro', read: (b) => b.totalCount },
     { metricKey: 'operacional_clientes_novos', label: 'Clientes novos no período', kind: 'inteiro', read: (b) => b.newCount },
   ],
   crm: [
     { metricKey: 'operacional_oportunidades_abertas', label: 'Oportunidades abertas', kind: 'inteiro', read: (b) => b.openCount },
-    { metricKey: 'operacional_oportunidades_ganhas', label: 'Ganhas', kind: 'inteiro', read: (b) => b.wonCount },
-    { metricKey: 'operacional_oportunidades_perdidas', label: 'Perdidas', kind: 'inteiro', read: (b) => b.lostCount },
-    { metricKey: 'operacional_conversao_crm_bp', label: 'Conversão', kind: 'pontos_base', read: (b) => b.conversionBp },
+    { metricKey: 'operacional_oportunidades_ganhas', label: 'Oportunidades ganhas no período', kind: 'inteiro', read: (b) => b.wonCount },
+    { metricKey: 'operacional_oportunidades_perdidas', label: 'Oportunidades perdidas no período', kind: 'inteiro', read: (b) => b.lostCount },
+    { metricKey: 'operacional_conversao_crm_bp', label: 'Conversão do funil no período', kind: 'pontos_base', read: (b) => b.conversionBp },
     { metricKey: 'operacional_funil_aberto', label: 'Valor do funil aberto', kind: 'centavos', read: (b) => b.openValueCents },
   ],
   tarefas: [
@@ -166,29 +168,29 @@ const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
     { metricKey: 'operacional_tarefas_abertas', label: 'Tarefas abertas', kind: 'inteiro', read: (b) => b.openCount },
     { metricKey: 'operacional_tarefas_concluidas', label: 'Tarefas concluídas', kind: 'inteiro', read: (b) => b.doneCount },
     { metricKey: 'operacional_tarefas_atrasadas', label: 'Tarefas atrasadas', kind: 'inteiro', read: (b) => b.overdueCount },
-    { metricKey: 'operacional_tarefas_alta_prioridade', label: 'Alta prioridade', kind: 'inteiro', read: (b) => b.highPriorityCount },
+    { metricKey: 'operacional_tarefas_alta_prioridade', label: 'Tarefas de alta prioridade', kind: 'inteiro', read: (b) => b.highPriorityCount },
   ],
   produtos: [
     { metricKey: 'operacional_catalogo_itens', label: 'Itens no catálogo', kind: 'inteiro', read: (b) => b.totalCount },
-    { metricKey: 'operacional_produtos_ativos', label: 'Produtos e serviços ativos', kind: 'inteiro', read: (b) => b.activeCount },
-    { metricKey: 'operacional_catalogo_produtos', label: 'Produtos', kind: 'inteiro', read: (b) => b.productsCount },
-    { metricKey: 'operacional_catalogo_servicos', label: 'Serviços', kind: 'inteiro', read: (b) => b.servicesCount },
+    { metricKey: 'operacional_produtos_ativos', label: 'Itens ativos (produtos, serviços e kits)', kind: 'inteiro', read: (b) => b.activeCount },
+    { metricKey: 'operacional_catalogo_produtos', label: 'Produtos no catálogo', kind: 'inteiro', read: (b) => b.productsCount },
+    { metricKey: 'operacional_catalogo_servicos', label: 'Serviços no catálogo', kind: 'inteiro', read: (b) => b.servicesCount },
   ],
   conversas: [
     { metricKey: 'operacional_conversas_total', label: 'Total de atendimentos', kind: 'inteiro', read: (b) => b.totalCount },
     { metricKey: 'operacional_conversas_pendentes', label: 'Atendimentos pendentes', kind: 'inteiro', read: (b) => b.pendingCount },
-    { metricKey: 'operacional_conversas_atrasadas', label: 'SLA estourado', kind: 'inteiro', read: (b) => b.overdueCount },
+    { metricKey: 'operacional_conversas_atrasadas', label: 'Atendimentos com SLA estourado', kind: 'inteiro', read: (b) => b.overdueCount },
     { metricKey: 'operacional_conversas_resolvidas', label: 'Atendimentos resolvidos', kind: 'inteiro', read: (b) => b.resolvedCount },
   ],
   financeiro: [
-    { metricKey: 'operacional_recebido', label: 'Recebido', kind: 'centavos', read: (b) => b.receivedCents },
-    { metricKey: 'operacional_contas_a_receber_em_aberto', label: 'A receber em aberto', kind: 'centavos', read: (b) => b.openCents },
-    { metricKey: 'operacional_contas_a_receber_vencidas', label: 'Vencido', kind: 'centavos', read: (b) => b.overdueCents },
+    { metricKey: 'operacional_recebido', label: 'Recebido no período', kind: 'centavos', read: (b) => b.receivedCents },
+    { metricKey: 'operacional_contas_a_receber_em_aberto', label: 'Contas a receber em aberto', kind: 'centavos', read: (b) => b.openCents },
+    { metricKey: 'operacional_contas_a_receber_vencidas', label: 'Contas a receber vencidas', kind: 'centavos', read: (b) => b.overdueCents },
     { metricKey: 'operacional_faturas_periodo', label: 'Faturas no período', kind: 'inteiro', read: (b) => b.periodTitlesCount },
   ],
   caixa: [
-    { metricKey: 'operacional_caixa_vendas', label: 'Vendas do caixa', kind: 'centavos', read: (b) => b.salesCents },
-    { metricKey: 'operacional_caixa_vendas_quantidade', label: 'Vendas do caixa (quantidade)', kind: 'inteiro', read: (b) => b.salesCount },
+    { metricKey: 'operacional_caixa_vendas', label: 'Vendas do caixa no período', kind: 'centavos', read: (b) => b.salesCents },
+    { metricKey: 'operacional_caixa_vendas_quantidade', label: 'Quantidade de vendas do caixa no período', kind: 'inteiro', read: (b) => b.salesCount },
   ],
 });
 
@@ -243,7 +245,14 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
   let period: Period;
   if (input.period === 'todo_o_periodo') {
     await keepBudget();
-    const first = await reader.firstActivityDate(ctx.tx, place, PERIOD_SOURCES.filter((block) => enabledBlocks.has(block) && can(block)));
+    const customers = partyListScope(actorId, access, 'customer');
+    const opportunities = salesListScope(actorId, access);
+    // Fonte negada nem é pedida (`can`); nas outras vale o recorte dos números, para a data de quem a pessoa não vê não aparecer.
+    const first = await reader.firstActivityDate(ctx.tx, place, PERIOD_SOURCES.filter((block) => enabledBlocks.has(block) && can(block)), {
+      customersOwnerId: customers.mode === 'own' ? customers.ownerId : null, opportunitiesOwnerId: opportunities.mode === 'own' ? opportunities.ownerId : null,
+      posOwnerId: reportOwnOnly(access, 'pos') ? actorId : null,
+      titles: { receber: titleVisibilityFor(actorId, access, 'receber'), pagar: titleVisibilityFor(actorId, access, 'pagar') },
+    });
     period = { from: first !== null && first < ctx.today ? first : ctx.today, to: ctx.today };
   } else {
     period = input.period;
@@ -334,8 +343,10 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
     metricBases[key] = basis;
   }
   const limitations = [...GENERAL_LIMITATIONS];
+  if (blocks.financeiro) limitations.push(CARD_NOTE);
+  if (blocks.caixa) limitations.push(OFFLINE_NOTE);
   if (partial) limitations.push('Parcial pelo seu acesso: parte dos registros ficou de fora ("só os seus", centro de custo, conta bancária ou unidade).');
-  if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restricted.join(', ')}.`);
+  if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restrictedNames(restricted)}.`);
 
   return {
     period: { from: period.from, to: period.to }, allTime, timeZone: ctx.timeZone, today: ctx.today, blocks, restricted, partial,

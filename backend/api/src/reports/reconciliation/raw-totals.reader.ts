@@ -2,10 +2,12 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { ratioBp } from '../../../../shared/src/report-compare.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { postgresOperationalRawReader } from './operational-raw.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { AnyLibraryReport } from '../engine/index.js';
+import type { OperationalRawBlock } from './operational-raw.reader.js';
 
 /*
  * F6-H1 (REQ-F6-034, REQ-F6-035): os totais da biblioteca recalculados da FONTE BRUTA, com SQL próprio. SÓ LÊ, no `tx`
@@ -30,6 +32,8 @@ export interface RawTotalsQuery {
   timeZone: string;
   /** "Hoje" da empresa. */
   today: BusinessDate;
+  /** Instante da rodada (ISO), o corte de tarefa e de atendimento atrasados. */
+  now: string;
   from: BusinessDate;
   to: BusinessDate;
 }
@@ -64,6 +68,8 @@ export interface ReportCheck {
   notReconciled: Readonly<Record<string, string>>;
   /** Linhas do bloco de conferência do próprio relatório que não valem como divergência, com o motivo. */
   ignoredLines?: ReadonlyArray<{ label: RegExp; reason: string }>;
+  /** O relatório não tem `totals`: quem o confere é o bloco dele, refeito da fonte bruta. Bloco vazio = não conferido (falha). */
+  requiresBlock?: true;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -105,17 +111,29 @@ const onDays = (column: string, query: RawTotalsQuery): SQL => sql`${sql.raw(col
 const cents = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'centavos', label, source });
 const count = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'quantidade', label, source });
 
+/** Listas operacionais: a rotina lê a empresa inteira, como o dono. */
+const EVERY_TITLE = Object.freeze({ costCenterIds: 'all', bankAccountIds: 'all' } as const);
+const operational = (block: OperationalRawBlock) => (tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> =>
+  postgresOperationalRawReader(tx, block, { ...query, ownerId: null, businessUnitIds: null, titles: { receber: EVERY_TITLE, pagar: EVERY_TITLE } });
+
 /* ------------------------------------------------------------------------------------------------
  * Leituras brutas
  * ---------------------------------------------------------------------------------------------- */
 
-/** Compras: entradas e devoluções pela corrente de valor do razão; pedidos pelo cabeçalho. */
+/**
+ * Compras: entradas e devoluções pela corrente de valor do razão; pedidos pelo cabeçalho. O dia é o do documento de origem (FIX-F6-W6):
+ * o movimento leva a hora do banco, instantes depois, e na meia-noite os dois cairiam em dias diferentes. Movimento a mais de um dia do
+ * período fica fora: aí é diferença de verdade.
+ */
 async function purchases(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const ledger = await one(tx, sql`
     SELECT COALESCE(SUM(m.resulting_value_cents - m.previous_value_cents) FILTER (WHERE m.movement_type = 'purchase_receipt'), 0)::text AS received,
            COALESCE(SUM(m.previous_value_cents - m.resulting_value_cents) FILTER (WHERE m.movement_type = 'purchase_return'), 0)::text AS returned
       FROM public.inventory_stock_movements AS m
-     WHERE ${mine('m', query)} AND ${during('m.created_at', query)}
+      LEFT JOIN public.purchase_receipts AS r ON m.movement_type = 'purchase_receipt' AND r.tenant_id = m.tenant_id AND r.company_id = m.company_id AND r.id::text = m.origin_id
+      LEFT JOIN public.purchase_returns AS b ON m.movement_type = 'purchase_return' AND b.tenant_id = m.tenant_id AND b.company_id = m.company_id AND b.id::text = m.origin_id
+     WHERE ${mine('m', query)} AND m.created_at >= ${starts(query)} - interval '1 day' AND m.created_at < ${ends(query)} + interval '1 day'
+       AND ${during('COALESCE(r.confirmed_at, b.confirmed_at, m.created_at)', query)}
        AND m.movement_type IN ('purchase_receipt', 'purchase_return') AND m.origin_kind = m.movement_type`);
   const orders = await one(tx, sql`
     SELECT COUNT(*)::text AS issued, COALESCE(SUM(o.goods_cents), 0)::text AS goods
@@ -133,7 +151,10 @@ const COGS_OUTFLOWS = ['sale_output', 'pos_sale', 'service_order_consume'];
 const COGS_RETURNS = ['sale_reversal', 'pos_reversal', 'service_order_reversal'];
 const COGS_EVENTS = ['inventory.cogs.posted', 'inventory.service_order.consumed'];
 
-/** CMV só pelos eventos contábeis do estoque: o estorno vale quando o evento original é de CMV. Não passa pelos movimentos. */
+/**
+ * CMV só pelos eventos contábeis do estoque: o estorno vale quando o evento original é de CMV. Não passa pelos movimentos. O evento
+ * gravado noutro fuso (a empresa trocou) tem o dia do fuso antigo: nele vale o instante da gravação (FIX-F6-W6).
+ */
 async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
   const row = await one(tx, sql`
     SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
@@ -141,7 +162,30 @@ async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Pro
       LEFT JOIN public.accounting_events AS original
         ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
-     WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND ${onDays('e.occurred_on', query)}
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory'
+       AND e.occurred_on BETWEEN ${query.from}::date - 1 AND ${query.to}::date + 1
+       AND CASE WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
+       AND (e.event_type IN ${list(COGS_EVENTS)}
+         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
+  return big(row.cogs);
+}
+
+/**
+ * CMV da margem pelos eventos contábeis, com a venda do caixa no dia gravado nela (FIX-REV-A, B2). O evento dela pode ser gravado dias
+ * depois (venda sem internet) e o do estorno, a qualquer tempo: por isso lê os eventos do começo do período em diante.
+ */
+async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
+      FROM public.accounting_events AS e
+      LEFT JOIN public.accounting_events AS original
+        ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
+     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
+      LEFT JOIN public.inventory_stock_movements AS m ON m.id = (line.item ->> 'movementId')::uuid AND ${mine('m', query)}
+      LEFT JOIN public.pos_sales AS p ON p.id = m.sale_id AND ${mine('p', query)}
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND e.occurred_on >= ${query.from}::date - 1
+       AND CASE WHEN p.id IS NOT NULL THEN ${onDays('p.business_date', query)}
+                WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
        AND (e.event_type IN ${list(COGS_EVENTS)}
          OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
   return big(row.cogs);
@@ -166,15 +210,37 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
            (SELECT COALESCE(SUM((s.total * 100)::bigint), 0) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda'
               AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_cents,
            (SELECT COUNT(*) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
-              AND ${during('p.created_at', query)})::text AS pos_count,
+              AND ${onDays('p.business_date', query)})::text AS pos_count,
            (SELECT COALESCE(SUM(p.total_cents), 0) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada'
-              AND p.deleted_at IS NULL AND ${during('p.created_at', query)})::text AS pos_cents`);
+              AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)})::text AS pos_cents`);
   return { salesCents: big(row.sales_cents), salesCount: big(row.sales_count), posCents: big(row.pos_cents), posCount: big(row.pos_count) };
+}
+
+/**
+ * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor do documento,
+ * no dia do fato. Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
+ */
+async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(SUM(n.document_cents), 0)::text AS cents
+      FROM public.fiscal_documents AS n
+      JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+     WHERE n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId} AND n.origin_kind = 'devolucao' AND n.environment <> 'homologacao'
+       AND n.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('n.fact_date', query)}
+       AND (EXISTS (SELECT 1 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
+                      AND (s.id::text = lower(o.origin_id)
+                        OR s.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id)))
+         OR EXISTS (SELECT 1 FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
+                      AND (p.id::text = lower(o.origin_id)
+                        OR p.id IN (SELECT l.pos_sale_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))))`);
+  return big(row.cents);
 }
 
 async function sales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
+  const returned = await returnedByNotes(tx, query);
   return {
+    devolucoesCents: safe(returned), faturamentoLiquidoCents: safe(facts.salesCents + facts.posCents - returned),
     faturamentoCents: safe(facts.salesCents + facts.posCents), vendas: safe(facts.salesCount + facts.posCount),
     faturamentoVendasCents: safe(facts.salesCents), vendasVendas: safe(facts.salesCount),
     faturamentoPdvCents: safe(facts.posCents), vendasPdv: safe(facts.posCount),
@@ -293,7 +359,10 @@ async function stockMovements(tx: DatabaseTransaction, query: RawTotalsQuery): P
   };
 }
 
-/** Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora. */
+/**
+ * Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora.
+ * R-F6-84 (b): sem as baixas sem dinheiro, aqui pela ORIGEM da baixa (o relatório olha a conta): devolução e retenção.
+ */
 async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direction: 'receber' | 'pagar'): Promise<number | null> {
   const row = await one(tx, sql`
     SELECT COALESCE(SUM(s.principal_cents * (s.paid_on - d.competence_date)), 0)::text AS weighted, COALESCE(SUM(s.principal_cents), 0)::text AS total
@@ -301,14 +370,15 @@ async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direc
       JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
       JOIN public.fin_settlements AS s ON s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
       LEFT JOIN public.fin_settlements AS undone ON undone.tenant_id = s.tenant_id AND undone.company_id = s.company_id AND undone.reversal_of = s.id
-     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
+     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND s.source NOT IN ('retencao', 'devolucao')
+       AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
   return ratio(big(row.weighted), big(row.total));
 }
 
 /** Indicadores: a fórmula fechada refeita com os números brutos daqui (nunca com os relatórios que o indicador usa). */
 async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
-  const revenue = facts.salesCents + facts.posCents;
+  const revenue = facts.salesCents + facts.posCents - await returnedByNotes(tx, query);
   const position = query.to < query.today ? query.to : query.today;
   // Pago até o dia = baixas − estornos até o dia, por parcela.
   const due = await one(tx, sql`
@@ -326,7 +396,7 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
       FROM open_items`);
   return {
     ticket_medio: ratio(revenue, facts.salesCount + facts.posCount),
-    margem_bruta_gerencial_bp: ratioBp(safe(revenue - await cogsByEvents(tx, query)), safe(revenue)),
+    margem_bruta_gerencial_bp: revenue > 0n ? ratioBp(safe(revenue - await cogsBySaleDay(tx, query)), safe(revenue)) : null,
     inadimplencia_bp: ratioBp(safe(big(due.overdue)), safe(big(due.total))),
     pmr_dias: await averageDays(tx, query, 'receber'),
     pmp_dias: await averageDays(tx, query, 'pagar'),
@@ -337,11 +407,15 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
  * O que é conferido
  * ---------------------------------------------------------------------------------------------- */
 
-const LEDGER = 'razão de estoque (inventory_stock_movements), pela corrente de saldo';
-const FINANCE = 'razão financeiro (fin_ledger_entries)';
-const SALES = 'sales_documents confirmadas, sem as de origem pdv';
-const POS = 'pos_sales não canceladas, pelo dia da empresa';
-const SETTLED = 'fin_settlements (baixas não estornadas) × emissão do título';
+const LEDGER = 'razão de estoque, pela corrente de saldo';
+const FINANCE = 'razão financeiro';
+const SALES = 'vendas confirmadas de Vendas, sem as espelhadas do caixa';
+const POS = 'vendas do caixa não canceladas, pelo dia da empresa';
+const RETURNS = 'notas de devolução de venda';
+const SETTLED = 'baixas com dinheiro e não estornadas × emissão do título';
+const TASKS = 'registros de tarefas, com a regra refeita no banco';
+const ITEMS = 'cadastro de produtos e serviços, por tipo e situação';
+const TALKS = 'conversas do atendimento, por situação e prazo';
 
 export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]>([
   {
@@ -352,8 +426,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
         cents('entradasLiquidasCents', 'Entradas de mercadoria líquidas de devoluções', LEDGER),
         cents('entradasCents', 'Entradas de mercadoria', LEDGER),
         cents('devolvidoCents', 'Devoluções de compra', LEDGER),
-        cents('valorPedidoCents', 'Valor dos pedidos de compra', 'cabeçalho dos pedidos (purchase_orders.goods_cents)'),
-        count('pedidosEmitidos', 'Pedidos de compra emitidos', 'purchase_orders'),
+        cents('valorPedidoCents', 'Valor dos pedidos de compra', 'cabeçalho dos pedidos de compra'),
+        count('pedidosEmitidos', 'Pedidos de compra emitidos', 'pedidos de compra'),
       ],
     }],
     notReconciled: { emAbertoCents: 'Posição estimada linha a linha (valor × quantidade ainda não entregue, arredondada por linha): nenhum outro registro guarda esse número.' },
@@ -363,7 +437,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: cogs,
       totals: [
-        cents('cmvCents', 'CMV', 'eventos contábeis do estoque (accounting_events)'),
+        cents('cmvCents', 'CMV', 'eventos contábeis do estoque'),
         cents('saidasCents', 'Saídas a custo', LEDGER),
         cents('estornosCents', 'Estornos e devoluções', LEDGER),
       ],
@@ -375,9 +449,9 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: contracts,
       totals: [
-        cents('faturadoCents', 'Faturado dos contratos', 'rateio dos títulos a receber de origem contrato (fin_allocations)'),
-        count('contratosAtivos', 'Contratos ativos', 'sales_contracts'),
-        count('contratosCancelados', 'Contratos encerrados no período', 'sales_contracts'),
+        cents('faturadoCents', 'Faturado dos contratos', 'rateio dos títulos a receber de origem contrato'),
+        count('contratosAtivos', 'Contratos ativos', 'cadastro dos contratos'),
+        count('contratosCancelados', 'Contratos encerrados no período', 'cadastro dos contratos'),
       ],
     }],
     notReconciled: {
@@ -416,6 +490,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       name: 'padrao', query: {}, read: sales,
       totals: [
         cents('faturamentoCents', 'Faturamento', `${SALES} + ${POS}`),
+        cents('devolucoesCents', 'Devoluções de vendas', RETURNS),
+        cents('faturamentoLiquidoCents', 'Faturamento líquido de devoluções', `${SALES} + ${POS} − ${RETURNS}`),
         cents('faturamentoVendasCents', 'Faturamento do canal Vendas', SALES),
         cents('faturamentoPdvCents', 'Faturamento do canal PDV', POS),
         count('vendas', 'Quantidade de vendas', `${SALES} + ${POS}`),
@@ -423,10 +499,10 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
         count('vendasPdv', 'Quantidade do canal PDV', POS),
       ],
     }],
-    notReconciled: { ticketMedioCents: 'É o faturamento dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
+    notReconciled: { ticketMedioCents: 'É o faturamento líquido dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
     ignoredLines: [{
-      label: /relatório de vendas \(F2, com as vendas do PDV espelhadas/u,
-      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar ou cair noutro dia: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto em pos_sales.',
+      label: /relatório de vendas \(com as vendas do PDV espelhadas/u,
+      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto nas vendas do caixa.',
     }],
   },
   {
@@ -434,8 +510,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: inventory,
       totals: [
-        cents('estoqueValorCents', 'Valor do estoque', 'valor guardado por produto (inventory_item_stock) voltado à data'),
-        { total: 'estoqueQuantidadeMilli', unit: 'milesimos', label: 'Quantidade em estoque', source: 'saldo por depósito (inventory_location_balances) voltado à data' },
+        cents('estoqueValorCents', 'Valor do estoque', 'valor guardado por produto voltado à data'),
+        { total: 'estoqueQuantidadeMilli', unit: 'milesimos', label: 'Quantidade em estoque', source: 'saldo por depósito voltado à data' },
       ],
     }],
     notReconciled: {},
@@ -462,30 +538,66 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: kpis,
       totals: [
-        cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS}`),
-        { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas e eventos contábeis do estoque' },
+        cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS} − ${RETURNS}`),
+        { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas, notas de devolução e eventos contábeis do estoque' },
         { total: 'inadimplencia_bp', unit: 'pontos_base', label: 'Inadimplência', source: 'parcelas a receber, baixas e estornos' },
         { total: 'pmr_dias', unit: 'dias', label: 'Prazo médio de recebimento', source: SETTLED },
         { total: 'pmp_dias', unit: 'dias', label: 'Prazo médio de pagamento', source: SETTLED },
       ],
     }],
     notReconciled: {
-      giro_estoque: 'Sai do serviço de indicadores do estoque da F5, que já se recusa a responder quando o razão não fecha; saldo e valor são conferidos no relatório de estoque.',
-      cobertura_dias: 'Mesma origem do giro (serviço de indicadores do estoque da F5), que se recusa a responder quando o razão não fecha.',
+      giro_estoque: 'Sai do serviço de indicadores do estoque, que já se recusa a responder quando o razão não fecha; saldo e valor são conferidos no relatório de estoque.',
+      cobertura_dias: 'Mesma origem do giro (serviço de indicadores do estoque), que se recusa a responder quando o razão não fecha.',
       contratos_receita_recorrente_mensal: 'Valor calculado do contrato vigente, sem lançamento em nenhuma tabela: não há fonte para comparar (igual ao relatório de contratos).',
     },
   },
+  {
+    reportKey: 'tarefas',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('tarefas'),
+      totals: [
+        count('operacional_tarefas_total', 'Total de tarefas', TASKS), count('operacional_tarefas_abertas', 'Tarefas abertas', TASKS),
+        count('operacional_tarefas_concluidas', 'Tarefas concluídas', TASKS), count('operacional_tarefas_atrasadas', 'Tarefas atrasadas', TASKS),
+        count('operacional_tarefas_alta_prioridade', 'Tarefas de alta prioridade', TASKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'catalogo_itens',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('produtos'),
+      totals: [
+        count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Itens ativos (produtos, serviços e kits)', ITEMS),
+        count('operacional_catalogo_produtos', 'Produtos no catálogo', ITEMS), count('operacional_catalogo_servicos', 'Serviços no catálogo', ITEMS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'atendimentos',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('conversas'),
+      totals: [
+        count('operacional_conversas_total', 'Total de atendimentos', TALKS), count('operacional_conversas_pendentes', 'Atendimentos pendentes', TALKS),
+        count('operacional_conversas_atrasadas', 'Atendimentos com SLA estourado', TALKS), count('operacional_conversas_resolvidas', 'Atendimentos resolvidos', TALKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    // Cada linha do resumo já é um total: a comparação vem no bloco do relatório, refeito da fonte bruta na mesma execução.
+    reportKey: 'resumo_operacional',
+    variants: [{ name: 'padrao', query: {}, totals: [], read: async () => ({}) }],
+    notReconciled: {},
+    requiresBlock: true,
+  },
 ]);
 
-const LIST_REASON = 'Lista de cadastro ou de atendimento, sem dinheiro somado: os totais são os do resumo operacional, provados iguais em f6-listas-operacionais.';
 /** Relatórios da biblioteca SEM conferência bruta, com o motivo escrito. */
 export const REPORTS_NOT_RECONCILED: Readonly<Record<string, string>> = Object.freeze({
-  resumo_operacional: 'Escreve em linhas o resumo operacional: cada número já é conferido na fonte dele (financeiro no fluxo e na DRE, caixa em vendas).',
   contas_do_periodo: 'Traz a própria conferência a cada execução (baixas do período + contas criadas no período), por outro caminho de SQL.',
   oportunidades: 'Traz a própria conferência a cada execução (valor aberto da lista × resumo). Oportunidade não tem lançamento em outra tabela.',
-  tarefas: LIST_REASON,
-  catalogo_itens: LIST_REASON,
-  atendimentos: LIST_REASON,
   vendas_do_caixa: 'Traz a própria conferência a cada execução; as vendas do caixa já são conferidas na fonte bruta no relatório de vendas.',
 });
 

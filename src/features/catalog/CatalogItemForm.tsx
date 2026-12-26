@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 
+import { ChangedMeanwhile, type ChangedRow } from "@/components/ds/ChangedMeanwhile";
 import { Field } from "@/components/ds/Field";
 import { FormSection } from "@/components/ds/FormSection";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -13,11 +14,13 @@ import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { formatBRL, fromCents } from "@/lib/money";
 
-import { catalogErrorInfo, type CatalogCategory, type CatalogItem, type CatalogItemType, type CatalogWarning } from "./api";
+import { catalogErrorInfo, type CatalogCategory, type CatalogItem, type CatalogItemPatch, type CatalogItemType, type CatalogWarning } from "./api";
 import {
   COMMERCIAL_UNITS,
   ORIGIN_OPTIONS,
   TYPE_NAMES,
+  catalogDifferences,
+  changedCatalogPatch,
   describedBy,
   emptyCatalogForm,
   formFromItem,
@@ -30,7 +33,7 @@ import {
 import { CtribnacField } from "./CtribnacField";
 import { FieldError, FieldWarning, NativeSelect } from "./fields";
 import { FiscalCodeField } from "./FiscalCodeField";
-import { useSaveCatalogItem } from "./hooks";
+import { useReloadCatalogItem, useSaveCatalogItem } from "./hooks";
 import { KitEditor } from "./KitEditor";
 import { VariantsEditor } from "./VariantsEditor";
 
@@ -56,12 +59,27 @@ function capitalize(text: string): string {
 export function CatalogItemForm({ open, onOpenChange, target, categories, onSaved }: CatalogItemFormProps) {
   // Cada "Salvar e criar outro" abre um formulário novo (remonta com os valores iniciais).
   const [session, setSession] = useState(0);
+  // FIX-REV-E: cada abertura da edição também recomeça, do item como ele está então (o formulário continua montado quando fecha).
+  const [wasOpen, setWasOpen] = useState(open);
+  /** O item relido depois de um 409, quando a pessoa escolhe "Ficar com o atual". */
+  const [current, setCurrent] = useState<CatalogItem | null>(null);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && target.kind === "edit") {
+      setCurrent(null);
+      setSession((value) => value + 1);
+    }
+  }
   return (
     <CatalogItemFormBody
       key={`${target.kind === "edit" ? target.item.id : target.type}-${session}`}
       open={open}
       onOpenChange={onOpenChange}
-      target={target}
+      target={target.kind === "edit" && current?.id === target.item.id ? { kind: "edit", item: current } : target}
+      onKeepCurrent={(item) => {
+        setCurrent(item);
+        setSession((value) => value + 1);
+      }}
       categories={categories}
       onSaved={onSaved}
       onSavedAndNew={() => setSession((value) => value + 1)}
@@ -69,19 +87,30 @@ export function CatalogItemForm({ open, onOpenChange, target, categories, onSave
   );
 }
 
-function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, onSavedAndNew }: CatalogItemFormProps & { onSavedAndNew: () => void }) {
+function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, onSavedAndNew, onKeepCurrent }: CatalogItemFormProps & {
+  onSavedAndNew: () => void;
+  onKeepCurrent: (item: CatalogItem) => void;
+}) {
   const baseId = useId();
-  const editing = target.kind === "edit" ? target.item : null;
-  const initial = useMemo(() => (editing ? formFromItem(editing) : emptyCatalogForm(target.kind === "new" ? target.type : "produto")), [editing, target]);
+  // FIX-REV-E: o item como a pessoa o abriu, parado: se a lista se atualizar por trás, o que ela digita e a versão que vai não mudam.
+  const [editing] = useState(() => (target.kind === "edit" ? target.item : null));
+  const newType = target.kind === "new" ? target.type : "produto";
+  const initial = useMemo(() => (editing ? formFromItem(editing) : emptyCatalogForm(newType)), [editing, newType]);
   const form = useDraftForm<CatalogFormValues>({
-    formKey: editing ? `catalogo:editar:${editing.id}` : "catalogo:novo",
+    formKey: editing ? `catalogo:editar:${editing.id}:${editing.version}` : "catalogo:novo",
     initial,
     active: open,
   });
   const { values, setValues } = form;
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
+  /** O item que a pessoa viu por último: a versão dele vai ao salvar. Muda quando um 409 mostra o que vale agora. */
+  const [seen, setSeen] = useState(editing);
+  const [changed, setChanged] = useState<ChangedRow[] | null>(null);
+  const reload = useReloadCatalogItem();
   const [focusTick, setFocusTick] = useState(0);
+  const [alertTick, setAlertTick] = useState(0);
+  const alertRef = useRef<HTMLDivElement>(null);
   const keeper = useRef(createIdempotencyKeeper("catalogo"));
   const containerRef = useRef<HTMLDivElement>(null);
   const save = useSaveCatalogItem();
@@ -94,6 +123,13 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
     field.scrollIntoView?.({ block: "center" });
     field.focus({ preventScroll: true });
   }, [focusTick]);
+
+  // O aviso fica no alto do painel e o botão Salvar no pé: sem levar o foco, quem rolou não vê por que nada foi gravado.
+  useEffect(() => {
+    if (alertTick === 0) return;
+    alertRef.current?.scrollIntoView?.({ block: "center" });
+    alertRef.current?.focus({ preventScroll: true });
+  }, [alertTick]);
 
   const set = <K extends keyof CatalogFormValues>(key: K, value: CatalogFormValues[K]) => {
     setValues((current) => ({ ...current, [key]: value }));
@@ -114,8 +150,22 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
 
   const close = () => form.requestClose(() => onOpenChange(false));
 
+  /** 409 de item que mudou: relê o que vale agora, sem mexer no que a pessoa digitou; ela decide. */
+  const explainChanged = async (id: string, patch: CatalogItemPatch, message: string) => {
+    try {
+      const fresh = await reload(id);
+      setSeen(fresh);
+      setChanged(catalogDifferences(fresh, values, patch, (categoryId) => categories.find((category) => category.id === categoryId)?.name ?? "outra categoria"));
+      setProblem(message);
+    } catch {
+      setProblem(`${message} Não foi possível carregar os valores atuais agora; o que você digitou continua aqui.`);
+    }
+    setAlertTick((tick) => tick + 1);
+  };
+
   const submit = async (andNew: boolean) => {
     setProblem(null);
+    setChanged(null);
     const found = validateCatalogForm(values, editing?.id);
     if (Object.keys(found).length > 0) {
       setErrors(found);
@@ -124,15 +174,11 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
     }
     setErrors({});
     const payload = toCatalogPayload(values);
-    let body: Parameters<typeof save.mutateAsync>[0]["body"] = payload;
-    if (editing) {
-      const { type: _type, ...patch } = payload;
-      body = { ...patch, categoryId: values.categoryId };
-    }
+    const patch = editing ? changedCatalogPatch(values, initial) : null;
     try {
       const result = await save.mutateAsync({
         ...(editing ? { id: editing.id } : {}),
-        body,
+        body: patch ? { ...patch, version: (seen ?? editing)!.version } : payload,
         idempotencyKey: keeper.current.keyFor(draftSignature(payload)),
       });
       keeper.current.reset();
@@ -143,6 +189,10 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
       else onOpenChange(false);
     } catch (error) {
       const info = catalogErrorInfo(error);
+      if (editing && patch && info.serverCode === "CATALOG_ITEM_CHANGED") {
+        await explainChanged(editing.id, patch, info.message);
+        return;
+      }
       const { form: formError, ...fieldErrors } = info.fieldErrors;
       setErrors(fieldErrors);
       setProblem(formError ?? info.message);
@@ -202,7 +252,22 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
                 <button type="button" className="cursor-pointer font-medium underline" onClick={form.discardDraft}>Começar do zero</button>
               </p>
             ) : null}
-            {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">{problem}</p> : null}
+            {problem ? (
+              <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <p>{problem}</p>
+                {changed && seen ? (
+                  <ChangedMeanwhile
+                    rows={changed}
+                    busy={save.isPending}
+                    onKeepTyped={() => void submit(false)}
+                    onKeepCurrent={() => {
+                      form.clearOnSave();
+                      onKeepCurrent(seen);
+                    }}
+                  />
+                ) : null}
+              </div>
+            ) : null}
 
             {editing ? (
               <p className="text-sm text-muted-foreground">Tipo: <span className="font-medium text-foreground">{capitalize(typeName)}</span> (não muda depois de criado; para outro tipo, duplique).</p>

@@ -44,6 +44,7 @@ export function makeContract(overrides: Partial<ContractSummary> = {}): Contract
     ownerId: "usuario-1",
     createdAt: "2026-01-05T10:00:00.000Z",
     updatedAt: "2026-12-01T10:00:00.000Z",
+    version: "2026-12-01T10:00:00.000000Z",
     ...overrides,
   };
 }

@@ -45,7 +45,7 @@ export type RecurringContractsPluginDependencies = {
   indexProjection?: ContractIndexProjection;
   /** Sem ela: a trilha da app (`app.auditTrail`). Sem nenhuma, toda escrita responde 503 (falha fechada). */
   audit?: AuditSink;
-  /** Hoje (AAAA-MM-DD, Brasília). */
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da empresa. */
   today?: () => string;
   /** Instante dos carimbos de ativação e suspensão. */
   now?: () => Date;

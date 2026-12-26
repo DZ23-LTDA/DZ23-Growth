@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -29,6 +30,7 @@ export interface ReturnsListProps {
  * servidor (P-d). "Abrir" mostra o detalhe (`GET /api/purchases/returns/:id`).
  */
 export function ReturnsList({ canReturn, onNew, onOpen }: ReturnsListProps) {
+  const companyZone = useCompanyZone();
   const [pageNumber, setPageNumber] = useState(1);
   const query = useReturns({ offset: (pageNumber - 1) * PAGE_SIZE });
   const { nameOf } = useSupplierNames();
@@ -39,9 +41,9 @@ export function ReturnsList({ canReturn, onNew, onOpen }: ReturnsListProps) {
     return <ScreenState kind={kind} headingLevel="h2" title={kind === "error" ? "Não foi possível carregar as devoluções" : undefined} description={kind === "error" ? purchaseErrorInfo(query.error).message : undefined} action={kind === "error" ? { label: "Tentar de novo", onClick: () => void query.refetch() } : undefined} />;
   }
 
-  const describe = (item: PurchaseReturn) => `${formatDateBR(item.confirmedAt ?? item.createdAt)} — ${nameOf(item.supplierPartyId)}`;
+  const describe = (item: PurchaseReturn) => `${formatDateBR(item.confirmedAt ?? item.createdAt, companyZone)} — ${nameOf(item.supplierPartyId)}`;
   const columns: DataTableColumn<PurchaseReturn>[] = [
-    { id: "date", header: "Data", cell: (item) => formatDateBR(item.confirmedAt ?? item.createdAt) },
+    { id: "date", header: "Data", cell: (item) => formatDateBR(item.confirmedAt ?? item.createdAt, companyZone) },
     { id: "supplier", header: "Fornecedor", cell: (item) => nameOf(item.supplierPartyId) },
     { id: "items", header: "Itens", cell: (item) => String(item.lines.length) },
     { id: "value", header: "Valor que saiu do estoque", cell: (item) => (item.blindCount && item.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(item.valueCents)), className: "text-right" },
@@ -67,6 +69,7 @@ export function ReturnsList({ canReturn, onNew, onOpen }: ReturnsListProps) {
 }
 
 function PickReceipt({ onClose, onPick }: { onClose: () => void; onPick: (receiptId: string) => void }) {
+  const companyZone = useCompanyZone();
   const receipts = useReceipts("confirmado");
   const { nameOf } = useSupplierNames();
   const [receiptId, setReceiptId] = useState("");
@@ -83,7 +86,7 @@ function PickReceipt({ onClose, onPick }: { onClose: () => void; onPick: (receip
           <Field label="Recebimento">
             <NativeSelect value={receiptId} onChange={(event) => setReceiptId(event.target.value)}>
               <option value="">Escolha o recebimento</option>
-              {receipts.data.items.map((receipt) => <option key={receipt.id} value={receipt.id}>{`${formatDateBR(receipt.confirmedAt ?? receipt.createdAt)} — ${nameOf(receipt.supplierPartyId)}`}</option>)}
+              {receipts.data.items.map((receipt) => <option key={receipt.id} value={receipt.id}>{`${formatDateBR(receipt.confirmedAt ?? receipt.createdAt, companyZone)} — ${nameOf(receipt.supplierPartyId)}`}</option>)}
             </NativeSelect>
           </Field>
         ) : null}

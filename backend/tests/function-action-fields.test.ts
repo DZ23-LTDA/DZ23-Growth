@@ -34,7 +34,7 @@ describe('F7-FIX-K4: nenhum campo aceito pela rota fica fora do resumo', () => {
     expect(wrong(BAIXAR, 'interestCents', { label: 'Juros', as: 'texto' })).toContain('é dinheiro');
     expect(wrong(BAIXAR, 'interestCents', 'servidor')).toContain('não pode ser só do servidor');
     expect(wrong(CONVERTER, 'overrideCreditLimit', { label: 'Passar do limite', as: 'texto' })).toContain('sim ou não');
-    expect(wrong(CONVERTER, 'issueDate', 'servidor')).toContain('o servidor não o preenche');
+    expect(wrong(BAIXAR, 'paidOn', 'servidor')).toContain('o servidor não o preenche');
     expect(wrong(CONVERTER, 'inventado', { label: 'X', as: 'texto' })).toContain('que a rota não aceita');
     expect(wrong(CADASTRAR, 'creditLimitCents', { label: 'Limite de crédito', as: 'centavos' })).toContain('não tem valor');
     const { records: _records, ...blind } = BAIXAR;

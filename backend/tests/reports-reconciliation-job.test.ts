@@ -113,6 +113,14 @@ describe('F6-H1: toda a biblioteca é conferida', () => {
     expect(checked).toContain('movimentacoes_estoque');
   });
 
+  it('F6-FECHO-REQ: resumo da empresa, tarefas, produtos e serviços e atendimentos são conferidos todo dia, sem motivo de isenção', () => {
+    for (const key of ['resumo_operacional', 'tarefas', 'catalogo_itens', 'atendimentos']) {
+      expect(REPORT_CHECKS.some((item) => item.reportKey === key), key).toBe(true);
+      expect(Object.hasOwn(REPORTS_NOT_RECONCILED, key), key).toBe(false);
+    }
+    expect(REPORT_CHECKS.filter((item) => item.requiresBlock).map((item) => item.reportKey)).toEqual(['resumo_operacional']);
+  });
+
   it('relatório novo sem conferência nem motivo é apontado; motivo vazio não vale', () => {
     const novo = fakeReport('relatorio_novo', () => 0);
     expect(uncoveredReports([...REPORTS_LIBRARY, novo])).toEqual(['relatorio_novo']);
@@ -124,7 +132,8 @@ describe('F6-H1: toda a biblioteca é conferida', () => {
   it('total sem conferência traz motivo escrito e não repete um total conferido', () => {
     for (const item of REPORT_CHECKS) {
       const checkedTotals = new Set(item.variants.flatMap((variant) => variant.totals.map((total) => total.total)));
-      expect(checkedTotals.size, item.reportKey).toBeGreaterThan(0);
+      // Sem `totals`, só vale quem é conferido pelo próprio bloco (e o bloco vazio é falha).
+      if (item.requiresBlock !== true) expect(checkedTotals.size, item.reportKey).toBeGreaterThan(0);
       for (const [total, reason] of Object.entries(item.notReconciled)) {
         expect(checkedTotals.has(total), `${item.reportKey}.${total}`).toBe(false);
         expect(reason.trim().length, `${item.reportKey}.${total}`).toBeGreaterThan(30);
@@ -150,6 +159,29 @@ describe('F6-H1: períodos', () => {
 });
 
 describe('F6-H1: divergência e trilha', () => {
+  it('F6-FECHO-REQ: diferença de quantidade no bloco vai para a trilha como quantidade, nunca como dinheiro', async () => {
+    const report = fakeReport('resumo', () => 7);
+    const counting = { ...report, run: async (...args: Parameters<typeof report.run>) => {
+      const result = await report.run(...args);
+      return { ...result, reconciliation: [{ label: 'Tarefas SINTETICO', reportCents: 7, sourceCents: 5, differenceCents: 2, source: 'fonte SINTETICO', unit: 'quantidade' as const }] };
+    } };
+    const h = harness({ reports: [counting], checks: [check('resumo', 7)] });
+    const [divergence] = (await run(h.runtime)).divergences;
+    expect(divergence).toMatchObject({ differenceCents: null, lines: [{ check: 'bloco_do_relatorio', unit: 'quantidade', report: 7, source: 5, difference: 2 }] });
+    expect(JSON.stringify(h.eventsOf(A)[0]!.after)).toContain('"differenceValue":2');
+  });
+
+  it('F6-FECHO-REQ: relatório conferido só pelo bloco, com o bloco vazio, é falha: nunca "ok"', async () => {
+    const report = fakeReport('resumo', () => 7);
+    const empty = { ...report, run: async (...args: Parameters<typeof report.run>) => ({ ...(await report.run(...args)), reconciliation: [] }) };
+    const only: ReportCheck = { ...check('resumo', 7), variants: [{ name: 'padrao', query: {}, totals: [], read: async () => ({}) }], requiresBlock: true };
+    const h = harness({ reports: [empty], checks: [only] });
+    const result = await run(h.runtime);
+    expect(result).toMatchObject({ checked: 0, divergences: [] });
+    expect(result.failures.map((failure) => failure.code)).toEqual(['REPORTS_RECONCILIATION_BLOCK_MISSING', 'REPORTS_RECONCILIATION_BLOCK_MISSING']);
+    expect(h.eventsOf(A).map((event) => event.action)).not.toContain('reports.reconciliation.ok');
+    expect(await run(harness({ reports: [report], checks: [only] }).runtime)).toMatchObject({ checked: 2, failures: [], divergences: [] });
+  });
   it('sem divergência: um "ok" por dia, mesmo rodando de novo; no dia seguinte, outro', async () => {
     const h = harness({ reports: [fakeReport('cmv', () => 5500)], checks: [check('cmv', 5500)] });
     expect(await run(h.runtime)).toMatchObject({ divergences: [], failures: [], checked: 2 });
@@ -223,7 +255,8 @@ describe('F6-H1: leitura segura e erro isolado', () => {
     const report = await run(h.runtime);
     expect(report.checked).toBe(2);
     expect(report.failures.map((item) => [item.reportKey, item.code])).toEqual([['compras', 'REPORT_TIMEOUT'], ['compras', 'REPORT_TIMEOUT']]);
-    expect(h.eventsOf(A)).toEqual([]);
+    // FIX-F6-W6: nunca "ok", e o que ficou sem conferência vai para a trilha (antes sumia em silêncio para o dono).
+    expect(h.eventsOf(A).map((event) => event.action)).toEqual(['reports.reconciliation.incomplete']);
   });
 
   it('período grande demais para o relatório é conferido em partes', async () => {
@@ -248,7 +281,41 @@ describe('F6-H1: leitura segura e erro isolado', () => {
     const report = await run(h.runtime);
     expect(report.checked).toBe(1);
     expect(report.failures.map((item) => item.code)).toEqual(['REPORTS_RECONCILIATION_TIME_BUDGET']);
-    expect(h.eventsOf(A)).toEqual([]);
+    expect(h.eventsOf(A).map((event) => event.action)).toEqual(['reports.reconciliation.incomplete']);
+  });
+
+  it('FIX-F6-W6: conferência incompleta vai para a trilha uma vez por dia, com o nome dos relatórios e sem valor; completa depois, entra o "ok"', async () => {
+    let down = true;
+    const slow = fakeReport('compras', () => { if (down) throw Object.assign(new Error('falha SINTETICA'), { code: 'REPORT_TIMEOUT' }); return 1; });
+    const h = harness({ reports: [slow, fakeReport('cmv', () => 1)], checks: [check('compras', 1), check('cmv', 1)] });
+    await run(h.runtime);
+    await run(h.runtime);
+    expect(h.eventsOf(A)).toHaveLength(1);
+    expect(h.eventsOf(A)[0]).toMatchObject({ action: 'reports.reconciliation.incomplete', resource: REPORTS_RECONCILIATION_RESOURCE, recordId: '2026-12-22', actorKind: 'system',
+      after: { reports: ['compras'], titles: ['Relatório compras SINTETICO'], codes: ['REPORT_TIMEOUT'] } });
+    expect(h.eventsOf(A)[0]!.summary).not.toMatch(/R\$|REPORT_/u);
+    down = false;
+    await run(h.runtime);
+    expect(h.eventsOf(A).map((event) => event.action.split('.').at(-1))).toEqual(['incomplete', 'ok']);
+  });
+
+  it('FIX-F6-W6: divergência e falha na mesma rodada: as duas ficam na trilha', async () => {
+    const broken = fakeReport('compras', () => { throw Object.assign(new Error('falha SINTETICA'), { code: 'REPORT_TIMEOUT' }); });
+    const h = harness({ reports: [broken, fakeReport('cmv', () => 2)], checks: [check('compras', 1), check('cmv', 1)] });
+    await run(h.runtime);
+    expect(h.eventsOf(A).map((event) => event.action.split('.').at(-1)).sort()).toEqual(['divergent', 'divergent', 'incomplete']);
+  });
+
+  it('FIX-F6-W6: empresa que não cabe no tempo começa cada dia por outro relatório: nenhum fica sem conferência para sempre', async () => {
+    const keys = ['cmv', 'compras', 'estoque', 'vendas'];
+    const checked = new Set<string>();
+    for (let day = 22; day < 26; day += 1) {
+      let clock = 0;
+      // Cada relatório gasta o tempo todo: só o primeiro do dia é conferido.
+      const h = harness({ reports: keys.map((key) => fakeReport(key, () => { checked.add(key); clock += 100; return 1; })), checks: keys.map((key) => check(key, 1)), elapsed: () => clock, budgetMs: 50 });
+      expect((await run(h.runtime, A, new Date(`2026-12-${day}T08:30:00.000Z`))).checked).toBe(1);
+    }
+    expect([...checked].sort()).toEqual(keys);
   });
 
   it('relatório da biblioteca sem conferência deixa a rodada incompleta', async () => {
@@ -331,6 +398,18 @@ describe('F6-H1: a rotina no worker:relatorios', () => {
     expect((await tick.tick()).ran.map((item) => [item.companyId, item.error])).toEqual([['empresa-a', 'ECONNREFUSED'], ['empresa-b', undefined]]);
     clock.now = new Date('2026-12-22T08:31:00.000Z');
     expect((await tick.tick()).ran.map((item) => item.companyId)).toEqual(['empresa-a']);
+    // Vai tentar de novo em um minuto: não é "sem conferência hoje".
+    expect(h.eventsOf(A)).toEqual([]);
+  });
+
+  it('FIX-F6-W6: tudo sem tempo (empresa grande) não é queda do banco: fica para amanhã, sem repetir a rodada pesada a cada minuto', async () => {
+    const h = harness({ reports: [fakeReport('cmv', () => { throw Object.assign(new Error('sem tempo SINTETICO'), { code: 'REPORT_TIMEOUT' }); })], checks: [check('cmv', 1)] });
+    const clock = { now: NOW };
+    const tick = worker(h.runtime, clock, [A]);
+    expect((await tick.tick()).ran).toEqual([expect.objectContaining({ companyId: 'empresa-a', error: 'REPORTS_RECONCILIATION_INCOMPLETE' })]);
+    expect(financeWorkerJobHealth(A)[0]?.consecutiveFailures).toBe(1);
+    clock.now = new Date('2026-12-22T08:31:00.000Z');
+    expect((await tick.tick()).ran).toEqual([]);
   });
 
   it('o erro da divergência é o de "saúde degradada", sem valor na mensagem', () => {

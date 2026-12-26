@@ -62,11 +62,14 @@ export interface ReportDefinitionBody {
   comparison: ComparisonMode;
 }
 
-/** O que esta pessoa pode fazer com o item AGORA, dito pelo servidor com as regras das rotas. */
-export interface ItemCapabilities { edit: boolean; archive: boolean; share: boolean }
+/** O que esta pessoa pode fazer com o item AGORA, dito pelo servidor com as regras das rotas. `open`: abre (e exporta) os dados do relatório. */
+export interface ItemCapabilities { open: boolean; edit: boolean; archive: boolean; share: boolean }
 export interface ListCapabilities { create: boolean; saveView: boolean }
-/** Lista com o que a pessoa pode criar. */
-export interface ItemList<T> { items: T[]; capabilities: ListCapabilities }
+/** Lista com o que a pessoa pode criar. `createBlocked`: ela criaria, mas não tem nenhuma fonte de dados ao alcance. */
+export interface ItemList<T> { items: T[]; capabilities: ListCapabilities; createBlocked?: "sem_fonte" }
+
+/** O que a edição faz com os envios agendados do relatório compartilhado (ele volta a privado). A conta e o texto são do servidor. */
+export interface DefinitionSendImpact { schedules: number; recipients: number; suspended: number; message: string }
 
 export interface DefinitionView {
   id: string;
@@ -82,6 +85,8 @@ export interface DefinitionView {
   createdAt: string;
   updatedAt: string;
   capabilities: ItemCapabilities;
+  /** Só na leitura de um relatório (`getDefinition`): `null` = nenhum envio agendado a avisar. */
+  sendImpact?: DefinitionSendImpact | null;
 }
 
 export interface DefinitionSharePreview {
@@ -170,12 +175,13 @@ function isDefinitionBody(value: unknown): value is ReportDefinitionBody {
     && Array.isArray(value.sort) && isRecord(value.period) && isComparison(value.comparison);
 }
 
-const isItemCapabilities = (value: unknown): value is ItemCapabilities => isRecord(value) && typeof value.edit === "boolean" && typeof value.archive === "boolean" && typeof value.share === "boolean";
+const isItemCapabilities = (value: unknown): value is ItemCapabilities => isRecord(value) && typeof value.open === "boolean" && typeof value.edit === "boolean" && typeof value.archive === "boolean" && typeof value.share === "boolean";
 const isListCapabilities = (value: unknown): value is ListCapabilities => isRecord(value) && typeof value.create === "boolean" && typeof value.saveView === "boolean";
 
 function isDefinitionView(value: unknown): value is DefinitionView {
   return isRecord(value) && isText(value.id) && isText(value.name) && isText(value.dataset) && isDefinitionBody(value.definition)
-    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities);
+    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities)
+    && (value.sendImpact === undefined || value.sendImpact === null || (isRecord(value.sendImpact) && isText(value.sendImpact.message)));
 }
 
 function isViewTarget(value: unknown): value is ViewTarget {
@@ -202,7 +208,7 @@ function itemListOf<T>(data: unknown, guard: (item: unknown) => item is T, what:
   const items = listOf(data, guard, what);
   const capabilities = isRecord(data) ? data.capabilities : null;
   if (!isListCapabilities(capabilities)) throw parseError(what);
-  return { items, capabilities };
+  return { items, capabilities, ...(isRecord(data) && data.createBlocked === "sem_fonte" ? { createBlocked: "sem_fonte" as const } : {}) };
 }
 
 function fieldOf<T>(data: unknown, name: string, guard: (item: unknown) => item is T, what: string): T {
@@ -295,8 +301,8 @@ export async function archiveView(id: string): Promise<SavedView> {
 }
 
 /** Abre a visão com o acesso de QUEM ABRE (a visão leva a configuração, nunca a permissão). */
-export async function runView(id: string, page = 1): Promise<{ view: SavedView; report: ReportResult }> {
-  const data = unwrap(await api.get(`${viewPath(id)}/run`, { query: pageQuery(page), ...QUIET }));
+export async function runView(id: string, page = 1, cursor?: string): Promise<{ view: SavedView; report: ReportResult }> {
+  const data = unwrap(await api.get(`${viewPath(id)}/run`, { query: { ...pageQuery(page), ...(cursor === undefined ? {} : { cursor }) }, ...QUIET }));
   return { view: fieldOf(data, "view", isSavedView, "visão salva"), report: reportOf(data) };
 }
 
@@ -353,6 +359,8 @@ export interface BuilderAccess {
   canView: boolean;
   canCreate: boolean;
   canSaveViews: boolean;
+  /** Só não cria porque não tem nenhuma fonte de dados ao alcance: a tela diz isso no lugar do botão. */
+  withoutSource: boolean;
 }
 
 /**
@@ -363,18 +371,24 @@ export function useBuilderAccess(): BuilderAccess {
   const { can, status: accessStatus } = useAccess();
   const canView = can("reports", "view");
   const companyId = useReportsCompanyId();
-  const list = useQuery({ ...definitionsQuery(companyId), enabled: accessStatus === "ready" && canView, select: (data) => data.capabilities });
+  const list = useQuery({ ...definitionsQuery(companyId), enabled: accessStatus === "ready" && canView });
   return {
     status: accessStatus === "ready" && canView && list.isPending ? "loading" : accessStatus,
     canView,
-    canCreate: list.data?.create === true,
-    canSaveViews: list.data?.saveView === true,
+    canCreate: list.data?.capabilities.create === true,
+    canSaveViews: list.data?.capabilities.saveView === true,
+    withoutSource: list.data?.createBlocked === "sem_fonte",
   };
 }
 
 /* ------------------------------------------------------------------------------------------------
  * Textos (só rótulos; nenhuma conta)
  * ---------------------------------------------------------------------------------------------- */
+
+/** No lugar de "Abrir" quando `capabilities.open` é falso (J2-D25). */
+export const NO_DATA_ACCESS_TEXT = "Sem acesso aos dados deste relatório";
+/** No lugar de "Novo relatório" e de "Novo envio" para quem não tem nenhuma fonte de dados (J2-D26). */
+export const NO_SOURCE_TEXT = "Nenhuma fonte de dados está disponível para você, então não dá para criar relatórios nem envios: peça acesso a quem administra a empresa.";
 
 export const COMPARISON_LABELS: Readonly<Record<ComparisonMode, string>> = {
   nenhuma: "Nenhuma", periodo_anterior: "Período anterior", ano_anterior: "Mesmo período do ano anterior",
@@ -442,9 +456,12 @@ export const builderKeys = {
   all: (companyId: string) => [...reportsKeys.all(companyId), "builder"] as const,
   datasets: (companyId: string) => [...reportsKeys.all(companyId), "builder", "datasets"] as const,
   definitions: (companyId: string) => [...reportsKeys.all(companyId), "builder", "definitions"] as const,
+  definitionSends: (companyId: string, id: string) => [...reportsKeys.all(companyId), "builder", "definition-sends", id] as const,
   definitionRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "definition-run", id, page] as const,
   views: (companyId: string) => [...reportsKeys.all(companyId), "builder", "views"] as const,
-  viewRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "view-run", id, page] as const,
+  /** Todas as execuções de UMA visão (qualquer página e cursor). */
+  viewRuns: (companyId: string, id: string) => [...reportsKeys.all(companyId), "builder", "view-run", id] as const,
+  viewRun: (companyId: string, id: string, page: number) => [...builderKeys.viewRuns(companyId, id), page] as const,
 };
 
 export function useDatasets(enabled = true) {
@@ -460,6 +477,15 @@ export function useDefinitions(enabled = true) {
   return useQuery({ ...definitionsQuery(companyId), enabled, select: (data) => data.items });
 }
 
+/** O aviso dos envios de um relatório compartilhado: lido ao abrir o editor e de novo ao salvar (nunca do cache). `null` = nada a ler. */
+export function useDefinitionSends(id: string | null) {
+  const companyId = useReportsCompanyId();
+  return useQuery({
+    queryKey: builderKeys.definitionSends(companyId, id ?? ""), queryFn: async () => (await getDefinition(id ?? "")).sendImpact ?? null, enabled: id !== null,
+    retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false,
+  });
+}
+
 export function useDefinitionRun(id: string | null, page: number) {
   const companyId = useReportsCompanyId();
   return useQuery({
@@ -473,10 +499,10 @@ export function useViews(enabled = true) {
   return useQuery({ queryKey: builderKeys.views(companyId), queryFn: listViews, retry: false, enabled, select: (data) => data.items });
 }
 
-export function useViewRun(id: string | null, page: number) {
+export function useViewRun(id: string | null, page: number, cursor?: string) {
   const companyId = useReportsCompanyId();
   return useQuery({
-    queryKey: builderKeys.viewRun(companyId, id ?? "", page), queryFn: () => runView(id ?? "", page), enabled: id !== null, retry: false,
+    queryKey: [...builderKeys.viewRun(companyId, id ?? "", page), cursor ?? null], queryFn: () => runView(id ?? "", page, cursor), enabled: id !== null, retry: false,
     placeholderData: (previous) => previous,
   });
 }

@@ -20,7 +20,7 @@ import { buildReformReviews } from './reform-review.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
 
-import type { AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
+import type { AcquisitionCreditPolicy, AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { NoteAmountDueSource, ReformCostRules } from '../../../../shared/src/acquisition-reform.js';
 import type { NfeReformFacts } from '../../fiscal/received/reform-xml.js';
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -403,7 +403,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
    * FIX-O10B (M-03): a nota cujo fornecedor tem recebimento manual em aberto não entra (409). A lista só traz os recebimentos que a
    * pessoa vê (empresa, unidade, "só os seus"); valores só para quem vê custo. O caminho: ligar a nota ao recebimento.
    */
-  private async assertNoOpenManualReceipt(tx: Tx, ctx: PurchaseReadContext, noteId: string): Promise<void> {
+  private async assertNoOpenManualReceipt(tx: Tx, ctx: PurchaseReadContext, noteId: string, amountDueCents: number | null): Promise<void> {
     const open = await this.backend.openReceipts.openFor(tx, scopeOf(ctx.scope), noteId);
     if (open.length === 0) return;
     const costVisible = canViewInventoryCost(ctx.access);
@@ -416,6 +416,9 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       }
     }
     throw new PurchaseXmlError('PURCHASE_XML_OPEN_MANUAL_RECEIPT', undefined, { receivedDocumentId: noteId, openReceipts: visible, hiddenCount: open.length - visible.length,
+      // FIX-F6-W6: ligar não muda a conta que o recebimento já tem, e o recebimento manual não tem campo de CBS e IBS. A pessoa precisa
+      // ver, antes de ligar, quanto o fornecedor cobra nesta nota.
+      ...(costVisible && amountDueCents !== null ? { noteAmountDueCents: amountDueCents } : {}),
       linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals' });
   }
 
@@ -587,7 +590,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
     const receipts = this.backend.receipts;
     return this.run(ctx.scope, async (tx) => {
-      if (mode === 'preview') await this.assertNoOpenManualReceipt(tx, ctx, document.id);
+      if (mode === 'preview') await this.assertNoOpenManualReceipt(tx, ctx, document.id, reform?.amountDue.cents ?? null);
       const location = await receipts.usableLocation(tx, ctx, locationId);
       const order = purchaseOrderId ? await receipts.visibleOrder(tx, ctx, purchaseOrderId) : null;
       const emitter = document.emitterCnpj.toUpperCase();
@@ -726,10 +729,12 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         const document = await this.readDocument(tx, ctx.scope, receivedDocumentId, true);
         assertEnterable(document);
         if (document.xmlFile?.sha256 !== prepared.xmlSha256 || document.accessKey !== prepared.document.accessKey) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+        // FIX-F6-W6: o custo e o crédito saíram do perfil fiscal lido antes; se ele mudou enquanto o XML era lido, a prévia já não vale.
+        if (!sameTaxProfile(document.acquisitionCredit, prepared.document.acquisitionCredit)) throw new PurchaseXmlError('PURCHASE_XML_PREVIEW_STALE');
         const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
         if (entry) return this.resolveExisting(tx, ctx, entry, key, fingerprint);
         // FIX-O10B (M-03): conferido de novo com a nota travada (o banco recusa também, gatilho da 20261213001500).
-        await this.assertNoOpenManualReceipt(tx, ctx, document.id);
+        await this.assertNoOpenManualReceipt(tx, ctx, document.id, prepared.reform?.amountDue.cents ?? null);
 
         /* T1 (o recebimento nasce aqui) → T2–T5 razão → T6 pedido → T7: pelo serviço do recebimento, em modo XML */
         const confirmed = await this.backend.receipts.enterFromXml(tx, ctx, {
@@ -804,6 +809,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     }
     throw alreadyEntered(entry, await this.visibleReceiptId(tx, ctx, entry));
   }
+}
+
+function sameTaxProfile(left: AcquisitionCreditPolicy = NO_ACQUISITION_CREDIT, right: AcquisitionCreditPolicy = NO_ACQUISITION_CREDIT): boolean {
+  return left.regime === right.regime && left.pisCofinsRegime === right.pisCofinsRegime && (left.ibsCbsRegime ?? null) === (right.ibsCbsRegime ?? null);
 }
 
 function alreadyEntered(entry: XmlEntryRecord, visibleReceiptId: string | null): PurchaseXmlError {

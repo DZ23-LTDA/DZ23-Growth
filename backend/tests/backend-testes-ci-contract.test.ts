@@ -43,7 +43,7 @@ function problems(text: string): string[] {
     'npm run db:migration:validate', 'npm ls --omit=dev --all', 'npm audit --omit=dev']) need(checks.includes(step), `job backend sem ${step}`);
   need(!/^ {4}(?:needs|if):/mu.test(checks) && !checks.includes('continue-on-error'), 'job backend espera outro ou pode não barrar');
 
-  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, postgres-integration]\n'),
+  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, first-use, postgres-integration, postgres-isolation-matrix]\n'),
     'public-smoke não espera todas as verificações');
   return found;
 }
@@ -67,6 +67,7 @@ describe('testes sem banco do backend em partes no CI (PEND-183)', () => {
     ['resultado das partes ignorado', 'needs.backend-testes.result }}" = "success"', 'needs.backend-testes.result }}" != ""'],
     ['limite do total afrouxado', '--merge-reports=blob-reports --coverage\n', '--merge-reports=blob-reports --coverage --coverage.thresholds.lines=0\n'],
     ['verificação fora do job backend', '- run: npm run db:migration:validate\n', '- run: echo\n'],
+    ['public-smoke sem a matriz de isolamento', 'postgres-integration, postgres-isolation-matrix]', 'postgres-integration]'],
     ['public-smoke sem a cobertura', 'backend-testes, backend-cobertura, ', 'backend-testes, '],
   ])('reprova: %s', (_, from, to) => {
     const changed = workflow.replace(from, to);

@@ -1,17 +1,14 @@
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { ScreenState } from "@/components/ds/ScreenState";
 
 import { purchaseErrorInfo } from "./api";
 import { EVENT_LABEL } from "./labels";
 import { useOrderTimeline } from "./hooks";
 
-function formatWhen(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(date);
-}
-
 /** Linha do tempo do pedido (eventos só de inserção, na ordem estável do servidor). */
 export function PurchaseTimeline({ orderId }: { orderId: string }) {
+  const companyZone = useCompanyZone();
   const query = useOrderTimeline(orderId);
 
   if (query.isPending) return <ScreenState kind="loading" headingLevel="h2" title="Carregando o histórico…" />;
@@ -30,7 +27,7 @@ export function PurchaseTimeline({ orderId }: { orderId: string }) {
         return (
           <li key={event.id} className="text-sm">
             <p className="font-medium">{EVENT_LABEL[event.kind]}</p>
-            <p className="text-xs text-muted-foreground">{formatWhen(event.occurredAt)}</p>
+            <p className="text-xs text-muted-foreground">{formatInstant(event.occurredAt, companyZone, "curto", event.occurredAt)}</p>
             {reason ? <p className="text-xs text-muted-foreground">Motivo: {reason}</p> : null}
           </li>
         );

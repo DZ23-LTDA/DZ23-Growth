@@ -9,11 +9,13 @@ import { useScreenState } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RESTRICTED } from "@/features/access/restricted-text";
+import { RestrictedField } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 
 import type { SalesDocument, SalesDocumentKind } from "../../../backend/shared/src/sales";
 import type { SalesListParams } from "./api";
-import { useCustomerSearch, usePartyNames, useSalesDocuments, useSalespeople } from "./hooks";
+import { useCustomerSearch, usePartyNames, useSalesDocuments, useSalesLookupAccess, useSalespeople } from "./hooks";
 import { salesFormHref } from "./openSalesForm";
 import { StatusBadge } from "./SalesDocumentDetail";
 import { brl } from "./sales-form.schema";
@@ -104,6 +106,7 @@ export function SalesLists({ kind, onOpen }: SalesListsProps) {
   const data = query.data;
   const items = useMemo(() => data?.items ?? [], [data]);
   const names = usePartyNames(items.map((doc) => doc.partyId));
+  const sees = useSalesLookupAccess();
   const sellerName = (id?: string) => (id ? salespeople.data?.find((person) => person.id === id)?.name : undefined);
 
   const placeholderEmpty = query.isPlaceholderData && items.length === 0;
@@ -130,7 +133,7 @@ export function SalesLists({ kind, onOpen }: SalesListsProps) {
 
   const columns: DataTableColumn<SalesDocument>[] = [
     { id: "numero", header: "Nº", cell: (doc) => <span className="font-medium tabular-nums">{doc.number}</span> },
-    { id: "cliente", header: "Cliente", cell: (doc) => <span className="break-words">{names.get(doc.partyId) ?? "Cliente"}</span> },
+    { id: "cliente", header: "Cliente", cell: (doc) => <span className="break-words">{names.get(doc.partyId) ?? (sees.partyNames ? "Cliente" : RESTRICTED)}</span> },
     { id: "data", header: kind === "orcamento" ? "Data · validade" : "Data", cell: (doc) => (
       <span className="tabular-nums">
         {dateBr(doc.issueDate)}
@@ -233,6 +236,8 @@ export function SalesLists({ kind, onOpen }: SalesListsProps) {
                 </Button>
               </p>
             </div>
+          ) : !sees.customers ? (
+            <RestrictedField label="Cliente" what="você não vê os clientes, então não dá para filtrar por cliente" />
           ) : (
             <SearchPicker label="Cliente" value={partyText} chosen={false} placeholder="Nome, CPF ou CNPJ" listLabel="Clientes encontrados"
               useResults={useCustomerResults} onChange={setPartyText} onPick={(option) => setParty({ id: option.id, name: option.label })} />

@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Badge } from "@/components/ui/badge";
@@ -174,6 +175,7 @@ function ReversePanel({ order, onReversed, onCancel }: { order: ProductionOrder;
 
 /** Ordem concluída, cancelada ou estornada: o que foi produzido e, para quem vê custo, o custo REAL que o razão gravou. */
 function OrderSummary({ order, costVisible, onReversed }: { order: ProductionOrder; costVisible: boolean; onReversed: (order: ProductionOrder) => void }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const productName = useProductNames();
   const unitOf = useProductUnits();
@@ -185,7 +187,7 @@ function OrderSummary({ order, costVisible, onReversed }: { order: ProductionOrd
       <p className="font-medium">{`${formatQty(order.qtyMilli, unitOf(order.productId))} de ${productName(order.productId)} em ${locationLabel(order.locationId)}`}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={order.status === "concluida" ? "default" : "outline"}>{STATUS_LABELS[order.status]}</Badge>
-        <span className="text-muted-foreground">{`em ${formatDateTimeBR(order.reversedAt ?? order.completedAt ?? order.cancelledAt ?? order.createdAt)}`}</span>
+        <span className="text-muted-foreground">{`em ${formatDateTimeBR(order.reversedAt ?? order.completedAt ?? order.cancelledAt ?? order.createdAt, companyZone)}`}</span>
       </div>
       <ul aria-label="Componentes consumidos" className="space-y-1">
         {order.items.map((item) => <li key={item.id}>{`${productName(item.productId)}: ${formatQty(item.qtyMilli, unitOf(item.productId))}`}</li>)}

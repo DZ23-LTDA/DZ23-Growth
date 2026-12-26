@@ -6,7 +6,7 @@ import { DashboardInsightService } from "../../backend/api/src/dashboard/dashboa
 import { DashboardService } from "../../backend/api/src/dashboard/dashboard.service";
 import { dashboardResources, type DashboardResource } from "../../backend/api/src/dashboard/dashboard.types";
 import { resolveSofiaRuntimeReadiness } from "../../backend/api/src/observability/sofia-runtime-readiness";
-import type { Persona } from "./seller-session";
+import { presetOf, type Persona } from "./seller-session";
 
 /**
  * Contrato REAL dos endpoints que a simulação da I2/I3 responde com 503 (F1-J1).
@@ -30,7 +30,7 @@ const COMPANY_ID = "empresa-a";
 /** Mesmo critério de `dashboardAccessForProfile` (public-dashboard.ts) com o perfil pronto da pessoa. */
 export function dashboardAccessFor(persona: Persona): Set<DashboardResource> {
   if (persona === "dono") return new Set(dashboardResources);
-  const grants = PRESET_PROFILES[persona].grants;
+  const grants = PRESET_PROFILES[presetOf(persona)].grants;
   const sees = (resource: string) => grants.some((grant) => grant.resource === resource && grant.actions.includes("view"));
   return new Set(
     dashboardResources.filter((resource) => {

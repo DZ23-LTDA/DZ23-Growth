@@ -1,5 +1,5 @@
 import { Check, CircleAlert, FileDown, Link2Off, Loader2, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -159,6 +159,8 @@ interface QuoteViewProps {
 
 function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps) {
   const { seller, customer, quote } = view;
+  // FUSO-3: quem abre o link lê os dias como a empresa que vende os lê.
+  const sellerZone = view.timeZone ?? null;
   const contacts = [seller.email, seller.phone].filter(Boolean).join(" · ");
   const place = placeLabel(seller.city, seller.state);
   const totals: Array<[string, string]> = [["Itens", formatMoney(quote.totals.itemsCents)]];
@@ -201,11 +203,11 @@ function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps)
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Emissão</dt>
-            <dd className="mt-1">{formatDate(quote.issueDate)}</dd>
+            <dd className="mt-1">{formatDate(quote.issueDate, sellerZone)}</dd>
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Válido até</dt>
-            <dd className="mt-1 font-medium">{formatDate(quote.validUntil ?? quote.expiresAt)}</dd>
+            <dd className="mt-1 font-medium">{formatDate(quote.validUntil ?? quote.expiresAt, sellerZone)}</dd>
           </div>
         </dl>
 
@@ -262,7 +264,7 @@ function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps)
                 <li key={installment.number} className="flex items-baseline justify-between gap-4 py-2">
                   <span className="min-w-0">
                     <span className="font-medium">{installmentLabel(installment.number, quote.installments.length)}</span>
-                    <span className="text-muted-foreground"> · vence em {formatDate(installment.dueDate)} · </span>
+                    <span className="text-muted-foreground"> · vence em {formatDate(installment.dueDate, sellerZone)} · </span>
                     <span className="text-muted-foreground">{paymentMethodLabel(installment.method)}</span>
                   </span>
                   <span className="shrink-0 font-medium tabular-nums">{formatMoney(installment.amountCents)}</span>
@@ -301,6 +303,8 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
   const approveRef = useRef<HTMLButtonElement>(null);
   const refuseRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<QuoteDecision | null>(null);
+  // FIX-REV-E: se o orçamento mudou no meio, o cliente confere de novo sem redigitar o nome e o recado.
+  const typed = useRef({ name: "", comment: "" });
 
   useEffect(() => {
     if (open !== null || returnFocus.current === null) return;
@@ -356,7 +360,7 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
 
       {view.decision && done === null ? (
         <p className="mt-4 text-sm">
-          <span className="font-medium">{DECISION_COPY[view.decision.decision].past} por {view.decision.name} em {formatDate(view.decision.decidedAt)}.</span>{" "}
+          <span className="font-medium">{DECISION_COPY[view.decision.decision].past} por {view.decision.name} em {formatDate(view.decision.decidedAt, view.timeZone ?? null)}.</span>{" "}
           <span className="text-muted-foreground">Para mudar a resposta, fale com {view.seller.name}.</span>
         </p>
       ) : null}
@@ -382,6 +386,8 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
         <DecisionForm
           token={token}
           decision={open}
+          version={view.quote.version}
+          typed={typed}
           onCancel={() => { returnFocus.current = open; setOpen(null); }}
           onDone={(decision, decidedBy, decidedAt) => {
             setOpen(null);
@@ -403,19 +409,22 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
 interface DecisionFormProps {
   token: string;
   decision: QuoteDecision;
+  /** A versão do orçamento que está na tela do cliente. */
+  version: string | undefined;
+  typed: RefObject<{ name: string; comment: string }>;
   onCancel: () => void;
   onDone: (decision: QuoteDecision, decidedBy: string, decidedAt: string) => void;
   onAlreadyDecided: (message: string) => Promise<void>;
   onGone: () => void;
 }
 
-function DecisionForm({ token, decision, onCancel, onDone, onAlreadyDecided, onGone }: DecisionFormProps) {
+function DecisionForm({ token, decision, version, typed, onCancel, onDone, onAlreadyDecided, onGone }: DecisionFormProps) {
   const copy = DECISION_COPY[decision];
   const nameId = useId();
   const nameErrorId = useId();
   const commentId = useId();
-  const [name, setName] = useState("");
-  const [comment, setComment] = useState("");
+  const [name, setName] = useState(() => typed.current.name);
+  const [comment, setComment] = useState(() => typed.current.comment);
   const [nameError, setNameError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -440,11 +449,14 @@ function DecisionForm({ token, decision, onCancel, onDone, onAlreadyDecided, onG
     sending.current = true;
     setPending(true);
     try {
-      const result = await sendPublicQuoteDecision(token, { decision, name: trimmed, ...(comment.trim() ? { comment } : {}) });
+      const result = await sendPublicQuoteDecision(token, { decision, name: trimmed, ...(comment.trim() ? { comment } : {}), ...(version ? { version } : {}) });
       onDone(result.decision, result.decidedBy, result.decidedAt);
     } catch (error) {
       if (error instanceof PublicQuoteError && error.status === 404) onGone();
-      else if (error instanceof PublicQuoteError && (error.code === "QUOTE_ALREADY_DECIDED" || error.code === "QUOTE_DECISION_CLOSED")) await onAlreadyDecided(error.message);
+      else if (error instanceof PublicQuoteError && ["QUOTE_ALREADY_DECIDED", "QUOTE_DECISION_CLOSED", "QUOTE_CHANGED"].includes(error.code)) {
+        typed.current = { name, comment };
+        await onAlreadyDecided(error.message);
+      }
       else setSubmitError(error instanceof Error ? error.message : "Não foi possível enviar. Tente de novo.");
     } finally {
       sending.current = false;

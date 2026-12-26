@@ -1,4 +1,5 @@
-import { ArrowLeft, Plus, Save } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CalendarClock, Plus, Save } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -13,14 +14,17 @@ import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 
 import {
-  archiveDefinition, builderErrorMessage, useBuilderAccess, useDatasets, useDefinitionRun, useDefinitions, useRefreshBuilder,
+  NO_DATA_ACCESS_TEXT, NO_SOURCE_TEXT, archiveDefinition, builderErrorMessage, useBuilderAccess, useDatasets, useDefinitionRun, useDefinitions, useRefreshBuilder,
   type BuilderAccess, type DatasetSummary, type DefinitionView, type ReportVisibility,
 } from "./api-builder";
+import { schedulesKeys } from "./api-schedules";
 import { DefinitionEditor } from "./DefinitionEditor";
+import { ExportButton } from "./ExportButton";
+import { useReportsCompanyId } from "./hooks";
 import { ReportResultBody } from "./ReportResultBody";
 import { SaveViewPanel } from "./SaveViewPanel";
+import { ScheduleForm } from "./ScheduleForm";
 import { ShareConfirmDialog } from "./ShareConfirmDialog";
-
 
 type Mode = { kind: "list" } | { kind: "new" } | { kind: "edit"; id: string } | { kind: "run"; id: string };
 
@@ -42,6 +46,9 @@ function RunView({ id, access, onBack, onEdit, onShare, onSaveView }: {
   id: string; access: BuilderAccess; onBack: () => void; onEdit: (definition: DefinitionView) => void; onShare: (definition: DefinitionView) => void; onSaveView: (definition: DefinitionView) => void;
 }) {
   const [page, setPage] = useState(1);
+  const [scheduling, setScheduling] = useState<DefinitionView | null>(null);
+  const companyId = useReportsCompanyId();
+  const queryClient = useQueryClient();
   const run = useDefinitionRun(id, page);
   const back = <Button type="button" variant="ghost" size="sm" className="-ml-2 h-11" onClick={onBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />Voltar aos meus relatórios</Button>;
 
@@ -72,13 +79,20 @@ function RunView({ id, access, onBack, onEdit, onShare, onSaveView }: {
           </div>
           {definition.description ? <p className="text-sm text-muted-foreground">{definition.description}</p> : null}
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          {access.canSaveViews ? <Button type="button" variant="outline" className="h-11" onClick={() => onSaveView(definition)}><Save aria-hidden="true" className="mr-2 h-4 w-4" />Salvar visão</Button> : null}
-          {definition.capabilities.edit ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(definition)}>Editar</Button> : null}
-          {definition.capabilities.share && definition.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(definition)}>Compartilhar com a empresa</Button> : null}
+        <div className="flex flex-col gap-2 sm:items-end">
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+            {access.canSaveViews ? <Button type="button" variant="outline" className="h-11" onClick={() => onSaveView(definition)}><Save aria-hidden="true" className="mr-2 h-4 w-4" />Salvar visão</Button> : null}
+            {definition.capabilities.edit ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(definition)}>Editar</Button> : null}
+            {definition.capabilities.share && definition.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(definition)}>Compartilhar com a empresa</Button> : null}
+            {access.canCreate && definition.capabilities.open ? <Button type="button" variant="outline" className="h-11" onClick={() => setScheduling(definition)}><CalendarClock aria-hidden="true" className="mr-2 h-4 w-4" />Agendar envio</Button> : null}
+          </div>
+          {definition.capabilities.open ? <ExportButton definition={{ id: definition.id, version: definition.version }} period={report.period} disabled={run.isPlaceholderData} /> : null}
         </div>
       </div>
       <ReportResultBody result={report} loading={run.isFetching} onPage={setPage} />
+      {scheduling ? (
+        <ScheduleForm schedule={null} definition={scheduling} onClose={() => setScheduling(null)} onSaved={() => void queryClient.invalidateQueries({ queryKey: schedulesKeys.list(companyId) })} />
+      ) : null}
     </section>
   );
 }
@@ -97,16 +111,18 @@ function DefinitionList({ definitions, datasets, access, onOpen, onEdit, onShare
         </span>
       ),
     },
-    { id: "conjunto", header: "Conjunto de dados", cell: (item) => datasets?.find((dataset) => dataset.key === item.dataset)?.label ?? item.dataset },
+    { id: "conjunto", header: "Conjunto de dados", cell: (item) => datasets?.find((dataset) => dataset.key === item.dataset)?.label ?? (item.capabilities.open ? "—" : "Dados sem acesso") },
     { id: "situacao", header: "Situação", cell: (item) => <VisibilityBadge visibility={item.visibility} /> },
     { id: "criador", header: "Criado por", cell: (item) => (item.isMine ? "Você" : "Outra pessoa") },
     {
       id: "acoes", header: "Ações",
       cell: (item) => (
         <span className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${item.name}`} onClick={() => onOpen(item)}>Abrir</Button>
+          {item.capabilities.open
+            ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${item.name}`} onClick={() => onOpen(item)}>Abrir</Button>
+            : <span className="flex min-h-11 items-center text-sm text-muted-foreground">{NO_DATA_ACCESS_TEXT}</span>}
           {item.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>Editar</Button> : null}
-          {item.capabilities.share && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${item.name} com a empresa`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
+          {item.capabilities.share && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar com a empresa: ${item.name}`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
           {item.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${item.name}`} onClick={() => onArchive(item)}>Arquivar</Button> : null}
         </span>
       ),
@@ -201,6 +217,7 @@ export function ReportBuilder() {
           {access.canCreate ? <Button type="button" className="h-11 w-full sm:w-auto" onClick={() => setMode({ kind: "new" })}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Novo relatório</Button> : null}
         </div>
       ) : null}
+      {mode.kind === "list" && access.withoutSource ? <p className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">{NO_SOURCE_TEXT}</p> : null}
 
       {body}
 

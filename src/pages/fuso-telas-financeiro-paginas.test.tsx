@@ -25,9 +25,10 @@ vi.mock("@/features/commissions/api", async (original) => ({
 vi.mock("@/features/pricing/api", async (original) => ({ ...(await original<typeof import("@/features/pricing/api")>()), listCommissionRules: mocks.rules }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
-vi.mock("@/features/access/useAccess", () => ({
-  useAccess: () => ({ status: "ready", access: null, can: () => true }),
-}));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess({ allow: ["commissions", "documents"] }) };
+});
 vi.mock("@/services/hooks/useFinancialDocuments", () => ({
   useFinancialDocuments: () => ({ data: [] }),
   useCreateFinancialDocument: () => ({ mutate: mocks.create, mutateAsync: vi.fn(), isPending: false }),
@@ -158,6 +159,16 @@ describe("FinancialDocumentsPage: a data de emissão do documento novo é o dia 
     await waitFor(() => expect(mockedSettings).toHaveBeenCalled());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(await abrirNovo(user)).toHaveValue("2026-12-09");
+  });
+
+  it("FIX-F6-W6: a pessoa apaga a data de emissão e ela fica vazia (não volta sozinha para hoje)", async () => {
+    const user = userEvent.setup();
+    montar(<FinancialDocumentsPage />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const emissao = await abrirNovo(user);
+    expect(emissao).not.toHaveValue("");
+    await user.clear(emissao);
+    expect(await campo("Data de emissão")).toHaveValue("");
   });
 
   it("fuso com erro: emissão vazia, aviso na tela, e salvar pede a data", async () => {

@@ -1,27 +1,15 @@
+import { formatDayOrInstant, formatInstant, type InstantZone } from "@/lib/instante";
 import { brl, dateBr, parseMoneyCents } from "@/features/finance/format";
 
 import type { ChargeKind, ChargeStatus, ChargeView, DunningMessage, MandateFrequency, MandateStatus, UnappliedResolution } from "./api";
 
 export { brl, dateBr, parseMoneyCents };
 
-const SP = "America/Sao_Paulo";
-const DATE_PARTS = new Intl.DateTimeFormat("pt-BR", { timeZone: SP, day: "2-digit", month: "2-digit", year: "numeric" });
-const TIME_PARTS = new Intl.DateTimeFormat("pt-BR", { timeZone: SP, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** "07/12/2026" de uma data AAAA-MM-DD ou de um instante ISO (no fuso da empresa). */
+export const dayBr = (value: string | null | undefined, zone: InstantZone): string => formatDayOrInstant(value, zone);
 
-/** "07/12/2026" de uma data AAAA-MM-DD ou de um instante ISO (no dia de Brasília). */
-export function dayBr(value: string | null | undefined): string {
-  if (!value) return "—";
-  if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return dateBr(value);
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? "—" : DATE_PARTS.format(new Date(time));
-}
-
-/** "07/12/2026 12:00" (horário de Brasília). */
-export function dayTimeBr(value: string | null | undefined): string {
-  if (!value) return "—";
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? dayBr(value) : `${DATE_PARTS.format(new Date(time))} ${TIME_PARTS.format(new Date(time))}`;
-}
+/** "07/12/2026 12:00" no fuso da empresa. */
+export const dayTimeBr = (value: string | null | undefined, zone: InstantZone): string => formatInstant(value, zone);
 
 /** Só o primeiro nome (é o que a página pública mostra e o que a mensagem usa). */
 export function firstNameOf(name: string): string {
@@ -77,7 +65,7 @@ export const TAB_STATUSES = {
 /** Texto padrão que acompanha o link (WhatsApp e e-mail). Só primeiro nome, valor, vencimento e o link. */
 export function shareText(charge: Pick<ChargeView, "payer" | "description" | "amountCents" | "dueDate" | "publicUrl">): string {
   const name = firstNameOf(charge.payer.name);
-  const due = charge.dueDate ? ` (vence em ${dayBr(charge.dueDate)})` : "";
+  const due = charge.dueDate ? ` (vence em ${dateBr(charge.dueDate)})` : "";
   return `Olá${name ? `, ${name}` : ""}! Segue o link para pagar ${charge.description}: ${brl(charge.amountCents)}${due}. ${charge.publicUrl}`;
 }
 
@@ -106,10 +94,10 @@ const SKIP_LABEL: Record<string, string> = {
   regua_desligada: "régua desligada",
 };
 
-export function messageStatusLabel(message: Pick<DunningMessage, "status" | "skipReason" | "scheduledFor" | "sentAt">): string {
+export function messageStatusLabel(message: Pick<DunningMessage, "status" | "skipReason" | "scheduledFor" | "sentAt">, zone: InstantZone): string {
   switch (message.status) {
-    case "agendada": return `Agendada para ${dayBr(message.scheduledFor)}`;
-    case "enviada": return `Enviada em ${dayBr(message.sentAt ?? message.scheduledFor)}`;
+    case "agendada": return `Agendada para ${dayBr(message.scheduledFor, zone)}`;
+    case "enviada": return `Enviada em ${dayBr(message.sentAt ?? message.scheduledFor, zone)}`;
     case "falhou": return "Não foi enviada (vai tentar de novo)";
     case "cancelada": return "Cancelada";
     case "pulada": return `Pulada${message.skipReason ? `: ${SKIP_LABEL[message.skipReason] ?? message.skipReason.replace(/_/gu, " ")}` : ""}`;

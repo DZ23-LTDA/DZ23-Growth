@@ -31,7 +31,7 @@ const paths = () => mocked.get.mock.calls.map((call) => String(call[0]));
 beforeEach(() => {
   vi.clearAllMocks();
   accessState.options = { allow: ["reports"] };
-  routeApi(mocked, { get: (path) => (path === "/api/reports/schedules" ? ok({ items: [SUSPENSO] }) : ok({})) });
+  routeApi(mocked, { get: (path) => (path === "/api/reports/schedules" ? ok({ items: [SUSPENSO], capabilities: { create: true } }) : ok({})) });
   setViewport(1280);
 });
 
@@ -54,7 +54,7 @@ describe("sino — envio agendado suspenso (F6-F3)", () => {
   });
 
   it("envio ativo não gera aviso", async () => {
-    routeApi(mocked, { get: () => ok({ items: [makeSchedule({ status: "ativo" })] }) });
+    routeApi(mocked, { get: () => ok({ items: [makeSchedule({ status: "ativo" })], capabilities: { create: true } }) });
     const user = userEvent.setup();
     renderOperations(<NotificationsBell phase="F6" />);
     await user.click(await screen.findByRole("button", { name: "Notificações" }));

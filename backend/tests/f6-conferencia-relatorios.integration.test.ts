@@ -6,10 +6,12 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { businessDateOf, businessToday, zonedInstant } from '../shared/src/business-date.js';
 import { EXTRA_REPORT_TOTALS } from '../shared/src/report-totals.js';
+import { buildAccountingEvent } from '../api/src/accounting-events/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { FINANCE_SYSTEM_CATEGORIES } from '../api/src/finance/setup/system-categories.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
@@ -218,7 +220,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
   /** Os totais brutos de uma visão, como dz23_app, no período do cenário. */
   const raw = (scope: EstoqueScope, key: string, variant = 0, extra: { from?: string; to?: string; timeZone?: string } = {}): Promise<RawTotals> =>
     postgresReportReadExecutor(database).run({ ...scope, businessUnitIds: 'all', statementTimeoutMs: 30_000 }, ({ tx }) =>
-      checkOf(key).variants[variant]!.read(tx, { ...scope, timeZone: ZONE, today: TOMORROW, ...PERIOD, ...extra }));
+      checkOf(key).variants[variant]!.read(tx, { ...scope, timeZone: ZONE, today: TOMORROW, now: NOW.toISOString(), ...PERIOD, ...extra }));
   async function trail(scope: EstoqueScope): Promise<AuditRow[]> {
     await adminCompanyScope(admin, scope);
     return (await admin.query<AuditRow>(`SELECT action, record_id, summary, changes, actor_kind FROM public.audit_trail
@@ -304,7 +306,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
       expect(date).toBe(day);
       await adminCompanyScope(admin, V);
       const events = await admin.query("SELECT id FROM public.accounting_events WHERE tenant_id = $1 AND company_id = $2 AND source_domain = 'inventory' ORDER BY seq DESC LIMIT 1", [V.tenantId, V.companyId]);
-      await plant(V, 'accounting_events', 'UPDATE public.accounting_events SET occurred_on = $4::date, competence = $5 WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [V.tenantId, V.companyId, events.rows[0]!.id, date, date.slice(0, 7)]);
+      await plant(V, 'accounting_events', 'UPDATE public.accounting_events SET occurred_on = $4::date, competence = $5, recorded_at = $6 WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [V.tenantId, V.companyId, events.rows[0]!.id, date, date.slice(0, 7), at]);
     };
     await postAt({ kind: 'entry', productId: productV, locationId: mainV, qtyMilli: 10_000, valueCents: 10_000, origin: origin('teste') }, TODAY, late);
     await postAt({ kind: 'pos_sale', productId: productV, locationId: mainV, qtyMilli: 1_000, origin: origin() }, TODAY, late);
@@ -331,7 +333,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
 
   it('os totais brutos são os do cenário, calculados à mão', async () => {
     // Venda 50000 + contrato 33000 + caixa 12000 e 3000; o espelho de 12000 e a cancelada não contam.
-    expect(await raw(A, 'vendas')).toEqual({ faturamentoCents: 98_000, vendas: 4, faturamentoVendasCents: 83_000, vendasVendas: 2, faturamentoPdvCents: 15_000, vendasPdv: 2 });
+    expect(await raw(A, 'vendas')).toEqual({ faturamentoCents: 98_000, vendas: 4, faturamentoVendasCents: 83_000, vendasVendas: 2, faturamentoPdvCents: 15_000, vendasPdv: 2, devolucoesCents: 0, faturamentoLiquidoCents: 98_000 });
     expect(await raw(A, 'cmv')).toEqual({ saidasCents: 8_800, estornosCents: 5_500, cmvCents: 3_300 });
     expect(await raw(A, 'compras')).toEqual({ entradasCents: 50_000, devolvidoCents: 10_000, entradasLiquidasCents: 40_000, pedidosEmitidos: 1, valorPedidoCents: 50_000 });
     expect(await raw(A, 'contratos')).toEqual({ faturadoCents: 33_000, contratosAtivos: 1, contratosCancelados: 0 });
@@ -358,6 +360,39 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     }
   }, 180_000);
 
+  it('R-F6-84 (b): devolução e retenção (baixa sem dinheiro) não entram no PMR nem no PMP, nem no relatório nem na conferência', async () => {
+    const [N] = (await createTenantWithCompanies(admin, 'f6h1n', 1)).scopes as [EstoqueScope];
+    await admin.query('UPDATE public.companies SET timezone = $2 WHERE id::text = $1', [N.companyId, ZONE]);
+    const setup = new DrizzleFinanceSetupRepository();
+    await inCompany(N, (tx) => provisionFinanceDefaults(tx, N));
+    ids[`centro${N.companyId}`] = (await inCompany(N, (tx) => setup.saveCostCenter(tx, N, { name: 'Centro SINTETICO' }, ACTOR.actorId))).id;
+    const bank = (await inCompany(N, (tx) => setup.saveBankAccount(tx, N, { name: 'Conta SINTETICO N', kind: 'corrente', openingDate: '2026-01-01', openingBalanceCents: 0 }, ACTOR.actorId))).id;
+    const person = await party(N);
+    const due = shift(TODAY, 60);
+    await title(N, { direction: 'receber', partyId: person, cents: 60_000, competence: shift(TODAY, -10), due, paidOn: TODAY, account: bank });
+    await title(N, { direction: 'pagar', partyId: person, cents: 30_000, competence: shift(TODAY, -15), due, paidOn: TODAY, account: bank });
+    for (const [direction, source] of [['receber', 'devolucao'], ['receber', 'retencao'], ['pagar', 'devolucao']] as const) {
+      const document = await inCompany(N, (tx) => finance.createDocument(tx, ACTOR, N, { direction, partyId: person, description: 'Título SINTETICO', competenceDate: TODAY, origin: 'manual', ownerId: ACTOR.actorId,
+        allocations: [{ categoryId: defaultCategoryId(N, direction === 'receber' ? 'servicos' : 'aluguel'), costCenterId: ids[`centro${N.companyId}`]!, amountCents: 60_000 }],
+        installments: [{ dueDate: due, amountCents: 60_000 }], idempotencyKey: `h1-titulo-${randomUUID()}` }));
+      await inCompany(N, (tx) => finance.recordNoCashSettlement(tx, ACTOR, N, {
+        id: randomUUID(), installmentId: document.installments[0]!.id, source, sourceRef: randomUUID(), amountCents: 60_000, paidOn: TODAY, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key,
+        event: ({ settlement, document: row, entries }) => buildAccountingEvent(N, {
+          type: 'finance.settlement.created', occurredOn: settlement.paidOn, competence: settlement.paidOn.slice(0, 7),
+          source: { domain: 'finance', entity: 'fin_settlements', entityId: settlement.id, eventId: settlement.id }, direction: row.direction,
+          lines: entries.map((entry) => ({ role: 'desconto' as const, amountCents: entry.amountCents, basis: entry.basis, categoryId: entry.categoryId, costCenterId: entry.costCenterId, bankAccountId: null, ledgerEntryId: entry.id })),
+          refs: { documentId: row.id, installmentIds: [settlement.installmentId], settlementId: settlement.id, partyId: row.partyId, origin: source },
+          actor: { actorId: ACTOR.actorId, actorKind: 'system' }, auditAction: 'finance.settlement.create',
+        }),
+      }));
+    }
+    // Só o dinheiro: 60000 em 10 dias e 30000 em 15 dias. Com as baixas sem dinheiro (0 dias) daria 3 e 5.
+    expect(await raw(N, 'indicadores')).toMatchObject({ pmr_dias: 10, pmp_dias: 15 });
+    const report = await conference(N);
+    expect(report.failures).toEqual([]);
+    expect(report.divergences).toEqual([]);
+  }, 120_000);
+
   it('todo total do envelope de cada relatório é conferido ou tem o motivo escrito', async () => {
     const scope = reportScopeOf({ ...A, actorId: 'u-h1', access: OWNER, memberBusinessUnitIds: [], timeZone: ZONE, now: NOW });
     for (const report of CHECKED_REPORTS) {
@@ -382,7 +417,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     }
   }, 120_000);
 
-  it('virada do dia no fuso da empresa: nenhuma divergência falsa; o relatório contado em Brasília é acusado', async () => {
+  it('virada do dia no fuso da empresa: nenhuma divergência falsa; o relatório que conta a venda de amanhã é acusado', async () => {
     const report = await conference(V);
     expect(report.failures).toEqual([]);
     expect(report.divergences).toEqual([]);
@@ -390,14 +425,52 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     expect(await raw(V, 'vendas')).toMatchObject({ faturamentoPdvCents: 11_100, vendasPdv: 1 });
     expect(await raw(V, 'cmv')).toMatchObject({ cmvCents: 1_000 });
     expect(await raw(V, 'compras')).toMatchObject({ entradasCents: 50_000, devolvidoCents: 0 });
-    // Contraprova: o mesmo relatório de vendas com o dia de Brasília (como era antes da FUSO-EMPRESA).
+    // Contraprova: um relatório de vendas que conta também a venda de amanhã é acusado. FIX-F6-RISCO: o dia da venda do caixa é o gravado
+    // nela, então rodar o relatório com o fuso de Brasília já não muda o dia (a linha de baixo prova) e a contraprova passou a errar o período.
     const sales = CHECKED_REPORTS.find((item) => item.key === 'vendas')!;
     const inBrasilia = { ...sales, async run(ctx, filters) {
       return { ...(await sales.run({ ...ctx, timeZone: SAO_PAULO }, filters)), timeZone: ctx.timeZone };
     } } satisfies (typeof REPORTS_LIBRARY)[number];
-    const wrongDay = await conference(V, { reports: [inBrasilia] });
+    const otherZone = await conference(V, { reports: [inBrasilia] });
+    expect([otherZone.failures, otherZone.divergences]).toEqual([[], []]);
+    const withTomorrow = { ...sales, async run(ctx, filters) {
+      return { ...(await sales.run(ctx, { ...filters, period: { ...filters.period, to: TOMORROW } })), period: filters.period };
+    } } satisfies (typeof REPORTS_LIBRARY)[number];
+    const wrongDay = await conference(V, { reports: [withTomorrow] });
     expect(wrongDay.failures).toEqual([]);
-    expect(new Set(divergent(wrongDay))).toEqual(new Set(ZONE === SAO_PAULO ? [] : ['vendas']));
+    expect(new Set(divergent(wrongDay))).toEqual(new Set(['vendas']));
+  }, 120_000);
+
+  it('FIX-F6-W6: compra confirmada no instante da meia-noite (o recebimento com a hora da API, o movimento com a do banco) não vira divergência falsa', async () => {
+    const midnight = zonedInstant(TOMORROW, 0, ZONE);
+    const late = zonedInstant(TODAY, 23 * 60 + 30, ZONE);
+    const at = async (confirmed: Date, moved: Date) => {
+      await plant(V, 'purchase_receipts', 'UPDATE public.purchase_receipts SET confirmed_at = $3 WHERE tenant_id = $1 AND company_id = $2', [V.tenantId, V.companyId, confirmed]);
+      await plant(V, 'inventory_stock_movements', "UPDATE public.inventory_stock_movements SET created_at = $3 WHERE tenant_id = $1 AND company_id = $2 AND movement_type = 'purchase_receipt'", [V.tenantId, V.companyId, moved]);
+    };
+    await at(new Date(midnight.getTime() - 200), new Date(midnight.getTime() + 200));
+    try {
+      expect(await raw(V, 'compras')).toMatchObject({ entradasCents: 50_000, devolvidoCents: 0 });
+      expect((await conference(V)).divergences).toEqual([]);
+      // Movimento longe do documento continua sendo diferença de verdade.
+      await at(late, new Date(midnight.getTime() + 3 * 86_400_000));
+      expect(divergent(await conference(V))).toContain('compras');
+    } finally {
+      await at(late, late);
+    }
+  }, 120_000);
+
+  it('FIX-F6-W6: a empresa troca de fuso: o fato gravado com o dia do fuso antigo não vira divergência falsa no CMV', async () => {
+    const setZone = async (zone: string) => { await adminCompanyScope(admin, V); await admin.query('UPDATE public.companies SET timezone = $2 WHERE id::text = $1', [V.companyId, zone]); };
+    // 23:30 no fuso antigo já é o dia seguinte em Noronha: o movimento e o evento têm de sair juntos do período.
+    await setZone('America/Noronha');
+    try {
+      const report = await conference(V);
+      expect(report.failures).toEqual([]);
+      expect(report.divergences).toEqual([]);
+    } finally {
+      await setZone(ZONE);
+    }
   }, 120_000);
 
   it('divergência plantada no CMV: acusa 100 centavos, degrada a saúde só da A, a B segue, e nada é corrigido', async () => {
@@ -447,6 +520,11 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
   it('defeito no relatório (não na base) também é pego: cada relatório com um total trocado é acusado', async () => {
     const wrong = CHECKED_REPORTS.map((report) => ({ ...report, async run(ctx, filters) {
       const result = await report.run(ctx, filters);
+      // O resumo não tem `totals`: o número trocado aparece no bloco dele.
+      if (checkOf(report.key).requiresBlock) {
+        const [line, ...others] = result.reconciliation;
+        return { ...result, reconciliation: [{ ...line!, reportCents: line!.reportCents + 1, differenceCents: line!.differenceCents + 1 }, ...others] };
+      }
       const first = checkOf(report.key).variants.find((variant) => variant.totals.every((total) => total.total in result.totals))!.totals[0]!.total;
       return { ...result, totals: { ...result.totals, [first]: (result.totals[first] ?? 0) + 1 } };
     } }) satisfies (typeof REPORTS_LIBRARY)[number]);
@@ -487,7 +565,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     expect(await raw(B, 'vendas')).toMatchObject({ faturamentoCents: 7_777, vendas: 1, faturamentoPdvCents: 0 });
     // Contexto da B pedindo os números da A: o RLS devolve vazio.
     const crossed = await postgresReportReadExecutor(database).run({ ...B, businessUnitIds: 'all', statementTimeoutMs: 30_000 }, ({ tx }) =>
-      checkOf('vendas').variants[0]!.read(tx, { ...A, timeZone: ZONE, today: TOMORROW, ...PERIOD }));
+      checkOf('vendas').variants[0]!.read(tx, { ...A, timeZone: ZONE, today: TOMORROW, now: NOW.toISOString(), ...PERIOD }));
     expect(crossed).toMatchObject({ faturamentoCents: 0, faturamentoPdvCents: 0 });
   });
 
@@ -495,7 +573,9 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     const day = (date: string, timeZone: string) => raw(M, 'vendas', 0, { from: date, to: date, timeZone });
     expect(await day('2026-12-05', 'America/Manaus')).toMatchObject({ faturamentoPdvCents: 4_321, vendasPdv: 1 });
     expect(await day('2026-12-06', 'America/Manaus')).toMatchObject({ faturamentoPdvCents: 0 });
-    expect(await day('2026-12-06', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 4_321 });
+    // FIX-F6-RISCO: o dia está gravado na venda; ler com outro fuso não o muda (antes, em São Paulo ela ia para o dia 6).
+    expect(await day('2026-12-05', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 4_321, vendasPdv: 1 });
+    expect(await day('2026-12-06', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 0 });
     // "Hoje" e os períodos seguem o fuso gravado: à 01:00 de São Paulo ainda é o dia anterior em Manaus.
     const report = await conference(M, { reports: [], checks: [] }, new Date('2026-12-06T04:00:00.000Z'));
     expect(report.businessDate).toBe('2026-12-06');

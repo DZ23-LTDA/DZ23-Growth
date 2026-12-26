@@ -175,7 +175,7 @@ describeWithDatabase('F2-D3: contratos recorrentes no PostgreSQL (gatilho de est
       await store.repository.update(tx, scope, contract.id, { billingsGenerated: 1, nextBillingDate: '2002-03-10' }, 'gerador');
     });
     events.length = 0;
-    const changed = await service.update(context(), contract.id, { items: [{ itemId: item, quantity: '1', unitPriceCents: 150_050 }] });
+    const changed = await service.update(context(), contract.id, { items: [{ itemId: item, quantity: '1', unitPriceCents: 150_050 }], version: (await service.get(scope, contract.id))!.version });
     expect(changed.amountCents).toBe(150_050);
     const billing = await admin.query<{ amount: string; competence: string }>(
       `SELECT amount::text, competence FROM public.sales_contract_billings WHERE contract_id = $1`, [contract.id],

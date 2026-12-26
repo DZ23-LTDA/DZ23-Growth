@@ -18,7 +18,8 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 
 import { extraReportTotal } from '../../../../shared/src/report-totals.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
-import { bpToPercentString, centsToDecimalString, dateToBrString, normalizeCell, qtyMilliToDecimalString, ReportExportError } from './cells.js';
+import { restrictedNames } from '../restricted-names.js';
+import { centsToDecimalString, dateToBrString, groupThousands, localInstant, normalizeCell, percentText, qtyMilliToDecimalString, ReportExportError } from './cells.js';
 
 import type { PDFFont } from 'pdf-lib';
 import type { MetricUnit } from '../../../../shared/src/report-metric.types.js';
@@ -96,16 +97,15 @@ export function toWinAnsiText(value: string): string {
   return out;
 }
 
-/** Ponto de milhar num decimal já em texto ("-1234567,89" → "-1.234.567,89"). */
-function groupThousands(decimal: string): string {
-  const [whole = '', fraction] = decimal.split(',');
-  const grouped = whole.replace(/\B(?=(?:\d{3})+$)/gu, '.');
-  return fraction === undefined ? grouped : `${grouped},${fraction}`;
-}
-
 function money(cents: number): string {
   const text = groupThousands(centsToDecimalString(cents, ','));
   return text.startsWith('-') ? `-R$ ${text.slice(1)}` : `R$ ${text}`;
+}
+
+/** O número da conferência com a unidade dele (sem unidade = dinheiro). */
+function conferenceValue(value: number, unit: ReconciliationLine['unit']): string {
+  if (unit === 'quantidade') return groupThousands(String(value));
+  return unit === 'pontos_base' ? percentText(value) : money(value);
 }
 
 /** A célula como aparece no PDF, com o tipo conferido pela A5 (`normalizeCell`). `rowNumber` só entra na mensagem de erro. */
@@ -120,7 +120,7 @@ export function formatPdfCell(column: ExportColumn, raw: unknown, rowNumber: num
     case 'milesimos':
       return groupThousands(qtyMilliToDecimalString(cell.value, ','));
     case 'pontos_base':
-      return `${groupThousands(bpToPercentString(cell.value, ','))}%`;
+      return percentText(cell.value);
     case 'inteiro':
     case 'dias':
       return groupThousands(String(cell.value));
@@ -150,14 +150,6 @@ function totalsOf(doc: ExportDocument, totals: Readonly<Record<string, number | 
   });
 }
 
-/** "2026-12-21T15:00:00.000Z" → "21/12/2026 12:00" no fuso da empresa. */
-function localInstant(iso: string, timeZone: string): string {
-  const parts = new Map(new Intl.DateTimeFormat('pt-BR', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
-  return `${parts.get('day')!}/${parts.get('month')!}/${parts.get('year')!} ${parts.get('hour')!}:${parts.get('minute')!}`;
-}
-
 /** "Compras" → "Relatório de compras". DRE, sigla no começo ("CMV") e relatório personalizado ficam com o próprio título. */
 function pdfTitle(doc: ExportDocument): string {
   if (doc.reportKey === 'personalizado' || doc.reportKey === 'dre_gerencial' || !/^\p{Lu}\p{Ll}/u.test(doc.title)) return doc.title;
@@ -177,7 +169,7 @@ export function pdfInputOf(
       company ? `${period} · Empresa: ${company}` : period,
       `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone})`,
       ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),
-      ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${doc.restricted.map((key) => METRICS.get(key)?.label ?? key).join(', ')}.`] : []),
+      ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${restrictedNames(doc.restricted)}.`] : []),
     ],
     columns: doc.columns,
     rows: doc.rows,
@@ -325,7 +317,7 @@ class Canvas {
 type TableColumn = { label: string; right: boolean; cells: string[]; total: string | null; min: number; wanted: number };
 type Placed = { column: TableColumn; x: number; width: number };
 
-const isNumeric = (kind: ExportColumnKind): boolean => kind !== 'texto' && kind !== 'data';
+const isNumeric = (kind: ExportColumnKind): boolean => kind !== 'texto' && kind !== 'data' && kind !== 'mes';
 
 /** Larguras: número e data pedem o maior valor inteiro (nunca quebram); texto pede entre o mínimo e o desejado. */
 function measure(columns: TableColumn[], kinds: ExportColumnKind[], size: number, regular: Face, bold: Face): void {
@@ -517,7 +509,8 @@ export async function writePdf(input: PdfReportInput): Promise<Uint8Array> {
       const diverges = line.differenceCents !== 0;
       canvas.ensure(3 * lineHeightOf(900));
       canvas.paragraph(line.label, regular, 900);
-      canvas.paragraph(`Conferência: diferença ${money(line.differenceCents)} (relatório ${money(line.reportCents)}; fonte ${money(line.sourceCents)})`
+      canvas.paragraph(`Conferência: diferença ${conferenceValue(line.differenceCents, line.unit)} (relatório ${conferenceValue(line.reportCents, line.unit)}; `
+        + `fonte ${conferenceValue(line.sourceCents, line.unit)})`
         + `${diverges ? ' — DIVERGÊNCIA: avise o suporte' : ''}`, bold, 900, 800);
       canvas.paragraph(`Fonte: ${line.source}`, regular, 800, 800);
       canvas.y -= 300;

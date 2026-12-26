@@ -1,6 +1,7 @@
 import { AlertTriangle, Link2, Loader2, RefreshCw, Unlink } from "lucide-react";
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -40,6 +41,7 @@ function newLines(inserted: number): string {
  * Desligar pede confirmação e diz o que continua valendo.
  */
 export function ConnectionStatus({ connection, canConnect, canSync, canDisconnect, now = new Date() }: ConnectionStatusProps) {
+  const companyZone = useCompanyZone();
   const sync = useSyncBankConnection();
   const revoke = useRevokeBankConnection();
   const [confirming, setConfirming] = useState(false);
@@ -96,7 +98,7 @@ export function ConnectionStatus({ connection, canConnect, canSync, canDisconnec
             <span className="min-w-0">
               {failed ? <span className="block font-medium">A última atualização falhou</span> : <span className="block font-medium">Conectado a {bank}</span>}
               <span className="block text-muted-foreground">
-                {connection.lastSuccessAt ? `Atualizado ${timeAgo(connection.lastSuccessAt, now)}` : "Ainda sem atualização"}
+                {connection.lastSuccessAt ? `Atualizado ${timeAgo(connection.lastSuccessAt, companyZone, now)}` : "Ainda sem atualização"}
               </span>
             </span>
           </p>

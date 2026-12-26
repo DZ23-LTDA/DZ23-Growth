@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -376,12 +377,18 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
   const confirm = useConfirmReceipt();
   const keeper = useRef(createIdempotencyKeeper("compra-recebimento"));
   const [error, setError] = useState<PurchaseErrorInfo | null>(null);
+  const [charged, setCharged] = useState("");
+  const [chargedProblem, setChargedProblem] = useState<string | null>(null);
+  const asksCharged = preview.chargedAmount?.status === "nao_informado";
   const acceptedIds = useMemo(() => [...accepted].filter((id) => preview.pendingDivergenceIds.includes(id)).sort(), [accepted, preview.pendingDivergenceIds]);
 
   const run = async () => {
     setError(null);
+    setChargedProblem(null);
+    const chargedCents = asksCharged && charged.trim() ? parseMoneyToCents(charged) : undefined;
+    if (chargedCents === null || chargedCents === 0) { setChargedProblem("Valor cobrado: digite um valor em reais maior que zero, como 1.086,10, ou deixe em branco."); return; }
     try {
-      const result = await confirm.mutateAsync({ id: receipt.id, previewHash: preview.previewHash, idempotencyKey: keeper.current.keyFor(`${preview.previewHash}|${acceptedIds.join(",")}`), acceptedDivergenceIds: acceptedIds });
+      const result = await confirm.mutateAsync({ id: receipt.id, previewHash: preview.previewHash, idempotencyKey: keeper.current.keyFor(`${preview.previewHash}|${acceptedIds.join(",")}|${chargedCents ?? ""}`), acceptedDivergenceIds: acceptedIds, ...(chargedCents === undefined ? {} : { chargedCents }) });
       keeper.current.reset();
       onOpenChange(false);
       onDone(result);
@@ -406,9 +413,18 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
             </ul>
           </li>
           <li>{preview.costVisible ? "Custo: o custo médio de cada produto muda (valor estimado na prévia; o real aparece no resultado)." : "Custo: o custo médio de cada produto muda."}</li>
-          <li>Dinheiro: a conta a pagar do fornecedor é criada ou ligada à nota pelo servidor.</li>
+          <li>{asksCharged ? "Dinheiro: a conta a pagar do fornecedor é criada pelo valor cobrado que você informar abaixo." : "Dinheiro: a conta a pagar do fornecedor é criada ou ligada à nota pelo servidor."}</li>
           <li>Para desfazer: só pela devolução de compra, depois de confirmado.</li>
         </ul>
+        {/* FIX-F6-RISCO b: de 2027 em diante a CBS e o IBS vêm por fora do preço; sem a nota, só quem recebeu sabe o valor cobrado. */}
+        {asksCharged ? (
+          <div className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
+            <Field label="Valor cobrado pelo fornecedor (R$)"><Input inputMode="decimal" autoComplete="off" value={charged} disabled={confirm.isPending} onChange={(event) => { setCharged(event.target.value); setChargedProblem(null); }}
+              aria-invalid={chargedProblem ? true : undefined} aria-describedby={`recebimento-valor-cobrado-ajuda${chargedProblem ? " recebimento-valor-cobrado-erro" : ""}`} /></Field>
+            <p id="recebimento-valor-cobrado-ajuda" className="text-xs">{preview.chargedAmount?.status === "nao_informado" ? preview.chargedAmount.message : null}</p>
+            {chargedProblem ? <p id="recebimento-valor-cobrado-erro" role="alert" className="text-xs font-medium text-danger">{chargedProblem}</p> : null}
+          </div>
+        ) : null}
         <EnteredNotesBeforeWarning notes={preview.enteredNotesBefore} hidden={preview.hiddenEnteredNotesBefore} />
         {/* FIX-O11A: a nota do fornecedor já virou conta pela F4 — a tela leva a confirmar e ligar (uma conta só) ou a "outra compra". */}
         {error?.serverCode === "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE" && error.openNotes.length > 0 ? (
@@ -460,11 +476,13 @@ function ResultSection({ result, productName }: { result: ReceiptConfirmResult; 
       {result.replayed ? <p className="text-xs text-muted-foreground">Esta entrada já tinha sido confirmada; os valores reais estão no razão de estoque.</p> : null}
       <DataTable label="Entradas confirmadas" columns={columns} rows={result.movements} getRowId={(movement) => movement.movementId} state="ready" emptyState={null} />
       {result.receipt.payableDocumentId ? <p className="text-sm">A conta a pagar foi criada e ligada a este recebimento.</p> : null}
+      {result.chargedAmount?.status === "nao_informado" ? <p className="text-sm font-medium">O valor cobrado não foi informado: a conta saiu pelo custo digitado, que pode não ter a CBS e o IBS. Confira a conta com o boleto ou a fatura antes de pagar.</p> : null}
     </section>
   );
 }
 
 function ConfirmedView({ receipt, productName, unitOf, onReturn }: { receipt: Receipt; productName: (id: string) => string; unitOf: (id: string) => string | undefined; onReturn?: () => void }) {
+  const companyZone = useCompanyZone();
   const columns: DataTableColumn<Receipt["lines"][number]>[] = [
     { id: "product", header: "Produto", cell: (line) => productName(line.productId) },
     { id: "qty", header: "Recebido", cell: (line) => `${formatQty(line.qtyMilli)} ${line.purchaseUnit}` },
@@ -474,7 +492,7 @@ function ConfirmedView({ receipt, productName, unitOf, onReturn }: { receipt: Re
   return (
     <div className="space-y-4">
       <dl className="divide-y divide-border rounded-md border border-border px-3">
-        <DetailRow label="Confirmado em">{formatDateBR(receipt.confirmedAt)}</DetailRow>
+        <DetailRow label="Confirmado em">{formatDateBR(receipt.confirmedAt, companyZone)}</DetailRow>
         {typeof receipt.totalCostCents === "number" ? <DetailRow label="Custo total da entrada" strong>{formatCents(receipt.totalCostCents)}</DetailRow> : null}
       </dl>
       <DataTable label="Itens recebidos" columns={columns} rows={receipt.lines} getRowId={(line) => line.id} state="ready" emptyState={null} />

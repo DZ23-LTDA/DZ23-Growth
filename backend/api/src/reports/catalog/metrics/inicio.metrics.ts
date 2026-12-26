@@ -1,10 +1,11 @@
+import { CARD_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
  * F6-I2 (REQ-F6-040, REQ-F6-038; ADR-0009 §2.11): as seis métricas que o Início já calcula no servidor
  * (`dashboard/dashboard.service.ts`, `GET /api/dashboard/summary`), com a MESMA chave do contrato, agora com origem, fórmula
- * e limitações escritas. O cálculo não muda. O rótulo diz "(Início)" porque o resumo operacional (I1) tem métricas
- * parecidas com período e regras próprias, e o rótulo é único no catálogo.
+ * e limitações escritas. O rótulo diz "(Início)" porque o resumo operacional (I1) tem métricas parecidas com período e
+ * regras próprias, e o rótulo é único no catálogo. `contacts_created` é "Novos clientes" na tela, no CSV e aqui (R-F6-84 c).
  *
  * Correção de rótulo: `revenue_received` é dinheiro que ENTROU (caixa) → "Recebido", nunca "Receita" (GOAL §9, R-F6-02).
  *
@@ -28,13 +29,13 @@ const OWN = (what: string) => `Com "só os seus", conta só ${what}.`;
 export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   {
     key: 'contacts_created',
-    label: 'Clientes novos (Início)',
+    label: 'Novos clientes',
     unit: 'contagem',
     basis: 'emissao',
     origin: { tables: ['parties'], columns: ['parties.roles', 'parties.created_at', 'parties.is_demo', 'parties.owner_id'] },
     formula: 'Quantidade de pessoas com o papel cliente cadastradas no período (pela data de cadastro, a emissão do cadastro).',
     refresh: LIVE,
-    limitations: ['Só clientes: fornecedores e outros contatos não contam.', PERIOD, LARGE, NO_DEMO, OWN('os clientes de que a pessoa é dona'), NO_UNIT, COMPANY],
+    limitations: ['Só clientes: fornecedores e outros contatos não contam.', 'Cliente importado conta pela data em que entrou no DZ23, não pela data do sistema antigo.', PERIOD, LARGE, NO_DEMO, OWN('os clientes de que a pessoa é dona'), NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'customers', action: 'view' }],
     estimate: false,
     domain: 'inicio',
@@ -60,7 +61,7 @@ export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricD
     origin: { tables: ['fin_ledger_entries', 'fin_documents', 'fin_installments', 'fin_allocations'], columns: ['fin_ledger_entries.amount_cents', 'fin_ledger_entries.entry_date', 'fin_ledger_entries.basis', 'fin_documents.direction'] },
     formula: 'Σ das linhas de caixa do razão dos títulos a receber no período (baixas − estornos, com multa e juros), pela data do lançamento.',
     refresh: LIVE,
-    limitations: ['É dinheiro que entrou (caixa): não é receita da DRE (competência), faturamento nem lucro.', PERIOD, IN_REAIS, FINANCE_ACCESS, NO_UNIT, COMPANY],
+    limitations: ['É o recebimento registrado no financeiro (caixa): não é receita da DRE (competência), faturamento nem lucro.', CARD_NOTE, PERIOD, IN_REAIS, FINANCE_ACCESS, NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'finance_receivables', action: 'view' }],
     estimate: false,
     domain: 'inicio',
@@ -97,9 +98,9 @@ export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricD
     unit: 'contagem',
     basis: 'posicao',
     origin: { tables: ['workspace_records'], columns: ['workspace_records.resource', 'workspace_records.data', 'workspace_records.deleted_at'] },
-    formula: 'Quantidade de automações cadastradas na hora da consulta, ligadas ou desligadas.',
+    formula: 'Quantidade de automações cadastradas (regras) na hora da consulta, ligadas ou desligadas.',
     refresh: LIVE,
-    limitations: ['Conta o cadastro, não as execuções: automação desligada ou que nunca rodou também entra.', NOW_ONLY, NO_DEMO, NO_UNIT, COMPANY],
+    limitations: ['Conta só o cadastro: execuções, histórico de auditoria e recibos de evento ficam fora. Automação desligada ou que nunca rodou também entra.', NOW_ONLY, NO_DEMO, NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'settings', action: 'view' }],
     estimate: false,
     domain: 'inicio',
@@ -113,8 +114,9 @@ export const CUSTOMER_HEALTH_METRICS: readonly MetricDefinition[] = Object.freez
     unit: 'contagem',
     basis: 'posicao',
     origin: {
-      tables: ['parties', 'crm_opportunities', 'crm_stages', 'fin_installments', 'fin_documents', 'workspace_records'],
-      columns: ['parties.created_at', 'crm_opportunities.party_id', 'crm_stages.kind', 'fin_installments.status', 'fin_installments.due_date', 'fin_documents.party_id', 'workspace_records.data', 'workspace_records.updated_at'],
+      tables: ['parties', 'crm_opportunities', 'crm_stages', 'fin_installments', 'fin_documents', 'inbox_conversations', 'inbox_contacts', 'party_contacts', 'workspace_records'],
+      columns: ['parties.created_at', 'parties.phone', 'parties.mobile', 'party_contacts.phone', 'crm_opportunities.party_id', 'crm_opportunities.status', 'crm_stages.kind', 'inbox_conversations.status', 'inbox_conversations.updated_at',
+        'inbox_conversations.first_response_due_at', 'inbox_conversations.resolution_due_at', 'inbox_contacts.external_id', 'inbox_contacts.phone', 'fin_installments.status', 'fin_installments.due_date', 'fin_documents.party_id', 'workspace_records.data', 'workspace_records.updated_at'],
     },
     formula: 'Σ (fator × peso da empresa) ÷ Σ pesos, arredondado pela NBR 5891. Fatores de 0 a 100: engajamento (40 + 25 conversa em 30 dias + 20 negócio no funil + 15 negócio ganho), '
       + 'financeiro (80 − 25 por parcela vencida + 5 por paga, até 20), atendimento (85 − 30 por conversa aberta fora do prazo − 5 por conversa aberta além da segunda) e '
@@ -124,7 +126,7 @@ export const CUSTOMER_HEALTH_METRICS: readonly MetricDefinition[] = Object.freez
       'Estimativa. Atendimento medido pelo prazo de resposta das conversas; o DZ23 não tem NPS.',
       'Fator sem dado vale 50 (neutro).',
       'É uma pontuação, não uma quantidade nem um percentual, e não prevê cancelamento nem inadimplência.',
-      'Só contam conversas e tarefas ligadas ao cadastro do cliente.',
+      'Só contam conversas e tarefas ligadas ao cadastro do cliente. A conversa da caixa de entrada é do cliente quando o telefone é idêntico e está em um cadastro só; na dúvida, ela não conta nem tira ponto.',
       'O fator financeiro só entra para quem vê todas as contas a receber; para os demais vale 50 (neutro).',
       NO_DEMO, NO_UNIT, COMPANY,
     ],

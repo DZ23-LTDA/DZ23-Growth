@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { CATALOG_FORMATS, CATALOG_ITEM_TYPES } from '../../catalog/catalog.types.js';
+import { versionSchema } from '../../database/row-version.js';
 
 /**
  * F2-B4: validação dos corpos e filtros da API do catálogo (zod, estrito: campo desconhecido → 400).
@@ -75,6 +76,8 @@ export const updateCatalogItemBodySchema = z.object({
   ...itemFields,
   // Na edição a categoria sai com string vazia.
   categoryId: z.union([uuid, z.literal('')]).optional(),
+  // FIX-REV-E: a versão lida do item.
+  version: versionSchema('do item').optional(),
 }).partial().strict();
 
 export const duplicateCatalogItemBodySchema = z.object({ idempotencyKey: idempotencyKeySchema.optional() }).strict();
@@ -143,7 +146,7 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 const ACCESS_CODES = ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'] as const;
 
 const common = {
-  400: errorEnvelope(400, ['VALIDATION_ERROR', 'CATALOG_QUERY_INVALID', 'PRICE_ADJUSTMENT_TOKEN_INVALID'], 'Pedido inválido'),
+  400: errorEnvelope(400, ['VALIDATION_ERROR', 'CATALOG_QUERY_INVALID', 'PRICE_ADJUSTMENT_TOKEN_INVALID', 'CATALOG_VERSION_REQUIRED'], 'Pedido inválido'),
   401: errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão'),
   403: errorEnvelope(403, ACCESS_CODES, 'O perfil de acesso não permite esta ação em produtos'),
 } as const;
@@ -151,7 +154,7 @@ const common = {
 const writeErrors = {
   ...common,
   404: errorEnvelope(404, ['CATALOG_ITEM_NOT_FOUND', 'CATEGORY_NOT_FOUND'], 'Item ou categoria não encontrado nesta empresa'),
-  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED',
+  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATALOG_ITEM_CHANGED', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED',
     'LOT_CONTROL_STOCK_WITHOUT_LOT', 'LOT_CONTROL_LOTS_WITH_STOCK', 'EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY'], 'Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade)'),
   422: errorEnvelope(422, ['CATALOG_ITEM_INVALID', 'FISCAL_CODE_UNKNOWN', 'TYPE_IMMUTABLE', 'VARIANT_NOT_FOUND', 'CATEGORY_INVALID', 'CATEGORY_NOT_FOUND', 'PRICE_ADJUSTMENT_INVALID', 'PRICE_ADJUSTMENT_NEGATIVE', 'PRICE_ADJUSTMENT_OUT_OF_RANGE', 'PRICE_ADJUSTMENT_TOO_LARGE'], 'Regra do catálogo ou código fiscal fora da tabela oficial'),
   503: errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'CATALOG_FISCAL_UNAVAILABLE'], 'A trilha de auditoria ou a tabela fiscal não respondeu; nada foi gravado'),
@@ -195,7 +198,7 @@ export const catalogRouteSchemas = {
   updateItem: {
     tags, security,
     summary: 'Altera item do catálogo',
-    description: `Atualização parcial dos campos de ${ITEM_FIELDS_DOC} variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. Só o código fiscal que mudou é reconferido.${INVENTORY_CONTROL_DOC} Exige produtos: editar.`,
+    description: `Atualização parcial dos campos de ${ITEM_FIELDS_DOC} variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. salePriceCents, costPriceCents, variants e kit exigem version (campo version do item lido; sem ela 400 CATALOG_VERSION_REQUIRED); se o item mudou desde então: 409 CATALOG_ITEM_CHANGED (details.changedBy e details.current) e nada é gravado. Só o código fiscal que mudou é reconferido.${INVENTORY_CONTROL_DOC} Exige produtos: editar.`,
     response: writeErrors,
   },
   deleteItem: { tags, security, summary: 'Exclui item do catálogo (409 se em uso: inative)', description: 'Exige produtos: excluir. 204 sem corpo.', response: writeErrors },

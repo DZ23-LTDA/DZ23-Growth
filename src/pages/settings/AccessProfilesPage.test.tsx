@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/http/ApiError";
 import type { AccessProfileDto } from "@/services/access-profiles.service";
+import type { FakeAccessOptions } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 
 import { AccessProfilesPage } from "./AccessProfilesPage";
@@ -21,6 +22,11 @@ const api = vi.hoisted(() => ({
   bankAccounts: vi.fn(),
 }));
 
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async (importOriginal) => {
+  const { fakeAccess } = await import("@/test/access");
+  return { ...(await importOriginal<typeof import("@/features/access/useAccess")>()), useAccess: () => fakeAccess(accessState.options) };
+});
 vi.mock("@/services/access-profiles.service", () => ({
   AccessProfilesApiClient: {
     list: api.list,
@@ -70,6 +76,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  accessState.options = {};
   for (const fn of Object.values(api)) fn.mockReset();
   api.list.mockResolvedValue([dono, vendedor, caixaAntigo]);
   api.members.mockResolvedValue([
@@ -87,6 +94,19 @@ describe("AccessProfilesPage (F1-C5)", () => {
     expect(within(lista).getByText("Vendedor")).toBeInTheDocument();
     expect(within(lista).getByText("Caixa antigo")).toBeInTheDocument();
     expect(within(lista).getAllByText("Perfil pronto").length).toBe(2);
+  });
+
+  it("FIX-J2: quem não vê contas nem centros de custo não os pede, lê o motivo e não perde a conta já escolhida", async () => {
+    const user = userEvent.setup();
+    accessState.options = { allow: ["users"] };
+    api.list.mockResolvedValue([dono, { ...caixaAntigo, scopes: { bankAccountIds: ["ba-x"], costCenterIds: "all" } }]);
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Abrir Caixa antigo" }));
+    expect(screen.getByRole("checkbox", { name: "Conta bancária Conta 1 já escolhida (nome restrito ao seu perfil)" })).toBeChecked();
+    expect(screen.getByText(/Restrito ao seu perfil: você não vê os centros de custo/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Ainda não há centros de custo/u)).not.toBeInTheDocument();
+    expect(api.bankAccounts).not.toHaveBeenCalled();
+    expect(api.costCenters).not.toHaveBeenCalled();
   });
 
   it("salva um perfil novo com a matriz recurso × ações e mostra o resultado", async () => {

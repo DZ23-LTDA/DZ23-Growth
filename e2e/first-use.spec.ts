@@ -5,6 +5,10 @@ import { inflateRawSync } from "node:zlib";
 
 import { missionSetFor } from "../backend/shared/src/onboarding-missions";
 import { MISSION_CATALOG } from "../src/app/modules/missions";
+import {
+  blockExternalNetwork, createPasswordAndLogin, finishOnboarding, lookUpCnpj, randomPassword, signUp, uniqueEmail,
+  type Journey,
+} from "./helpers/first-use";
 import { CNPJ_COMERCIO, CNPJ_SERVICOS } from "./stubs/cnpj-stub.mjs";
 
 /**
@@ -23,29 +27,12 @@ import { CNPJ_COMERCIO, CNPJ_SERVICOS } from "./stubs/cnpj-stub.mjs";
  * o Playwright guarda o texto digitado e o corpo dos pedidos, e a senha não vai para a evidência.
  */
 const enabled = process.env.E2E_FIRST_USE === "1";
-const MAILBOX = "http://127.0.0.1:59444/mailbox";
 const THREE_MINUTES = 3 * 60 * 1000;
 const EVIDENCE_DIR = process.env.E2E_FIRST_USE_EVIDENCE;
 const HELP_URL = /ajuda|help|suporte|wa\.me|mailto:|\/docs|central-de-ajuda/iu;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** Erro de tela do `ScreenState`/`StateShell`: o único `role="alert"` com `aria-live="assertive"` e título. */
 const SCREEN_ERROR_SELECTOR = 'div[role="alert"][aria-live="assertive"]:has(h1, h2, h3, h4)';
-
-type Journey = {
-  key: "comercio" | "servicos" | "misto";
-  companyName: string;
-};
-
-function uniqueEmail(key: string, project: string): string {
-  return `j2-${key}-${project}-${Date.now().toString(36)}@primeiro-uso.test`;
-}
-
-function randomPassword(): string {
-  // Só desta execução; nunca vai para log, traço nem relatório.
-  const bytes = crypto.getRandomValues(new Uint8Array(18));
-  return `J2-${Buffer.from(bytes).toString("base64url")}!9a`;
-}
 
 /** Observa a tela inteira: qualquer erro de ScreenState que apareça, mesmo por um instante, é registrado. */
 async function watchScreenErrors(page: Page, found: string[]) {
@@ -65,16 +52,6 @@ async function watchScreenErrors(page: Page, found: string[]) {
     new MutationObserver(scan).observe(document, { childList: true, subtree: true });
     document.addEventListener("DOMContentLoaded", scan);
   }, SCREEN_ERROR_SELECTOR);
-}
-
-/** Nada sai da máquina: pedido a host de fora é abortado e anotado. */
-async function blockExternalNetwork(context: BrowserContext, blocked: string[]) {
-  await context.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.protocol === "data:" || url.protocol === "blob:" || LOCAL_HOSTS.has(url.hostname)) return route.continue();
-    blocked.push(url.host);
-    return route.abort("blockedbyclient");
-  });
 }
 
 /**
@@ -142,66 +119,6 @@ async function firstMenuItemAfterHome(page: Page, isMobile: boolean): Promise<st
   return cleaned[0] ?? "";
 }
 
-/** Cadastro pelo app até o link de primeiro acesso (traço ligado). */
-async function signUp(page: Page, email: string, journey: Journey) {
-  await page.goto("/auth/register");
-  await page.getByRole("link", { name: /^Essencial/u }).click();
-  await expect(page.getByRole("heading", { level: 1, name: /Teste o Essencial com 14 dias grátis/u })).toBeVisible();
-  await page.getByRole("textbox", { name: "Seu nome" }).fill(`Dona ${journey.key}`);
-  await page.getByRole("textbox", { name: "E-mail de acesso" }).fill(email);
-  await page.getByRole("textbox", { name: "Nome da empresa" }).fill(journey.companyName);
-  await page.getByRole("checkbox", { name: /Termos de Uso/u }).check();
-  await page.getByRole("checkbox", { name: /Política de Privacidade/u }).check();
-  await page.getByRole("button", { name: "Começar teste grátis" }).click();
-
-  // Página do Stripe de teste (local): 14 dias grátis, sem cartão.
-  await expect(page).toHaveURL(/127\.0\.0\.1:59444|localhost:59444/u);
-  await page.getByRole("button", { name: "Começar teste grátis" }).click();
-  await expect(page).toHaveURL(/\/checkout\/success/u);
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-
-  // Caixa de e-mail local: o link de primeiro acesso que o backend mandou.
-  let link = "";
-  await expect.poll(async () => {
-    const response = await page.request.get(`${MAILBOX}?to=${encodeURIComponent(email)}`);
-    const messages = (await response.json()) as Array<{ text: string }>;
-    link = /https?:\/\/\S+\/onboarding\/first-login\?token=\S+/u.exec(messages.at(-1)?.text ?? "")?.[0] ?? "";
-    return link;
-  }, { timeout: 30_000, message: "e-mail de primeiro acesso" }).not.toBe("");
-  return link;
-}
-
-/** Cria a senha e entra (FORA do traço). */
-async function createPasswordAndLogin(page: Page, link: string, email: string, password: string) {
-  await page.goto(link);
-  await page.getByRole("textbox", { name: "Nova senha" }).fill(password);
-  await page.getByRole("textbox", { name: "Confirmar senha" }).fill(password);
-  await page.getByRole("button", { name: "Criar senha e continuar" }).click();
-  await expect(page).toHaveURL(/\/auth\/login/u);
-  await page.getByRole("textbox", { name: "E-mail" }).fill(email);
-  await page.getByRole("textbox", { name: "Senha", exact: true }).fill(password);
-  await page.getByRole("button", { name: "Entrar", exact: true }).click();
-  await expect(page).toHaveURL(/\/onboarding$/u);
-  await expect(page.getByRole("heading", { level: 1, name: "Configuração inicial" })).toBeVisible();
-  // Sai da tela de login antes de voltar a gravar.
-  await page.getByRole("region", { name: "Sua empresa" }).waitFor();
-}
-
-async function lookUpCnpj(page: Page, cnpj: string) {
-  const region = page.getByRole("region", { name: "Sua empresa" });
-  await region.getByRole("textbox", { name: "CNPJ" }).fill(cnpj);
-  await region.getByRole("button", { name: "Buscar dados pelo CNPJ" }).click();
-  await expect(region.getByRole("status", { name: "Situação da consulta do CNPJ" })).toContainText("Dados encontrados");
-  await region.getByRole("button", { name: "Continuar" }).click();
-}
-
-async function finishOnboarding(page: Page, branchTitle: string) {
-  const ready = page.getByRole("region", { name: "Pronto" });
-  await expect(ready).toContainText(branchTitle);
-  await ready.getByRole("button", { name: "Concluir e ir para o Início" }).click();
-  await expect(page).toHaveURL(/\/dashboard$/u);
-}
-
 function missionsPanel(page: Page): Locator {
   return page.getByRole("region", { name: "Primeiros passos" });
 }
@@ -214,6 +131,13 @@ async function expectMissionsOf(page: Page, branch: "comercio" | "servicos" | "m
   for (const [index, title] of expected.entries()) {
     await expect(items.nth(index)).toContainText(title);
   }
+}
+
+/** Salva o cadastro novo: o formulário fecha e a ficha da pessoa abre com o nome dela (F2). */
+async function saveNewPerson(page: Page, dialog: Locator, name: string) {
+  await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("dialog", { name })).toBeVisible();
 }
 
 async function expectMissionDone(page: Page, title: string) {
@@ -260,6 +184,9 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
       await createPasswordAndLogin(page, link, email, password);
       await trace.resume();
 
+      // JUNCAO-W7: o login já traz a empresa (antes ficava "Empresa não identificada" até recarregar).
+      await expect(page.getByText("Empresa não identificada")).toHaveCount(0);
+
       if (journey.key === "comercio") {
         await lookUpCnpj(page, CNPJ_COMERCIO);
         const suggestion = page.getByRole("region", { name: "Sugestão para a sua empresa" });
@@ -276,8 +203,7 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Primeiro Cliente da Jornada");
         await dialog.getByRole("textbox", { name: "Telefone" }).fill("11987654321");
-        await dialog.getByRole("button", { name: "Cadastrar cliente" }).click();
-        await expect(dialog).toBeHidden();
+        await saveNewPerson(page, dialog, "Primeiro Cliente da Jornada");
 
         await page.goto("/dashboard");
         await expectMissionDone(page, MISSION_CATALOG.primeiro_cliente.title);
@@ -307,11 +233,12 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         // Cria o serviço pela própria missão.
         const mission = missionsPanel(page).getByRole("listitem").filter({ hasText: MISSION_CATALOG.primeiro_servico.title });
         await mission.getByRole("link", { name: MISSION_CATALOG.primeiro_servico.actionLabel }).click();
-        const dialog = page.getByRole("dialog");
+        const dialog = page.getByRole("dialog", { name: "Novo serviço" });
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Consultoria de implantação");
-        await dialog.getByRole("spinbutton", { name: /^Preço/u }).fill("350");
-        await dialog.getByRole("button", { name: /^(Cadastrar|Salvar)/u }).click();
+        await dialog.getByRole("textbox", { name: /^Código \(SKU\)/u }).fill("CONSULTORIA");
+        await dialog.getByRole("textbox", { name: /^Preço de venda/u }).fill("350,00");
+        await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
         await expect(dialog).toBeHidden();
 
         await page.goto("/dashboard");
@@ -334,16 +261,13 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         const first = missionSetFor("misto").find((id) => id === "primeiro_cliente" || id === "primeiro_produto")!;
         const mission = missionsPanel(page).getByRole("listitem").filter({ hasText: MISSION_CATALOG[first].title });
         await mission.getByRole("link", { name: MISSION_CATALOG[first].actionLabel }).click();
-        const dialog = page.getByRole("dialog");
+        // No misto a primeira missão de cadastro é a do cliente; se a ordem mudar, o teste avisa.
+        expect(first).toBe("primeiro_cliente");
+        const dialog = page.getByRole("dialog", { name: "Novo cliente" });
         await expect(dialog).toBeVisible();
-        await dialog.getByRole("textbox", { name: /^Nome/u }).fill(first === "primeiro_cliente" ? "Cliente da Lanchonete" : "Coxinha");
-        if (first === "primeiro_cliente") {
-          await dialog.getByRole("textbox", { name: "Telefone" }).fill("11912345678");
-        } else {
-          await dialog.getByRole("spinbutton", { name: /^Preço/u }).fill("8");
-        }
-        await dialog.getByRole("button", { name: /^(Cadastrar|Salvar)/u }).click();
-        await expect(dialog).toBeHidden();
+        await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Cliente da Lanchonete");
+        await dialog.getByRole("textbox", { name: "Telefone" }).fill("11912345678");
+        await saveNewPerson(page, dialog, "Cliente da Lanchonete");
 
         await page.goto("/dashboard");
         await expectMissionDone(page, MISSION_CATALOG[first].title);

@@ -1,3 +1,4 @@
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { postgresCompanyBlindCounts } from '../../inventory/counts/blind-counts.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../../inventory/ledger/index.js';
 import { inMemoryPurchaseBackend, postgresPurchaseBackend } from '../purchases.backend.js';
@@ -27,6 +28,8 @@ export interface ReceiptBackend<Tx = unknown> {
    * não aprova recebe tudo oculto (falha fechada, `purchaseBlindScope`).
    */
   blindCounts: PurchaseBlindCountsReader<Tx>;
+  /** FIX-F6-RISCO b: o fuso da empresa na mesma `tx` (o dia que decide se a CBS e o IBS são cobrados por fora). Sem ele, o padrão. */
+  businessTimeZone?(tx: Tx, scope: PurchaseScope): Promise<string>;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -39,6 +42,7 @@ export function postgresReceiptBackend(database: DatabaseService, ledger?: Stock
     catalog: new PostgresReceiptCatalogReader(),
     ledger: ledger ?? new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository()),
     blindCounts: (tx, scope) => postgresCompanyBlindCounts(tx, scope),
+    businessTimeZone: (tx, scope) => readCompanyTimeZone(tx, scope),
     transaction: (scope, work) => purchases.transaction(scope, work),
   };
 }

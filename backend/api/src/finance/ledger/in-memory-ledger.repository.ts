@@ -200,6 +200,9 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     }
   }
 
+  /** Memória: as transações já rodam em série; nada a travar. */
+  async lockDocuments(): Promise<void> {}
+
   async readInstallments(tx: unknown, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
     return this.lockInstallments(tx, scope, ids);
   }

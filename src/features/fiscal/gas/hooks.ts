@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useAccess } from "@/features/access/useAccess";
 import { useCatalogItem, useCatalogItems } from "@/features/catalog/hooks";
 
 import { useFiscalCompanyId } from "../hooks";
@@ -14,7 +15,8 @@ const GAS_PRODUCTS_PAGE = 100;
  * (det.imposto.orig, MOC NFGas 1.00g), que só o cadastro de produto tem.
  */
 function useGasProducts() {
-  return useCatalogItems({ type: "produto", active: true, pageSize: GAS_PRODUCTS_PAGE });
+  const { can } = useAccess();
+  return useCatalogItems({ type: "produto", active: true, pageSize: GAS_PRODUCTS_PAGE }, { enabled: can("products") });
 }
 
 export interface GasProductOption {

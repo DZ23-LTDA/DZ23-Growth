@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Settings2, Trash2 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
+import { timezoneOptionLabel } from "@/pages/settings/business-timezones";
 import {
   InboxApiClient,
   type InboxAuditConfig,
@@ -70,6 +73,7 @@ const empty: State = {
  * carregada nem oferecida.
  */
 export function InboxSettingsDialog() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canConfigure = can("settings", "edit"),
     canCreateTools = can("inbox", "create"),
@@ -248,7 +252,6 @@ export function InboxSettingsDialog() {
                         name,
                         routingMode: "least_loaded",
                         maxConcurrentPerAgent: capacity,
-                        timezone: "America/Sao_Paulo",
                       }),
                     )
                   }
@@ -427,7 +430,7 @@ export function InboxSettingsDialog() {
                 <ul className="mt-2 max-h-40 overflow-auto text-xs">
                   {data.audit.map((x) => (
                     <li key={x.id}>
-                      {new Date(x.createdAt).toLocaleString("pt-BR")} · {personLabel(x.actorId, { people, currentUserId })} · {auditActionLabel(x.action)}
+                      {formatInstant(x.createdAt, companyZone, "completo")} · {personLabel(x.actorId, { people, currentUserId })} · {auditActionLabel(x.action)}{zoneChange(x)}
                     </li>
                   ))}
                 </ul>
@@ -440,6 +443,12 @@ export function InboxSettingsDialog() {
       </DialogContent>
     </Dialog>
   );
+}
+/** Troca de fuso da fila (FIX-F6-FINAL): a trilha guarda o de antes e o de depois. */
+function zoneChange({ metadata }: InboxAuditConfig): string {
+  const before = metadata?.timezoneBefore;
+  const after = metadata?.timezoneAfter;
+  return typeof before === "string" && typeof after === "string" ? `: fuso de ${timezoneOptionLabel(before)} para ${timezoneOptionLabel(after)}` : "";
 }
 type Kind = "teams" | "members" | "holidays" | "labels" | "macros";
 function value<T>(result: PromiseSettledResult<T>, old: T) {

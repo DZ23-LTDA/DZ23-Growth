@@ -11,7 +11,7 @@ function item(partial: Partial<CatalogItem> = {}): CatalogItem {
   return {
     id: "i-1", type: "produto", format: "simples", name: "Pão francês", sku: "PAO", gtin: "7890000000001", unit: "UN",
     salePriceCents: 110, costPriceCents: 40, categoryId: "c-1", fiscal: { ncm: "19052090", cest: "1700100", origin: 0 }, variants: [], kit: null, active: true,
-    ownerId: "u-1", isDemo: false, createdAt: "", updatedAt: "", ...partial,
+    ownerId: "u-1", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...partial,
   };
 }
 

@@ -152,6 +152,7 @@ export class FinanceWithholdingService<Tx = unknown> implements FinanceWithholdi
 
     // 1. Confere TUDO antes de gravar: replay, conflito e o aberto de cada parcela.
     const installments = new Map((await this.deps.repository.lockInstallments(tx, scope, [...new Set(list.map((input) => input.installmentId))])).map((row) => [row.id, row]));
+    await this.deps.repository.lockDocuments(tx, scope, [...installments.values()].map((row) => row.documentId));
     const pending = new Map<string, number>();
     const fresh: boolean[] = [];
     for (const [index, input] of list.entries()) {

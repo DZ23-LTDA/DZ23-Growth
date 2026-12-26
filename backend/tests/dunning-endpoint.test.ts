@@ -18,7 +18,7 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
-type Body = { data: any; error: { code: string; message: string } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
+type Body = { data: any; error: { code: string; message: string; details?: unknown } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
 
 async function fixture() {
   const built = await buildDunningApp();
@@ -69,6 +69,10 @@ describe('F3-E7: rotas da régua de cobrança', () => {
     expect(updated.body.data.policy.steps.map((step: { offsetDays: number }) => step.offsetDays)).toEqual([-5, 0]);
     const trail = await auditStore.listByRecord(DUNNING_SCOPE, 'fin_dunning_policies', updated.body.data.policy.id);
     expect(trail.map((event) => event.action)).toEqual(['dunning.policy.update']);
+    // FIX-REV-E: quem abriu a tela antes não passa por cima; a resposta diz o que vale agora.
+    const stale = await call('dono', 'PUT', '/api/finance/dunning-policy', { active: false, version: read.body.data.policy.version });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'DUNNING_POLICY_CHANGED']);
+    expect(stale.body.error?.details).toMatchObject({ current: { version: updated.body.data.policy.version, active: true, stepCount: 2 } });
     expect((await call('dono', 'PUT', '/api/finance/dunning-policy', { quietEnd: '21:00' })).body.error?.code).toBe('DUNNING_POLICY_INVALID');
     expect((await call('dono', 'PUT', '/api/finance/dunning-policy', { quietStart: '19:00', quietEnd: '10:00' })).status).toBe(422);
     expect((await call('dono', 'PUT', '/api/finance/dunning-policy', { steps: [

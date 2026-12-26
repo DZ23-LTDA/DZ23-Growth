@@ -48,7 +48,8 @@ function renderList(props: Partial<Parameters<typeof ReconciliationList>[0]> = {
 describe("ReconciliationList (F3-I3)", () => {
   beforeEach(() => {
     setViewport(1280);
-    accessState.options = { allow: ["reconciliation"] };
+    // Lançamentos e categorias pedem o financeiro no servidor (403 sem ele); quem só tem a conciliação está em features/access/pedidos-sem-permissao.test.tsx.
+  accessState.options = { allow: ["reconciliation", "finance_receivables", "finance_payables", "finance_setup"] };
     state.lines = [];
     state.titles = [MARIA_TITLE];
     for (const fn of Object.values(mockedApi)) fn.mockReset();

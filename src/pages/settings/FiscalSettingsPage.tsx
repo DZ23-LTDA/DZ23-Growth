@@ -6,6 +6,8 @@ import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { AccessGate } from "@/features/access/AccessGate";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { fiscalErrorInfo } from "@/features/fiscal/api";
 import { useFiscalModels } from "@/features/fiscal/hooks";
@@ -20,7 +22,7 @@ import { OperationRulesSection } from "@/features/fiscal/settings/OperationRules
 import { ProviderSection } from "@/features/fiscal/settings/ProviderSection";
 import { RegimeSection } from "@/features/fiscal/settings/RegimeSection";
 import { SetupSteps } from "@/features/fiscal/settings/SetupSteps";
-import { FISCAL_SETTINGS_GROUPS, type FiscalSettingsGroup } from "@/features/fiscal/settings/settings-sections";
+import { FISCAL_SETTINGS_GROUPS, TRANSPORT_SETTINGS_SECTIONS, type FiscalSettingsGroup } from "@/features/fiscal/settings/settings-sections";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
 import type { SettingsEstablishment } from "@/features/fiscal/settings/api";
@@ -46,6 +48,8 @@ export function FiscalSettingsPage() {
 }
 
 function FiscalSettingsBody() {
+  const { can } = useAccess();
+  const canFiscal = can("fiscal");
   const establishments = useSettingsEstablishments();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -99,7 +103,8 @@ function FiscalSettingsBody() {
       <CompanyTaxRulesSection />
       {selected ? <AutomationSection key={`envio-${selected.id}`} establishment={selected} /> : null}
       {selected ? <AutoIssueSection key={`emissao-automatica-${selected.id}`} establishment={selected} headOffice={headOffice ? { id: headOffice.id, name: headOffice.name } : null} /> : null}
-      {selected ? FISCAL_SETTINGS_GROUPS.map((group) => <BranchGroup key={`${group.id}-${selected.id}`} group={group} establishment={selected} />) : null}
+      {selected && !canFiscal ? <BranchesWithoutFiscal establishment={selected} /> : null}
+      {selected && canFiscal ? FISCAL_SETTINGS_GROUPS.map((group) => <BranchGroup key={`${group.id}-${selected.id}`} group={group} establishment={selected} />) : null}
     </div>
   );
 }
@@ -125,19 +130,35 @@ function BranchGroup({ group, establishment }: { group: FiscalSettingsGroup; est
 }
 
 /**
+ * FIX-J2: o ramo, a frota, a NFCom e a NFGás pedem "Notas fiscais: ver". Quem só tem as configurações fiscais lê o motivo uma vez e
+ * continua com o RNTRC, que é das configurações.
+ */
+function BranchesWithoutFiscal({ establishment }: { establishment: SettingsEstablishment }) {
+  return (
+    <>
+      {TRANSPORT_SETTINGS_SECTIONS.filter((section) => section.id === "transportador").map((section) => <div key={section.id}>{section.render(establishment)}</div>)}
+      <RestrictedNote what="você não vê as notas fiscais, então a frota, os condutores e os cadastros da NFCom e da NFGás não aparecem" />
+    </>
+  );
+}
+
+/**
  * Menu enxuto por ramo (DEC-63): o CSC da NFC-e só aparece quando o ramo usa NFC-e (ou já há CSC gravado); nos outros ramos
  * fica um aviso com o botão para mostrar. Nada some: a pessoa sempre alcança.
  */
 function CscBranch({ establishment }: { establishment: SettingsEstablishment }) {
-  const models = useFiscalModels();
+  // FIX-J2: sem "Notas fiscais: ver" o ramo não é pedido; como na falha da consulta, o CSC aparece.
+  const { can } = useAccess();
+  const canFiscal = can("fiscal");
+  const models = useFiscalModels({ enabled: canFiscal });
   const certificate = useCertificateView(establishment.id);
   const [forced, setForced] = useState(false);
   const primary: readonly string[] = models.data?.primary ?? [];
   // Intencional: se a consulta do ramo falhar (`models.isError`), a seção do CSC aparece mesmo assim. Não sabemos o ramo, e é
   // melhor mostrar de mais do que esconder o CSC de quem precisa dele (nada some quando a consulta falha).
-  const usesNfce = models.isError || primary.includes("nfce");
+  const usesNfce = !canFiscal || models.isError || primary.includes("nfce");
   const configured = certificate.data?.nfceCsc != null;
-  if (models.isPending && !forced) return null;
+  if (canFiscal && models.isPending && !forced) return null;
   if (usesNfce || configured || forced) return <NfceCscSection establishment={establishment} />;
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">

@@ -248,7 +248,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   it('o preço mudou: nada é feito e volta a prévia nova, que confirma', async () => {
     const id = await quote(5_000);
     const view = await prepare(CONVERTER, toSale(id));
-    const edited = await call('ana', 'PATCH', `/api/sales/documents/${id}`, { items: [{ itemId: product, quantity: '1', unitPriceCents: 6_000 }] });
+    const { version } = (await call('ana', 'GET', `/api/sales/documents/${id}`)).json().data;
+    const edited = await call('ana', 'PATCH', `/api/sales/documents/${id}`, { version, items: [{ itemId: product, quantity: '1', unitPriceCents: 6_000 }] });
     expect(edited.statusCode, edited.body).toBe(200);
     const answer = await confirm(view);
     expect(answer).toMatchObject({ situacao: 'mudou', novoPedido: { situacao: 'aguardando', valorCents: 6_000 } });

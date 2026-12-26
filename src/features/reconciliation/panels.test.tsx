@@ -39,7 +39,8 @@ const posts = (path: string) => mockedApi.post.mock.calls.filter(([url]) => url 
 
 beforeEach(() => {
   setViewport(1280);
-  accessState.options = { allow: ["reconciliation"] };
+  // Lançamentos e categorias pedem o financeiro no servidor (403 sem ele); quem só tem a conciliação está em features/access/pedidos-sem-permissao.test.tsx.
+  accessState.options = { allow: ["reconciliation", "finance_receivables", "finance_payables", "finance_setup"] };
   for (const fn of Object.values(mockedApi)) fn.mockReset();
   toast.success.mockReset();
 });

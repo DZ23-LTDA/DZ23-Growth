@@ -34,24 +34,24 @@ function shownBlocks(blocks: OperationalSummaryData["blocks"]): ShownBlock[] {
     if (key in blocks) out.push({ key, title, cards: value ? build(value) : null });
   };
   add("financeiro", "Financeiro", blocks.financeiro, (b) => [
-    { label: "Recebido", metricKey: "operacional_recebido", text: money(b.receivedCents) },
-    { label: "A receber em aberto", metricKey: "operacional_contas_a_receber_em_aberto", text: money(b.openCents) },
-    { label: "Vencido", metricKey: "operacional_contas_a_receber_vencidas", text: money(b.overdueCents) },
+    { label: "Recebido no período", metricKey: "operacional_recebido", text: money(b.receivedCents) },
+    { label: "Contas a receber em aberto", metricKey: "operacional_contas_a_receber_em_aberto", text: money(b.openCents) },
+    { label: "Contas a receber vencidas", metricKey: "operacional_contas_a_receber_vencidas", text: money(b.overdueCents) },
     { label: "Faturas no período", metricKey: "operacional_faturas_periodo", text: formatInteger(b.periodTitlesCount) },
   ]);
   add("crm", "Funil de vendas", blocks.crm, (b) => [
     { label: "Oportunidades abertas", metricKey: "operacional_oportunidades_abertas", text: formatInteger(b.openCount) },
     { label: "Valor do funil aberto", metricKey: "operacional_funil_aberto", text: money(b.openValueCents) },
-    { label: "Ganhas", metricKey: "operacional_oportunidades_ganhas", text: formatInteger(b.wonCount) },
-    { label: "Perdidas", metricKey: "operacional_oportunidades_perdidas", text: formatInteger(b.lostCount) },
-    { label: "Conversão", metricKey: "operacional_conversao_crm_bp", text: formatBp(b.conversionBp) },
+    { label: "Oportunidades ganhas no período", metricKey: "operacional_oportunidades_ganhas", text: formatInteger(b.wonCount) },
+    { label: "Oportunidades perdidas no período", metricKey: "operacional_oportunidades_perdidas", text: formatInteger(b.lostCount) },
+    { label: "Conversão do funil no período", metricKey: "operacional_conversao_crm_bp", text: formatBp(b.conversionBp) },
   ]);
   add("caixa", "Caixa (PDV)", blocks.caixa, (b) => [
-    { label: "Vendas do caixa", metricKey: "operacional_caixa_vendas", text: money(b.salesCents) },
-    { label: "Vendas do caixa (quantidade)", metricKey: "operacional_caixa_vendas_quantidade", text: formatInteger(b.salesCount) },
+    { label: "Vendas do caixa no período", metricKey: "operacional_caixa_vendas", text: money(b.salesCents) },
+    { label: "Quantidade de vendas do caixa no período", metricKey: "operacional_caixa_vendas_quantidade", text: formatInteger(b.salesCount) },
   ]);
   add("clientes", "Clientes", blocks.clientes, (b) => [
-    { label: "Clientes", metricKey: "operacional_clientes_cadastrados", text: formatInteger(b.totalCount) },
+    { label: "Clientes cadastrados", metricKey: "operacional_clientes_cadastrados", text: formatInteger(b.totalCount) },
     { label: "Clientes novos no período", metricKey: "operacional_clientes_novos", text: formatInteger(b.newCount) },
   ]);
   add("tarefas", "Tarefas", blocks.tarefas, (b) => [
@@ -59,18 +59,18 @@ function shownBlocks(blocks: OperationalSummaryData["blocks"]): ShownBlock[] {
     { label: "Tarefas abertas", metricKey: "operacional_tarefas_abertas", text: formatInteger(b.openCount) },
     { label: "Tarefas concluídas", metricKey: "operacional_tarefas_concluidas", text: formatInteger(b.doneCount) },
     { label: "Tarefas atrasadas", metricKey: "operacional_tarefas_atrasadas", text: formatInteger(b.overdueCount) },
-    { label: "Alta prioridade", metricKey: "operacional_tarefas_alta_prioridade", text: formatInteger(b.highPriorityCount) },
+    { label: "Tarefas de alta prioridade", metricKey: "operacional_tarefas_alta_prioridade", text: formatInteger(b.highPriorityCount) },
   ]);
   add("produtos", "Produtos e serviços", blocks.produtos, (b) => [
     { label: "Itens no catálogo", metricKey: "operacional_catalogo_itens", text: formatInteger(b.totalCount) },
-    { label: "Produtos e serviços ativos", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
-    { label: "Produtos", metricKey: "operacional_catalogo_produtos", text: formatInteger(b.productsCount) },
-    { label: "Serviços", metricKey: "operacional_catalogo_servicos", text: formatInteger(b.servicesCount) },
+    { label: "Itens ativos (produtos, serviços e kits)", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
+    { label: "Produtos no catálogo", metricKey: "operacional_catalogo_produtos", text: formatInteger(b.productsCount) },
+    { label: "Serviços no catálogo", metricKey: "operacional_catalogo_servicos", text: formatInteger(b.servicesCount) },
   ]);
   add("conversas", "Atendimentos", blocks.conversas, (b) => [
     { label: "Total de atendimentos", metricKey: "operacional_conversas_total", text: formatInteger(b.totalCount) },
     { label: "Atendimentos pendentes", metricKey: "operacional_conversas_pendentes", text: formatInteger(b.pendingCount) },
-    { label: "SLA estourado", metricKey: "operacional_conversas_atrasadas", text: formatInteger(b.overdueCount) },
+    { label: "Atendimentos com SLA estourado", metricKey: "operacional_conversas_atrasadas", text: formatInteger(b.overdueCount) },
     { label: "Atendimentos resolvidos", metricKey: "operacional_conversas_resolvidas", text: formatInteger(b.resolvedCount) },
   ]);
   return out;

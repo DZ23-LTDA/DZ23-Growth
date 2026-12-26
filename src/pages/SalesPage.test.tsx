@@ -181,7 +181,7 @@ describe("SalesPage (F2-G5)", () => {
   it("?contrato=<id> abre a aba Contratos e o contrato; reajuste proposto mostra 'Recusar reajuste'", async () => {
     start({
       contracts: [makeContract()],
-      adjustments: { "contrato-1": [{ id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", index: "ipca", accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto" }] },
+      adjustments: { "contrato-1": [{ id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", index: "ipca", accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto", version: "2026-12-26T15:00:00.000001Z" }] },
       preview: [{ dueDate: "2027-01-10", competence: "2027-01", amountCents: 26208, projected: true }],
     });
     const user = userEvent.setup();

@@ -204,6 +204,17 @@ describe("MissionsPanel (F1-F2)", () => {
     expect(screen.getByRole("button", { name: /dispensadas \(1\)/i })).toBeInTheDocument();
   });
 
+  it("J2-D14: quem não pode nenhuma missão não vê nada no Início e, em Configurações, lê o motivo (nunca \"0 de 0\" nem \"Tudo pronto\")", async () => {
+    getMock.mockResolvedValue({ data: { missions: [], done: 0, total: 0 } });
+    const inicio = renderPanel();
+    await waitFor(() => expect(getMock).toHaveBeenCalled());
+    await waitFor(() => expect(inicio.container).toBeEmptyDOMElement());
+    inicio.unmount();
+    renderPanel({ showWhenComplete: true });
+    expect(await screen.findByText(/O seu perfil não tem nenhum para fazer/u)).toBeInTheDocument();
+    expect(screen.queryByText(/0 de 0|Tudo pronto/u)).not.toBeInTheDocument();
+  });
+
   it("erro ao carregar não trava nada: mensagem curta com \"Tentar de novo\"", async () => {
     getMock.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: response() });
     renderPanel();

@@ -3,6 +3,7 @@
  * "R$ 1.234,56" na hora de mostrar; quantidade vem em milésimos. O que a pessoa digita vira centavos e milésimos aqui, por
  * texto (sem ponto flutuante); a tela nunca soma, multiplica nem divide valor.
  */
+import { formatInstant, localInputToIso, type InstantZone } from "@/lib/instante";
 import { formatBRL } from "../../../backend/shared/src/money";
 import { formatQuantityBR, parseQuantity } from "../../../backend/shared/src/quantity";
 
@@ -40,15 +41,8 @@ export function centsToField(cents: number): string {
   return formatBRL(cents).replace("R$ ", "");
 }
 
-const DATE_TIME = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-
-/** Instante ISO → "15/12/2026 12:00" no horário de Brasília. */
-export function dateTimeBr(iso: string | null): string {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return DATE_TIME.format(date).replace(",", "");
-}
+/** Instante ISO → "15/12/2026 12:00" no fuso da empresa. */
+export const dateTimeBr = (iso: string | null, zone: InstantZone): string => formatInstant(iso, zone, "data-hora", iso || "—");
 
 /** Tamanho de arquivo para a pessoa: "2 KiB", "9,5 MiB". */
 export function sizeText(bytes: number): string {
@@ -57,9 +51,5 @@ export function sizeText(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** `datetime-local` ("2026-12-15T09:00") → instante ISO com fuso (o do aparelho). `null` se vazio ou inválido. */
-export function localToIso(value: string): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
+/** `datetime-local` ("2026-12-15T09:00") → instante ISO: a hora digitada é a da EMPRESA. `null` se vazio, inválido ou sem fuso lido. */
+export const localToIso = localInputToIso;

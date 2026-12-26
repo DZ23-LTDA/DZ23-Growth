@@ -1,5 +1,6 @@
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 
 import type { PosTerminal, Shift, ShiftSummary } from "./api";
@@ -26,13 +27,14 @@ const ONLINE_ONLY = "Exige internet.";
  * suprimento exigem internet (O7 mantido).
  */
 export function ShiftBar({ terminal, shift, offline, canCreate, canEdit, busy, onStartClosing, onCancelClosing, onCountAndClose, onMovement }: ShiftBarProps) {
+  const companyZone = useCompanyZone();
   const closing = shift.status === "fechando";
   return (
     <section aria-label="Turno do caixa" className="space-y-3 rounded-lg border p-3">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
         <p className="text-base font-semibold">{terminal.name}</p>
         <p>{`Operador: ${shift.operator}`}</p>
-        <p>{`Aberto desde ${formatDateTimeBR(shift.openedAt)}`}</p>
+        <p>{`Aberto desde ${formatDateTimeBR(shift.openedAt, companyZone)}`}</p>
         <p>{`Situação: ${SHIFT_STATUS_LABEL[shift.status]}`}</p>
         <p>{`Dinheiro inicial: ${formatCents(shift.initialAmountCents)}`}</p>
       </div>

@@ -243,9 +243,12 @@ describe('F3-B8: cadastro, idempotência e situação', () => {
     const { recurrence } = await f.service.create(f.context(), rent({ dayOfMonth: 5, startDate: '2027-01-01', end: { mode: 'n_vezes', count: 5 } }));
     f.setNow('2027-01-15');
     await f.generate();
-    const updated = await f.service.update(f.context(), recurrence.id, {
-      template: { allocations: [{ categoryId: defaultCategoryId(SCOPE, 'aluguel'), amountCents: 260_000 }] },
-    });
+    const template = { allocations: [{ categoryId: defaultCategoryId(SCOPE, 'aluguel'), amountCents: 260_000 }] };
+    // FIX-REV-E: sem versão → 400; com a de antes da geração → 409 (foi o robô); com a de agora, grava.
+    await expect(f.service.update(f.context(), recurrence.id, { template })).rejects.toMatchObject({ statusCode: 400, code: 'RECURRENCE_VERSION_REQUIRED' });
+    await expect(f.service.update(f.context(), recurrence.id, { template, version: recurrence.version })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRENCE_CHANGED', details: { changedBy: 'geracao_automatica' } });
+    const { version } = (await f.service.list(f.context(), {})).items[0]!;
+    const updated = await f.service.update(f.context(), recurrence.id, { template, version });
     expect(updated.totalCents).toBe(260_000);
     f.setNow('2027-02-03');
     await f.generate();

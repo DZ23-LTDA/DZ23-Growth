@@ -1,5 +1,6 @@
 import { Eye } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -32,6 +33,7 @@ function feeNote(charge: ChargeListItem): string | null {
  * detalhe. Situação em texto, nunca só em cor; "Encerrada" e "Aguardando confirmação do banco" não são erro.
  */
 export function ChargesList({ items, label, onOpen }: ChargesListProps) {
+  const companyZone = useCompanyZone();
   const wide = useWideLayout();
 
   if (!wide) {
@@ -52,7 +54,7 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                 <span>{KIND_LABEL[charge.kind]}</span>
                 <span aria-hidden="true">·</span>
-                <span>vence {dayBr(charge.dueDate)}</span>
+                <span>vence {dayBr(charge.dueDate, companyZone)}</span>
               </span>
               <span className="block"><StatusBadge status={charge.status} /></span>
               {feeNote(charge) ? <span className="block text-xs text-muted-foreground">{feeNote(charge)}</span> : null}
@@ -84,7 +86,7 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
               <span className="block truncate text-xs text-muted-foreground">{charge.description}</span>
             </TableCell>
             <TableCell>{KIND_LABEL[charge.kind]}</TableCell>
-            <TableCell>{dayBr(charge.dueDate)}</TableCell>
+            <TableCell>{dayBr(charge.dueDate, companyZone)}</TableCell>
             <TableCell className="text-right font-medium">
               {brl(charge.amountCents)}
               {feeNote(charge) ? <span className="block text-xs font-normal text-muted-foreground">{feeNote(charge)}</span> : null}

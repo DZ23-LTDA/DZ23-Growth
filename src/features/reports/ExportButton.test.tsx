@@ -32,7 +32,7 @@ import { ExportButton } from "./ExportButton";
 const QUERY: ReportQuery = { preset: "mes_atual", from: "", to: "", comparison: "nenhuma", page: 1, pageSize: 50, filters: { canal: "todos", agruparPor: "canal" } };
 const PERIOD = { from: "2026-12-01", to: "2026-12-21" };
 
-function mount(props: Partial<React.ComponentProps<typeof ExportButton>> = {}) {
+function mount(props: { query?: ReportQuery; period?: typeof PERIOD | null; disabled?: boolean } = {}) {
   return renderReports(<ExportButton reportKey="vendas" query={QUERY} period={PERIOD} {...props} />);
 }
 

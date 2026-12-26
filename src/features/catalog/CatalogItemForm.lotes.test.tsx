@@ -33,7 +33,7 @@ vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 const SAVED: CatalogItem = {
   id: "22222222-2222-4222-8222-222222222222", type: "produto", format: "simples", name: "Iogurte natural", sku: "IOG-1", unit: "UN",
-  salePriceCents: 590, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "",
+  salePriceCents: 590, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1",
 };
 
 beforeEach(() => {

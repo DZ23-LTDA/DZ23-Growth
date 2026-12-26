@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { sumCents } from '../../../../shared/src/money.js';
 import { PostgresDashboardSettled } from '../../dashboard/dashboard-finance.source.js';
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
-import { periodTitlesFromWhere } from './period-titles.sql.js';
+import { ledgerAccountsCondition, periodTitlesCountFromWhere, seesEveryTitle, titleViewsCondition } from './period-titles.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -51,6 +51,15 @@ export interface OperationalTaskRecord {
 /** Blocos cujo número depende do período (só eles têm uma primeira data para "todo o período"). */
 export type OperationalPeriodSource = 'clientes' | 'crm' | 'financeiro' | 'caixa';
 
+/** O recorte de quem vê, o mesmo dos números de cada bloco (FIX-F6-W6): sem ele a data mais antiga dos OUTROS apareceria no período. */
+export interface OperationalFirstDateReach {
+  /** "Só os seus" (`null` = todos). */
+  customersOwnerId: string | null;
+  opportunitiesOwnerId: string | null;
+  posOwnerId: string | null;
+  titles: TitleViews;
+}
+
 export interface OperationalSummaryReader {
   /** Clientes (papel `customer`): total na data e novos no período. `ownerId` = "só os seus" (null = todos). */
   customers(tx: DatabaseTransaction, scope: OperationalReadScope, ownerId: string | null): Promise<{ totalCount: number; newCount: number }>;
@@ -64,8 +73,8 @@ export interface OperationalSummaryReader {
   conversations(tx: DatabaseTransaction, scope: OperationalReadScope, assigneeId: string | null, now: string): Promise<{ totalCount: number; pendingCount: number; overdueCount: number; resolvedCount: number }>;
   /** "Faturas" do período: parcelas a receber e a pagar que a pessoa vê (regra em `period-titles.sql.ts`). */
   periodTitlesCount(tx: DatabaseTransaction, scope: OperationalReadScope, views: TitleViews): Promise<number>;
-  /** Dia (fuso da empresa) do primeiro registro das fontes pedidas; `null` = nenhum. */
-  firstActivityDate(tx: DatabaseTransaction, scope: Omit<OperationalReadScope, 'period'>, sources: readonly OperationalPeriodSource[]): Promise<BusinessDate | null>;
+  /** Dia (fuso da empresa) do primeiro registro das fontes pedidas que ESTA pessoa vê (`reach`); `null` = nenhum. */
+  firstActivityDate(tx: DatabaseTransaction, scope: Omit<OperationalReadScope, 'period'>, sources: readonly OperationalPeriodSource[], reach: OperationalFirstDateReach): Promise<BusinessDate | null>;
   /** Aperta o tempo-limite das próximas consultas desta transação. */
   limitTime(tx: DatabaseTransaction, milliseconds: number): Promise<void>;
   /** Contas a receber pelo razão, com a visibilidade de quem vê (a regra do Início). */
@@ -195,21 +204,31 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
   },
 
   async periodTitlesCount(tx, scope, views) {
-    return safeInt(firstRow(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS faturas ${periodTitlesFromWhere(scope, views)}`)).faturas);
+    return safeInt(firstRow(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS faturas ${periodTitlesCountFromWhere(scope, views)}`)).faturas);
   },
 
-  async firstActivityDate(tx, scope, sources) {
+  async firstActivityDate(tx, scope, sources, reach) {
     const mine = (alias: SQL): SQL => sql`${alias}.tenant_id = ${scope.tenantId} AND ${alias}.company_id = ${scope.companyId}`;
     const localDay = (instant: SQL): SQL => sql`(${instant} AT TIME ZONE ${scope.timeZone})::date`;
     const first: Readonly<Record<OperationalPeriodSource, SQL>> = {
       clientes: sql`SELECT ${localDay(sql`pg_catalog.min(p.created_at)`)} AS dia FROM public.parties AS p
-        WHERE ${mine(sql`p`)} AND p.deleted_at IS NULL AND p.is_demo = false AND 'customer' = ANY (p.roles)`,
+        WHERE ${mine(sql`p`)} AND p.deleted_at IS NULL AND p.is_demo = false AND 'customer' = ANY (p.roles) AND ${ownerCondition(sql`p.owner_id`, reach.customersOwnerId)}`,
       crm: sql`SELECT ${localDay(sql`pg_catalog.min(LEAST(o.won_at, o.lost_at))`)} AS dia FROM public.crm_opportunities AS o
-        WHERE ${mine(sql`o`)} AND o.deleted_at IS NULL AND o.is_demo = false`,
-      financeiro: sql`SELECT LEAST((SELECT pg_catalog.min(e.entry_date) FROM public.fin_ledger_entries AS e WHERE ${mine(sql`e`)} AND e.basis = 'caixa'),
-        (SELECT ${localDay(sql`pg_catalog.min(d.created_at)`)} FROM public.fin_documents AS d WHERE ${mine(sql`d`)})) AS dia`,
-      caixa: sql`SELECT ${localDay(sql`pg_catalog.min(s.created_at)`)} AS dia FROM public.pos_sales AS s
-        WHERE ${mine(sql`s`)} AND s.deleted_at IS NULL AND ${unitCondition(sql`s.business_unit_id`, scope.businessUnitIds)}`,
+        WHERE ${mine(sql`o`)} AND o.deleted_at IS NULL AND o.is_demo = false AND ${ownerCondition(sql`o.owner_id`, reach.opportunitiesOwnerId)}`,
+      financeiro: seesEveryTitle(reach.titles)
+        ? sql`SELECT LEAST((SELECT pg_catalog.min(e.entry_date) FROM public.fin_ledger_entries AS e WHERE ${mine(sql`e`)} AND e.basis = 'caixa'),
+            (SELECT ${localDay(sql`pg_catalog.min(d.created_at)`)} FROM public.fin_documents AS d WHERE ${mine(sql`d`)})) AS dia`
+        : sql`SELECT LEAST((SELECT pg_catalog.min(e.entry_date) FROM public.fin_ledger_entries AS e
+              JOIN public.fin_documents AS d ON d.tenant_id = e.tenant_id AND d.company_id = e.company_id AND d.id = e.document_id
+              JOIN public.fin_installments AS i ON i.tenant_id = e.tenant_id AND i.company_id = e.company_id AND i.id = e.installment_id
+             WHERE ${mine(sql`e`)} AND e.basis = 'caixa' AND ${titleViewsCondition(reach.titles)} AND ${ledgerAccountsCondition(reach.titles)}),
+            (SELECT ${localDay(sql`pg_catalog.min(d.created_at)`)} FROM public.fin_documents AS d
+              JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
+             WHERE ${mine(sql`d`)} AND ${titleViewsCondition(reach.titles)})) AS dia`,
+      caixa: sql`SELECT pg_catalog.min(s.business_date) AS dia FROM public.pos_sales AS s
+        LEFT JOIN public.pos_cash_registers AS r ON r.id = s.register_id AND r.tenant_id = s.tenant_id AND r.company_id = s.company_id
+        WHERE ${mine(sql`s`)} AND s.deleted_at IS NULL AND s.status <> 'cancelada' AND ${unitCondition(sql`s.business_unit_id`, scope.businessUnitIds)}
+          AND ${ownerCondition(sql`r.created_by`, reach.posOwnerId)}`,
     };
     if (sources.length === 0) return null;
     const row = firstRow(await tx.execute(sql`SELECT pg_catalog.to_char(pg_catalog.min(f.dia), 'YYYY-MM-DD') AS dia
@@ -222,9 +241,9 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
   },
   async receivables(tx, scope, view) {
     const finance = { tenantId: scope.tenantId, companyId: scope.companyId };
-    const days = await new PostgresDashboardSettled().settledByDay(tx, finance, 'receber', view, { from: scope.period.from, to: scope.period.to });
-    const titles = await new DrizzleFinanceLedgerRepository().listTitles(tx, finance, { direction: 'receber', today: scope.today, page: 1, pageSize: 1 }, view);
-    return { receivedCents: sumCents(days.map((day) => day.cents)), openCents: titles.sums.openCents, overdueCents: titles.sums.overdueCents };
+    const days = await new PostgresDashboardSettled().cashByDay(tx, finance, 'receber', view, { from: scope.period.from, to: scope.period.to });
+    const sums = await new DrizzleFinanceLedgerRepository().openSums(tx, finance, { direction: 'receber', today: scope.today }, view);
+    return { receivedCents: sumCents(days.map((day) => day.cents)), ...sums };
   },
 
   async posSales(tx, scope, ownerId) {
@@ -233,7 +252,7 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
         FROM public.pos_sales AS s
         LEFT JOIN public.pos_cash_registers AS r ON r.id = s.register_id AND r.tenant_id = s.tenant_id AND r.company_id = s.company_id
        WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.deleted_at IS NULL AND s.status <> 'cancelada'
-         AND ${unitCondition(sql`s.business_unit_id`, scope.businessUnitIds)} AND ${inPeriod(sql`s.created_at`, scope)}
+         AND ${unitCondition(sql`s.business_unit_id`, scope.businessUnitIds)} AND s.business_date BETWEEN ${scope.period.from}::date AND ${scope.period.to}::date
          AND ${ownerCondition(sql`r.created_by`, ownerId)}`));
     return { totalCents: safeInt(row.total_cents), count: safeInt(row.vendas) };
   },

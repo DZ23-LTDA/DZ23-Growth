@@ -20,7 +20,7 @@ import { DashboardPage } from "./DashboardPage";
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/features/access/useAccess", async (importOriginal) => {
   const { fakeAccess } = await import("@/test/access");
-  return { ...(await importOriginal<typeof import("@/features/access/useAccess")>()), useAccess: () => fakeAccess({ allow: ["fiscal_received", "pos"] as never }) };
+  return { ...(await importOriginal<typeof import("@/features/access/useAccess")>()), useAccess: () => fakeAccess({ allow: ["fiscal_received", "pos"] }) };
 });
 const state = vi.hoisted(() => ({ settings: null as unknown, painel: [] as Array<Record<string, unknown>> }));
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { name: "Ana SINTETICO", permissions: [] } }) }));

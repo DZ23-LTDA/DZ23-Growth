@@ -5,12 +5,13 @@
  * A tela só adianta o que dá para conferir sem servidor (campo vazio, formato, kit contendo ele
  * mesmo). A regra final é do servidor (F2-B2/B4), que devolve erros campo a campo.
  */
-import { fromCents, parseBrazilianNumber, toCents } from "@/lib/money";
+import type { ChangedRow } from "@/components/ds/ChangedMeanwhile";
+import { formatBRL, fromCents, parseBrazilianNumber, toCents } from "@/lib/money";
 
 import { formatFiscalCode, normalizeFiscalCode } from "../../../backend/shared/src/fiscal-codes";
 import { multiplyQuantity } from "../../../backend/shared/src/money";
 
-import type { CatalogFormat, CatalogIssue, CatalogItem, CatalogItemBody, CatalogItemType, KitPricing } from "./api";
+import type { CatalogFormat, CatalogIssue, CatalogItem, CatalogItemBody, CatalogItemPatch, CatalogItemType, KitPricing } from "./api";
 
 /** Unidades comerciais aceitas pelo catálogo (mesma lista do servidor, F2-B2). */
 export const COMMERCIAL_UNITS = [
@@ -60,6 +61,8 @@ export interface VariantRow {
   gtin: string;
   /** Preço próprio da variação (vazio = usa o preço do item). */
   price: string;
+  /** Custo gravado da variação: a tela não edita, só devolve como veio (sem ele, salvar a grade apagaria o custo). */
+  costPriceCents?: number;
   active: boolean;
 }
 
@@ -355,6 +358,7 @@ export function toCatalogPayload(values: CatalogFormValues): CatalogItemBody {
           sku: variant.sku.trim(),
           ...(variantGtin ? { gtin: variantGtin } : {}),
           ...(typeof variantPrice === "number" ? { salePriceCents: variantPrice } : {}),
+          ...(variant.costPriceCents !== undefined ? { costPriceCents: variant.costPriceCents } : {}),
           active: variant.active,
         };
       })
@@ -407,6 +411,7 @@ export function formFromItem(item: CatalogItem): CatalogFormValues {
       sku: variant.sku,
       gtin: variant.gtin ?? "",
       price: centsToInput(variant.salePriceCents),
+      ...(variant.costPriceCents !== undefined ? { costPriceCents: variant.costPriceCents } : {}),
       active: variant.active,
     })),
     kitPricing: item.kit?.pricing ?? "soma",
@@ -422,6 +427,62 @@ export function formFromItem(item: CatalogItem): CatalogFormValues {
     tracksLots: item.tracksLots === true,
     tracksExpiry: item.tracksExpiry === true,
   };
+}
+
+/** Campos que o servidor confere juntos: mudou um, vão os dois. */
+const LINKED_FIELDS = [["format", "variants"], ["tracksLots", "tracksExpiry"]] as const;
+
+function toCatalogPatch(values: CatalogFormValues): CatalogItemPatch {
+  const { type: _type, ...body } = toCatalogPayload(values);
+  // Campo apagado vai vazio (o servidor limpa). Custo apagado não vai: a API não limpa custo.
+  return { ...body, gtin: values.gtin.trim(), description: values.description.trim(), categoryId: values.categoryId };
+}
+
+/**
+ * FIX-REV-E: só o que a pessoa mudou desde que abriu o item. Preço que ela não mexeu não vai: salvar a descrição não desfaz um reajuste em
+ * massa. Nada mudou → vai só o nome, igual.
+ */
+export function changedCatalogPatch(values: CatalogFormValues, opened: CatalogFormValues): CatalogItemPatch {
+  const typed = toCatalogPatch(values);
+  const before = toCatalogPatch(opened);
+  const keys = (Object.keys(typed) as Array<keyof CatalogItemPatch>).filter((key) => JSON.stringify(typed[key]) !== JSON.stringify(before[key]));
+  const sent = new Set<keyof CatalogItemPatch>(keys.length > 0 ? keys : ["name"]);
+  for (const pair of LINKED_FIELDS) if (pair.some((key) => sent.has(key))) pair.forEach((key) => sent.add(key));
+  return Object.fromEntries(Object.entries(typed).filter(([key]) => sent.has(key as keyof CatalogItemPatch))) as CatalogItemPatch;
+}
+
+/** O que vai mudar no item de AGORA se a pessoa salvar o que digitou (só os campos que ela mexeu). */
+export function catalogDifferences(current: CatalogItem, values: CatalogFormValues, patch: CatalogItemPatch, categoryName: (id: string) => string): ChangedRow[] {
+  const rows: ChangedRow[] = [];
+  const now = formFromItem(current);
+  const add = (key: keyof CatalogItemPatch, label: string, read: (form: CatalogFormValues) => string) => {
+    if (!(key in patch)) return;
+    const [before, typed] = [read(now), read(values)];
+    if (before !== typed) rows.push({ label, now: before, typed });
+  };
+  const text = (value: string) => value.trim() || "em branco";
+  const money = (value: string) => {
+    const cents = moneyInputToCents(value);
+    return typeof cents === "number" ? formatBRL(fromCents(cents)) : "em branco";
+  };
+  const yesNo = (value: boolean) => (value ? "sim" : "não");
+  add("name", "Nome", (form) => text(form.name));
+  add("sku", "Código (SKU)", (form) => text(form.sku));
+  add("salePriceCents", "Preço de venda", (form) => (form.type === "kit" && form.kitPricing === "soma" ? formatBRL(fromCents(kitTotalCents(form.kitComponents))) : money(form.price)));
+  add("costPriceCents", "Custo", (form) => money(form.cost));
+  add("unit", "Unidade", (form) => form.unit);
+  add("categoryId", "Categoria", (form) => (form.categoryId ? categoryName(form.categoryId) : "sem categoria"));
+  add("gtin", "Código de barras", (form) => text(form.gtin));
+  add("description", "Descrição", (form) => text(form.description));
+  add("active", "Ativo", (form) => yesNo(form.active));
+  add("tracksLots", "Controla lote", (form) => yesNo(form.tracksLots));
+  add("tracksExpiry", "Controla validade", (form) => yesNo(form.tracksExpiry));
+  add("variants", "Variações", (form) => form.variants
+    .map((row) => `${Object.values(row.attributes).join(" / ")} (${row.sku.trim()}): ${row.price.trim() ? money(row.price) : "preço do item"}${row.active ? "" : ", inativa"}`).join("; ") || "nenhuma");
+  const kitNames = new Map(values.kitComponents.map((row) => [row.componentItemId, row.componentName]));
+  add("kit", "Itens do kit", (form) => form.kitComponents.map((row) => `${row.quantity} × ${kitNames.get(row.componentItemId) || row.componentName || "outro item"} a ${money(row.unitPrice)}`).join("; ") || "nenhum");
+  add("fiscal", "Dados fiscais", (form) => [form.ncm, form.cest, form.origin && `origem ${form.origin}`, form.serviceCodeLc116, form.nbs, form.cTribNac, form.cClassTrib].filter(Boolean).join(", ") || "em branco");
+  return rows;
 }
 
 /** Erros de regra do servidor (só `error`, não avisos) por campo; sem campo vira `form`. */

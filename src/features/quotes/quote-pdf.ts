@@ -267,8 +267,8 @@ export async function buildQuotePdf(doc: QuotePdfDocument, company: QuotePdfComp
     text(line, MARGIN, { font: bold, size: 11 });
     y -= 15;
   }
-  text(`Emissão: ${formatDate(doc.issueDate)}`, MARGIN, { size: 10, color: MUTED });
-  if (doc.validUntil) text(`Válido até: ${formatDate(doc.validUntil)}`, MARGIN + 170, { size: 10, font: bold });
+  text(`Emissão: ${formatDate(doc.issueDate, null)}`, MARGIN, { size: 10, color: MUTED });
+  if (doc.validUntil) text(`Válido até: ${formatDate(doc.validUntil, null)}`, MARGIN + 170, { size: 10, font: bold });
   y -= 26;
 
   /* Itens */
@@ -338,7 +338,7 @@ export async function buildQuotePdf(doc: QuotePdfDocument, company: QuotePdfComp
     for (const installment of doc.installments) {
       ensure(16);
       text(installmentLabel(installment.number, doc.installments.length), MARGIN, { size: 10 });
-      text(formatDate(installment.dueDate), MARGIN + 110, { size: 10 });
+      text(formatDate(installment.dueDate, null), MARGIN + 110, { size: 10 });
       text(paymentMethodLabel(installment.method), MARGIN + 200, { size: 10, color: MUTED });
       text(formatMoney(installment.amountCents), MARGIN, { size: 10, align: "right", width: CONTENT_WIDTH, font: bold });
       y -= 15;

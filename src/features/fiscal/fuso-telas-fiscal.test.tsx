@@ -52,7 +52,7 @@ function tenantOf(id: string): TenantContextValue {
 /** Empresa com o fuso já lido (o mesmo cache que `useCompanyTimezone` usa) ou, com `null`, com o fuso ainda sem resposta. */
 function renderIn(ui: React.ReactElement, companyZone: string | null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  if (companyZone !== null) client.setQueryData(financeSettingsKeys.timezone(COMPANY), companyZone);
+  if (companyZone !== null) client.setQueryData(financeSettingsKeys.timezone(COMPANY), { businessTimezone: companyZone });
   return render(
     <QueryClientProvider client={client}>
       <TenantContext.Provider value={tenantOf(COMPANY)}>

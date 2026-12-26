@@ -567,6 +567,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   /** Transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, auditoria junto. */
   transaction<T>(scope: SubjectScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** FUSO-3: fuso da empresa (ano do protocolo e reservas de data da guarda). Sem ela (memória), o padrão do produto. */
+  businessTimeZone?(tx: Tx, scope: SubjectScope): Promise<string>;
   /** Próximo número do protocolo do ano na empresa (trava a numeração até o fim da transação). */
   nextProtocolNumber(tx: Tx, scope: SubjectScope, year: number): Promise<number>;
   findByIdempotencyKey(tx: Tx | undefined, scope: SubjectScope, idempotencyKey: string): Promise<SubjectRequest | null>;

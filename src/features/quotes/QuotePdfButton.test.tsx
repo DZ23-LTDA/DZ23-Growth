@@ -3,12 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/http/ApiError";
+import { fakeAccess, type FakeAccessOptions } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 
 import { extractPdfText } from "./extract-pdf-text";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 
-const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), access: { current: {} as FakeAccessOptions } }));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => fakeAccess(mocks.access.current) }));
 vi.mock("@/lib/api", () => ({ api: { get: mocks.get } }));
 vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({ tenant: { company: { id: "empresa-a", name: "Empresa A Fantasia", branding: { brandName: "Empresa A", accent: "#000" } } } }),
@@ -40,6 +42,7 @@ const doc: SalesDocument = {
   isDemo: false,
   createdAt: "2026-12-02T10:00:00.000Z",
   updatedAt: "2026-12-02T10:00:00.000Z",
+  version: "v1",
 };
 
 const forbidden = () => new ApiError({ code: "forbidden", message: "Sem permissão", httpStatus: 403 });
@@ -50,6 +53,7 @@ let downloads: string[] = [];
 
 beforeEach(() => {
   mocks.get.mockReset();
+  mocks.access.current = {};
   blobs = [];
   downloads = [];
   vi.stubGlobal("URL", Object.assign(URL, {
@@ -91,7 +95,7 @@ describe("Botão PDF do orçamento (F2-G9)", () => {
       "/api/sales/documents/doc-1": () => ({ success: true, data: { ...doc, receivables: [] } }),
       "/api/parties/p-1": () => ({ data: { id: "p-1", name: "Cliente Um Ltda" } }),
       "/api/companies/empresa-a/settings": () => ({ data: { tenantId: "t", companyId: "empresa-a", tradeName: "Empresa A Fantasia", legalName: "Empresa A Ltda", cnpj: "11.222.333/0001-81", city: "Campinas", state: "SP" } }),
-      "/api/sales/settings": () => ({ data: { settings: { quoteFooter: "Rodapé das configurações" } } }),
+      "/api/sales/rules": () => ({ data: { rules: { quoteFooter: "Rodapé das configurações" } } }),
     });
     const user = userEvent.setup();
     const { container } = render(<QuotePdfButton documentId="doc-1" />);
@@ -116,7 +120,7 @@ describe("Botão PDF do orçamento (F2-G9)", () => {
       "/api/sales/documents/doc-1": () => ({ data: doc }),
       "/api/parties/p-1": () => { throw forbidden(); },
       "/api/companies/empresa-a/settings": () => { throw forbidden(); },
-      "/api/sales/settings": () => { throw forbidden(); },
+      "/api/sales/rules": () => { throw forbidden(); },
     });
     const user = userEvent.setup();
     render(<QuotePdfButton documentId="doc-1" />);
@@ -125,6 +129,37 @@ describe("Botão PDF do orçamento (F2-G9)", () => {
     const text = await pdfText();
     expect(text).toContain("Empresa A Fantasia");
     expect(text).toContain("Cliente: Cliente");
+  });
+
+  it("R-F6-73: o vendedor (sem Configurações) tem o rodapé pela leitura das regras e nada pede as configurações completas", async () => {
+    mocks.access.current = { deny: ["settings"] };
+    routeGets({
+      "/api/sales/documents/doc-1": () => ({ data: doc }),
+      "/api/parties/p-1": () => ({ data: { name: "Cliente Um Ltda" } }),
+      "/api/companies/empresa-a/settings": () => ({ data: {} }),
+      "/api/sales/rules": () => ({ data: { rules: { maxDiscountBp: 1000, defaultValidityDays: 15, quoteFooter: "Rodapé SINTETICO" } } }),
+    });
+    const user = userEvent.setup();
+    render(<QuotePdfButton documentId="doc-1" />);
+    await user.click(screen.getByRole("button", { name: "Baixar PDF do orçamento" }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(await pdfText()).toContain("Rodapé SINTETICO");
+    expect(mocks.get.mock.calls.map(([path]) => path)).not.toContain("/api/sales/settings");
+  });
+
+  it("quem não vê clientes nem fornecedores: o nome não é pedido, a tela avisa e o PDF sai", async () => {
+    mocks.access.current = { deny: ["customers", "suppliers"] };
+    routeGets({
+      "/api/sales/documents/doc-1": () => ({ data: doc }),
+      "/api/companies/empresa-a/settings": () => ({ data: {} }),
+      "/api/sales/rules": () => ({ data: { rules: {} } }),
+    });
+    const user = userEvent.setup();
+    render(<QuotePdfButton documentId="doc-1" />);
+    expect(screen.getByText(/o PDF sai sem o nome do cliente/u)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Baixar PDF do orçamento" }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(mocks.get.mock.calls.map(([path]) => path)).not.toContain("/api/parties/p-1");
   });
 
   it("orçamento que não existe ou não é visível mostra o erro e não baixa nada", async () => {
@@ -145,7 +180,7 @@ describe("Botão PDF do orçamento (F2-G9)", () => {
       "/api/sales/documents/doc-1": async () => { await gate; return { data: doc }; },
       "/api/parties/p-1": () => ({ data: { name: "Cliente" } }),
       "/api/companies/empresa-a/settings": () => ({ data: {} }),
-      "/api/sales/settings": () => ({ data: { settings: {} } }),
+      "/api/sales/rules": () => ({ data: { rules: {} } }),
     });
     const user = userEvent.setup();
     render(<QuotePdfButton documentId="doc-1" />);

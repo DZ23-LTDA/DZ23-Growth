@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -25,6 +26,7 @@ const LINK_PARAM = "transferencia";
 
 /** Detalhe de uma transferência (aberta pelo link): depósitos, situação, itens com a unidade e o valor REAL do servidor. */
 function TransferDetailView({ detail, locationLabel }: { detail: TransferDetail; locationLabel: (locationId: string | null) => string }) {
+  const companyZone = useCompanyZone();
   const productName = useProductNames();
   const unitOf = useProductUnits();
   const lotCode = useLotCode();
@@ -34,7 +36,7 @@ function TransferDetailView({ detail, locationLabel }: { detail: TransferDetail;
       <p className="font-medium">{`${locationLabel(transfer.fromLocationId)} → ${locationLabel(transfer.toLocationId)}`}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={transfer.status === "cancelada" ? "outline" : transfer.status === "concluida" ? "default" : "secondary"}>{STATUS_LABELS[transfer.status]}</Badge>
-        <span className="text-muted-foreground">{formatDateTimeBR(transfer.completedAt ?? transfer.cancelledAt ?? transfer.createdAt)}</span>
+        <span className="text-muted-foreground">{formatDateTimeBR(transfer.completedAt ?? transfer.cancelledAt ?? transfer.createdAt, companyZone)}</span>
       </div>
       <ul aria-label="Itens da transferência" className="space-y-2">
         {transfer.items.map((item) => (
@@ -55,6 +57,7 @@ function TransferDetailView({ detail, locationLabel }: { detail: TransferDetail;
 
 /** F5-F2 — transferências entre depósitos: rascunhos para continuar ou cancelar, e as concluídas com o valor real do servidor. */
 export function TransfersList() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canCreate = can("inventory", "create");
   const canDelete = can("inventory", "delete");
@@ -80,7 +83,7 @@ export function TransfersList() {
   if (!data) return <QueryProblem query={query} loading="Carregando as transferências…" />;
 
   const columns: Array<DataTableColumn<TransferRow>> = [
-    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.completedAt ?? row.createdAt) },
+    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.completedAt ?? row.createdAt, companyZone) },
     { id: "depositos", header: "Depósitos", cell: (row) => `${locationLabel(row.fromLocationId)} → ${locationLabel(row.toLocationId)}` },
     { id: "itens", header: "Itens", cell: (row) => (row.items.length === 1 ? "1 item" : `${row.items.length} itens`) },
     { id: "situacao", header: "Situação", cell: (row) => <Badge variant={row.status === "cancelada" ? "outline" : row.status === "concluida" ? "default" : "secondary"}>{STATUS_LABELS[row.status]}</Badge> },

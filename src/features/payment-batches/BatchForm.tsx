@@ -1,5 +1,6 @@
 import { Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useBusinessDayField } from "@/hooks/useBusinessDay";
 
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
@@ -9,6 +10,7 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { useBankAccounts } from "@/features/finance/hooks";
@@ -67,6 +69,7 @@ function serverLineErrors(error: unknown): Map<string, string> {
  * caiu): nunca dois lotes. A alçada ("Precisa de 2 aprovações") sai do total.
  */
 function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const editing = mode.kind === "edit" ? mode.detail : null;
   const accounts = useBankAccounts();
@@ -162,7 +165,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
     setShowErrors(true);
     setProblem(null);
     if (lines.length === 0) { setProblem("Adicione pelo menos uma conta a pagar ao lote."); return; }
-    if (!bankAccountId) { setProblem("Escolha a conta de saída."); return; }
+    if (!bankAccountId) { setProblem(can("bank_accounts") ? "Escolha a conta de saída." : "O seu perfil não vê as contas bancárias, e o lote precisa da conta de saída. Peça acesso a quem administra a empresa."); return; }
     // O dia que vale é o do relógio da empresa neste instante (tela aberta desde ontem).
     const payOn = editing ? scheduledFor : dayField.current();
     const todayNow = dayField.day.todayNow();
@@ -243,12 +246,12 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
         ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Conta de saída">
+          {can("bank_accounts") ? <Field label="Conta de saída">
             <NativeSelect value={bankAccountId} disabled={editing !== null || draft !== null || busy} onChange={(event) => setBankAccountId(event.target.value)}>
-              {accountOptions.length === 0 ? <option value="">Carregando contas…</option> : null}
+              {accountOptions.length === 0 ? <option value="">{accounts.isPending ? "Carregando contas…" : "Nenhuma conta ativa"}</option> : null}
               {accountOptions.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Conta de saída" what="você não vê as contas bancárias, e o lote precisa da conta de onde o dinheiro sai" />}
           <Field label="Data do pagamento">
             <Input type="date" value={scheduledFor} min={today || undefined} disabled={busy} onChange={(event) => setScheduledFor(event.target.value)} />
           </Field>
@@ -272,7 +275,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
                 <legend className="px-1 text-sm font-medium">{line.description}</legend>
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 break-words text-sm text-muted-foreground">
-                    {[line.partyName, line.dueDate ? `vence em ${dayBr(line.dueDate)}` : null, brl(line.amountCents)].filter(Boolean).join(" · ")}
+                    {[line.partyName, line.dueDate ? `vence em ${dayBr(line.dueDate, companyZone)}` : null, brl(line.amountCents)].filter(Boolean).join(" · ")}
                   </p>
                   <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`Tirar do lote: ${line.description}`} onClick={() => removeLine(line.installmentId)}>
                     <Trash2 aria-hidden="true" />
@@ -320,10 +323,10 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
 
         <section aria-label="Adicionar contas a pagar" className="space-y-2">
           <h3 className="text-sm font-semibold">Contas a pagar em aberto</h3>
-          <div className="relative">
+          {can("finance_payables") ? <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" aria-hidden="true" />
             <Input type="search" aria-label="Buscar conta a pagar" placeholder="Fornecedor ou descrição" value={search} className="pl-8" onChange={(event) => setSearch(event.target.value)} />
-          </div>
+          </div> : <RestrictedNote what="você não vê as contas a pagar, então não dá para adicionar contas ao lote" />}
           {payables.isLoading ? <p className="text-sm text-muted-foreground">Buscando…</p> : null}
           {payables.isError ? <p className="text-sm text-danger">Não foi possível buscar as contas a pagar.</p> : null}
           {payables.data && choices.length === 0 ? <p className="text-sm text-muted-foreground">{search.trim() ? "Nenhuma conta em aberto com essa busca." : "Não há outras contas a pagar em aberto."}</p> : null}
@@ -332,7 +335,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
               <li key={item.installmentId} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2 text-sm">
                 <span className="min-w-0">
                   <span className="block break-words font-medium">{item.description}</span>
-                  <span className="block break-words text-muted-foreground">{[item.partyName, `vence em ${dayBr(item.dueDate)}`, brl(item.openCents)].filter(Boolean).join(" · ")}</span>
+                  <span className="block break-words text-muted-foreground">{[item.partyName, `vence em ${dayBr(item.dueDate, companyZone)}`, brl(item.openCents)].filter(Boolean).join(" · ")}</span>
                 </span>
                 <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`Adicionar ${item.description}`} onClick={() => addLine(item)}>
                   <Plus aria-hidden="true" />

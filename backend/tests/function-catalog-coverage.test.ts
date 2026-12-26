@@ -89,10 +89,10 @@ describe('catálogo de funções: cobertura do sistema de verdade', () => {
     }
   });
 
-  it('as 394 consultas têm ficha; 33 delas são POST que só calcula prévia ou gera link', () => {
-    expect(reads).toHaveLength(394);
+  it('as 397 consultas têm ficha; 33 delas são POST que só calcula prévia ou gera link', () => {
+    expect(reads).toHaveLength(397);
     expect(reads.every((card) => card.groups.join() === 'consultar' && (card.risk === 'leitura' || card.risk === 'leitura_sensivel'))).toBe(true);
-    expect(READ_ROUTES.filter((route) => route.startsWith('GET '))).toHaveLength(361);
+    expect(READ_ROUTES.filter((route) => route.startsWith('GET '))).toHaveLength(364);
     expect(READ_ROUTES.filter((route) => route.startsWith('POST '))).toHaveLength(33);
   });
 

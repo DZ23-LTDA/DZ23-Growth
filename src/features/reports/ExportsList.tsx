@@ -1,3 +1,5 @@
+import { useCompanyZone } from "@/contexts/company-zone";
+import type { InstantZone } from "@/lib/instante";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
@@ -11,8 +13,8 @@ import { useTenant } from "@/hooks/useTenant";
 
 import { listReportLibrary } from "./api";
 import {
-  EXPORT_LIST_LIMIT, EXPORT_STATUS_TEXT, FALLBACK_TIME_ZONE, exportErrorMessage, exportFailureText, exportsKeys,
-  formatNameOf, getReportExport, listReportExports, loadErrorDescription, openDownloadLink, reportExportDownloadLink, type ReportExportItem,
+  EXPORT_LIST_LIMIT, EXPORT_STATUS_TEXT, exportErrorMessage, exportFailureText, exportsKeys,
+  formatNameOf, getReportExport, libraryTitle, listReportExports, loadErrorDescription, openDownloadLink, reportExportDownloadLink, type ReportExportItem,
 } from "./api-exports";
 import { useReportMembers, useReportsPermissions } from "./api-schedules";
 import { formatInstant, formatInteger } from "./format";
@@ -23,9 +25,9 @@ import { reportsKeys } from "./keys";
 export const EXPORTS_POLL_MS = 5000;
 
 const PENDING: readonly string[] = ["pendente", "gerando"];
-const dateOf = (iso: string, timeZone: string): string => formatInstant(iso, timeZone).slice(0, 10);
+const dateOf = (iso: string, timeZone: InstantZone): string => formatInstant(iso, timeZone).slice(0, 10);
 
-function StatusCell({ item, timeZone }: { item: ReportExportItem; timeZone: string }) {
+function StatusCell({ item, timeZone }: { item: ReportExportItem; timeZone: InstantZone }) {
   if (item.status === "expirado") {
     return (
       <div className="space-y-0.5">
@@ -46,18 +48,22 @@ function StatusCell({ item, timeZone }: { item: ReportExportItem; timeZone: stri
     <div className="space-y-0.5">
       <p className="font-medium text-foreground">{EXPORT_STATUS_TEXT[item.status]}</p>
       {item.status === "pronto" && item.expiresAt ? <p className="text-xs text-muted-foreground">{`Vence em ${dateOf(item.expiresAt, timeZone)}`}</p> : null}
+      {item.status === "pronto" && !item.capabilities.download ? (
+        <p className="text-xs text-muted-foreground">O seu acesso de agora não abre este arquivo. Exporte o relatório de novo ou peça acesso a quem administra a empresa.</p>
+      ) : null}
     </div>
   );
 }
 
 /**
  * F6-F3 (REQ-F6-016, REQ-F6-017) — aba "Exportações": os pedidos de arquivo da empresa, como o servidor os guarda. As próprias
- * (quem autoriza vê todas, com "Pedido por"). "Gerando" vira "Pronto" sozinho; pronto tem "Baixar" (o servidor reconfere o acesso
- * e entrega o link de 5 minutos); vencido mostra "Expirou em DD/MM/AAAA" sem botão; falha diz o motivo e o que fazer. Datas e horas
+ * (quem autoriza vê todas, com "Pedido por"). "Gerando" vira "Pronto" sozinho; pronto tem "Baixar" quando o servidor diz que
+ * entrega (`capabilities.download`; ele reconfere e dá o link de 5 minutos); vencido mostra "Expirou em DD/MM/AAAA" sem botão; falha diz o motivo e o que fazer. Datas e horas
  * no fuso da empresa, com o fuso escrito. O link do e-mail de um envio agendado traz `?id=`: aquele arquivo aparece no alto, mesmo
  * que já tenha saído das 50 mais recentes. Nada é calculado aqui.
  */
 export function ExportsList() {
+  const companyZone = useCompanyZone();
   const permissions = useReportsPermissions();
   const { tenant } = useTenant();
   const me = tenant?.membership?.userId ?? "";
@@ -73,7 +79,8 @@ export function ExportsList() {
     refetchInterval: (query) => (query.state.data?.items.some((item) => PENDING.includes(item.status)) ? EXPORTS_POLL_MS : false),
   });
   const library = useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, enabled: permissions.view, retry: false });
-  const members = useReportMembers(permissions.authorize);
+  const seeAll = list.data?.capabilities.seeAll ?? false;
+  const members = useReportMembers(seeAll);
   const linkedId = useSearchParams()[0].get("id") ?? "";
   const linked = useQuery({
     queryKey: exportsKeys.one(companyId, linkedId),
@@ -88,9 +95,8 @@ export function ExportsList() {
     return <ScreenState kind="forbidden" headingLevel="h2" description="Para ver as exportações é preciso ter acesso a Relatórios. Peça acesso a quem administra a empresa." />;
   }
 
-  const titles = new Map((library.data ?? []).map((report) => [report.key, report.title] as const));
-  const titleOf = (item: ReportExportItem): string => (item.sourceKind === "personalizado" ? "Relatório personalizado" : titles.get(item.reportKey ?? "") ?? item.reportKey ?? "Relatório");
-  const timeZone = list.data?.timeZone ?? FALLBACK_TIME_ZONE;
+  const titleOf = (item: ReportExportItem): string => (item.sourceKind === "personalizado" ? "Relatório personalizado" : libraryTitle(library.data, item.reportKey));
+  const timeZone = list.data?.timeZone ?? companyZone;
 
   const runDownload = async (item: ReportExportItem) => {
     setDownloading(item.id);
@@ -105,7 +111,7 @@ export function ExportsList() {
     }
   };
 
-  const downloadButton = (item: ReportExportItem) => (item.status === "pronto" ? (
+  const downloadButton = (item: ReportExportItem) => (item.capabilities.download ? (
     <Button type="button" variant="outline" className="h-11 w-full sm:w-auto" aria-label={`Baixar ${titleOf(item)} em ${formatNameOf(item.format)}`} disabled={downloading === item.id} onClick={() => void runDownload(item)}>
       <Download aria-hidden="true" className="mr-2 h-4 w-4" />Baixar
     </Button>
@@ -115,7 +121,7 @@ export function ExportsList() {
     { id: "relatorio", header: "Relatório", cell: (item) => <span className="font-medium text-foreground">{titleOf(item)}</span> },
     { id: "formato", header: "Formato", cell: (item) => formatNameOf(item.format) },
     { id: "pedido", header: "Pedido em", cell: (item) => formatInstant(item.createdAt, timeZone) },
-    ...(permissions.authorize
+    ...(seeAll
       ? [{ id: "pedidoPor", header: "Pedido por", cell: (item: ReportExportItem) => (item.requestedBy === me ? "Você" : members.nameOf(item.requestedBy) ?? "Pessoa da empresa") }]
       : []),
     { id: "situacao", header: "Situação", cell: (item) => <StatusCell item={item} timeZone={timeZone} /> },
@@ -149,7 +155,7 @@ export function ExportsList() {
         />
         {list.data.items.length > 0 ? (
           <p className="text-xs text-muted-foreground">
-            Horários no fuso {timeZone}. Cada arquivo fica disponível por 7 dias.
+            Horários no fuso {timeZone ?? "de Brasília"}. Cada arquivo fica disponível por 7 dias.
             {list.data.items.length >= EXPORT_LIST_LIMIT ? ` A lista mostra as ${EXPORT_LIST_LIMIT} exportações mais recentes.` : ""}
           </p>
         ) : null}
@@ -163,7 +169,7 @@ export function ExportsList() {
         <div className="space-y-1">
           <h2 id={headingId} className="text-lg font-semibold text-foreground">Exportações</h2>
           <p className="text-sm text-muted-foreground">
-            {permissions.authorize ? "Os arquivos pedidos por você e pelas outras pessoas da empresa." : "Os arquivos que você pediu."} O arquivo é conferido de novo pelo servidor na hora de baixar.
+            {seeAll ? "Os arquivos pedidos por você e pelas outras pessoas da empresa." : "Os arquivos que você pediu."} O arquivo é conferido de novo pelo servidor na hora de baixar.
           </p>
         </div>
         <Button type="button" variant="outline" className="h-11 w-full sm:w-auto" disabled={list.isFetching} onClick={() => void list.refetch()}>

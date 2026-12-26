@@ -63,6 +63,8 @@ export type MissionFacts = {
   hasShift: boolean;
   /** F5-H3: pelo menos uma ordem de serviço. */
   hasServiceOrder: boolean;
+  /** F6-J1: pelo menos uma visão de relatório salva e não apagada. */
+  hasReportView: boolean;
 };
 
 export function emptyMissionFacts(): MissionFacts {
@@ -87,6 +89,7 @@ export function emptyMissionFacts(): MissionFacts {
     hasPurchaseEntry: false,
     hasShift: false,
     hasServiceOrder: false,
+    hasReportView: false,
   };
 }
 
@@ -112,6 +115,7 @@ const MISSION_FACT: Readonly<Record<MissionId, keyof MissionFacts>> = Object.fre
   primeira_entrada_compra: 'hasPurchaseEntry',
   primeiro_turno_caixa: 'hasShift',
   primeira_os: 'hasServiceOrder',
+  primeira_visao_relatorio: 'hasReportView',
 });
 
 /** O que o servidor sabe da empresa para calcular as missões. */
@@ -151,7 +155,16 @@ export class MissionNotFoundError extends Error {
 export type ComputeMissionsOptions = {
   phase?: MissionPhase;
   availableFrom?: Readonly<Record<MissionId, MissionPhase>>;
+  /**
+   * J2-D14: missões que a pessoa da sessão pode fazer (MISSION_ACCESS declara o acesso de todas). Ausente: nenhuma entra (falha
+   * fechada).
+   */
+  granted?: GrantedMissions;
 };
+
+export type GrantedMissions = ReadonlySet<MissionId>;
+
+const NO_GRANTED_MISSIONS: GrantedMissions = new Set();
 
 /**
  * F2-I1 (dívida BAIXO da F1): a missão depende de módulo desligado? Desligado = o módulo ou algum
@@ -173,12 +186,14 @@ export function missionModuleDisabled(id: MissionId, disabled: ReadonlySet<strin
 
 /**
  * Progresso das missões. `feita` vale mais que `dispensada` (progresso real não some);
- * `total` conta só `feita` + `a_fazer`. Missão de módulo desligado sai da lista e do total.
+ * `total` conta só `feita` + `a_fazer`. Missão de módulo desligado, ou que a pessoa não pode receber, sai da lista e do total.
  */
 export function computeMissions(context: MissionContext, options: ComputeMissionsOptions = {}): MissionsResponse {
   const dismissed = new Set(context.dismissed);
   const disabled = new Set(context.disabledModules ?? []);
-  const set = missionSetFor(context.branch, options.phase, options.availableFrom).filter((id) => !missionModuleDisabled(id, disabled));
+  const granted = options.granted ?? NO_GRANTED_MISSIONS;
+  const set = missionSetFor(context.branch, options.phase, options.availableFrom)
+    .filter((id) => !missionModuleDisabled(id, disabled) && granted.has(id));
   const missions = set.map((id) => {
     const status: MissionStatus = context.facts[MISSION_FACT[id]] ? 'feita' : dismissed.has(id) ? 'dispensada' : 'a_fazer';
     return { id, status };
@@ -196,7 +211,7 @@ export type OnboardingMissionsServiceOptions = {
 
 export class OnboardingMissionsService {
   private readonly repository: MissionsRepository;
-  private readonly options: Required<ComputeMissionsOptions>;
+  private readonly options: Required<Omit<ComputeMissionsOptions, 'granted'>>;
 
   constructor(options: OnboardingMissionsServiceOptions) {
     this.repository = options.repository;
@@ -206,16 +221,17 @@ export class OnboardingMissionsService {
     };
   }
 
-  async list(scope: MissionScope): Promise<MissionsResponse> {
-    return computeMissions(await this.repository.loadContext(scope), this.options);
+  /** `granted`: as missões que quem pede pode fazer (J2-D14). */
+  async list(scope: MissionScope, granted: GrantedMissions = NO_GRANTED_MISSIONS): Promise<MissionsResponse> {
+    return computeMissions(await this.repository.loadContext(scope), { ...this.options, granted });
   }
 
-  async dismiss(scope: MissionScope & { actorId: string }, id: string): Promise<MissionsResponse> {
-    return this.setDismissed(scope, id, true);
+  async dismiss(scope: MissionScope & { actorId: string }, id: string, granted?: GrantedMissions): Promise<MissionsResponse> {
+    return this.setDismissed(scope, id, true, granted);
   }
 
-  async restore(scope: MissionScope & { actorId: string }, id: string): Promise<MissionsResponse> {
-    return this.setDismissed(scope, id, false);
+  async restore(scope: MissionScope & { actorId: string }, id: string, granted?: GrantedMissions): Promise<MissionsResponse> {
+    return this.setDismissed(scope, id, false, granted);
   }
 
   /** Missão desconhecida ou de fase futura: 404, sem tocar no banco. */
@@ -224,9 +240,9 @@ export class OnboardingMissionsService {
     return id;
   }
 
-  private async setDismissed(scope: MissionScope & { actorId: string }, id: string, dismissed: boolean): Promise<MissionsResponse> {
+  private async setDismissed(scope: MissionScope & { actorId: string }, id: string, dismissed: boolean, granted?: GrantedMissions): Promise<MissionsResponse> {
     const missionId = this.assertKnownMission(id);
     await this.repository.setDismissed(scope, missionId, dismissed);
-    return this.list(scope);
+    return this.list(scope, granted);
   }
 }

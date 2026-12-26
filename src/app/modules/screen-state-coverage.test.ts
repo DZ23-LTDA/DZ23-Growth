@@ -215,7 +215,7 @@ async function renderScreen(target: Screen, situation: Situation) {
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
   // FUSO-TELAS: as telas que contam o dia leem o fuso da empresa; a empresa A do teste está em Brasília (fuso já lido, só o arranjo).
-  queryClient.setQueryData(financeSettingsKeys.timezone(tenant.company.id), "America/Sao_Paulo");
+  queryClient.setQueryData(financeSettingsKeys.timezone(tenant.company.id), { businessTimezone: "America/Sao_Paulo" });
   return render(
     h(QueryClientProvider, { client: queryClient },
       h(AuthContext.Provider, { value: auth },

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import type { DatabaseService } from '../database/index.js';
 import type { InboxConversationPatch, InboxRepository } from './inbox.repository.js';
 import { auditViaOf } from '../audit-trail/audit-trail.schema.js';
@@ -47,6 +48,9 @@ function queueNameTakenError(): InboxError {
 
 export class DrizzleInboxRepository implements InboxRepository {
   constructor(private readonly database: DatabaseService) {}
+  businessTimeZone(scope: InboxScope): Promise<string> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => readCompanyTimeZone(tx, scope));
+  }
   async listConversations(scope: InboxScope) {
     return this.database.withTenantScope(scope, async (tx) =>
       (
@@ -223,13 +227,21 @@ export class DrizzleInboxRepository implements InboxRepository {
     auditEvent: InboxAuditEvent,
   ) {
     return this.database.withTenantScope(scope, async (tx) => {
+      // FIX-F6-FINAL: o fuso muda a hora de atendimento da fila; a trilha guarda o de antes, lido com a linha travada.
+      const [before] = patch.timezone === undefined ? [] : await tx
+        .select({ timezone: inboxQueues.timezone })
+        .from(inboxQueues)
+        .where(and(scopeWhere(scope, inboxQueues), eq(inboxQueues.id, id)))
+        .for('update');
       const rows = await tx
         .update(inboxQueues)
         .set(patch)
         .where(and(scopeWhere(scope, inboxQueues), eq(inboxQueues.id, id)))
         .returning();
       if (!rows[0]) return undefined;
-      await tx.insert(inboxAuditEvents).values(auditInsert(auditEvent));
+      await tx.insert(inboxAuditEvents).values(auditInsert(before
+        ? { ...auditEvent, metadata: { ...auditEvent.metadata, timezoneBefore: before.timezone, timezoneAfter: rows[0].timezone } }
+        : auditEvent));
       return queue(rows[0]);
     });
   }

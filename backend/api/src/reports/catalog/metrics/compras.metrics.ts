@@ -65,6 +65,7 @@ export const PURCHASES_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
     refresh: 'tempo_real_na_consulta',
     limitations: [
       'É o custo que entrou no estoque (com frete, seguro, outras despesas e impostos rateados), não o dinheiro pago ao fornecedor: o pagamento está no financeiro.',
+      'Na entrada por XML, o custo já sai sem os créditos de impostos recuperáveis pelo regime da empresa (como ICMS, PIS e COFINS), então pode ser menor que o total da nota; de 2027 em diante, os impostos novos que o regime não recupera somam ao custo.',
       'Recebimento sem pedido também conta; recebimento em rascunho, em conferência ou cancelado não conta.',
       SCOPE,
     ],
@@ -81,7 +82,7 @@ export const PURCHASES_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
     formula: 'Σ valor que saiu do estoque nas devoluções de compra confirmadas no período (data da confirmação), pelo custo da entrada, limitado ao valor em estoque.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      'A diferença de custo da devolução (cost_difference_cents) fica fora, como no razão de estoque (ADR-0007 §2.5).',
+      'A diferença de custo da devolução fica fora, como no razão de estoque.',
       'A devolução conta na data dela, mesmo quando o recebimento é de outro período.',
       SCOPE,
     ],
@@ -101,7 +102,7 @@ export const PURCHASES_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
     formula: 'Entradas de mercadoria − Devoluções de compra, ambas pela data do movimento no período.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      'Conferida com o razão de estoque (tipos purchase_receipt e purchase_return) no bloco de conferência do relatório.',
+      'Conferida com o razão de estoque (compras e devoluções de compra) no bloco de conferência do relatório.',
       'Tem as limitações das entradas e das devoluções.',
       SCOPE,
     ],

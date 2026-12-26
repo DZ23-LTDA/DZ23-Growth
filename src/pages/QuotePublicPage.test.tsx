@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -199,10 +199,38 @@ describe("Página pública do orçamento (F2-G9)", () => {
     expect(screen.queryByRole("form", { name: "Recusar orçamento" })).not.toBeInTheDocument();
   });
 
+  it("FIX-REV-E: o valor mudou com a página aberta: não aprova, mostra o valor de agora e guarda o nome; a nova resposta vai com a versão nova", async () => {
+    const user = userEvent.setup();
+    await renderLoaded(view({ quote: { ...view().quote, version: "v1" } }));
+    await user.click(screen.getByRole("button", { name: "Aprovar orçamento" }));
+    await user.type(screen.getByLabelText(/Seu nome/u), "Ana Souza");
+    fetchMock.mockResolvedValueOnce(json(409, { error: { code: "QUOTE_CHANGED", message: "A empresa mudou este orçamento enquanto a página estava aberta. Confira os valores de agora antes de responder." } }));
+    fetchMock.mockResolvedValueOnce(ok(view({ quote: { ...view().quote, version: "v2", totals: { ...view().quote.totals, totalCents: 200_000 } } })));
+    await user.click(screen.getByRole("button", { name: "Confirmar aprovação" }));
+    expect(await screen.findByText(/A empresa mudou este orçamento/u)).toBeInTheDocument();
+    expect((await screen.findAllByText(/R\$\s2\.000,00/u)).length).toBeGreaterThan(0);
+    await user.click(await screen.findByRole("button", { name: "Aprovar orçamento" }));
+    expect(screen.getByLabelText(/Seu nome/u)).toHaveValue("Ana Souza");
+    fetchMock.mockResolvedValueOnce(ok({ decision: "aprovado", decidedBy: "Ana Souza", decidedAt: "2026-12-02T14:00:00.000Z" }));
+    await user.click(screen.getByRole("button", { name: "Confirmar aprovação" }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2));
+    const sent = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)) as { version?: string });
+    expect(sent.map((body) => body.version)).toEqual(["v1", "v2"]);
+  });
+
   it("orçamento já decidido pelo link mostra quem respondeu e não oferece os botões", async () => {
     await renderLoaded(view({ quote: { ...view().quote, status: "aprovado" }, decision: { decision: "aprovado", name: "Ana Souza", decidedAt: "2026-12-02T15:00:00.000Z" } }));
     expect(screen.getByText(/Aprovado por Ana Souza em 02\/12\/2026/u)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Aprovar orçamento" })).not.toBeInTheDocument();
+  });
+
+  it("FUSO-3: o dia da resposta é o da empresa que vende (03:30 UTC de 03/12 ainda é 02/12 em Manaus e já é 03/12 em São Paulo)", async () => {
+    const decided = { quote: { ...view().quote, status: "aprovado" as const }, decision: { decision: "aprovado" as const, name: "Ana Souza", decidedAt: "2026-12-03T03:30:00.000Z" } };
+    await renderLoaded(view({ ...decided, timeZone: "America/Manaus" }));
+    expect(screen.getByText("Aprovado por Ana Souza em 02/12/2026.")).toBeInTheDocument();
+    cleanup();
+    await renderLoaded(view({ ...decided, timeZone: "America/Sao_Paulo" }));
+    expect(screen.getByText("Aprovado por Ana Souza em 03/12/2026.")).toBeInTheDocument();
   });
 
   it("erro de rede oferece tentar de novo", async () => {

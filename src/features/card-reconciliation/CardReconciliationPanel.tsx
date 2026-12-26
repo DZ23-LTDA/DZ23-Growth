@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -45,6 +46,7 @@ function confirmable(match: MatchView): boolean {
  * conciliação bancária da F3.
  */
 export function CardReconciliationPanel() {
+  const companyZone = useCompanyZone();
   const { can, status } = useAccess();
   const canView = can("reconciliation", "view");
   const canCreate = can("reconciliation", "create");
@@ -111,7 +113,7 @@ export function CardReconciliationPanel() {
             {(files.data ?? []).map((entry) => (
               <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm">
                 <span>{entry.fileName}</span>
-                <span className="text-xs text-muted-foreground">{`${entry.lineCount} linhas · ${formatDateBR(entry.createdAt)}`}</span>
+                <span className="text-xs text-muted-foreground">{`${entry.lineCount} linhas · ${formatDateBR(entry.createdAt, companyZone)}`}</span>
                 <Button type="button" size="sm" variant={fileId === entry.id ? "default" : "outline"} aria-label={`Abrir ${entry.fileName}`} onClick={() => { setFileId(entry.id); setSelected([]); }}>Abrir</Button>
               </li>
             ))}
@@ -148,15 +150,15 @@ export function CardReconciliationPanel() {
                 <li key={match.id} className="space-y-1 rounded-md border p-2 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     {canCreate && confirmable(match) ? (
-                      <input type="checkbox" className="h-5 w-5" aria-label={`Selecionar NSU ${match.line.nsu} (${STATE_LABEL[match.state]})`}
-                        checked={selected.includes(match.id)} onChange={() => toggle(match.id)} />
+                      <label className="ux-caixa-alvo"><input type="checkbox" className="h-5 w-5" aria-label={`Selecionar NSU ${match.line.nsu} (${STATE_LABEL[match.state]})`}
+                        checked={selected.includes(match.id)} onChange={() => toggle(match.id)} /></label>
                     ) : null}
                     <span className="rounded-full border px-2 py-0.5 text-xs">{STATE_LABEL[match.state]}</span>
                     <span>{`${KIND_LABEL[match.kind]} · NSU ${match.line.nsu} · ${match.line.brand} ${match.line.method === "credito" ? "crédito" : "débito"}`}</span>
                     {match.confirmedAt ? <span className="text-xs text-emerald-700">baixa confirmada</span> : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {`Bruto ${formatCents(match.line.grossCents)} · taxa ${formatCents(match.line.mdrFeeCents)} · líquido ${formatCents(match.line.netCents)} · venda de ${formatDateBR(match.line.saleDate)}`}
+                    {`Bruto ${formatCents(match.line.grossCents)} · taxa ${formatCents(match.line.mdrFeeCents)} · líquido ${formatCents(match.line.netCents)} · venda de ${formatDateBR(match.line.saleDate, companyZone)}`}
                   </p>
                   {match.reasons.length > 0 ? <p className="text-xs">{match.reasons.map((reason) => REASON_LABEL[reason] ?? reason).join("; ")}</p> : null}
                 </li>

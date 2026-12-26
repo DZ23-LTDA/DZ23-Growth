@@ -80,6 +80,18 @@ export interface PurchaseReturnPreviewLine {
   payableValueCents?: number;
 }
 
+/**
+ * FIX-REV-B M2 (R-F6-46): o que a devolução não consegue acertar sozinha na conta do fornecedor, com o valor e o que fazer.
+ * `sobra_em_aberto`: devolvendo tudo, a conta ainda fica com `cents` em aberto; `credito_menor`: a parte já paga volta `cents` a menos;
+ * `conta_renegociada`: a conta foi trocada por outra no Financeiro, que segue com `cents` em aberto; `nota_cobra_mais`: a nota ligada cobra
+ * `cents` a mais do que a conta. Produto em contagem cega para quem não aprova inventário: sem `cents`, com mensagem sem número.
+ */
+export interface PurchaseReturnFinanceNotice {
+  kind: 'sobra_em_aberto' | 'credito_menor' | 'conta_renegociada' | 'nota_cobra_mais';
+  cents?: number;
+  message: string;
+}
+
 export interface PurchaseReturnPreview {
   receiptId: string;
   supplierPartyId: string;
@@ -96,6 +108,8 @@ export interface PurchaseReturnPreview {
     financeWired: boolean;
     estimatedAbatementCents?: number;
     estimatedSupplierCreditCents?: number;
+    /** FIX-REV-B M2: a conta não fecha com a devolução (nada é baixado por chute). Fora do hash; ausente = nada a avisar. */
+    notices?: PurchaseReturnFinanceNotice[];
   };
   fiscalNote: PurchaseReturnFiscalNote;
   /** FIX-O14A (R3-M-01): alguma linha saiu sem número por contagem cega ativa (os totais estimados saem junto quando é na empresa). */
@@ -191,7 +205,19 @@ export interface PurchaseReturnFinanceResult {
 export interface PurchaseReturnFinancePort<Tx> {
   /** Estimativa da prévia, sem trava: o aberto da conta (0 se paga, cancelada ou inexistente). */
   openCents(tx: Tx, scope: PurchaseScope, payableDocumentId: string): Promise<number>;
+  /** FIX-REV-B M2: os fatos da conta para os avisos da prévia, sem trava. Ausente: sem aviso. */
+  accountFacts?(tx: Tx, scope: PurchaseScope, input: { payableDocumentId: string; receivedFiscalDocumentId: string | null }): Promise<PurchaseReturnAccountFacts>;
   record(tx: Tx, ctx: PurchaseActorContext, input: PurchaseReturnFinanceInput): Promise<PurchaseReturnFinanceResult>;
+}
+
+export interface PurchaseReturnAccountFacts {
+  openCents: number;
+  /** Parcelas que valem (sem as canceladas e renegociadas), menos os descontos já dados na baixa. */
+  totalCents: number;
+  /** Em aberto nas contas que nasceram da renegociação desta (0 = não foi renegociada, ou a nova já foi paga). */
+  renegotiatedOpenCents: number;
+  /** Quanto a nota ligada cobra, com CBS e IBS (nota de 2027 em diante já lida); null = não se sabe ou não se aplica. */
+  noteDueCents: number | null;
 }
 
 export type { PurchaseActorContext, PurchaseReadContext, PurchaseScope };

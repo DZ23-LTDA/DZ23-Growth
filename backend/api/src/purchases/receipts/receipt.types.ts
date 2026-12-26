@@ -121,7 +121,8 @@ export interface ReceiptLineReform {
   ibsCreditCents: number;
   creditStatus: 'a_confirmar' | 'sem_credito';
   payableCents: number;
-  amountDueSource: Exclude<NoteAmountDueSource, 'vnf'>;
+  /** `informado`: a pessoa informou o valor cobrado no recebimento feito à mão, sem a nota (FIX-F6-RISCO b; só `payableCents` tem valor). */
+  amountDueSource: Exclude<NoteAmountDueSource, 'vnf'> | 'informado';
 }
 
 /**
@@ -149,6 +150,12 @@ export interface XmlReceiptDraft {
   requestFingerprint: string;
   confirmFingerprint: string;
 }
+
+/**
+ * FIX-F6-RISCO b (R-F6-46): o valor cobrado do recebimento feito à mão de 01/01/2027 em diante, em que a CBS e o IBS são cobrados por fora
+ * e o custo digitado não os contém. Sem ele, a conta sai pelo custo e fica marcada como "não informado". Ausente = não se aplica.
+ */
+export type ReceiptChargedAmount = { status: 'nao_informado'; message?: string } | { status: 'informado'; chargedCents?: number };
 
 export interface Receipt {
   id: string;
@@ -214,6 +221,7 @@ export type ReceiptStockEffectView = Pick<ReceiptStockEffect, 'lineId' | 'produc
 export interface ReceiptEnteredNoteView {
   id: string;
   accessKey: string;
+  /** FIX-F6-FINAL: com a hora do estabelecimento da nota (`…T23:30:00.000-05:00`): o dia que a tela mostra é o do texto. */
   issuedAt: string | null;
   enteredBy: 'entrada_xml';
   receiptId?: string | null;
@@ -227,6 +235,8 @@ export interface ReceiptPreview {
   previewHash: string;
   /** R-F5-08: false → `valueCents`, `estimatedAverageCost` e os valores do recebimento são omitidos. */
   costVisible: boolean;
+  /** FIX-F6-RISCO b: só no recebimento feito à mão, sem nota, de 2027 em diante: falta informar o valor cobrado. Fora do hash. */
+  chargedAmount?: ReceiptChargedAmount;
   /** Divergências que precisam de aceite (purchases.approve) antes do confirm. */
   pendingDivergenceIds: string[];
   canAcceptDivergences: boolean;
@@ -246,6 +256,8 @@ export interface ReceiptConfirmInput {
   previewHash: string;
   idempotencyKey: string;
   acceptedDivergenceIds: string[];
+  /** FIX-F6-RISCO b: quanto o fornecedor cobrou, com CBS e IBS (só no recebimento feito à mão, sem nota, de 2027 em diante). */
+  chargedCents?: number;
 }
 
 export interface ConfirmedMovement {
@@ -275,12 +287,15 @@ export interface ReceiptConfirmResult {
   movements: ConfirmedMovementView[];
   orderStatus: string | null;
   replayed: boolean;
+  chargedAmount?: ReceiptChargedAmount;
 }
 
 /** O recebimento como a porta de conta a pagar (C4) recebe, na transação do confirm. */
 export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; paymentTerms: Array<{ days: number; percentPpm: number }> | null;
   /** FIX-CUSTO-2027: valor devido lido do XML na própria entrada; ausente = o gravado na captura da nota. */
-  noteAmountDue?: NoteAmountDue };
+  noteAmountDue?: NoteAmountDue;
+  /** FIX-F6-RISCO b: a conta sai pelo valor cobrado; `fromNote` = lido da nota a que o recebimento está sendo ligado agora. */
+  charged?: { cents: number; fromNote: boolean } | 'nao_informado' };
 
 /**
  * Porta da conta a pagar do recebimento (a C4 liga). Chamada na MESMA transação do confirm, depois do estoque e do
@@ -322,6 +337,8 @@ export interface ReceiptEnteredNote {
   id: string;
   accessKey: string;
   issuedAt: string | null;
+  /** FIX-F6-FINAL: fuso do estabelecimento da nota (só para escrever a hora; não sai na API). */
+  timeZone?: string | null;
   totalCents: number | null;
   /** O recebimento de origem `xml` que a entrada por XML criou para a nota. */
   receiptId: string | null;
@@ -333,11 +350,15 @@ export interface ReceiptOpenNotePayable {
   id: string;
   accessKey: string;
   issuedAt: string | null;
+  /** FIX-F6-FINAL: fuso do estabelecimento da nota (só para escrever a hora; não sai na API). */
+  timeZone?: string | null;
   totalCents: number | null;
   payableDocumentId: string;
 }
 
 export type ReceiptListQuery = {
+  /** FIX-F6-RISCO b: só os feitos à mão, confirmados, que nunca receberam a nota. */
+  withoutNote?: boolean;
   status?: PurchaseReceiptStatus;
   purchaseOrderId?: string;
   createdBy?: string;

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { InMemoryBusinessTimeZones, companyTimeZoneSql, readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { versionAfter, versionAt, versionOf } from '../database/row-version.js';
 import { provisionFinanceDefaults } from '../finance/setup/setup.repository.js';
 import { DUNNING_CHANNELS } from './channels/channel.port.js';
 import { DUNNING_TEMPLATE_KEYS } from './templates.js';
@@ -54,6 +55,8 @@ export interface DunningPolicyRecord {
   whatsappTemplateName: string | null;
   whatsappTemplateLanguage: string;
   steps: DunningStepRecord[];
+  /** FIX-REV-E: a versão lida; volta em `version` ao gravar (mudar só os passos também a muda). */
+  version: string;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -168,7 +171,8 @@ export interface PartyPrefsInput { optedOut: boolean; channels: DunningChannel[]
 
 export interface DunningRepository<Tx = unknown> {
   provisionDefaults(tx: Tx, scope: FinanceScope): Promise<void>;
-  defaultPolicy(tx: Tx, scope: FinanceScope): Promise<DunningPolicyRecord | null>;
+  /** `lock` (FIX-REV-E): trava a política antes de ler os passos; quem grava confere a versão com ela travada. */
+  defaultPolicy(tx: Tx, scope: FinanceScope, options?: { lock?: boolean }): Promise<DunningPolicyRecord | null>;
   updatePolicy(tx: Tx, scope: FinanceScope, policyId: string, patch: DunningPolicyPatch, actorId: string): Promise<void>;
   saveSteps(tx: Tx, scope: FinanceScope, policyId: string, changes: DunningStepChanges, actorId: string): Promise<void>;
   planCandidates(tx: Tx, scope: FinanceScope, fromDue: string, toDue: string): Promise<PlanCandidate[]>;
@@ -268,15 +272,16 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     await provisionFinanceDefaults(tx, scope);
   }
 
-  async defaultPolicy(tx: DatabaseTransaction, scope: FinanceScope): Promise<DunningPolicyRecord | null> {
+  async defaultPolicy(tx: DatabaseTransaction, scope: FinanceScope, options: { lock?: boolean } = {}): Promise<DunningPolicyRecord | null> {
     const rows = (await tx.execute(sql`
       SELECT p.id, p.name, p.is_default, p.active, pg_catalog.to_char(p.quiet_start, 'HH24:MI') AS quiet_start, pg_catalog.to_char(p.quiet_end, 'HH24:MI') AS quiet_end,
-             p.allow_sunday, p.whatsapp_template_name, p.whatsapp_template_language, p.updated_at, p.updated_by
+             p.allow_sunday, p.whatsapp_template_name, p.whatsapp_template_language, p.updated_at, p.updated_by,
+             ${versionOf(sql.raw('p.updated_at'))} AS version
         FROM public.fin_dunning_policies AS p
        WHERE ${this.scoped('p', scope)} AND p.is_default
-       LIMIT 1
+       LIMIT 1 ${options.lock ? sql`FOR UPDATE` : sql``}
     `)).rows as Array<{ id: string; name: string; is_default: boolean; active: boolean; quiet_start: string; quiet_end: string; allow_sunday: boolean;
-      whatsapp_template_name: string | null; whatsapp_template_language: string; updated_at: Date | string; updated_by: string | null }>;
+      whatsapp_template_name: string | null; whatsapp_template_language: string; updated_at: Date | string; updated_by: string | null; version: string }>;
     const row = rows[0];
     if (!row) return null;
     const steps = (await tx.execute(sql`
@@ -287,7 +292,7 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     `)).rows as Array<{ id: string; position: number; offset_days: number; channels: DunningChannel[]; template_key: DunningTemplateKey; attach_charge: boolean }>;
     return {
       id: row.id, name: row.name, isDefault: row.is_default, active: row.active, quietStart: row.quiet_start, quietEnd: row.quiet_end, allowSunday: row.allow_sunday,
-      whatsappTemplateName: row.whatsapp_template_name, whatsappTemplateLanguage: row.whatsapp_template_language, updatedAt: iso(row.updated_at), updatedBy: row.updated_by,
+      whatsappTemplateName: row.whatsapp_template_name, whatsappTemplateLanguage: row.whatsapp_template_language, updatedAt: iso(row.updated_at), updatedBy: row.updated_by, version: row.version,
       steps: steps.map((step) => ({ id: step.id, position: Number(step.position), offsetDays: Number(step.offset_days), channels: step.channels,
         templateKey: step.template_key, attachCharge: step.attach_charge })),
     };
@@ -811,7 +816,7 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
     const policyId = randomUUID();
     const at = this.clock().toISOString();
     this.policies.set(key, { id: policyId, name: 'Régua padrão', isDefault: true, active: true, quietStart: '08:00', quietEnd: '20:00', allowSunday: false,
-      whatsappTemplateName: null, whatsappTemplateLanguage: 'pt_BR', updatedAt: at, updatedBy: 'sistema:padroes-financeiro-f3' });
+      whatsappTemplateName: null, whatsappTemplateLanguage: 'pt_BR', version: versionAt(at), updatedAt: at, updatedBy: 'sistema:padroes-financeiro-f3' });
     for (const step of DEFAULT_POLICY_STEPS) {
       const id = randomUUID();
       this.steps.set(keyOf(scope, id), { ...structuredClone(step), id, policyId, removedAt: null });
@@ -836,7 +841,8 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
   async updatePolicy(_tx: unknown, scope: FinanceScope, policyId: string, patch: DunningPolicyPatch, actorId: string): Promise<void> {
     const policy = this.policies.get(this.scopeKey(scope));
     if (!policy || policy.id !== policyId) return;
-    this.policies.set(this.scopeKey(scope), { ...policy, ...patch, updatedAt: this.clock().toISOString(), updatedBy: actorId });
+    const at = this.clock().toISOString();
+    this.policies.set(this.scopeKey(scope), { ...policy, ...patch, version: versionAfter(at, policy.version), updatedAt: at, updatedBy: actorId });
   }
 
   async saveSteps(_tx: unknown, scope: FinanceScope, policyId: string, changes: DunningStepChanges): Promise<void> {

@@ -2,6 +2,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { Button } from "@/components/ui/button";
 import { useAccess, type AccessAction, type AccessResource } from "@/features/access/useAccess";
 import { SearchPicker, type SearchPickerOption } from "@/features/sales/SearchPicker";
@@ -63,11 +64,12 @@ export interface CadastroFilterValue { values: string[]; labels: Record<string, 
 interface SearchState { data: SearchPickerOption[] | undefined; isFetching: boolean; isError: boolean; isSuccess: boolean }
 
 function useCadastroList(filterKey: string, source: CadastroSource, enabled: boolean) {
+  const signedOut = useSignedOut();
   const companyId = useReportsCompanyId();
   const { can } = useAccess();
   return useQuery({
     queryKey: [...reportsKeys.all(companyId), "cadastro-lista", filterKey, can("inventory", "view")] as const,
-    queryFn: () => source.load(can, ""), enabled: enabled && source.mode === "lista", retry: false, staleTime: 5 * 60_000,
+    queryFn: () => source.load(can, ""), enabled: enabled && !signedOut && source.mode === "lista", retry: false, staleTime: 5 * 60_000,
   });
 }
 
@@ -160,7 +162,7 @@ function RegisteredField({ info, source, selected, labels, onChange }: {
           <ul aria-label={`${info.label} no filtro`} className="flex flex-wrap gap-2">
             {selected.map((id) => {
               const name = nameOf(id);
-              const shown = name === "carregando" ? "Carregando…" : name ?? "Cadastro que o seu acesso não mostra";
+              const shown = name === "carregando" ? "Carregando…" : name ?? "Cadastro inativo ou que o seu acesso não mostra";
               return (
                 <li key={id} className="flex min-h-11 max-w-full items-center gap-1 rounded-md border bg-muted/40 pl-3 text-sm">
                   <span className="min-w-0 break-words">{shown}</span>

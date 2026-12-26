@@ -34,6 +34,12 @@ export function errorMessage(error: unknown, fallback = "Não foi possível conc
   return fallback;
 }
 
+/** FIX-REV-E: 409 porque a régua ou as faixas mudaram desde que a tela as leu. */
+export function isChangedMeanwhile(error: unknown): boolean {
+  const code = error instanceof ApiError ? (error.details as { serverCode?: unknown } | undefined)?.serverCode : undefined;
+  return code === "DUNNING_POLICY_CHANGED" || code === "APPROVAL_POLICY_CHANGED";
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Categorias e centros de custo
  * ---------------------------------------------------------------------------------------------- */
@@ -179,10 +185,14 @@ export interface DunningPolicy {
   steps: DunningStep[];
 }
 
-export async function getDunningPolicy(): Promise<DunningPolicy> {
-  const data = unwrap<{ policy: Partial<DunningPolicy> & { steps?: DunningStep[] } }>(await api.get("/api/finance/dunning-policy", OPTIONS));
+/** FIX-REV-E: `version` volta ao salvar; se a régua mudou desde esta leitura, o servidor recusa (409 DUNNING_POLICY_CHANGED). */
+export type SavedDunningPolicy = DunningPolicy & { version?: string };
+
+function toDunningPolicy(response: unknown): SavedDunningPolicy {
+  const data = unwrap<{ policy: Partial<SavedDunningPolicy> & { steps?: DunningStep[] } }>(response);
   const p = data?.policy ?? {};
   return {
+    ...(p.version ? { version: p.version } : {}),
     active: p.active ?? true,
     quietStart: p.quietStart ?? "08:00",
     quietEnd: p.quietEnd ?? "20:00",
@@ -198,8 +208,13 @@ export async function getDunningPolicy(): Promise<DunningPolicy> {
   };
 }
 
-export async function putDunningPolicy(policy: DunningPolicy): Promise<void> {
-  await api.put("/api/finance/dunning-policy", policy, OPTIONS);
+export async function getDunningPolicy(): Promise<SavedDunningPolicy> {
+  return toDunningPolicy(await api.get("/api/finance/dunning-policy", OPTIONS));
+}
+
+/** Devolve a régua gravada (com a versão nova). */
+export async function putDunningPolicy(policy: SavedDunningPolicy): Promise<SavedDunningPolicy> {
+  return toDunningPolicy(await api.put("/api/finance/dunning-policy", policy, OPTIONS));
 }
 
 /** Autorização do cliente na cobrança por WhatsApp (F7). `deadline` e `daysLeft` só existem enquanto o prazo corre. */
@@ -244,18 +259,26 @@ export interface ApprovalPolicies {
   policies: ApprovalPolicy[];
   /** `true` enquanto a empresa não gravou as suas faixas (vale o padrão do DZ23). */
   isDefault: boolean;
+  /** FIX-REV-E: volta ao salvar; se as faixas mudaram desde esta leitura, o servidor recusa (409 APPROVAL_POLICY_CHANGED). */
+  version?: string;
 }
 
-export async function getApprovalPolicies(): Promise<ApprovalPolicies> {
-  const data = unwrap<{ policies?: ApprovalPolicy[]; isDefault?: boolean }>(await api.get("/api/finance/approval-policies", OPTIONS));
+function toApprovalPolicies(response: unknown): ApprovalPolicies {
+  const data = unwrap<{ policies?: ApprovalPolicy[]; isDefault?: boolean; version?: string }>(response);
   return {
+    ...(data?.version ? { version: data.version } : {}),
     policies: (data?.policies ?? []).map((p) => ({ minCents: p.minCents, maxCents: p.maxCents ?? null, requiredApprovals: p.requiredApprovals })),
     isDefault: data?.isDefault ?? false,
   };
 }
 
-export async function putApprovalPolicies(policies: ApprovalPolicy[]): Promise<void> {
-  await api.put("/api/finance/approval-policies", { policies }, OPTIONS);
+export async function getApprovalPolicies(): Promise<ApprovalPolicies> {
+  return toApprovalPolicies(await api.get("/api/finance/approval-policies", OPTIONS));
+}
+
+/** Devolve as faixas gravadas (com a versão nova). */
+export async function putApprovalPolicies(policies: ApprovalPolicy[], version?: string): Promise<ApprovalPolicies> {
+  return toApprovalPolicies(await api.put("/api/finance/approval-policies", { policies, ...(version ? { version } : {}) }, OPTIONS));
 }
 
 /* ------------------------------------------------------------------------------------------------

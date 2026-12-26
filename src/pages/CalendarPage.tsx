@@ -17,15 +17,16 @@ import {
   dayOf,
   longDayLabel,
   startOfDayIso,
-  todayInAgenda,
   weekOf,
   type Appointment,
   type Professional,
 } from "@/features/appointments/api";
+import { AgendaZoneNotice } from "@/features/appointments/AgendaZoneNotice";
 import { AppointmentDetailDialog, AppointmentDialog, type NewAppointmentSeed } from "@/features/appointments/AppointmentDialog";
 import { useAgendaScope, useAppointment, useAppointments, useProfessionals } from "@/features/appointments/hooks";
 import { ProfessionalColumns } from "@/features/appointments/ProfessionalColumns";
 import { RECORD_PARAM, useRecordFromUrl } from "@/features/search/useRecordFromUrl";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useHolidays } from "@/services/hooks/useHolidays";
 import { isHoliday } from "@/services/public-apis/holidays.service";
@@ -43,7 +44,8 @@ const FORBIDDEN = "O seu perfil de acesso não inclui a agenda. Peça acesso a q
  *   nome de quem já tem atendimento;
  * - "só os seus" (técnico, vendedor) vê só a própria coluna;
  * - agendamento ligado à OS abre a OS; expediente e folgas ficam em Configurações › Agenda;
- * - teclado: na área da agenda, ← e → mudam o dia (na semana, a semana inteira). Datas no horário de Brasília;
+ * - teclado: na área da agenda, ← e → mudam o dia (na semana, a semana inteira);
+ * - FUSO-3: o dia, o período pedido e as horas são os da EMPRESA; sem o fuso lido a agenda não abre num dia chutado;
  * - `?registro=<id>` de fora do período carregado busca o agendamento pelo id e vai ao dia dele (F5-O8, P-E6-c).
  */
 export function CalendarPage() {
@@ -55,8 +57,13 @@ export function CalendarPage() {
   const wide = useWideLayout();
   const { ownOnly, me, myName } = useAgendaScope();
 
-  const [today] = useState(() => todayInAgenda());
-  const [date, setDate] = useState(today);
+  const businessDay = useBusinessDay();
+  const companyZone = businessDay.timeZone;
+  const zoneReady = businessDay.state === "ready";
+  const today = businessDay.today;
+  // Sem escolha, a agenda acompanha o dia da empresa (vira sozinha à meia-noite). A data de reserva nunca é pedida nem mostrada.
+  const [chosenDate, setDate] = useState<string | null>(null);
+  const date = chosenDate ?? (today || "1970-01-01");
   const [view, setView] = useState<View>("dia");
   const [weekChoice, setWeekChoice] = useState("");
   const [creating, setCreating] = useState<NewAppointmentSeed | null>(null);
@@ -75,11 +82,11 @@ export function CalendarPage() {
   const first = days[0]!;
   const last = days[days.length - 1]!;
   const params = {
-    from: startOfDayIso(first),
-    to: startOfDayIso(addDays(last, 1)),
+    from: startOfDayIso(first, companyZone),
+    to: startOfDayIso(addDays(last, 1), companyZone),
     ...(view === "semana" && weekMember ? { professionalMemberId: weekMember } : ownOnly && me ? { professionalMemberId: me } : {}),
   };
-  const query = useAppointments(params, canView);
+  const query = useAppointments(params, canView && zoneReady);
   const appointments = query.data ?? NO_APPOINTMENTS;
 
   const names = useMemo(() => new Map(team.map((item) => [item.id, item.name])), [team]);
@@ -92,8 +99,8 @@ export function CalendarPage() {
     }
   }
 
-  const holidays = useHolidays(Number(date.slice(0, 4)));
-  const holiday = isHoliday(new Date(`${date}T12:00:00`), holidays.data ?? []);
+  const holidays = useHolidays(chosenDate ?? today ? Number(date.slice(0, 4)) : null);
+  const holiday = isHoliday(date, holidays.data ?? []);
 
   const openNew = (seed?: Partial<NewAppointmentSeed>) => setCreating({ date, ...seed });
 
@@ -112,7 +119,7 @@ export function CalendarPage() {
     records: recordsForUrl,
     ready: query.isSuccess && !query.isPlaceholderData && (!lookupNeeded || lookup.isSuccess || lookup.isError),
     onOpen: (appointment) => {
-      const day = dayOf(appointment.startsAt);
+      const day = dayOf(appointment.startsAt, companyZone);
       if (!days.includes(day)) setDate(day);
       if (view === "semana" && !ownOnly) setWeekChoice(appointment.professionalMemberId);
       setOpened(appointment);
@@ -123,7 +130,7 @@ export function CalendarPage() {
 
   // G-26: na semana, as setas (botões e teclado) andam uma semana inteira.
   const step = view === "semana" ? 7 : 1;
-  const move = (direction: 1 | -1) => setDate((current) => addDays(current, direction * step));
+  const move = (direction: 1 | -1) => setDate(addDays(date, direction * step));
   const onKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key === "ArrowLeft") { event.preventDefault(); move(-1); }
@@ -161,6 +168,22 @@ export function CalendarPage() {
 
   if (accessStatus === "loading") return <div className="space-y-4">{header}<ScreenState kind="loading" title="Conferindo o seu acesso…" /></div>;
   if (!canView) return <div className="space-y-4">{header}<ScreenState kind="forbidden" headingLevel="h2" description={FORBIDDEN} /></div>;
+
+  if (businessDay.state === "loading") return <div className="space-y-4">{header}<ScreenState kind="loading" title="Carregando a agenda…" /></div>;
+  if (companyZone === null) {
+    return (
+      <div className="space-y-4">
+        {header}
+        <ScreenState
+          kind="error"
+          headingLevel="h2"
+          title="Não foi possível ler o fuso horário da empresa"
+          description="Sem ele, a agenda mostraria os compromissos na hora errada."
+          action={{ label: "Tentar de novo", onClick: businessDay.retry }}
+        />
+      </div>
+    );
+  }
 
   const body = () => {
     const teamLoading = !ownOnly && professionalsQuery.isPending && professionalsQuery.fetchStatus === "fetching";
@@ -225,6 +248,7 @@ export function CalendarPage() {
   return (
     <div className="space-y-4">
       {header}
+      <AgendaZoneNotice timeZone={companyZone} />
 
       <div role="toolbar" aria-label="Período da agenda" className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="Visão" className="flex gap-1">
@@ -232,7 +256,7 @@ export function CalendarPage() {
           <Button type="button" size="sm" variant={pressed(view === "semana")} aria-pressed={view === "semana"} onClick={() => setView("semana")}>Semana</Button>
         </div>
         <Button type="button" size="sm" variant="outline" aria-label={view === "semana" ? "Semana anterior" : "Dia anterior"} onClick={() => move(-1)}><ChevronLeft className="size-4" aria-hidden="true" /></Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => setDate(today)}>Hoje</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => setDate(null)}>Hoje</Button>
         <Button type="button" size="sm" variant="outline" aria-label={view === "semana" ? "Próxima semana" : "Próximo dia"} onClick={() => move(1)}><ChevronRight className="size-4" aria-hidden="true" /></Button>
         {view === "semana" && !ownOnly && team.length > 0 ? (
           <div className="w-full sm:w-56">
@@ -291,7 +315,7 @@ export function CalendarPage() {
         onOpenChange={(open) => { if (!open) setOpened(null); }}
         professionalName={opened ? nameOf(opened.professionalMemberId) : ""}
         canEdit={canEdit}
-        onReschedule={(appointment) => startMove(appointment, dayOf(appointment.startsAt))}
+        onReschedule={(appointment) => startMove(appointment, dayOf(appointment.startsAt, companyZone))}
       />
     </div>
   );

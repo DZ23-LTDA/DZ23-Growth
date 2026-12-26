@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { restrictedText } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { useAuthStore } from "@/stores/authStore";
 
@@ -35,6 +37,7 @@ function lineKey(line: CountLine): string {
  * `recountOf` da contagem vigente. O leitor de código (ou a digitação) leva direto ao campo do produto.
  */
 export function CountSheet({ countId }: { countId: string }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("inventory", "edit");
   const userId = useAuthStore((state) => state.user?.id ?? null);
@@ -88,6 +91,8 @@ export function CountSheet({ countId }: { countId: string }) {
     const term = scan.trim();
     setProblem(null);
     if (!term) return;
+    // FIX-J2: a busca do leitor é no catálogo; sem ver produtos, nada é pedido e o motivo aparece.
+    if (!can("products")) return setProblem(restrictedText("você não vê os produtos, então a leitura do código não funciona aqui"));
     setScan("");
     let product: ProductOption | null;
     try {
@@ -194,7 +199,7 @@ export function CountSheet({ countId }: { countId: string }) {
               {line.counted && line.countedQtyMilli !== null ? (
                 <>
                   <p>{`Contado: ${formatQty(line.countedQtyMilli, unit)}${line.recounts > 0 ? ` (recontado ${line.recounts}×)` : ""}`}</p>
-                  <p className="text-muted-foreground">{`Contado por ${line.countedBy && line.countedBy === userId ? "você" : "outra pessoa"} em ${formatDateTimeBR(line.countedAt)}`}</p>
+                  <p className="text-muted-foreground">{`Contado por ${line.countedBy && line.countedBy === userId ? "você" : "outra pessoa"} em ${formatDateTimeBR(line.countedAt, companyZone)}`}</p>
                 </>
               ) : null}
               {editable && (!line.counted || recount) ? qtyField(lineKey(line), line.productId) : null}

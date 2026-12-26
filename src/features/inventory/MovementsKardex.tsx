@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -29,6 +30,7 @@ function isReversible(row: MovementRow): boolean {
  * saldo e valor. O custo médio depois do movimento fica no detalhe, com 4 casas. Estorno de lançamento manual com prévia.
  */
 export function MovementsKardex() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canApprove = can("inventory", "approve");
   const [locationId, setLocationId] = useState("");
@@ -48,7 +50,7 @@ export function MovementsKardex() {
   const costVisible = pages[0]?.costVisible === true;
 
   const columns: Array<DataTableColumn<MovementRow>> = [
-    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.createdAt) },
+    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.createdAt, companyZone) },
     { id: "tipo", header: "Tipo", cell: (row) => movementKindLabel(row.kind) },
     { id: "produto", header: "Produto", cell: (row) => <span className="font-medium">{productName(row.productId)}</span> },
     { id: "deposito", header: "Depósito", cell: (row) => locationLabel(row.locationId) },
@@ -116,10 +118,11 @@ export function MovementsKardex() {
 type UnitOf = (productId: string) => string | undefined;
 
 function MovementDetail({ row, costVisible, productName, locationName, unitOf }: { row: MovementRow; costVisible: boolean; productName: string; locationName: string; unitOf: UnitOf }) {
+  const companyZone = useCompanyZone();
   const origin = originInfo(row.origin.kind, row.origin.id);
   const entries: Array<[string, ReactNode]> = [
     ["Produto", productName],
-    ["Data e hora", formatDateTimeBR(row.createdAt)],
+    ["Data e hora", formatDateTimeBR(row.createdAt, companyZone)],
     ["Tipo", movementKindLabel(row.kind)],
     ["Depósito", locationName],
     ["Origem", origin.to ? <Link to={origin.to} className="text-primary underline underline-offset-4">{origin.label}</Link> : origin.label],

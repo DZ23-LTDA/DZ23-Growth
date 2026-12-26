@@ -1,6 +1,8 @@
 import { AlertTriangle, FilePlus2 } from "lucide-react";
 import { useId, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import type { InstantZone } from "@/lib/instante";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { PageHeader } from "@/components/ds/PageHeader";
@@ -32,16 +34,17 @@ const PAGE_SIZE = 50;
 type StatusFilter = SubjectRequestStatus | "todos";
 type TypeFilter = SubjectRequestType | "todos";
 
-const COLUMNS: DataTableColumn<SubjectRequest>[] = [
+const columnsFor = (zone: InstantZone): DataTableColumn<SubjectRequest>[] => [
   { id: "protocolo", header: "Protocolo", cell: (row) => <span className="font-medium tabular-nums">{row.protocol}</span> },
   { id: "titular", header: "Quem pediu", cell: (row) => <span className="break-words">{row.requesterName}</span> },
   { id: "tipo", header: "Tipo", cell: (row) => TYPE_LABELS[row.type] },
-  { id: "aberto", header: "Aberto em", cell: (row) => formatDateBR(row.openedAt) },
+  { id: "aberto", header: "Aberto em", cell: (row) => formatDateBR(row.openedAt, zone) },
   { id: "prazo", header: "Prazo", cell: (row) => <DueStatus request={row} /> },
   { id: "situacao", header: "Situação", cell: (row) => STATUS_LABELS[row.status] },
 ];
 
 function Detail({ request, canApprove, onClose }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void }) {
+  const companyZone = useCompanyZone();
   return (
     <div className="space-y-4 text-sm">
       <dl className="grid gap-3 sm:grid-cols-2">
@@ -49,8 +52,8 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
         <div><dt className="text-muted-foreground">Tipo</dt><dd className="text-foreground">{TYPE_LABELS[request.type]}</dd></div>
         <div><dt className="text-muted-foreground">Canal</dt><dd className="text-foreground">{CHANNEL_LABELS[request.channel]}</dd></div>
         <div><dt className="text-muted-foreground">Situação</dt><dd className="text-foreground">{STATUS_LABELS[request.status]}</dd></div>
-        <div><dt className="text-muted-foreground">Aberto em</dt><dd className="text-foreground">{formatDateBR(request.openedAt)}</dd></div>
-        <div><dt className="text-muted-foreground">Prazo</dt><dd className="text-foreground">{formatDateBR(request.dueAt)} · <DueStatus request={request} /></dd></div>
+        <div><dt className="text-muted-foreground">Aberto em</dt><dd className="text-foreground">{formatDateBR(request.openedAt, companyZone)}</dd></div>
+        <div><dt className="text-muted-foreground">Prazo</dt><dd className="text-foreground">{formatDateBR(request.dueAt, companyZone)} · <DueStatus request={request} /></dd></div>
         <div className="sm:col-span-2"><dt className="text-muted-foreground">Cadastro</dt><dd className="text-foreground">{request.partyId ? "Ligado a um cadastro de cliente ou fornecedor" : "Sem cadastro ligado"}</dd></div>
         {request.details ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Detalhes</dt><dd className="whitespace-pre-wrap break-words text-foreground">{request.details}</dd></div> : null}
         {request.response ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Resposta</dt><dd className="whitespace-pre-wrap break-words text-foreground">{request.response}</dd></div> : null}
@@ -78,6 +81,7 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
  * (F2-H3). Quem tem "só os seus" recebe do servidor só os pedidos que registrou.
  */
 export function PrivacyRequestsPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Pedidos de titulares (LGPD)");
   const { can } = useAccess();
   const canView = can("privacy_requests", "view");
@@ -139,7 +143,7 @@ export function PrivacyRequestsPage() {
         ) : null}
         <DataTable
           label="Pedidos de titulares"
-          columns={COLUMNS}
+          columns={columnsFor(companyZone)}
           rows={items}
           getRowId={(row) => row.id}
           state={query.isPending ? "loading" : "ready"}

@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Ban, CheckCircle2, Clock3, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { EmptyState } from "@/components/common/EmptyState";
 import { ActionPreviewSummary } from "@/components/agents/ActionPreviewSummary";
@@ -180,6 +182,7 @@ function MetricCard({ title, value, hint }: { title: string; value: number; hint
 }
 
 function OperationCard({ operation, agentName, busy, canDecide, onAction }: { operation: AgentToolOperation; agentName: string; busy: boolean; canDecide: boolean; onAction(action: OperationAction): void }) {
+  const companyZone = useCompanyZone();
   const currentUserId = useAuthStore((state) => state.user?.id);
   const Icon = statusIcon[operation.status] ?? Clock3;
   const expiresAt = operation.expiresAt ? new Date(operation.expiresAt) : null;
@@ -192,7 +195,7 @@ function OperationCard({ operation, agentName, busy, canDecide, onAction }: { op
           <Badge variant={operation.status === "failed" ? "destructive" : operation.status === "completed" ? "default" : "secondary"}><Icon className="mr-1 h-3 w-3" />{operationStatusLabel(operation.status)}</Badge>
         </div>
         <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-          <span>Ferramenta: {toolLabel(operation.toolName)}</span><span>·</span><span>Risco: {operationRiskLabel(operation.riskLevel ?? "medium")}</span><span>·</span><span>Custo: {operation.costUnits} unidade(s)</span><span>·</span><span>{new Date(operation.createdAt).toLocaleString("pt-BR")}</span>
+          <span>Ferramenta: {toolLabel(operation.toolName)}</span><span>·</span><span>Risco: {operationRiskLabel(operation.riskLevel ?? "medium")}</span><span>·</span><span>Custo: {operation.costUnits} unidade(s)</span><span>·</span><span>{formatInstant(operation.createdAt, companyZone, "completo")}</span>
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -201,7 +204,7 @@ function OperationCard({ operation, agentName, busy, canDecide, onAction }: { op
           <div><dt className="text-muted-foreground">Solicitada por</dt><dd className="font-medium">{personLabel(operation.requestedBy, { currentUserId })}</dd></div>
           <div><dt className="text-muted-foreground">Agente</dt><dd className="font-medium">{agentName}</dd></div>
           {operation.approvedBy && <div><dt className="text-muted-foreground">Aprovada por</dt><dd className="font-medium">{personLabel(operation.approvedBy, { currentUserId })}</dd></div>}
-          {expiresAt && <div><dt className="text-muted-foreground">Expira em</dt><dd className={expiresSoon ? "font-medium text-destructive" : "font-medium"}>{expiresAt.toLocaleString("pt-BR")}</dd></div>}
+          {expiresAt && <div><dt className="text-muted-foreground">Expira em</dt><dd className={expiresSoon ? "font-medium text-destructive" : "font-medium"}>{formatInstant(expiresAt, companyZone, "completo")}</dd></div>}
           {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">O que aconteceu</dt><dd className="text-destructive">{agentErrorLabel(operation.errorCode)}</dd></div>}
         </dl>
         <div className="flex flex-wrap justify-end gap-2">

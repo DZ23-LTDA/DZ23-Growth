@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EffectiveAccess } from "../../../backend/shared/src/access-control";
+import { FINANCE_ORIGINS } from "../../../backend/shared/src/finance";
+import { REPORT_VALUE_LABELS } from "../../../backend/shared/src/report-value-labels";
+import { SALES_ORIGINS } from "../../../backend/shared/src/sales";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, setViewport } from "@/test/parties";
 
@@ -61,6 +64,22 @@ beforeEach(() => {
   window.localStorage.clear();
 });
 
+describe("DefinitionEditor — nomes das listas (J2-D7)", () => {
+  it("toda origem de venda e de título aparece em português, com acento", () => {
+    serve();
+    for (const [dataset, origins] of [[DATASET_VENDAS_ITENS, SALES_ORIGINS], [DATASET_TITULOS, FINANCE_ORIGINS]] as const) {
+      const withOrigins = { ...dataset, filters: [{ key: "origem", label: "Origens", kind: "em_lista", valueType: "lista_fechada", allowedValues: [...origins] }] } as typeof DATASET_TITULOS;
+      const body = { ...BODY, dataset: dataset.key, dimensions: [], measures: [], filters: [], sort: [] };
+      const { unmount } = renderEditor(definitionView({ definition: body }), [withOrigins]);
+      const group = screen.getByRole("group", { name: "Origens" });
+      expect(within(group).getAllByRole("checkbox")).toHaveLength(origins.length);
+      for (const origin of origins) expect(within(group).getByRole("checkbox", { name: REPORT_VALUE_LABELS.origem![origin]! })).toBeInTheDocument();
+      expect(group.textContent).not.toMatch(/Importacao|Ordem servico|Comissao/u);
+      unmount();
+    }
+  });
+});
+
 describe("DefinitionEditor — editar sem perder o que a tela não edita", () => {
   it("abre com o que foi salvo e, ao salvar, devolve o filtro por cadastro, a ordenação, o período e a comparação como estavam", async () => {
     serve({ "PATCH /api/reports/definitions/:id": () => ({ definition: { ...DEF, version: 2 } }) });
@@ -71,7 +90,7 @@ describe("DefinitionEditor — editar sem perder o que a tela não edita", () =>
     expect(screen.getByLabelText("Descrição (opcional)")).toHaveValue("Só o caixa SINTETICO");
     expect(screen.getByRole("radio", { name: /Vendas por item/u })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Produto" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Faturamento líquido" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Faturamento após descontos" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Caixa (PDV)" })).toBeChecked();
     expect(screen.getByLabelText("Período")).toHaveValue("personalizado");
     expect(screen.getByLabelText("De")).toHaveValue("2026-12-01");
@@ -220,7 +239,7 @@ describe("DefinitionEditor — filtros por cadastro e ordenação (F6-F2B)", () 
 
     await user.click(screen.getByRole("button", { name: "Adicionar ordenação" }));
     const column = screen.getByRole("combobox", { name: "Ordenar por 1" });
-    expect(within(column).getAllByRole("option").map((option) => option.textContent)).toEqual(["Produto", "Faturamento líquido"]);
+    expect(within(column).getAllByRole("option").map((option) => option.textContent)).toEqual(["Produto", "Faturamento após descontos"]);
     await user.selectOptions(column, "faturamento_liquido");
     await user.selectOptions(screen.getByRole("combobox", { name: "Direção da ordenação 1" }), "desc");
 
@@ -255,7 +274,7 @@ describe("ReportResultBody (antes ReportResultView) — só formata o que o serv
       totals: { faturamento_liquido: 62000, outro: null }, restricted: ["outro"],
       columns: [
         { key: "produto", label: "Produto", kind: "texto" },
-        { key: "faturamento_liquido", label: "Faturamento líquido", kind: "centavos", metricKey: "faturamento" },
+        { key: "faturamento_liquido", label: "Faturamento após descontos", kind: "centavos", metricKey: "vendas_itens_faturamento" },
         { key: "outro", label: "Custo", kind: "centavos" },
       ],
       totalsComparison: { faturamento_liquido: { currentCents: 62000, previousCents: 40000, deltaCents: 22000, percentBp: 5500 } },
@@ -263,13 +282,13 @@ describe("ReportResultBody (antes ReportResultView) — só formata o que o serv
       reconciliation: [{ label: "Soma × total", reportCents: 61900, sourceCents: 62000, differenceCents: -100, source: "fonte" }],
     });
     renderBuilder(<ReportResultBody result={result} />);
-    const total = screen.getByRole("group", { name: "Faturamento líquido" });
+    const total = screen.getByRole("group", { name: "Faturamento após descontos" });
     expect(total).toHaveTextContent("R$ 620,00");
     expect(within(total).getByTestId("comparison-badge")).toHaveTextContent("+55,00 %");
     expect(within(total).getByTestId("comparison-badge")).toHaveTextContent("+R$ 220,00");
     expect(screen.getByRole("group", { name: "Custo" })).toHaveTextContent("Restrito ao seu perfil");
     expect(screen.getByRole("alert")).toHaveTextContent("-R$ 1,00");
     expect(screen.getByText(/comparado com 01\/11\/2026 a 22\/11\/2026/u)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sobre esta métrica: Faturamento líquido" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sobre esta métrica: Faturamento após descontos" })).toBeInTheDocument();
   });
 });

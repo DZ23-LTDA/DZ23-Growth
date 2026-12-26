@@ -2,6 +2,8 @@
  * F6-B2: motor dos relatórios — escopo de acesso, leitura segura (READ ONLY REPEATABLE READ com tempo-limite, uma
  * conexão), paginação estável, envelope conferido e comparação de períodos. Ver ADR-0009 §2.4–§2.6 e §2.10.
  */
+export { keysetAfter, keysetColumn, keysetKinds, keysetOrderBy, keysetPage, nextCursorOf } from './cursor.js';
+export type { KeysetKey, KeysetRow } from './cursor.js';
 export {
   DEFAULT_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE, pageOf, pageWindow, parsePageRequest, sortRowsStable, stableOrderBy,
 } from './pagination.js';

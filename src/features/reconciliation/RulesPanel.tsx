@@ -3,11 +3,12 @@ import { toast } from "sonner";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 
 import { errorMessage, type BankAccountOption, type ReconciliationRule } from "./api";
 import { formatCents } from "./format";
-import { useCategoryOptions, useChangeRuleMutation, useDeactivateRuleMutation, useRules } from "./hooks";
+import { useCanSeeCategories, useCategoryOptions, useChangeRuleMutation, useDeactivateRuleMutation, useRules } from "./hooks";
 import { InlineError } from "./fields";
 
 function ruleRange(rule: ReconciliationRule): string | null {
@@ -80,6 +81,7 @@ export function RulesPanel({ accounts }: RulesPanelProps) {
   const { can } = useAccess();
   const rules = useRules();
   const categories = useCategoryOptions();
+  const canSeeCategories = useCanSeeCategories();
   const canEdit = can("reconciliation", "edit");
   const categoryNames = new Map((categories.data ?? []).map((category) => [category.id.toLowerCase(), category.name]));
   const accountNames = new Map(accounts.map((account) => [account.id.toLowerCase(), account.name]));
@@ -89,6 +91,7 @@ export function RulesPanel({ accounts }: RulesPanelProps) {
       <p className="text-sm text-muted-foreground">
         Regras nascem quando você marca “Lembrar para as próximas” ao criar um lançamento. Elas só sugerem, a menos que você ligue “Conciliar sozinho”.
       </p>
+      {canSeeCategories ? null : <RestrictedNote what="você não vê as categorias do financeiro, então as regras aparecem sem o nome da categoria" />}
       <ScreenBody
         query={rules}
         isEmpty={(data) => (data as unknown[]).length === 0}

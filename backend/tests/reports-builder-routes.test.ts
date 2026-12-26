@@ -284,8 +284,10 @@ describe('JUNCAO-W6: capabilities por item e por lista batem com o que as rotas 
   const TUDO_EM_RELATORIOS: EffectiveAccess = { profileId: 'p-custom', profileName: 'Personalizado SINTETICO', isOwner: false,
     grants: [{ resource: 'reports', actions: ['view', 'create', 'edit', 'delete'], ownOnly: false }, { resource: 'finance_receivables', actions: ['view'], ownOnly: false }, { resource: 'finance_payables', actions: ['view'], ownOnly: false }],
     scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
-  const NADA = { edit: false, archive: false, share: false };
-  type Caps = { edit: boolean; archive: boolean; share: boolean };
+  const NADA = { open: false, edit: false, archive: false, share: false };
+  /** Só abrir: os dados estão ao alcance, mas nenhuma escrita. */
+  const SO_ABRE = { ...NADA, open: true };
+  type Caps = { open: boolean; edit: boolean; archive: boolean; share: boolean };
   type Item = { id: string; ownerId: string; version: number; capabilities: Caps };
   const data = (response: { body: string }) => JSON.parse(response.body).data;
 
@@ -329,23 +331,23 @@ describe('JUNCAO-W6: capabilities por item e por lista batem com o que as rotas 
 
   it('valores fechados à mão: administrador mexe em tudo; financeiro só no que é dele; somente leitura em nada', async () => {
     const { send, afterShare, mine } = await seeded();
-    expect(afterShare.capabilities).toEqual({ edit: true, archive: true, share: true });
-    expect(mine.capabilities).toEqual({ edit: true, archive: true, share: false });
+    expect(afterShare.capabilities).toEqual({ open: true, edit: true, archive: true, share: true });
+    expect(mine.capabilities).toEqual({ open: true, edit: true, archive: true, share: false });
     const fin = data(await send('financeiro-1', 'GET', DEF));
     expect(fin.capabilities).toEqual({ create: true, saveView: true });
-    expect(Object.fromEntries(fin.items.map((item: Item) => [item.ownerId, item.capabilities]))).toEqual({ 'admin-1': NADA, 'financeiro-1': { edit: true, archive: true, share: false } });
+    expect(Object.fromEntries(fin.items.map((item: Item) => [item.ownerId, item.capabilities]))).toEqual({ 'admin-1': SO_ABRE, 'financeiro-1': { open: true, edit: true, archive: true, share: false } });
     const leitura = data(await send('leitura-1', 'GET', VIEWS));
     expect(leitura.capabilities).toEqual({ create: false, saveView: false });
-    expect(leitura.items.map((item: Item) => item.capabilities)).toEqual([NADA]);
-    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}`)).definition.capabilities).toEqual({ edit: true, archive: true, share: false });
-    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}/run`)).definition.capabilities).toEqual({ edit: true, archive: true, share: false });
+    expect(leitura.items.map((item: Item) => item.capabilities)).toEqual([SO_ABRE]);
+    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}`)).definition.capabilities).toEqual({ open: true, edit: true, archive: true, share: false });
+    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}/run`)).definition.capabilities).toEqual({ open: true, edit: true, archive: true, share: false });
   });
 
   it('perfil com tudo em relatórios, mas papel da empresa que só lê: nenhuma escrita (o RBAC vem antes do perfil)', async () => {
     const { send } = await seeded({ 'leitura-1': TUDO_EM_RELATORIOS });
     const list = data(await send('leitura-1', 'GET', DEF));
     expect(list.capabilities).toEqual({ create: false, saveView: false });
-    expect(list.items.map((item: Item) => item.capabilities)).toEqual([NADA]);
+    expect(list.items.map((item: Item) => item.capabilities)).toEqual([SO_ABRE]);
     expect(errorCode((await send('leitura-1', 'POST', DEF, { lixo: true })).body)).toBe('AUTH_PERMISSION_DENIED');
   });
 });

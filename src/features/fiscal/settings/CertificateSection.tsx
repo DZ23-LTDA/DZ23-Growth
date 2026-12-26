@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -35,6 +36,7 @@ const CHAIN_TEXT: Record<CertificateMetadata["chainStatus"], string> = {
  * servidor guarda só os metadados; a tela mostra titular, CNPJ, validade e o aviso de vencimento como ele devolve.
  */
 export function CertificateSection({ establishment }: { establishment: SectionEstablishment }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const canApprove = can("fiscal_setup", "approve");
@@ -52,7 +54,7 @@ export function CertificateSection({ establishment }: { establishment: SectionEs
           {canApprove && status.data.certificate ? (
             <RemoveCertificate establishment={establishment} onDone={setRemovedAt} label={status.data.removal ? "Concluir a remoção" : "Remover certificado"} />
           ) : null}
-          {removedAt ? <SuccessNote>Certificado removido em {dateTimeBr(removedAt)}. A emissão de notas de {establishment.name} fica parada até você enviar outro certificado.</SuccessNote> : null}
+          {removedAt ? <SuccessNote>Certificado removido em {dateTimeBr(removedAt, companyZone)}. A emissão de notas de {establishment.name} fica parada até você enviar outro certificado.</SuccessNote> : null}
           {canEdit ? (
             <UploadForm establishmentId={establishment.id} replacing={status.data.certificate !== null} onUploaded={() => setRemovedAt(null)} />
           ) : (
@@ -65,6 +67,7 @@ export function CertificateSection({ establishment }: { establishment: SectionEs
 }
 
 function CertificateSummary({ view, establishmentName }: { view: CertificateStatusView; establishmentName: string }) {
+  const companyZone = useCompanyZone();
   const certificate = view.certificate;
   if (!certificate) return <p className="text-sm">Nenhum certificado enviado para {establishmentName}.</p>;
   const days = view.daysToExpire;
@@ -73,15 +76,15 @@ function CertificateSummary({ view, establishmentName }: { view: CertificateStat
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
         <Item label="Titular" value={certificate.subject} />
         <Item label="CNPJ do certificado" value={cnpjText(certificate.cnpj)} />
-        <Item label="Válido a partir de" value={dateOnly(certificate.notBefore)} />
-        <Item label="Válido até" value={dateOnly(certificate.notAfter)} />
+        <Item label="Válido a partir de" value={dateOnly(certificate.notBefore, companyZone)} />
+        <Item label="Válido até" value={dateOnly(certificate.notAfter, companyZone)} />
         <Item label="Emitido por" value={certificate.issuer} />
-        <Item label="Enviado em" value={dateTimeBr(certificate.uploadedAt)} />
+        <Item label="Enviado em" value={dateTimeBr(certificate.uploadedAt, companyZone)} />
       </dl>
       <p className="text-muted-foreground">{CHAIN_TEXT[certificate.chainStatus]}</p>
       {view.expired ? (
         <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 font-medium text-danger">
-          Certificado vencido em {dateOnly(certificate.notAfter)}. Envie um novo para voltar a emitir.
+          Certificado vencido em {dateOnly(certificate.notAfter, companyZone)}. Envie um novo para voltar a emitir.
         </p>
       ) : days !== null && days <= EXPIRY_WARNING_DAYS ? (
         <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3 font-medium">
@@ -99,11 +102,12 @@ function CertificateSummary({ view, establishmentName }: { view: CertificateStat
  * até concluir. Quem pode aprovar conclui repetindo a remoção ("Concluir a remoção"); enviar outro certificado também resolve.
  */
 function RemovalPending({ removal, establishmentName }: { removal: NonNullable<CertificateStatusView["removal"]>; establishmentName: string }) {
+  const companyZone = useCompanyZone();
   return (
     <div role="alert" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
       <p className="font-medium">Remoção do certificado em andamento</p>
       <p>
-        Pedida em {dateTimeBr(removal.requestedAt)}{removal.requestedByName ? ` por ${removal.requestedByName}` : ""}. Nenhuma nota de {establishmentName} sai
+        Pedida em {dateTimeBr(removal.requestedAt, companyZone)}{removal.requestedByName ? ` por ${removal.requestedByName}` : ""}. Nenhuma nota de {establishmentName} sai
         até a remoção terminar no emissor. Conclua a remoção ou envie outro certificado.
       </p>
     </div>
@@ -128,6 +132,7 @@ interface FormProblem {
 
 /** FIX-O9 (18): `onUploaded` limpa o aviso de certificado removido (a emissão volta com o novo). */
 function UploadForm({ establishmentId, replacing, onUploaded }: { establishmentId: string; replacing: boolean; onUploaded: () => void }) {
+  const companyZone = useCompanyZone();
   const refresh = useRefreshFiscalSetup();
   const fileRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -204,7 +209,7 @@ function UploadForm({ establishmentId, replacing, onUploaded }: { establishmentI
         </Field>
       </div>
       {problem ? <ProblemNote focusKey={problem.nonce}>{problem.message}</ProblemNote> : null}
-      {done ? <SuccessNote>Certificado enviado. Titular {done.subject}, CNPJ {cnpjText(done.cnpj)}, válido até {dateOnly(done.notAfter)}.</SuccessNote> : null}
+      {done ? <SuccessNote>Certificado enviado. Titular {done.subject}, CNPJ {cnpjText(done.cnpj)}, válido até {dateOnly(done.notAfter, companyZone)}.</SuccessNote> : null}
       <Button type="submit" disabled={pending} aria-busy={pending}>
         {pending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         {replacing ? "Substituir certificado" : "Enviar certificado"}

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 
 import type { PurchaseErrorInfo } from "./api";
-import { formatCents, formatDateBR } from "./format";
+import { formatCents, formatIssuedDay } from "./format";
 import { useCancelReceipt, useDismissReceiptNote } from "./hooks";
 import { ReasonDialog } from "./ReasonDialog";
 
@@ -31,6 +32,7 @@ function shortKey(accessKey: string): string {
  * compra, registrar isso com o motivo (só quem aprova compras) e confirmar de novo.
  */
 export function EnteredNotePanel({ receiptId, info, onCancelled, onDismissed }: EnteredNotePanelProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const cancel = useCancelReceipt();
   const dismiss = useDismissReceiptNote();
@@ -50,7 +52,7 @@ export function EnteredNotePanel({ receiptId, info, onCancelled, onDismissed }: 
         {info.enteredNotes.map((note) => (
           <li key={note.id} className="rounded-md border border-border bg-background p-2">
             {`Nota ${shortKey(note.accessKey)}`}
-            {note.issuedAt ? ` · emitida em ${formatDateBR(note.issuedAt)}` : ""}
+            {note.issuedAt ? ` · emitida em ${formatIssuedDay(note.issuedAt, companyZone)}` : ""}
             {note.totalCents !== undefined ? ` · ${formatCents(note.totalCents)}` : ""}
             {note.purchaseOrderId ? " · com pedido" : " · sem pedido"}
           </li>

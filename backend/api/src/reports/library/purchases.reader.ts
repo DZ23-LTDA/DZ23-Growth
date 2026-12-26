@@ -218,7 +218,10 @@ export const postgresPurchasesReader: PurchasesReader = {
        WHERE m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId}
          AND ((m.movement_type = 'purchase_receipt' AND m.origin_kind = 'purchase_receipt')
            OR (m.movement_type = 'purchase_return' AND m.origin_kind = 'purchase_return'))
-         AND m.created_at >= ${query.start} AND m.created_at < ${query.end}
+         -- FIX-F6-W6: o dia é o do documento. A hora do movimento é a do banco, instantes depois: na meia-noite os dois cairiam em dias
+         -- diferentes. A faixa de um dia mantém o índice e deixa de fora movimento longe do documento, que é diferença de verdade.
+         AND m.created_at >= ${query.start}::timestamptz - interval '1 day' AND m.created_at < ${query.end}::timestamptz + interval '1 day'
+         AND COALESCE(r.confirmed_at, rt.confirmed_at, m.created_at) >= ${query.start} AND COALESCE(r.confirmed_at, rt.confirmed_at, m.created_at) < ${query.end}
          ${inList(sql`COALESCE(r.supplier_party_id, rt.supplier_party_id)`, query.supplierIds)}${inList(sql`m.location_id`, query.locationIds)}
          ${inList(sql`m.product_id`, query.productIds)}
          ${unitScope(sql`m.business_unit_id`, query.businessUnitIds)}${ownerScope(sql`COALESCE(r.created_by, rr.created_by)`, query.ownerId)}`);

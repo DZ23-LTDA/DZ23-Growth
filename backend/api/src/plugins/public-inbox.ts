@@ -118,7 +118,8 @@ const queueBody = z
     name: z.string().trim().min(1).max(120),
     routingMode: z.enum(['manual', 'round_robin', 'least_loaded', 'sla']).default('manual'),
     maxConcurrentPerAgent: z.number().int().min(1).max(100).default(10),
-    timezone: z.string().trim().min(1).max(100).default('America/Sao_Paulo'),
+    // FUSO-3: sem fuso no pedido, o horário de atendimento da fila nova é o da empresa.
+    timezone: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
 const queuePatch = queueBody

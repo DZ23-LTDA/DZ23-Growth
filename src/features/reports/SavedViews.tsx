@@ -12,10 +12,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
-  archiveView, builderErrorMessage, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
+  NO_DATA_ACCESS_TEXT, archiveView, builderErrorMessage, builderKeys, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
 } from "./api-builder";
+import { libraryTitle } from "./api-exports";
+import { ListChangedNotice } from "./ListChangedNotice";
 import { ReportResultBody } from "./ReportResultBody";
-import { useReportLibrary } from "./hooks";
+import { useForgetReads, useReportLibrary, useReportsCompanyId } from "./hooks";
+import { isStaleCursor, useListTrail } from "./useListTrail";
 import { VisibilityBadge } from "./ReportBuilder";
 import { SaveViewPanel } from "./SaveViewPanel";
 import { ShareConfirmDialog } from "./ShareConfirmDialog";
@@ -23,8 +26,11 @@ import { ShareConfirmDialog } from "./ShareConfirmDialog";
 function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
   id: string; targetTitle: (view: SavedView) => string; onBack: () => void; onEdit: (view: SavedView) => void; onShare: (view: SavedView) => void;
 }) {
-  const [page, setPage] = useState(1);
-  const run = useViewRun(id, page);
+  const { page, cursor, toFirstPage, goTo, listChanged } = useListTrail();
+  const run = useViewRun(id, page, cursor);
+  const companyId = useReportsCompanyId();
+  const forgetReads = useForgetReads();
+  const restartList = () => { forgetReads(builderKeys.viewRuns(companyId, id)); toFirstPage(); };
   const back = <Button type="button" variant="ghost" size="sm" className="-ml-2 h-11" onClick={onBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />Voltar às visões</Button>;
 
   if (run.isError && !run.data) {
@@ -35,6 +41,7 @@ function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
         {back}
         {status === 403 ? <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso a esta visão" description={message} />
           : status === 404 ? <ScreenState kind="empty" headingLevel="h2" title="Esta visão não abre mais para você" description={`${message} Ela pode ter sido arquivada, o relatório pode estar desligado ou o seu acesso a ele mudou.`} />
+            : isStaleCursor(run.error) ? <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={message} action={{ label: "Voltar à primeira página", onClick: restartList }} />
             : status === 400 || status === 422 ? <p role="alert" className="rounded-lg border border-danger/50 bg-danger/10 p-3 text-sm text-foreground">{message}</p>
               : <ScreenState kind="error" headingLevel="h2" title="Não foi possível abrir a visão" description={message} action={{ label: "Tentar de novo", onClick: () => void run.refetch() }} />}
       </div>
@@ -63,12 +70,17 @@ function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
       <ReportResultBody
         result={report}
         loading={run.isFetching}
-        onPage={setPage}
-        notice={sharedByOthers ? (
-          <p role="status" aria-label="Visão compartilhada" className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">
-            Visão compartilhada pela empresa: mostrando só o que o seu acesso permite. A visão leva o período, os filtros e a comparação; os números são calculados com o acesso de quem abre.
-          </p>
-        ) : undefined}
+        onPage={(next) => goTo(next, run.isPlaceholderData ? null : report.page)}
+        notice={(
+          <>
+            {sharedByOthers ? (
+              <p role="status" aria-label="Visão compartilhada" className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">
+                Visão compartilhada pela empresa: mostrando só o que o seu acesso permite. A visão leva o período, os filtros e a comparação; os números são calculados com o acesso de quem abre.
+              </p>
+            ) : null}
+            {listChanged(report.page) ? <ListChangedNotice onRestart={restartList} /> : null}
+          </>
+        )}
       />
     </section>
   );
@@ -85,8 +97,15 @@ function SavedViewsBody() {
   const [archiving, setArchiving] = useState<SavedView | null>(null);
 
   const targetTitle = (view: SavedView): string => (view.target.kind === "biblioteca"
-    ? (library.data?.find((item) => item.key === (view.target as { reportKey: string }).reportKey)?.title ?? view.target.reportKey)
+    ? libraryTitle(library.data, view.target.reportKey)
     : (definitions.data?.find((item) => item.id === (view.target as { definitionId: string }).definitionId)?.name ?? "Relatório personalizado"));
+
+  /** Por que a visão não abre: o relatório personalizado dela saiu da lista (arquivado ou privado de outra pessoa) ou a pessoa não vê os dados. */
+  const closedReason = (view: SavedView): string => {
+    const target = view.target;
+    const gone = target.kind === "personalizado" && definitions.data !== undefined && !definitions.data.some((item) => item.id === target.definitionId);
+    return gone ? "Este relatório não está mais disponível para você" : NO_DATA_ACCESS_TEXT;
+  };
 
   const confirmArchive = async () => {
     const target = archiving;
@@ -111,9 +130,11 @@ function SavedViewsBody() {
       id: "acoes", header: "Ações",
       cell: (view) => (
         <span className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
+          {view.capabilities.open
+            ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
+            : <span className="flex min-h-11 items-center text-sm text-muted-foreground">{closedReason(view)}</span>}
           {view.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${view.name}`} onClick={() => setEditing(view)}>Editar</Button> : null}
-          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${view.name} com a empresa`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
+          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar com a empresa: ${view.name}`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
           {view.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${view.name}`} onClick={() => setArchiving(view)}>Arquivar</Button> : null}
         </span>
       ),

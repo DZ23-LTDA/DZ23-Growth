@@ -157,6 +157,11 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
     await deps.setup.lockBankAccount(tx, scope, id, 'update');
   }
 
+  /** FIX-F6-RISCO: várias contas, sempre na ordem do id (duas planilhas com as contas em ordem trocada se cruzavam). */
+  async function lockAccounts(tx: FTx, scope: FinanceScope, ids: readonly string[]): Promise<void> {
+    for (const id of [...new Set(ids.map((value) => value.toLowerCase()))].sort()) await lockAccount(tx, scope, id);
+  }
+
   async function changedSinceImport(tx: FTx, scope: FinanceScope, id: string, record: BankBalanceRecord | undefined): Promise<boolean> {
     const summary = await deps.probe.cashSummary(tx, scope, id);
     if (summary.firstEntryDate !== null) return true;
@@ -190,9 +195,9 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
       if (!options?.audit) throw new BankBalanceImportError('IMPORT_FINANCE_AUDIT_REQUIRED', 'trilha de auditoria ausente');
       const ftx = deps.pick(tx);
       const ids: string[] = [];
+      await lockAccounts(ftx, scope, records.map((raw) => (raw as unknown as BankBalanceRecord).accountId));
       for (const raw of records) {
         const record = raw as unknown as BankBalanceRecord;
-        await lockAccount(ftx, scope, record.accountId);
         if ((await deps.probe.cashSummary(ftx, scope, record.accountId)).firstEntryDate !== null) {
           throw new BankBalanceImportError('BANK_ACCOUNT_HAS_MOVEMENT', 'A conta ganhou movimento depois da prévia.');
         }
@@ -232,6 +237,10 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
       const ftx = deps.pick(tx);
       await lockAccount(ftx, scope, id);
       return changedSinceImport(ftx, scope, id, typed);
+    },
+
+    async lockForRemoval(tx, scope, ids) {
+      await lockAccounts(deps.pick(tx), scope, ids);
     },
 
     async remove(tx, scope, id, actorId, options?: ImportWriteOptions) {

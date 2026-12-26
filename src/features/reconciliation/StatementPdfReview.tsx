@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, Info } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useWideLayout } from "@/components/ds/useWideLayout";
@@ -161,6 +162,7 @@ export interface StatementPdfReviewProps {
 }
 
 export function StatementPdfReview({ bankAccountId, batchId, bankAccountName, onClose, onImported }: StatementPdfReviewProps) {
+  const companyZone = useCompanyZone();
   const wide = useWideLayout();
   const { can } = useAccess();
   const canEdit = can("reconciliation", "create");
@@ -239,7 +241,7 @@ export function StatementPdfReview({ bankAccountId, batchId, bankAccountName, on
         {batch.periodFrom && batch.periodTo ? ` · período de ${formatDateBr(batch.periodFrom)} a ${formatDateBr(batch.periodTo)}` : ""} · {batch.pageCount} {batch.pageCount === 1 ? "página" : "páginas"}
       </p>
       <p className="text-sm text-muted-foreground">
-        Lido em {formatDateTimeBr(batch.createdAt)}.{" "}
+        Lido em {formatDateTimeBr(batch.createdAt, companyZone)}.{" "}
         {open ? `Este rascunho some em 30 dias (${formatDateBr(batch.expiresAt)}) se ninguém conferir. O PDF em si não fica guardado.` : null}
       </p>
     </header>

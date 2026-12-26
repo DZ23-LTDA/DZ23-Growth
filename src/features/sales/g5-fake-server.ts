@@ -96,7 +96,7 @@ export function salesRoutes(server: FakeSalesServer): ApiRoutes {
       if (path === "/api/parties") return ok({ items: [{ id: CLIENTE_ID, name: "Maria Silva Comércio" }], total: 1, page: 1, pageSize: 20 });
       if (path === "/api/salespeople") return ok({ items: [{ id: "vend-1", name: "Joana Vendas", active: true }] });
       if (path === "/api/price-lists") return ok({ items: [] });
-      if (path === "/api/sales/settings") return ok({ settings: { maxDiscountBp: 10000, defaultValidityDays: 15, defaultInstallments: 1, defaultIntervalDays: 30 } });
+      if (path === "/api/sales/rules") return ok({ rules: { maxDiscountBp: 10000, defaultValidityDays: 15 } });
       if (path === "/api/finance/categories" || path === "/api/finance/cost-centers") return ok({ items: [] });
       if (path === "/api/sales/contracts") return ok({ items: server.contracts });
       const contractMatch = /^\/api\/sales\/contracts\/([^/]+)(\/preview|\/adjustments)?$/u.exec(path);

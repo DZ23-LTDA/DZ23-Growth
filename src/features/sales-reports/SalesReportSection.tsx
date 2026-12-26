@@ -202,7 +202,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         <div className="rounded-lg border border-dashed border-border p-4 text-sm">
           <p className="font-medium text-foreground">Nenhuma venda confirmada neste período</p>
           <p className="mt-1 text-muted-foreground">Só entram vendas confirmadas (orçamentos e canceladas ficam de fora). Mude o período ou registre uma venda.</p>
-          <Link to={SALES_PATH} className="mt-2 inline-flex min-h-6 items-center text-sm font-medium text-primary underline underline-offset-4">Ir para Vendas</Link>
+          <Link to={SALES_PATH} className="mt-2 inline-flex min-h-[24px] items-center text-sm font-medium text-primary underline underline-offset-4">Ir para Vendas</Link>
         </div>
       ) : (
         <div className="space-y-3">

@@ -438,6 +438,14 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
     expect(rows[0]!.kept).toBe(true);
   }, STEP_TIMEOUT);
 
+  // FIX-REV2 (REV2-D1): sem a guarda, este down rodava com a 20261222000300 aplicada e deixava as empresas novas no quadro errado.
+  it('5. down/20261221000100 recusa enquanto a 20261222000300 está aplicada e não muda nada', async () => {
+    const message = await errorInRolledBackTransaction(async () => {
+      await client.query(readDown('20261221000100_f6_acesso_relatorios.sql'));
+    });
+    expect(message).toMatch(/^DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_fix_pend_89_atendente_agenda_os\.sql: /u);
+  }, STEP_TIMEOUT);
+
   // F3-FIX8 (D): EXECUTE que sobrou para outro papel não aborta o down da 001795 — o próprio down tira (antes só
   // conferia e recusava com DZ23_F3_FIX7A_DOWN_FUNCTION_EXPOSED, sem restaurar a ACL).
   it('5. down/20261203001795 tira o EXECUTE de papel que não é o app (não aborta) — transação desfeita', async () => {

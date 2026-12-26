@@ -8,12 +8,12 @@ import {
   IDEMPOTENCY_KEY, ReportBuilderServiceError, assertReportsShare, assertReportsTouch, definitionCapabilities, parseRequest, reportFingerprint, reportsActionAllowed, reportsItemVisible,
 } from '../builder/definitions.service.js';
 import { isUuid } from '../builder/compile.js';
-import { ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } from '../engine/index.js';
+import { MAX_REPORT_PAGE_SIZE, ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } from '../engine/index.js';
 
 import type { ComparisonMode } from '../../../../shared/src/report-compare.js';
 import type { Period } from '../../../../shared/src/report-period.js';
 import type { CompanyScope } from '../builder/definitions.repository.js';
-import type { ReportActor, ReportDefinitionsService, ReportItemCapabilities } from '../builder/definitions.service.js';
+import type { ReportActor, ReportDefinitionsService, ReportItemCapabilities, ReportItemFacts } from '../builder/definitions.service.js';
 import type { AnyLibraryReport, MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
 import type { ReportResult } from '../types.js';
 import type { StoredView, ViewTarget, ViewsRepository } from './views.repository.js';
@@ -33,7 +33,7 @@ import type { StoredView, ViewTarget, ViewsRepository } from './views.repository
  * As tabelas não passam pelo caminho dos registros de workspace (aviso da TRIAGEM-W2 #19).
  */
 
-const RESERVED_LIBRARY_KEYS: ReadonlySet<string> = new Set(['comparison', 'page', 'pageSize', 'companyId']);
+const RESERVED_LIBRARY_KEYS: ReadonlySet<string> = new Set(['comparison', 'page', 'pageSize', 'cursor', 'companyId']);
 const MAX_FILTER_BYTES = 8192;
 const COMPARISONS = ['nenhuma', 'periodo_anterior', 'ano_anterior'] as const satisfies readonly ComparisonMode[];
 
@@ -87,7 +87,7 @@ export interface ViewSharePreview {
 export interface ReportViewsServiceOptions<Tx> {
   repository: ViewsRepository<Tx>;
   /** As definições do construtor (abrir e executar a definição de uma visão "personalizado"). */
-  definitions: Pick<ReportDefinitionsService<unknown>, 'openable' | 'run'>;
+  definitions: Pick<ReportDefinitionsService<unknown>, 'openable' | 'openChecker' | 'run'>;
   /** A biblioteca: os relatórios (padrão da rota: `REPORTS_LIBRARY`) e o módulo ligado na empresa. */
   library: { reports: readonly AnyLibraryReport[]; moduleEnabled: (scope: CompanyScope, moduleId: string) => Promise<boolean> };
   /** Execução da visão da biblioteca pelo motor da B2. */
@@ -116,10 +116,10 @@ function assertViewTouch(scope: ReportScope, view: StoredView, action: 'edit' | 
 }
 
 /** O que a pessoa pode fazer com a visão, pelas mesmas regras de `assertViewTouch` e `assertReportsShare` (JUNCAO-W6, F2B). */
-export function viewCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership & Pick<StoredView, 'archivedAt'>, canWrite: boolean): ReportItemCapabilities {
-  const rules = definitionCapabilities(scope, view, canWrite);
-  const own = canWrite && view.archivedAt === null && ownPrivateView(scope, view);
-  return { ...rules, edit: rules.edit || own, archive: rules.archive || own };
+export function viewCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership & Pick<StoredView, 'archivedAt'>, facts: ReportItemFacts): ReportItemCapabilities {
+  const rules = definitionCapabilities(scope, view, facts);
+  const own = facts.canWrite && view.archivedAt === null && ownPrivateView(scope, view);
+  return { ...rules, edit: rules.edit || (own && rules.open), archive: rules.archive || own };
 }
 
 export class ReportViewsService<Tx> {
@@ -152,6 +152,31 @@ export class ReportViewsService<Tx> {
     return report;
   }
 
+  /**
+   * A pessoa abre o relatório desta visão agora? A mesma conferência de `run`, sem executar: na biblioteca, o acesso e o módulo; no
+   * personalizado, a definição ainda visível e os dados dela. Cada relatório é conferido uma vez por conferente (um por pedido).
+   */
+  openChecker(scope: ReportScope): (target: ViewTarget) => Promise<boolean> {
+    const known = new Map<string, Promise<boolean>>();
+    const opensDefinition = this.definitions.openChecker(scope);
+    const opens = async (target: ViewTarget): Promise<boolean> => {
+      try {
+        if (target.kind === 'biblioteca') return Boolean(await this.libraryReport(scope, target.reportKey));
+        return await opensDefinition((await this.definitions.openable(scope, target.definitionId)).definition);
+      } catch (error) {
+        const status = (error as { statusCode?: unknown })?.statusCode;
+        if (status === 403 || status === 404) return false;
+        throw error;
+      }
+    };
+    return (target) => {
+      const key = target.kind === 'biblioteca' ? `biblioteca:${target.reportKey}` : `personalizado:${target.definitionId}`;
+      const found = known.get(key) ?? opens(target);
+      known.set(key, found);
+      return found;
+    };
+  }
+
   /** Valida os filtros da visão contra o alvo, com o acesso de quem age; devolve os filtros a guardar. */
   private async checkedFilters(scope: ReportScope, target: ViewTarget, raw: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > MAX_FILTER_BYTES) throw new ReportBuilderServiceError('REPORT_REQUEST_INVALID', { path: 'filters', code: 'too_big' });
@@ -160,7 +185,7 @@ export class ReportViewsService<Tx> {
       const reserved = Object.keys(raw).find((key) => RESERVED_LIBRARY_KEYS.has(key));
       if (reserved !== undefined) throw new ReportBuilderServiceError('REPORT_REQUEST_INVALID', { path: `filters.${reserved.slice(0, 40)}`, code: 'reservado' });
       const filters = parseRequest(LIBRARY_FILTERS, raw);
-      const { base, rest } = resolveBaseFilters(filters, scope.today);
+      const { base, rest } = resolveBaseFilters(filters, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
       const parsed = report.filters.safeParse({ ...rest, ...base });
       if (!parsed.success) {
         throw new ReportEngineError('REPORT_QUERY_INVALID', { issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.map(String).join('.'), code: issue.code })) });
@@ -336,18 +361,20 @@ export class ReportViewsService<Tx> {
   async run(scope: ReportScope, id: string, query: unknown): Promise<{ view: ViewOutput; report: ReportResult<unknown> }> {
     const view = await this.openableView(scope, id);
     const pageQuery = typeof query === 'object' && query !== null && !Array.isArray(query) ? query as Record<string, unknown> : {};
-    const unknownKey = Object.keys(pageQuery).find((key) => key !== 'page' && key !== 'pageSize' && key !== 'companyId');
+    const unknownKey = Object.keys(pageQuery).find((key) => key !== 'page' && key !== 'pageSize' && key !== 'cursor' && key !== 'companyId');
     if (unknownKey !== undefined) throw new ReportEngineError('REPORT_QUERY_INVALID', { field: unknownKey.slice(0, 64) });
     const page = parsePageRequest({ page: pageQuery.page, pageSize: pageQuery.pageSize });
     if (view.target.kind === 'biblioteca') {
       const report = await this.libraryReport(scope, view.target.reportKey);
-      const result = await runReport(report, scope, { ...view.filters, comparison: view.comparison, page: String(page.page), pageSize: String(page.pageSize) }, {
+      const result = await runReport(report, scope, { ...view.filters, comparison: view.comparison, page: String(page.page), pageSize: String(page.pageSize),
+        ...(pageQuery.cursor === undefined ? {} : { cursor: pageQuery.cursor }) }, {
         executor: this.runOptions.executor, now: this.now,
         ...(this.runOptions.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: this.runOptions.statementTimeoutMs }),
         ...(this.runOptions.metricLookup ? { metricLookup: this.runOptions.metricLookup } : {}),
       });
       return { view: outputOf(view, scope), report: result };
     }
+    if (pageQuery.cursor !== undefined) throw new ReportEngineError('REPORT_CURSOR_INVALID', { reason: 'relatorio_sem_cursor' });
     const period = view.filters.period === undefined ? undefined : this.customPeriod(scope, view.filters.period);
     const { report } = await this.definitions.run(scope, view.target.definitionId, { page: page.page, pageSize: page.pageSize }, {
       ...(period ? { period } : {}), comparison: view.comparison,

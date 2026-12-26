@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { BILLING_FREQUENCIES, MAX_BILLING_DATES } from '../../../../shared/src/recurrence.js';
 import { PAYMENT_METHODS, SALES_DISCOUNT_TYPES } from '../../../../shared/src/sales.js';
+import { versionSchema } from '../../database/row-version.js';
 import {
   ADJUSTMENT_INDEXES,
   CONTRACT_STATUSES,
@@ -23,6 +24,8 @@ const CENTS = z.number().int().min(0).max(99_999_999_999_999);
 const REFERENCE = z.string().max(200);
 const NOTES = z.string().max(10_000);
 const IDEMPOTENCY_KEY = z.string().trim().min(8).max(200);
+/** FIX-REV-D: a versão lida, com os 6 dígitos do banco. O `updatedAt` (3 dígitos) é recusado aqui: nunca bateria e a tela ficaria sem saída. */
+export const VERSION = versionSchema('do contrato');
 const MONTH = z.number().int().min(1).max(12);
 
 const itemSchema = z.object({
@@ -84,6 +87,7 @@ export const createContractBodySchema = z.object({
 }).strict();
 
 export const updateContractBodySchema = z.object({
+  version: VERSION.optional(),
   partyId: ID.optional(),
   salespersonId: ID.nullable().optional(),
   items: ITEMS.optional(),
@@ -104,9 +108,9 @@ export const updateContractBodySchema = z.object({
   terms: z.unknown().optional(),
 }).strict();
 
-export const endContractBodySchema = z.object({ date: DATE }).strict();
-/** Ativar, suspender e retomar: corpo vazio (ou ausente). */
-export const emptyBodySchema = z.object({}).strict();
+export const endContractBodySchema = z.object({ date: DATE, version: VERSION.optional() }).strict();
+/** Ativar, suspender e retomar: só a versão lida (corpo vazio ou ausente vale). */
+export const transitionBodySchema = z.object({ version: VERSION.optional() }).strict();
 
 export const listContractsQuerySchema = z.object({
   companyId: z.string().optional(),
@@ -153,13 +157,13 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 
-const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'CONTRACT_PATCH_EMPTY'], 'Pedido inválido: campo fora do formato ou nada para alterar');
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'CONTRACT_PATCH_EMPTY', 'CONTRACT_VERSION_REQUIRED'], 'Pedido inválido: campo fora do formato, nada para alterar, ou itens/desconto sem a versão lida (details.fields)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite a ação em contratos (ou só nos contratos próprios)');
 const E404 = errorEnvelope(404, ['CONTRACT_NOT_FOUND'], 'Contrato não encontrado (ou de outra empresa, ou de outro dono para "só os seus")');
 const E409 = errorEnvelope(409, ['CONTRACT_TRANSITION_INVALID', 'CONTRACT_FIELD_LOCKED', 'CONTRACT_ENDED', 'CONTRACT_CHANGED', 'CONTRACT_NUMBER_DUPLICATE', 'CONTRACT_ID_DUPLICATE', 'SEQUENCE_CANNOT_GO_BACK'],
-  'Mudança de situação fora da tabela, campo de calendário travado depois de ativar (details.fields), contrato encerrado ou alterado no meio');
+  'Mudança de situação fora da tabela, campo de calendário travado depois de ativar (details.fields), contrato encerrado, ou contrato que mudou desde a versão lida (CONTRACT_CHANGED: details.current traz versão, situação, valor e próxima cobrança atuais)');
 const E422 = errorEnvelope(422, ['CONTRACT_INVALID', 'CONTRACT_PARTY_NOT_FOUND', 'CONTRACT_PARTY_NOT_CUSTOMER', 'CONTRACT_SALESPERSON_NOT_FOUND', 'CONTRACT_ITEM_NOT_FOUND',
   'CONTRACT_ITEM_INACTIVE', 'CONTRACT_ITEM_INVALID', 'CONTRACT_TOO_MANY_ITEMS', 'CONTRACT_ITEMS_REQUIRED', 'CONTRACT_DAY_REQUIRED', 'CONTRACT_AMOUNT_INVALID',
   'CONTRACT_END_INVALID', 'CONTRACT_END_BEFORE_START', 'CONTRACT_END_BEFORE_BILLED', 'CONTRACT_END_REACHED', 'CONTRACT_FINANCE_REF_NOT_FOUND'],
@@ -169,6 +173,8 @@ const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou
 const security = [{ bearerAuth: [] }];
 const tags = ['sales'];
 const id = { type: 'object', properties: { id: { type: 'string', description: 'UUID do contrato' } } } as const;
+
+const versionDoc = { type: 'string', description: 'A versão que você leu (campo version do contrato). Se o contrato mudou desde então: 409 CONTRACT_CHANGED.' } as const;
 
 const contractBodyDoc = {
   type: 'object',
@@ -230,14 +236,14 @@ export const updateContractRouteSchema = {
   description: 'Rascunho: tudo. Ativo ou suspenso: itens, desconto, vendedor, forma de pagamento, antecedência, reajuste, classificação, observações e termos; '
     + 'o novo valor vale da próxima competência ainda não gerada (evento contract.update com effectiveFromCompetence) e nunca muda cobrança já gerada. Encerrado: 409.',
   params: id,
-  body: contractBodyDoc,
+  body: { ...contractBodyDoc, properties: { version: { ...versionDoc, description: `${versionDoc.description} Obrigatória com items ou discount.` }, ...contractBodyDoc.properties } },
   response: { 200: ok('O contrato alterado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
 const transitionDoc = (summary: string, description: string) => ({
   tags, security, summary, description,
   params: id,
-  body: { type: 'object', nullable: true, description: 'Vazio (POST sem corpo vale).', properties: {} },
+  body: { type: 'object', nullable: true, description: 'Opcional: { version } (POST sem corpo vale).', properties: { version: versionDoc } },
   response: { 200: ok('O contrato'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const);
 
@@ -253,6 +259,6 @@ export const endContractRouteSchema = {
   description: 'Data até hoje: encerrado já. Data futura: o fim vira "até a data" e as cobranças seguem até lá. Data antes do início: 422 CONTRACT_END_BEFORE_START; '
     + 'antes de cobrança já gerada: 422 CONTRACT_END_BEFORE_BILLED.',
   params: id,
-  body: { type: 'object', properties: { date: { type: 'string', description: 'AAAA-MM-DD' } } },
+  body: { type: 'object', properties: { date: { type: 'string', description: 'AAAA-MM-DD' }, version: versionDoc } },
   response: { 200: ok('O contrato'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;

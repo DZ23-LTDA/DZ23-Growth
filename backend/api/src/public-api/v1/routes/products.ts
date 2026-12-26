@@ -1,6 +1,7 @@
 /** F7-C2: produtos, serviços e kits da API v1, pelos manipuladores do catálogo. O custo só vem para quem o vê na tela. */
 import { z } from 'zod';
 
+import { versionSchema } from '../../../database/row-version.js';
 import { catalogAccessFirst, createCatalogItemRecord, handleGetCatalogItem, handleListCatalogItems, handleUpdateCatalogItem } from '../../../routes/catalog/catalog.handlers.js';
 import { screenInput } from '../serializers.js';
 import { cents, flag, pageQuery, positiveCents, uuid } from '../spec.js';
@@ -22,7 +23,7 @@ const product = z.object({
   gross_weight_kg: text, net_weight_kg: text,
   variants: z.array(z.object({ id: z.string(), attributes, sku: z.string(), gtin: text, sale_price_cents: cents.nullable().default(null), cost_price_cents: cost, active: z.boolean() })),
   kit: z.object({ pricing: z.enum(PRICING), components: z.array(z.object({ component_item_id: z.string(), component_variant_id: text, quantity: z.string(), unit_price_cents: cents })) }).nullable().default(null),
-  active: z.boolean(), tracks_lots: z.boolean(), tracks_expiry: z.boolean(), created_at: z.string(), updated_at: z.string(),
+  active: z.boolean(), tracks_lots: z.boolean(), tracks_expiry: z.boolean(), version: z.string().describe('A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409).'), created_at: z.string(), updated_at: z.string(),
 });
 
 const short = (max: number) => z.string().max(max);
@@ -40,7 +41,9 @@ const fields = {
   active: z.boolean().optional(), tracks_lots: z.boolean().optional(), tracks_expiry: z.boolean().optional(),
 };
 const createBody = z.strictObject({ ...fields, category_id: uuid.optional() });
-const updateBody = z.strictObject({ ...fields, category_id: uuid.nullable() }).partial();
+const updateBody = z.strictObject({ ...fields, category_id: uuid.nullable(),
+  version: versionSchema('do item').describe('A versão lida do item. Obrigatória para mudar sale_price_cents, cost_price_cents, variants ou kit.'),
+}).partial();
 
 const tag = 'Produtos';
 export const PRODUCT_SPECS = {

@@ -34,7 +34,7 @@ function metrica(key: string, label: string, unit: MetricDefinition['unit'], bas
 /** Catálogo de TESTE com as chaves que os conjuntos usam (unidade e base esperadas de cada uma). */
 const CATALOGO_TESTE_B3: readonly MetricDefinition[] = [
   // C5 (vendas)
-  metrica('faturamento', 'Faturamento', 'centavos', 'emissao', 'vendas', ['sales_documents', 'sales_document_items'], 'sales'),
+  metrica('vendas_itens_faturamento', 'Faturamento após descontos', 'centavos', 'emissao', 'vendas', ['sales_documents', 'sales_document_items'], 'sales'),
   metrica('vendas_quantidade', 'Quantidade de vendas', 'contagem', 'emissao', 'vendas', ['sales_documents'], 'sales'),
   // sem dona entre as C* (pedido no README): quantidade vendida por item
   metrica('vendas_itens_quantidade', 'Quantidade vendida dos itens', 'milesimos', 'emissao', 'vendas', ['sales_document_items'], 'sales'),
@@ -77,6 +77,13 @@ describe('F6-B3 — conjuntos de dados declarados', () => {
   it('datasetByKey só acha chave declarada (nada de protótipo nem texto livre)', () => {
     expect(datasetByKey('vendas_itens')?.key).toBe('vendas_itens');
     for (const key of ['nao_existe', '__proto__', 'constructor', 'toString', 'vendas_itens; drop', '']) expect(datasetByKey(key)).toBeUndefined();
+  });
+
+  it('R-F6-86: a medida por item diz o que desconta ("após descontos") e avisa que as devoluções não saem; a chave guardada não muda', () => {
+    const dataset = datasetByKey('vendas_itens')!;
+    expect(dataset.measures.find((measure) => measure.key === 'faturamento_liquido')).toMatchObject({ label: 'Faturamento após descontos', metricKey: 'vendas_itens_faturamento' });
+    expect(dataset.measures.map((measure) => measure.label).join(' ')).not.toMatch(/líquido/iu);
+    expect(dataset.limitations.join(' ')).toMatch(/as devoluções NÃO estão descontadas/u);
   });
 
   it('o catálogo de teste passa no validateCatalog da A3', () => {
@@ -125,7 +132,7 @@ describe('F6-B3 — conjuntos de dados declarados', () => {
       });
 
       it('a base tem inquilino e empresa como parâmetros (o compilador só acrescenta AND)', () => {
-        const rendered = new PgDialect().sqlToQuery(dataset.base(DONO));
+        const rendered = new PgDialect().sqlToQuery(dataset.base(DONO, { from: '2026-12-01', to: '2026-12-31' }));
         const text = rendered.sql.replace(/\s+/gu, ' ');
         expect(text).toMatch(/^FROM public\./u);
         expect(text).toMatch(/ WHERE \w+\.tenant_id = \$\d+ AND \w+\.company_id = \$\d+/u);

@@ -260,7 +260,12 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
 
   async installmentContext(tx: DatabaseTransaction, scope: FinanceScope, installmentId: string, options: { lock?: boolean } = {}): Promise<ChargeInstallmentContext | null> {
     if (!isChargeUuid(installmentId)) return null;
-    const lock = options.lock === true ? sql` FOR UPDATE OF i` : sql``;
+    if (options.lock === true) {
+      // FIX-F6-RISCO: trava ANTES e lê num comando novo. Num comando só, quem esperou a trava leria a parcela nova com as baixas
+      // antigas (as subconsultas ficam na fotografia do começo do comando) e a multa e os juros sairiam errados.
+      await tx.execute(sql`SELECT 1 FROM public.fin_installments WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+        AND id = ${installmentId.toLowerCase()}::uuid FOR UPDATE`);
+    }
     const rows = (await tx.execute(sql`
       SELECT i.id, i.document_id, i.number, d.installments_count, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents,
              i.paid_cents::text AS paid_cents, i.discount_cents::text AS discount_cents, i.discount_until::text AS discount_until, i.status,
@@ -290,7 +295,7 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
            ORDER BY (pa.kind = 'cobranca') DESC, pa.position, pa.created_at
            LIMIT 1) AS addr ON true
        WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.id = ${installmentId.toLowerCase()}::uuid
-       LIMIT 1${lock}
+       LIMIT 1
     `)).rows as Array<Record<string, unknown>>;
     const row = rows[0];
     if (!row) return null;

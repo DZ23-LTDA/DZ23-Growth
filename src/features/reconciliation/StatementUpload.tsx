@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { FileText, Upload } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
@@ -132,6 +133,7 @@ function CsvMapper({ preview, draft, onChange }: { preview: CsvPreview; draft: M
 
 /** "Importar extrato": OFX e CSV (com mapeamento e prévia) entram direto; PDF vira um rascunho para conferir. */
 export function StatementUpload({ open, onOpenChange, bankAccountId, bankAccountName, onImported, onPdfDraft }: StatementUploadProps) {
+  const companyZone = useCompanyZone();
   const client = useQueryClient();
   const companyId = useReconciliationCompanyId();
   const fileId = useId();
@@ -181,7 +183,7 @@ export function StatementUpload({ open, onOpenChange, bankAccountId, bankAccount
   async function importedOn(result: StatementImportResult): Promise<string> {
     try {
       const found = (await listStatementImports(bankAccountId)).find((item) => item.id === result.importId);
-      return found ? formatDateTimeBr(found.createdAt).slice(0, 5) : "";
+      return found ? formatDateTimeBr(found.createdAt, companyZone).slice(0, 5) : "";
     } catch {
       return "";
     }
@@ -196,7 +198,7 @@ export function StatementUpload({ open, onOpenChange, bankAccountId, bankAccount
         const batch = await uploadStatementPdf(bankAccountId, file);
         await client.invalidateQueries({ queryKey: reconciliationKeys.all(companyId) });
         if (batch.status === "extraido") { onPdfDraft(batch.batchId); onOpenChange(false); return; }
-        const when = formatDateTimeBr(batch.concludedAt ?? batch.reviewedAt ?? batch.createdAt).slice(0, 5);
+        const when = formatDateTimeBr(batch.concludedAt ?? batch.reviewedAt ?? batch.createdAt, companyZone).slice(0, 5);
         setOutcome({ kind: "ja_importado", message: batch.status === "descartado" ? "Este PDF foi descartado antes. Envie de novo para ler outra vez." : `Este extrato já foi importado em ${when} — nada novo.` });
         return;
       }

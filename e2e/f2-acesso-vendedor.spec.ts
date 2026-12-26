@@ -205,10 +205,15 @@ test.describe("F2-J2 acesso do vendedor e do contador", () => {
       await openRoute(page, "/dashboard/relatorios");
       await expect(page.getByRole("heading", { level: 1, name: "Relatórios" })).toBeVisible();
       const main = page.getByRole("main");
-      await expect(main).toContainText(/A receber\s*R\$\s*200,00/u);
+      // F6 (FIX-L1): o Resumo da empresa mostra o que está em aberto, a quantidade de faturas e a lista delas a um clique.
+      await expect(main).toContainText(/Contas a receber em aberto\s*R\$\s*200,00/u);
+      await expect(main).toContainText(/Faturas no período\s*2(?!\d)/u);
+      await expect(page.getByRole("region", { name: "Vendas", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "Funil de vendas" })).toContainText("Restrito ao seu perfil.");
+      await main.getByRole("link", { name: "Ver a lista de Financeiro" }).click();
       // F3-J3: no razão (F3-C1) o título à vista chama-se só "Venda nº N" (sem "· parcela 1/1").
       await expect(main.getByText(/^Venda nº \d+$/u).filter({ visible: true })).toHaveCount(2);
-      await expect(page.getByRole("region", { name: "Vendas" })).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "Vendas", exact: true })).toHaveCount(0);
       // Não vende: "Nova venda" não está no menu Novo, e Vendas e o formulário pelo endereço dão
       // "sem permissão" (o perfil do contador não tem vendas).
       // (Sem nenhuma ação de criar, o botão "Novo" nem aparece para o contador.)

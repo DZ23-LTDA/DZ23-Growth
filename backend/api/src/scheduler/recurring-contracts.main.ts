@@ -103,7 +103,7 @@ async function tick(): Promise<boolean> {
       ended: sum.ended + company.ended,
       failures: sum.failures + company.failures,
     }), { companies: 0, skipped: 0, generated: 0, proposed: 0, applied: 0, deferred: 0, ended: 0, failures: 0 });
-    log(totals.failures > 0 ? 'warn' : 'info', { event: 'contratos.tick', runDate: result.runDate, ...totals }, 'rodada do gerador de cobranças concluída');
+    log(totals.failures > 0 ? 'warn' : 'info', { event: 'contratos.tick', runDates: [...new Set(result.companies.flatMap((company) => company.runDate ?? []))].sort(), ...totals }, 'rodada do gerador de cobranças concluída');
     return totals.failures === 0;
   } catch (error) {
     log('error', {

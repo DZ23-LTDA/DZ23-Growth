@@ -3,13 +3,13 @@ import { api } from "@/lib/api";
 /**
  * F1-D4 — cliente da trilha de auditoria (rotas da F1-D2). Consulta e exportação exigem `audit.view`
  * no servidor; o histórico de um registro (F1-D3) exige poder ver o registro. O escopo (inquilino e
- * empresa) é sempre o da sessão. Datas sem hora valem como dia inteiro em -03:00 (`to` incluído).
+ * empresa) é sempre o da sessão. Datas sem hora valem como dia inteiro no fuso da empresa (`to` incluído).
  * Desde a F1-D3 o servidor manda `actorName` (só o nome de exibição).
  */
 export interface AuditFilters {
-  /** AAAA-MM-DD (dia inteiro, horário de Brasília). */
+  /** AAAA-MM-DD (dia inteiro, fuso da empresa). */
   from?: string;
-  /** AAAA-MM-DD (dia inteiro, horário de Brasília). */
+  /** AAAA-MM-DD (dia inteiro, fuso da empresa). */
   to?: string;
   actorId?: string;
   resource?: string;

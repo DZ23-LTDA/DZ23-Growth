@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { localTimeOf } from '../../../../shared/src/business-date.js';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
 import { anonymizationResponseText, planPartyAnonymization } from './party-anonymizer.js';
 import { buildPartyPersonalDataExport } from './party-personal-data.export.js';
 import {
@@ -35,7 +37,6 @@ import type {
  */
 
 const DAY_MS = 86_400_000;
-const SAO_PAULO_OFFSET_MS = 3 * 60 * 60 * 1000;
 
 export function formatSubjectProtocol(year: number, sequence: number): string {
   if (!Number.isInteger(year) || year < 2000 || year > 9999) throw new Error('PRIVACY_PROTOCOL_YEAR_INVALID');
@@ -47,9 +48,9 @@ export function subjectRequestDueAt(openedAt: Date): Date {
   return new Date(openedAt.getTime() + SUBJECT_REQUEST_DUE_DAYS * DAY_MS);
 }
 
-/** Ano do protocolo no horário de Brasília (o pedido de 31/12 às 22h é do ano que termina). */
-export function protocolYear(now: Date): number {
-  return new Date(now.getTime() - SAO_PAULO_OFFSET_MS).getUTCFullYear();
+/** Ano do protocolo no relógio da empresa (o pedido de 31/12 às 22h é do ano que termina). */
+export function protocolYear(now: Date, timeZone: string): number {
+  return Number(localTimeOf(now, timeZone).date.slice(0, 4));
 }
 
 export function withDueInfo(request: SubjectRequest, now: Date): SubjectRequestListItem {
@@ -120,6 +121,11 @@ export class PrivacySubjectsService<Tx = unknown> {
     private readonly linkedAnonymizers: readonly LinkedPartyAnonymizer<Tx>[] = [],
   ) {}
 
+  /** FUSO-3: o fuso da empresa, na transação aberta (memória sem fuso: o padrão do produto). */
+  private async timeZone(tx: Tx, scope: SubjectScope): Promise<string> {
+    return this.store.businessTimeZone ? this.store.businessTimeZone(tx, scope) : DEFAULT_BUSINESS_TIME_ZONE;
+  }
+
   /** Registra o pedido. A mesma `idempotencyKey` devolve o mesmo pedido (`replayed: true`). */
   async open(context: PrivacyContext, command: OpenSubjectRequestCommand): Promise<{ request: SubjectRequest; replayed: boolean }> {
     const { scope, actorId } = context;
@@ -141,7 +147,7 @@ export class PrivacySubjectsService<Tx = unknown> {
           context.authorizeParty(party);
         }
         const openedAt = this.now();
-        const year = protocolYear(openedAt);
+        const year = protocolYear(openedAt, await this.timeZone(tx, scope));
         const protocol = formatSubjectProtocol(year, await this.store.nextProtocolNumber(tx, scope, year));
         const created = await this.store.insertRequest(tx, scope, {
           id: randomUUID(),
@@ -284,6 +290,7 @@ export class PrivacySubjectsService<Tx = unknown> {
         // F4-H5: as notas da pessoa (nota em trânsito recusa; a nota e o XML ficam como estão).
         fiscal: await this.store.fiscalOf(tx, scope, partyId),
         now: at,
+        timeZone: await this.timeZone(tx, scope),
       });
       const outcome = await this.store.anonymize(tx, scope, {
         partyId,

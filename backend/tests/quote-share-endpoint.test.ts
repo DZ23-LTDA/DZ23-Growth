@@ -228,6 +228,8 @@ describe('F2-C9: fluxo pela API', () => {
     const view = await call(f.app, null, 'GET', `/api/public/quotes/${shared.token}`);
     expect(view.status, JSON.stringify(view.body)).toBe(200);
     expect(view.body.data.quote).toMatchObject({ number: doc.number, status: 'enviado', notes: 'Entrega em 5 dias.' });
+    // FUSO-3: o fuso da empresa vai junto, para a página pública escrever o dia da resposta como a empresa lê.
+    expect(view.body.data.timeZone).toBe('America/Sao_Paulo');
     const json = JSON.stringify(view.body);
     for (const forbidden of ['costCents', 'internalNotes', 'Margem apertada', 'ownerId', 'user-vendedor', doc.id, f.item.id, f.cliente.id]) {
       expect(json, forbidden).not.toContain(forbidden);
@@ -248,6 +250,22 @@ describe('F2-C9: fluxo pela API', () => {
     expect(converted.status, JSON.stringify(converted.body)).toBe(200);
     const gone = await call(f.app, null, 'GET', `/api/public/quotes/${shared.token}`);
     expect([gone.status, gone.body.error?.code]).toEqual([404, 'QUOTE_LINK_NOT_FOUND']);
+  });
+
+  it('FIX-REV-E: a empresa mudou o orçamento com a página do cliente aberta → 409 QUOTE_CHANGED e nada fica decidido', async () => {
+    const f = await buildFixture();
+    const doc = await quote(f);
+    const shared = await share(f, doc.id);
+    const seen = (await call(f.app, null, 'GET', `/api/public/quotes/${shared.token}`)).body.data.quote.version as string;
+    const { version } = (await call(f.app, 'vendedor', 'GET', `/api/sales/documents/${doc.id}`)).body.data as { version: string };
+    const patched = await f.app.inject({ method: 'PATCH', url: `/api/sales/documents/${doc.id}`, headers: { 'x-test-actor': 'vendedor' }, payload: { freightCents: 900, version } });
+    expect(patched.statusCode, patched.body).toBe(200);
+    const url = `/api/public/quotes/${shared.token}/decision`;
+    const stale = await call(f.app, null, 'POST', url, { decision: 'aprovado', name: 'Maria Souza', version: seen });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'QUOTE_CHANGED']);
+    expect((await call(f.app, 'vendedor', 'GET', `/api/sales/documents/${doc.id}`)).body.data.status).toBe('enviado');
+    const again = (await call(f.app, null, 'GET', `/api/public/quotes/${shared.token}`)).body.data.quote.version as string;
+    expect((await call(f.app, null, 'POST', url, { decision: 'aprovado', name: 'Maria Souza', version: again })).status).toBe(200);
   });
 
   it('revogar: o link some (404) e a ação fica na trilha', async () => {

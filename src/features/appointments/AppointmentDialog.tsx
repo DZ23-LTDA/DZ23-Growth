@@ -3,7 +3,10 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
+import { RestrictedField } from "@/features/access/Restricted";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { createOpportunity } from "@/features/crm/api";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
@@ -20,6 +23,7 @@ import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftForm
 import { useDraftForm } from "@/features/drafts/useDraftForm";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
+import type { InstantZone } from "@/lib/instante";
 
 import {
   APPOINTMENT_TYPES,
@@ -28,6 +32,7 @@ import {
   TEAM_SETTINGS_PATH,
   TYPE_LABELS,
   appointmentErrorInfo,
+  brasiliaRange,
   conflictText,
   dayOf,
   longDayLabel,
@@ -91,9 +96,9 @@ function durationOf(text: string): number | null {
 }
 
 /** O problema que aparece no próprio horário escolhido (conflito com o nome; fora do expediente com "mesmo assim"). */
-function slotProblem(info: AppointmentErrorInfo | null, name: string, retryOutside: (() => void) | null, busy: boolean) {
+function slotProblem(info: AppointmentErrorInfo | null, name: string, retryOutside: (() => void) | null, busy: boolean, zone: InstantZone) {
   if (!info) return null;
-  if (info.isConflict) return { message: `${conflictText(name, info.conflict)} Escolha outro horário livre.` };
+  if (info.isConflict) return { message: `${conflictText(name, info.conflict, zone)} Escolha outro horário livre.` };
   if (info.outsideHours && retryOutside) return { message: info.message, action: { label: "Agendar mesmo assim", onClick: retryOutside, disabled: busy } };
   return null;
 }
@@ -109,6 +114,8 @@ export function AppointmentDialog(props: AppointmentDialogProps) {
 }
 
 function AppointmentDialogBody({ onOpenChange, appointment = null, seed, professionals, professionalsLoading, professionalsError, ownOnly, me, nameOf }: AppointmentDialogProps) {
+  const companyZone = useCompanyZone();
+  const canPickCustomer = useAccess().can("customers");
   const rescheduling = appointment !== null;
   const create = useCreateAppointment();
   const reschedule = useRescheduleAppointment();
@@ -160,7 +167,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
             ...(allowOutsideHours ? { allowOutsideHours: true } : {}), idempotencyKey: keeper.keyFor(fingerprint),
           },
         });
-        toast.success(`Agendamento remarcado para ${timeBr(slot.startsAt)}.`);
+        toast.success(`Agendamento remarcado para ${timeBr(slot.startsAt, companyZone)}.`);
       } else {
         const body = {
           professionalMemberId: professionalId,
@@ -184,7 +191,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
     }
   };
 
-  const onSlot = slotProblem(problem, professionalName, problem?.outsideHours ? () => void submit(true) : null, pending);
+  const onSlot = slotProblem(problem, professionalName, problem?.outsideHours ? () => void submit(true) : null, pending, companyZone);
   const generalProblem = problem && !onSlot ? problem : null;
 
   return (
@@ -247,7 +254,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
           </div>
 
           {rescheduling && appointment ? (
-            <p className="text-sm text-muted-foreground">{`Hoje marcado para ${longDayLabel(dayOf(appointment.startsAt))}, das ${timeBr(appointment.startsAt)} às ${timeBr(appointment.endsAt)}.`}</p>
+            <p className="text-sm text-muted-foreground">{`Hoje marcado para ${longDayLabel(dayOf(appointment.startsAt, companyZone))}, das ${timeBr(appointment.startsAt, companyZone)} às ${timeBr(appointment.endsAt, companyZone)}.`}</p>
           ) : null}
 
           <AvailabilityPicker
@@ -262,7 +269,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
 
           {!rescheduling ? (
             <>
-              <SearchPicker
+              {canPickCustomer ? <SearchPicker
                 label="Cliente (opcional)"
                 value={customerText}
                 chosen={customerId !== null}
@@ -271,7 +278,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
                 onPick={(option) => { setCustomerId(option.id); setCustomerText(option.label); }}
                 listLabel="Clientes encontrados"
                 placeholder="Digite o nome do cliente"
-              />
+              /> : <RestrictedField label="Cliente (opcional)" what="você não vê os clientes; o agendamento pode ser salvo sem cliente" />}
               <Field label="Observações">
                 <Textarea value={form.notes} maxLength={5000} onChange={(event) => draft.setValues({ ...form, notes: event.target.value })} />
               </Field>
@@ -319,7 +326,7 @@ const NEXT_STATUSES: Record<AppointmentStatus, ReadonlyArray<{ status: Appointme
 };
 
 /**
- * F5-E6 — o agendamento aberto: dia e hora (Brasília), profissional, cliente, a OS ligada (abre a OS), e as ações que o servidor
+ * F5-E6 — o agendamento aberto: dia e hora (da empresa), profissional, cliente, a OS ligada (abre a OS), e as ações que o servidor
  * aceita — remarcar (só agendado/confirmado), mudar o estado (com a versão), confirmar pelo WhatsApp, criar tarefa e oportunidade.
  */
 export function AppointmentDetailDialog({ appointment, onOpenChange, professionalName, canEdit, onReschedule }: AppointmentDetailDialogProps) {
@@ -328,11 +335,14 @@ export function AppointmentDetailDialog({ appointment, onOpenChange, professiona
 }
 
 function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onReschedule }: AppointmentDetailDialogProps & { appointment: Appointment }) {
+  const companyZone = useCompanyZone();
   const setStatus = useSetAppointmentStatus();
   const createTask = useCreateTask();
   const linkOpportunity = useLinkAppointmentOpportunity();
   const { can } = useAccess();
   const canCreateTask = can("tasks", "create");
+  // FIX-J2: o cadastro do cliente (nome e telefone) só é lido por quem vê clientes ou fornecedores.
+  const canSeeCustomer = can("customers") || can("suppliers");
   const [keeper] = useState(() => createIdempotencyKeeper("agenda-estado"));
   const [dealKeeper] = useState(() => createIdempotencyKeeper("agenda-oportunidade"));
   const [problem, setProblem] = useState<string | null>(null);
@@ -348,8 +358,10 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
   const sendMessage = useWhatsappStore((state) => state.sendMessage);
   const preferredProvider = useWhatsAppChannelPreferenceStore((state) => state.provider);
   const customerNames = useCustomerNames(useMemo(() => (current.customerPartyId ? [current.customerPartyId] : []), [current.customerPartyId]));
-  const customerName = current.customerPartyId ? customerNames.get(current.customerPartyId) ?? "Cliente" : null;
-  const when = `${longDayLabel(dayOf(current.startsAt))}, das ${timeBr(current.startsAt)} às ${timeBr(current.endsAt)}`;
+  const customerName = current.customerPartyId ? customerNames.get(current.customerPartyId) ?? (canSeeCustomer ? "Cliente" : RESTRICTED) : null;
+  const when = `${longDayLabel(dayOf(current.startsAt, companyZone))}, das ${timeBr(current.startsAt, companyZone)} às ${timeBr(current.endsAt, companyZone)}`;
+
+  const brasilia = brasiliaRange(current.startsAt, current.endsAt, companyZone);
 
   const changeStatus = async (status: AppointmentStatus): Promise<boolean> => {
     setProblem(null);
@@ -391,7 +403,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
       toast.error("Não foi possível abrir a conversa no WhatsApp.");
       return;
     }
-    const sent = await sendMessage(conversationId, `Confirmando seu agendamento: ${current.title} em ${dateTimeLabel(current.startsAt)}.`);
+    const sent = await sendMessage(conversationId, `Confirmando seu agendamento: ${current.title} em ${dateTimeLabel(current.startsAt, companyZone)}.`);
     if (!sent) {
       toast.error("A confirmação não foi enviada pelo WhatsApp.");
       return;
@@ -451,6 +463,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
         <DialogHeader>
           <DialogTitle>{current.title}</DialogTitle>
           <DialogDescription>{when}</DialogDescription>
+          {brasilia ? <p className="text-sm text-muted-foreground">{`No horário de Brasília: das ${brasilia}.`}</p> : null}
         </DialogHeader>
         <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-muted-foreground">Profissional</dt><dd>{professionalName}</dd>
@@ -469,7 +482,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-2 text-sm">{problem}</p> : null}
         <div className="flex flex-wrap gap-2">
           {canEdit && blocking ? <Button type="button" size="sm" onClick={() => onReschedule(current)}>Remarcar</Button> : null}
-          {canEdit && inboxActive && current.customerPartyId && blocking ? (
+          {canEdit && inboxActive && canSeeCustomer && can("inbox") && current.customerPartyId && blocking ? (
             <Button type="button" size="sm" variant="outline" onClick={() => void confirmByWhatsApp()}>Confirmar pelo WhatsApp</Button>
           ) : null}
           {canEdit ? NEXT_STATUSES[current.status].map((next) => (
@@ -490,7 +503,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
   );
 }
 
-function dateTimeLabel(iso: string): string {
-  const [year, month, day] = dayOf(iso).split("-");
-  return `${day}/${month}/${year} às ${timeBr(iso)}`;
+function dateTimeLabel(iso: string, zone: InstantZone): string {
+  const [year, month, day] = dayOf(iso, zone).split("-");
+  return `${day}/${month}/${year} às ${timeBr(iso, zone)}`;
 }

@@ -113,7 +113,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   const people = async (name: string) => Number((await rows('SELECT count(*) AS n FROM public.parties WHERE company_id = $1 AND name = $2', A.companyId, name))[0].n);
   const rowsRead = async (): Promise<number> => Number((await rows('SELECT COALESCE(sum(rows_read), 0) AS n FROM public.connection_reads WHERE connection_id::text = $1', main.id))[0].n);
   const alreadyRead = (count: number) => rows("UPDATE public.connection_reads SET rows_read = $2 WHERE connection_id::text = $1 AND source = 'geral'", main.id, count);
-  const cheaperToDearer = async (id: string) => { const changed = await v1('PATCH', `sales/${id}`, { items: [{ product_id: product, quantity: '1', unit_price_cents: 5_000_000 }] }); expect(changed.statusCode, changed.body).toBe(200); };
+  const cheaperToDearer = async (id: string) => { const { version } = (await screen('GET', `/api/sales/documents/${id}`)).json().data; const changed = await v1('PATCH', `sales/${id}`, { version, items: [{ product_id: product, quantity: '1', unit_price_cents: 5_000_000 }] }); expect(changed.statusCode, changed.body).toBe(200); };
   const starting = (service: ConnectionOperations) => (service as unknown as { repository: { start: (...args: unknown[]) => Promise<boolean> } }).repository;
   /** A janela da revisão: a conferência passou, o pedido já está em andamento, e a rota ainda não foi chamada. */
   const betweenCheckAndRoute = (work: () => Promise<unknown>, service = operations) => {

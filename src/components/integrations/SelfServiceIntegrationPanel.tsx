@@ -1,3 +1,5 @@
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { integrationBaseUrlError } from "@/components/integrations/integration-base-url";
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Eye, EyeOff, KeyRound, Loader2, RefreshCw, Trash2 } from "lucide-react";
@@ -69,6 +71,7 @@ const RNTRC_PATTERN = /^\d{8}$/;
 const SMTP_HOST_PATTERN = /^(?=.{1,253}$)(?!-)(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$/;
 
 export function SelfServiceIntegrationPanel({ provider }: Props) {
+  const companyZone = useCompanyZone();
   const connectionQuery = useIntegrationConnectionState(provider.id);
   const { connection } = connectionQuery;
   const mutations = useIntegrationConnectionMutations(provider.id);
@@ -143,7 +146,7 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
           {connection.status === "error" ? <AlertTriangle className="h-5 w-5 text-red-600" /> : <CheckCircle2 className="h-5 w-5 text-emerald-600" />}
           <div className="mr-auto">
             <p className="font-semibold">{connection.status === "pending_verification" ? "Aguardando webhook de teste" : connection.status === "error" ? "A integração precisa de atenção" : "Integração conectada"}</p>
-            <p className="text-xs">Última validação: {new Date(connection.lastTestedAt).toLocaleString("pt-BR")}</p>
+            <p className="text-xs">Última validação: {formatInstant(connection.lastTestedAt, companyZone, "completo")}</p>
             {connection.status === "error" ? <p className="mt-1 text-xs">Teste novamente. Se a credencial foi trocada ou revogada, informe a nova credencial abaixo.</p> : null}
             {(provider.id === "ollama_cloud" || provider.id === "evolution") && connection.baseUrl ? (
               <p className="mt-1 break-all text-xs">Servidor: {connection.baseUrl}</p>

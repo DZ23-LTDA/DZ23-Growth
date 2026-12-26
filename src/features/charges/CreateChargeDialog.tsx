@@ -1,6 +1,7 @@
 import { Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -58,6 +59,7 @@ export function CreateChargeDialog(props: CreateChargeDialogProps) {
  * cobranças.
  */
 function CreateChargeDialogBody({ onOpenChange, installmentId: fixedInstallment, summary, onCreated }: CreateChargeDialogProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const create = useCreateCharge();
   const keeper = useRef(createIdempotencyKeeper("cobranca"));
@@ -160,7 +162,7 @@ function CreateChargeDialogBody({ onOpenChange, installmentId: fixedInstallment,
                       <input type="radio" name="parcela" className="mt-1 size-4 accent-primary" checked={picked === item.installmentId} onChange={() => setPicked(item.installmentId)} />
                       <span className="min-w-0 flex-1">
                         <span className="block font-medium">{item.partyName ?? "Sem cliente"} · {item.description}</span>
-                        <span className="block text-muted-foreground">Parcela {item.number}/{item.installments} · vence {dayBr(item.dueDate)} · {brl(item.openCents)}{item.overdue ? " · vencida" : ""}</span>
+                        <span className="block text-muted-foreground">Parcela {item.number}/{item.installments} · vence {dayBr(item.dueDate, companyZone)} · {brl(item.openCents)}{item.overdue ? " · vencida" : ""}</span>
                       </span>
                     </label>
                   ))}

@@ -172,6 +172,36 @@ describe("Vendas: o dia da venda é o da empresa", () => {
     expect(corpo).toMatchObject({ installments: [{ dueDate: "2026-12-10" }] });
   });
 
+  it("FIX-F6-FINAL (P-F6-05): rascunho de ontem — a venda não sai antes de a pessoa escolher; \"Usar hoje\" leva a data e o vencimento, \"Manter\" manda a data antiga", async () => {
+    for (const escolha of ["hoje", "manter"] as const) {
+      window.localStorage.clear();
+      mocks.createSalesDocument.mockClear();
+      relogio("2026-12-10T03:30:00Z"); // Manaus 23h30 de 09/12
+      const user = userEvent.setup();
+      const first = renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: "America/Manaus" });
+      const before = screen.getByRole("form", { name: "Nova venda" });
+      await escolherCliente(user, before);
+      await adicionarArroz(user, before);
+      first.unmount();
+
+      relogio("2026-12-10T13:00:00Z");
+      const second = renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: "America/Manaus" });
+      const form = screen.getByRole("form", { name: "Nova venda" });
+      const group = within(form).getByRole("group", { name: "Data do rascunho" });
+      expect(campoData(form).value).toBe("2026-12-09");
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      expect(mocks.createSalesDocument).not.toHaveBeenCalled();
+      await user.click(within(group).getByRole("button", { name: escolha === "hoje" ? "Usar hoje, 10/12/2026" : "Manter 09/12/2026" }));
+      await user.click(within(form).getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(1));
+      const corpo = mocks.createSalesDocument.mock.calls[0]![0] as Record<string, unknown>;
+      if (escolha === "hoje") expect(corpo).not.toHaveProperty("issueDate");
+      else expect(corpo).toMatchObject({ issueDate: "2026-12-09" });
+      expect(corpo).toMatchObject({ installments: [{ dueDate: escolha === "hoje" ? "2026-12-10" : "2026-12-09" }] });
+      second.unmount();
+    }
+  });
+
   it("voltar para a aba depois da meia-noite atualiza a data que a pessoa não mexeu", async () => {
     relogio("2026-12-10T03:30:00Z");
     renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: "America/Manaus" });

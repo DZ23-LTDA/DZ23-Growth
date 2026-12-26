@@ -1,3 +1,4 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useQuery } from "@tanstack/react-query";
 
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -22,6 +23,7 @@ export interface RecordHistoryProps {
  * R$ 100,00 para R$ 120,00 · há 2 h". Sem permissão, explica e não mostra nada do registro.
  */
 export function RecordHistory({ resource, recordId, now }: RecordHistoryProps) {
+  const companyZone = useCompanyZone();
   const { tenant } = useTenant();
   const companyId = tenant?.company?.id ?? "";
   const historyQuery = useQuery({
@@ -69,10 +71,10 @@ export function RecordHistory({ resource, recordId, now }: RecordHistoryProps) {
     <ol aria-label="Histórico do registro" className="space-y-3">
       {events.map((event) => (
         <li key={event.id} className="rounded-lg border border-border bg-card p-3 text-sm text-foreground">
-          {recordHistorySentence(event, auditSubject(event, nameOf(event)))}
+          {recordHistorySentence(event, auditSubject(event, nameOf(event)), companyZone)}
           {" · "}
-          <time dateTime={event.occurredAt} title={formatAuditDateTime(event.occurredAt)} className="text-muted-foreground">
-            {formatRelativeTime(event.occurredAt, now)}
+          <time dateTime={event.occurredAt} title={formatAuditDateTime(event.occurredAt, companyZone)} className="text-muted-foreground">
+            {formatRelativeTime(event.occurredAt, companyZone, now)}
           </time>
         </li>
       ))}

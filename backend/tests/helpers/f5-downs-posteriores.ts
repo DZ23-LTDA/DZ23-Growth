@@ -255,10 +255,23 @@ const PURCHASE_COST_2027: LaterDown = {
   ],
 };
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
+/** FIX-F6-RISCO: o dia gravado na venda do caixa (20261222000898) põe coluna NOT NULL e gatilho em pos_sales: sai antes de tudo do PDV. */
+const POS_BUSINESS_DATE: LaterDown = {
+  migration: '20261222000898_f6_dia_da_venda_do_caixa.sql',
+  table: 'public.pos_sales',
+  // O down recusa se há dia gravado num fuso anterior (testes que trocam o fuso da empresa); aqui a transação é desfeita.
+  prepare: [
+    'ALTER TABLE public.pos_sales DISABLE TRIGGER trg_pos_sales_business_date',
+    `UPDATE public.pos_sales AS s SET business_date = (s.created_at AT TIME ZONE COALESCE((SELECT c.timezone FROM public.companies AS c
+       WHERE c.tenant_id = s.tenant_id AND c.id::text = s.company_id), 'America/Sao_Paulo'))::date`,
+    'ALTER TABLE public.pos_sales ENABLE TRIGGER trg_pos_sales_business_date',
+  ],
+};
+
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
   '000200': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
   '000250': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000300': [POS_BUSINESS_DATE, LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],
   '000500': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
@@ -318,6 +331,11 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'dz23_private' AND p.proname IN ('f5_privacy_pos_consumer_texts', 'f5_anonymize_party_pos') AND pg_catalog.strpos(p.prosrc, 'pg_catalog.lower(pg_catalog.btrim(s.client_id))') > 0",
     )).rows[0]!.n === 2;
+  }
+  if (later === POS_BUSINESS_DATE) {
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pos_sales' AND column_name = 'business_date'",
+    )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {
     return (await admin.query<{ n: number }>(

@@ -44,7 +44,7 @@ const tenantValue: TenantContextValue = { tenant: TENANT, tenants: [TENANT], swi
 export function renderFiscal(ui: ReactElement, url = "/dashboard/fiscal") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   // FUSO-TELAS: o "hoje" das telas é o dia da empresa (`useBusinessDay`); a empresa dos testes é de São Paulo, com o fuso já lido.
-  client.setQueryData(financeSettingsKeys.timezone(TENANT.company.id), "America/Sao_Paulo");
+  client.setQueryData(financeSettingsKeys.timezone(TENANT.company.id), { businessTimezone: "America/Sao_Paulo" });
   const view = render(
     <QueryClientProvider client={client}>
       <TenantContext.Provider value={tenantValue}>
@@ -177,7 +177,7 @@ export function newFake(partial: Partial<FakeFiscal> = {}): FakeFiscal {
   return {
     documents: partial.documents ?? [makeDoc()],
     models: partial.models ?? makeModels(),
-    establishments: partial.establishments ?? [{ id: ESTAB_MATRIZ, name: "Matriz", isHeadOffice: true, active: true, missingFiscalData: [] }],
+    establishments: partial.establishments ?? [{ id: ESTAB_MATRIZ, name: "Matriz", isHeadOffice: true, active: true, missingFiscalData: [], timeZone: "America/Sao_Paulo" }],
     certificates: partial.certificates ?? new Map(),
     regimeVersions: partial.regimeVersions ?? new Map(),
     files: partial.files ?? new Map(),

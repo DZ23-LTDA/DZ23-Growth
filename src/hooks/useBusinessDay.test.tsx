@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
+import { useBranchProfile } from "@/features/branch/useBranchProfile";
 import { financeSettingsKeys } from "@/features/finance-settings/keys";
 import { CompanySettingsApiClient, type CompanySettingsDto } from "@/services/company-settings.service";
 
@@ -178,6 +179,16 @@ describe("useBusinessDay: o dia vem do fuso da empresa ativa", () => {
     await act(async () => { await client.invalidateQueries({ queryKey: financeSettingsKeys.timezone("empresa-a") }); });
     await assentar();
     expect(result.current).toMatchObject({ timeZone: "America/Manaus", today: "2026-12-09" });
+  });
+
+  it("FECHO-W7: o menu (ramo) e o dia da empresa saem da MESMA leitura das configurações: um pedido só", async () => {
+    mockedGet.mockResolvedValue({ ...settingsOf("empresa-a", "America/Manaus"), businessBranch: "comercio" });
+    const { wrapper } = criar("empresa-a");
+    const { result } = renderHook(() => ({ day: useBusinessDay(), branch: useBranchProfile() }), { wrapper });
+    await assentar();
+    expect(result.current.day).toMatchObject({ state: "ready", timeZone: "America/Manaus" });
+    expect(result.current.branch.branch).toBe("comercio");
+    expect(mockedGet).toHaveBeenCalledTimes(1);
   });
 
   it("telas fiscais: o fuso do ESTABELECIMENTO vale no lugar do da empresa (sem ler o fuso da empresa); ausente ou inválido é erro", async () => {

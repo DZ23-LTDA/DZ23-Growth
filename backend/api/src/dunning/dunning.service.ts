@@ -6,6 +6,7 @@ import { DEFAULT_BUSINESS_TIME_ZONE, businessToday, localTimeOf, zonedInstant } 
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { assertCanPrepare } from '../database/read-only.js';
 import { formatBRL } from '../../../shared/src/money.js';
+import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { chargePublicToken, chargePublicUrl } from '../payments/charges/public-charge.js';
 import { channelErrorCode, DUNNING_CHANNELS, normalizeBrazilPhone, normalizeEmail } from './channels/channel.port.js';
 import { DEFAULT_POLICY_STEPS, DUNNING_MAX_ATTEMPTS, DUNNING_UUID } from './dunning.repository.js';
@@ -180,13 +181,14 @@ export function dunningMessageId(installmentId: string, stepId: string, channel:
  * Erros, contexto e visão
  * ---------------------------------------------------------------------------------------------- */
 
-export type DunningErrorCode = 'DUNNING_INSTALLMENT_NOT_FOUND' | 'DUNNING_PARTY_NOT_FOUND' | 'DUNNING_INSTALLMENT_NOT_OPEN' | 'DUNNING_POLICY_INVALID' | 'DUNNING_OPT_OUT_NOT_FOUND';
+export type DunningErrorCode = 'DUNNING_INSTALLMENT_NOT_FOUND' | 'DUNNING_PARTY_NOT_FOUND' | 'DUNNING_INSTALLMENT_NOT_OPEN' | 'DUNNING_POLICY_INVALID' | 'DUNNING_POLICY_CHANGED' | 'DUNNING_OPT_OUT_NOT_FOUND';
 
 const ERRORS: Record<DunningErrorCode, { status: number; message: string }> = {
   DUNNING_INSTALLMENT_NOT_FOUND: { status: 404, message: 'Parcela a receber não encontrada nesta empresa.' },
   DUNNING_PARTY_NOT_FOUND: { status: 404, message: 'Cliente não encontrado nesta empresa.' },
   DUNNING_INSTALLMENT_NOT_OPEN: { status: 409, message: 'Só parcela aberta ou paga em parte pausa ou retoma a régua.' },
   DUNNING_POLICY_INVALID: { status: 422, message: 'Régua inválida: confira os passos (de −30 a 120 dias, sem dia repetido, ao menos um canal) e o horário (dentro de 8h–20h, início antes do fim).' },
+  DUNNING_POLICY_CHANGED: { status: 409, message: `A régua mudou depois que você abriu a tela. ${NOTHING_SAVED}` },
   DUNNING_OPT_OUT_NOT_FOUND: { status: 404, message: 'Link inválido ou expirado.' },
 };
 
@@ -194,8 +196,8 @@ export class DunningError extends Error {
   readonly statusCode: number;
   readonly expose = true;
 
-  constructor(readonly code: DunningErrorCode, readonly details: Record<string, unknown> = {}) {
-    super(ERRORS[code].message);
+  constructor(readonly code: DunningErrorCode, readonly details: Record<string, unknown> = {}, message?: string) {
+    super(message ?? ERRORS[code].message);
     this.statusCode = ERRORS[code].status;
     this.name = 'DunningError';
   }
@@ -271,6 +273,18 @@ function policyView(policy: DunningPolicyRecord) {
   return { ...policy, steps: policy.steps.map((step) => ({ ...step, channels: [...step.channels] })) };
 }
 
+function policyAudit(policy: DunningPolicyRecord): Record<string, unknown> {
+  const { version: _version, ...rest } = policyView(policy);
+  return rest;
+}
+
+function policyChanged(current: DunningPolicyRecord, actorId: string): DunningError {
+  const { changedBy, who } = whoChanged(current.updatedBy ?? undefined, actorId, { feminine: true });
+  const stepCount = current.steps.length;
+  return new DunningError('DUNNING_POLICY_CHANGED', { changedBy, current: { version: current.version, active: current.active, stepCount } },
+    `A régua de cobrança mudou depois que você abriu a tela (${who}). Agora ela está ${current.active ? 'ligada' : 'desligada'}, com ${stepCount} ${stepCount === 1 ? 'passo' : 'passos'}. ${NOTHING_SAVED}`);
+}
+
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /* ------------------------------------------------------------------------------------------------
@@ -305,12 +319,12 @@ export class DunningService<Tx = unknown> {
   }
 
   /** Política padrão da empresa (cria os padrões se a empresa ainda não tiver). */
-  async policyFor(tx: Tx, scope: FinanceScope): Promise<DunningPolicyRecord> {
-    const found = await this.repository.defaultPolicy(tx, scope);
+  async policyFor(tx: Tx, scope: FinanceScope, options: { lock?: boolean } = {}): Promise<DunningPolicyRecord> {
+    const found = await this.repository.defaultPolicy(tx, scope, options);
     if (found) return found;
     assertCanPrepare();
     await this.repository.provisionDefaults(tx, scope);
-    const created = await this.repository.defaultPolicy(tx, scope);
+    const created = await this.repository.defaultPolicy(tx, scope, options);
     if (!created) throw new Error('DUNNING_POLICY_MISSING');
     return created;
   }
@@ -658,18 +672,21 @@ export class DunningService<Tx = unknown> {
     return policyView(await this.tx(scope, (tx) => this.policyFor(tx, scope)));
   }
 
-  async updatePolicy(context: DunningContext, scope: FinanceScope, input: DunningPolicyInput) {
+  /** FIX-REV-E: `version` (a lida) é conferida com a política TRAVADA: mudou no meio → 409 e nada gravado. A tela manda sempre; na API é opcional. */
+  async updatePolicy(context: DunningContext, scope: FinanceScope, { version, ...input }: DunningPolicyInput & { version?: string }) {
     validatePolicyInput(input);
     return policyView(await this.tx(scope, async (tx) => {
-      const before = await this.policyFor(tx, scope);
+      const before = await this.policyFor(tx, scope, { lock: true });
+      if (version !== undefined && before.version !== version) throw policyChanged(before, context.actorId);
       const window = { quietStart: input.quietStart ?? before.quietStart, quietEnd: input.quietEnd ?? before.quietEnd };
       if (minutesOf(window.quietStart) >= minutesOf(window.quietEnd)) throw new DunningError('DUNNING_POLICY_INVALID', { field: 'horario' });
       const { steps, ...patch } = input;
-      if (Object.keys(patch).length > 0) await this.repository.updatePolicy(tx, scope, before.id, patch, context.actorId);
+      // Sempre, mesmo só com passos: é a linha da política que guarda a versão e quem mexeu por último.
+      await this.repository.updatePolicy(tx, scope, before.id, patch, context.actorId);
       if (steps) await this.repository.saveSteps(tx, scope, before.id, this.stepChanges(before.steps, steps), context.actorId);
       const after = await this.policyFor(tx, scope);
       await context.audit({ action: 'dunning.policy.update', resource: 'fin_dunning_policies', recordId: before.id, summary: 'Régua de cobrança alterada',
-        before: policyView(before) as unknown as Record<string, unknown>, after: policyView(after) as unknown as Record<string, unknown> }, tx);
+        before: policyAudit(before), after: policyAudit(after) }, tx);
       return after;
     }));
   }

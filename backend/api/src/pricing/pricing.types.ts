@@ -44,6 +44,10 @@ export interface PriceList {
   validTo?: string;
   active: boolean;
   items: PriceListItem[];
+  /** FIX-REV-E: a versão lida (`updated_at` com os microssegundos do banco; trocar os itens também a muda); volta em `version` ao gravar. */
+  version: string;
+  /** Quem gravou por último (para dizer quem mudou no 409). */
+  updatedBy?: string;
 }
 
 export type PriceListSummary = Omit<PriceList, 'items'> & { itemCount: number; createdAt: string; updatedAt: string };
@@ -90,7 +94,10 @@ export interface PricingCatalogItem {
 /** Campos opcionais aceitam `null` na atualização (= limpar). */
 type Nullable<T> = { [K in keyof T]?: T[K] | null };
 
-export type PriceListInput = Omit<PriceList, 'id' | 'items'> & { id?: string; items?: PriceListItem[] };
+/** O que a regra de preço usa da tabela (quem só calcula não lê a versão). */
+export type PriceListRule = Omit<PriceList, 'version' | 'updatedBy'>;
+
+export type PriceListInput = Omit<PriceListRule, 'id' | 'items'> & { id?: string; items?: PriceListItem[] };
 export type PriceListPatch = Partial<Pick<PriceList, 'name' | 'kind' | 'appliesTo' | 'active'>>
   & Nullable<Pick<PriceList, 'adjustmentBp' | 'validFrom' | 'validTo'>>;
 

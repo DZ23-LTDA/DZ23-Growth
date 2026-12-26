@@ -269,7 +269,8 @@ describe('F7-C2: vendas', () => {
   it('cria e altera orçamento e pedido; "venda" não se cria nem se altera pela API', async () => {
     const token = tokens['dono-1'];
     expect((await t.call(token, 'POST', '/api/v1/sales', { kind: 'venda', contact_id: maria, items: [{ product_id: service, quantity: '1' }] })).status).toBe(400);
-    const changed = await t.call(token, 'PATCH', `/api/v1/sales/${ownerSale}`, { discount: { type: 'percentual', percent_bp: 1_000 }, notes: 'Combinado SINTETICO' });
+    const { version } = (await get('dono-1', `sales/${ownerSale}`)).body.data;
+    const changed = await t.call(token, 'PATCH', `/api/v1/sales/${ownerSale}`, { discount: { type: 'percentual', percent_bp: 1_000 }, notes: 'Combinado SINTETICO', version });
     expect(changed, changed.text).toMatchObject({ status: 200, body: { data: { discount: { type: 'percentual', percent_bp: 1_000 }, notes: 'Combinado SINTETICO', totals: { items_cents: 2_000, discount_cents: 200, total_cents: 1_800 } } } });
     const converted = await t.session('dono-1', 'POST', `/api/sales/documents/${ownerSale}/convert`, { to: 'venda', idempotencyKey: `conversao-${randomUUID()}` });
     expect(converted.status, JSON.stringify(converted.body)).toBeLessThan(300);
@@ -277,10 +278,33 @@ describe('F7-C2: vendas', () => {
     expect(await t.call(token, 'PATCH', `/api/v1/sales/${sale.id}`, { notes: 'x' })).toMatchObject({ status: 409, body: { code: 'PUBLIC_API_KIND_NOT_ALLOWED' } });
   });
 
+  it('PEND-179: mudar valor de venda ou preço de item pede a versão lida; sem ela 400, com a velha 409, e nada muda', async () => {
+    const token = tokens['dono-1'];
+    const path = `/api/v1/sales/${sellerSale}`;
+    const seen = (await get('dono-1', `sales/${sellerSale}`)).body.data;
+    const items = [{ product_id: service, quantity: '7' }];
+    expect(await t.call(token, 'PATCH', path, { items })).toMatchObject({ status: 400, body: { code: 'SALES_VERSION_REQUIRED' } });
+    expect(await t.call(token, 'PATCH', path, { items, version: 'ontem' })).toMatchObject({ status: 400, body: { code: 'PUBLIC_API_VALIDATION' } });
+    const noted = await t.call(token, 'PATCH', path, { notes: 'Outra pessoa salvou SINTETICO' });
+    expect(noted.status, noted.text).toBe(200);
+    expect(noted.body.data.version).not.toBe(seen.version);
+    expect(await t.call(token, 'PATCH', path, { items, version: seen.version })).toMatchObject({ status: 409, body: { code: 'SALES_DOCUMENT_CHANGED' } });
+    expect((await get('dono-1', `sales/${sellerSale}`)).body.data.totals).toEqual(seen.totals);
+
+    const product = (await get('dono-1', `products/${service}`)).body.data;
+    const price = { sale_price_cents: product.sale_price_cents + 100 };
+    expect(await t.call(token, 'PATCH', `/api/v1/products/${service}`, price)).toMatchObject({ status: 400, body: { code: 'CATALOG_VERSION_REQUIRED' } });
+    expect(await t.call(token, 'PATCH', `/api/v1/products/${service}`, { ...price, version: '2020-01-01T00:00:00.000000Z' })).toMatchObject({ status: 409, body: { code: 'CATALOG_ITEM_CHANGED' } });
+    expect((await get('dono-1', `products/${service}`)).body.data.sale_price_cents).toBe(product.sale_price_cents);
+    const saved = await t.call(token, 'PATCH', `/api/v1/products/${service}`, { ...price, version: product.version });
+    expect(saved, saved.text).toMatchObject({ status: 200, body: { data: price } });
+    expect((await t.call(token, 'PATCH', `/api/v1/products/${service}`, { sale_price_cents: product.sale_price_cents, version: saved.body.data.version })).status).toBe(200);
+  });
+
   it('desconto acima da alçada do vendedor continua recusado', async () => {
     t.people['vendedor-1'] = presetAccess('vendedor-1');
     await t.sales.transaction(COMPANY_A, (tx) => t.sales.repository.saveSettings(tx, COMPANY_A, { maxDiscountBp: 1_000 }, 'dono-1'));
-    const answer = await t.call(tokens['vendedor-1'], 'PATCH', `/api/v1/sales/${sellerSale}`, { discount: { type: 'percentual', percent_bp: 9_000 } });
+    const answer = await t.call(tokens['vendedor-1'], 'PATCH', `/api/v1/sales/${sellerSale}`, { discount: { type: 'percentual', percent_bp: 9_000 }, version: (await get('vendedor-1', `sales/${sellerSale}`)).body.data.version });
     expect(answer.status).toBe(403);
     expect((await get('vendedor-1', `sales/${sellerSale}`)).body.data.totals.discount_cents).toBe(0);
   });

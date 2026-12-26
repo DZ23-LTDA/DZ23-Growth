@@ -11,10 +11,12 @@ const databaseIntegrationEnvironment =
 /**
  * Os arquivos que o CI roda de fato. Comando sem `--shard` roda a lista toda. Com `--shard` (R-CI-01), o vitest entrega a cada parte uma fatia da
  * lista, e as fatias só somam a lista inteira se o job roda exatamente as partes 1 a N, com o mesmo N no comando; senão, nada do job conta.
+ * Job ou passo com `if:` pode não rodar (o dos planos com volume só roda a pedido): também não conta.
  */
 function suitesRunBy(workflow: string): Set<string> {
   const suites = new Set<string>();
   for (const job of workflow.split(/^(?= {2}[\w-]+:$)/mu)) {
+    if (/^ {4}if:/mu.test(job)) continue;
     for (const step of job.split(/^(?= {6}- )/mu)) {
       const command = /^\s+(?:- )?run: npm test -- --run (.+)$/mu.exec(step)?.[1];
       if (!command || /^ {6}(?:- | {2})if:/mu.test(step)) continue;
@@ -29,8 +31,9 @@ function suitesRunBy(workflow: string): Set<string> {
 
 describe('PostgreSQL integration CI contract', () => {
   const workflow = readFileSync(workflowPath, 'utf8');
+  // O portão (integration-database-gate) só cita os nomes das variáveis para conferir o ci.yml: não usa banco e roda no job backend-testes.
   const required = readdirSync(testsDirectory)
-    .filter((file) => file.endsWith('.test.ts'))
+    .filter((file) => file.endsWith('.test.ts') && file !== 'integration-database-gate.test.ts')
     .filter((file) => file.endsWith('.integration.test.ts') || databaseIntegrationEnvironment.test(readFileSync(join(testsDirectory, file), 'utf8')));
   const missing = (text: string) => { const run = suitesRunBy(text); return required.filter((suite) => !run.has(suite)); };
 
@@ -45,8 +48,10 @@ describe('PostgreSQL integration CI contract', () => {
       expect(changed, String(from)).not.toBe(workflow);
       return missing(changed);
     };
-    // Fora da lista: só ele falta.
-    expect(change(' tests/f7-api-v1.integration.test.ts', '')).toEqual(['f7-api-v1.integration.test.ts']);
+    // Fora da lista: só ele falta. O último também aparece no job a pedido, que não conta.
+    for (const suite of ['f7-api-v1.integration.test.ts', 'f6-vendas-devolucoes.integration.test.ts', 'f6-planos-de-execucao.integration.test.ts']) {
+      expect(change(` tests/${suite}`, '')).toEqual([suite]);
+    }
     // Uma parte a menos, a mais, repetida, ou o total do comando diferente das partes: uma fatia ficaria sem rodar ou o comando falharia.
     for (const parts of ['1, 2', '1, 2, 2', '1, 2, 3, 4']) expect(change('parte: [1, 2, 3]', `parte: [${parts}]`).length, parts).toBeGreaterThan(100);
     expect(change('--shard=${{ matrix.parte }}/3', '--shard=${{ matrix.parte }}/4').length).toBeGreaterThan(100);

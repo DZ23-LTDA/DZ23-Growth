@@ -11,8 +11,8 @@ import type { MetricDefinition } from '../../../../../shared/src/report-metric.t
  */
 
 const SCOPE = 'Depósitos da unidade de quem vê: o dono vê todos; os demais, os depósitos sem unidade e os das suas unidades (lista vazia = só os sem unidade).';
-const BLIND = 'Produto em contagem cega ativa no depósito: para quem não aprova inventário a quantidade e o valor saem vazios (e o total some), como nas telas do estoque (FIX-O11A).';
-const LEGACY = 'Movimentos antigos sem depósito (legado de antes da F5) não entram na posição por depósito.';
+const BLIND = 'Produto em contagem cega ativa no depósito: para quem não aprova inventário a quantidade e o valor saem vazios (e o total some), como nas telas do estoque.';
+const LEGACY = 'Movimentos antigos, de antes do controle por depósito, não entram na posição por depósito.';
 
 export const INVENTORY_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   {
@@ -39,12 +39,12 @@ export const INVENTORY_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
     unit: 'centavos',
     basis: 'posicao',
     origin: { tables: ['inventory_stock_movements', 'inventory_item_stock'], columns: ['inventory_stock_movements.value_cents', 'inventory_stock_movements.created_at', 'inventory_item_stock.stock_value_cents'] },
-    formula: 'Por depósito × lote × produto: Σ valor (com sinal) dos movimentos do razão de estoque até o fim da data da posição, pelo custo médio ponderado móvel da empresa (ADR-0007).',
+    formula: 'Por depósito × lote × produto: Σ valor (com sinal) dos movimentos do razão de estoque até o fim da data da posição, pelo custo médio ponderado móvel da empresa.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      'Só para quem vê custo (dono, quem aprova compras ou estoque; R-F5-08 e R-F5-20); para os demais sai vazio.',
-      'O custo é da empresa (ADR-0007 §2.3): o valor de um depósito é a parte do razão que passou por ele, não um custo próprio do depósito.',
-      'Conferido no bloco de conferência com o valor guardado por produto (inventory_item_stock) voltado à data, quando a pessoa vê a empresa inteira sem filtro.',
+      'Só para quem vê custo (dono e quem aprova compras ou estoque); para os demais sai vazio.',
+      'O custo é da empresa: o valor de um depósito é a parte do razão que passou por ele, não um custo próprio do depósito.',
+      'Conferido no bloco de conferência com o valor guardado por produto voltado à data, quando a pessoa vê a empresa inteira sem filtro.',
       SCOPE,
       BLIND,
     ],
@@ -54,14 +54,14 @@ export const INVENTORY_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
   },
   {
     key: 'estoque_custo_medio_exibido',
-    label: 'Custo médio unitário (exibição)',
+    label: 'Custo médio unitário (R$)',
     unit: 'centavos',
     basis: 'posicao',
     origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.value_cents', 'inventory_stock_movements.quantity'] },
-    formula: 'Valor do estoque da linha ÷ quantidade da linha, em reais com 4 casas (texto), arredondado por NBR 5891 (meio-par). Só exibição: nunca entra em soma nem em conta.',
+    formula: 'Valor do estoque da linha ÷ quantidade da linha, em reais, com 2 a 4 casas (texto), arredondado por NBR 5891 (meio-par). Só exibição: nunca entra em soma nem em conta.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      'Só exibição (texto com 4 casas); o custo que vale nas contas é o valor do razão.',
+      'Só exibição, em reais (de 2 a 4 casas); o custo que vale nas contas é o valor do razão, em centavos.',
       'Quantidade zero ou negativa: sem custo médio (vazio).',
       'Só para quem vê custo; para os demais sai vazio.',
       BLIND,

@@ -58,6 +58,12 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** O nome e, se for o caso, por que a pessoa não vai receber. */
+function recipientText({ name, temEmail, semAcesso }: AuthorizationPreview["resumo"]["destinatarios"][number]): string {
+  if (semAcesso) return `${name ?? NOBODY} — sem acesso a este relatório, não vai receber`;
+  return temEmail ? name ?? NOBODY : `${name ?? NOBODY} — sem e-mail cadastrado, não vai receber`;
+}
+
 function PreviewBody({ preview }: { preview: AuthorizationPreview }) {
   const { resumo } = preview;
   const reportKey = resumo.fonte.kind === "biblioteca" ? resumo.fonte.reportKey : null;
@@ -78,7 +84,7 @@ function PreviewBody({ preview }: { preview: AuthorizationPreview }) {
       <Fact label="Quem recebe">
         <ul aria-label="Quem recebe" className="list-disc space-y-0.5 pl-5">
           {resumo.destinatarios.map((person) => (
-            <li key={person.userId}>{person.temEmail ? person.name ?? NOBODY : `${person.name ?? NOBODY} — sem e-mail cadastrado, não vai receber`}</li>
+            <li key={person.userId}>{recipientText(person)}</li>
           ))}
         </ul>
       </Fact>
@@ -130,6 +136,7 @@ export function AuthorizeScheduleDialog({ schedule, onClose, onAuthorized }: Aut
     body = (
       <div className="space-y-4">
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-foreground">{problem}</p> : null}
+        {preview.data.resumo.semAcesso ? <p role="alert" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">{preview.data.resumo.semAcesso.mensagem}</p> : null}
         <PreviewBody preview={preview.data} />
       </div>
     );

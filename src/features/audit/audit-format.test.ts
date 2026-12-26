@@ -19,35 +19,35 @@ const plain = (value: string) => value.replace(/\s/gu, " ");
 
 describe("audit-format (F1-D4)", () => {
   it("descreve a alteração de valor em reais, com o nome do campo em português", () => {
-    expect(plain(describeChange("amount", [100, 120]))).toBe("Valor de R$ 100,00 para R$ 120,00");
-    expect(plain(describeChange("amountCents", [10000, 12000]))).toBe("Valor de R$ 100,00 para R$ 120,00");
-    expect(describeChange("status", ["aberto", "pago"])).toBe("Situação de aberto para pago");
+    expect(plain(describeChange("amount", [100, 120], "America/Sao_Paulo"))).toBe("Valor de R$ 100,00 para R$ 120,00");
+    expect(plain(describeChange("amountCents", [10000, 12000], "America/Sao_Paulo"))).toBe("Valor de R$ 100,00 para R$ 120,00");
+    expect(describeChange("status", ["aberto", "pago"], "America/Sao_Paulo")).toBe("Situação de aberto para pago");
   });
 
   it("mostra vazio, sim/não e datas sem hora no formato brasileiro", () => {
-    expect(formatAuditValue("notes", null)).toBe("vazio");
-    expect(formatAuditValue("notes", "")).toBe("vazio");
-    expect(formatAuditValue("active", true)).toBe("sim");
-    expect(formatAuditValue("active", false)).toBe("não");
-    expect(formatAuditValue("dueDate", "2026-12-05")).toBe("05/12/2026");
+    expect(formatAuditValue("notes", null, "America/Sao_Paulo")).toBe("vazio");
+    expect(formatAuditValue("notes", "", "America/Sao_Paulo")).toBe("vazio");
+    expect(formatAuditValue("active", true, "America/Sao_Paulo")).toBe("sim");
+    expect(formatAuditValue("active", false, "America/Sao_Paulo")).toBe("não");
+    expect(formatAuditValue("dueDate", "2026-12-05", "America/Sao_Paulo")).toBe("05/12/2026");
   });
 
   it("campo desconhecido aparece com o nome técnico legível", () => {
-    expect(describeChange("customField", ["a", "b"])).toBe("customField de a para b");
+    expect(describeChange("customField", ["a", "b"], "America/Sao_Paulo")).toBe("customField de a para b");
   });
 
   it("tempo relativo curto: minutos, horas, dias e data", () => {
     const now = new Date("2026-12-01T15:00:00Z");
-    expect(formatRelativeTime("2026-12-01T14:59:40Z", now)).toBe("agora há pouco");
-    expect(formatRelativeTime("2026-12-01T14:45:00Z", now)).toBe("há 15 min");
-    expect(formatRelativeTime("2026-12-01T13:00:00Z", now)).toBe("há 2 h");
-    expect(formatRelativeTime("2026-11-30T15:00:00Z", now)).toBe("há 1 dia");
-    expect(formatRelativeTime("2026-11-26T15:00:00Z", now)).toBe("há 5 dias");
-    expect(formatRelativeTime("2026-09-01T15:00:00Z", now)).toBe("01/09/2026");
+    expect(formatRelativeTime("2026-12-01T14:59:40Z", "America/Sao_Paulo", now)).toBe("agora há pouco");
+    expect(formatRelativeTime("2026-12-01T14:45:00Z", "America/Sao_Paulo", now)).toBe("há 15 min");
+    expect(formatRelativeTime("2026-12-01T13:00:00Z", "America/Sao_Paulo", now)).toBe("há 2 h");
+    expect(formatRelativeTime("2026-11-30T15:00:00Z", "America/Sao_Paulo", now)).toBe("há 1 dia");
+    expect(formatRelativeTime("2026-11-26T15:00:00Z", "America/Sao_Paulo", now)).toBe("há 5 dias");
+    expect(formatRelativeTime("2026-09-01T15:00:00Z", "America/Sao_Paulo", now)).toBe("01/09/2026");
   });
 
   it("data e hora no horário de Brasília", () => {
-    expect(formatAuditDateTime("2026-12-01T15:04:00.123456Z")).toBe("01/12/2026 12:04");
+    expect(formatAuditDateTime("2026-12-01T15:04:00.123456Z", "America/Sao_Paulo")).toBe("01/12/2026 12:04");
   });
 
   it("áreas e ações com nomes em português; desconhecidas não quebram", () => {

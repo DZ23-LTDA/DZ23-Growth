@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useId } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 
 import { financeErrorInfo } from "./api";
@@ -20,6 +21,7 @@ export interface DunningTimelineProps {
  * "Retomar lembretes" desfaz. Mensagem pulada diz o motivo em palavras simples. Só leitura sem `charges.edit`.
  */
 export function DunningTimeline({ installmentId, canEdit }: DunningTimelineProps) {
+  const companyZone = useCompanyZone();
   const headingId = useId();
   const dunning = useInstallmentDunning(installmentId);
   const pause = usePauseDunning(installmentId);
@@ -57,7 +59,7 @@ export function DunningTimeline({ installmentId, canEdit }: DunningTimelineProps
                 <li key={message.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md border border-border p-2 text-sm">
                   <span className="font-medium">{CHANNEL_LABEL[message.channel] ?? message.channel}</span>
                   <span className="text-muted-foreground">{offsetLabel(message.offsetDays)}</span>
-                  <span className="text-foreground">{messageStatusLabel(message)}</span>
+                  <span className="text-foreground">{messageStatusLabel(message, companyZone)}</span>
                 </li>
               ))}
             </ul>

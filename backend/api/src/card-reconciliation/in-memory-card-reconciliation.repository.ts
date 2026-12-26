@@ -1,3 +1,5 @@
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../shared/src/business-date.js';
+
 import type { CardPaymentRow, CardReconRepository, CardTransactionRef, MatchListQuery, NewFileRow } from './card-reconciliation.repository.js';
 import type {
   AcquirerFileRow,
@@ -41,7 +43,7 @@ export class InMemoryCardReconRepository implements CardReconRepository<unknown>
     const key = keyOf(scope);
     let store = this.stores.get(key);
     if (!store) {
-      store = { files: [], lines: [], matches: [], payments: [], transactions: [], units: [], timeZone: 'America/Sao_Paulo', feeConfig: null };
+      store = { files: [], lines: [], matches: [], payments: [], transactions: [], units: [], timeZone: DEFAULT_BUSINESS_TIME_ZONE as string, feeConfig: null };
       this.stores.set(key, store);
     }
     return store;

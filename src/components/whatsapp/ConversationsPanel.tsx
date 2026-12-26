@@ -12,6 +12,8 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,28 +42,23 @@ const EMOJI_GROUPS: { label: string; emojis: string[] }[] = [
 
 const BACKEND_INBOX_REFRESH_MS = 12_000;
 
-function relativeTime(iso: string): string {
+function relativeTime(iso: string, zone: InstantZone): string {
   const diff = Date.now() - new Date(iso).getTime();
   const min = Math.floor(diff / 60000);
   if (min < 1) return "agora";
   if (min < 60) return `${min}min`;
   const h = Math.floor(min / 60);
   if (h < 24) return `${h}h`;
-  return new Date(iso).toLocaleDateString("pt-BR");
+  return formatInstant(iso, zone, "data");
 }
 
-function dayLabel(iso: string): string {
-  const d = new Date(iso);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  if (sameDay(d, today)) return "Hoje";
-  if (sameDay(d, yesterday)) return "Ontem";
-  return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" });
+/** Separador da conversa: "Hoje" e "Ontem" contam no dia da empresa, como a hora de cada mensagem. */
+function dayLabel(iso: string, zone: InstantZone): string {
+  const day = formatInstant(iso, zone, "data");
+  if (day === formatInstant(new Date(), zone, "data")) return "Hoje";
+  if (day === formatInstant(Date.now() - 86_400_000, zone, "data")) return "Ontem";
+  return formatInstant(iso, zone, "extenso");
 }
-
 function StatusTicks({ status }: { status: WaMessage["status"] }) {
   if (status === "queued") return <span className="ml-1 text-[10px] text-white/70" aria-label="Status: queued">⌛</span>;
   if (status === "failed") return <span className="ml-1 text-[10px] text-red-100" aria-label="Status: failed">!</span>;
@@ -99,6 +96,7 @@ interface Props {
 }
 
 export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fallbackProvider }: Props) {
+  const companyZone = useCompanyZone();
   const companyId = useTenant().tenant.company.id;
   const backendMode = runtime.USE_REST_API;
   const conversations = useWhatsappStore((s) => s.conversations);
@@ -221,13 +219,13 @@ export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fa
     if (!selected) return [] as { day: string; items: WaMessage[] }[];
     const out: { day: string; items: WaMessage[] }[] = [];
     for (const m of selected.messages) {
-      const label = dayLabel(m.createdAt);
+      const label = dayLabel(m.createdAt, companyZone);
       const last = out[out.length - 1];
       if (last && last.day === label) last.items.push(m);
       else out.push({ day: label, items: [m] });
     }
     return out;
-  }, [selected]);
+  }, [selected, companyZone]);
 
   const lastMessageId = selected?.messages.at(-1)?.id ?? null;
 
@@ -422,7 +420,7 @@ export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fa
                       <div className="flex items-center justify-between gap-2">
                         <p className="truncate text-sm font-semibold">{c.contactName}</p>
                         <span className="shrink-0 text-[10px] text-muted-foreground">
-                          {relativeTime(c.lastMessageAt)}
+                          {relativeTime(c.lastMessageAt, companyZone)}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -524,10 +522,7 @@ export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fa
                             m.direction === "out" ? "text-white/80" : "text-muted-foreground",
                           )}
                         >
-                          {new Date(m.createdAt).toLocaleTimeString("pt-BR", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          {formatInstant(m.createdAt, companyZone, "hora")}
                           {m.direction === "out" && <StatusTicks status={m.status} />}
                         </p>
                         {m.direction === "out" && selected.assignedTo === "sofia" && (

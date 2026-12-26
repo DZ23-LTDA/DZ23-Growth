@@ -7,3 +7,13 @@ export const posTerminalStorageKey = (companyId: string) => `dz23-pdv:terminal:$
 
 /** Último turno de cada terminal (o cartão "Último turno deste caixa" e as abas Vendas do turno e Turno leem daqui). */
 export const posLastShiftStorageKey = (companyId: string, terminalId: string) => `dz23-pdv:ultimo-turno:${companyId}:${terminalId}`;
+
+/** Este aparelho já abriu turno nesta empresa? Só nele pode haver venda na fila (J2-D16: não carrega nada do caixa nos outros). */
+export function posUsedOnThisDevice(companyId: string): boolean {
+  try {
+    const prefix = posLastShiftStorageKey(companyId, "");
+    return Object.keys(window.localStorage).some((key) => key.startsWith(prefix));
+  } catch {
+    return false;
+  }
+}

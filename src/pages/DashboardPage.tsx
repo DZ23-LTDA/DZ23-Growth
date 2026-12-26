@@ -1,4 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant, hourIn, type InstantZone } from "@/lib/instante";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -30,7 +32,8 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
-import { useAccess } from "@/features/access/useAccess";
+import { useAccess, type UseAccessResult } from "@/features/access/useAccess";
+import type { AccessResource } from "../../backend/shared/src/access-control";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
@@ -58,6 +61,7 @@ import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
+import { homeAreasNotSeen } from "@/features/home/homeAccess";
 import { OperationsCards } from "@/features/home/OperationsCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { useMissions } from "@/features/missions/useMissions";
@@ -86,7 +90,7 @@ const METRIC_LABEL: Record<DashboardMetricKey, string> = {
   revenue_received: "Recebido no período",
   receivables_open: "Contas a receber",
   open_deals: "Oportunidades abertas",
-  contacts_created: "Novos contatos",
+  contacts_created: "Novos clientes",
   tasks_open: "Tarefas abertas",
   automations_configured: "Automações configuradas",
 };
@@ -101,7 +105,7 @@ export function DashboardPage() {
   usePageTitle("Início");
   const { tenant } = useTenant();
   const { user } = useAuth();
-  const { can } = useAccess();
+  const { can, status: accessStatus } = useAccess();
   const branchProfile = useBranchProfile();
   const missionsQuery = useMissions();
   const enabledWidgets = useDashboardPrefsStore((state) => state.enabled);
@@ -111,6 +115,8 @@ export function DashboardPage() {
   // FUSO-TELAS (J1): "hoje / 7 / 30 dias" contam no fuso da EMPRESA, não no do computador. Sem o fuso lido, nada é pedido.
   const businessDay = useBusinessDay();
   const timezone = businessDay.timeZone;
+  // J2-D21: ao recarregar, a empresa chega depois; sem ela o fuso é o padrão do produto e o pedido sairia sem empresa.
+  const ready = timezone !== null && tenant.company.id !== "";
   const filters = useMemo(
     () => ({ companyId: tenant.company.id, period, timezone: timezone ?? "" }),
     [period, tenant.company.id, timezone],
@@ -122,10 +128,16 @@ export function DashboardPage() {
   const canUseFinance = can("finance_receivables") || can("finance_payables");
   const canUseAutomations = can("settings");
   const canUseSofia = can("sofia");
+  // J2-D13: "você não vê…" só com o acesso já respondido; enquanto carrega (ou se falhou) ninguém é chamado de sem acesso.
+  const accessLoading = accessStatus === "loading";
+  const cannotSee = (resource: AccessResource) => accessStatus === "ready" && !can(resource);
+  const canCreateDeal = can("sales", "create");
+  const canCreateTask = can("tasks", "create");
+  const canCreateContact = can("customers", "create");
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
-    enabled: timezone !== null,
+    enabled: ready,
     staleTime: 30_000,
   });
   // The insight is a second, slower call on purpose: the numbers must render
@@ -133,14 +145,14 @@ export function DashboardPage() {
   const insightQuery = useQuery({
     queryKey: dashboardInsightQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardInsight(filters),
-    enabled: timezone !== null && canUseSofia && summaryQuery.data?.availability !== "unavailable",
+    enabled: ready && canUseSofia && summaryQuery.data?.availability !== "unavailable",
     staleTime: 120_000,
     retry: false,
   });
 
   const availabilityNotice = useMemo(
-    () => buildAvailabilityNotice(summaryQuery.data),
-    [summaryQuery.data],
+    () => buildAvailabilityNotice(summaryQuery.data, accessStatus === "ready" ? homeAreasNotSeen(branchProfile.branch, (resource) => can(resource)) : []),
+    [summaryQuery.data, accessStatus, branchProfile.branch, can],
   );
   const deniedResources = useMemo(
     () => new Set(availabilityNotice?.deniedResources ?? []),
@@ -232,7 +244,7 @@ export function DashboardPage() {
     }
   };
 
-  const greeting = greetingForHour(new Date().getHours());
+  const greeting = greetingForHour(hourIn(timezone));
   const firstName = user?.name.trim().split(/\s+/u)[0];
 
   return (
@@ -241,10 +253,10 @@ export function DashboardPage() {
         <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
           <div className="min-w-0">
             <p className="text-sm font-medium text-primary">Central de Comando Operacional</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <h1 className="mt-1 break-words text-2xl font-semibold tracking-tight sm:text-3xl">
               {firstName ? `${greeting}, ${firstName}` : greeting}
             </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
+            <p className="mt-2 break-words text-sm text-muted-foreground">
               {tenant.company.name} · veja o que mudou e escolha a próxima ação.
             </p>
           </div>
@@ -269,11 +281,11 @@ export function DashboardPage() {
             <Button variant="outline" onClick={handleExport} disabled={!summaryQuery.data}>
               <Download className="h-4 w-4" /> Exportar
             </Button>
-            {canUseCrm ? (
+            {canCreateDeal ? (
               <Button asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button>
-            ) : canUseTasks ? (
+            ) : canCreateTask ? (
               <Button onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button>
-            ) : canUseContacts ? (
+            ) : canCreateContact ? (
               <Button asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button>
             ) : null}
           </div>
@@ -312,7 +324,7 @@ export function DashboardPage() {
             </div>
             {summaryQuery.data ? (
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Consultado {formatDateTime(summaryQuery.data.generatedAt)}
+                Consultado {formatDateTime(summaryQuery.data.generatedAt, timezone)}
               </p>
             ) : null}
           </div>
@@ -327,9 +339,11 @@ export function DashboardPage() {
                 />
               ))}
             </div>
-          ) : (
+          ) : accessLoading ? <Skeleton className="h-32 w-full rounded-lg" /> : (
             <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-              Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar.
+              {accessStatus === "error"
+                ? "Não foi possível conferir o seu acesso agora. Recarregue a página para ver os cartões."
+                : "Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar."}
             </p>
           )}
           {/* F4-I7: o cartão das notas fiscais lê o servidor das notas, não o resumo; só a partir da F4 e para quem vê notas. */}
@@ -350,15 +364,16 @@ export function DashboardPage() {
         </section>
       ) : null}
 
-      {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
+      {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
         <AttentionPanel
           items={(summaryQuery.data?.attention.items ?? []).filter((item) =>
             (item.source === "tasks" && canUseTasks)
               || (item.source === "finance" && canUseFinance)
               || (item.source === "automations" && canUseAutomations))}
           total={summaryQuery.data?.attention.total ?? 0}
-          loading={summaryQuery.isLoading}
-          partial={summaryQuery.data?.availability === "partial"}
+          loading={summaryQuery.isLoading || accessLoading}
+          partial={summaryQuery.data?.availability === "partial" || accessStatus === "error"}
+          sight={sightOf([canUseTasks, canUseFinance, canUseAutomations], accessStatus)}
         />
         {canUseSofia ? (
           <SofiaExecutiveSummary
@@ -371,7 +386,7 @@ export function DashboardPage() {
         ) : null}
       </section> : null}
 
-      {hasWidget("revenueChart") && dashboardDataAvailable ? (
+      {hasWidget("revenueChart") && dashboardDataAvailable && !(cannotSee("finance_receivables") && cannotSee("finance_payables")) ? (
         <section aria-label="Recebido e fluxo de caixa">
           <Suspense fallback={<Skeleton className="h-96 rounded-xl" />}>
             <DashboardRevenueChart data={summaryQuery.data?.revenue ?? []} loading={summaryQuery.isLoading} />
@@ -380,29 +395,37 @@ export function DashboardPage() {
       ) : null}
 
       {dashboardDataAvailable && summaryQuery.data ? (
-        <CommercialJourney stages={summaryQuery.data.commercialJourney} />
+        <CommercialJourney stages={summaryQuery.data.commercialJourney} sight={sightOf([canUseContacts, canUseCrm, can("inbox"), can("finance_receivables")], accessStatus)} />
       ) : null}
 
-      {dashboardDataAvailable && summaryQuery.data ? (
-        <section aria-label="Financeiro, atendimento e operação" className="grid gap-4 xl:grid-cols-2">
-          {canUseFinance ? <FinanceOverview data={summaryQuery.data.financeOverview} /> : null}
-          <ServiceOverview data={summaryQuery.data.serviceOverview} />
-          <OperationOverview data={summaryQuery.data.operationOverview} />
-        </section>
-      ) : null}
+      {/* J2-D13: cada bloco diz o que a pessoa não vê, mesmo se o resumo não veio; com acesso e sem resumo, o bloco não aparece. */}
+      <section aria-label="Financeiro, atendimento e operação" className="grid grid-cols-1 gap-4 empty:hidden xl:grid-cols-2">
+        <FinanceOverview
+          data={dashboardDataAvailable ? summaryQuery.data?.financeOverview : undefined}
+          noReceivables={cannotSee("finance_receivables")}
+          noPayables={cannotSee("finance_payables")}
+        />
+        <ServiceOverview data={dashboardDataAvailable ? summaryQuery.data?.serviceOverview : undefined} noAccess={cannotSee("inbox")} />
+        <OperationOverview
+          data={dashboardDataAvailable ? summaryQuery.data?.operationOverview : undefined}
+          noTasks={cannotSee("tasks")}
+          noCalendar={cannotSee("calendar")}
+          seesCalendar={can("calendar")}
+        />
+      </section>
 
       {dashboardDataAvailable ? <IntegrationsHealth /> : null}
 
-      {(hasWidget("quickActions") && (canUseContacts || canUseTasks || canUseCrm)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid gap-4 lg:grid-cols-2">
-        {hasWidget("quickActions") ? <Card className="rounded-xl">
+      {(hasWidget("quickActions") && (canCreateContact || canCreateTask || canCreateDeal)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {hasWidget("quickActions") && (canCreateContact || canCreateTask || canCreateDeal) ? <Card className="rounded-xl">
           <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
-          <CardContent className="grid gap-2 sm:grid-cols-3">
-            {can("customers", "create") ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
-            {can("tasks", "create") ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
-            {can("sales", "create") ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
+          <CardContent className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11.5rem,1fr))]">
+            {canCreateContact ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
+            {canCreateTask ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
+            {canCreateDeal ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
           </CardContent>
         </Card> : null}
-        {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading} /> : null}
+        {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading || accessLoading} sight={sightOf([canUseContacts, canUseCrm, can("inbox"), canUseFinance, canUseTasks, canUseAutomations], accessStatus)} /> : null}
       </section> : null}
 
       {enabledWidgets.length === 0 ? (
@@ -419,7 +442,29 @@ export function DashboardPage() {
   );
 }
 
-function AttentionPanel({ items, total, loading, partial }: { items: DashboardAttentionItemDto[]; total: number; loading: boolean; partial: boolean }) {
+/** Quanto das áreas de um bloco o perfil vê. Sem a resposta do acesso, nunca se diz "sem acesso". */
+type Sight = "all" | "some" | "none";
+
+function sightOf(seen: readonly boolean[], status: UseAccessResult["status"]): Sight {
+  if (status !== "ready" || seen.every(Boolean)) return "all";
+  return seen.some(Boolean) ? "some" : "none";
+}
+
+/** J2-D13: no lugar do dado que o perfil não vê. `what` começa com o artigo ("a agenda"). */
+function NotSeen({ what }: { what: string }) {
+  return <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Você não vê {what}. Peça acesso a quem administra a empresa.</p>;
+}
+
+function attentionEmptyText(sight: Sight, partial: boolean): { title: string; description: string } {
+  if (sight === "none") return { title: "Seu perfil não vê as áreas desta lista", description: "As pendências vêm de Tarefas, Financeiro e Automações. Peça acesso a quem administra a empresa." };
+  if (sight === "some") return { title: "Nas áreas que o seu perfil vê, nada precisa de você agora", description: "As outras áreas ficam fora desta lista." };
+  return {
+    title: "Nenhuma pendência comprovada agora",
+    description: partial ? "Nenhuma pendência foi encontrada nas fontes disponíveis; parte dos dados está indisponível." : "Não encontramos tarefas vencidas, cobranças atrasadas ou automações com falha.",
+  };
+}
+
+function AttentionPanel({ items, total, loading, partial, sight }: { items: DashboardAttentionItemDto[]; total: number; loading: boolean; partial: boolean; sight: Sight }) {
   const visible = items.slice(0, 5);
   return (
     <Card className="rounded-xl" aria-labelledby="attention-title">
@@ -431,7 +476,7 @@ function AttentionPanel({ items, total, loading, partial }: { items: DashboardAt
       </CardHeader>
       <CardContent>
         {loading ? <Skeleton className="h-52 w-full rounded-lg" /> : items.length === 0 ? (
-          <EmptyState title="Nenhuma pendência comprovada agora" description={partial ? "Nenhuma pendência foi encontrada nas fontes disponíveis; parte dos dados está indisponível." : "Não encontramos tarefas vencidas, cobranças atrasadas ou automações com falha."} />
+          <EmptyState {...attentionEmptyText(sight, partial)} />
         ) : (
           <>
             <ul className="space-y-3">
@@ -446,6 +491,7 @@ function AttentionPanel({ items, total, loading, partial }: { items: DashboardAt
 }
 
 function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
+  const companyZone = useCompanyZone();
   const severity = {
     critical: { label: "Crítica", className: "border-destructive/40 bg-destructive/5 text-destructive" },
     high: { label: "Alta", className: "border-amber-400/50 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100" },
@@ -457,16 +503,16 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full border border-current/30 px-2 py-0.5 text-xs font-semibold">{severity.label}</span>
-            <p className="break-words text-sm font-semibold">{item.title}</p>
+            <p className="min-w-0 break-words text-sm font-semibold">{item.title}</p>
           </div>
-          <p className="mt-2 text-sm">{item.description}</p>
+          <p className="mt-2 break-words text-sm">{item.description}</p>
           <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
-            <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
-            {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
+            <div className="min-w-0 break-words"><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
+            {item.responsible ? <div className="min-w-0 break-words"><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
             {item.dueDate && isDateOnly(item.dueDate)
               // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
               ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
-              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
+              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt, companyZone)}</time></dd></div> : null}
           </dl>
         </div>
         <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 bg-background text-foreground">
@@ -477,19 +523,26 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
   );
 }
 
-function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean }) {
+const NO_ACTIVITY: Record<Sight, { title: string; description: string }> = {
+  all: { title: "Sem atividades no período", description: "Novas movimentações autorizadas aparecerão aqui." },
+  some: { title: "Sem atividades no período nas áreas que o seu perfil vê", description: "As movimentações das outras áreas não aparecem aqui." },
+  none: { title: "Seu perfil não vê as áreas destas atividades", description: "Peça acesso a quem administra a empresa." },
+};
+
+function RecentActivity({ summary, loading, sight }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean; sight: Sight }) {
+  const companyZone = useCompanyZone();
   return (
     <Card className="rounded-xl">
       <CardHeader><CardTitle className="text-base">Atividades recentes</CardTitle></CardHeader>
       <CardContent>
         {loading ? <Skeleton className="h-36 w-full rounded-lg" /> : !summary?.recentActivity.items.length ? (
-          <EmptyState title="Sem atividades no período" description="Novas movimentações autorizadas aparecerão aqui." />
+          <EmptyState {...NO_ACTIVITY[sight]} />
         ) : (
           <ul className="divide-y divide-border">
             {summary.recentActivity.items.map((item) => (
               <li key={`${item.resource}-${item.id}`} className="py-3 first:pt-0 last:pb-0">
-                <p className="text-sm font-medium">{item.title}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt)}</p>
+                <p className="break-words text-sm font-medium">{item.title}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt, companyZone)}</p>
               </li>
             ))}
           </ul>
@@ -500,7 +553,7 @@ function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<type
 }
 
 const JOURNEY_LABELS: Record<DashboardJourneyStageDto["key"], string> = {
-  contacts: "Novos contatos",
+  contacts: "Novos clientes",
   conversations: "Conversas iniciadas",
   opportunities: "Oportunidades",
   proposals: "Propostas",
@@ -508,7 +561,7 @@ const JOURNEY_LABELS: Record<DashboardJourneyStageDto["key"], string> = {
   receipts: "Recebimentos",
 };
 
-function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
+function CommercialJourney({ stages, sight }: { stages: DashboardJourneyStageDto[]; sight: Sight }) {
   const availableStages = stages.filter((stage) => stage.status === "available");
   return (
     <section aria-labelledby="commercial-journey-title">
@@ -518,7 +571,9 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
           Cada etapa diz se conta o movimento do período ou o que está parado nela agora.
         </p>
       </div>
-      {availableStages.length === 0 ? (
+      {availableStages.length === 0 && sight === "none" ? (
+        <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Seu perfil não vê as áreas desta jornada: clientes, conversas, vendas e recebimentos. Peça acesso a quem administra a empresa.</p>
+      ) : availableStages.length === 0 ? (
         <UnavailableSection message="A jornada comercial não está disponível para este acesso ou período." />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -526,16 +581,16 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
             <Link key={stage.key} to={stage.href} className="min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Card className="h-full rounded-xl transition hover:border-primary/50">
                 <CardContent className="p-4">
-                  <p className="text-sm text-muted-foreground">
+                  <p className="break-words text-sm text-muted-foreground">
                     {JOURNEY_LABELS[stage.key]}
                     {/* Tolerante a um servidor mais antigo: sem o campo, o card
                         mostra só o nome, nunca um separador solto. */}
                     {BASIS_LABEL[stage.basis] ? (
-                      <span className="whitespace-nowrap"> · {BASIS_LABEL[stage.basis]}</span>
+                      <span> · {BASIS_LABEL[stage.basis]}</span>
                     ) : null}
                   </p>
-                  <p className="mt-2 text-2xl font-semibold">{stage.count == null ? "Indisponível" : stage.count.toLocaleString("pt-BR")}</p>
-                  {stage.value != null ? <p className="mt-1 text-sm font-medium">{formatMoney(stage.value)}</p> : null}
+                  <p className={stage.count == null ? "mt-2 text-base font-semibold" : "mt-2 break-words text-2xl font-semibold"}>{stage.count == null ? "Indisponível" : stage.count.toLocaleString("pt-BR")}</p>
+                  {stage.value != null ? <p className="mt-1 break-words text-sm font-medium">{formatMoney(stage.value)}</p> : null}
                   <p className="mt-3 text-xs text-muted-foreground">
                     {/*
                       Was "Conversão não comprovável" — accurate and unreadable.
@@ -556,23 +611,39 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
   );
 }
 
-function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
+function FinanceOverview({ data, noReceivables, noPayables }: { data: DashboardFinanceOverviewDto | undefined; noReceivables: boolean; noPayables: boolean }) {
+  const none = noReceivables && noPayables;
+  if (!data && !noReceivables && !noPayables) return null;
   return (
     <Card className="rounded-xl" aria-labelledby="finance-overview-title">
       <CardHeader>
         <h2 id="finance-overview-title" className="text-base font-semibold leading-none tracking-tight">Recebido e fluxo de caixa</h2>
         <p className="text-sm text-muted-foreground">Movimentações e obrigações confirmadas. Saldo líquido não representa lucro.</p>
       </CardHeader>
-      <CardContent>
-        {data.status === "unavailable" ? <UnavailableSection message="Os dados financeiros não estão disponíveis para este acesso ou período." /> : (
+      <CardContent className="space-y-3">
+        {noReceivables ? <NotSeen what="as contas a receber" /> : null}
+        {noPayables ? <NotSeen what="as contas a pagar" /> : null}
+        {!data || none ? null : data.status === "unavailable" ? <UnavailableSection message="Os dados financeiros não estão disponíveis para este acesso ou período." /> : (
           <dl className="grid gap-3 sm:grid-cols-2">
-            <OverviewValue label="Recebido" value={data.received} money />
-            <OverviewValue label="A receber no período" value={data.receivableForecast} money />
-            <OverviewValue label="A receber vencido" value={data.receivableOverdue} money />
-            <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
-            <OverviewValue label="Despesas pagas" value={data.expensesPaid} money />
-            <OverviewValue label="Movimento líquido de caixa" value={data.netCashFlow} money />
-            <OverviewValue label="Fluxo líquido projetado" value={data.projectedNetFlow} money />
+            {noReceivables ? null : (
+              <>
+                <OverviewValue label="Recebido" value={data.received} money />
+                <OverviewValue label="A receber no período" value={data.receivableForecast} money />
+                <OverviewValue label="A receber vencido" value={data.receivableOverdue} money />
+              </>
+            )}
+            {noPayables ? null : (
+              <>
+                <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
+                <OverviewValue label="Pagamentos feitos" value={data.expensesPaid} money />
+              </>
+            )}
+            {noReceivables || noPayables ? null : (
+              <>
+                <OverviewValue label="Movimento líquido de caixa" value={data.netCashFlow} money />
+                <OverviewValue label="Fluxo líquido projetado" value={data.projectedNetFlow} money />
+              </>
+            )}
           </dl>
         )}
       </CardContent>
@@ -580,7 +651,9 @@ function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
   );
 }
 
-function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
+function ServiceOverview({ data, noAccess }: { data: DashboardServiceOverviewDto | undefined; noAccess: boolean }) {
+  const companyZone = useCompanyZone();
+  if (!data && !noAccess) return null;
   return (
     <Card className="rounded-xl" aria-labelledby="service-overview-title">
       <CardHeader>
@@ -588,7 +661,7 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
         <p className="text-sm text-muted-foreground">Fila operacional comprovada pelas conversas autorizadas.</p>
       </CardHeader>
       <CardContent>
-        {data.status === "unavailable" ? <UnavailableSection message="Os dados de atendimento não estão disponíveis para este acesso ou período." /> : (
+        {!data || noAccess ? <NotSeen what="as conversas" /> : data.status === "unavailable" ? <UnavailableSection message="Os dados de atendimento não estão disponíveis para este acesso ou período." /> : (
           <div className="space-y-4">
             <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <OverviewValue label="Aguardando resposta" value={data.awaitingTeamResponse} />
@@ -605,9 +678,9 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
                     <li key={item.id} className="flex min-w-0 flex-col gap-1 py-3 first:pt-0 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
                         <p className="break-words text-sm font-medium">{item.customer}</p>
-                        <p className="text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
+                        <p className="break-words text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
                       </div>
-                      {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt)}</time> : null}
+                      {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt, companyZone)}</time> : null}
                     </li>
                   ))}
                 </ul>
@@ -620,7 +693,8 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
   );
 }
 
-function OperationOverview({ data }: { data: DashboardOperationOverviewDto }) {
+function OperationOverview({ data, noTasks, noCalendar, seesCalendar }: { data: DashboardOperationOverviewDto | undefined; noTasks: boolean; noCalendar: boolean; seesCalendar: boolean }) {
+  if (!data && !noTasks && !noCalendar) return null;
   return (
     <Card className="rounded-xl xl:col-span-2" aria-labelledby="operation-overview-title">
       <CardHeader>
@@ -628,14 +702,19 @@ function OperationOverview({ data }: { data: DashboardOperationOverviewDto }) {
         <p className="text-sm text-muted-foreground">Compromissos atuais e módulos opcionais habilitados para a empresa.</p>
       </CardHeader>
       <CardContent className="space-y-4">
-        {data.tasks.status === "unavailable" ? <UnavailableSection message="As tarefas operacionais não estão disponíveis para este acesso." /> : (
+        {noTasks ? <NotSeen what="as tarefas" /> : !data ? null : data.tasks.status === "unavailable" ? <UnavailableSection message="As tarefas operacionais não estão disponíveis para este acesso." /> : (
           <dl className="grid gap-3 sm:grid-cols-3">
             <OverviewValue label="Tarefas para hoje" value={data.tasks.dueToday} />
             <OverviewValue label="Tarefas atrasadas" value={data.tasks.overdue} />
             <OverviewValue label="Tarefas abertas" value={data.tasks.open} />
           </dl>
         )}
-        {data.enabledOptionalModules.length > 0 ? (
+        {noCalendar ? <NotSeen what="a agenda" /> : seesCalendar ? (
+          <Button asChild variant="outline" size="sm" className="min-h-11">
+            <Link to="/dashboard/agenda">Ver agenda</Link>
+          </Button>
+        ) : null}
+        {data && data.enabledOptionalModules.length > 0 ? (
           <div>
             <h3 className="text-sm font-semibold">Módulos opcionais ativos</h3>
             <ul className="mt-2 flex flex-wrap gap-2">
@@ -715,12 +794,7 @@ function formatDateOnly(value: string): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : "data indisponível";
 }
 
-function formatDateTime(value: string): string {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })
-    : "data indisponível";
-}
+const formatDateTime = (value: string, zone: InstantZone): string => formatInstant(value, zone, "curto", "data indisponível");
 
 function resourceLabel(resource: DashboardResource): string {
   return ({ customers: "Clientes", opportunities: "Funil", sales: "Vendas", finance: "Financeiro", tasks: "Tarefas", automations: "Automações", whatsapp: "Atendimento", modules: "Módulos" })[resource];

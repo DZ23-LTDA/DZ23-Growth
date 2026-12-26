@@ -5,6 +5,7 @@
 import { z } from 'zod';
 
 import { PAYMENT_METHODS, SALES_DOCUMENT_KINDS, SALES_LIMITS } from '../../../../../shared/src/sales.js';
+import { versionSchema } from '../../../database/row-version.js';
 import { createSalesDocumentRecord, handleGetSalesDocument, handleListSalesDocuments, handleUpdateSalesDocument, salesAccessFirst } from '../../../routes/sales/sales.handlers.js';
 import { PublicApiError } from '../errors.js';
 import { screenInput } from '../serializers.js';
@@ -24,7 +25,7 @@ const summary = z.object({
   id: z.string(), kind: z.enum(SALES_DOCUMENT_KINDS), number: z.number().int(), status: z.string(), contact_id: z.string(), salesperson_id: text, price_list_id: text,
   issue_date: z.string(), valid_until: text, delivery_date: text, discount, freight_cents: cents, other_costs_cents: cents,
   totals: z.object({ items_cents: cents, discount_cents: cents, freight_cents: cents, other_costs_cents: cents, total_cents: cents }),
-  notes: text, origin: z.string(), source_document_id: text, created_at: z.string(), updated_at: z.string(),
+  notes: text, origin: z.string(), source_document_id: text, version: z.string().describe('A versão lida. Mande de volta em version ao alterar; se o registro mudou desde então, a alteração é recusada (409).'), created_at: z.string(), updated_at: z.string(),
 });
 const sale = summary.extend({
   items: z.array(z.object({
@@ -48,6 +49,7 @@ const createBody = z.strictObject({
 const updateBody = z.strictObject({
   contact_id: uuid.optional(), items: items.optional(), salesperson_id: reference.nullish(), price_list_id: uuid.nullish(), issue_date: date.optional(), valid_until: date.nullish(), delivery_date: date.nullish(),
   discount: discount.nullish(), freight_cents: positiveCents.optional(), other_costs_cents: positiveCents.optional(), installments: installments.optional(), notes: notes.nullish(),
+  version: versionSchema('do documento').optional().describe('A versão lida do documento. Obrigatória para mudar items, discount, freight_cents, other_costs_cents ou installments.'),
 });
 
 const tag = 'Vendas';

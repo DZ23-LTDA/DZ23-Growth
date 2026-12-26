@@ -376,7 +376,7 @@ export function bankingErrorInfo(error: unknown): BankingErrorInfo {
       };
     case "BANK_ACCOUNT_OPENING_AFTER_ENTRIES": {
       const first = error.details?.firstEntryDate;
-      const when = typeof first === "string" ? formatDateBR(first) : null;
+      const when = typeof first === "string" ? formatDateBR(first, null) : null;
       return {
         ...base,
         field: "openingDate",

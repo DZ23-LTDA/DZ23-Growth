@@ -6,7 +6,9 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { DialogOverlay } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { makeIdempotencyKey } from "@/lib/idempotency";
+import { formatInstant } from "@/lib/instante";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 import { salesErrorInfo, type QuoteShareLink } from "./api";
@@ -21,13 +23,6 @@ export interface ShareQuoteDialogProps {
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
-
-/** Data no fuso de Brasília ("17/12/2026"), para a validade do link. */
-function brDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" }).format(date);
-}
 
 /** Texto do WhatsApp: sem nome nem documento do cliente (o endereço do wa.me leva o texto). */
 function whatsappHref(doc: ShareQuoteDialogProps["document"], url: string): string {
@@ -45,6 +40,7 @@ function whatsappHref(doc: ShareQuoteDialogProps["document"], url: string): stri
  */
 export function ShareQuoteDialog({ document: doc, partyName, open, onOpenChange }: ShareQuoteDialogProps) {
   const baseId = useId();
+  const companyZone = useCompanyZone();
   const share = useShareQuote();
   const revoke = useRevokeQuoteShare();
   const sendEmail = useSendQuoteEmail();
@@ -162,7 +158,7 @@ export function ShareQuoteDialog({ document: doc, partyName, open, onOpenChange 
                 <Field label="Link do orçamento">
                   <Input readOnly value={link.url} onFocus={(event) => event.currentTarget.select()} />
                 </Field>
-                <p className="text-xs text-muted-foreground">Vale até {brDate(link.expiresAt)} (a validade do orçamento).</p>
+                <p className="text-xs text-muted-foreground">Vale até {formatInstant(link.expiresAt, companyZone, "data", link.expiresAt)} (a validade do orçamento).</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" onClick={() => void copy()}>

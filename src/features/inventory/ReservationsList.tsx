@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -22,6 +23,7 @@ const STATUS_LABELS: Readonly<Record<ReservationStatus, string>> = { ativa: "Ati
 
 /** F5-F2 — reservas: manual (criada e liberada aqui) e as de venda e de ordem de serviço (liberadas pelo documento). */
 export function ReservationsList() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canCreate = can("inventory", "create");
   const canRelease = can("inventory", "delete");
@@ -57,7 +59,7 @@ export function ReservationsList() {
       },
     },
     { id: "motivo", header: "Motivo", cell: (row) => row.reason ?? "—" },
-    { id: "validade", header: "Vale até", cell: (row) => (row.expiresAt ? formatDateTimeBR(row.expiresAt) : "Sem prazo") },
+    { id: "validade", header: "Vale até", cell: (row) => (row.expiresAt ? formatDateTimeBR(row.expiresAt, companyZone) : "Sem prazo") },
     { id: "situacao", header: "Situação", cell: (row) => <Badge variant={row.status === "ativa" ? "default" : "outline"}>{STATUS_LABELS[row.status]}</Badge> },
     {
       id: "acoes", header: "Ações",

@@ -192,7 +192,7 @@ describe('F6-C7: movimentações de estoque por período', () => {
 
   it('conferência: valor do período = diferença do saldo do razão entre o começo e o fim (inteiro e por depósito), diferença 0', async () => {
     const whole = await execute();
-    expect(whole.reconciliation).toEqual([expect.objectContaining({ reportCents: 16_350, sourceCents: 16_350, differenceCents: 0, source: expect.stringContaining('inventory_item_stock') })]);
+    expect(whole.reconciliation).toEqual([expect.objectContaining({ reportCents: 16_350, sourceCents: 16_350, differenceCents: 0, source: expect.stringContaining('Valor guardado por produto') })]);
     const filtered = await execute({ depositoIds: MAIN });
     expect(filtered.reconciliation).toEqual([expect.objectContaining({ reportCents: 10_350, sourceCents: 10_350, differenceCents: 0 })]);
     // Com filtro de tipo, a soma não é diferença de saldo: sem conferência, com o motivo escrito.
@@ -215,7 +215,7 @@ describe('F6-C7: movimentações de estoque por período', () => {
     const pages: Array<string | null> = [];
     for (const page of ['1', '2', '3']) {
       const result = await execute({ page, pageSize: '3' });
-      expect(result.page).toEqual({ page: Number(page), pageSize: 3, total: 7 });
+      expect(result.page).toMatchObject({ page: Number(page), pageSize: 3, total: 7 });
       expect(result.totals).toMatchObject(TOTALS);
       pages.push(...result.rows.map((row) => row.motivo));
     }
@@ -278,6 +278,8 @@ describe('F6-C7: contagem cega (FIX-O13B refeita no servidor)', () => {
   it('a linha oculta em OUTRA página também esvazia o total, e a comparação não traz a quantidade', async () => {
     const result = await execute({ page: '1', pageSize: '1', comparison: 'periodo_anterior' }, { access: STOCK_VIEWER, units: [UNIT_1] }, { blind });
     expect(result.rows.map((row) => row.contagemCega)).toEqual([false]);
+    // FIX-AUD-W8: a tela só recebe esta página; o sinal é do conjunto inteiro.
+    expect(result.blindCount).toBe(true);
     for (const key of QUANTITY_KEYS) {
       expect(result.totals[key], key).toBeNull();
       expect(result.totalsComparison, key).not.toHaveProperty(key);
@@ -302,6 +304,7 @@ describe('F6-C7: contagem cega (FIX-O13B refeita no servidor)', () => {
       const result = await execute({}, { access: viewer, units: [UNIT_1] }, { blind });
       expect(result.totals).toMatchObject(TOTALS);
       expect(result.rows.some((row) => row.contagemCega)).toBe(false);
+      expect(result).not.toHaveProperty('blindCount');
     }
     // Quem vê custo sem aprovar inventário recebe o valor quando nada está em contagem.
     expect((await execute({}, { access: BUYER, units: [UNIT_1] })).totals).toEqual({ ...TOTALS, estoque_valor_movimentado: 16_350 });

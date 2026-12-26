@@ -79,6 +79,9 @@ export class InMemoryReportScheduleBackend implements ReportScheduleBackend<InMe
     list: async (_tx, scope, filter) => structuredClone(this.state.schedules
       .filter((row) => inScope(row, scope) && (filter.visibleTo === undefined || row.ownerId === filter.visibleTo || row.recipients.includes(filter.visibleTo)))
       .sort(newestFirst).slice(0, filter.limit)),
+    openByDefinition: async (_tx, scope, definitionId) => structuredClone(this.state.schedules
+      .filter((row) => inScope(row, scope) && row.source.kind === 'personalizado' && row.source.definitionId === definitionId && row.status !== 'encerrado')
+      .sort(newestFirst).reverse()),
     save: async (_tx, row, previousVersion) => {
       const index = this.state.schedules.findIndex((item) => inScope(item, row) && item.id === row.id && item.version === previousVersion);
       if (index < 0) throw new Error('REPORT_SCHEDULE_ROW_NOT_LOCKED');

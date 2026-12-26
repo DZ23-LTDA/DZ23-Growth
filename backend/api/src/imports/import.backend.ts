@@ -3,6 +3,7 @@ import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { createManyParties, documentKey, postgresPartyLookup, repositoryPartyLookup } from '../parties/parties.bulk.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
+import { announceImportCommit } from './import-statistics.js';
 import { DrizzleImportRepository, InMemoryImportRepository } from './import.repository.js';
 import { sql } from 'drizzle-orm';
 
@@ -20,7 +21,7 @@ import type { DatabaseService, DatabaseTransaction } from '../database/index.js'
 import type { PartyBulkLookup } from '../parties/parties.bulk.js';
 import type { InMemoryPartiesRepository } from '../parties/in-memory-parties.repository.js';
 import type { PartiesRepository, PartyDocument, PartyInput, PartyPatch, PartyRole } from '../parties/parties.types.js';
-import type { ImportRepository, ImportScope } from './import.types.js';
+import type { ImportRepository, ImportScope, ImportTarget } from './import.types.js';
 import type { ImportBackendWriters, ImportFiscalChecker, ImportTargetWriter } from './targets/target.js';
 import type { FinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import type { FinanceParty, FinancePartyReader } from '../finance/ledger/ledger.service.js';
@@ -39,6 +40,8 @@ export interface ImportBackend<Tx = unknown> {
   readonly fiscal?: ImportFiscalChecker;
   transaction<T>(scope: ImportScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** FECHO-W7: avisa que as tabelas do destino cresceram (a estatística do banco é atualizada fora da API). */
+  announceCommit?(scope: ImportScope, target: ImportTarget): Promise<void>;
 }
 
 const PARTY_ROLE_ORDER: readonly PartyRole[] = ['customer', 'supplier', 'carrier'];
@@ -237,6 +240,7 @@ export function postgresImportBackend(database: DatabaseService): ImportBackend<
     fiscal: new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(database) }),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
+    announceCommit: (scope, target) => announceImportCommit(database, scope, target),
   };
 }
 

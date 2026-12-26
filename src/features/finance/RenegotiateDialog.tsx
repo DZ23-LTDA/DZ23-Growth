@@ -94,7 +94,11 @@ function RenegotiateBody({ open, onOpenChange, items, onDone }: RenegotiateDialo
     if (newTotal !== null && newTotal <= 0) found.adjustment = "O desconto não pode zerar nem passar do valor em aberto.";
     if (reason.trim().length < 3) found.reason = "Explique o motivo (pelo menos 3 letras).";
     if (finalPlan.length === 0 || finalPlan.some((item) => !/^\d{4}-\d{2}-\d{2}$/u.test(item.dueDate) || item.amountCents <= 0)) found.installments = "Confira o número de parcelas e o 1º vencimento.";
-    else if (gap && submitted === values) found.installments = gap;
+    else {
+      // FIX-F6-W6: confere o plano que VAI ser enviado; o dia ter virado não dispensa a soma das parcelas.
+      const finalGap = submitted.customInstallments && newTotal !== null ? gapMessage(installmentsGapCents(newTotal, finalPlan)) : null;
+      if (finalGap) found.installments = finalGap;
+    }
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     busyRef.current = true;

@@ -509,7 +509,8 @@ export class DdaService<Tx = unknown> {
   /** Repetição do lançamento: mesmo título se a categoria/centro/fornecedor pedidos são os do título; senão 409. */
   private async replayLaunch(tx: Tx, context: DdaContext, row: DdaBoletoRow, input: { categoryId: string; costCenterId?: string | undefined; partyId?: string | undefined }): Promise<DdaLaunchResult> {
     if (row.status !== 'lancado' || !row.installmentId) throw fail('DDA_ALREADY_DECIDED');
-    const installment = (await this.backend.ledger.lockInstallments(tx, context.scope, [row.installmentId]))[0];
+    // FIX-F6-RISCO: só leitura. Com o boleto travado, travar a parcela aqui cruzava com a sincronização (parcela → boleto).
+    const installment = (await this.backend.ledger.readInstallments(tx, context.scope, [row.installmentId]))[0];
     const aggregate = installment ? await this.backend.ledger.findDocument(tx, context.scope, installment.documentId) : null;
     const allocation = aggregate?.allocations.length === 1 ? aggregate.allocations[0] : undefined;
     const same = allocation !== undefined && lower(allocation.categoryId) === lower(input.categoryId)
@@ -563,7 +564,7 @@ export class DdaService<Tx = unknown> {
   private async installmentVisible(tx: Tx, context: DdaContext, installmentId: string): Promise<boolean> {
     const { accounts, centers } = scopesOf(context.access);
     if (accounts === 'all' && centers === 'all') return true;
-    const installment = (await this.backend.ledger.lockInstallments(tx, context.scope, [installmentId]))[0];
+    const installment = (await this.backend.ledger.readInstallments(tx, context.scope, [installmentId]))[0];
     const aggregate = installment ? await this.backend.ledger.findDocument(tx, context.scope, installment.documentId) : null;
     return Boolean(installment && aggregate && this.visible(context, installment, aggregate));
   }

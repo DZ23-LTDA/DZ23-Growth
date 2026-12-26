@@ -223,11 +223,14 @@ function numberFromKey(model: ReceivedPayableSource['model'], accessKey: string)
   return number === '' ? null : number;
 }
 
+/** O relógio da nota recebida é o do estabelecimento destinatário (regra do documento fiscal, a mesma da emissão e da manifestação). */
+const receivedTimeZone = (source: ReceivedPayableSource): string => (isBusinessTimeZone(source.timeZone) ? source.timeZone : DEFAULT_BUSINESS_TIME_ZONE);
+
 function issueDate(source: ReceivedPayableSource): string | null {
   if (!source.issuedAt) return null;
   const parsed = Date.parse(source.issuedAt);
   if (!Number.isFinite(parsed)) return null;
-  return businessDateOf(new Date(parsed), isBusinessTimeZone(source.timeZone) ? source.timeZone : DEFAULT_BUSINESS_TIME_ZONE);
+  return businessDateOf(new Date(parsed), receivedTimeZone(source));
 }
 
 /** FIX-CUSTO-2027: o total que a conta usa. `source` null = nota de 2026 ou outro modelo (o total da nota, como sempre); `cents` null = não dá para saber. */
@@ -350,7 +353,7 @@ export class ReceivedPayableService<Tx = unknown> {
 
   private async suggestion(tx: Tx, scope: PayableScope, received: ReceivedPayableSource): Promise<{ suggestion: PayableSuggestion; noteTotal: NoteTotal }> {
     const warnings: string[] = [];
-    const competenceDate = issueDate(received) ?? businessDateOf(this.deps.now?.() ?? new Date(), DEFAULT_BUSINESS_TIME_ZONE);
+    const competenceDate = issueDate(received) ?? businessDateOf(this.deps.now?.() ?? new Date(), receivedTimeZone(received));
     const xml = await this.deps.backend.xml.read(tx, scope, received.id);
     const parsed = xml ? readPayableInstallments(xml) : { installments: [], valid: true };
     const noteTotal = noteTotalOf(received, xml, competenceDate);

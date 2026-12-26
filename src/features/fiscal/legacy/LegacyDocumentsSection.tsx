@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 import { keepWithinCompany } from "@/features/keep-within-company";
@@ -36,6 +37,7 @@ const modelText = (type: string): string => (type in FISCAL_MODEL_INFO ? FISCAL_
  * cancela e não reconsulta. Some quando não há nenhuma. Cancelar uma nota dessas é no portal do emissor.
  */
 export function LegacyDocumentsSection() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canView = can("fiscal", "view");
   const companyId = useFiscalCompanyId();
@@ -111,7 +113,7 @@ export function LegacyDocumentsSection() {
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-medium">{`${modelText(document.type)} · ${number}`}</p>
                     <p className="break-all text-xs text-muted-foreground">{view.accessKey ?? `Referência ${document.reference}`}</p>
-                    <p className="text-xs text-muted-foreground">{`Registrada em ${issuedOn(document.createdAt)}`}</p>
+                    <p className="text-xs text-muted-foreground">{`Registrada em ${issuedOn(document.createdAt, companyZone)}`}</p>
                   </div>
                   <div className="space-y-0.5 text-right">
                     <p className="tabular-nums">{view.totalCents === null ? "—" : brl(view.totalCents)}</p>

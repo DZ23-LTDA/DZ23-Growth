@@ -98,7 +98,8 @@ const serverWrites = (): boolean => serverPermissions.includes("workspace:data:w
 function serverCapabilities(item: Pick<DefinitionView, "isMine" | "visibility" | "archivedAt">, kind: "definition" | "view"): ItemCapabilities {
   const active = serverWrites() && item.archivedAt === null;
   const touch = (action: "edit" | "delete") => active && ((item.isMine && has(action)) || onAnyOwner(action) || (kind === "view" && item.isMine && item.visibility === "privada" && has("view")));
-  return { edit: touch("edit"), archive: touch("delete"), share: active && onAnyOwner("edit") };
+  // Aqui a pessoa abre os dados; o caso "sem acesso aos dados" manda a própria `capabilities` (`capacidades-sem-acesso.test.tsx`).
+  return { open: item.archivedAt === null, edit: touch("edit"), archive: touch("delete"), share: active && onAnyOwner("edit") };
 }
 
 /** Acrescenta `capabilities` às respostas de relatórios personalizados e visões, como as rotas reais. */
@@ -151,7 +152,7 @@ export const DATASET_VENDAS_ITENS: DatasetSummary = {
     { key: "dia", label: "Dia da emissão", kind: "data" },
   ],
   measures: [
-    { key: "faturamento_liquido", label: "Faturamento líquido", kind: "centavos", metricKey: "faturamento" },
+    { key: "faturamento_liquido", label: "Faturamento após descontos", kind: "centavos", metricKey: "vendas_itens_faturamento" },
     { key: "vendas_quantidade", label: "Quantidade de vendas", kind: "inteiro", metricKey: "vendas_quantidade" },
   ],
   filters: [
@@ -178,7 +179,7 @@ export function definitionView(overrides: Partial<DefinitionView> = {}): Definit
   return {
     id: "d1d1d1d1-1111-4111-8111-111111111111", name: "Vendas por produto SINTETICO", description: null, dataset: "vendas_itens",
     definition: { ...DEFINICAO_PADRAO }, version: 1, visibility: "privada", ownerId: "usuario-1", isMine: true, archivedAt: null,
-    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
+    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { open: true, edit: true, archive: true, share: true }, ...overrides,
   };
 }
 
@@ -186,23 +187,23 @@ export function savedView(overrides: Partial<SavedView> = {}): SavedView {
   return {
     id: "a1a1a1a1-1111-4111-8111-111111111111", name: "Vendas do mês SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" },
     filters: { preset: "mes_atual", canal: "todos", agruparPor: "canal" }, comparison: "nenhuma", visibility: "privada", version: 1,
-    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
+    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { open: true, edit: true, archive: true, share: true }, ...overrides,
   };
 }
 
-/** O relatório do construtor: Produto × Faturamento líquido. P1 R$ 420,00 + P2 R$ 200,00 = total R$ 620,00 (o servidor soma; a tela só formata). */
+/** O relatório do construtor: Produto × Faturamento após descontos. P1 R$ 420,00 + P2 R$ 200,00 = total R$ 620,00 (o servidor soma; a tela só formata). */
 export function builderResult(overrides: Partial<ReportResult> = {}): ReportResult {
   return sinteticoResult({
     reportKey: "personalizado", title: "Vendas por produto SINTETICO",
     columns: [
       { key: "produto", label: "Produto", kind: "texto" },
-      { key: "faturamento_liquido", label: "Faturamento líquido", kind: "centavos", metricKey: "faturamento" },
+      { key: "faturamento_liquido", label: "Faturamento após descontos", kind: "centavos", metricKey: "vendas_itens_faturamento" },
     ],
     rows: [{ produto: "P1 SINTETICO", faturamento_liquido: 42000 }, { produto: "P2 SINTETICO", faturamento_liquido: 20000 }],
     page: { page: 1, pageSize: 50, total: 2 },
     totals: { faturamento_liquido: 62000 },
-    reconciliation: [{ label: "Soma das linhas × total do conjunto (Faturamento líquido)", reportCents: 62000, sourceCents: 62000, differenceCents: 0, source: "Mesma consulta do conjunto sem agrupar" }],
-    metrics: ["faturamento"], metricBases: { faturamento: "emissao" }, limitations: [],
+    reconciliation: [{ label: "Soma das linhas × total do conjunto (Faturamento após descontos)", reportCents: 62000, sourceCents: 62000, differenceCents: 0, source: "Mesma consulta do conjunto sem agrupar" }],
+    metrics: ["vendas_itens_faturamento"], metricBases: { vendas_itens_faturamento: "emissao" }, limitations: [],
     ...overrides,
   });
 }

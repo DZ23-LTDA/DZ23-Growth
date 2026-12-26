@@ -375,6 +375,16 @@ describe('FIX-CUSTO-2027: devolução ao fornecedor', () => {
   });
 });
 
+describe('FIX-F6-W6: nota de 2027 de uma compra já recebida à mão', () => {
+  it('antes de ligar, a recusa diz quanto o fornecedor cobra (a conta do recebimento não muda sozinha); quem não vê custo não recebe o valor', async () => {
+    const f = await cenario(EXEMPLO, REAL, 100_000);
+    const manual = await f.manualReceipt({ lines: [{ orderLineId: null, productId: P.productA, qtyMilli: 10_000, purchaseUnit: 'UN', conversionFactor4: 10_000, unitPriceCents: 10_000, discountCents: 0, ipiCents: 0, icmsStCents: 0 }] });
+    const recusa = await erroDe(previa(f));
+    expect(recusa).toMatchObject({ code: 'PURCHASE_XML_OPEN_MANUAL_RECEIPT', statusCode: 409, details: { noteAmountDueCents: 108_610, openReceipts: [expect.objectContaining({ id: manual.receipt.id, totalCostCents: 100_000 })] } });
+    const semCusto = await erroDe(f.xmlEntries.preview(f.ctx('sem-custo', accessWith(['create'])), { receivedDocumentId: DOC, locationId: P.location }));
+    expect(semCusto.details).not.toHaveProperty('noteAmountDueCents');
+  });
+});
 describe('FIX-CUSTO-2027: valor devido lido do XML e importação de produtos', () => {
   it('leitura do valor devido: 2026 = vNF; 2027 = vNFTot ou calculado; sem dhEmi usa a data informada; XML ruim = nulo', () => {
     expect(readNoteAmountDue(nota2026Xml(), null)).toEqual({ source: 'vnf', cents: null });
