@@ -118,8 +118,10 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     await user.click(screen.getByRole("button", { name: "Registrar processo" }));
     await user.selectOptions(screen.getByLabelText("Tipo"), "fiscalizacao");
     await user.type(screen.getByLabelText("Número ou referência (opcional)"), "auto 7");
+    expect(screen.getByText(/Se a pessoa usou outro número antes/u)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Telefones antigos (opcional)"), "(11) 93333-0001, 11 93333-0002,");
     await user.click(screen.getByRole("button", { name: "Registrar" }));
-    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`/api/parties/${PARTY.id}/legal-holds`, { reason: "fiscalizacao", reference: "auto 7" }, expect.anything()));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(`/api/parties/${PARTY.id}/legal-holds`, { reason: "fiscalizacao", reference: "auto 7", previousPhones: ["(11) 93333-0001", "11 93333-0002"] }, expect.anything()));
   });
 
   it("quem não aprova pedidos vê que está aguardando, mas não decide nem mexe nos processos", async () => {

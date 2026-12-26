@@ -1,16 +1,15 @@
 import { sql } from 'drizzle-orm';
 
-import { conversationsOfMessage, partiesOfConversations } from './party-conversations.eraser.js';
-import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
+import { heldAmong, holdReached, lockLegalHolds, lockPeopleForErase, reachItems } from './legal-hold-reach.js';
 
 import type { FastifyInstance } from 'fastify';
-import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
-import type { ConversationTargets } from './party-conversations.eraser.js';
+import type { DatabaseTransaction } from '../../database/index.js';
 import type { SubjectScope } from './subject-requests.types.js';
 
 /*
  * R-SEG-19: a exclusão que não tem volta (conversa, arquivo, anexo, foto) confere antes se há processo aberto ligado ao que vai sair.
- * A pessoa fica travada até o fim da transação: um processo registrado ao mesmo tempo é visto ou espera.
+ * A conferência vale até o fim da transação (`lockLegalHolds`): por isso a exclusão roda dentro dela. Processo registrado ao mesmo tempo
+ * é visto ou espera a exclusão acabar.
  */
 
 /** Não diz que existe processo a quem só atende: ele pode correr em segredo. */
@@ -19,7 +18,7 @@ export class LegalHoldError extends Error {
   readonly code = 'PRIVACY_LEGAL_HOLD';
   readonly statusCode = 409;
 
-  constructor(message = 'Estes dados precisam ficar guardados agora por exigência legal, então nada foi apagado. Fale com quem administra a empresa.') {
+  constructor(message = 'Estes dados precisam ficar guardados agora por exigência legal, então nada foi alterado. Fale com quem administra a empresa.') {
     super(message);
     this.name = 'LegalHoldError';
   }
@@ -31,14 +30,10 @@ export interface LegalHoldTarget {
   records?: ReadonlyArray<{ source: string; sourceId: string }>;
 }
 
-export async function underLegalHold(database: DatabaseService, tx: DatabaseTransaction, scope: SubjectScope, target: LegalHoldTarget): Promise<boolean> {
+export async function underLegalHold(tx: DatabaseTransaction, scope: SubjectScope, target: LegalHoldTarget): Promise<boolean> {
   const partyIds = [...new Set(target.partyIds.filter((id): id is string => typeof id === 'string' && id !== ''))].sort();
-  if (partyIds.length > 0) {
-    await tx.execute(sql`SELECT 1 FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-      AND id::text IN (SELECT item.value FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(partyIds)}::jsonb) AS item(value)) ORDER BY id FOR SHARE`);
-  }
-  const store = drizzlePrivacySubjectsStore(database);
-  for (const partyId of partyIds) if ((await store.openLegalHolds(tx, scope, partyId)).length > 0) return true;
+  await lockPeopleForErase(tx, scope, partyIds);
+  if ((await heldAmong(tx, scope, partyIds)).size > 0) return true;
   if (!target.records?.length) return false;
   return (await tx.execute(sql`
     SELECT 1 FROM public.privacy_legal_holds AS h
@@ -47,34 +42,63 @@ export async function underLegalHold(database: DatabaseService, tx: DatabaseTran
      LIMIT 1`)).rows.length > 0;
 }
 
-export async function assertNotUnderLegalHold(database: DatabaseService, tx: DatabaseTransaction, scope: SubjectScope, target: LegalHoldTarget): Promise<void> {
-  if (await underLegalHold(database, tx, scope, target)) throw new LegalHoldError();
+export async function assertNotUnderLegalHold(tx: DatabaseTransaction, scope: SubjectScope, target: LegalHoldTarget): Promise<void> {
+  if (await underLegalHold(tx, scope, target)) throw new LegalHoldError();
 }
 
 type Backends = Pick<FastifyInstance, 'database' | 'config'>;
 
-/** Sem banco fora de produção não há processo a conferir; em produção, banco fora do ar é erro e nada é apagado. */
-async function withRecords({ database, config }: Backends, scope: SubjectScope, targetsOf: (tx: DatabaseTransaction) => Promise<ConversationTargets>): Promise<void> {
+/**
+ * Confere e apaga na mesma transação. Sem banco fora de produção não há processo a conferir; em produção, banco fora do ar é erro e nada
+ * é apagado.
+ */
+async function eraseUnlessHeld<T>({ database, config }: Backends, scope: SubjectScope, check: (tx: DatabaseTransaction) => Promise<void>, erase: () => Promise<T>): Promise<T> {
   const connected = await database.health().then((health) => health.status === 'connected').catch(() => false);
-  if (!connected && config.get('NODE_ENV') !== 'production') return;
-  await database.withTenantScope(scope, async (tx) => assertNotUnderLegalHold(database, tx, scope, { partyIds: await partiesOfConversations(tx, scope, await targetsOf(tx)) }));
+  if (!connected && config.get('NODE_ENV') !== 'production') return erase();
+  return database.withTenantScope(scope, async (tx) => { await check(tx); return erase(); });
 }
 
-/** Antes de excluir a conversa guardada pela Sofia (a memória dela sai junto). */
-export async function assertConversationRecordFree(app: Backends, scope: SubjectScope, recordId: string): Promise<void> {
-  await withRecords(app, scope, async () => ({ conversationIds: [], recordIds: [recordId], phones: new Set(), doubtful: 0 }));
+/** O que a edição não pode soltar de uma conversa: a mensagem que ela tira e o vínculo com a pessoa. */
+export function loosensConversation(before: Record<string, unknown>, after: Record<string, unknown>): boolean {
+  if (['contactWaId', 'customerId', 'clientId'].some((key) => typeof before[key] === 'string' && before[key] !== '' && before[key] !== after[key])) return true;
+  if (!Array.isArray(before.messages)) return false;
+  const kept = new Set((Array.isArray(after.messages) ? after.messages : []).map((message) => JSON.stringify(message)));
+  return before.messages.some((message) => !kept.has(JSON.stringify(message)));
 }
 
-/** Antes de apagar um arquivo: ele pode ser de uma conversa. */
-export async function assertAssetFree(app: Backends, scope: SubjectScope, assetId: string): Promise<void> {
-  await withRecords(app, scope, async (tx) => ({
-    conversationIds: (await tx.execute(sql`SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
-      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND media_asset_id = ${assetId}::uuid`)).rows.map((row) => String(row.id)),
-    recordIds: [], phones: new Set(), doubtful: 0,
-  }));
+/**
+ * Na transação que exclui a conversa guardada pela Sofia (a memória dela sai depois) ou muda o que a prende: vale o registro de antes da
+ * escrita. O erro desfaz tudo. Sem transação (memória, fora de produção) não há processo a conferir.
+ */
+export async function assertConversationRecordFree({ config }: Pick<Backends, 'config'>, tx: DatabaseTransaction | undefined, scope: SubjectScope, before: Record<string, unknown>): Promise<void> {
+  if (tx === undefined) {
+    if (config.get('NODE_ENV') === 'production') throw new Error('PRIVACY_LEGAL_HOLD_UNAVAILABLE: a conferência de processo precisa do banco.');
+    return;
+  }
+  const messages = Array.isArray(before.messages) ? (before.messages as Array<{ id?: unknown } | null>).map((message) => message?.id) : [];
+  const messageIds = [before.messageId, ...messages].filter((id): id is string => typeof id === 'string' && id !== '');
+  const { held } = await holdReached(tx, scope, [{ id: 'registro', contact: before.contactWaId, customer: before.customerId, client: before.clientId, messageIds }]);
+  if (held) throw new LegalHoldError();
 }
 
-/** De quem é a mensagem que gerou um item da memória da Sofia; nada achado: lista vazia. */
-export async function partiesOfMessage(tx: DatabaseTransaction, scope: SubjectScope, messageId: string): Promise<string[]> {
-  return partiesOfConversations(tx, scope, await conversationsOfMessage(tx, scope, messageId));
+/** Apaga um arquivo, que pode ser de uma conversa. */
+export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope, assetId: string, erase: () => Promise<T>): Promise<T> {
+  return eraseUnlessHeld(app, scope, async (tx) => {
+    const conversationIds = (await tx.execute(sql`SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND media_asset_id = ${assetId}::uuid`)).rows.map((row) => String(row.id));
+    if ((await holdReached(tx, scope, await reachItems(tx, scope, { conversationIds, recordIds: [] }))).held) throw new LegalHoldError();
+  }, erase);
+}
+
+/** Apaga um documento da empresa. Ele não diz de quem é: qualquer processo aberto na empresa o segura. */
+export async function eraseDocumentUnlessHeld<T>(app: Backends, scope: SubjectScope, erase: () => Promise<T>): Promise<T> {
+  return eraseUnlessHeld(app, scope, async (tx) => {
+    await lockLegalHolds(tx, scope);
+    if (await companyHasLegalHold(tx, scope)) throw new LegalHoldError('Este documento precisa ficar guardado agora por exigência legal, então nada foi apagado. Fale com quem administra a empresa.');
+  }, erase);
+}
+
+export async function companyHasLegalHold(tx: DatabaseTransaction, scope: SubjectScope): Promise<boolean> {
+  return (await tx.execute(sql`
+    SELECT 1 FROM public.privacy_legal_holds WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND released_at IS NULL LIMIT 1`)).rows.length > 0;
 }

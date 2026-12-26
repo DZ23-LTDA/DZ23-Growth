@@ -23,7 +23,12 @@ export type AuditTrailFilters = {
   actorId?: string;
   resource?: string;
   recordId?: string;
+  /** R-SEG-19: sem os eventos de processo (quem não trata os pedidos do titular não sabe que eles existem). Decidido no servidor. */
+  withoutLegalHolds?: boolean;
 };
+
+/** Ações da trilha que contam que há processo ligado a uma pessoa. */
+export const LEGAL_HOLD_ACTIONS = /^privacy\.(legal_hold\.|subject\.hold_)/u;
 
 /** `occurredAt` em ISO UTC com 6 casas (`2026-11-30T12:00:00.123456Z`). */
 export type AuditTrailCursor = { occurredAt: string; id: string };
@@ -191,6 +196,7 @@ export class DrizzleAuditTrailQueryRepository implements AuditTrailQueryReposito
     if (filters.actorId) conditions.push(eq(auditTrail.actorId, filters.actorId));
     if (filters.resource) conditions.push(eq(auditTrail.resource, filters.resource));
     if (filters.recordId) conditions.push(eq(auditTrail.recordId, filters.recordId));
+    if (filters.withoutLegalHolds) conditions.push(sql`${auditTrail.action} !~ ${LEGAL_HOLD_ACTIONS.source}`);
     if (after) {
       conditions.push(sql`(${auditTrail.occurredAt}, ${auditTrail.id}) < (${after.occurredAt}::timestamptz, ${after.id}::uuid)`);
     }

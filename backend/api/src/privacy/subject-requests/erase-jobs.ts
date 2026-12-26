@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 
+import { underLegalHold } from './legal-hold-guard.js';
+import { lockPeopleForErase } from './legal-hold-reach.js';
 import { eraseMustWait } from './legal-holds.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
 
@@ -31,7 +33,7 @@ export interface EraseJobInput {
   requestId: string | null;
   messageIds: readonly string[];
   customerId?: string;
-  /** De quem eram as conversas: cada tentativa confere se algum destes cadastros tem processo aberto. */
+  /** Quem mais as conversas alcançavam: cada tentativa confere se algum destes cadastros tem processo aberto. */
   partyIds?: readonly string[];
   fileIds: readonly string[];
   actorId: string;
@@ -137,25 +139,27 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
 
   /** R-SEG-19: há processo aberto de alguma das pessoas da tarefa? No pedido do titular, a espera fica gravada nele. */
   private async mustWait(tx: DatabaseTransaction, scope: SubjectScope, job: Pending): Promise<boolean> {
+    if (job.requestId === null) return underLegalHold(tx, scope, { partyIds: [job.customerId, ...job.partyIds] });
     const store = drizzlePrivacySubjectsStore(this.database);
-    if (job.requestId === null) {
-      for (const partyId of new Set([...(job.customerId === null ? [] : [job.customerId]), ...job.partyIds])) if ((await store.openLegalHolds(tx, scope, partyId)).length > 0) return true;
-      return false;
-    }
+    // O pedido, a pessoa e a empresa, nesta ordem: a mesma de quem registra o processo. A trava do pedido deixa `complete` fechá-lo por outra conexão.
+    await tx.execute(sql`SELECT 1 FROM public.privacy_subject_requests WHERE ${owned(scope)} AND id = ${job.requestId}::uuid FOR KEY SHARE`);
     const request = await store.getRequest(tx, scope, job.requestId);
     if (!request?.partyId) return false;
-    return eraseMustWait(store, tx, { scope, request, partyId: request.partyId, actorId: PRIVACY_ERASE_SYSTEM_ACTOR, audit: async (event) => { await this.options.audit?.(event, tx); } });
+    await lockPeopleForErase(tx, scope, [request.partyId, ...job.partyIds]);
+    return eraseMustWait(store, tx, { scope, request, partyId: request.partyId, others: job.partyIds, actorId: PRIVACY_ERASE_SYSTEM_ACTOR, audit: async (event) => { await this.options.audit?.(event, tx); } });
   }
 
-  /** Uma tentativa: cada etapa confirmada é gravada na hora; a falha de uma não impede as outras. O processo aberto para tudo. */
+  /** Uma tentativa: cada etapa confirmada é gravada na hora; a falha de uma não impede as outras. O processo aberto para tudo, e quem for registrar um espera a etapa em curso. */
   private async run(scope: SubjectScope, job: Pending): Promise<'done' | 'failed' | 'held'> {
     let failure: string | null = null;
     let held = false;
     const attempt = async (code: string, work: () => Promise<void>): Promise<void> => {
       if (held) return;
       try {
-        if (await this.database.withTenantScope(scope, (tx) => this.mustWait(tx, scope, job))) { held = true; return; }
-        await work();
+        await this.database.withTenantScope(scope, async (tx) => {
+          if (await this.mustWait(tx, scope, job)) held = true;
+          else await work();
+        });
       } catch (error) {
         failure ??= code;
         this.options.onError?.(eraseFailure(code, error));

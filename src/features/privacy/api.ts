@@ -203,9 +203,10 @@ export async function listLegalHolds(partyId: string): Promise<LegalHold[]> {
   return Array.isArray(data?.items) ? data.items : [];
 }
 
-export async function openLegalHold(partyId: string, input: { reason: LegalHoldReason; reference?: string }): Promise<LegalHold> {
+export async function openLegalHold(partyId: string, input: { reason: LegalHoldReason; reference?: string; previousPhones?: string }): Promise<LegalHold> {
   const reference = input.reference?.trim();
-  return unwrap<LegalHold>(await api.post(`/api/parties/${enc(partyId)}/legal-holds`, { reason: input.reason, ...(reference ? { reference } : {}) }, { skipGlobalErrorHandler: true }));
+  const previousPhones = (input.previousPhones ?? "").split(/[,;\n]/u).map((phone) => phone.trim()).filter(Boolean);
+  return unwrap<LegalHold>(await api.post(`/api/parties/${enc(partyId)}/legal-holds`, { reason: input.reason, ...(reference ? { reference } : {}), ...(previousPhones.length > 0 ? { previousPhones } : {}) }, { skipGlobalErrorHandler: true }));
 }
 
 export async function releaseLegalHold(id: string): Promise<{ hold: LegalHold; resumed: ResumedRequest[] }> {

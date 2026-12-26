@@ -53,7 +53,7 @@ export class BillingService {
     this.analytics = options.analytics;
     const gateway: BillingCheckoutGateway = options.checkoutGateway ?? options.stripeGateway ?? new UnconfiguredBillingCheckoutGateway();
     this.customers = new StripeCustomerService(this.repository);
-    this.subscriptions = new SubscriptionService(this.repository);
+    this.subscriptions = new SubscriptionService(this.repository, gateway);
     this.licenses = new LicenseService(this.repository);
     this.checkout = new StripeCheckoutService(this.repository, gateway);
     this.portal = new StripePortalService(this.repository, gateway);

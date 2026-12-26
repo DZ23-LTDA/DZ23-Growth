@@ -748,7 +748,7 @@ export function postgresFinanceTitlesBackend(database: DatabaseService, options:
     transaction: (scope, work) => database.withTenantScope(scope, work),
     savepoint: (tx, work) => tx.transaction(work),
     auditTransaction: (tx) => tx,
-    assertNoLegalHold: (tx, scope, target) => assertNotUnderLegalHold(database, tx, scope, target),
+    assertNoLegalHold: (tx, scope, target) => assertNotUnderLegalHold(tx, scope, target),
   };
 }
 

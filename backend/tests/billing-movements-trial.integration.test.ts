@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
-import { DrizzleTrialClaimRepository, PlanLimitService } from '../api/src/billing/index.js';
+import { DrizzleTrialClaimRepository, PlanLimitService, SubscriptionService } from '../api/src/billing/index.js';
 import { PostgresGenerationPauses } from '../api/src/billing/generation-gate/postgres-generation-gate.js';
 import { DrizzleBillingPersistenceClient } from '../api/src/billing/repositories/billing.database-client.js';
 import { DrizzleBillingRepository } from '../api/src/billing/repositories/billing.persistence.js';
@@ -113,6 +113,24 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     }
   });
 
+  it('cancelamento confirmado: no fim do período grava só a marca; na hora encerra; outra empresa não alcança', async () => {
+    const escopo = { tenantId: `mov-x-${run}`, companyId: `mov-e-${run}` };
+    const now = new Date().toISOString();
+    const fim = new Date(Date.now() + 25 * DAY).toISOString();
+    const customer = await repository.saveCustomer({ id: randomUUID(), ...escopo, status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+    const { id: subscriptionId } = await repository.saveSubscription({
+      id: randomUUID(), ...escopo, billingCustomerId: customer.id, planId: (await repository.getPlanByCode('starter'))!.id, stripeSubscriptionId: `sub_can_${run}`, status: 'active', interval: 'monthly',
+      currentPeriodStart: now, currentPeriodEnd: fim, cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+    });
+    const service = new SubscriptionService(repository, { cancelSubscription: async (_id, { atPeriodEnd }) => ({ ended: !atPeriodEnd }) });
+    await expect(service.cancelSubscription({ ...outro, subscriptionId })).rejects.toMatchObject({ statusCode: 404 });
+    expect(await service.cancelSubscription({ ...escopo, subscriptionId, cancelAtPeriodEnd: true })).toMatchObject({ cancelAtPeriodEnd: true, accessEndsAt: fim });
+    const marcada = await repository.getSubscriptionById({ ...escopo, subscriptionId });
+    expect(marcada).toMatchObject({ status: 'active', cancelAtPeriodEnd: true, currentPeriodEnd: fim });
+    expect(marcada?.canceledAt).toBeUndefined();
+    await service.cancelSubscription({ ...escopo, subscriptionId, cancelAtPeriodEnd: false });
+    expect(await repository.getSubscriptionById({ ...escopo, subscriptionId })).toMatchObject({ status: 'canceled', cancelAtPeriodEnd: false, canceledAt: expect.any(String) });
+  });
   it('usuários do grupo: conta pessoas diferentes das outras empresas da mesma assinatura, sem contador, sem saídos e sem outro grupo', async () => {
     const tenantId = randomUUID();
     const [paga, adicional, propria] = [randomUUID(), randomUUID(), randomUUID()];

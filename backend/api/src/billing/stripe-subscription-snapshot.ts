@@ -17,6 +17,7 @@ export type StripeSubscriptionSnapshot = {
   trialEndsAt?: string;
   currentPeriodStart?: string;
   currentPeriodEnd?: string;
+  cancelAtPeriodEnd?: boolean;
 };
 
 const SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set<SubscriptionStatus>([
@@ -45,6 +46,7 @@ export function stripeSubscriptionSnapshot(object: Record<string, unknown> | und
     ...(trialEndsAt ? { trialEndsAt } : {}),
     ...(period.start ? { currentPeriodStart: period.start } : {}),
     ...(period.end ? { currentPeriodEnd: period.end } : {}),
+    ...(typeof object.cancel_at_period_end === 'boolean' ? { cancelAtPeriodEnd: object.cancel_at_period_end } : {}),
   };
 }
 

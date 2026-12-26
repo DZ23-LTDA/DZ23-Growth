@@ -561,11 +561,13 @@ export class StripeWebhookService {
    * Dinheiro devolvido (estorno total ou contestação perdida) do pagamento que sustenta o período: a Stripe continuaria cobrando
    * o próximo ciclo de quem ficou sem acesso. Se a Stripe não responder, 503: o acesso continua fora e o reenvio tenta de novo.
    * Decide e avisa a Stripe com a assinatura travada: um pagamento que chega no meio espera e religa depois, nunca antes.
+   * Já pago de novo quando o aviso é reenviado: em vez de parar, confere a retomada. A Stripe pode ter feito com atraso a parada que
+   * ficou sem resposta, depois de o pagamento já ter conferido.
    */
   private async stopRenewal(stripeSubscriptionId: string): Promise<boolean> {
     const stop = this.paymentResolver?.stopSubscriptionRenewal?.bind(this.paymentResolver);
     if (!stop) return false;
-    return this.repository.withSubscriptionLock({ stripeSubscriptionId }, async () => {
+    const stopped = await this.repository.withSubscriptionLock({ stripeSubscriptionId }, async () => {
       if (!paymentReversedAt(await this.repository.listPaymentMovements(stripeSubscriptionId))) return false;
       try {
         await stop(stripeSubscriptionId);
@@ -574,6 +576,8 @@ export class StripeWebhookService {
         throw new StripeWebhookError('STRIPE_RENEWAL_STOP_UNAVAILABLE', 'Stripe subscription renewal could not be stopped; retry later.', 503);
       }
     });
+    if (!stopped) await this.resumeRenewal(stripeSubscriptionId);
+    return stopped;
   }
 
   /**
@@ -836,7 +840,7 @@ export class StripeWebhookService {
       ...(snapshot?.currentPeriodEnd ? { currentPeriodEnd: snapshot.currentPeriodEnd } : {}),
       ...(snapshot?.trialEndsAt ? { trialEndsAt: snapshot.trialEndsAt } : {}),
       ...(status === 'canceled' ? { canceledAt: now } : {}),
-      cancelAtPeriodEnd: false,
+      cancelAtPeriodEnd: snapshot?.cancelAtPeriodEnd ?? false,
       ...(status === 'past_due' ? { gracePeriodEndsAt: gracePeriodEndsAt() } : {}),
       // F0-D6g: evento mais antigo que o marcador não muda mais a assinatura.
       ...(marker?.stripeEventCreatedAt ? { lastStripeEventAt: marker.stripeEventCreatedAt } : {}),

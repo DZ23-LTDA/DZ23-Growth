@@ -129,7 +129,7 @@ export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymiza
     if (item.resource === 'conversations') {
       const erased = `Conversas: ${item.anonymized} apagada(s), ${item.memoryUnchecked ? 'com as mensagens e os arquivos enviados. A memória da Sofia está desligada neste servidor e não pôde ser conferida.' : 'com as mensagens, os arquivos enviados e o que a Sofia guardou delas.'}`;
       return (item.doubtful ?? 0) === 0 ? erased
-        : `${erased} Outras ${item.doubtful} ficaram como estão, porque o número também é de outro cadastro ou foi só digitado no chat do site; confira na Caixa de entrada.`;
+        : `${erased} Outras ${item.doubtful} ficaram como estão, porque o número ou a conversa também é de outro cadastro, ou o número foi só digitado no chat do site; confira na Caixa de entrada.`;
     }
     if (item.resource === 'service_orders') {
       return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço e o resumo aceito ficam guardados; as fotos e o traço da assinatura ficam guardados por 5 anos depois do fechamento da ordem de serviço (CDC art. 27) e então são apagados.`;
@@ -423,13 +423,13 @@ export class PrivacySubjectsService<Tx = unknown> {
   }
 
   /** Registra um processo da pessoa. Ela fica travada até o fim: o apagamento em curso termina antes ou já vê o processo. */
-  async openLegalHold(context: PrivacyContext, partyId: string, input: { reason: LegalHoldReason; reference?: string }): Promise<LegalHold> {
+  async openLegalHold(context: PrivacyContext, partyId: string, input: { reason: LegalHoldReason; reference?: string; previousPhones?: readonly string[] }): Promise<LegalHold> {
     const { scope, actorId } = context;
     return this.store.transaction(scope, async (tx) => {
       const party = await this.store.getParty(tx, scope, partyId, true);
       if (!party) throw privacyErrors.partyNotFound();
       context.authorizeParty(party);
-      const hold = await this.store.insertLegalHold(tx, scope, { partyId, reason: input.reason, reference: input.reference ?? null, actorId });
+      const hold = await this.store.insertLegalHold(tx, scope, { partyId, reason: input.reason, reference: input.reference ?? null, ...(input.previousPhones ? { previousPhones: input.previousPhones } : {}), actorId });
       await context.audit({ action: 'privacy.legal_hold.open', resource: 'privacy_requests', recordId: hold.id, summary: 'Processo ligado a um cadastro registrado: o apagamento dos dados dele espera', after: { partyId, motivo: hold.reason }, scope },
         this.store.auditTransaction(tx));
       return hold;

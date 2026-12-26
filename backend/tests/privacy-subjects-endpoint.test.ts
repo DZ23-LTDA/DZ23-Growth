@@ -379,6 +379,12 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
 describe('R-SEG-19: apagamento à espera de um processo', () => {
   const holds = (id: string) => `/api/parties/${id}/legal-holds`;
 
+  it('telefones antigos do processo: com DDD e no máximo dez', async () => {
+    const fixture = await buildFixture();
+    const open = async (previousPhones: string[]) => (await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'fiscalizacao', previousPhones } })).statusCode;
+    expect([await open(['93333-0001']), await open(['abc']), await open(Array<string>(11).fill('(11) 93333-0001')), await open(['(11) 93333-0001', '+55 11 93333-0002'])]).toEqual([400, 400, 400, 201]);
+  });
+
   it('com processo aberto o pedido fica aguardando; encerrado o processo, o apagamento sai na hora', async () => {
     const fixture = await buildFixture();
     const request = body(await openRequest(fixture)).data;

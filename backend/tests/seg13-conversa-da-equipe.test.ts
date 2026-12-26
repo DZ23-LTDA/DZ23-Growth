@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accessTestMemberData, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 
 import type { InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
@@ -112,16 +113,23 @@ describe('SEG-13: histórico gravado antes', () => {
     expect(body).toContain(`${SECRET} c-cliente`);
   });
 
-  it('por qual processo um pedido espera só aparece na trilha para quem decide os pedidos', async () => {
+  it('que existe processo só aparece na trilha, e no arquivo dela, para quem trata os pedidos de privacidade', async () => {
     const { app, read, trail } = await office();
     await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action: 'privacy.legal_hold.open', resource: 'privacy_requests', recordId: 'h-1', summary: 'Registrou autos SINTETICO-9', requestId: null, ipHash: null,
       changes: { motivo: [null, 'processo_judicial'] } } as never);
-    expect(await read('/api/audit')).toContain('SINTETICO-9');
-    vi.spyOn(app.access, 'forRequest').mockResolvedValue({ profileId: 'p', profileName: 'Acompanha', isOwner: false, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
-      grants: [{ resource: 'audit', actions: ['view'], ownOnly: false }, { resource: 'privacy_requests', actions: ['view'], ownOnly: false }] });
-    const body = await read('/api/audit');
-    expect(body).toContain('privacy.legal_hold.open');
-    expect(body).not.toMatch(/SINTETICO-9|processo_judicial/u);
+    await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action: 'privacy.subject.hold_waiting', resource: 'privacy_requests', recordId: 'h-2', summary: 'Aguarda SINTETICO-9', requestId: null, ipHash: null, changes: {} } as never);
+    await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action: 'finance.title.create', resource: 'finance_receivables', recordId: 't-1', summary: 'Título', requestId: null, ipHash: null, changes: {} } as never);
+    for (const url of ['/api/audit', '/api/audit/export.csv']) expect(await read(url), url).toContain('SINTETICO-9');
+    const full = { bankAccountIds: 'all', costCenterIds: 'all' } as const;
+    const follower = [{ resource: 'audit', actions: ['view', 'export'], ownOnly: false }, { resource: 'privacy_requests', actions: ['view'], ownOnly: false }];
+    for (const grants of [PRESET_PROFILES.contador.grants, PRESET_PROFILES.financeiro.grants, follower]) {
+      vi.spyOn(app.access, 'forRequest').mockResolvedValue({ profileId: 'p', profileName: 'Acompanha', isOwner: false, scopes: full, grants: [...grants, ...follower] } as never);
+      for (const url of ['/api/audit', '/api/audit/export.csv']) {
+        const body = await read(url);
+        expect(body, url).toContain('finance.title.create');
+        expect(body, url).not.toMatch(/SINTETICO-9|processo_judicial|legal_hold|hold_waiting|h-1|h-2/u);
+      }
+    }
   });
 });
 

@@ -11,7 +11,9 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceTitlesService, InMemoryFinanceAttachmentStore, postgresFinanceTitlesBackend } from '../api/src/finance/ledger/titles.service.js';
 import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { drizzlePartiesStore } from '../api/src/parties/parties.service.js';
 import { PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
+import { sofiaForgetExecutor } from '../api/src/composition/index.js';
 import { createJwtAuthConfig } from '../api/src/security/index.js';
 import { createServiceOrderModule, postgresServiceOrderBackend } from '../api/src/service-orders/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
@@ -98,7 +100,7 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
   /** A dona, pela API, com o banco de verdade. */
   async function office() {
     const http = await buildTestApp({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000' },
-      { billing: cobrancaComPlano('business', A.tenantId, A.companyId), moduleAccess: new InMemoryWorkspaceModuleAccessService() });
+      { billing: cobrancaComPlano('business', A.tenantId, A.companyId), moduleAccess: new InMemoryWorkspaceModuleAccessService(), parties: { store: drizzlePartiesStore(database) } });
     const deleted: string[] = [];
     const storage = { deleteObject: async (key: string) => { deleted.push(key); } } as unknown as StorageService;
     Object.assign(http.app, { assets: new AssetService(new DrizzleAssetRepository(http.app.database), storage) });
@@ -114,8 +116,160 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
     if (!issued.success) throw new Error('sessão de teste não criada');
     await http.sessions.markRefreshRotated({ sessionId: session.id, refreshTokenHash: hashSessionToken(issued.tokens.refreshToken), refreshTokenVersion: session.refreshTokenVersion + 1 });
     const send = (method: 'DELETE' | 'PATCH', url: string, payload?: Record<string, unknown>) => http.app.inject({ method, url, headers: { authorization: `Bearer ${issued.tokens.accessToken}` }, ...(payload ? { payload } : {}) });
-    return { send, deleted, close: () => http.close() };
+    return { app: http.app, send, deleted, close: () => http.close() };
   }
+
+  const conversation = async (data: Record<string, unknown>) => {
+    const id = randomUUID();
+    await adminCompanyScope(admin, A);
+    await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'whatsapp', $4::jsonb, 'sofia', 'sofia')",
+      [id, A.tenantId, A.companyId, JSON.stringify({ recordType: 'inbox_thread', provider: 'meta_whatsapp', status: 'open', messages: [{ id: 'm-1', body: 'SINTETICO' }], ...data })]);
+    return id;
+  };
+  const conversationFile = async (phone: string) => {
+    const [file, contact, talk, own] = [randomUUID(), randomUUID(), randomUUID(), [A.tenantId, A.companyId]];
+    await adminCompanyScope(admin, A);
+    await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at, completed_at)
+      VALUES ($1, $2, $3, 'attachment', $4, 'arquivo.pdf', 'application/pdf', 10, $5, 'ready', 'dona', now(), now())`, [file, ...own, `chave/${file}`, 'a'.repeat(64)]);
+    await admin.query("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'SINTETICO')", [contact, ...own, phone]);
+    await admin.query("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, 'SINTETICO')", [talk, ...own, contact, queue, phone]);
+    await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, direction, kind, body, delivery_status, idempotency_key, media_asset_id) VALUES ($1, $2, $3, 'outbound', 'document', 'Segue', 'queued', $4, $5)", [...own, talk, `envio-${file}`, file]);
+    return { file, talk };
+  };
+  const phonesKept = async (hold: string) => (await admin.query("SELECT value FROM public.privacy_legal_hold_links WHERE hold_id = $1 AND kind = 'phone' ORDER BY value", [hold])).rows.map((row) => row.value);
+
+  it('telefone editado no cadastro: a conversa do número antigo e a do novo continuam guardadas até o processo acabar', async () => {
+    const [before, during, other] = ['5511933330001', '5511933330002', '5511933330003'];
+    const person = await party(A, 'Lia SINTETICO', '(11) 93333-0001');
+    const { send, deleted, app, close } = await office();
+    try {
+      const hold = await lawsuit(A, { partyId: person });
+      const threads = [await conversation({ contactWaId: before }), await conversation({ contactWaId: during }), await conversation({ contactWaId: other })];
+      const { file, talk } = await conversationFile(before);
+      for (const payload of [{ phone: '(11) 93333-0002' }, { contacts: [{ name: 'Recado', phone: '(11) 93333-0003' }] }, { contacts: [] }, { phone: '(11) 93333-0009' }]) {
+        const edited = await send('PATCH', `/api/parties/${person}`, payload);
+        expect(edited.statusCode, edited.body).toBe(200);
+      }
+      // O número antigo passou a ser de outra pessoa: a conversa continua sendo de quem tem o processo.
+      const heir = await party(A, 'Davi SINTETICO', '(11) 93333-0001');
+      for (const thread of threads) expect((await send('DELETE', `/api/whatsapp/${thread}`)).statusCode).toBe(409);
+      expect((await send('DELETE', `/api/assets/${file}`)).statusCode).toBe(409);
+      expect(deleted).toEqual([]);
+      const forget = sofiaForgetExecutor(app);
+      Object.assign(app, { aiMemory: { getConfig: () => ({ enabled: true }), deleteWhere: async () => 0 } });
+      await expect(forget({ ...A, requestedBy: 'dona', scope: 'conversation', conversationId: talk } as never)).rejects.toMatchObject(HELD);
+      await forget({ ...A, requestedBy: 'dona', scope: 'customer', customerId: heir } as never);
+      expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1', [talk])).rows).toEqual([{ body: 'Segue' }]);
+      await endLawsuit(hold);
+      expect(await phonesKept(hold)).toEqual([]);
+      for (const thread of threads) expect((await send('DELETE', `/api/whatsapp/${thread}`)).statusCode).toBe(200);
+    } finally { await close(); }
+  }, 60_000);
+
+  it('trocar de quem é a conversa espera o processo; ligar uma conversa sem dono, não', async () => {
+    const person = await party(A, 'Nina SINTETICO', '(11) 93333-0011');
+    const hold = await lawsuit(A, { partyId: person });
+    const { send, close } = await office();
+    try {
+      for (const [links, changes] of [
+        [{ contactWaId: '5511933330011' }, [{ contactWaId: '5511900000000' }, { contactWaId: '' }, { contactWaId: null }]],
+        [{ customerId: person }, [{ customerId: marina }, { customerId: null }]],
+        [{ clientId: person }, [{ clientId: marina }]],
+      ] as const) {
+        const id = await conversation(links);
+        for (const change of changes) {
+          const response = await send('PATCH', `/api/whatsapp/${id}`, change);
+          expect([response.statusCode, response.body.includes('PRIVACY_LEGAL_HOLD')], `${JSON.stringify(change)} ${response.body}`).toEqual([409, true]);
+        }
+        expect((await admin.query('SELECT data FROM public.workspace_records WHERE id = $1', [id])).rows[0].data).toMatchObject(links);
+      }
+      const loose = await conversation({ customer: 'Sem cadastro' });
+      expect((await send('PATCH', `/api/whatsapp/${loose}`, { customerId: person })).statusCode).toBe(200);
+      expect((await send('PATCH', `/api/whatsapp/${loose}`, { customerId: marina })).statusCode).toBe(409);
+      await endLawsuit(hold);
+      expect((await send('PATCH', `/api/whatsapp/${loose}`, { customerId: marina })).statusCode).toBe(200);
+    } finally { await close(); }
+  }, 60_000);
+
+  it('processo registrado enquanto a exclusão corre: ou ela é recusada, ou o processo espera ela acabar', async () => {
+    const phone = '5511933330021';
+    const person = await party(A, 'Fabio SINTETICO', '(11) 93333-0021');
+    const [removed, cleared] = [await conversation({ contactWaId: phone }), await conversation({ contactWaId: phone })];
+    const { file } = await conversationFile(phone);
+    const service = new PrivacySubjectsService(drizzlePrivacySubjectsStore(database));
+    const context: PrivacyContext = { scope: A, actorId: 'dona', authorizeParty: () => undefined, audit: async () => undefined };
+    const register = () => service.openLegalHold(context, person, { reason: 'processo_judicial' });
+    const release = async () => { await adminCompanyScope(admin, A); await admin.query("UPDATE public.privacy_legal_holds SET released_at = now(), released_by = 'dona' WHERE party_id = $1 AND released_at IS NULL", [person]); };
+    const { send, deleted, app, close } = await office();
+    try {
+      const records = app.workspaceRecords;
+      const [remove, update] = [records.delete.bind(records), records.update.bind(records)];
+      vi.spyOn(records, 'delete').mockImplementationOnce(async (input) => { await register(); return remove(input); });
+      expect((await send('DELETE', `/api/whatsapp/${removed}`)).statusCode).toBe(409);
+      await release();
+      vi.spyOn(records, 'update').mockImplementationOnce(async (input) => { await register(); return update(input); });
+      expect((await send('PATCH', `/api/whatsapp/${cleared}`, { messages: [] })).statusCode).toBe(409);
+      await release();
+      const order: string[] = [];
+      let registering: Promise<unknown> | undefined;
+      const erase = app.assets.remove.bind(app.assets);
+      vi.spyOn(app.assets, 'remove').mockImplementationOnce(async (input) => {
+        registering = register().then(() => { order.push('processo'); });
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        const done = await erase(input);
+        order.push('arquivo');
+        return done;
+      });
+      expect((await send('DELETE', `/api/assets/${file}`)).statusCode).toBe(200);
+      await registering;
+      expect(order).toEqual(['arquivo', 'processo']);
+      expect(deleted).toEqual([`chave/${file}`]);
+      await release();
+    } finally { await close(); }
+  }, 60_000);
+
+  it('excluir documento da empresa espera qualquer processo aberto nela', async () => {
+    const { send, app, close } = await office();
+    try {
+      const id = randomUUID();
+      const erase = vi.spyOn(app.documents, 'deleteDocument').mockResolvedValue({ id, filename: 'a.pdf', mimeType: 'application/pdf', sizeBytes: 1, sha256: 'a', status: 'deleted', createdAt: new Date() } as never);
+      const hold = await lawsuit(A, { partyId: marina });
+      const refused = await send('DELETE', `/api/documents/${id}/file`);
+      expect([refused.statusCode, refused.body.includes('PRIVACY_LEGAL_HOLD'), erase.mock.calls.length], refused.body).toEqual([409, true, 0]);
+      await endLawsuit(hold);
+      // Rosa também tem processo aberto nesta empresa: ele basta.
+      expect((await send('DELETE', `/api/documents/${id}/file`)).statusCode).toBe(409);
+      await adminCompanyScope(admin, A);
+      const others = (await admin.query("UPDATE public.privacy_legal_holds SET released_at = now(), released_by = 'dona' WHERE company_id::text = $1 AND released_at IS NULL RETURNING party_id", [A.companyId])).rows;
+      expect((await send('DELETE', `/api/documents/${id}/file`)).statusCode).toBe(200);
+      for (const { party_id: partyId } of others) await lawsuit(A, { partyId });
+    } finally { await close(); }
+  }, 60_000);
+
+  it('trocar o cliente da ordem de serviço espera o processo do cliente atual', async () => {
+    const orders = createServiceOrderModule({ backend: postgresServiceOrderBackend(database), storage: new MemoryServiceOrderStorage(), clock: { now: () => new Date() } });
+    const ctx = serviceOrderContext(A, 'dona', { ownOnly: false });
+    const next = await party(A, 'Caio SINTETICO', '(11) 93333-0031');
+    const { order } = await orders.orders.open(ctx, { customerPartyId: marina, technicianMemberId: 'tecnico-seg13', reportedIssue: 'Não liga SINTETICO',
+      items: [{ kind: 'servico', description: 'Conserto SINTETICO', qtyMilli: 1000, unitPriceCents: 10000 }] }, `seg13-${randomUUID()}`);
+    const hold = await lawsuit(A, { partyId: marina });
+    await expect(orders.orders.update(ctx, order.id, { customerPartyId: next }, order.version)).rejects.toMatchObject(HELD);
+    await endLawsuit(hold);
+    await expect(orders.orders.update(ctx, order.id, { customerPartyId: next }, order.version)).resolves.toBeDefined();
+  });
+
+  it('o processo guarda os telefones da pessoa, do cadastro e dos contatos, e some com eles quando acaba', async () => {
+    const person = await party(A, 'Otto SINTETICO', '(11) 93333-0041');
+    await admin.query("INSERT INTO public.party_contacts (tenant_id, company_id, party_id, name, phone, created_by, updated_by) VALUES ($1, $2, $3, 'Recado', '(11) 93333-0042', 'dona', 'dona')", [A.tenantId, A.companyId, person]);
+    const hold = await lawsuit(A, { partyId: person });
+    expect(await phonesKept(hold)).toEqual(['11933330041', '11933330042']);
+    await admin.query("UPDATE public.parties SET mobile = '(11) 93333-0043', phone = NULL WHERE id = $1", [person]);
+    expect(await phonesKept(hold)).toEqual(['11933330041', '11933330042', '11933330043']);
+    await endLawsuit(hold);
+    expect((await admin.query('SELECT 1 FROM public.privacy_legal_hold_links WHERE hold_id = $1', [hold])).rows).toEqual([]);
+    // O aplicativo só lê: gravar ou apagar vínculo por fora é recusado.
+    await expect(database.withTenantScope(A, (tx) => tx.execute('DELETE FROM public.privacy_legal_hold_links' as never))).rejects.toThrow();
+  });
 
   it('excluir a conversa da Sofia, ou tirar mensagem dela, pela API', async () => {
     const thread = randomUUID();
@@ -174,6 +328,8 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
     const installment = view.installments[0]!.id;
     for (const target of [{ partyId: marina }, { source: 'fin_document', sourceId: view.document.id }, { source: 'receivable', sourceId: installment }]) {
       const hold = await lawsuit(A, target);
+      // Processo pelo documento também guarda os telefones da pessoa dele.
+      expect(await phonesKept(hold), JSON.stringify(target)).toEqual(['11988776655']);
       await expect(titles.deleteAttachment(context, view.document.id, file.id), JSON.stringify(target)).rejects.toMatchObject(HELD);
       await endLawsuit(hold);
     }

@@ -45,7 +45,7 @@ nele, mas a Sofia confere o artigo no banco antes de usar: responde com o texto 
 | Motivo da decisão da venda sem internet, sem nome, documento, telefone ou e-mail da pessoa | prova de quem decidiu e por quê |
 | Quem atendeu, quando e o quê fez (trilha) | prova do que a empresa fez; não guarda o texto da mensagem |
 | Código do aviso já recebido do provedor | evita gravar a mesma mensagem de novo; sem texto. Pode conter o número em forma codificada |
-| Conversa em dúvida: número de dois cadastros, ou só digitado no chat do site ou informado por uma integração | pode ser de outra pessoa. A resposta do pedido diz quantas; confira e exclua pela Caixa de entrada |
+| Conversa em dúvida: número ou conversa que também é de outro cadastro, ou número só digitado no chat do site ou informado por uma integração | pode ser de outra pessoa. A resposta do pedido diz quantas; confira e exclua pela Caixa de entrada |
 | Registro antigo da Sofia sem empresa marcada | pode ser de outra empresa do mesmo grupo; conta como dúvida |
 | Cópia no aparelho e no provedor de mensagens | fora do sistema: a empresa precisa apagar lá |
 
@@ -62,6 +62,19 @@ titular: parte dos dados fica guardada por exigência legal. Quem só acompanha 
 A espera também vale para o que se apaga no dia a dia: o "esquecer" da Sofia (inclusive a tentativa seguinte de um que ficou pela metade),
 excluir uma conversa ou tirar mensagem dela, excluir arquivo de conversa, anexo de título e foto de ordem de serviço. O que nasceu de uma
 conversa e está na memória da Sofia segue a pessoa da conversa; sem achar de quem é, qualquer processo aberto da empresa o segura.
+
+O processo guarda os telefones que a pessoa tinha ao ser registrado e os que ela vier a ter até ele acabar. Corrigir o telefone do
+cadastro continua livre, e as conversas do número antigo continuam guardadas. Encerrado o processo ou anonimizada a pessoa, esses
+telefones são apagados. Se o telefone mudou antes do registro, informe o número antigo ao registrar o processo.
+
+A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato e quem o tem
+guardado num processo. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
+essa conversa conta como dúvida.
+
+Também esperam: trocar ou tirar o número, o cliente ou o cadastro ligado a uma conversa; trocar o cliente de uma ordem de serviço; e
+excluir documento da empresa. O documento não diz de quem é, então qualquer processo aberto na empresa o segura.
+
+Que existe processo só aparece na trilha para o dono e para quem trata os pedidos de privacidade.
 
 O apagamento continua sozinho quando o processo é encerrado. Quem administra pode decidir seguir antes, escrevendo o motivo; a decisão
 vale só para os processos mostrados na tela, e a trilha cita cada um. Se a lista mudou enquanto a pessoa decidia, nada é apagado e a tela

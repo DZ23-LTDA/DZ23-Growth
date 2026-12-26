@@ -5,6 +5,7 @@ import { FiscalArchiveService, postgresFiscalArchiveBackend } from '../fiscal/ar
 import { planStorageQuota } from '../billing/index.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
+import { eraseDocumentUnlessHeld } from '../privacy/subject-requests/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
@@ -102,7 +103,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
     const scope = resolveScope(request, 'workspace:data:write');
     await requireAccess(request, { resource: 'documents', action: 'delete' });
     const { documentId } = documentParamsSchema.parse(request.params);
-    return successResponse(documentView(await service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id })), request.id);
+    return successResponse(documentView(await eraseDocumentUnlessHeld(app, scope, () => service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id }))), request.id);
   });
 
   app.post('/api/documents/:documentId/share', { config: mutation }, async (request) => {

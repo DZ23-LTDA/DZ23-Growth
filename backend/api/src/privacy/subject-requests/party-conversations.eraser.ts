@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { normalizeBrazilPhone } from '../../dunning/channels/channel.port.js';
 import { channelPhone, ninthDigitVariant } from '../../reports/indicators/inbox-customer-link.js';
+import { heldAmong, inList, lastDigits, lockPeopleForErase, reachItems, reachOf } from './legal-hold-reach.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -13,8 +14,8 @@ import type { LinkedPartyAnonymizer, SubjectScope } from './subject-requests.typ
  * de mensagem) e o que a Sofia guardou delas. Fica a linha sem dado pessoal: canal, horário, situação e quem atendeu.
  *
  * Só entra a conversa em que o canal prova o número e o número é de um único cadastro da empresa. Na dúvida (número de dois
- * cadastros, só digitado no chat do site ou informado por uma integração, ou registro sem empresa) nada muda e é contado em
- * `doubtful`: apagar seria mexer no dado de outro.
+ * cadastros, conversa que alcança outra pessoa com processo aberto, número só digitado no chat do site ou informado por uma integração, ou
+ * registro sem empresa) nada muda e é contado em `doubtful`: apagar seria mexer no dado de outro.
  *
  * Tudo no banco vai na transação recebida. A memória e os arquivos ficam fora do banco: a mesma transação guarda a tarefa que os
  * apaga depois do COMMIT (`erase-jobs.ts`).
@@ -34,7 +35,7 @@ export interface ConversationTargets {
   /** As de cima, para o que foi gravado a partir das mensagens delas também ficar como está. */
   doubtfulIds?: string[];
   customerId?: string;
-  /** De quem são as conversas (alvo de uma conversa só): vai na tarefa, para as próximas tentativas conferirem os processos. */
+  /** Quem mais as conversas alcançam: vai na tarefa, para as próximas tentativas conferirem os processos. */
   partyIds?: string[];
 }
 
@@ -43,11 +44,8 @@ export interface ConversationEraseResult { conversations: number; messages: numb
 type Row = Record<string, unknown>;
 const rowsOf = (result: unknown): Row[] => ((result as { rows?: Row[] }).rows ?? []);
 const idsOf = (result: unknown): string[] => rowsOf(result).map((row) => String(row.id));
-/** Lista de textos como um único parâmetro (os identificadores de mensagem vêm do provedor). */
-const inList = (values: readonly string[]): SQL => sql`(SELECT item.value FROM pg_catalog.jsonb_array_elements_text(${JSON.stringify(values)}::jsonb) AS item(value))`;
-const lastDigits = (column: SQL): SQL => sql`pg_catalog."right"(pg_catalog.regexp_replace(pg_catalog.split_part(${column}, '@', 1), '[^0-9]', '', 'g'), 8)`;
 
-/** Números da pessoa (com e sem o nono dígito), separados em "só dela" e "de mais alguém na empresa". */
+/** Números da pessoa (com e sem o nono dígito), separados em "só dela" e "de mais alguém na empresa" (no cadastro ou num processo aberto). */
 async function phonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<{ own: Set<string>; shared: Set<string> }> {
   const rows = rowsOf(await tx.execute(sql`
     SELECT p.id::text AS id, v.phone FROM public.parties AS p CROSS JOIN LATERAL (VALUES (p.phone), (p.mobile)) AS v(phone)
@@ -55,40 +53,39 @@ async function phonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: s
     UNION ALL
     SELECT p.id::text, t.phone FROM public.party_contacts AS t
       JOIN public.parties AS p ON p.tenant_id = t.tenant_id AND p.company_id = t.company_id AND p.id = t.party_id AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
-     WHERE t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND t.deleted_at IS NULL AND t.phone IS NOT NULL`));
+     WHERE t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND t.deleted_at IS NULL AND t.phone IS NOT NULL
+    UNION ALL
+    SELECT who.value, tel.value FROM public.privacy_legal_hold_links AS tel
+      JOIN public.privacy_legal_hold_links AS who ON who.tenant_id = tel.tenant_id AND who.company_id = tel.company_id AND who.hold_id = tel.hold_id AND who.kind = 'party'
+     WHERE tel.tenant_id = ${scope.tenantId} AND tel.company_id = ${scope.companyId} AND tel.kind = 'phone'`));
   const mine = new Set<string>();
   const others = new Set<string>();
   for (const row of rows) {
     const phone = normalizeBrazilPhone(String(row.phone));
     if (phone === null) continue;
-    const variant = ninthDigitVariant(phone);
-    for (const value of variant === null ? [phone] : [phone, variant]) (row.id === partyId ? mine : others).add(value);
+    for (const value of variantsOf(phone)) (row.id === partyId ? mine : others).add(value);
   }
   return { own: new Set([...mine].filter((phone) => !others.has(phone))), shared: new Set([...mine].filter((phone) => others.has(phone))) };
 }
 
-/** As conversas da pessoa. Chame ANTES de limpar o cadastro: é pelo telefone dele que elas são achadas. */
+const variantsOf = (phone: string): string[] => [phone, ninthDigitVariant(phone)].filter((value) => value !== null);
+
+/**
+ * As conversas da pessoa. Chame ANTES de limpar o cadastro: é pelo telefone dele que elas são achadas. A que alcança outra pessoa com
+ * processo aberto fica, com o que a Sofia guardou do número dela; processo registrado agora espera esta transação acabar.
+ */
 export async function conversationsOfParty(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ConversationTargets> {
+  await lockPeopleForErase(tx, scope, [partyId]);
   const { own, shared } = await phonesOf(tx, scope, partyId);
   const targets: ConversationTargets = { conversationIds: [], recordIds: [], phones: own, doubtful: 0, doubtfulIds: [], customerId: partyId };
   const doubt = (id: unknown): void => { targets.doubtful += 1; targets.doubtfulIds!.push(String(id)); };
   const tails = [...new Set([...own, ...shared].map((phone) => phone.slice(-8)))];
-
-  if (tails.length > 0) {
-    const conversations = rowsOf(await tx.execute(sql`
-      SELECT c.id::text AS id, c.channel, i.external_id, i.phone FROM public.inbox_conversations AS c
-        JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
-       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
-         AND (${lastDigits(sql`i.external_id`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(i.phone, '')`)} IN ${inList(tails)})
-       ORDER BY c.id FOR UPDATE OF c, i`));
-    for (const row of conversations) {
-      const phone = row.channel === 'web_chat' ? normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null) : channelPhone(row.external_id, row.phone);
-      if (phone === null || !(own.has(phone) || shared.has(phone))) continue;
-      if (row.channel !== 'web_chat' && own.has(phone)) targets.conversationIds.push(String(row.id));
-      else doubt(row.id);
-    }
-  }
-
+  const conversations = tails.length === 0 ? [] : rowsOf(await tx.execute(sql`
+    SELECT c.id::text AS id, c.channel, i.external_id, i.phone FROM public.inbox_conversations AS c
+      JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
+     WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
+       AND (${lastDigits(sql`i.external_id`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(i.phone, '')`)} IN ${inList(tails)})
+     ORDER BY c.id FOR UPDATE OF c, i`));
   const records = rowsOf(await tx.execute(sql`
     SELECT w.id::text AS id, w.data ->> 'contactWaId' AS contact, w.data ->> 'provider' IN ('public_api', 'web_chat') AS declared,
            (w.resource = 'whatsapp' AND ${partyId} IN (COALESCE(w.data ->> 'customerId', ''), COALESCE(w.data ->> 'clientId', ''))) AS linked
@@ -97,13 +94,36 @@ export async function conversationsOfParty(tx: DatabaseTransaction, scope: Subje
        AND (${lastDigits(sql`COALESCE(w.data ->> 'contactWaId', '')`)} IN ${inList(tails)}
             OR (w.resource = 'whatsapp' AND ${partyId} IN (COALESCE(w.data ->> 'customerId', ''), COALESCE(w.data ->> 'clientId', ''))))
      ORDER BY w.id FOR UPDATE`));
+
+  const reach = await reachOf(tx, scope, await reachItems(tx, scope, { conversationIds: conversations.map((row) => String(row.id)), recordIds: records.map((row) => String(row.id)) }));
+  const othersOf = (id: unknown): string[] => [...(reach.get(String(id)) ?? [])].filter((other) => other !== partyId.toLowerCase());
+  const held = await heldAmong(tx, scope, [...conversations, ...records].flatMap((row) => othersOf(row.id)));
+  const waiting = new Set<string>();
+  const ofHeldPerson = (id: unknown, phone: string | null): boolean => {
+    if (!othersOf(id).some((other) => held.has(other))) return false;
+    for (const value of phone === null ? [] : variantsOf(phone)) waiting.add(value);
+    return true;
+  };
+  const partyIds = new Set<string>();
+  const take = (list: string[], id: unknown): void => { list.push(String(id)); othersOf(id).forEach((other) => partyIds.add(other)); };
+
+  for (const row of conversations) {
+    const phone = row.channel === 'web_chat' ? normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null) : channelPhone(row.external_id, row.phone);
+    const mine = phone !== null && own.has(phone);
+    if (!mine && !(phone !== null && shared.has(phone))) continue;
+    if (row.channel === 'web_chat' || !mine || ofHeldPerson(row.id, phone)) doubt(row.id);
+    else take(targets.conversationIds, row.id);
+  }
   for (const row of records) {
     const phone = channelPhone(row.contact);
+    const mine = phone !== null && own.has(phone);
     // O número que veio no corpo de uma integração ou do chat do site é só declarado: não prova de quem é a conversa.
-    if (row.linked === true || (phone !== null && own.has(phone) && row.declared !== true)) targets.recordIds.push(String(row.id));
-    else if (phone !== null && (own.has(phone) || shared.has(phone))) doubt(row.id);
+    if (row.linked === true || (mine && row.declared !== true)) {
+      if (ofHeldPerson(row.id, phone)) doubt(row.id);
+      else take(targets.recordIds, row.id);
+    } else if (phone !== null && (mine || shared.has(phone))) doubt(row.id);
   }
-  return targets;
+  return { ...targets, phones: new Set([...own].filter((phone) => !waiting.has(phone))), partyIds: [...partyIds] };
 }
 
 /** Uma conversa só, pelo identificador da caixa de entrada ou da conversa da Sofia. Nada achado: alvo vazio. */
@@ -115,36 +135,6 @@ export async function conversationById(tx: DatabaseTransaction, scope: SubjectSc
     SELECT id::text AS id FROM public.workspace_records
      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'whatsapp' AND id::text = ${conversationId} FOR UPDATE`));
   return { conversationIds, recordIds, phones: new Set(), doubtful: 0 };
-}
-
-/** As conversas em que está esta mensagem do canal. */
-export async function conversationsOfMessage(tx: DatabaseTransaction, scope: SubjectScope, messageId: string): Promise<ConversationTargets> {
-  const conversationIds = idsOf(await tx.execute(sql`
-    SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
-     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND provider_message_id = ${messageId}`));
-  const recordIds = idsOf(await tx.execute(sql`
-    SELECT id::text AS id FROM public.workspace_records
-     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'whatsapp' AND data -> 'messages' @> ${JSON.stringify([{ id: messageId }])}::jsonb`));
-  return { conversationIds, recordIds, phones: new Set(), doubtful: 0 };
-}
-
-/** De quem são estas conversas: os cadastros com o número de quem escreveu ou ligados à conversa (na dúvida, todos eles), inclusive os excluídos: o processo de quem saiu do cadastro continua valendo. */
-export async function partiesOfConversations(tx: DatabaseTransaction, scope: SubjectScope, targets: ConversationTargets): Promise<string[]> {
-  const contacts = rowsOf(await tx.execute(sql`
-    SELECT i.external_id, i.phone, NULL AS customer, NULL AS client FROM public.inbox_conversations AS c
-      JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
-     WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id::text IN ${inList(targets.conversationIds)}
-    UNION ALL
-    SELECT w.data ->> 'contactWaId', NULL, w.data ->> 'customerId', w.data ->> 'clientId' FROM public.workspace_records AS w
-     WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.id::text IN ${inList(targets.recordIds)}`));
-  const phones = new Set(contacts.flatMap((row) => [channelPhone(row.external_id, row.phone), normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null)]).filter((phone) => phone !== null));
-  const linked = contacts.flatMap((row) => [row.customer, row.client]).filter((id): id is string => typeof id === 'string' && id !== '');
-  const tails = [...new Set([...phones].map((phone) => phone.slice(-8)))];
-  const parties = tails.length === 0 ? [] : rowsOf(await tx.execute(sql`
-    SELECT DISTINCT p.id::text AS id FROM public.parties AS p LEFT JOIN public.party_contacts AS t ON t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id
-     WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId}
-       AND (${lastDigits(sql`COALESCE(p.phone, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(p.mobile, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(t.phone, '')`)} IN ${inList(tails)})`)).map((row) => String(row.id));
-  return [...new Set([...linked, ...parties])];
 }
 
 export async function eraseConversations(

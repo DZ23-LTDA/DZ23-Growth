@@ -152,7 +152,8 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   // F5-J2D (I2): custo cadastrado do catálogo só para quem pode ver esse custo.
   const canSeeCatalogCost = await dependencies.access.catalogCostVisibility(request);
   // Um a mais que o limite: diz se há próxima página sem uma consulta extra.
-  const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
+  const filters = { ...query.filters, withoutLegalHolds: !(await dependencies.access.seesLegalHolds(request)) };
+  const page = await dependencies.queryRepository.list(scope, filters, query.after, query.limit + 1);
   const listed = page.slice(0, query.limit);
   const nextCursor = page.length > query.limit ? encodeAuditCursor(listed.at(-1)!.cursor) : null;
   const items = await readableEvents(scope, listed, dependencies);
@@ -162,7 +163,7 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   return successResponse({
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
-      return canSeeContent(item.resource, item.action)
+      return canSeeContent(item.resource)
         ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, full.changes, canSeeCost), canSeeCatalogCost) }, blind)
         : restrictItem(full);
     }),
@@ -233,6 +234,7 @@ export async function handleExportAuditTrail(
   });
 
   const canSeeContent = await dependencies.access.contentVisibility(request);
+  const withoutLegalHolds = !(await dependencies.access.seesLegalHolds(request));
   // FIX-O15A (R4-B-04): o recorte da contagem cega é lido uma vez, na primeira página que precisar dele.
   let blind: Promise<AuditBlindScope> | null = null;
   const blindFor = (events: ReadonlyArray<{ resource: string }>) => {
@@ -241,7 +243,7 @@ export async function handleExportAuditTrail(
     }
     return blind ?? Promise.resolve(NO_AUDIT_BLIND_SCOPE);
   };
-  return reply.send(Readable.from(csvChunks(scope, filters, dependencies, canSeeContent, blindFor)));
+  return reply.send(Readable.from(csvChunks(scope, { ...filters, withoutLegalHolds }, dependencies, canSeeContent, blindFor)));
 }
 
 /**
@@ -296,7 +298,7 @@ async function* csvChunks(
     const blind = await blindFor(page);
     // F1-FIX5: o CSV não tem `changes`; de área que o perfil não vê, sai sem registro e com resumo genérico.
     yield page.map((event) => {
-      const visible = canSeeContent(event.resource, event.action);
+      const visible = canSeeContent(event.resource);
       return `${auditCsvLine({
         occurredAt: event.cursor.occurredAt,
         actorId: event.actorId,

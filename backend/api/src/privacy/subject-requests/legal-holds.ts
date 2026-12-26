@@ -7,16 +7,18 @@ import type { EraseSuspension, HoldSummary, LegalHold, PrivacySubjectsStore, Sub
 export type LegalHoldStore<Tx> = Pick<PrivacySubjectsStore<Tx>, 'openLegalHolds' | 'getLegalHold' | 'suspensionOf' | 'suspendErase' | 'resumeSuspended'>;
 
 /**
- * Os processos que seguram o pedido agora: os abertos da pessoa e os que já o seguravam e continuam abertos, menos os citados na
+ * Os processos que seguram o pedido agora: os abertos da pessoa, os de outra pessoa que o apagamento alcança (`others`) e os que já o seguravam e continuam abertos, menos os citados na
  * decisão de seguir.
  */
 export async function holdsInForce<Tx>(store: Pick<LegalHoldStore<Tx>, 'openLegalHolds' | 'getLegalHold'>, tx: Tx, input: {
   scope: SubjectScope;
   partyId: string;
   suspension: EraseSuspension | null;
+  others?: readonly string[];
   records?: ReadonlyArray<{ source: string; sourceId: string }>;
 }): Promise<LegalHold[]> {
   const open = await store.openLegalHolds(tx, input.scope, input.partyId, input.records);
+  for (const other of input.others ?? []) for (const hold of await store.openLegalHolds(tx, input.scope, other)) if (!open.some(({ id }) => id === hold.id)) open.push(hold);
   for (const id of input.suspension?.holdIds ?? []) {
     if (open.some((hold) => hold.id === id)) continue;
     const hold = await store.getLegalHold(tx, input.scope, id);
@@ -33,13 +35,14 @@ export async function eraseMustWait<Tx>(store: LegalHoldStore<Tx>, tx: Tx, input
   scope: SubjectScope;
   request: Pick<SubjectRequest, 'id' | 'protocol'>;
   partyId: string;
+  others?: readonly string[];
   actorId: string;
   records?: ReadonlyArray<{ source: string; sourceId: string }>;
   audit: (event: AuditEvent) => Promise<void>;
 }): Promise<boolean> {
   const { scope, request, partyId } = input;
   const suspension = await store.suspensionOf(tx, scope, request.id);
-  const blocking = await holdsInForce(store, tx, { scope, partyId, suspension, ...(input.records ? { records: input.records } : {}) });
+  const blocking = await holdsInForce(store, tx, { scope, partyId, suspension, others: input.others ?? [], ...(input.records ? { records: input.records } : {}) });
   const waiting = suspension !== null && suspension.resumedAt === null;
   if (blocking.length === 0) {
     if (waiting) {

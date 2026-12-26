@@ -168,7 +168,10 @@ export async function handleCancelSubscription(
     scope: 'company',
   });
 
-  return successResponse(await app.billing.subscriptions.cancelSubscription(body), request.id);
+  return successResponse(await app.billing.subscriptions.cancelSubscription({
+    ...body,
+    audit: auditFromRequest(request, body.tenantId, body.companyId),
+  }), request.id);
 }
 
 export async function handleReactivateSubscription(

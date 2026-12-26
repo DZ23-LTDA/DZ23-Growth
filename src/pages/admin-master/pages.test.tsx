@@ -84,6 +84,8 @@ describe("Admin Master pages", () => {
     ]));
     const first = renderWithQuery(<OverviewPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/Estorno.*Não foi possível ligar a uma assinatura.*evt_1.*Contestação.*não terminou.*evt_2/u);
+    expect(screen.getByRole("alert")).toHaveTextContent(/a Stripe não envia de novo sozinha.*evt_1/u);
+    expect(screen.getByRole("alert")).toHaveTextContent(/painel da Stripe.*reenviar.*Se for de outro produto, não há o que fazer.*Se continuar na lista/u);
     first.unmount();
     repoMock.getOverview.mockResolvedValueOnce(overview([]));
     const second = renderWithQuery(<OverviewPage />);

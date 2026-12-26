@@ -26,6 +26,12 @@ BEGIN
   DROP POLICY inbox_conversations_team_only ON public.inbox_conversations;
   DROP POLICY inbox_contacts_team_only ON public.inbox_contacts;
 
+  -- Os textos voltam para todas as empresas: sem o recorte da empresa e, se sobrar política no caminho, com erro.
+  LOCK TABLE public.workspace_records, public.sofia_human_queue, dz23_private.seg_team_chat_texts IN ACCESS EXCLUSIVE MODE;
+  ALTER TABLE public.workspace_records NO FORCE ROW LEVEL SECURITY;
+  ALTER TABLE public.sofia_human_queue NO FORCE ROW LEVEL SECURITY;
+  ALTER TABLE dz23_private.seg_team_chat_texts NO FORCE ROW LEVEL SECURITY;
+  PERFORM pg_catalog.set_config('row_security', 'off', true);
   ALTER TABLE public.workspace_records DISABLE TRIGGER trg_workspace_activity;
   UPDATE public.workspace_records AS w
      SET data = t.texts || w.data
@@ -38,6 +44,9 @@ BEGIN
     FROM dz23_private.seg_team_chat_texts AS t
    WHERE t.source = 'sofia_human_queue' AND t.source_id = q.id AND q.message_text IS NULL;
 
+  SET LOCAL row_security TO DEFAULT;
+  ALTER TABLE public.workspace_records FORCE ROW LEVEL SECURITY;
+  ALTER TABLE public.sofia_human_queue FORCE ROW LEVEL SECURITY;
   DROP TABLE dz23_private.seg_team_chat_texts;
   ALTER TABLE public.inbox_messages DROP COLUMN private_to;
   ALTER TABLE public.inbox_conversations DROP COLUMN private_to;

@@ -43,15 +43,20 @@ CREATE TABLE dz23_private.seg_team_chat_texts (
 );
 COMMENT ON TABLE dz23_private.seg_team_chat_texts IS 'SEG-13: texto de conversa da equipe com a Sofia retirado das tarefas e da fila; só a volta da migração lê.';
 ALTER TABLE dz23_private.seg_team_chat_texts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE dz23_private.seg_team_chat_texts FORCE ROW LEVEL SECURITY;
 CREATE POLICY seg_team_chat_texts_migrator ON dz23_private.seg_team_chat_texts TO dz23_migrator USING (true) WITH CHECK (true);
 REVOKE ALL ON TABLE dz23_private.seg_team_chat_texts FROM PUBLIC;
 REVOKE ALL ON TABLE dz23_private.seg_team_chat_texts FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
 
--- O que já estava gravado, de todas as empresas: só nesta transação a dona das tabelas lê sem o recorte da empresa.
+-- O que já estava gravado, de todas as empresas: só nesta transação a dona das tabelas lê sem o recorte da empresa. Se ainda sobrar
+-- política no caminho, row_security = off faz a consulta falhar em vez de devolver menos linhas.
+LOCK TABLE public.inbox_contacts, public.inbox_conversations, public.inbox_messages, public.workspace_records, public.sofia_human_queue, public.sofia_conversation_log IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE public.inbox_contacts NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.inbox_conversations NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.inbox_messages NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.workspace_records NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sofia_human_queue NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sofia_conversation_log NO FORCE ROW LEVEL SECURITY;
+SELECT pg_catalog.set_config('row_security', 'off', true);
 ALTER TABLE public.workspace_records DISABLE TRIGGER trg_workspace_activity;
 
 -- O chat da equipe grava a mensagem com a chave web_chat:<mensagem>, registra a mensagem no diário da Sofia com o provedor web_chat
@@ -99,10 +104,15 @@ UPDATE public.sofia_human_queue AS q
 
 -- As conferências deixadas para o fim da transação rodam agora: com elas pendentes, o ALTER TABLE seria recusado.
 SET CONSTRAINTS ALL IMMEDIATE;
+SET LOCAL row_security TO DEFAULT;
 ALTER TABLE public.workspace_records ENABLE TRIGGER trg_workspace_activity;
 ALTER TABLE public.inbox_contacts FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.inbox_conversations FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.inbox_messages FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.workspace_records FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sofia_human_queue FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sofia_conversation_log FORCE ROW LEVEL SECURITY;
+ALTER TABLE dz23_private.seg_team_chat_texts FORCE ROW LEVEL SECURITY;
 
 -- RESTRICTIVE: soma com a política da empresa (as duas têm de valer), para qualquer papel que não seja o da migração.
 CREATE POLICY inbox_contacts_team_only ON public.inbox_contacts AS RESTRICTIVE
@@ -125,7 +135,7 @@ BEGIN
        WHERE NOT polpermissive AND polname IN ('inbox_contacts_team_only', 'inbox_conversations_team_only', 'inbox_messages_team_only', 'workspace_records_team_only')) <> 4
      OR EXISTS (SELECT 1 FROM pg_catalog.pg_class
        WHERE oid IN ('public.inbox_contacts'::regclass, 'public.inbox_conversations'::regclass, 'public.inbox_messages'::regclass, 'public.workspace_records'::regclass,
-                     'dz23_private.seg_team_chat_texts'::regclass) AND NOT (relrowsecurity AND relforcerowsecurity)) THEN
+                     'public.sofia_human_queue'::regclass, 'public.sofia_conversation_log'::regclass, 'dz23_private.seg_team_chat_texts'::regclass) AND NOT (relrowsecurity AND relforcerowsecurity)) THEN
     RAISE EXCEPTION 'DZ23_SEG_CONVERSA_RLS_MISSING';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.workspace_records'::regclass AND tgname = 'trg_workspace_activity' AND tgenabled <> 'O') THEN

@@ -5,6 +5,7 @@ import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access
 import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { conversationErasePorts } from '../composition/index.js';
 import { successResponse } from '../core/responses.js';
+import { normalizeBrazilPhone } from '../dunning/channels/channel.port.js';
 import {
   LEGAL_HOLD_REASONS,
   PrivacyEraseJobs,
@@ -37,7 +38,7 @@ import type { LinkedPartyAnonymizer, PrivacyContext, PrivacyParty, PrivacySubjec
  *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_RECEIVABLES com título em aberto
  *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_FINANCE com pendência no financeiro
  *   GET  /api/parties/:id/legal-holds                  → processos ligados à pessoa (R-SEG-19)
- *   POST /api/parties/:id/legal-holds                  { reason, reference? } → 201; enquanto aberto, o apagamento espera
+ *   POST /api/parties/:id/legal-holds                  { reason, reference?, previousPhones? } → 201; enquanto aberto, o apagamento espera
  *   POST /api/privacy/legal-holds/:id/release          → encerra o processo e retoma os pedidos que esperavam
  *   POST /api/privacy/subject-requests/:id/legal-decision { reason, holdIds } → segue com o apagamento mesmo com estes processos abertos; lista mudou → 409
  * Acesso (fragmento `f2-lgpd-titular`): `privacy_requests.create|view|approve`, decidido ANTES do corpo
@@ -89,7 +90,11 @@ const listQuerySchema = z.object({
 
 const completeBodySchema = z.object({ response: text(10_000) }).strict();
 const refuseBodySchema = z.object({ reason: text(10_000) }).strict();
-const legalHoldBodySchema = z.object({ reason: z.enum(LEGAL_HOLD_REASONS), reference: text(200).optional() }).strict();
+const legalHoldBodySchema = z.object({
+  reason: z.enum(LEGAL_HOLD_REASONS),
+  reference: text(200).optional(),
+  previousPhones: z.array(z.string().trim().max(40).refine((phone) => normalizeBrazilPhone(phone) !== null, 'Informe o telefone antigo com DDD.')).max(10).optional(),
+}).strict();
 const legalDecisionBodySchema = z.object({ reason: z.string().trim().min(10).max(1000), holdIds: z.array(z.string().uuid().toLowerCase()).min(1).max(200) }).strict();
 const emptyBodySchema = z.object({}).strict().nullish();
 const anonymizeBodySchema = z.object({ requestId: z.string().trim().min(1).max(100), confirm: z.boolean().optional() }).strict();
@@ -236,7 +241,7 @@ export const openLegalHoldRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Registra um processo ligado à pessoa: o apagamento dos dados dela espera até o encerramento',
   params: params('da pessoa'),
-  body: { type: 'object', properties: { reason: { type: 'string', enum: [...LEGAL_HOLD_REASONS] }, reference: { type: 'string', description: 'Número do processo ou outra referência (até 200).' } } },
+  body: { type: 'object', properties: { reason: { type: 'string', enum: [...LEGAL_HOLD_REASONS] }, reference: { type: 'string', description: 'Número do processo ou outra referência (até 200).' }, previousPhones: { type: 'array', items: { type: 'string' }, description: 'Telefones que a pessoa usou antes e já não estão no cadastro, com DDD (até 10): as conversas desses números também ficam guardadas.' } } },
   response: { 201: ok('Processo registrado'), 400: E400, 401: E401, 403: E403, 404: E404, 503: E503 },
 } as const;
 
@@ -379,8 +384,8 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       companyQuerySchema.parse(queryObject(request));
       const context = await contextFor(request, 'workspace:data:write');
       const { id } = idParamsSchema.parse(request.params);
-      const { reason, reference } = legalHoldBodySchema.parse(request.body);
-      return reply.status(201).send(successResponse(await service.openLegalHold(context, id, { reason, ...(reference ? { reference } : {}) }), request.id));
+      const { reason, reference, previousPhones } = legalHoldBodySchema.parse(request.body);
+      return reply.status(201).send(successResponse(await service.openLegalHold(context, id, { reason, ...(reference ? { reference } : {}), ...(previousPhones?.length ? { previousPhones } : {}) }), request.id));
     });
 
   app.post('/api/privacy/legal-holds/:id/release', { schema: releaseLegalHoldRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },

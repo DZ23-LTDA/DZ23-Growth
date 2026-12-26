@@ -232987,11 +232987,11 @@
             }
           },
           "409": {
-            "description": "409: Versão velha (outra pessoa alterou) ou ordem de serviço fora da edição",
+            "description": "409: Versão velha (outra pessoa alterou), ordem de serviço fora da edição ou troca de cliente de dados que precisam ficar guardados",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Versão velha (outra pessoa alterou) ou ordem de serviço fora da edição",
+                  "description": "409: Versão velha (outra pessoa alterou), ordem de serviço fora da edição ou troca de cliente de dados que precisam ficar guardados",
                   "type": "object",
                   "required": [
                     "success",
@@ -233019,7 +233019,8 @@
                           "type": "string",
                           "enum": [
                             "SERVICE_ORDER_CONCURRENT_UPDATE",
-                            "SERVICE_ORDER_NOT_EDITABLE"
+                            "SERVICE_ORDER_NOT_EDITABLE",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -249614,6 +249615,13 @@
                   "reference": {
                     "type": "string",
                     "description": "Número do processo ou outra referência (até 200)."
+                  },
+                  "previousPhones": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Telefones que a pessoa usou antes e já não estão no cadastro, com DDD (até 10): as conversas desses números também ficam guardadas."
                   }
                 }
               }

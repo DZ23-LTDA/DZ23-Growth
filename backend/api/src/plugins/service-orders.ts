@@ -229,7 +229,7 @@ const ERRORS = {
   update: {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_BUSINESS_UNIT_DENIED', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_NOT_EDITABLE',
       'SERVICE_ORDER_ITEM_NOT_FOUND', ...ORDER_RULES],
-    notFound: ORDER_NOT_FOUND, conflict: 'Versão velha (outra pessoa alterou) ou ordem de serviço fora da edição',
+    notFound: ORDER_NOT_FOUND, conflict: 'Versão velha (outra pessoa alterou), ordem de serviço fora da edição ou troca de cliente de dados que precisam ficar guardados', legalHold: true,
     rule: 'Cliente, produto, unidade, depósito, técnico ou vendedor fora desta empresa, ou item fora das regras', write: true,
   },
   events: { codes: ['SERVICE_ORDER_NOT_FOUND'], notFound: ORDER_NOT_FOUND },

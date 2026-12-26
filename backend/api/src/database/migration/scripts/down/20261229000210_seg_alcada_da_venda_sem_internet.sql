@@ -19,9 +19,15 @@ BEGIN
     RAISE EXCEPTION 'DZ23_SEG_ALCADA_OFFLINE_DOWN_NOT_IN_TRANSACTION'
       USING HINT = 'Rode numa transação explícita: BEGIN;  depois  \i down/20261229000210_seg_alcada_da_venda_sem_internet.sql  depois  COMMIT;';
   END IF;
+  -- A trava precisa ver as linhas de todas as empresas.
+  LOCK TABLE public.pos_offline_sales IN ACCESS EXCLUSIVE MODE;
+  ALTER TABLE public.pos_offline_sales NO FORCE ROW LEVEL SECURITY;
+  PERFORM pg_catalog.set_config('row_security', 'off', true);
   IF EXISTS (SELECT 1 FROM public.pos_offline_sales WHERE approval_state IS NOT NULL) THEN
     RAISE EXCEPTION 'DZ23_SEG_ALCADA_OFFLINE_DOWN_COM_DADOS' USING HINT = 'Há aprovação de venda sem internet gravada. Exporte antes e decida com a dona do sistema.';
   END IF;
+  SET LOCAL row_security TO DEFAULT;
+  ALTER TABLE public.pos_offline_sales FORCE ROW LEVEL SECURITY;
   EXECUTE $segalc_funcao$
 CREATE OR REPLACE FUNCTION dz23_private.f5_pos_offline_sales_guard() RETURNS trigger
     LANGUAGE plpgsql

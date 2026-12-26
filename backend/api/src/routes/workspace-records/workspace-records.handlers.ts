@@ -13,7 +13,7 @@ import {
   workspaceModuleDependencies,
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
-import { assertConversationRecordFree } from '../../privacy/subject-requests/index.js';
+import { assertConversationRecordFree, loosensConversation } from '../../privacy/subject-requests/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
@@ -335,7 +335,6 @@ export async function handleUpdateWorkspaceRecord(
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
-  if (resource === 'whatsapp' && dropsMessages(previous, body)) await assertConversationRecordFree(app, scope, id);
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
     actorId: actor.id,
@@ -360,7 +359,11 @@ export async function handleUpdateWorkspaceRecord(
     // F1-D3: record.update (só os campos alterados) na mesma transação da edição.
     record = await app.workspaceRecords.update({
       ...scope, resource, id, data: body, actorId: actor.id,
-      afterWrite: async (updated, current, transaction) => audit.write([recordAuditEvent('update', resource, updated, current)], transaction),
+      afterWrite: async (updated, current, transaction) => {
+        // R-SEG-19: a mensagem que sai da conversa não volta, e o vínculo com a pessoa é o que a protege.
+        if (resource === 'whatsapp' && loosensConversation(current, updated)) await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+        await audit.write([recordAuditEvent('update', resource, updated, current)], transaction);
+      },
     });
     if (record) await audit.ensure(() => [recordAuditEvent('update', resource, record!, previous)]);
   } catch (error) {
@@ -424,7 +427,6 @@ export async function handleDeleteWorkspaceRecord(
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   await requireWorkspaceAccess(request, resource, 'delete', previous);
-  if (resource === 'whatsapp') await assertConversationRecordFree(app, scope, id);
 
   const audit = recordAudit(request, app);
   const deleted = await app.workspaceRecords.delete({
@@ -433,7 +435,10 @@ export async function handleDeleteWorkspaceRecord(
     id,
     actorId: actor.id,
     // F1-D3: record.delete na mesma transação da exclusão.
-    afterWrite: async (current, transaction) => audit.write([recordAuditEvent('delete', resource, undefined, current)], transaction),
+    afterWrite: async (current, transaction) => {
+      if (resource === 'whatsapp') await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+      await audit.write([recordAuditEvent('delete', resource, undefined, current)], transaction);
+    },
   });
   if (deleted) await audit.ensure(() => [recordAuditEvent('delete', resource, undefined, previous)]);
 
@@ -446,13 +451,6 @@ export async function handleDeleteWorkspaceRecord(
 
   await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
   return successResponse({ deleted: true, id }, request.id);
-}
-
-/** R-SEG-19: a edição tira mensagem da conversa, sem volta. */
-function dropsMessages(previous: WorkspaceRecordData, body: WorkspaceRecordData): boolean {
-  if (!Object.hasOwn(body, 'messages') || !Array.isArray(previous.messages)) return false;
-  const kept = new Set((Array.isArray(body.messages) ? body.messages : []).map((message) => JSON.stringify(message)));
-  return previous.messages.some((message) => !kept.has(JSON.stringify(message)));
 }
 
 /** SEG-13: a exclusão ou a edição já valeu; índice fora do ar vira aviso, e a Sofia confere o registro antes de usar o item. */

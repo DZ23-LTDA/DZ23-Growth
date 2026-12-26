@@ -170,6 +170,29 @@ const by = (scope: SubjectScope): SQL => sql`tenant_id = ${scope.tenantId} AND c
  * Postgres
  * ---------------------------------------------------------------------------------------------- */
 
+/** R-SEG-19: processos abertos da pessoa: os dela, os dos documentos dela e os de `records`. */
+export async function openLegalHoldsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, records: ReadonlyArray<{ source: string; sourceId: string }> = []): Promise<LegalHold[]> {
+  if (!UUID.test(partyId)) return [];
+  const own = sql`d.tenant_id = h.tenant_id AND d.company_id = h.company_id AND d.party_id = ${partyId}::uuid`;
+  // Depois da anonimização o vínculo com o extrato e com os documentos está nos registros de guarda.
+  const result = await tx.execute(sql`
+    SELECT ${HOLD_COLUMNS} FROM public.privacy_legal_holds AS h
+     WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.released_at IS NULL AND (h.party_id = ${partyId}::uuid
+       OR EXISTS (SELECT 1 FROM public.privacy_legal_hold_links AS l WHERE l.tenant_id = h.tenant_id AND l.company_id = h.company_id AND l.hold_id = h.id AND l.kind = 'party' AND l.value = ${partyId}::uuid::text)
+       OR (h.source = 'sales_document' AND EXISTS (SELECT 1 FROM public.sales_documents AS d WHERE ${own} AND d.id::text = h.source_id))
+       OR (h.source = 'sales_contract' AND EXISTS (SELECT 1 FROM public.sales_contracts AS d WHERE ${own} AND d.id::text = h.source_id))
+       OR (h.source = 'fin_document' AND EXISTS (SELECT 1 FROM public.fin_documents AS d WHERE ${own} AND d.id::text = h.source_id))
+       OR (h.source = 'receivable' AND EXISTS (SELECT 1 FROM public.fin_documents AS d JOIN public.fin_installments AS i
+             ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id WHERE ${own} AND i.id::text = h.source_id))
+       OR (h.source = 'fin_pix_mandate' AND EXISTS (SELECT 1 FROM public.fin_pix_mandates AS d WHERE ${own} AND d.id::text = h.source_id))
+       OR (h.source = 'fin_dda_boleto' AND EXISTS (SELECT 1 FROM public.fin_dda_boletos AS d WHERE ${own} AND d.id::text = h.source_id))
+       OR EXISTS (SELECT 1 FROM public.privacy_retention_records AS d WHERE ${own} AND d.source = h.source AND d.source_id = h.source_id)
+       OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(records.map(({ source, sourceId }) => ({ source, sourceId })))}::jsonb) AS r(source text, "sourceId" text)
+                   WHERE r.source = h.source AND r."sourceId" = h.source_id))
+     ORDER BY h.created_at, h.id`);
+  return (result.rows as HoldRow[]).map(toHold);
+}
+
 export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<DatabaseTransaction> {
   constructor(private readonly database: DatabaseService) {}
 
@@ -265,24 +288,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
   }
 
   async openLegalHolds(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, records: ReadonlyArray<{ source: string; sourceId: string }> = []): Promise<LegalHold[]> {
-    if (!UUID.test(partyId)) return [];
-    const own = sql`d.tenant_id = h.tenant_id AND d.company_id = h.company_id AND d.party_id = ${partyId}::uuid`;
-    // Depois da anonimização o vínculo com o extrato e com os documentos está nos registros de guarda.
-    const result = await tx.execute(sql`
-      SELECT ${HOLD_COLUMNS} FROM public.privacy_legal_holds AS h
-       WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.released_at IS NULL AND (h.party_id = ${partyId}::uuid
-         OR (h.source = 'sales_document' AND EXISTS (SELECT 1 FROM public.sales_documents AS d WHERE ${own} AND d.id::text = h.source_id))
-         OR (h.source = 'sales_contract' AND EXISTS (SELECT 1 FROM public.sales_contracts AS d WHERE ${own} AND d.id::text = h.source_id))
-         OR (h.source = 'fin_document' AND EXISTS (SELECT 1 FROM public.fin_documents AS d WHERE ${own} AND d.id::text = h.source_id))
-         OR (h.source = 'receivable' AND EXISTS (SELECT 1 FROM public.fin_documents AS d JOIN public.fin_installments AS i
-               ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id WHERE ${own} AND i.id::text = h.source_id))
-         OR (h.source = 'fin_pix_mandate' AND EXISTS (SELECT 1 FROM public.fin_pix_mandates AS d WHERE ${own} AND d.id::text = h.source_id))
-         OR (h.source = 'fin_dda_boleto' AND EXISTS (SELECT 1 FROM public.fin_dda_boletos AS d WHERE ${own} AND d.id::text = h.source_id))
-         OR EXISTS (SELECT 1 FROM public.privacy_retention_records AS d WHERE ${own} AND d.source = h.source AND d.source_id = h.source_id)
-         OR EXISTS (SELECT 1 FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(records.map(({ source, sourceId }) => ({ source, sourceId })))}::jsonb) AS r(source text, "sourceId" text)
-                     WHERE r.source = h.source AND r."sourceId" = h.source_id))
-       ORDER BY h.created_at, h.id`);
-    return (result.rows as HoldRow[]).map(toHold);
+    return openLegalHoldsOf(tx, scope, partyId, records);
   }
 
   async listLegalHolds(scope: SubjectScope, partyId: string): Promise<LegalHold[]> {
@@ -292,12 +298,14 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
        ORDER BY h.released_at IS NOT NULL, h.created_at DESC, h.id`)).rows as HoldRow[]).map(toHold));
   }
 
-  async insertLegalHold(tx: DatabaseTransaction, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold> {
+  async insertLegalHold(tx: DatabaseTransaction, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; previousPhones?: readonly string[]; actorId: string }): Promise<LegalHold> {
     const result = await tx.execute(sql`
       INSERT INTO public.privacy_legal_holds AS h (tenant_id, company_id, party_id, reason, reference, created_at, created_by, updated_by)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${input.partyId}::uuid, ${input.reason}, ${input.reference}, pg_catalog.clock_timestamp(), ${input.actorId}, ${input.actorId})
       RETURNING ${HOLD_COLUMNS}`);
-    return toHold(result.rows[0] as HoldRow);
+    const hold = toHold(result.rows[0] as HoldRow);
+    if (input.previousPhones?.length) await tx.execute(sql`SELECT dz23_private.privacy_legal_hold_add_phones(${hold.id}::uuid, ARRAY(SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(input.previousPhones)}::jsonb)))`);
+    return hold;
   }
 
   async getLegalHold(tx: DatabaseTransaction | undefined, scope: SubjectScope, id: string, lock = false): Promise<LegalHold | null> {

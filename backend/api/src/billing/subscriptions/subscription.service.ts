@@ -1,50 +1,92 @@
+import { TERMINAL_SUBSCRIPTION_STATUSES } from '../subscription-marker.js';
+
+import type { BillingCheckoutGateway, ConfirmedCancellation } from '../billing.gateway.js';
 import type { BillingRepository } from '../repositories/index.js';
 import type { BillingSubscription } from '../billing.types.js';
 
-export class SubscriptionService {
-  constructor(private readonly repository: BillingRepository) {}
+export type CancelSubscriptionResult = {
+  canceled: true;
+  subscriptionId: string;
+  /** true: a cobrança parou e o acesso segue até accessEndsAt. false: encerrada agora. */
+  cancelAtPeriodEnd: boolean;
+  accessEndsAt?: string;
+};
 
+export class SubscriptionService {
+  constructor(
+    private readonly repository: BillingRepository,
+    private readonly gateway?: Pick<BillingCheckoutGateway, 'cancelSubscription'>,
+  ) {}
+
+  /**
+   * Assinatura da Stripe: a Stripe cancela primeiro e o DZ23 só grava o que ela confirmou; sem confirmação, 503 e nada gravado. Repetir o
+   * pedido é seguro. Sem vínculo com a Stripe (teste, cortesia, plano criado pela administração) não há cobrança a parar: encerra só aqui.
+   */
   async cancelSubscription(input: {
     tenantId: string;
     companyId: string;
     subscriptionId: string;
     cancelAtPeriodEnd?: boolean;
-  }): Promise<{ canceled: true; subscriptionId: string }> {
-    // F0-D6f (MÉDIO, Codex/Qwen da D6e): o cancelamento local grava sob a mesma trava do
-    // webhook (por id Stripe) e relê o estado dentro dela; sem isso, um webhook que leu a
-    // assinatura antes do cancelamento regravava o estado antigo por cima.
+    audit?: { requestId?: string; actorId?: string; actorRole?: string };
+  }): Promise<CancelSubscriptionResult> {
+    // F0-D6f (MÉDIO, Codex/Qwen da D6e): o cancelamento grava sob a mesma trava do webhook (por id Stripe) e relê o estado dentro dela;
+    // sem isso, um webhook que leu a assinatura antes do cancelamento regravava o estado antigo por cima.
     const found = await this.requireSubscription(input);
-    const cancel = async (): Promise<BillingSubscription | undefined> => {
-      const current = await this.repository.getSubscriptionById(input);
-      if (!current) return undefined;
-      return this.repository.updateSubscriptionStatus({
-        tenantId: input.tenantId,
-        companyId: input.companyId,
+    const stripeSubscriptionId = found.stripeSubscriptionId;
+    const scope = { tenantId: input.tenantId, companyId: input.companyId };
+    const cancel = async (): Promise<ConfirmedCancellation> => {
+      const current = await this.requireSubscription(input);
+      const confirmed = stripeSubscriptionId
+        ? await this.cancelAtProvider(stripeSubscriptionId, input.cancelAtPeriodEnd === true)
+        : { ended: true };
+      // Encerrada aqui não volta, e a data do encerramento é a primeira.
+      if (TERMINAL_SUBSCRIPTION_STATUSES.has(current.status)) return { ended: true };
+      const saved = await this.repository.updateSubscriptionStatus({
+        ...scope,
         subscriptionId: input.subscriptionId,
-        status: 'canceled',
+        status: confirmed.ended ? 'canceled' : current.status,
+        cancelAtPeriodEnd: !confirmed.ended,
       });
+      if (!saved) throw subscriptionNotFound();
+      const endsAt = confirmed.endsAt ?? current.currentPeriodEnd;
+      return { ended: confirmed.ended, ...(endsAt ? { endsAt } : {}) };
     };
-    const subscription = found.stripeSubscriptionId
-      ? await this.repository.withSubscriptionLock({ tenantId: input.tenantId, companyId: input.companyId, stripeSubscriptionId: found.stripeSubscriptionId }, cancel)
+    const result = stripeSubscriptionId
+      ? await this.repository.withSubscriptionLock({ ...scope, stripeSubscriptionId }, cancel)
       : await cancel();
-    if (!subscription || subscription.tenantId !== input.tenantId || subscription.companyId !== input.companyId) {
-      throw new BillingSubscriptionError('BILLING_SUBSCRIPTION_NOT_FOUND', 'Subscription was not found.');
-    }
 
     await this.repository.recordBillingEvent({
       id: crypto.randomUUID(),
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...scope,
       eventType: 'subscription_canceled',
       status: 'recorded',
       metadata: {
         subscriptionId: input.subscriptionId,
-        cancelAtPeriodEnd: input.cancelAtPeriodEnd === true,
+        cancelAtPeriodEnd: !result.ended,
+        requestedAtPeriodEnd: input.cancelAtPeriodEnd === true,
+        provider: stripeSubscriptionId ? 'stripe' : 'none',
+        ...(input.audit?.actorId ? { actorId: input.audit.actorId } : {}),
+        ...(input.audit?.actorRole ? { actorRole: input.audit.actorRole } : {}),
+        ...(input.audit?.requestId ? { requestId: input.audit.requestId } : {}),
       },
       createdAt: new Date().toISOString(),
     });
 
-    return { canceled: true, subscriptionId: input.subscriptionId };
+    return {
+      canceled: true,
+      subscriptionId: input.subscriptionId,
+      cancelAtPeriodEnd: !result.ended,
+      ...(!result.ended && result.endsAt ? { accessEndsAt: result.endsAt } : {}),
+    };
+  }
+
+  private async cancelAtProvider(stripeSubscriptionId: string, atPeriodEnd: boolean): Promise<ConfirmedCancellation> {
+    if (!this.gateway?.cancelSubscription) throw cancelNotConfirmed();
+    try {
+      return await this.gateway.cancelSubscription(stripeSubscriptionId, { atPeriodEnd });
+    } catch (error) {
+      throw cancelNotConfirmed(error);
+    }
   }
 
   /**
@@ -70,7 +112,7 @@ export class SubscriptionService {
   private async requireSubscription(input: { tenantId: string; companyId: string; subscriptionId: string }): Promise<BillingSubscription> {
     const subscription = await this.repository.getSubscriptionById(input);
     if (!subscription || subscription.tenantId !== input.tenantId || subscription.companyId !== input.companyId) {
-      throw new BillingSubscriptionError('BILLING_SUBSCRIPTION_NOT_FOUND', 'Subscription was not found.');
+      throw subscriptionNotFound();
     }
     return subscription;
   }
@@ -81,4 +123,18 @@ export class BillingSubscriptionError extends Error {
     super(message);
     this.name = 'BillingSubscriptionError';
   }
+}
+
+function subscriptionNotFound(): BillingSubscriptionError {
+  return new BillingSubscriptionError('BILLING_SUBSCRIPTION_NOT_FOUND', 'Subscription was not found.');
+}
+
+function cancelNotConfirmed(cause?: unknown): BillingSubscriptionError {
+  const error = new BillingSubscriptionError(
+    'BILLING_CANCEL_NOT_CONFIRMED',
+    'The payment provider did not confirm the cancellation. Nothing was changed here; try again.',
+    503,
+  );
+  if (cause !== undefined) error.cause = cause;
+  return error;
 }

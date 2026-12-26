@@ -1,7 +1,7 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessContextError } from '../access-control/access.service.js';
 import {
-  HIDE_ALL_AUDIT_BLIND_SCOPE, NO_AUDIT_BLIND_SCOPE, auditCatalogCostVisible, auditContentVisibility, auditInventoryCostVisible,
+  HIDE_ALL_AUDIT_BLIND_SCOPE, NO_AUDIT_BLIND_SCOPE, auditCatalogCostVisible, auditContentVisibility, auditInventoryCostVisible, auditSeesLegalHolds,
 } from './audit-visibility.js';
 import type { AccessService } from '../access-control/access.service.js';
 
@@ -83,6 +83,16 @@ export class AuditViewAccess {
     } catch (error) {
       request.log?.warn?.({ event: 'audit_content_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'auditoria sem conteúdo: acesso não lido');
       return auditContentVisibility(actorId, undefined);
+    }
+  }
+
+  /** R-SEG-19: a pessoa pode saber que existe processo? Erro ao ler o acesso: não (falha fechada). */
+  async seesLegalHolds(request: FastifyRequest): Promise<boolean> {
+    try {
+      return auditSeesLegalHolds(request.actor?.id ?? '', await this.access.forRequest(request));
+    } catch (error) {
+      request.log?.warn?.({ event: 'audit_legal_hold_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'eventos de processo ocultos: acesso não lido');
+      return false;
     }
   }
 

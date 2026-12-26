@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 import type { BillingRepository, BillingSubscription, SubscriptionStatus } from '../../api/src/billing/index.js';
+import type { BillingCheckoutGateway } from '../../api/src/billing/billing.gateway.js';
 import type { FastifyInstance } from 'fastify';
 
 import { BillingService, InMemoryBillingRepository, createBillingPlansFromEnv } from '../../api/src/billing/index.js';
@@ -30,6 +31,9 @@ export function segBilling(input: {
   paradaFora?: () => boolean;
   /** O que acontece enquanto o pedido de parar está a caminho da Stripe. */
   aoParar?: () => Promise<void>;
+  /** Parada e retomada do gateway de verdade no lugar das simuladas. */
+  renovacao?: { stopSubscriptionRenewal(id: string): Promise<void>; resumeSubscriptionRenewal(id: string): Promise<boolean> }
+    & Pick<BillingCheckoutGateway, 'cancelSubscription'>;
   /** Outro repositório (Postgres) no lugar do de memória. */
   repository?: BillingRepository;
 } = {}): { billing: BillingService; repository: BillingRepository; subscription: BillingSubscription } {
@@ -52,11 +56,17 @@ export function segBilling(input: {
       return input.payments?.[payment.paymentIntentId ?? ''];
     },
     stopSubscriptionRenewal: async (id: string) => {
+      if (input.renovacao) return input.renovacao.stopSubscriptionRenewal(id);
       if (input.paradaFora?.()) throw Object.assign(new Error('rede'), { type: 'StripeConnectionError' });
       await input.aoParar?.();
       input.paradas?.push(id);
     },
-    resumeSubscriptionRenewal: async (id: string) => { input.retomadas?.push(id); return true; },
+    resumeSubscriptionRenewal: async (id: string) => {
+      if (input.renovacao) return input.renovacao.resumeSubscriptionRenewal(id);
+      input.retomadas?.push(id);
+      return true;
+    },
+    ...(input.renovacao?.cancelSubscription ? { cancelSubscription: input.renovacao.cancelSubscription.bind(input.renovacao) } : {}),
   };
   return { billing: new BillingService(repository, { stripeWebhookSecret: STRIPE_TEST_SECRET, checkoutGateway: gateway }), repository, subscription };
 }

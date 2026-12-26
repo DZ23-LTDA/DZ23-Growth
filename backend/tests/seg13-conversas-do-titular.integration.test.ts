@@ -127,7 +127,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     for (const table of ['inbox_contacts', 'inbox_conversations', 'inbox_messages', 'inbox_channel_outbox', 'inbox_channel_delivery_events', 'sofia_human_queue', 'sofia_conversation_log',
       'sofia_response_evaluations', 'workspace_records', 'workspace_activity_events']) {
       const { rows } = await admin.query(`SELECT to_jsonb(t) AS row FROM public.${table} AS t WHERE tenant_id::text = $1 AND company_id::text = $2`, [scope.tenantId, scope.companyId]);
-      parts.push(...rows.map((row: { row: unknown }) => `${table} ${JSON.stringify(row.row)}`));
+      parts.push(...rows.map((row: { row: unknown }) => `${table} ${JSON.stringify(row.row)}`).sort());
     }
     await actAs(A);
     return parts.join('\n');
@@ -430,6 +430,25 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     await endLawsuit(first);
     expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 1, failed: 0 });
     expect(await service.get(A, request.id)).toMatchObject({ status: 'concluido' });
+  });
+
+  it('processo registrado com uma etapa em curso espera ela acabar', async () => {
+    index.down = true;
+    await anonymize(A, ids.marina);
+    index.down = false;
+    const order: string[] = [];
+    let registering: Promise<string> | undefined;
+    const erase = index.deleteWhere.bind(index);
+    index.deleteWhere = async (...input) => {
+      registering ??= lawsuit(A, { partyId: ids.marina }).then((id) => { order.push('processo'); return id; });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      order.push('etapa');
+      return erase(...input);
+    };
+    await eraser.runDue(A, { now: later() });
+    await endLawsuit(await registering!);
+    expect(order[0]).toBe('etapa');
+    expect(order.at(-1)).toBe('processo');
   });
 
   it('entre a memória e o arquivo também: o arquivo só sai depois do encerramento', async () => {

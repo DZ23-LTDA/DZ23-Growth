@@ -331,7 +331,7 @@ describeWithDatabase('cobrança F0-D6f no Postgres real', () => {
         const webhook = signed(new StripeWebhookService(repository, SECRET), subscriptionEvent(`evt_d6f_upd_${stripeId}`, 'customer.subscription.updated', stripeId, 'past_due', new Date()));
         await inSave;
         cancelStarted = true;
-        await new SubscriptionService(repository).cancelSubscription({ ...scope, subscriptionId: saved.id }).finally(cancelDone);
+        await new SubscriptionService(repository, { cancelSubscription: async () => ({ ended: true }) }).cancelSubscription({ ...scope, subscriptionId: saved.id }).finally(cancelDone);
         await webhook;
         return statusOf(stripeId);
       } finally {

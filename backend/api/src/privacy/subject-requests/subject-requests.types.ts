@@ -651,7 +651,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   openLegalHolds(tx: Tx, scope: SubjectScope, partyId: string, records?: ReadonlyArray<{ source: string; sourceId: string }>): Promise<LegalHold[]>;
   /** Todos os processos registrados para a pessoa, os abertos primeiro. */
   listLegalHolds(scope: SubjectScope, partyId: string): Promise<LegalHold[]>;
-  insertLegalHold(tx: Tx, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold>;
+  /** `previousPhones`: números que a pessoa usou antes e já não estão no cadastro; ficam guardados no processo. */
+  insertLegalHold(tx: Tx, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; previousPhones?: readonly string[]; actorId: string }): Promise<LegalHold>;
   /** `lock` = FOR UPDATE (dentro de transação). */
   getLegalHold(tx: Tx | undefined, scope: SubjectScope, id: string, lock?: boolean): Promise<LegalHold | null>;
   releaseLegalHold(tx: Tx, scope: SubjectScope, id: string, actorId: string): Promise<LegalHold>;

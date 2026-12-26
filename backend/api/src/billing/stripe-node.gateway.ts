@@ -13,7 +13,7 @@ import type {
   PublicCheckoutSessionResult,
 } from './billing.types.js';
 import type { BillingRepository } from './repositories/index.js';
-import type { BillingCheckoutGateway, ResolvedPaymentSubscription } from './billing.gateway.js';
+import type { BillingCheckoutGateway, ConfirmedCancellation, ResolvedPaymentSubscription } from './billing.gateway.js';
 import type { StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 
 /**
@@ -31,7 +31,21 @@ export type StripeNodeBillingGatewayOptions = {
 
 /** Metadata da assinatura: quem parou a renovação foi o servidor (estorno total ou contestação perdida). */
 const RENEWAL_STOP_KEY = 'dz23RenewalStoppedAt';
-const RENEWAL_STOP_PENDING = 'pending';
+const RENEWAL_STOP_PENDING = 'pending:';
+/** Metadata da assinatura: quantas vezes o cliente mandou terminar no fim do período pela API. */
+const CUSTOMER_CANCEL_KEY = 'dz23CustomerCancelCount';
+/** O pedido dura até 10 segundos; o resto é diferença de relógio entre o servidor e a Stripe. */
+const RENEWAL_STOP_PENDING_SECONDS = 60;
+
+/**
+ * Parada do servidor que ficou pela metade: a marca leva o instante do pedido, e o `canceled_at` precisa ser desse instante. Se o cliente
+ * retomou e depois pediu para terminar, a marca antiga continua lá, mas o `canceled_at` é de outro momento: o pedido é dele.
+ */
+function isPendingServerStop(subscription: Stripe.Subscription): boolean {
+  const mark = subscription.metadata?.[RENEWAL_STOP_KEY];
+  return Boolean(subscription.canceled_at) && Boolean(mark?.startsWith(RENEWAL_STOP_PENDING))
+    && Math.abs(subscription.canceled_at! - Number(mark!.slice(RENEWAL_STOP_PENDING.length))) <= RENEWAL_STOP_PENDING_SECONDS;
+}
 
 const LOCKED_CALLS_MS = 10_000;
 /**
@@ -46,6 +60,8 @@ function lockedCallOptions(): () => Stripe.RequestOptions {
     return { timeout, maxNetworkRetries: 0 };
   };
 }
+
+const notConfirmed = () => new StripeNodeGatewayError('STRIPE_CANCEL_NOT_CONFIRMED', 'Stripe did not confirm the cancellation.', 503);
 
 export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   private readonly stripe: Stripe;
@@ -211,13 +227,15 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     const options = lockedCallOptions();
     let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
     if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return;
-    if (!subscription.cancel_at_period_end && !subscription.cancel_at) {
+    // A Stripe respondeu nesta mesma chamada: o `canceled_at` é o da nossa parada, sem comparar relógios.
+    const answered = !subscription.cancel_at_period_end && !subscription.cancel_at;
+    if (answered) {
       subscription = await this.stripe.subscriptions.update(stripeSubscriptionId, {
-        cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: RENEWAL_STOP_PENDING },
+        cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: `${RENEWAL_STOP_PENDING}${Math.floor(Date.now() / 1000)}` },
       }, options());
     }
-    // 'pending' aqui também é a repetição de uma parada que caiu entre as duas gravações.
-    if (subscription.metadata?.[RENEWAL_STOP_KEY] === RENEWAL_STOP_PENDING) {
+    // Pendente e do mesmo instante: repetição de uma parada que caiu entre as duas gravações.
+    if (answered || isPendingServerStop(subscription)) {
       await this.stripe.subscriptions.update(stripeSubscriptionId, { metadata: { [RENEWAL_STOP_KEY]: String(subscription.canceled_at) } }, options());
     }
   }
@@ -225,10 +243,41 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   async resumeSubscriptionRenewal(stripeSubscriptionId: string): Promise<boolean> {
     const options = lockedCallOptions();
     const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
-    const ours = Boolean(subscription.canceled_at) && subscription.metadata?.[RENEWAL_STOP_KEY] === String(subscription.canceled_at);
+    const ours = isPendingServerStop(subscription)
+      || (Boolean(subscription.canceled_at) && subscription.metadata?.[RENEWAL_STOP_KEY] === String(subscription.canceled_at));
     if (!ours || !subscription.cancel_at_period_end || subscription.status === 'canceled') return false;
     await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } }, options());
     return true;
+  }
+
+  /**
+   * Cancelamento pedido pelo cliente. No fim do período, apaga a marca do servidor: `resumeSubscriptionRenewal` só desfaz o que tem essa
+   * marca, então pagamento nenhum desfaz este pedido, nem quando a renovação já estava parada pelo servidor.
+   * A chave de idempotência leva o número do pedido (cancelar, retomar no portal e cancelar de novo é outro pedido) e o minuto (a Stripe
+   * guarda também as respostas de erro por 24 horas, e uma falha dela não pode impedir o cancelamento pelo resto do dia).
+   */
+  async cancelSubscription(stripeSubscriptionId: string, input: { atPeriodEnd: boolean }): Promise<ConfirmedCancellation> {
+    const options = lockedCallOptions();
+    const write = (request: string): Stripe.RequestOptions => ({
+      ...options(), idempotencyKey: `dz23-cancel:${stripeSubscriptionId}:${request}:${Math.floor(Date.now() / 60_000)}`,
+    });
+    let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
+    if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return { ended: true };
+    // 'incomplete': a primeira cobrança não foi paga, não há período a esperar.
+    if (!input.atPeriodEnd || subscription.status === 'incomplete') {
+      subscription = await this.stripe.subscriptions.cancel(stripeSubscriptionId, {}, write('now'));
+      if (subscription.status !== 'canceled') throw notConfirmed();
+      return { ended: true };
+    }
+    if (!subscription.cancel_at_period_end || subscription.metadata?.[RENEWAL_STOP_KEY]) {
+      const count = (Number(subscription.metadata?.[CUSTOMER_CANCEL_KEY]) || 0) + 1;
+      subscription = await this.stripe.subscriptions.update(stripeSubscriptionId, {
+        cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: '', [CUSTOMER_CANCEL_KEY]: String(count) },
+      }, write(`period-end-${count}`));
+      if (!subscription.cancel_at_period_end) throw notConfirmed();
+    }
+    const endsAt = stripeSubscriptionSnapshot(subscription as unknown as Record<string, unknown>).currentPeriodEnd;
+    return { ended: false, ...(endsAt ? { endsAt } : {}) };
   }
 
   async createPortalSession(input: PortalSessionInput): Promise<PortalSessionResult> {

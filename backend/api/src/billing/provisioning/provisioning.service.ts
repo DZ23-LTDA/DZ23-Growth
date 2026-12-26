@@ -302,7 +302,7 @@ export class BillingProvisioningService {
         ...(subscriptionStatus === 'canceled' ? { canceledAt: subscriptionCreatedAt.toISOString() } : {}),
         // F0-D6g: evento mais antigo que o marcador não muda mais a assinatura.
         ...(marker?.stripeEventCreatedAt ? { lastStripeEventAt: marker.stripeEventCreatedAt } : {}),
-        cancelAtPeriodEnd: false,
+        cancelAtPeriodEnd: stripe.cancelAtPeriodEnd ?? false,
         createdAt: subscriptionCreatedAt.toISOString(),
         updatedAt: subscriptionCreatedAt.toISOString(),
       });

@@ -127,6 +127,8 @@ export type SubscriptionStatusUpdate = {
   companyId: string;
   subscriptionId: string;
   status: SubscriptionStatus;
+  /** Ausente: fica como está. */
+  cancelAtPeriodEnd?: boolean;
 };
 
 /**

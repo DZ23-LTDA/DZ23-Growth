@@ -180,7 +180,7 @@ O seed usa somente env vars para product/price IDs e nunca imprime secrets. Exec
 - `POST /api/billing/checkout/session`
 - `POST /api/billing/portal/session`
 - `POST /api/billing/subscriptions/change-plan`
-- `POST /api/billing/subscriptions/cancel`
+- `POST /api/billing/subscriptions/cancel`: cancela primeiro na Stripe e só então grava aqui. `cancelAtPeriodEnd` (padrão `true`): para a cobrança e o acesso segue até `accessEndsAt`; `false`: encerra na hora. Sem confirmação da Stripe, 503 `BILLING_CANCEL_NOT_CONFIRMED` e nada muda; repetir é seguro. Assinatura sem vínculo com a Stripe encerra na hora, só aqui. Pagamento posterior não desfaz o cancelamento.
 - `POST /api/billing/subscriptions/reactivate` (sempre 409 `BILLING_SUBSCRIPTION_REACTIVATION_REQUIRES_CHECKOUT` desde a D6f; 404 se a assinatura não é da empresa)
 - `POST /api/webhooks/stripe`
 

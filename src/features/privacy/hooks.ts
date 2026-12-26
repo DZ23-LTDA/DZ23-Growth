@@ -58,7 +58,7 @@ export function useOpenLegalHold(partyId: string) {
   const client = useQueryClient();
   const companyId = usePartiesCompanyId();
   return useMutation({
-    mutationFn: (input: { reason: LegalHoldReason; reference?: string }) => openLegalHold(partyId, input),
+    mutationFn: (input: { reason: LegalHoldReason; reference?: string; previousPhones?: string }) => openLegalHold(partyId, input),
     onSettled: () => void client.invalidateQueries({ queryKey: privacyKeys.all(companyId) }),
   });
 }

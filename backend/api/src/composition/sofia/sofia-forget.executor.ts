@@ -4,8 +4,9 @@ import { forgetMessageMemory, MEMORY_MODULES, messageOfMemoryId } from '../../ai
 import { TENANT_WIDE_MEMORY } from '../../ai/memory/index.js';
 import { AssetError } from '../../assets/index.js';
 import { PrivacyEraseJobs } from '../../privacy/subject-requests/erase-jobs.js';
-import { LegalHoldError, partiesOfMessage, underLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
-import { conversationById, conversationsOfParty, eraseConversations, partiesOfConversations } from '../../privacy/subject-requests/party-conversations.eraser.js';
+import { LegalHoldError, companyHasLegalHold, underLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
+import { holdReached, lockLegalHolds, reachItems } from '../../privacy/subject-requests/legal-hold-reach.js';
+import { conversationById, conversationsOfParty, eraseConversations } from '../../privacy/subject-requests/party-conversations.eraser.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { SofiaForgetExecutor } from '../../ai/sofia/index.js';
@@ -24,35 +25,29 @@ class SofiaForgetExecutionError extends Error {
 /** R-SEG-19: com processo aberto, nada do que ele alcança é apagado. */
 const legalHoldError = () => new LegalHoldError('Há processo aberto ligado a estes dados, então nada foi apagado. Encerre o processo no cadastro da pessoa (aba Privacidade) e repita o pedido.');
 
-/** Empresas do inquilino (ou só a pedida) com algum processo aberto. */
-async function companyWithLegalHold(database: FastifyInstance['database'], tenantId: string, companyId: string | undefined): Promise<boolean> {
-  const companies = companyId !== undefined ? [companyId]
-    : await database.withTenantCompanyScope({ tenantId }, async (tx) => (await tx.execute(sql`SELECT id::text AS id FROM public.companies WHERE tenant_id = ${tenantId}`)).rows.map((row) => String(row.id)));
-  for (const id of companies) {
-    if (await database.withTenantScope({ tenantId, companyId: id }, async (tx) => (await tx.execute(sql`
-      SELECT 1 FROM public.privacy_legal_holds WHERE tenant_id = ${tenantId} AND company_id = ${id} AND released_at IS NULL LIMIT 1`)).rows.length > 0)) return true;
-  }
-  return false;
-}
-
 /**
- * Memória da empresa ou de um assunto inteiro: não dá para separar a parte que o processo alcança, então qualquer processo aberto a
- * segura. Um item só: o que não veio de conversa sai; o que veio segue a pessoa da mensagem ou, sem achar de quem é, a regra da empresa.
+ * Apaga a memória se nenhum processo aberto a segura. A da empresa ou de um assunto inteiro: não dá para separar a parte que o processo
+ * alcança, então qualquer um a segura. Um item só: o que não veio de conversa sai; o que veio segue a pessoa da mensagem ou, sem achar de
+ * quem é, a regra da empresa. Numa empresa só, confere e apaga na mesma transação; no inquilino inteiro, confere todas, e quem for registrar
+ * um processo em qualquer delas espera o apagamento acabar.
  */
-async function memoryUnderLegalHold(database: FastifyInstance['database'], input: Parameters<SofiaForgetExecutor>[0], companyId: string | undefined): Promise<boolean> {
-  if (input.scope === 'memory_document') {
-    const messageId = messageOfMemoryId(input.documentId ?? '');
-    if (messageId === null) return false;
-    if (companyId !== undefined) {
-      const scope = { tenantId: input.tenantId, companyId };
-      const found = await database.withTenantScope(scope, async (tx) => {
-        const partyIds = await partiesOfMessage(tx, scope, messageId);
-        return partyIds.length === 0 ? null : underLegalHold(database, tx, scope, { partyIds });
-      });
-      if (found !== null) return found;
-    }
+async function eraseMemoryUnlessHeld<T>(database: FastifyInstance['database'], input: Parameters<SofiaForgetExecutor>[0], companyId: string | undefined, erase: () => Promise<T>): Promise<T> {
+  const messageId = input.scope === 'memory_document' ? messageOfMemoryId(input.documentId ?? '') : undefined;
+  if (messageId === null) return erase();
+  if (companyId === undefined) {
+    return database.withTenantCompanyScope({ tenantId: input.tenantId }, async (tx) => {
+      const companies = (await tx.execute(sql`SELECT id::text AS id FROM public.companies WHERE tenant_id = ${input.tenantId} ORDER BY id`)).rows.map((row) => ({ tenantId: input.tenantId, companyId: String(row.id) }));
+      for (const scope of companies) await lockLegalHolds(tx, scope);
+      for (const scope of companies) if (await database.withTenantScope(scope, (own) => companyHasLegalHold(own, scope))) throw legalHoldError();
+      return erase();
+    });
   }
-  return companyWithLegalHold(database, input.tenantId, companyId);
+  const scope = { tenantId: input.tenantId, companyId };
+  return database.withTenantScope(scope, async (tx) => {
+    const { people, held } = await holdReached(tx, scope, messageId === undefined ? [] : [{ id: messageId, messageIds: [messageId] }]);
+    if (held || (people.length === 0 && await companyHasLegalHold(tx, scope))) throw legalHoldError();
+    return erase();
+  });
 }
 
 type EraseBackends = Pick<FastifyInstance, 'aiMemory' | 'assets'>;
@@ -93,9 +88,16 @@ export function sofiaForgetExecutor(app: EraseBackends & Pick<FastifyInstance, '
       const scope = { tenantId: input.tenantId, companyId: input.companyId };
       const jobs = new PrivacyEraseJobs(app.database, conversationErasePorts(app));
       const result = await app.database.withTenantScope(scope, async (tx) => {
-        const targets = input.scope === 'customer' ? await conversationsOfParty(tx, scope, target) : await conversationById(tx, scope, target);
-        if (input.scope === 'conversation') targets.partyIds = await partiesOfConversations(tx, scope, targets);
-        if (await underLegalHold(app.database, tx, scope, { partyIds: targets.partyIds ?? [target] })) throw legalHoldError();
+        let targets;
+        if (input.scope === 'customer') {
+          if (await underLegalHold(tx, scope, { partyIds: [target] })) throw legalHoldError();
+          targets = await conversationsOfParty(tx, scope, target);
+        } else {
+          targets = await conversationById(tx, scope, target);
+          const { people, held } = await holdReached(tx, scope, await reachItems(tx, scope, targets));
+          if (held) throw legalHoldError();
+          targets.partyIds = people;
+        }
         return eraseConversations(tx, jobs, { scope, targets, actorId: input.requestedBy ?? input.authorization?.userId ?? 'sofia-forget', requestId: null });
       });
       // As tarefas de um "esquecer" anterior que ficou pela metade também contam: só responde concluído quando não falta nada.
@@ -109,12 +111,13 @@ export function sofiaForgetExecutor(app: EraseBackends & Pick<FastifyInstance, '
 
     const wholeTenant = input.scope === 'tenant' || (input.companyId === undefined && input.explicitAllowTenantWide === true);
     const owner = { tenantId: input.tenantId, ...(wholeTenant ? {} : { companyId: input.companyId ?? TENANT_WIDE_MEMORY }) };
-    if (await memoryUnderLegalHold(app.database, input, wholeTenant ? undefined : input.companyId)) throw legalHoldError();
     const modules = input.module && (input.scope === 'module' || input.scope === 'memory_document') ? [input.module] : MEMORY_MODULES;
-    let erasedItems = 0;
-    for (const module of modules) {
-      erasedItems += await memory.deleteWhere(module, { ...owner, ...(input.scope === 'memory_document' && input.documentId ? { documentId: input.documentId } : {}) });
-    }
-    return { erasedItems };
+    return eraseMemoryUnlessHeld(app.database, input, wholeTenant ? undefined : input.companyId, async () => {
+      let erasedItems = 0;
+      for (const module of modules) {
+        erasedItems += await memory.deleteWhere(module, { ...owner, ...(input.scope === 'memory_document' && input.documentId ? { documentId: input.documentId } : {}) });
+      }
+      return { erasedItems };
+    });
   };
 }

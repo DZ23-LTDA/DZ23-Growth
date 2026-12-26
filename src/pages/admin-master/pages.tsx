@@ -373,12 +373,12 @@ export function OverviewPage() {
           <Wallet className="h-4 w-4" />
           <AlertTitle>Avisos de cobrança da Stripe sem conclusão</AlertTitle>
           <AlertDescription className="space-y-2">
-            <p>Procure cada um no painel da Stripe pelo código. Se for de uma assinatura do DZ23, use a opção de reenviar o aviso: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer.</p>
+            <p>O DZ23 recebeu estes avisos, mas não conseguiu concluir. Procure cada um no painel da Stripe pelo código. Se for de uma assinatura do DZ23, use a opção de reenviar o aviso: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer. Se continuar na lista depois do reenvio, fale com quem cuida do servidor.</p>
             <ul className="space-y-1">
               {o.pendingBillingNotices.map((notice) => (
                 <li key={notice.id} className="break-words">
                   <strong className="font-medium">{billingNoticeLabel(notice.type)}</strong>, recebido em {formatInstant(notice.receivedAt, companyZone, "completo")}.{" "}
-                  {notice.reason === "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION" ? "Não foi possível ligar a uma assinatura." : "O processamento não terminou."} Código: <code>{notice.id}</code>
+                  {notice.reason === "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION" ? "Não foi possível ligar a uma assinatura, e a Stripe não envia de novo sozinha." : "O processamento não terminou."} Código: <code>{notice.id}</code>
                 </li>
               ))}
             </ul>

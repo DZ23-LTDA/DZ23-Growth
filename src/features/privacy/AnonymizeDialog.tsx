@@ -124,7 +124,7 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>Nome e documento ligados às vendas, pedidos e contas a receber, por 5 anos (guarda fiscal e contábil, LGPD art. 16, I).</li>
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
-              <p className="text-muted-foreground">Conversa em dúvida fica como está: número que também é de outro cadastro, ou só digitado no chat do site. A resposta do pedido diz quantas foram.</p>
+              <p className="text-muted-foreground">Conversa em dúvida fica como está: número ou conversa que também é de outro cadastro, ou número só digitado no chat do site. A resposta do pedido diz quantas foram.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

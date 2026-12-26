@@ -22,6 +22,7 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
   const titleId = useId();
   const reasonId = useId();
   const referenceId = useId();
+  const phonesId = useId();
   const holds = useLegalHolds(partyId);
   const open = useOpenLegalHold(partyId);
   const release = useReleaseLegalHold();
@@ -29,12 +30,13 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
   const [closing, setClosing] = useState<string | null>(null);
   const [reason, setReason] = useState<LegalHoldReason>("processo_judicial");
   const [reference, setReference] = useState("");
+  const [phones, setPhones] = useState("");
   const items = holds.data ?? [];
 
   const add = () => {
     if (open.isPending) return;
-    open.mutate({ reason, reference }, {
-      onSuccess: () => { toast.success("Processo registrado", { description: "O apagamento dos dados desta pessoa espera até ele ser encerrado." }); setAdding(false); setReference(""); },
+    open.mutate({ reason, reference, previousPhones: phones }, {
+      onSuccess: () => { toast.success("Processo registrado", { description: "O apagamento dos dados desta pessoa espera até ele ser encerrado." }); setAdding(false); setReference(""); setPhones(""); },
       onError: (error) => toast.error("Não foi possível registrar o processo", { description: privacyErrorMessage(error, "Tente de novo em instantes.") }),
     });
   };
@@ -86,6 +88,10 @@ export function PartyLegalHolds({ partyId }: { partyId: string }) {
           <Field label="Número ou referência (opcional)" id={referenceId}>
             <Input value={reference} maxLength={200} autoComplete="off" onChange={(event) => setReference(event.target.value)} />
           </Field>
+          <Field className="sm:col-span-2" label="Telefones antigos (opcional)" id={phonesId}>
+            <Input value={phones} maxLength={400} autoComplete="off" aria-describedby={`-hint`} onChange={(event) => setPhones(event.target.value)} />
+          </Field>
+          <p id={`-hint`} className="text-sm text-muted-foreground sm:col-span-2">As conversas dos telefones do cadastro já ficam guardadas. Se a pessoa usou outro número antes, escreva aqui com DDD, separados por vírgula; sem isso, as conversas dele podem ser apagadas.</p>
           <div className="flex flex-wrap gap-2 sm:col-span-2">
             <Button type="submit" size="sm" disabled={open.isPending}>{open.isPending ? "Registrando…" : "Registrar"}</Button>
             <Button type="button" size="sm" variant="outline" disabled={open.isPending} onClick={() => setAdding(false)}>Cancelar</Button>

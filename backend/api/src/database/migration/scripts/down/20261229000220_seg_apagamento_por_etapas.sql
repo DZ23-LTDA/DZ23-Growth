@@ -19,9 +19,14 @@ BEGIN
     RAISE EXCEPTION 'DZ23_SEG_APAGAMENTO_DOWN_NOT_IN_TRANSACTION'
       USING HINT = 'Rode numa transação explícita: BEGIN;  depois  \i down/20261229000220_seg_apagamento_por_etapas.sql  depois  COMMIT;';
   END IF;
+  -- A trava precisa ver as linhas de todas as empresas.
+  LOCK TABLE public.privacy_erase_jobs IN ACCESS EXCLUSIVE MODE;
+  ALTER TABLE public.privacy_erase_jobs NO FORCE ROW LEVEL SECURITY;
+  PERFORM pg_catalog.set_config('row_security', 'off', true);
   IF EXISTS (SELECT 1 FROM public.privacy_erase_jobs WHERE status = 'incompleto') THEN
     RAISE EXCEPTION 'DZ23_SEG_APAGAMENTO_DOWN_COM_PENDENCIA' USING HINT = 'Espere a rotina concluir os apagamentos incompletos.';
   END IF;
+  SET LOCAL row_security TO DEFAULT;
   DROP TABLE public.privacy_erase_jobs;
 END
 $segerase_down$;

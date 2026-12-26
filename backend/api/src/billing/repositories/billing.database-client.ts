@@ -717,6 +717,7 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
         .update(subscriptions)
         .set({
           status: input.status,
+          ...(input.cancelAtPeriodEnd === undefined ? {} : { cancelAtPeriodEnd: input.cancelAtPeriodEnd }),
           updatedAt: now,
           ...(input.status === 'canceled' ? { canceledAt: now } : {}),
         })

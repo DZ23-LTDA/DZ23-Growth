@@ -128,18 +128,22 @@ function seesWholeArea(actorId: string, access: EffectiveAccess, area: AccessRes
   return access.scopes?.bankAccountIds === 'all' && (area === 'bank_accounts' || access.scopes?.costCenterIds === 'all');
 }
 
-/** R-SEG-19: por qual processo um pedido espera e o que se decidiu dele: só para quem decide os pedidos do titular. */
-const LEGAL_HOLD_ACTION = /^privacy\.(?:legal_hold\.|subject\.hold_)/u;
+/**
+ * R-SEG-19: que existe processo, por qual um pedido espera e o que se decidiu dele: só para quem trata os pedidos do titular. Para os
+ * outros o evento nem aparece na trilha (nem a ação).
+ */
+export function auditSeesLegalHolds(actorId: string, access: EffectiveAccess | undefined): boolean {
+  return access !== undefined && (access.isOwner === true || decideAccess(actorId, access, { resource: 'privacy_requests', action: 'approve' }).allowed);
+}
 
 /** Decide, para cada evento (recurso e ação), se o conteúdo pode sair. Sem acesso conhecido: nada sai. */
-export type AuditContentVisibility = (resource: string, action?: string) => boolean;
+export type AuditContentVisibility = (resource: string) => boolean;
 
 export function auditContentVisibility(actorId: string, access: EffectiveAccess | undefined): AuditContentVisibility {
   const cache = new Map<string, boolean>();
-  return (resource, action = '') => {
+  return (resource) => {
     if (!access) return false;
     if (access.isOwner === true) return true;
-    if (LEGAL_HOLD_ACTION.test(action) && !decideAccess(actorId, access, { resource: 'privacy_requests', action: 'approve' }).allowed) return false;
     const known = cache.get(resource);
     if (known !== undefined) return known;
     const areas = auditAreasFor(resource);

@@ -221,7 +221,14 @@ export class InMemoryBillingRepository implements BillingRepository {
       return undefined;
     }
 
-    const updated = { ...subscription, status: input.status, updatedAt: nowIso() };
+    const now = nowIso();
+    const updated = {
+      ...subscription,
+      status: input.status,
+      ...(input.cancelAtPeriodEnd === undefined ? {} : { cancelAtPeriodEnd: input.cancelAtPeriodEnd }),
+      ...(input.status === 'canceled' ? { canceledAt: now } : {}),
+      updatedAt: now,
+    };
     this.subscriptions.set(input.subscriptionId, updated);
     return updated;
   }
