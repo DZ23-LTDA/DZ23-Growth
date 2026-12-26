@@ -275,7 +275,8 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
       "SELECT id::text AS id, data FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'tasks' AND data ->> 'saleId' = $3", [tenantId, companyA, fresh.id])).rows;
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ id: taskId, data: { status: 'open', priority: 'alta', type: 'pdv_vendas_pendente', ownerId: 'user-operadora', code: 'SALES_FINANCE_REF_UNKNOWN' } });
-    expect(JSON.stringify(tasks[0]!.data)).not.toMatch(/Maria|529/u);
+    // CPF inteiro, com ou sem pontuação: "529" sozinho aparece por acaso no identificador sorteado da venda.
+    expect(JSON.stringify(tasks[0]!.data)).not.toMatch(/Maria|529[.\s]?982|247[-\s]?25/u);
     expect(await pos.listPendingSalesSync(scopeA, 100)).toEqual(expect.arrayContaining([{ saleId: fresh.id, action: 'espelhar' }]));
     // Empresa B não vê a pendência da A (dz23_app, RLS).
     expect(await pos.listPendingSalesSync(scopeB, 100)).toEqual([]);
