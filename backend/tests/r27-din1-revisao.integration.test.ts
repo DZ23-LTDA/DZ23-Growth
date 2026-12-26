@@ -224,7 +224,7 @@ describeWithDatabase('R27 DIN-1: mês fechado não muda, pendência única e mes
     await undoPay(scope, paid.settlement.id);
     expect(await read('2025-12-01', '2025-12-31')).toEqual(december);
     expect(await raw(scope, 'indicadores', '2025-12', '31')).toMatchObject({ pmr_dias: 12 });
-    expect(await read('2026-01-01', '2026-01-31')).toMatchObject({ dinheiro: -100_000, recebimentos: -1, prazo: { byDays: [{ days: 5, valueCents: -100_000 }], totalCents: -100_000 } });
+    expect(await read('2026-01-01', '2026-01-31')).toMatchObject({ dinheiro: -100_000, recebimentos: 0, prazo: { byDays: [{ days: 5, valueCents: -100_000 }], totalCents: -100_000 } });
     expect((await raw(scope, 'indicadores', '2026-01', '31')).pmr_dias).toBeNull();
     // No período que tem a baixa e o estorno, os dois se anulam.
     expect(await read('2025-12-01', '2026-01-31')).toMatchObject({ dinheiro: 100_000, recebimentos: 1, prazo: { byDays: [{ days: 20, valueCents: 100_000 }], totalCents: 100_000 } });
@@ -276,7 +276,7 @@ describeWithDatabase('R27 DIN-1: mês fechado não muda, pendência única e mes
       expect(await openFacts(scope)).toEqual([]);
     });
 
-    it('linha do extrato de dezembro: a pendência da linha dá lugar à do lançamento, com o mesmo valor; desfazer ou ignorar encerra', async () => {
+    it('linha do extrato de dezembro: a pendência da linha dá lugar à do lançamento, com o mesmo valor; ignorar encerra e desfazer devolve a da linha', async () => {
       const scope = await company();
       const store = new DrizzleReconciliationRepository();
       const service = new ReconciliationService(postgresReconciliationDeps({ database, ledger, audit: record, now: clock } as never));
@@ -305,7 +305,7 @@ describeWithDatabase('R27 DIN-1: mês fechado não muda, pendência única e mes
       const done = await create(late);
       expect(await openFacts(scope)).toEqual([{ kind: 'fato_atrasado', subject: 'titulo', cents: 1_590 }]);
       await inCompany(scope, (tx) => service.undo(tx, me, scope, { reconciliationId: done.id, reason: 'errado' }));
-      expect(await openFacts(scope)).toEqual([]);
+      expect(await openFacts(scope)).toEqual([{ kind: 'fato_atrasado', subject: 'linha_extrato', cents: 1_590 }]);
       expect(await byBasis(scope, 'caixa')).toEqual({ '2026-01': -1_590 });
     });
   });

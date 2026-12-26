@@ -45,6 +45,8 @@ describe("Fechar o mês (R27 DIN-1)", () => {
     await user.click(await screen.findByRole("button", { name: "Reabrir um mês" }));
     const panel = await screen.findByRole("dialog", { name: "Reabrir um mês" });
     await within(panel).findByLabelText("O que há no período");
+    // R-DIN-05: a classificação trocada com o mês fechado não muda sozinha ao reabrir; a tela diz isso e como mudar.
+    expect(within(panel).getByText(/categoria ou o modelo de DRE que você trocou com o mês fechado não muda nele sozinho/u)).toHaveTextContent(/escolha outro, salve e volte ao que você quer/u);
     await user.click(within(panel).getByRole("button", { name: "Reabrir" }));
     expect(await within(panel).findByText("Escreva por que o mês precisa ser reaberto.")).toBeInTheDocument();
     expect(posts("/api/finance/period-lock/reopen")).toHaveLength(0);

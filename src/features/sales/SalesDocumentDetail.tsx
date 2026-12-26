@@ -24,9 +24,10 @@ import { makeIdempotencyKey } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
-import { salesErrorInfo, type CreditProblem, type SalesDocumentDetail as Detail, type SalesErrorInfo } from "./api";
+import { salesErrorInfo, type CreditProblem, type SaleApproval, type SalesDocumentDetail as Detail, type SalesErrorInfo, type SaleToConfirm } from "./api";
 import { ConvertButton, type ConvertTarget } from "./ConvertButton";
 import { useCancelSalesDocument, useDuplicateSalesDocument, usePartyNames, useReloadSalesDocument, useSalesDocument, useSalesLookupAccess, useSalespeople } from "./hooks";
+import { SaleConfirmation } from "./SaleConfirmation";
 import { brl, PAYMENT_METHOD_LABELS, quantityToInput } from "./sales-form.schema";
 import { dateBr, documentActions, documentTitle, KIND_NAME, RECEIVABLE_LABELS, STATUS_LABELS, statusTone, TONE_CLASS } from "./sales-status";
 import { ShareQuoteDialog } from "./ShareQuoteDialog";
@@ -59,8 +60,9 @@ interface Problem {
   nextAction?: string;
   credit?: CreditProblem;
   maxDiscountBp?: number;
+  confirm?: SaleToConfirm;
   financeLink?: string;
-  retry?: (override: boolean) => void;
+  retry?: (approval: SaleApproval) => void;
 }
 
 const PERCENT = (bp: number) => `${(bp / 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} %`;
@@ -153,7 +155,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
     if (problem) alertRef.current?.focus();
   }, [problem]);
 
-  const showProblem = (info: SalesErrorInfo, retry?: (override: boolean) => void) => {
+  const showProblem = (info: SalesErrorInfo, retry?: (approval: SaleApproval) => void) => {
     // FIX-REV-E: o painel passa a mostrar o documento de agora; o próximo clique já vai com a versão nova. Se a releitura falhar, o aviso fica.
     if (info.serverCode === "SALES_DOCUMENT_CHANGED") void reload(doc.id).catch(() => undefined);
     const paid = doc.receivables.find((row) => row.status === "paga" || row.paidCents > 0);
@@ -161,6 +163,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
       message: info.message,
       nextAction: info.nextAction,
       credit: info.credit,
+      confirm: info.confirm,
       maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? 10_000 : undefined),
       ...(info.serverCode === "SALE_HAS_PAYMENTS" ? { financeLink: `${FINANCE_PATH}?registro=${encodeURIComponent(paid?.receivableId ?? "")}` } : {}),
       ...(retry ? { retry } : {}),
@@ -242,13 +245,16 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
                 {` · Este documento: ${brl(totals.totalCents)}`}
               </p>
               {can("sales", "approve") && problem.retry ? (
-                <Button type="button" size="sm" variant="outline" onClick={() => { const retry = problem.retry!; setProblem(null); retry(true); }}>
+                <Button type="button" size="sm" variant="outline" onClick={() => { const retry = problem.retry!; setProblem(null); retry({ overrideCreditLimit: true }); }}>
                   Aprovar mesmo assim
                 </Button>
               ) : (
                 <p className="text-foreground">Receba as contas em aberto, diminua o valor ou peça a quem aprova vendas para liberar.</p>
               )}
             </>
+          ) : null}
+          {problem.confirm && problem.retry ? (
+            <SaleConfirmation sale={problem.confirm} onConfirm={(approval) => { const retry = problem.retry!; setProblem(null); retry(approval); }} />
           ) : null}
           {problem.nextAction ? <p>{problem.nextAction}</p> : null}
           {problem.financeLink ? (
@@ -324,6 +330,12 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
             <>
               <dt className="text-muted-foreground">Outros custos</dt>
               <dd className="text-right">{brl(totals.otherCostsCents)}</dd>
+            </>
+          ) : null}
+          {(totals.taxesOnTopCents ?? 0) !== 0 ? (
+            <>
+              <dt className="text-muted-foreground">Impostos por fora</dt>
+              <dd className="text-right">{brl(totals.taxesOnTopCents!)}</dd>
             </>
           ) : null}
           <dt className="font-semibold">Total</dt>

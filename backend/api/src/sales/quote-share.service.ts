@@ -243,7 +243,7 @@ export interface PublicQuoteView {
     validUntil?: string;
     expiresAt: string;
     items: Array<{ description: string; quantity: string; unitPriceCents: number; discountCents: number; totalCents: number }>;
-    totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; totalCents: number };
+    totals: { itemsCents: number; discountCents: number; freightCents: number; otherCostsCents: number; taxesOnTopCents?: number; totalCents: number };
     installments: Array<{ number: number; dueDate: string; amountCents: number; method: string }>;
     notes?: string;
     terms?: string;
@@ -732,6 +732,7 @@ function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuot
         discountCents: doc.totals.discountCents,
         freightCents: doc.totals.freightCents,
         otherCostsCents: doc.totals.otherCostsCents,
+        ...(doc.totals.taxesOnTopCents ? { taxesOnTopCents: doc.totals.taxesOnTopCents } : {}),
         totalCents: doc.totals.totalCents,
       },
       installments: doc.installments.map((installment) => ({

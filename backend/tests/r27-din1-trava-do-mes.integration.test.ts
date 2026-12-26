@@ -29,7 +29,8 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const MIGRATION = '20261228000200_r27_trava_do_mes.sql';
 /** As que vieram depois e dependem dela, na ordem. */
-const NEXT_MIGRATIONS = ['20261228000210_r27_devolucao_cancelada.sql', '20261228000220_r27_vigencia_do_grupo_do_dre.sql'];
+const NEXT_MIGRATIONS = ['20261228000210_r27_devolucao_cancelada.sql', '20261228000220_r27_vigencia_do_grupo_do_dre.sql',
+  '20261228000230_r27_vigencia_do_modelo_de_dre.sql'];
 const auditRequest = { id: 'req-din1-trava', ip: '127.0.0.1', headers: {} } as unknown as FastifyRequest;
 const PERSON: FinanceActor = { actorId: 'pessoa-1', access: { isOwner: true } as never, via: 'api' };
 const SYSTEM: FinanceActor = { actorId: 'sistema:cobranca', access: 'system', via: 'cobranca' };
@@ -347,7 +348,7 @@ describeWithDatabase('R27 DIN-1: trava do mês no financeiro', () => {
       await admin.query('SAVEPOINT cheia');
       await expect(admin.query(read(`down/${MIGRATION}`))).rejects.toThrow(/DOWN_COM_DADOS/u);
       await admin.query('ROLLBACK TO SAVEPOINT cheia');
-      for (const table of ['fin_category_closed_groups', 'fin_late_facts', 'fin_period_lock_events', 'fin_period_locks']) {
+      for (const table of ['fin_category_closed_groups', 'fin_dre_closed_layouts', 'fin_late_facts', 'fin_period_lock_events', 'fin_period_locks']) {
         await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
         await admin.query(`DELETE FROM public.${table}`);
         await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);

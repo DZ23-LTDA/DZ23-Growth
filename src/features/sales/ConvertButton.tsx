@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
-import { salesErrorInfo, type SalesErrorInfo } from "./api";
+import { salesErrorInfo, type SaleApproval, type SalesErrorInfo } from "./api";
 import { useConvertSalesDocument, useInvoiceSalesOrder } from "./hooks";
 
 export type ConvertTarget = "venda" | "pedido" | "faturar";
@@ -22,10 +22,11 @@ export interface ConvertButtonProps {
   /** O documento criado (ou o já existente, quando a conversão se repete). */
   onDone: (created: SalesDocument) => void;
   /**
-   * Recusa do servidor (crédito, alçada, situação). `retry(true)` repete com `overrideCreditLimit`
-   * e a MESMA chave de idempotência (só quem tem `sales.approve` deve ver o botão que chama).
+   * Recusa do servidor (crédito, total a conferir, alçada, situação). `retry` repete com o que a pessoa
+   * confirmou, somado ao que ela já tinha confirmado, e a MESMA chave de idempotência (só quem tem
+   * `sales.approve` deve ver o botão que libera o crédito).
    */
-  onProblem: (info: SalesErrorInfo, retry: (overrideCreditLimit: boolean) => void) => void;
+  onProblem: (info: SalesErrorInfo, retry: (approval: SaleApproval) => void) => void;
   variant?: "default" | "outline";
 }
 
@@ -43,16 +44,16 @@ export function ConvertButton({ document, to, onDone, onProblem, variant = "defa
   const keyRef = useRef(makeIdempotencyKey(to === "faturar" ? "faturar" : `converter-${to}`));
   const [busy, setBusy] = useState(false);
 
-  const run = async (overrideCreditLimit: boolean) => {
+  const run = async (approval: SaleApproval) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      const input = { id: document.id, idempotencyKey: keyRef.current, version: document.version, ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+      const input = { id: document.id, idempotencyKey: keyRef.current, version: document.version, ...approval };
       const created = to === "faturar" ? await invoice.mutateAsync(input) : await convert.mutateAsync({ ...input, to });
       onDone(created);
     } catch (error) {
-      onProblem(salesErrorInfo(error), (override) => void run(override));
+      onProblem(salesErrorInfo(error), (added) => void run({ ...approval, ...added }));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -60,7 +61,7 @@ export function ConvertButton({ document, to, onDone, onProblem, variant = "defa
   };
 
   return (
-    <Button type="button" variant={variant} disabled={busy} aria-busy={busy} onClick={() => void run(false)}>
+    <Button type="button" variant={variant} disabled={busy} aria-busy={busy} onClick={() => void run({})}>
       {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
       {LABEL[to]}
     </Button>

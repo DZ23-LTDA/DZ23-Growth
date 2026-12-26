@@ -54,7 +54,12 @@ export interface SalesDocumentBody {
   fiscalOperationNature?: string;
   opportunityId?: string;
   overrideCreditLimit?: boolean;
+  expectedTotalCents?: number;
+  acknowledgeFiscalBlock?: { readinessHash: string };
 }
+
+/** O que a pessoa confirmou depois de uma recusa: crédito, total visto (R27) e nota que não sai (R27). */
+export type SaleApproval = Pick<SalesDocumentBody, "overrideCreditLimit" | "expectedTotalCents" | "acknowledgeFiscalBlock">;
 
 export interface ContractBody {
   partyId: string;
@@ -126,7 +131,7 @@ export async function createSalesDocument(body: SalesDocumentBody, idempotencyKe
 
 /** PATCH: campo ausente não muda; `null` limpa o opcional (F2-G5, edição com o mesmo formulário). */
 export type SalesDocumentPatch = {
-  [K in Exclude<keyof SalesDocumentBody, "kind" | "overrideCreditLimit">]?: SalesDocumentBody[K] | null;
+  [K in Exclude<keyof SalesDocumentBody, "kind" | keyof SaleApproval>]?: SalesDocumentBody[K] | null;
 } & {
   /** FIX-REV-E: a versão do documento que a pessoa leu; sem ela o servidor recusa mudança de valor (400). */
   version?: string;
@@ -211,23 +216,28 @@ export async function getSalesDocument(id: string): Promise<SalesDocumentDetail>
   return { ...doc, receivables: doc.receivables ?? [] };
 }
 
-export interface ConvertInput {
+export interface ConvertInput extends SaleApproval {
   to: "venda" | "pedido";
   idempotencyKey: string;
-  overrideCreditLimit?: boolean;
   /** FIX-REV-E: a versão mostrada na tela: o documento mudou no meio → 409 e nada nasce com valor que a pessoa não viu. */
   version: string;
 }
 
+const approvalBody = ({ overrideCreditLimit, expectedTotalCents, acknowledgeFiscalBlock }: SaleApproval): SaleApproval => ({
+  ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}),
+  ...(expectedTotalCents !== undefined ? { expectedTotalCents } : {}),
+  ...(acknowledgeFiscalBlock ? { acknowledgeFiscalBlock } : {}),
+});
+
 /** Orçamento → venda ou pedido (1 clique). Repetir devolve o mesmo documento (C4 + FIX6). */
 export async function convertSalesDocument(id: string, input: ConvertInput): Promise<SalesDocument> {
-  const body = { to: input.to, idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  const body = { to: input.to, idempotencyKey: input.idempotencyKey, version: input.version, ...approvalBody(input) };
   return unwrap<SalesDocument>(await api.post(docPath(id, "/convert"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
 /** Pedido aberto → venda confirmada. Faturar de novo devolve a mesma venda. */
 export async function invoiceSalesOrder(id: string, input: Omit<ConvertInput, "to">): Promise<SalesDocument> {
-  const body = { idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  const body = { idempotencyKey: input.idempotencyKey, version: input.version, ...approvalBody(input) };
   return unwrap<SalesDocument>(await api.post(docPath(id, "/invoice"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
@@ -447,6 +457,15 @@ export interface CreditProblem {
   blocked: boolean;
 }
 
+/** R27: a venda que o servidor devolveu para a pessoa conferir. `approval` é o que volta quando ela confirma. */
+export interface SaleToConfirm {
+  agreedCents: number;
+  taxesOnTopCents: number;
+  totalCents: number;
+  reasons: Array<{ code: string; model: string | null; message: string; nextStep: string }>;
+  approval: SaleApproval;
+}
+
 export interface SalesErrorInfo {
   serverCode: string | undefined;
   httpStatus: number | undefined;
@@ -455,6 +474,7 @@ export interface SalesErrorInfo {
   nextAction?: string;
   fieldErrors: Record<string, string>;
   credit?: CreditProblem;
+  confirm?: SaleToConfirm;
   maxDiscountBp?: number;
 }
 
@@ -480,6 +500,18 @@ const NEXT_ACTION: Record<string, string> = {
   IDEMPOTENCY_KEY_REUSED: "Recarregue a tela e salve de novo.",
   SALE_HAS_PAYMENTS: "Estorne o recebimento no Financeiro e depois cancele a venda.",
 };
+
+const CONFIRM_CODES = new Set(["SALES_TOTAL_CHANGED", "SALES_FISCAL_NOT_READY"]);
+
+function saleToConfirm(details: Record<string, unknown>): SaleToConfirm | undefined {
+  const { agreedCents, taxesOnTopCents, totalCents, readinessHash, reasons } = details;
+  if (typeof agreedCents !== "number" || typeof taxesOnTopCents !== "number" || typeof totalCents !== "number") return undefined;
+  return {
+    agreedCents, taxesOnTopCents, totalCents,
+    reasons: Array.isArray(reasons) ? (reasons as SaleToConfirm["reasons"]) : [],
+    approval: { expectedTotalCents: totalCents, ...(typeof readinessHash === "string" ? { acknowledgeFiscalBlock: { readinessHash } } : {}) },
+  };
+}
 
 /** Lê o erro da API de vendas e contratos: código do servidor, próxima ação, campos e crédito. */
 export function salesErrorInfo(error: unknown): SalesErrorInfo {
@@ -508,6 +540,7 @@ export function salesErrorInfo(error: unknown): SalesErrorInfo {
       blocked: details.reason === "credito_bloqueado",
     };
   }
+  if (serverCode && CONFIRM_CODES.has(serverCode)) info.confirm = saleToConfirm(details);
   if (serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" && typeof details.maxDiscountBp === "number") info.maxDiscountBp = details.maxDiscountBp;
   return info;
 }

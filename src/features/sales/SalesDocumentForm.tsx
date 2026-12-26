@@ -22,7 +22,7 @@ import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
 
 import { PAYMENT_METHODS, type PaymentMethod, type SalesDocument } from "../../../backend/shared/src/sales";
-import { getUnitPrice, salesErrorInfo, type CreditProblem, type CustomerOption, type RecurringContractResult, type SalesDocumentPatch, type SellableItem } from "./api";
+import { getUnitPrice, salesErrorInfo, type CreditProblem, type CustomerOption, type RecurringContractResult, type SaleApproval, type SalesDocumentPatch, type SaleToConfirm, type SellableItem } from "./api";
 import { DocumentTotals } from "./DocumentTotals";
 import {
   useActivateContract,
@@ -46,6 +46,7 @@ import { documentActions, editingNoun, editingTitle } from "./sales-status";
 import { InstallmentsEditor } from "./InstallmentsEditor";
 import { ItemsEditor } from "./ItemsEditor";
 import { RecurrenceSection } from "./RecurrenceSection";
+import { SaleConfirmation } from "./SaleConfirmation";
 import {
   addDaysIso,
   automaticInstallments,
@@ -95,6 +96,9 @@ interface Problem {
   message: string;
   nextAction?: string;
   credit?: CreditProblem;
+  confirm?: SaleToConfirm;
+  /** R27: o total com impostos que a pessoa já conferiu. */
+  seenTotalCents?: number;
   maxDiscountBp?: number;
   /** FIX-REV-E: o documento mudou no meio e foi relido. `rows`: o que vale agora ao lado do que a pessoa digitou. */
   stale?: { rows: ChangedRow[]; editable: boolean };
@@ -181,6 +185,8 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const [gapTarget, setGapTarget] = useState<number | null>(null);
   const [quickKind, setQuickKind] = useState<"pf" | "pj">("pj");
   const lastIntent = useRef<Intent>({ andNew: false, send: false });
+  /** O que a pessoa já confirmou neste envio: a próxima recusa não faz perder. */
+  const lastApproval = useRef<SaleApproval>({});
   const keepers = useRef({ orcamento: createIdempotencyKeeper("orcamento"), venda: createIdempotencyKeeper("venda") });
   const contractKeeper = useRef(createIdempotencyKeeper("contrato"));
   const savedContract = useRef<RecurringContractResult | null>(null);
@@ -374,7 +380,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const fail = (error: unknown) => {
     const info = salesErrorInfo(error);
     setErrors((current) => ({ ...current, ...info.fieldErrors }));
-    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
+    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, confirm: info.confirm, seenTotalCents: lastApproval.current.expectedTotalCents, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
     setFocusTick((tick) => tick + 1);
   };
 
@@ -396,10 +402,11 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     onRestart();
   };
 
-  const submit = async (intent: Intent, overrideCreditLimit = false) => {
+  const submit = async (intent: Intent, approval: SaleApproval = {}) => {
     if (busyRef.current || draftDay.requireChoice()) return;
     setProblem(null);
     lastIntent.current = intent;
+    lastApproval.current = approval;
     // FUSO-TELAS: tela aberta desde ontem. O que vale é o dia do relógio da empresa neste instante: as datas que ainda estão no dia
     // que a tela sugeriu passam para o dia de agora (as que a pessoa escolheu ficam como estão).
     const dayNow = day.todayNow();
@@ -465,7 +472,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       }
       // A pessoa não escolheu outro dia: a emissão não vai e o servidor usa o dia da empresa (é ele quem decide o "hoje").
       const issueDate = dayNow !== "" && dated.issueDate === dayNow ? "empresa" : "informada";
-      const body = { ...toSalesDocumentBody(dated, totals, { defaultValidityDays, issueDate }), ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+      const body = { ...toSalesDocumentBody(dated, totals, { defaultValidityDays, issueDate }), ...approval };
       let document = await createDocument.mutateAsync({ body, idempotencyKey: keepers.current[body.kind === "orcamento" ? "orcamento" : "venda"].keyFor(draftSignature(body)) });
       if (intent.send && document.kind === "orcamento") {
         try {
@@ -568,14 +575,17 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
                   Em aberto: {brl(problem.credit.openCents)}
                   {problem.credit.limitCents !== null ? ` · Limite: ${brl(problem.credit.limitCents)}` : ""}
                   {problem.credit.blocked ? " · Crédito bloqueado" : ""}
-                  {` · Esta venda: ${brl(totals.totals.totalCents)}`}
+                  {` · Esta venda: ${brl(problem.seenTotalCents ?? totals.totals.totalCents)}`}
                 </p>
                 {can("sales", "approve") ? (
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(lastIntent.current, true)}>Aprovar mesmo assim</Button>
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(lastIntent.current, { ...lastApproval.current, overrideCreditLimit: true })}>Aprovar mesmo assim</Button>
                 ) : (
                   <p className="text-foreground">Receba as contas em aberto, diminua o valor ou peça a quem aprova vendas para liberar.</p>
                 )}
               </>
+            ) : null}
+            {problem.confirm ? (
+              <SaleConfirmation sale={problem.confirm} busy={busy} onConfirm={(added) => void submit(lastIntent.current, { ...lastApproval.current, ...added })} />
             ) : null}
             {problem.stale ? (
               <ChangedMeanwhile

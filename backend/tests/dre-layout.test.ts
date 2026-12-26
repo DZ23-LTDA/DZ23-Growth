@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_DRE_LINES, defaultDreLayoutId, defaultDreLineId } from '../api/src/finance/dre/default-layout.js';
-import { buildDreReport, evaluateLayout, validateLayout } from '../api/src/finance/dre/dre-layout.js';
+import { buildDreReport, evaluateLayout, grossRevenueCents, validateLayout } from '../api/src/finance/dre/dre-layout.js';
 import { DreError, dreDateRange, dreMonths } from '../api/src/finance/dre/dre.types.js';
 import { deterministicUuid } from '../shared/src/deterministic-id.js';
 
@@ -153,6 +153,26 @@ describe('F3-B7: cálculo do layout', () => {
     const empty = buildDreReport({ basis: 'competencia', from: '2027-03', to: '2027-03', layoutId: 'l', lines: DEFAULT_DRE_LINES,
       rows: [], categories: CATEGORIES, ledgerResultCents: 0, partial: false });
     expect(empty.lines.every((row) => row.percentOfRevenueBp === null)).toBe(true);
+  });
+
+  it('R-DIN-05: mês fechado usa as linhas de antes; o período com as duas versões mostra as linhas das duas e soma cada mês com a sua', () => {
+    const { receita, aluguel } = { receita: COMPETENCIA[0]!.categoryId, aluguel: CAT.aluguel };
+    const rows = ['2027-02', '2027-03'].flatMap((month) => [{ categoryId: receita, month, amountCents: 10_001 }, { categoryId: aluguel, month, amountCents: -4_000 }]);
+    const before = [line({ key: 'receita_bruta', kind: 'grupos', dreGroups: ['receita_bruta'], showPercent: true }), line({ key: 'despesas', kind: 'grupos', dreGroups: ['despesas_operacionais'], showPercent: true }),
+      line({ key: 'lucro_liquido', kind: 'formula', formula: sum('receita_bruta', 'despesas') })];
+    const after = [line({ key: 'receita_bruta', label: 'Receita nova', kind: 'grupos', dreGroups: ['receita_bruta'], showPercent: true }), line({ key: 'aluguel', kind: 'categorias', categoryIds: [aluguel] }),
+      line({ key: 'lucro_liquido', kind: 'formula', formula: sum('receita_bruta', 'aluguel') })];
+    const closed = [{ afterMonth: '0000-00', throughMonth: '2027-02', lines: before }];
+    const build = (from: string, to: string, count: number) => buildDreReport({ basis: 'competencia', from, to, layoutId: 'l', lines: after, closed, rows, categories: CATEGORIES, ledgerResultCents: 6_001 * count, partial: false });
+    const old = buildDreReport({ basis: 'competencia', from: '2027-02', to: '2027-02', layoutId: 'l', lines: before, rows, categories: CATEGORIES, ledgerResultCents: 6_001, partial: false });
+    expect(build('2027-02', '2027-02', 1)).toEqual({ ...old, closedLayoutMonths: ['2027-02'] });
+    expect(build('2027-03', '2027-03', 1).lines.map((row) => [row.key, row.totalCents])).toEqual([['receita_bruta', 10_001], ['aluguel', -4_000], ['lucro_liquido', 6_001]]);
+    const both = build('2027-02', '2027-03', 2);
+    expect(both.lines.map((row) => [row.key, row.label, row.months['2027-02'], row.months['2027-03'], row.totalCents, row.percentOfRevenueBp])).toEqual([
+      ['receita_bruta', 'Receita nova', 10_001, 10_001, 20_002, 10_000], ['despesas', 'despesas', -4_000, 0, -4_000, -2_000], ['aluguel', 'aluguel', 0, -4_000, -4_000, null], ['lucro_liquido', 'lucro_liquido', 6_001, 6_001, 12_002, null]]);
+    expect([both.ledgerCheck.differenceCents, both.unclassified.totalCents, both.closedLayoutMonths, grossRevenueCents(both, after, closed)]).toEqual([0, 0, ['2027-02'], 20_002]);
+    // Voltou a ser igual: não há o que avisar.
+    expect(buildDreReport({ basis: 'competencia', from: '2027-02', to: '2027-02', layoutId: 'l', lines: before.map((row) => ({ ...row })), closed, rows, categories: CATEGORIES, ledgerResultCents: 6_001, partial: false })).toEqual(old);
   });
 
   it('R-F6-86: o meio exato do percentual vai para o par (ADR-0009, NBR 5891), nos dois sinais; o dinheiro não muda', () => {

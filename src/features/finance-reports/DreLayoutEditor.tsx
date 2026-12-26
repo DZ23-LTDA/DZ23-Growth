@@ -269,7 +269,9 @@ export function DreLayoutEditor({ open, onOpenChange, layout, onSaved, onDeleted
             </p>
           ) : !canEdit ? (
             <p className="rounded-md border border-border bg-muted/40 p-3 text-sm text-foreground">Você pode ver o modelo, mas não alterar. Peça a quem administra a empresa.</p>
-          ) : null}
+          ) : (
+            <p className="text-sm text-muted-foreground">O que você mudar vale para os meses abertos. Mês já fechado no financeiro continua com o modelo de antes.</p>
+          )}
 
           {showAlert ? (
             <div ref={alertRef} tabIndex={-1} role="alert" className="space-y-2 rounded-md border border-danger/50 bg-danger/10 p-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

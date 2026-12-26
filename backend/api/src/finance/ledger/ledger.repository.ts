@@ -137,6 +137,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   findLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null>;
   /** `false` se não há pendência aberta deste fato. */
   resolveLateFact(tx: Tx, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean>;
+  /** A pendência da linha do extrato volta para a lista. `false` se a linha não tem pendência resolvida. */
+  reopenStatementLine(tx: Tx, scope: FinanceScope, lineId: string): Promise<boolean>;
 }
 
 /** Uma pendência por fato e tipo. */
@@ -667,6 +669,12 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
     const result = await guarded(() => tx.execute(sql`UPDATE public.fin_late_facts AS f SET status = 'resolvida', resolved_by = ${input.resolvedBy},
         resolved_at = pg_catalog.now(), resolution_note = ${input.note}
       WHERE ${lateFactMatch(scope, ref)} AND f.status = 'aberta' RETURNING f.id`));
+    return result.rows.length === 1;
+  }
+
+  async reopenStatementLine(tx: DatabaseTransaction, scope: FinanceScope, lineId: string): Promise<boolean> {
+    const result = await guarded(() => tx.execute(sql`UPDATE public.fin_late_facts AS f SET status = 'aberta', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL
+      WHERE ${lateFactMatch(scope, { subjectKind: 'linha_extrato', subjectId: lineId })} AND f.status = 'resolvida' RETURNING f.id`));
     return result.rows.length === 1;
   }
 }

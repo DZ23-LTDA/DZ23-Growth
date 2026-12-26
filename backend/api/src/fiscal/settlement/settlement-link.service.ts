@@ -197,7 +197,7 @@ export interface SettlementFinancePort<Tx> {
   openInstallments(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string }): Promise<Array<{ installmentId: string; openCents: number; dueDate: string }>>;
   recordWithholdings(tx: Tx, scope: AccountingScope, inputs: ReadonlyArray<{ fiscalDocumentId: string; installmentId: string; kind: WithholdingKind; amountCents: number;
     factDate: string; fiscalEnvironment: FiscalDocumentFact['environment'] }>): Promise<Array<{ settlementId: string; replayed: boolean }>>;
-  reverseWithholding(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; reason: string; happenedOn?: string }): Promise<{ reversed: number }>;
+  reverseWithholding(tx: Tx, scope: AccountingScope, input: { fiscalDocumentId: string; reason: string }): Promise<{ reversed: number }>;
   titlesForSale(tx: Tx, scope: AccountingScope, input: { salesDocumentId: string | null; posSaleId: string | null }): Promise<string[]>;
   titleState(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string; fiscalDocumentId: string }): Promise<FinanceTitleState | null>;
 }
@@ -281,15 +281,16 @@ export class SettlementLinkService<Tx = unknown> {
    * recalculado pelo consumidor do log contábil.
    */
   async onCancelled(tx: Tx, scope: AccountingScope, fact: FiscalDocumentFact & { cancelledAt?: string | null }, actor?: FiscalAccountingActor): Promise<SettlementOutcome> {
-    const happenedOn = async () => (typeof fact.cancelledAt === 'string' && this.deps.timeZones
-      ? { happenedOn: dateOfInstant(fact.cancelledAt, await this.deps.timeZones.of(tx, scope, fact.establishmentId), 'Registro do cancelamento') } : {});
     if (fact.purpose === 'devolucao' && fact.referencedDocumentId !== null && this.hasFinancialEffect(fact)) {
+      const happenedOn = typeof fact.cancelledAt === 'string' && this.deps.timeZones
+        ? { happenedOn: dateOfInstant(fact.cancelledAt, await this.deps.timeZones.of(tx, scope, fact.establishmentId), 'Registro do cancelamento') } : {};
       await this.deps.returns.undoReturn(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), originalDocumentId: fact.referencedDocumentId.toLowerCase(),
-        cancelledBy: actor?.actorKind === 'pessoa' || actor?.actorKind === 'user' ? actor.actorId : null, ...await happenedOn() });
+        cancelledBy: actor?.actorKind === 'pessoa' || actor?.actorKind === 'user' ? actor.actorId : null, ...happenedOn });
       return { withholding: 'ignorada', links: 0 };
     }
     if (!this.applies(fact)) return { withholding: 'ignorada', links: 0 };
-    await this.deps.finance.reverseWithholding(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), reason: CANCEL_REASON, ...await happenedOn() });
+    // Sem data própria: o imposto retido sai no mesmo mês do título e do evento da nota (R-DIN-06).
+    await this.deps.finance.reverseWithholding(tx, scope, { fiscalDocumentId: fact.id.toLowerCase(), reason: CANCEL_REASON });
     return { withholding: 'registrada', links: await this.recompute(tx, scope, fact.id, { status: 'cancelada' }) };
   }
 

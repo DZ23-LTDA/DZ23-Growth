@@ -107,6 +107,8 @@ export interface DreReport {
   unclassified: DreLineResult;
   partial: boolean;
   ledgerCheck: { ledgerResultCents: number; reportResultCents: number; differenceCents: number };
+  /** Meses do período que continuam com o modelo de antes, porque já estavam fechados quando ele mudou. */
+  closedLayoutMonths?: string[];
 }
 
 export interface DreParams {

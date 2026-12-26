@@ -216,6 +216,35 @@ describe("SalesDocumentForm (F2-G3)", () => {
     expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ overrideCreditLimit: true });
   });
 
+  it("R27: nota que não vai sair: mostra o motivo e o que fazer, e confirmar guarda a ciência; o crédito depois não esquece o total visto", async () => {
+    const readinessHash = "a".repeat(64);
+    mocks.createSalesDocument
+      .mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "Confira o total com o cliente antes de confirmar.",
+        details: { serverCode: "SALES_TOTAL_CHANGED", agreedCents: 3000, taxesOnTopCents: 258, totalCents: 3258, readinessHash,
+          reasons: [{ code: "FISCAL_FEATURE_NOT_ENABLED", model: null, message: "A emissão de 2027 ainda não está liberada.", nextStep: "Aguarde o aviso." }] },
+      }))
+      .mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "Esta venda passa do limite de crédito do cliente.",
+        details: { serverCode: "CREDIT_LIMIT_EXCEEDED", openCents: 80000, limitCents: 80000, reason: "limite_excedido" },
+      }))
+      .mockResolvedValueOnce(savedDocument());
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "3");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const alerta = await within(form).findByRole("alert");
+    expect(alerta).toHaveTextContent("A emissão de 2027 ainda não está liberada. Aguarde o aviso.");
+    await user.click(within(alerta).getByRole("button", { name: "Confirmar por R$ 32,58 sem emitir a nota" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(2));
+    expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ expectedTotalCents: 3258, acknowledgeFiscalBlock: { readinessHash } });
+    await user.click(await within(form).findByRole("button", { name: "Aprovar mesmo assim" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(3));
+    expect(mocks.createSalesDocument.mock.calls[2]![0]).toMatchObject({ overrideCreditLimit: true, expectedTotalCents: 3258, acknowledgeFiscalBlock: { readinessHash } });
+  });
+
   it("sem sales.approve o 409 de crédito não oferece liberar; sem products.edit não mostra custo nem margem", async () => {
     mocks.access.current = fakeAccess({ denyActions: [["sales", "approve"], ["products", "edit"]] });
     mocks.createSalesDocument.mockRejectedValue(new ApiError({

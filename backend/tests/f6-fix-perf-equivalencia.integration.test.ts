@@ -17,7 +17,7 @@ import { postgresKpisReader } from '../api/src/reports/library/kpis.reader.js';
 import { postgresOperationalRawReader } from '../api/src/reports/reconciliation/operational-raw.reader.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
-import { legacyKpiSettlements } from './helpers/f6-fix-perf-2-legado.js';
+import { referenceKpiSettlements } from './helpers/f6-fix-perf-2-legado.js';
 import { legacyCashByDay, legacyPeriodTitlesFromWhere, legacyRawFinance } from './helpers/f6-fix-perf-legado.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -50,12 +50,12 @@ const PERIODS = [
   { from: '2026-01-01', to: '2026-12-31' }, { from: '2020-01-01', to: '2020-12-31' }, { from: '2027-01-01', to: '2027-01-31' },
 ];
 
-/** Como cada parcela termina: as baixas (parte do valor e dia) e o que se faz depois. */
-const ENDINGS: ReadonlyArray<{ pays: ReadonlyArray<readonly [share: number, day: string]>; undo?: 'ultima' | 'todas'; again?: string; cancel?: true; noCash?: string }> = [
+/** Como cada parcela termina: as baixas (parte do valor e dia) e o que se faz depois. O estorno entra no dia `undoOn` (R-DIN-04). */
+const ENDINGS: ReadonlyArray<{ pays: ReadonlyArray<readonly [share: number, day: string]>; undo?: 'ultima' | 'todas'; undoOn?: string; again?: string; cancel?: true; noCash?: string }> = [
   { pays: [] }, { pays: [[0.4, '2026-12-05']] }, { pays: [[1, '2026-12-10']] }, { pays: [[1, '2026-11-15']] },
   { pays: [[0.5, '2026-11-20'], [0.5, '2026-12-12']] }, { pays: [[0.5, '2026-12-12'], [0.5, '2026-11-20']] },
-  { pays: [[1, '2026-12-08']], undo: 'ultima' }, { pays: [[1, '2026-11-08']], undo: 'todas', again: '2026-12-18' },
-  { pays: [[0.3, '2026-11-25'], [0.7, '2026-12-15']], undo: 'ultima' }, { pays: [[0.3, '2026-12-01'], [0.7, '2026-12-21']] },
+  { pays: [[1, '2026-12-08']], undo: 'ultima', undoOn: '2026-12-20' }, { pays: [[1, '2026-11-08']], undo: 'todas', undoOn: '2026-12-17', again: '2026-12-18' },
+  { pays: [[0.3, '2026-11-25'], [0.7, '2026-12-15']], undo: 'ultima', undoOn: '2026-12-23' }, { pays: [[0.3, '2026-12-01'], [0.7, '2026-12-21']] },
   { pays: [], cancel: true }, { pays: [], noCash: '2026-12-09' },
   // Adiantamento: pago antes da emissão do título (competência 01/11).
   { pays: [[0.6, '2026-10-20'], [0.4, '2026-12-12']] },
@@ -66,6 +66,10 @@ const CREATED = ['2026-11-01T02:59:59Z', '2026-11-01T03:00:00Z', '2026-12-01T02:
 describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro do resumo (PostgreSQL)', () => {
   const admin = new Client({ connectionString: migrationUrl });
   let database: DatabaseService;
+  /** O dia em que o serviço diz que está: um dia fixo, para o estorno não depender de quando o teste roda. */
+  const AFTER = '2026-12-26';
+  let serviceDay = AFTER;
+  const ledger = () => new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined, now: () => new Date(`${serviceDay}T15:00:00.000Z`) }));
   const companies: Scope[] = [];
   const restricted = { centers: [] as string[], accounts: [] as string[] };
 
@@ -77,7 +81,7 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
   async function fill(scope: Scope): Promise<void> {
     await inCompany(scope, (tx) => provisionFinanceDefaults(tx, scope));
     const setup = new DrizzleFinanceSetupRepository();
-    const service = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    const service = ledger();
     const center = async (name: string) => (await inCompany(scope, (tx) => setup.saveCostCenter(tx, scope, { name }, actor.actorId))).id;
     const account = async (name: string) => (await inCompany(scope, (tx) => setup.saveBankAccount(tx, scope, { name, kind: 'corrente', openingDate: '2020-01-01', openingBalanceCents: 0 }, actor.actorId))).id;
     const centers = [await center('Centro 1 SINTETICO'), await center('Centro 2 SINTETICO')] as const;
@@ -116,9 +120,11 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
         left -= amount;
         made.push((await pay(amount, day)).settlement.id);
       }
+      serviceDay = ending.undoOn ?? AFTER;
       for (const settlementId of ending.undo === 'todas' ? made : ending.undo === 'ultima' ? made.slice(-1) : []) {
         await inCompany(scope, (tx) => service.reverseSettlement(tx, actor, scope, { settlementId, reason: 'Estorno SINTETICO', idempotencyKey: `fixperf-${randomUUID()}` }));
       }
+      serviceDay = AFTER;
       if (ending.again) await pay(cents - 4_000, ending.again);
       if (ending.cancel) await inCompany(scope, (tx) => service.cancelInstallments(tx, actor, scope, { installmentIds: [installmentId], reason: 'Cancelado SINTETICO' }));
       if (ending.noCash) {
@@ -218,14 +224,14 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
     expect(compared).toBeGreaterThan(500);
   }, 120_000);
 
-  it('FIX-PERF-2: prazos dos indicadores (PMR e PMP): as duas direções numa leitura só dão o mesmo que uma de cada vez e que a consulta antiga', async () => {
+  it('FIX-PERF-2: prazos dos indicadores (PMR e PMP): as duas direções numa leitura só dão o mesmo que uma de cada vez e que a regra escrita por extenso', async () => {
     const seen = new Set<string>();
     for (const [index, scope] of companies.entries()) await read(scope, async (tx) => {
       for (const period of PERIODS) {
         const name = `empresa ${index + 1}, ${period.from} a ${period.to}`;
         const both = await postgresKpisReader.bothSettlements!(tx, { ...scope, ...period });
         for (const direction of ['receber', 'pagar'] as const) {
-          const before = await legacyKpiSettlements(tx, { ...scope, ...period, direction });
+          const before = await referenceKpiSettlements(tx, { ...scope, ...period, direction });
           expect(both[direction], `${direction}, ${name}`).toEqual(before);
           expect(await postgresKpisReader.settlements(tx, { ...scope, ...period, direction }), `${direction}, ${name}`).toEqual(before);
           seen.add(JSON.stringify(before));
@@ -234,5 +240,43 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
       }
     });
     expect(seen.size).toBeGreaterThan(8);
+  }, 120_000);
+
+  it('prazos com estorno (R-DIN-04), em números feitos à mão: dentro do período não conta; depois dele não muda o período; de antes dele sai no dia do estorno', async () => {
+    const [scope] = (await createTenantWithCompanies(admin, 'fixperf-estorno', 1)).scopes as Scope[];
+    await inCompany(scope!, (tx) => provisionFinanceDefaults(tx, scope!));
+    const service = ledger();
+    const account = (await inCompany(scope!, (tx) => new DrizzleFinanceSetupRepository().saveBankAccount(tx, scope!, { name: 'Conta SINTETICO', kind: 'corrente', openingDate: '2020-01-01', openingBalanceCents: 0 }, actor.actorId))).id;
+    // Emissão em 01/11: pago em 05/12 são 34 dias; em 10/12, 39; em 12/12, 41; em 15/11, 14.
+    const cases = [['2026-12-05', 10_000, null], ['2026-12-10', 20_000, '2026-12-20'], ['2026-12-12', 30_000, '2026-12-23'], ['2026-11-15', 40_000, '2026-12-18']] as const;
+    for (const [paidOn, cents, undoneOn] of cases) {
+      const title = await inCompany(scope!, (tx) => service.createDocument(tx, actor, scope!, {
+        direction: 'receber', description: 'Título SINTETICO', competenceDate: '2026-11-01', origin: 'manual', ownerId: OWNERS[0], allocations: [{ categoryId: defaultCategoryId(scope!, 'servicos'), amountCents: cents }],
+        installments: [{ dueDate: '2026-12-18', amountCents: cents }], idempotencyKey: `fixperf-${randomUUID()}`,
+      }));
+      const { settlement } = await inCompany(scope!, (tx) => service.settle(tx, actor, scope!, {
+        installmentId: title.installments[0]!.id, paidOn, bankAccountId: account, method: 'pix', principalCents: cents, source: 'manual', idempotencyKey: `fixperf-${randomUUID()}`,
+      }));
+      if (undoneOn === null) continue;
+      serviceDay = undoneOn;
+      await inCompany(scope!, (tx) => service.reverseSettlement(tx, actor, scope!, { settlementId: settlement.id, reason: 'Estorno SINTETICO', idempotencyKey: `fixperf-${randomUUID()}` }));
+      serviceDay = AFTER;
+    }
+    const facts = (byDays: ReadonlyArray<readonly [number, number]>, totalCents: number, earlierReversals: number) =>
+      ({ byDays: byDays.map(([days, valueCents]) => ({ days, valueCents })), advanceCents: 0, advanceCount: 0, earlierReversals, totalCents });
+    const expected = [
+      ['2026-11-01', '2026-11-30', facts([[14, 40_000]], 40_000, 0)],
+      ['2026-12-01', '2026-12-21', facts([[14, -40_000], [34, 10_000], [41, 30_000]], 0, 1)],
+      ['2026-12-22', '2026-12-31', facts([[41, -30_000]], -30_000, 1)],
+      ['2026-01-01', '2026-12-31', facts([[34, 10_000]], 10_000, 0)],
+    ] as const;
+    await read(scope!, async (tx) => {
+      for (const [from, to, wanted] of expected) {
+        const query = { ...scope!, from, to, direction: 'receber' as const };
+        expect(await postgresKpisReader.settlements(tx, query), `${from} a ${to}`).toEqual(wanted);
+        expect((await postgresKpisReader.bothSettlements!(tx, query)).receber, `as duas direções, ${from} a ${to}`).toEqual(wanted);
+        expect(await referenceKpiSettlements(tx, query), `regra por extenso, ${from} a ${to}`).toEqual(wanted);
+      }
+    });
   }, 120_000);
 });

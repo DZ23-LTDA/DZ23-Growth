@@ -14,6 +14,7 @@ import type {
   DreAggregateQuery,
   DreAggregateRow,
   DreCategoryInfo,
+  DreClosedLayout,
   DreErrorCode,
   DreFormula,
   DreGroup,
@@ -41,6 +42,8 @@ export interface DreRepository<Tx = DatabaseTransaction> {
   categories(tx: Tx, scope: FinanceScope): Promise<DreCategoryInfo[]>;
   listLayouts(tx: Tx, scope: FinanceScope): Promise<DreLayout[]>;
   findLayout(tx: Tx, scope: FinanceScope, id: string): Promise<DreLayout | null>;
+  /** As versões guardadas para os meses fechados: do modelo pedido ou, sem ele, do que era o padrão da empresa. O banco as grava sozinho. */
+  closedLayouts(tx: Tx, scope: FinanceScope, layoutId?: string): Promise<DreClosedLayout[]>;
   insertLayout(tx: Tx, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void>;
   updateLayout(tx: Tx, scope: FinanceScope, id: string, patch: DreLayoutPatch, actorId: string): Promise<void>;
   /** Apaga o modelo e as linhas. `false` quando não existe nesta empresa. */
@@ -105,6 +108,9 @@ type LineRow = {
   category_ids: string[] | null; formula: DreFormula | null; show_percent: boolean;
 };
 
+const toFormula = (formula: DreFormula | null): DreFormula | null =>
+  (formula ? { op: 'soma', terms: formula.terms.map((term) => ({ key: term.key, sign: term.sign === -1 ? -1 : 1 })) } : null);
+
 function toLine(row: LineRow): DreLine {
   return {
     id: row.id,
@@ -114,7 +120,7 @@ function toLine(row: LineRow): DreLine {
     kind: row.kind,
     dreGroups: row.dre_groups ? (row.dre_groups as DreGroup[]) : null,
     categoryIds: row.category_ids ? row.category_ids.map(lower) : null,
-    formula: row.formula ? { op: 'soma', terms: row.formula.terms.map((term) => ({ key: term.key, sign: term.sign === -1 ? -1 : 1 })) } : null,
+    formula: toFormula(row.formula),
     showPercent: row.show_percent,
   };
 }
@@ -216,6 +222,17 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
     const row = layouts.rows[0] as LayoutRow | undefined;
     if (!row) return null;
     return toLayout(row, await this.lines(tx, scope, row.id));
+  }
+
+  async closedLayouts(tx: DatabaseTransaction, scope: FinanceScope, layoutId?: string): Promise<DreClosedLayout[]> {
+    const result = await tx.execute(sql`
+      SELECT h.after_month, h.through_month, h.lines
+        FROM public.fin_dre_closed_layouts AS h
+       WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId}
+         AND ${layoutId === undefined ? sql`h.was_default` : sql`NOT h.was_default AND h.layout_id = ${lower(layoutId)}::uuid`}
+       ORDER BY h.through_month`);
+    return (result.rows as Array<{ after_month: string; through_month: string; lines: DreLineDraft[] }>)
+      .map((row) => ({ afterMonth: row.after_month, throughMonth: row.through_month, lines: row.lines.map((line) => ({ ...cloneDraft(line), formula: toFormula(line.formula) })) }));
   }
 
   async insertLayout(tx: DatabaseTransaction, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void> {
@@ -339,6 +356,11 @@ export class InMemoryDreRepository implements DreRepository<unknown> {
     if (!isDreUuid(id)) return null;
     const found = this.store(scope).get(lower(id));
     return found ? copy(found) : null;
+  }
+
+  /** Sem banco não há gatilho que guarde versões: vale o modelo atual (como no grupo da categoria). */
+  async closedLayouts(): Promise<DreClosedLayout[]> {
+    return [];
   }
 
   async insertLayout(tx: unknown, scope: FinanceScope, layout: NewDreLayout, actorId: string): Promise<void> {

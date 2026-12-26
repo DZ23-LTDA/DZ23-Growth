@@ -105,7 +105,12 @@ export interface DreReport {
   /** O perfil só enxerga parte dos centros de custo (ou das contas, no caixa): o DRE soma só o visível. */
   partial: boolean;
   ledgerCheck: DreLedgerCheck;
+  /** Meses do período que mostram o modelo de antes da última mudança, porque já estavam fechados quando ela foi feita (R-DIN-05). Ausente: nenhum. */
+  closedLayoutMonths?: string[];
 }
+
+/** R-DIN-05: as linhas que um modelo tinha depois de `afterMonth` até `throughMonth` (AAAA-MM), guardadas quando ele mudou com o mês fechado. */
+export interface DreClosedLayout { afterMonth: string; throughMonth: string; lines: readonly DreLineDraft[] }
 
 /** Soma do razão por (categoria, mês), na base e no período pedidos, só do que a pessoa enxerga. */
 export interface DreAggregateRow { categoryId: string; month: string; amountCents: number; /** O grupo que valia no mês (R-DIN-05); sem ele, o atual da categoria. */ dreGroup?: DreGroup }

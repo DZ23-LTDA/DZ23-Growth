@@ -159,6 +159,10 @@ function ChangePanel({ action, state, onClose }: { action: PeriodAction | null; 
         {summary && reopening ? (
           <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">Com o mês reaberto, os números dele podem mudar. Se você já entregou os números deste período ao contador, avise que eles podem ficar diferentes.</p>
         ) : null}
+        {/* R-DIN-05: a faixa guardada na troca (grupo da categoria e modelo de DRE) continua valendo depois de reabrir; só uma troca nova, com o mês aberto, a substitui. */}
+        {summary && reopening ? (
+          <p className="text-sm text-muted-foreground">O grupo de categoria ou o modelo de DRE que você trocou com o mês fechado não muda nele sozinho ao reabrir. Para o mês usar a escolha nova, com ele aberto, escolha outro, salve e volte ao que você quer.</p>
+        ) : null}
         <Field label={reopening ? "Motivo (fica no histórico)" : "Observação (opcional)"}>
           <Input value={reason} maxLength={500} required={reopening} onChange={(e) => setReason(e.target.value)} aria-describedby={error ? "fechamento-erro" : undefined} />
         </Field>

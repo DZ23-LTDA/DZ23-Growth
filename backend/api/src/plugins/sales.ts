@@ -22,12 +22,15 @@ import {
   quoteStatusRouteSchema,
   updateSalesDocumentRouteSchema,
 } from '../routes/sales/sales.schemas.js';
+import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
+import type { SalePricePort } from '../sales/sale-price.port.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort } from '../sales/sales.ports.js';
 import type { SalesLookups, SalesStore } from '../sales/sales.service.js';
 
@@ -44,6 +47,8 @@ export type SalesPluginDependencies = {
   lookups?: SalesLookups;
   /** Sem ela: a trilha da app (`app.auditTrail`). Sem nenhuma, toda escrita responde 503 (falha fechada). */
   audit?: AuditSink;
+  /** R27: a conta do preço com os impostos. Sem ela: a do Postgres; com `store` informado (app de teste), nenhuma. */
+  price?: SalePricePort<unknown>;
   /** Hoje (AAAA-MM-DD, Brasília). */
   today?: () => string;
 };
@@ -67,12 +72,16 @@ export type SalesPluginDependencies = {
  */
 export async function registerSalesRoutes(app: FastifyInstance, dependencies: SalesPluginDependencies): Promise<void> {
   if (!dependencies?.receivables || !dependencies.commissions) throw new Error('SALES_PORTS_REQUIRED');
+  const clock = { now: () => new Date() };
+  const price = dependencies.price
+    ?? (dependencies.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
   const service = new SalesService<unknown>({
     store: dependencies.store ?? (postgresSalesStore(app.database) as SalesStore<unknown>),
     lookups: dependencies.lookups ?? postgresSalesLookups(app.database),
     receivables: dependencies.receivables,
     commissions: dependencies.commissions,
     inventory: dependencies.inventory ?? new NoopInventoryPort(),
+    ...(price ? { price } : {}),
     ...(dependencies.today ? { today: dependencies.today } : {}),
   });
   const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app) };

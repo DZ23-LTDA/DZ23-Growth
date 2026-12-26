@@ -175,6 +175,8 @@ export interface NoCashReversalInput {
   reason: string;
   /** O dia do fato que desfaz a baixa (cancelamento homologado). Padrão: hoje. */
   happenedOn?: string;
+  /** O abatimento cai junto com a nota de venda cancelada: sai no mesmo mês dela e do título (`cancellationDate`). */
+  withCancelledSale?: true;
   event: (facts: NoCashReversalFacts) => AccountingEventPayload;
 }
 
@@ -760,7 +762,7 @@ export class FinanceLedgerService<Tx = unknown> {
         interestCents, discountCents, totalCents, ...lateAudit(posting) } });
     await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: settlementId, documentId: aggregate.document.id,
       direction: aggregate.document.direction, amountCents: totalCents || principalCents, ownerId: installment.ownerId });
-    await this.keepOneLateFact(tx, actor, scope, posting, aggregate.document, settlementId, totalCents || principalCents);
+    if ((totalCents || principalCents) === principalCents) await this.keepOneLateFact(tx, actor, scope, posting, aggregate.document, settlementId);
     await this.emit(tx, actor, scope, 'finance.settlement.create', {
       type: 'finance.settlement.created', occurredOn: posting.date, competence: competenceOf(posting.date),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: settlementId, eventId: settlementId }, direction: aggregate.document.direction,
@@ -859,13 +861,11 @@ export class FinanceLedgerService<Tx = unknown> {
       plans.push({ aggregate, targets });
     }
 
-    const closed = await this.deps.ledger.closedThrough(tx, scope);
     let cancelled = 0;
     for (const { aggregate, targets } of plans) {
       const competence = aggregate.document.competenceDate;
       const posting: PostingDate = input.happenedOn !== undefined ? await this.reversalPosting(tx, scope, competence, input.happenedOn)
-        : { date: cancellationDate({ originalDate: competence, today: await this.today(tx, scope), closedThrough: closed,
-          ...(this.deps.cancellationDateRule ? { rule: this.deps.cancellationDateRule } : {}) }), factDate: null };
+        : await this.cancellationPosting(tx, scope, competence);
       const cancelledOn = posting.date;
       let cancelledBefore = aggregate.installments.filter((row) => row.status === 'cancelada').reduce((sum, row) => sum + row.amountCents, 0);
       for (const row of targets) {
@@ -1162,7 +1162,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (done) return this.noCashView(tx, scope, done, true);
 
     const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, `fin-nocash-reversal:${original.id}`]);
-    const posting = await this.reversalPosting(tx, scope, original.paidOn, input.happenedOn);
+    const posting = input.withCancelledSale ? await this.cancellationPosting(tx, scope, original.paidOn) : await this.reversalPosting(tx, scope, original.paidOn, input.happenedOn);
     const reversedOn = posting.date;
     const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: reversedOn, bankAccountId: null,
       principalCents: original.principalCents, fineCents: 0, interestCents: 0, discountCents: 0, totalCents: original.totalCents, method: original.method,
@@ -1187,7 +1187,7 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.recordLateFact(tx, actor, scope, posting, { subjectKind: 'baixa', subjectId: reversalId, documentId: aggregate.document.id, direction: aggregate.document.direction,
       amountCents: original.principalCents, ownerId: installment.ownerId });
     await this.accountingEvents.record(tx, input.event({ original, reversal: row, document: aggregate.document, entries,
-      occurredOn: input.happenedOn !== undefined ? reversedOn : await this.today(tx, scope) }));
+      occurredOn: input.happenedOn !== undefined || input.withCancelledSale ? reversedOn : await this.today(tx, scope) }));
     return this.noCashView(tx, scope, (await this.deps.ledger.findSettlement(tx, scope, reversalId))!, true, false);
   }
 
@@ -1327,6 +1327,12 @@ export class FinanceLedgerService<Tx = unknown> {
       ...(happenedOn === undefined ? {} : { happenedOn: requireDate(happenedOn, 'Data do fato') }), ...(this.deps.reversalDateRule ? { rule: this.deps.reversalDateRule } : {}) });
   }
 
+  /** O dia em que sai o que nunca foi pago: parcela cancelada e abatimento de nota de venda cancelada (R-DIN-06 e 07, `cancellationDate`). */
+  private async cancellationPosting(tx: Tx, scope: FinanceScope, originalDate: string): Promise<PostingDate> {
+    return { date: cancellationDate({ originalDate, today: await this.today(tx, scope), closedThrough: await this.deps.ledger.closedThrough(tx, scope),
+      ...(this.deps.cancellationDateRule ? { rule: this.deps.cancellationDateRule } : {}) }), factDate: null };
+  }
+
   /** Roda `work` num ponto de salvamento: a recusa desfaz só o que foi feito nele. */
   attempt<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T> {
     return this.deps.savepoint(tx, work);
@@ -1352,16 +1358,26 @@ export class FinanceLedgerService<Tx = unknown> {
       before: { status: 'aberta' }, after: { status: 'resolvida', kind: ref.kind ?? 'fato_atrasado', note } });
   }
 
+  /** A linha do extrato que volta a ficar sem tratamento: a pendência dela, se houve, volta para a lista. */
+  async reopenStatementLine(tx: Tx, actor: FinanceActor, scope: FinanceScope, lineId: string, note: string): Promise<void> {
+    if (!await this.deps.ledger.reopenStatementLine(tx, scope, lineId)) return;
+    await this.audit(tx, actor, scope, { action: 'finance.late_fact.reopen', resource: 'fin_late_facts', recordId: lineId, summary: 'Pendência do financeiro voltou para a lista',
+      before: { status: 'resolvida' }, after: { status: 'aberta', note } });
+  }
+
   /** A data pedida de um fato que entrou em outro dia (para a repetição reconhecer o mesmo pedido). */
   private async lateFactDate(tx: Tx, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<string | null> {
     return (await this.deps.ledger.findLateFact(tx, scope, { subjectKind, subjectId }))?.factDate ?? null;
   }
 
-  /** Título e baixa do mesmo dinheiro, trazidos juntos por quem gravou os dois (linha do extrato, tarifa): a pendência é uma só, a do título. */
-  private async keepOneLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate, document: DocumentAggregate['document'], settlementId: string, amountCents: number): Promise<void> {
+  /**
+   * Título e baixa do mesmo dinheiro, trazidos juntos por quem gravou os dois (linha do extrato, tarifa): a pendência é uma só, a do título, também com
+   * o pagamento em partes (cada parte está dentro do valor do título). Baixa com juros, multa ou desconto tem valor próprio e fica à parte.
+   */
+  private async keepOneLateFact(tx: Tx, actor: FinanceActor, scope: FinanceScope, posting: PostingDate, document: DocumentAggregate['document'], settlementId: string): Promise<void> {
     if (posting.factDate === null || document.createdBy !== actor.actorId) return;
     const title = await this.deps.ledger.findLateFact(tx, scope, { subjectKind: 'titulo', subjectId: document.id });
-    if (title?.status !== 'aberta' || title.factDate !== posting.factDate || title.amountCents !== amountCents) return;
+    if (title?.status !== 'aberta' || title.factDate !== posting.factDate) return;
     await this.resolvePending(tx, actor, scope, { subjectKind: 'baixa', subjectId: settlementId }, SAME_FACT_NOTE);
   }
 

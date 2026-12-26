@@ -51,6 +51,7 @@ describe("Cobranças — lista (F3-I4)", () => {
     expect(within(row).getByText("Ativa")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Ativas/u })).toHaveAttribute("aria-selected", "true");
     expect(document.title).toBe("Cobranças — DZ23");
+    expect(screen.getByText("As cobranças aparecem com a situação de hoje, também as de meses já fechados.")).toBeInTheDocument();
   });
 
   it("FIX-TELAS3: cobrança paga na lista mostra a tarifa e o líquido quando o servidor informa", async () => {

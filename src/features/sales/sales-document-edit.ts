@@ -11,6 +11,7 @@
 import type { ChangedRow } from "@/components/ds/ChangedMeanwhile";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 
+import { agreedCentsOf, rescaleInstallments } from "../../../backend/shared/src/price-installments";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 import type { SalesDocumentPatch } from "./api";
 import {
@@ -44,10 +45,15 @@ function sameInstallments(a: SalesDocument["installments"], b: SalesDocument["in
   });
 }
 
+/** R27: as parcelas gravadas trazem o imposto por fora; o formulário trabalha com o preço combinado e o servidor soma o imposto de novo. */
+function agreedInstallments(doc: SalesDocument): SalesDocument["installments"] {
+  return rescaleInstallments(agreedCentsOf(doc.totals), [...doc.installments].sort((a, b) => a.number - b.number));
+}
+
 /** Documento gravado → valores do formulário (o tipo fica travado na edição). */
 export function formFromDocument(doc: SalesDocument, partyName: string): SalesFormValues {
   const base = emptySalesForm(doc.kind === "orcamento" ? "orcamento" : "venda", { today: doc.issueDate });
-  const installments = [...doc.installments].sort((a, b) => a.number - b.number);
+  const installments = agreedInstallments(doc);
   const first = installments[0];
   const values: SalesFormValues = {
     ...base,
@@ -89,7 +95,7 @@ export function formFromDocument(doc: SalesDocument, partyName: string): SalesFo
   };
   if (installments.length > 1) {
     // As parcelas gravadas são as automáticas? Então seguem automáticas (mudam com o total). Senão, à mão.
-    const automatic = automaticInstallments(values, doc.totals.totalCents);
+    const automatic = automaticInstallments(values, agreedCentsOf(doc.totals));
     if (!sameInstallments(automatic, installments)) {
       values.customInstallments = true;
       values.installments = installmentLinesFrom(installments);
@@ -152,12 +158,12 @@ export function salesDifferences(current: SalesDocument, currentPartyName: strin
   const day = (value: string | null | undefined) => (value ? dateBr(value) : "em branco");
   const text = (value: string | null | undefined) => value?.trim() || "em branco";
   if ("partyId" in patch && patch.partyId !== current.partyId) rows.push({ label: "Cliente", now: currentPartyName, typed: values.partyName });
-  add("items", "Total", brl(current.totals.totalCents), brl(totals.totals.totalCents));
+  add("items", current.totals.taxesOnTopCents ? "Total sem os impostos por fora" : "Total", brl(agreedCentsOf(current.totals)), brl(totals.totals.totalCents));
   add("items", "Itens", items(current.items), items((patch.items ?? []).map((item) => ({ ...item, description: item.description ?? "item", unitPriceCents: item.unitPriceCents ?? 0 }))));
   add("discount", "Desconto", brl(current.totals.discountCents), brl(totals.totals.discountCents));
   add("freightCents", "Frete", brl(current.freightCents), brl(patch.freightCents ?? 0));
   add("otherCostsCents", "Outros custos", brl(current.otherCostsCents), brl(patch.otherCostsCents ?? 0));
-  add("installments", "Parcelas", installments([...current.installments].sort((a, b) => a.number - b.number)), installments(patch.installments ?? []));
+  add("installments", "Parcelas", installments(agreedInstallments(current)), installments(patch.installments ?? []));
   add("issueDate", "Data", day(current.issueDate), day(patch.issueDate));
   add("validUntil", "Validade", day(current.validUntil), day(patch.validUntil));
   add("notes", "Observações", text(current.notes), text(patch.notes));

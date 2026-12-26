@@ -6,6 +6,7 @@ export * from './origin.types.js';
 export * from './origin-mapping.js';
 export * from './origin-sources.js';
 export * from './sale-origin.reader.js';
+export * from './sale-price.js';
 export * from './contract-origin.reader.js';
 export * from './pos-origin.reader.js';
 export * from './origin-composer.js';

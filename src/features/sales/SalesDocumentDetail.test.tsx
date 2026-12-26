@@ -96,6 +96,34 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     expect(alert).toHaveTextContent("Peça aprovação a quem aprova descontos (até 10 % você pode dar sozinho).");
   });
 
+  it("R27: imposto por fora: mostra preço, impostos e total antes de confirmar, e só repete com o total que a pessoa viu", async () => {
+    let calls = 0;
+    server.overrides.set("POST /api/sales/documents/doc-orc-1/convert", () => {
+      calls += 1;
+      if (calls > 1) return { data: makeSale() };
+      throw apiError(409, "SALES_TOTAL_CHANGED", "Confira o total com o cliente antes de confirmar.", { agreedCents: 100_000, taxesOnTopCents: 8_610, totalCents: 108_610 });
+    });
+    const user = userEvent.setup();
+    const { props } = renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
+    const alert = await within(panel).findByRole("alert");
+    expect(alert).toHaveTextContent("Preço combinadoR$ 1.000,00Impostos por foraR$ 86,10Total a cobrarR$ 1.086,10");
+    await user.click(within(alert).getByRole("button", { name: "Confirmar por R$ 1.086,10" }));
+    await waitFor(() => expect(props.onOpenDocument).toHaveBeenCalled());
+    const [first, second] = callsTo(server, "POST", /\/convert$/u);
+    expect(first?.body).not.toHaveProperty("expectedTotalCents");
+    expect(second?.body).toMatchObject({ expectedTotalCents: 108_610, idempotencyKey: (first?.body as { idempotencyKey: string }).idempotencyKey });
+  });
+
+  it("R27: o detalhe separa os impostos por fora do preço", async () => {
+    server = newServer({ docs: [makeDoc({ id: "orc-imposto", number: 21, totals: { itemsCents: 100_000, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: 8_610, totalCents: 108_610 } })] });
+    routeApi(mockedApi, salesRoutes(server));
+    renderDetail("orc-imposto");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 21" });
+    expect(within(panel).getByText("Impostos por fora").nextElementSibling).toHaveTextContent("R$ 86,10");
+  });
+
   it("desconto já aprovado aparece no detalhe", async () => {
     renderDetail("orc-desconto");
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 15" });

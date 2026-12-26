@@ -106,6 +106,7 @@ export interface CreateTitleInput {
 
 type WriteOptions = { auto: boolean; ruleId: string | null; confidence: number };
 const LINE_TREATED_NOTE = 'A linha do extrato já foi tratada na conciliação.';
+const LINE_UNDONE_NOTE = 'A conciliação da linha do extrato foi desfeita.';
 const MANUAL: WriteOptions = { auto: false, ruleId: null, confidence: 100 };
 
 const ID_INFO = { reconciliation: 'dz23:fin-reconciliation:v1', pair: 'dz23:fin-reconciliation-pair:v1', rule: 'dz23:fin-reconciliation-rule:v1' } as const;
@@ -301,6 +302,12 @@ export class ReconciliationService<Tx = unknown> {
           }
         }
         for (const row of active) await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
+        // R27 DIN-1: a linha de mês fechado que tinha pendência volta para a lista de conferência; com o mês reaberto, é uma linha comum.
+        const closed = await this.deps.ledgerRepository.closedThrough(inner, scope);
+        for (const line of lines) {
+          if (closed === null || line.postedOn > closed || !active.some((row) => row.bankTransactionId === line.id)) continue;
+          await this.deps.ledger.reopenStatementLine(inner, ledgerActor, scope, line.id, LINE_UNDONE_NOTE);
+        }
         // F3-AE: desfazer é um evento novo ligado à conciliação confirmada (nunca a edita). Conciliação de
         // antes da 001770 ganha o evento confirmado que faltou (autor 'migration') antes do desfazer.
         for (const row of active) {

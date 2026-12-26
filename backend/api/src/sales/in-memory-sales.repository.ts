@@ -242,7 +242,7 @@ function materialize(prepared: PreparedSalesDocument, id: string, createdAt: str
   return {
     ...rest,
     id,
-    items: prepared.items.map((item, index) => ({ ...item, id: keepLineIds?.[index] ?? randomUUID() })),
+    items: prepared.items.map((item, index) => ({ ...item, id: item.id ?? keepLineIds?.[index] ?? randomUUID() })),
     createdAt,
     updatedAt,
     version: versionAt(updatedAt),

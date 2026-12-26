@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, formatBRL, multiplyQuantity } from '../../../shared/src/money.js';
+import { agreedCentsOf, installmentsWithTaxes, rescaleInstallments } from '../../../shared/src/price-installments.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
@@ -23,11 +24,12 @@ import { DocumentSequenceError, DocumentSequenceService } from '../sequences/doc
 import { idempotentSalesId } from './idempotent-sales-id.js';
 import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
-import { isUuid } from './sales-prepare.js';
+import { isUuid, mergeSalesPatch, prepareSalesDocument, shownPriceTaxMode } from './sales-prepare.js';
 import { DrizzleSalesRepository } from './sales.repository.js';
 import { postgresSaleFiscalView } from './sales-fiscal-view.js';
 import { addDays, canonicalQuantity, computeTotals, defaultInstallments } from './sales-totals.js';
 
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type {
   SalesDiscount,
   SalesDocument,
@@ -45,6 +47,8 @@ import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
 import type { InMemorySalesTransaction } from './in-memory-sales.repository.js';
+import type { SaleFiscalBlock, SalePrice, SalePricePort } from './sale-price.port.js';
+import type { PreparedSalesDocument } from './sales-prepare.js';
 import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleFiscalDocumentSummary, SaleFiscalView, SaleReceivableStatus } from './sales.ports.js';
 import type {
   SalesDocumentDraft,
@@ -100,7 +104,11 @@ export type SalesApiErrorCode =
   | 'SALE_OWNER_CHANGE_FORBIDDEN'
   | 'SALE_OWNER_CHANGE_NOT_ALLOWED'
   // F4-H1: venda com nota fiscal viva.
-  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT';
+  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT'
+  // R27-B6: total com imposto por fora a conferir, nota que não vai sair e preço sem imposto sem como calcular.
+  | 'SALES_TOTAL_CHANGED'
+  | 'SALES_FISCAL_NOT_READY'
+  | 'SALES_TAX_UNKNOWN';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -142,7 +150,7 @@ function invalidTransition(): SalesApiError {
 export function translateSalesError(error: unknown): unknown {
   if (error instanceof SalesError) {
     if (error.code === 'SALES_TRANSITION_INVALID') return invalidTransition();
-    return new SalesApiError(SALES_ERROR_STATUS[error.code] ?? 422, error.code, error.message);
+    return new SalesApiError(SALES_ERROR_STATUS[error.code] ?? 422, error.code, error.message, error.details);
   }
   if (error instanceof DocumentSequenceError) {
     return new SalesApiError(error.code === 'SEQUENCE_CANNOT_GO_BACK' ? 409 : 422, error.code, error.message);
@@ -336,6 +344,10 @@ export interface SalesDocumentCommand {
   contractId?: string;
   /** Confirmar acima do limite de crédito (exige `sales.approve`; auditado). */
   overrideCreditLimit?: boolean;
+  /** R27: o total que a pessoa conferiu. Com imposto por fora, a venda só confirma com ele igual ao calculado. */
+  expectedTotalCents?: number;
+  /** R27: ciente de que a nota não vai sair (o `readinessHash` da recusa; auditado). */
+  acknowledgeFiscalBlock?: { readinessHash: string };
 }
 
 type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId' | 'costCenterId'
@@ -360,7 +372,7 @@ export type SalesConvertCommand = SalesDocumentVersion & {
   issueDate?: string;
   installments?: SalesInstallment[];
   overrideCreditLimit?: boolean;
-};
+} & Pick<SalesDocumentCommand, 'expectedTotalCents' | 'acknowledgeFiscalBlock'>;
 
 export type SalesInvoiceCommand = Omit<SalesConvertCommand, 'to'>;
 
@@ -398,6 +410,8 @@ export type SalesServiceOptions<Tx> = {
   receivables: ReceivablesPort<Tx>;
   commissions: CommissionsPort<Tx>;
   inventory: InventoryPort<Tx>;
+  /** R27: a conta única do preço. Sem ela, o total é o combinado (nenhum imposto por fora). */
+  price?: SalePricePort<Tx>;
   /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
 };
@@ -416,6 +430,10 @@ type Prepared = {
   draft: Omit<SalesDocumentDraft, 'number'>;
   party: Party;
   totalCents: number;
+  /** R27: a conta do preço, a gravar com a venda. */
+  price?: SalePrice;
+  /** R27: a pessoa confirmou ciente deste bloqueio da nota. */
+  acknowledged?: SaleFiscalBlock;
 };
 
 /** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`); só o serviço lê o conteúdo. */
@@ -522,7 +540,7 @@ export class SalesService<Tx = unknown> {
     try {
       const settings = await this.store.repository.getSettings(scope);
       // F2-FIX16 (I-1): na criação pela tela/API a alçada mede o preço digitado contra o de referência.
-      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual', referencePricing: true });
+      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual', referencePricing: true, confirmTotal: true });
       return await this.store.transaction(scope, async (tx) => {
         if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
         return this.insertOpen(tx, context, input.kind, prepared);
@@ -962,7 +980,7 @@ export class SalesService<Tx = unknown> {
       const command = commandFromDocument(source);
       delete command.issueDate;
       delete command.validUntil;
-      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual' });
+      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual', copiedInstallments: true });
       return await this.store.transaction(scope, async (tx) => {
         const created = await this.insertOpen(tx, context, kind, prepared, false);
         await context.audit({
@@ -1023,6 +1041,7 @@ export class SalesService<Tx = unknown> {
     const credit = await this.checkCredit(tx, context, prepared.party, prepared.totalCents, overrideCreditLimit);
     const number = await this.store.nextNumber(tx, scope, 'venda');
     const sale = await this.store.repository.create(tx, scope, { ...prepared.draft, kind: 'venda', number, status: 'confirmada' }, actorId);
+    if (prepared.price?.prepared !== undefined) await this.options.price!.record(tx, scope, sale, prepared.price, actorId);
     await this.receivables.createForSale(tx, { sale, party: { id: prepared.party.id, name: prepared.party.name }, effectKey: `sale:${sale.id}:receivables` });
     await this.commissions.onSaleConfirmed(tx, sale);
     await this.inventory.onSaleConfirmed(tx, sale);
@@ -1034,6 +1053,16 @@ export class SalesService<Tx = unknown> {
         recordId: sale.id,
         summary: `Venda nº ${sale.number} liberada acima do limite de crédito de ${prepared.party.name}`,
         after: { ...credit.details, totalCents: sale.totals.totalCents },
+        scope,
+      }, this.store.auditTransaction(tx));
+    }
+    if (prepared.acknowledged) {
+      await context.audit({
+        action: 'sales.fiscal_block.acknowledge',
+        resource: 'sales_documents',
+        recordId: sale.id,
+        summary: `Venda nº ${sale.number} confirmada com ciência de que a nota não vai sair pelo DZ23`,
+        after: { ...prepared.acknowledged },
         scope,
       }, this.store.auditTransaction(tx));
     }
@@ -1081,7 +1110,13 @@ export class SalesService<Tx = unknown> {
     kind: SalesDocumentKind,
     command: SalesDocumentCommand,
     settings: SalesSettings,
-    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean },
+    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean;
+      /** R27: modo do preço da origem (vale o combinado com o cliente, não a configuração de hoje) e o total dela. */
+      priceTaxMode?: PriceTaxMode; previousTotalCents?: number;
+      /** R27: quem pede é uma pessoa: com imposto por fora (ou total diferente da origem) ela confere o total antes. */
+      confirmTotal?: boolean;
+      /** R27: as parcelas vieram de outro documento: acompanham o total novo. */
+      copiedInstallments?: boolean },
     /** A transação aberta de quem chama (o fuso é lido nela). */
     tx?: Tx,
   ): Promise<Prepared> {
@@ -1094,7 +1129,8 @@ export class SalesService<Tx = unknown> {
 
     const issueDate = command.issueDate ?? await this.todayOf(scope, tx);
     const priceList = await this.priceListFor(scope, command.priceListId, party);
-    const { items, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
+    const { items: priced, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
+    const items = priced.map((item) => ({ id: randomUUID(), ...item }));
     const computed = computeTotals({
       items, ...(command.discount ? { discount: command.discount } : {}),
       freightCents: command.freightCents ?? 0, otherCostsCents: command.otherCostsCents ?? 0,
@@ -1104,14 +1140,8 @@ export class SalesService<Tx = unknown> {
     const approvedDiscountBy = this.discountApproval(context, computed, settings, extra.inheritedApproval,
       extra.referencePricing ? { items, referenceUnitCents } : undefined) ?? extra.inheritedApproval;
 
-    let installments = command.installments;
-    if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
-      installments = defaultInstallments(computed.totals.totalCents, settings.defaultInstallments,
-        addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
-    }
     const validUntil = kind === 'orcamento' ? command.validUntil ?? addDays(issueDate, settings.defaultValidityDays) : command.validUntil;
-
-    const draft = withoutUndefined({
+    const agreed = withoutUndefined({
       id: extra.id,
       kind,
       partyId: party.id,
@@ -1127,7 +1157,6 @@ export class SalesService<Tx = unknown> {
       discount: command.discount,
       freightCents: command.freightCents,
       otherCostsCents: command.otherCostsCents,
-      installments,
       notes: command.notes,
       internalNotes: command.internalNotes,
       fiscalNotes: command.fiscalNotes,
@@ -1140,8 +1169,53 @@ export class SalesService<Tx = unknown> {
       contractId: command.contractId,
       ownerId,
       approvedDiscountBy,
+      priceTaxMode: shownPriceTaxMode(extra.priceTaxMode ?? settings.priceTaxMode),
     }) as Omit<SalesDocumentDraft, 'number'>;
-    return { draft, party, totalCents: computed.totals.totalCents };
+    const price = await this.priceOf(scope, agreed.priceTaxMode, () => prepareSalesDocument({ ...agreed, number: 1 }));
+    const taxesOnTopCents = price?.taxesOnTopCents ?? 0;
+    const totalCents = computed.totals.totalCents + taxesOnTopCents;
+    if (extra.confirmTotal) assertTotalSeen({ kind, items: items.length, agreedCents: computed.totals.totalCents, totalCents, price }, command.expectedTotalCents, extra.previousTotalCents);
+    const block = kind === 'venda' ? price?.block ?? null : null;
+    if (block && command.acknowledgeFiscalBlock?.readinessHash !== block.readinessHash) throw fiscalNotReady(block, amounts(computed.totals.totalCents, totalCents, price));
+
+    let installments = command.installments;
+    if (installments !== undefined) {
+      installments = extra.copiedInstallments ? rescaleInstallments(totalCents, installments) : installmentsWithTaxes(computed.totals.totalCents, totalCents, installments);
+    }
+    if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
+      installments = defaultInstallments(totalCents, settings.defaultInstallments,
+        addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
+    }
+    const draft: Omit<SalesDocumentDraft, 'number'> = { ...agreed, taxesOnTopCents, ...(installments !== undefined ? { installments } : {}) };
+    return { draft, party, totalCents, ...(price ? { price } : {}), ...(block ? { acknowledged: block } : {}) };
+  }
+
+  /** R27: na alteração, as parcelas acompanham o imposto: as que somam o combinado e as gravadas quando só o imposto mudou. */
+  private patchInstallments(patch: Record<string, unknown>, current: SalesDocument, agreedCents: number, taxesOnTopCents: number): void {
+    const sent = patch.installments as SalesInstallment[] | undefined;
+    const totalCents = agreedCents + taxesOnTopCents;
+    const next = sent === undefined && agreedCents === agreedCentsOf(current.totals)
+      ? rescaleInstallments(totalCents, current.installments)
+      : installmentsWithTaxes(agreedCents, totalCents, sent ?? current.installments);
+    if (sent !== undefined || JSON.stringify(next) !== JSON.stringify(current.installments)) patch.installments = next;
+  }
+
+  /**
+   * R27-B6: o preço pela conta única, com o documento montado como vai ser gravado. Preço sem imposto que não dá para calcular não tem
+   * total certo: recusa (nunca cobra um valor e emite outro).
+   */
+  private async priceOf(scope: SalesScope, mode: PriceTaxMode | undefined, build: () => PreparedSalesDocument): Promise<SalePrice | undefined> {
+    if (!this.options.price) {
+      if (mode === 'sem') throw taxUnknown([]);
+      return undefined;
+    }
+    const { legacySource: _legacy, ...doc } = build();
+    const at = new Date(0).toISOString();
+    const price = await this.options.price.price(scope, {
+      ...doc, id: doc.id!, items: doc.items.map((item) => ({ ...item, id: item.id ?? randomUUID() })), createdAt: at, updatedAt: at, version: at,
+    }, mode ?? 'inclui');
+    if (price.taxesOnTopCents === null && mode === 'sem') throw taxUnknown(price.block?.reasons ?? []);
+    return price;
   }
 
   /**
@@ -1164,7 +1238,7 @@ export class SalesService<Tx = unknown> {
     context: SalesContext,
     source: SalesDocument,
     kind: 'venda' | 'pedido',
-    input: { issueDate?: string; installments?: SalesInstallment[] },
+    input: Pick<SalesConvertCommand, 'issueDate' | 'installments' | 'expectedTotalCents' | 'acknowledgeFiscalBlock'>,
     settings: SalesSettings,
     targetId: string,
   ): Promise<Prepared> {
@@ -1174,10 +1248,16 @@ export class SalesService<Tx = unknown> {
     else command.issueDate = input.issueDate;
     delete command.validUntil;
     if (input.installments !== undefined) command.installments = input.installments;
+    if (input.expectedTotalCents !== undefined) command.expectedTotalCents = input.expectedTotalCents;
+    if (input.acknowledgeFiscalBlock !== undefined) command.acknowledgeFiscalBlock = input.acknowledgeFiscalBlock;
     return this.prepareNew(context, kind, command, settings, {
       id: targetId,
       origin: source.origin,
       sourceDocumentId: source.id,
+      priceTaxMode: source.priceTaxMode ?? 'inclui',
+      previousTotalCents: source.totals.totalCents,
+      confirmTotal: true,
+      copiedInstallments: input.installments === undefined,
       ...(source.approvedDiscountBy ? { inheritedApproval: source.approvedDiscountBy } : {}),
     });
   }
@@ -1222,6 +1302,15 @@ export class SalesService<Tx = unknown> {
       });
       const approval = this.discountApproval(context, computed, settings, undefined, priced);
       patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
+    }
+    if (PRICED_FIELDS.some((field) => command[field] !== undefined)) {
+      const agreed = mergeSalesPatch(current, { ...withoutUndefined(patch), taxesOnTopCents: 0, installments: [] });
+      const price = await this.priceOf(scope, current.priceTaxMode, () => agreed);
+      const taxesOnTopCents = price?.taxesOnTopCents ?? 0;
+      if (taxesOnTopCents !== (current.totals.taxesOnTopCents ?? 0)) patch.taxesOnTopCents = taxesOnTopCents;
+      this.patchInstallments(patch, current, agreed.totals.totalCents, taxesOnTopCents);
+    } else if (command.installments !== undefined) {
+      this.patchInstallments(patch, current, agreedCentsOf(current.totals), current.totals.taxesOnTopCents ?? 0);
     }
     return withoutUndefined(patch) as SalesDocumentPatch;
   }
@@ -1489,6 +1578,7 @@ function sameCreateRequest(doc: SalesDocument, input: SalesDocumentCommand & { k
     && (input.discount && input.discount.value > 0
       ? doc.discount.type === input.discount.type && doc.discount.value === input.discount.value
       : doc.discount.value === 0)
+    && (input.expectedTotalCents === undefined || doc.kind !== 'venda' || input.expectedTotalCents === doc.totals.totalCents)
     && (input.freightCents ?? 0) === doc.freightCents
     && (input.otherCostsCents ?? 0) === doc.otherCostsCents
     && sameRestOfBody(doc, input, items);
@@ -1522,7 +1612,8 @@ function storedReference(value: string | undefined): string | undefined {
  * orçamento, parcelas padrão da venda, descrição tirada do catálogo) só é comparado quando veio.
  */
 function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind: SalesDocumentKind }, items: SalesDocumentCommand['items']): boolean {
-  const sentInstallments = input.installments ?? [];
+  // R27: gravadas com o imposto por fora na proporção.
+  const sentInstallments = installmentsWithTaxes(agreedCentsOf(doc.totals), doc.totals.totalCents, input.installments ?? []);
   const installmentsDefaulted = input.kind === 'venda' && sentInstallments.length === 0;
   return (input.validUntil === undefined ? input.kind === 'orcamento' || doc.validUntil === undefined : doc.validUntil === input.validUntil)
     && doc.deliveryDate === input.deliveryDate
@@ -1547,6 +1638,44 @@ function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind
 
 /** FIX-REV-E: campos que mudam o valor combinado: só com a versão lida. */
 const VERSIONED_FIELDS = new Set<string>(['items', 'discount', 'freightCents', 'otherCostsCents', 'installments']);
+
+/** R27: campos que mudam o imposto: a alteração refaz a conta. */
+const PRICED_FIELDS = ['partyId', 'issueDate', 'priceListId', 'items', 'discount', 'freightCents', 'otherCostsCents', 'fiscalOperationRuleId'] as const;
+
+/** Combinado, o que soma por cima e total, para a pessoa conferir. */
+function amounts(agreedCents: number, totalCents: number, price: SalePrice | undefined): Record<string, unknown> {
+  return { agreedCents, taxesOnTopCents: totalCents - agreedCents, ...(price?.taxes ? { taxes: price.taxes } : {}), totalCents };
+}
+
+/**
+ * R27: quem confirma precisa ter visto o total. Pede a conferência quando o total sobe com imposto por fora ou mudou desde o documento de
+ * origem; os poucos centavos a menos da NFS-e com imposto dentro (até 3 por item) não pedem.
+ */
+function assertTotalSeen(
+  sale: { kind: SalesDocumentKind; items: number; agreedCents: number; totalCents: number; price: SalePrice | undefined }, expectedTotalCents: number | undefined, previousTotalCents: number | undefined,
+): void {
+  const { agreedCents, totalCents, price } = sale;
+  if (expectedTotalCents === totalCents || (sale.kind !== 'venda' && previousTotalCents === undefined)) return;
+  const known = previousTotalCents ?? agreedCents;
+  if (expectedTotalCents === undefined && totalCents <= known && known - totalCents <= 3 * sale.items) return;
+  const taxes = totalCents - agreedCents;
+  const sum = taxes > 0 ? `${formatBRL(agreedCents)} do preço + ${formatBRL(taxes)} de impostos por fora = ${formatBRL(totalCents)}` : `o total é ${formatBRL(totalCents)}`;
+  const before = previousTotalCents !== undefined && previousTotalCents !== totalCents ? ` (no documento de origem era ${formatBRL(previousTotalCents)})` : '';
+  throw new SalesApiError(409, 'SALES_TOTAL_CHANGED', `Confira o total com o cliente antes de confirmar: ${sum}${before}. Nada foi gravado: se estiver certo, confirme de novo.`, {
+    ...amounts(agreedCents, totalCents, price), ...(previousTotalCents !== undefined ? { previousTotalCents } : {}), ...(sale.kind === 'venda' && price?.block ? price.block : {}),
+  });
+}
+
+const reasonsText = (reasons: SaleFiscalBlock['reasons']) => reasons.map((reason) => `Motivo: ${reason.message} O que fazer: ${reason.nextStep}`).join(' ');
+
+function fiscalNotReady(block: SaleFiscalBlock, values: Record<string, unknown>): SalesApiError {
+  return new SalesApiError(409, 'SALES_FISCAL_NOT_READY', `A nota desta venda não vai sair pelo DZ23. ${reasonsText(block.reasons)}`, { ...values, ...block });
+}
+
+function taxUnknown(reasons: SaleFiscalBlock['reasons']): SalesApiError {
+  return new SalesApiError(422, 'SALES_TAX_UNKNOWN',
+    `O preço é sem imposto e ainda não dá para calcular o que soma por fora, então não há total certo para cobrar. ${reasons.length > 0 ? reasonsText(reasons) : 'Refaça a operação pela tela de Vendas.'}`, { reasons });
+}
 
 const STATUS_TEXT: Record<SalesDocumentStatus, string> = {
   rascunho: 'em rascunho', enviado: 'aguardando a aprovação do cliente', aprovado: 'aprovado', recusado: 'recusado', expirado: 'vencido', convertido: 'convertido',
@@ -1660,6 +1789,7 @@ function snapshot(doc: SalesDocument): Record<string, unknown> {
     installments: doc.installments.length,
     itemCount: doc.items.length,
     approvedDiscountBy: doc.approvedDiscountBy,
+    priceTaxMode: doc.priceTaxMode,
     notes: doc.notes,
     internalNotes: doc.internalNotes,
   });

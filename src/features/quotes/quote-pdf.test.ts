@@ -74,6 +74,13 @@ describe("PDF do orçamento (F2-G9)", () => {
     expect(text).toContain("Página 1 de 1");
   });
 
+  it("R27: o PDF separa os impostos por fora do preço", async () => {
+    const text = await extractPdfText(await buildQuotePdf({ ...quote, totals: { ...quote.totals, taxesOnTopCents: 10_629, totalCents: 134_085 } }, company));
+    expect(text).toContain("Impostos por fora");
+    expect(text).toContain("R$ 106,29");
+    expect(text).toContain("R$ 1.340,85");
+  });
+
   it("não escreve desconto, outros custos nem condições quando não há", async () => {
     const bytes = await buildQuotePdf(
       { ...quote, totals: { ...quote.totals, freightCents: 0 }, installments: [], notes: undefined },
@@ -82,6 +89,7 @@ describe("PDF do orçamento (F2-G9)", () => {
     const text = await extractPdfText(bytes);
     expect(text).not.toContain("Frete");
     expect(text).not.toContain("Outros custos");
+    expect(text).not.toContain("Impostos por fora");
     expect(text).not.toContain("parcela");
     expect(text).not.toContain("Observações");
   });

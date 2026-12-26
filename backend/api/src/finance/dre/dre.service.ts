@@ -79,12 +79,13 @@ export class DreService<Tx = unknown> {
     const partial = visibility.costCenterIds !== 'all' || (input.basis === 'caixa' && visibility.bankAccountIds !== 'all');
     return this.read(scope, async (tx) => {
       const layout = await this.layoutForReport(tx, scope, input.layoutId);
+      const closed = await this.backend.repository.closedLayouts(tx, scope, input.layoutId);
       const aggregate = await this.backend.repository.aggregate(tx, scope, {
         basis: input.basis, fromDate, toDate, visibility, ...(input.costCenterIds === undefined ? {} : { costCenterIds: input.costCenterIds }),
       });
       const categories = await this.backend.repository.categories(tx, scope);
       return buildDreReport({
-        basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, rows: aggregate.rows, categories,
+        basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, closed, rows: aggregate.rows, categories,
         ledgerResultCents: aggregate.ledgerResultCents, partial,
       });
     });

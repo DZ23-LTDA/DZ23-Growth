@@ -158,6 +158,7 @@ describe("editor do DRE gerencial", () => {
     calls = serve(api);
     const { onOpenChange } = open();
     const panel = await dialog();
+    expect(within(panel).getByText(/mês já fechado no financeiro continua com o modelo de antes/iu)).toBeInTheDocument();
     await userEvent.click(within(panel).getByRole("button", { name: "Usar como padrão" }));
     await waitFor(() => expect(patches().at(-1)!.body).toEqual({ isDefault: true }));
 

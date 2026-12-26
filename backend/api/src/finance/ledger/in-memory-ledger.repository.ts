@@ -150,6 +150,15 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     return true;
   }
 
+  async reopenStatementLine(_tx: unknown, scope: FinanceScope, lineId: string): Promise<boolean> {
+    const id = lateFactId(scope, { subjectKind: 'linha_extrato', subjectId: lineId });
+    const store = this.store(scope);
+    const index = store.lateFacts.findIndex((row) => row.id === id && row.status === 'resolvida');
+    if (index < 0) return false;
+    store.lateFacts[index] = { ...store.lateFacts[index]!, status: 'aberta', resolvedBy: null, resolvedAt: null, resolutionNote: null };
+    return true;
+  }
+
   private assertOpenPeriod(store: Store, day: string): void {
     if (store.closedThrough !== null && day <= store.closedThrough) throw periodClosedError(store.closedThrough);
   }

@@ -167,6 +167,8 @@ export function ChargesView() {
           </p>
         ) : null}
 
+        <p className="text-xs text-muted-foreground">As cobranças aparecem com a situação de hoje, também as de meses já fechados.</p>
+
         <Tabs value={tab} onValueChange={(next) => setTab(next as TabId)}>
           <TabsList aria-label="Situação das cobranças">
             <TabsTrigger value="ativas">{`Ativas (${byTab.ativas.length})`}</TabsTrigger>

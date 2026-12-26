@@ -104,7 +104,7 @@ describe("PartyDetail — ficha 360° (F2-G1)", () => {
     renderDetail();
     const overdue = await screen.findByRole("group", { name: "Atrasado" });
     await waitFor(() => expect(overdue).toHaveTextContent("R$ 44,00"));
-    expect(within(overdue).getByTitle("Fonte: Contas a receber vencidas deste cadastro")).toBeInTheDocument();
+    expect(within(overdue).getByTitle("Fonte: Contas a receber vencidas hoje deste cadastro")).toBeInTheDocument();
     expect(within(overdue).queryByTitle(/Parcelas vencidas das vendas/u)).not.toBeInTheDocument();
   });
 

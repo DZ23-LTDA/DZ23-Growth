@@ -7,6 +7,7 @@ import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { DEFAULT_DRE_LINES } from '../../finance/dre/default-layout.js';
 import { DreService } from '../../finance/dre/dre.service.js';
+import { grossRevenueCents } from '../../finance/dre/dre-layout.js';
 import { DrizzleDreRepository } from '../../finance/dre/dre.repository.js';
 import { DRE_BASES, MAX_DRE_MONTHS, dreMonths, isResultGroup } from '../../finance/dre/dre.types.js';
 import { FINANCE_METRICS } from '../catalog/metrics/financeiro.metrics.js';
@@ -19,7 +20,7 @@ import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { DreBackend } from '../../finance/dre/dre.service.js';
 import type { DreRepository } from '../../finance/dre/dre.repository.js';
 import type {
-  DreAggregateRow, DreBasis, DreCategoryInfo, DreLineDraft, DreLineKind, DreLineResult, DreReport, DreVisibility,
+  DreAggregateRow, DreBasis, DreCategoryInfo, DreClosedLayout, DreLineDraft, DreLineKind, DreLineResult, DreVisibility,
 } from '../../finance/dre/dre.types.js';
 import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
 
@@ -163,8 +164,7 @@ function readOnlyError(): Error {
   return Object.assign(new Error('REPORT_READ_ONLY: o relatório da biblioteca não grava modelos de DRE.'), { code: 'REPORT_READ_ONLY' });
 }
 
-type LayoutLine = Pick<DreLineDraft, 'key' | 'kind' | 'dreGroups'>;
-type Captured = { aggregate?: { rows: DreAggregateRow[]; ledgerResultCents: number }; categories?: DreCategoryInfo[]; layoutLines?: readonly LayoutLine[] };
+type Captured = { aggregate?: { rows: DreAggregateRow[]; ledgerResultCents: number }; categories?: DreCategoryInfo[]; layoutLines?: readonly DreLineDraft[]; closed?: readonly DreClosedLayout[] };
 
 /**
  * O repositório da F3 SÓ PARA LEITURA, guardando o que o serviço leu (razão, categorias e o modelo usado): as entradas e
@@ -194,6 +194,11 @@ function readOnlyCapturing<Tx>(repository: DreRepository<Tx>, captured: Captured
       if (layout) captured.layoutLines = layout.lines;
       return layout;
     },
+    closedLayouts: async (tx, scope, id) => {
+      const closed = await repository.closedLayouts(tx, scope, id);
+      captured.closed = closed;
+      return closed;
+    },
     insertLayout: async () => { throw readOnlyError(); },
     updateLayout: async () => { throw readOnlyError(); },
     deleteLayout: async () => { throw readOnlyError(); },
@@ -213,16 +218,6 @@ function rowOf(line: DreLineResult, months: readonly string[]): DreLibraryRow {
   };
   for (const month of months) row[monthColumnKey(month)] = line.months[month] ?? 0;
   return row;
-}
-
-/**
- * Receita bruta: o total da primeira linha de grupos do modelo usado que soma o grupo "receita bruta" (a mesma linha do
- * percentual da F3, `dre-layout.ts`). Modelo sem essa linha → `null` ("sem base"), nunca 0.
- */
-function revenueOf(report: DreReport, layoutLines: readonly LayoutLine[]): number | null {
-  const revenueLine = layoutLines.find((line) => line.kind === 'grupos' && (line.dreGroups ?? []).includes('receita_bruta'));
-  if (!revenueLine) return null;
-  return report.lines.find((line) => line.key === revenueLine.key)?.totalCents ?? null;
 }
 
 /** Entradas e saídas de caixa: Σ das categorias de receita e de despesa que entram no resultado (os dados lidos pela DRE). */
@@ -292,7 +287,7 @@ export function createDreReport<Tx>(source: DreReadSource<Tx>): LibraryReport<Dr
       let totals: Record<string, number | null>;
       let metrics: string[];
       if (basis === 'competencia') {
-        totals = { dre_receita_bruta: revenueOf(report, captured.layoutLines ?? DEFAULT_DRE_LINES), dre_resultado: resultCents };
+        totals = { dre_receita_bruta: grossRevenueCents(report, captured.layoutLines ?? DEFAULT_DRE_LINES, captured.closed), dre_resultado: resultCents };
         metrics = ['dre_receita_bruta', 'dre_resultado'];
       } else {
         const { inCents, outCents } = cashInOut(captured);
@@ -328,7 +323,8 @@ export function createDreReport<Tx>(source: DreReadSource<Tx>): LibraryReport<Dr
         metricBases: { dre_resultado: basis },
         partial: report.partial,
         restricted: [],
-        limitations: [...LIMITATIONS, ...(report.partial ? [PARTIAL_LIMITATION] : [])],
+        limitations: [...LIMITATIONS, ...(report.partial ? [PARTIAL_LIMITATION] : []),
+          ...(report.closedLayoutMonths ? [`${report.closedLayoutMonths.map(monthLabel).join(', ')}: vale o modelo de DRE de antes da última mudança, feita com o mês já fechado.`] : [])],
       }, lookup);
     },
   };

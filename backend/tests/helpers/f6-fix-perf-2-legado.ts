@@ -139,36 +139,53 @@ export async function legacySoldItemRows(tx: DatabaseTransaction, scope: LegacyI
 }
 
 export interface LegacyFinanceQuery { tenantId: string; companyId: string; from: string; to: string }
-const NOT_REVERSED = sql`NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id)`;
 const int = (value: unknown): number => {
   if (!/^-?\d+$/u.test(String(value)) || !Number.isSafeInteger(Number(value))) throw new Error('LEGACY_INTEGER_INVALID');
   return Number(value);
 };
 
-/** PMR e PMP dos indicadores: as duas leituras antigas, agrupada por dias e soma direta. */
-export async function legacyKpiSettlements(tx: DatabaseTransaction, query: LegacyFinanceQuery & { direction: 'receber' | 'pagar' }) {
-  const base = sql`
+/**
+ * PMR e PMP dos indicadores. Aqui a regra NÃO é mais a de 7a4a88734: desde a R27 DIN-1 (R-DIN-04) o estorno vale no dia em que acontece,
+ * então o que já aconteceu depois do período não muda o período. Por extenso, para cada baixa com dinheiro numa conta:
+ * - paga no período e nunca estornada, ou estornada só DEPOIS do último dia dele: conta, com os dias entre a emissão e o pagamento;
+ * - paga e estornada DENTRO do período: não conta;
+ * - paga ANTES do período e estornada dentro dele: sai o mesmo valor, nos mesmos dias em que tinha entrado;
+ * - o resto não é deste período.
+ * Pagamento antes da emissão é adiantamento: fica no total e fora dos dias. O banco só entrega as linhas; a regra é aplicada aqui, uma a uma.
+ */
+export async function referenceKpiSettlements(tx: DatabaseTransaction, query: LegacyFinanceQuery & { direction: 'receber' | 'pagar' }) {
+  const rows = (await tx.execute(sql`
+    SELECT s.id::text AS id, s.kind, s.reversal_of::text AS reversal_of, s.bank_account_id::text AS account, s.paid_on::text AS paid_on,
+           s.principal_cents::text AS cents, d.competence_date::text AS issued_on
       FROM public.fin_settlements AS s
       JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
       JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
-     WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'baixa' AND d.direction = ${query.direction}
-       AND s.bank_account_id IS NOT NULL
-       AND s.paid_on >= ${query.from}::date AND s.paid_on <= ${query.to}::date
-       AND ${NOT_REVERSED}`;
-  const grouped = (await tx.execute(sql`
-      SELECT (s.paid_on - d.competence_date)::text AS days, pg_catalog.sum(s.principal_cents)::bigint::text AS cents
-        ${base} AND s.paid_on >= d.competence_date
-       GROUP BY (s.paid_on - d.competence_date)
-       ORDER BY (s.paid_on - d.competence_date)`)).rows as Array<Record<string, unknown>>;
-  const [totals] = (await tx.execute(sql`
-      SELECT COALESCE(pg_catalog.sum(s.principal_cents), 0)::bigint::text AS total_cents,
-             COALESCE(pg_catalog.sum(s.principal_cents) FILTER (WHERE s.paid_on < d.competence_date), 0)::bigint::text AS advance_cents,
-             pg_catalog.count(*) FILTER (WHERE s.paid_on < d.competence_date)::text AS advance_count
-        ${base}`)).rows as Array<Record<string, unknown>>;
-  return {
-    byDays: grouped.map((row) => ({ days: int(row.days), valueCents: int(row.cents) })),
-    advanceCents: int(totals!.advance_cents), advanceCount: int(totals!.advance_count), totalCents: int(totals!.total_cents),
-  };
+     WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND d.direction = ${query.direction}`)).rows as Array<Record<string, string | null>>;
+  const undoneOn = new Map(rows.filter((row) => row.kind === 'estorno').map((row) => [row.reversal_of, row.paid_on!]));
+  const inPeriod = (day: string) => day >= query.from && day <= query.to;
+  const byDays = new Map<number, number>();
+  const facts = { advanceCents: 0, advanceCount: 0, earlierReversals: 0, totalCents: 0 };
+  for (const row of rows) {
+    if (row.kind !== 'baixa' || row.account === null) continue;
+    const paidOn = row.paid_on!;
+    const undone = undoneOn.get(row.id);
+    let cents: number;
+    if (inPeriod(paidOn)) {
+      if (undone !== undefined && undone <= query.to) continue;
+      cents = int(row.cents);
+    } else if (paidOn < query.from && undone !== undefined && inPeriod(undone)) {
+      cents = -int(row.cents);
+      facts.earlierReversals += 1;
+    } else continue;
+    facts.totalCents += cents;
+    const days = (Date.parse(paidOn) - Date.parse(row.issued_on!)) / 86_400_000;
+    if (days >= 0) byDays.set(days, (byDays.get(days) ?? 0) + cents);
+    else {
+      facts.advanceCents += cents;
+      if (cents > 0) facts.advanceCount += 1;
+    }
+  }
+  return { byDays: [...byDays].filter(([, cents]) => cents !== 0).sort(([a], [b]) => a - b).map(([days, valueCents]) => ({ days, valueCents })), ...facts };
 }
 
 /** CMV da margem (a venda do caixa conta no dia dela): as três somas antigas. */

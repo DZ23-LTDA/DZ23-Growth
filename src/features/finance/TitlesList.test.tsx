@@ -54,6 +54,7 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     expect(within(totals).getAllByText("R$ 683,34").length).toBeGreaterThan(0);
     expect(within(totals).getByText("R$ 250,00")).toBeInTheDocument();
     expect(titleCalls()[0]!.query).toMatchObject({ direction: "receber", page: 1 });
+    expect(screen.getByText("Esta lista mostra a situação de hoje, também das contas de meses já fechados.")).toBeInTheDocument();
   });
 
   it("'Vencida' vem do servidor (a tela não calcula o atraso)", async () => {

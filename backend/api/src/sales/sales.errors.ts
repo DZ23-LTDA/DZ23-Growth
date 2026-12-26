@@ -54,8 +54,8 @@ const messages: Record<SalesErrorCode, string> = {
 
 /** Erro de domínio das vendas: `{ code, message }` com próxima ação, para a rota (C4) responder 404/409/422. */
 export class SalesError extends Error {
-  constructor(readonly code: SalesErrorCode) {
-    super(messages[code]);
+  constructor(readonly code: SalesErrorCode, readonly details: Record<string, unknown> = {}, values?: string) {
+    super(values ? `${messages[code]} ${values}` : messages[code]);
     this.name = 'SalesError';
   }
 }

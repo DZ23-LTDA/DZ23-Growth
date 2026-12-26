@@ -18,6 +18,7 @@ import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesP
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { AuditSink } from '../api/src/audit-trail/index.js';
+import type { SalePrice, SalePricePort } from '../api/src/sales/sale-price.port.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -52,7 +53,7 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
-async function buildFixture(options: { audit?: AuditSink } = {}) {
+async function buildFixture(options: { audit?: AuditSink; price?: SalePricePort<unknown> } = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
@@ -111,6 +112,7 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
     lookups: { parties, catalog, pricing },
     audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }),
     today: () => TODAY,
+    ...(options.price ? { price: options.price } : {}),
   });
   await app.ready();
   return { app, store, receivables, commissions, auditStore, cliente, item, vendedora };
@@ -122,6 +124,9 @@ async function call(app: FastifyInstance, actor: string | null, method: 'GET' | 
   const response = await app.inject({ method, url, headers: actor ? { 'x-test-actor': actor } : {}, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
   return { status: response.statusCode, body: (response.body ? response.json() : {}) as Body };
 }
+
+/** A conta do preço com resposta fixa: aqui só interessa o que a API pede e devolve. */
+const contaFixa = (price: SalePrice): SalePricePort<unknown> => ({ price: async () => price, record: async () => undefined });
 
 let keySequence = 0;
 const key = () => `chave-c4-${String(++keySequence).padStart(6, '0')}`;
@@ -347,6 +352,34 @@ describe('F2-FIX6: empresa da query, filtro vazio e cancelamento repetido', () =
       const response = await call(f.app, 'dono', 'GET', `/api/sales/documents?${query}`);
       expect(response.status, query).toBe(200);
       expect(response.body.data.total, query).toBe(2);
+    }
+  });
+
+  it('R27: imposto por fora pela API: 409 com os valores até a pessoa conferir, 201 com o total conferido', async () => {
+    const f = await buildFixture({ price: contaFixa({ taxesOnTopCents: 1_722, block: null }) });
+    const corpo = document(f, { kind: 'venda' });
+    const recusa = await call(f.app, 'vendedor', 'POST', '/api/sales/documents', corpo);
+    expect(recusa.status).toBe(409);
+    expect(recusa.body.error).toMatchObject({ code: 'SALES_TOTAL_CHANGED', details: { agreedCents: 20_000, taxesOnTopCents: 1_722, totalCents: 21_722 } });
+    const venda = await call(f.app, 'vendedor', 'POST', '/api/sales/documents', { ...corpo, expectedTotalCents: 21_722 });
+    expect(venda.status, JSON.stringify(venda.body)).toBe(201);
+    expect(venda.body.data.totals).toMatchObject({ itemsCents: 20_000, taxesOnTopCents: 1_722, totalCents: 21_722 });
+  });
+
+  it('R27: nota que não vai sair: converter e faturar pedem ciência pelo motivo lido, e o corpo é conferido', async () => {
+    const readinessHash = 'a'.repeat(64);
+    const reasons = [{ code: 'FISCAL_FEATURE_NOT_ENABLED', model: null, message: 'Motivo SINTETICO.', nextStep: 'Passo SINTETICO.' }];
+    const f = await buildFixture({ price: contaFixa({ taxesOnTopCents: 0, block: { readinessHash, reasons } }) });
+    for (const [kind, action, extra] of [['orcamento', 'convert', { to: 'venda' }], ['pedido', 'invoice', {}]] as const) {
+      const origem = await create(f, 'vendedor', { kind });
+      const url = `/api/sales/documents/${origem.id}/${action}`;
+      const corpo = { ...extra, idempotencyKey: key() };
+      const recusa = await call(f.app, 'vendedor', 'POST', url, corpo);
+      expect(recusa.status, action).toBe(409);
+      expect(recusa.body.error).toMatchObject({ code: 'SALES_FISCAL_NOT_READY', details: { readinessHash, reasons } });
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, acknowledgeFiscalBlock: { readinessHash: 'qualquer' } })).status, action).toBe(400);
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, expectedTotalCents: 1.5 })).status, action).toBe(400);
+      expect((await call(f.app, 'vendedor', 'POST', url, { ...corpo, acknowledgeFiscalBlock: { readinessHash } })).status, action).toBe(200);
     }
   });
 

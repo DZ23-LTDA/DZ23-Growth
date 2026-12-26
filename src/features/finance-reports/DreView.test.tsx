@@ -127,6 +127,20 @@ describe("DRE gerencial — o que o dono vê", () => {
     await waitFor(async () => expect(within(await rowOf(/Despesas operacionais/)).queryAllByRole("link")).toHaveLength(0));
   });
 
+  it("mês fechado com o modelo de antes: a tela diz quais meses e não leva para uma classificação que não é a dele", async () => {
+    calls = serve(api, { dre: () => dre("competencia", { closedLayoutMonths: ["2026-12"] }) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText("Com o modelo de DRE de antes da última mudança, porque o mês já estava fechado: dez/2026.")).toBeInTheDocument();
+    expect(within(await rowOf(/Despesas operacionais/)).queryAllByRole("link")).toHaveLength(0);
+  });
+
+  it("sem mês guardado, o aviso do modelo de antes não aparece", async () => {
+    calls = serve(api);
+    renderWithClient(<DreView />);
+    await grid();
+    expect(screen.queryByText(/modelo de DRE de antes/u)).toBeNull();
+  });
+
   it("perfil restrito: 'Você vê só parte da empresa'", async () => {
     calls = serve(api, { dre: () => dre("competencia", { partial: true }) });
     renderWithClient(<DreView />);

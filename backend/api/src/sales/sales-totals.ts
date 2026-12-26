@@ -1,6 +1,7 @@
 import {
   allocateProportionally,
   applyBp,
+  formatBRL,
   MAX_MONEY_CENTS,
   MoneyError,
   multiplyQuantity,
@@ -19,7 +20,7 @@ import type { PaymentMethod, SalesDiscount, SalesInstallment, SalesItemInput, Sa
  *   (`SALES_LINE_NEGATIVE`).
  * - Desconto do cabeçalho (valor ou percentual sobre a soma das linhas, nunca acima dela) rateado
  *   nas linhas pelo maior resto, com peso = total da linha (`allocatedDiscountCents`).
- * - Total = itens − desconto + frete + outros. Parcelas somam o total, ao centavo.
+ * - Total = itens − desconto + frete + outros + tributos por fora (R27: vêm prontos de `sale-price.port.ts`). Parcelas somam o total, ao centavo.
  *
  * Arredondamento e rateio só por `backend/shared/src/money.ts`.
  */
@@ -28,6 +29,8 @@ export interface SalesTotalsInput {
   discount?: SalesDiscount;
   freightCents?: number;
   otherCostsCents?: number;
+  /** R27: total menos o combinado, já calculado. Pode ser de poucos centavos para menos (NFS-e com imposto dentro). */
+  taxesOnTopCents?: number;
 }
 
 export interface ComputedSalesLine {
@@ -66,12 +69,14 @@ export function computeTotals(input: SalesTotalsInput): ComputedSalesTotals {
 
   const discountCents = headerDiscount(input.discount, itemsCents);
   const allocated = money(() => allocateProportionally(discountCents, lines.map((line) => line.lineTotalCents)));
-  const totalCents = itemsCents - discountCents + freightCents + otherCostsCents;
-  if (totalCents > MAX_MONEY_CENTS) throw new SalesError('SALES_AMOUNT_INVALID');
+  const taxesOnTopCents = input.taxesOnTopCents ?? 0;
+  if (!Number.isSafeInteger(taxesOnTopCents)) throw new SalesError('SALES_AMOUNT_INVALID');
+  const totalCents = itemsCents - discountCents + freightCents + otherCostsCents + taxesOnTopCents;
+  if (totalCents < 0 || totalCents > MAX_MONEY_CENTS) throw new SalesError('SALES_AMOUNT_INVALID');
 
   return {
     items: lines.map((line, index) => ({ ...line, allocatedDiscountCents: allocated[index]! })),
-    totals: { itemsCents, discountCents, freightCents, otherCostsCents, totalCents },
+    totals: { itemsCents, discountCents, freightCents, otherCostsCents, ...(taxesOnTopCents !== 0 ? { taxesOnTopCents } : {}), totalCents },
   };
 }
 
@@ -109,7 +114,10 @@ export function assertInstallments(totalCents: number, installments: readonly Sa
     }
     assertIsoDate(installment.dueDate);
   });
-  if (sum(installments.map((installment) => installment.amountCents)) !== totalCents) throw new SalesError('SALES_INSTALLMENTS_MISMATCH');
+  const installmentsCents = sum(installments.map((installment) => installment.amountCents));
+  if (installmentsCents !== totalCents) {
+    throw new SalesError('SALES_INSTALLMENTS_MISMATCH', { installmentsCents, totalCents }, `Parcelas: ${formatBRL(installmentsCents)}. Total do documento: ${formatBRL(totalCents)}.`);
+  }
 }
 
 /** `AAAA-MM-DD` de um dia que existe. */

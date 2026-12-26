@@ -303,6 +303,7 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
           {metric("Vencido", totals.overdueCents)}
         </div>
       ) : null}
+      {totals ? <p className="text-xs text-muted-foreground">Esta lista mostra a situação de hoje, também das contas de meses já fechados.</p> : null}
       {query.data?.partial ? <p className="text-xs text-muted-foreground">Os totais somam só o que o seu perfil de acesso enxerga.</p> : null}
 
       <section aria-label="Filtros" className="space-y-3">

@@ -304,20 +304,31 @@ const IN_RESULT = sql`${GROUP} NOT IN ('investimentos', 'retiradas')`;
 
 async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const row = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, IN_RESULT)}) AS result`);
-  // Receita bruta segue a linha do modelo padrão da empresa: os grupos dela, sem as categorias que o modelo põe em outra linha.
-  const layout = await one(tx, sql`
-    SELECT EXISTS (SELECT 1 FROM public.fin_dre_layouts AS y WHERE ${mine('y', query)} AND y.is_default) AS saved,
-           (SELECT pg_catalog.to_json(l.dre_groups) FROM public.fin_dre_lines AS l
-              JOIN public.fin_dre_layouts AS y ON y.tenant_id = l.tenant_id AND y.company_id = l.company_id AND y.id = l.layout_id
-             WHERE ${mine('l', query)} AND y.is_default AND l.kind = 'grupos' AND 'receita_bruta' = ANY (l.dre_groups)
-             ORDER BY l."position" LIMIT 1) AS groups`);
-  const groups = layout.saved === true ? (layout.groups as string[] | null) : ['receita_bruta'];
-  if (groups === null) return { dre_resultado: int(row.result), dre_receita_bruta: null };
-  const elsewhere = sql`EXISTS (SELECT 1 FROM public.fin_dre_lines AS l
-    JOIN public.fin_dre_layouts AS y ON y.tenant_id = l.tenant_id AND y.company_id = l.company_id AND y.id = l.layout_id
-    WHERE ${mine('l', query)} AND y.is_default AND l.kind = 'categorias' AND c.id = ANY (l.category_ids))`;
-  const revenue = await one(tx, sql`SELECT (${ledgerResult(query, 'competencia', sql`e.amount_cents`, sql`${GROUP} IN ${list(groups)} AND NOT ${elsewhere}`)}) AS cents`);
-  return { dre_resultado: int(row.result), dre_receita_bruta: int(revenue.cents) };
+  // Receita bruta segue a linha do modelo padrão que vale em cada mês (o guardado com o mês fechado, o atual ou o do código): os grupos dela, sem as
+  // categorias que o mesmo modelo põe em outra linha.
+  const revenue = await one(tx, sql`
+    WITH models AS (
+      SELECT m.month, COALESCE(
+               (SELECT h.lines FROM public.fin_dre_closed_layouts AS h WHERE ${mine('h', query)} AND h.was_default AND m.month > h.after_month AND m.month <= h.through_month),
+               (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('kind', l.kind, 'dreGroups', l.dre_groups, 'categoryIds', l.category_ids) ORDER BY l."position")
+                                  FILTER (WHERE l.id IS NOT NULL), '[]'::jsonb)
+                  FROM public.fin_dre_layouts AS y
+                  LEFT JOIN public.fin_dre_lines AS l ON l.tenant_id = y.tenant_id AND l.company_id = y.company_id AND l.layout_id = y.id
+                 WHERE ${mine('y', query)} AND y.is_default GROUP BY y.id),
+               '[{"kind": "grupos", "dreGroups": ["receita_bruta"]}]'::jsonb) AS lines
+        FROM (SELECT pg_catalog.to_char(day, 'YYYY-MM') AS month
+                FROM pg_catalog.generate_series(pg_catalog.date_trunc('month', ${query.from}::timestamp), ${query.to}::timestamp, interval '1 month') AS day) AS m
+    ), revenue AS (
+      SELECT m.month, m.lines, (SELECT x.line -> 'dreGroups' FROM pg_catalog.jsonb_array_elements(m.lines) WITH ORDINALITY AS x(line, at)
+                                 WHERE x.line ->> 'kind' = 'grupos' AND x.line -> 'dreGroups' @> '["receita_bruta"]'::jsonb ORDER BY x.at LIMIT 1) AS groups
+        FROM models AS m
+    )
+    SELECT (SELECT COUNT(r.groups) FROM revenue AS r)::text AS months,
+           (${ledgerResult(query, 'competencia', sql`e.amount_cents`, sql`EXISTS (SELECT 1 FROM revenue AS r
+             WHERE r.month = e.competence AND r.groups @> pg_catalog.to_jsonb(${GROUP}::text)
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(r.lines) AS o(line)
+                                WHERE o.line ->> 'kind' = 'categorias' AND o.line -> 'categoryIds' @> pg_catalog.to_jsonb(c.id::text)))`)}) AS cents`);
+  return { dre_resultado: int(row.result), dre_receita_bruta: int(revenue.months) === 0 ? null : int(revenue.cents) };
 }
 
 async function incomeByCash(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
