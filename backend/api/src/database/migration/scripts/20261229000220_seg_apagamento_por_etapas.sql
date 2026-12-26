@@ -3,7 +3,8 @@
 --
 -- public.privacy_erase_jobs: o que ainda falta apagar FORA do banco depois que o banco já foi limpo (itens da memória e arquivos),
 -- com a situação (incompleto | concluido), as tentativas e a hora da próxima. A linha sai do pedido do titular (request_id) ou do
--- "esquecer" da Sofia (sem pedido). Ao concluir, os identificadores saem da linha: fica só que foi feito e quando.
+-- "esquecer" da Sofia (sem pedido). party_ids: os cadastros a que as conversas pertenciam, para cada tentativa conferir se há processo
+-- aberto (R-SEG-19). Ao concluir, os identificadores saem da linha: fica só que foi feito e quando.
 --
 -- RLS: ENABLE + FORCE, só a empresa da sessão; tarefa concluída não muda mais. dz23_app sem DELETE.
 -- Dados: a migração não altera nenhuma linha. Reversão manual: scripts/down/20261229000220_seg_apagamento_por_etapas.sql.
@@ -28,6 +29,7 @@ CREATE TABLE public.privacy_erase_jobs (
     request_id uuid,
     message_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     customer_id text,
+    party_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     memory_pending boolean NOT NULL,
     file_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
     status text DEFAULT 'incompleto'::text NOT NULL,
@@ -45,13 +47,15 @@ CREATE TABLE public.privacy_erase_jobs (
     CONSTRAINT privacy_erase_jobs_request_fkey FOREIGN KEY (tenant_id, company_id, request_id)
       REFERENCES public.privacy_subject_requests(tenant_id, company_id, id),
     CONSTRAINT privacy_erase_jobs_scope_check CHECK (pg_catalog.char_length(tenant_id) BETWEEN 1 AND 200 AND pg_catalog.char_length(company_id) BETWEEN 1 AND 200),
-    CONSTRAINT privacy_erase_jobs_lists_check CHECK (pg_catalog.jsonb_typeof(message_ids) = 'array' AND pg_catalog.jsonb_typeof(file_ids) = 'array'),
+    CONSTRAINT privacy_erase_jobs_lists_check CHECK (pg_catalog.jsonb_typeof(message_ids) = 'array' AND pg_catalog.jsonb_typeof(file_ids) = 'array'
+      AND pg_catalog.jsonb_typeof(party_ids) = 'array'),
     CONSTRAINT privacy_erase_jobs_attempts_check CHECK (attempts >= 0),
     CONSTRAINT privacy_erase_jobs_error_check CHECK (last_error_code IS NULL OR last_error_code ~ '^[A-Z_]{3,60}$'),
     CONSTRAINT privacy_erase_jobs_text_check CHECK (pg_catalog.char_length(created_by) BETWEEN 1 AND 200
       AND (response IS NULL OR pg_catalog.char_length(response) <= 10000) AND (legal_basis IS NULL OR pg_catalog.char_length(legal_basis) <= 300)),
     CONSTRAINT privacy_erase_jobs_status_check CHECK ((status = 'incompleto' AND completed_at IS NULL)
-      OR (status = 'concluido' AND completed_at IS NOT NULL AND NOT memory_pending AND customer_id IS NULL AND message_ids = '[]'::jsonb AND file_ids = '[]'::jsonb))
+      OR (status = 'concluido' AND completed_at IS NOT NULL AND NOT memory_pending AND customer_id IS NULL AND party_ids = '[]'::jsonb
+          AND message_ids = '[]'::jsonb AND file_ids = '[]'::jsonb))
 );
 COMMENT ON TABLE public.privacy_erase_jobs IS 'SEG-13: o que falta apagar fora do banco (memória da Sofia e arquivos) de um pedido do titular; concluída, não guarda identificador.';
 CREATE INDEX privacy_erase_jobs_due_idx ON public.privacy_erase_jobs USING btree (tenant_id, company_id, next_attempt_at) WHERE (status = 'incompleto'::text);
@@ -70,7 +74,7 @@ CREATE POLICY privacy_erase_jobs_migrator ON public.privacy_erase_jobs TO dz23_m
 REVOKE ALL ON TABLE public.privacy_erase_jobs FROM PUBLIC;
 REVOKE ALL ON TABLE public.privacy_erase_jobs FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
 GRANT SELECT, INSERT ON TABLE public.privacy_erase_jobs TO dz23_app;
-GRANT UPDATE (message_ids, customer_id, memory_pending, file_ids, status, attempts, next_attempt_at, last_error_code, response, legal_basis, updated_at, completed_at)
+GRANT UPDATE (message_ids, customer_id, party_ids, memory_pending, file_ids, status, attempts, next_attempt_at, last_error_code, response, legal_basis, updated_at, completed_at)
   ON TABLE public.privacy_erase_jobs TO dz23_app;
 
 -- Conferência final. Se algo sobrar ou faltar, a migração falha e desfaz tudo.

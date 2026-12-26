@@ -57,7 +57,14 @@ export interface SubjectRequest {
   /** SEG-13: o cadastro já foi limpo, mas falta apagar a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
   /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele ser encerrado ou alguém decidir seguir. */
-  legalHold?: { since: string; reasons: LegalHoldReason[]; /** Texto pronto para responder ao titular. */ notice: string };
+  legalHold?: {
+    since: string;
+    /** Texto pronto para responder ao titular. */
+    notice: string;
+    /** Só para quem decide os pedidos (`privacy_requests.approve`): os processos que seguram o apagamento agora. */
+    reasons?: LegalHoldReason[];
+    holds?: HoldSummary[];
+  };
 }
 
 export const LEGAL_HOLD_REASONS = ['processo_judicial', 'processo_administrativo', 'fiscalizacao', 'parcelamento_fiscal', 'outro'] as const;
@@ -76,14 +83,19 @@ export interface LegalHold {
   releasedBy: string | null;
 }
 
+/** O processo como aparece no pedido que espera. */
+export type HoldSummary = Pick<LegalHold, 'id' | 'reason' | 'reference' | 'createdAt'>;
+
 /** O que o pedido já esperou por causa de processo. */
 export interface EraseSuspension {
   partyId: string;
   reasons: LegalHoldReason[];
+  /** Processos que seguravam o pedido na última conferência. */
+  holdIds: string[];
   suspendedAt: string;
   resumedAt: string | null;
-  /** Decisão de seguir mesmo com os processos registrados até este momento. */
-  decidedAt: string | null;
+  /** Processos citados na decisão de seguir: só estes não seguram mais. */
+  decidedHolds: string[];
 }
 
 /** Não diz que existe processo: ele pode correr em segredo. */
@@ -644,10 +656,10 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   getLegalHold(tx: Tx | undefined, scope: SubjectScope, id: string, lock?: boolean): Promise<LegalHold | null>;
   releaseLegalHold(tx: Tx, scope: SubjectScope, id: string, actorId: string): Promise<LegalHold>;
   suspensionOf(tx: Tx, scope: SubjectScope, requestId: string): Promise<EraseSuspension | null>;
-  /** O pedido passa a esperar (ou continua esperando, com os motivos de agora). */
-  suspendErase(tx: Tx, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; actorId: string }): Promise<void>;
+  /** O pedido passa a esperar (ou continua esperando, com os processos de agora). */
+  suspendErase(tx: Tx, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; holdIds: string[]; actorId: string }): Promise<void>;
   resumeSuspended(tx: Tx, scope: SubjectScope, requestId: string): Promise<void>;
-  decideSuspension(tx: Tx, scope: SubjectScope, input: { requestId: string; reason: string; actorId: string }): Promise<void>;
+  decideSuspension(tx: Tx, scope: SubjectScope, input: { requestId: string; reason: string; holdIds: string[]; actorId: string }): Promise<void>;
   /** Pedidos abertos que esperam um processo (só da pessoa, quando informada). */
   suspendedRequests(scope: SubjectScope, partyId?: string): Promise<Array<{ requestId: string; partyId: string }>>;
 }
@@ -703,6 +715,7 @@ export type PrivacySubjectErrorCode =
   | 'PRIVACY_LEGAL_HOLD'
   | 'PRIVACY_LEGAL_HOLD_NOT_FOUND'
   | 'PRIVACY_LEGAL_HOLD_RELEASED'
+  | 'PRIVACY_LEGAL_HOLDS_CHANGED'
   | 'PRIVACY_REQUEST_NOT_SUSPENDED'
   | 'PARTY_ALREADY_ANONYMIZED';
 
@@ -742,6 +755,8 @@ export const privacyErrors = {
   legalHold: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD', 'Este pedido está aguardando: há processo aberto ligado a esta pessoa. Encerre o processo no cadastro dela ou registre a decisão de seguir.'),
   legalHoldNotFound: () => new PrivacySubjectError(404, 'PRIVACY_LEGAL_HOLD_NOT_FOUND', 'Processo não encontrado. Atualize a página e confira a lista.'),
   legalHoldReleased: () => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLD_RELEASED', 'Este processo já foi encerrado. Se ele voltou a correr, registre de novo.'),
+  /** A decisão vale para o que a pessoa viu na tela: a lista de agora vai junto para ela conferir. */
+  legalHoldsChanged: (holds: HoldSummary[]) => new PrivacySubjectError(409, 'PRIVACY_LEGAL_HOLDS_CHANGED', 'A lista de processos deste pedido mudou. Confira a lista nova e decida de novo.', { holds }),
   notSuspended: () => new PrivacySubjectError(409, 'PRIVACY_REQUEST_NOT_SUSPENDED', 'Este pedido não está aguardando nenhum processo. Atualize a página.'),
   /** F4-H5: nota da pessoa ainda em trânsito (o corpo cifrado pode ser preciso para o reenvio com a mesma referência). */
   pendingFiscal: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_PENDING_FISCAL',

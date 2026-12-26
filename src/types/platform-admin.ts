@@ -304,6 +304,8 @@ export interface PlatformSecurityAlert {
 export interface PlatformOverview {
   /** Há conta da administração master sem conferência? null: não deu para consultar. */
   accessReviewPending?: boolean | null;
+  /** Avisos da Stripe sem conclusão; null: não foi possível consultar. */
+  pendingBillingNotices?: Array<{ id: string; type: string; reason: string | null; receivedAt: string }> | null;
   activeTenants: number;
   activeCompanies: number;
   activeUsers: number;

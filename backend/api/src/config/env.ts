@@ -34,6 +34,14 @@ const gitShaPattern = /^[a-f0-9]{7,40}$/iu;
 const staleServiceVersions = new Set(['0.1.0', 'local', 'test-build']);
 const currentServiceVersion = '1.0.0';
 
+/** Faixa CIDR válida e estreita: uma larga demais daria a qualquer um a escolha do próprio endereço. */
+function isNarrowRange(range: string): boolean {
+  const [network = '', prefix = '', ...rest] = range.split('/');
+  const version = isIP(network);
+  const bits = Number(prefix);
+  return rest.length === 0 && version !== 0 && /^\d{1,3}$/u.test(prefix) && bits >= (version === 4 ? 8 : 16) && bits <= (version === 4 ? 32 : 128);
+}
+
 export const envSchema = z.object({
   APP_PUBLIC_URL: z.string().url(),
   API_PUBLIC_URL: z.string().url(),
@@ -162,6 +170,14 @@ export const envSchema = z.object({
         context.addIssue({ code: z.ZodIssueCode.custom, message: 'TRUST_PROXY_ADDRESS_INVALID' });
       }
     }),
+  // Camada de proteção (CDN/WAF) na frente do proxy: as faixas dela e o cabeçalho com o endereço do cliente (docs/security/waf.md).
+  TRUST_CDN_RANGES: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean))
+    .superRefine((ranges, context) => {
+      if (!ranges.every(isNarrowRange)) context.addIssue({ code: z.ZodIssueCode.custom, message: 'TRUST_CDN_RANGE_INVALID' });
+    }),
+  TRUST_CDN_CLIENT_HEADER: z.string().default('cf-connecting-ip').transform((value) => value.trim().toLowerCase())
+    .refine((value) => /^[a-z0-9-]+$/u.test(value), 'TRUST_CDN_CLIENT_HEADER_INVALID'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']),
   SERVICE_NAME: z.string().min(1).default('dz23-backend'),
   SERVICE_VERSION: z.string().min(1).default('1.0.0'),

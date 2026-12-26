@@ -201,7 +201,7 @@ type ErrorCode = ServiceOrderErrorCode;
  * FIX-F5-O1: os erros de CADA operação (antes, a mesma lista de todos os códigos ia para as 17 rotas). Cada entrada:
  * códigos de domínio que a operação devolve e a frase do que deu errado nela. Os status saem do próprio código.
  */
-type OperationErrors = { codes: readonly ErrorCode[]; notFound?: string; conflict?: string; rule?: string; write?: boolean; storage?: boolean };
+type OperationErrors = { codes: readonly ErrorCode[]; /** Recusa que vem da guarda do titular, e não da OS. */ legalHold?: boolean; notFound?: string; conflict?: string; rule?: string; write?: boolean; storage?: boolean };
 
 const ORDER_NOT_FOUND = 'Ordem de serviço não encontrada nesta empresa (ou fora dos seus, ou de unidade fora do seu alcance)';
 const ORDER_RULES: readonly ErrorCode[] = [
@@ -261,7 +261,7 @@ const ERRORS = {
   removePhoto: {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_ATTACHMENT_NOT_FOUND', 'DOCUMENT_UNDER_LEGAL_RETENTION', 'SERVICE_ORDER_CONCURRENT_UPDATE'],
     notFound: 'Ordem de serviço ou foto não encontrada nesta empresa (ou fora do seu alcance)',
-    conflict: 'A foto está sob guarda (ordem de serviço fora da edição ou com aceite) ou outra pessoa mexeu agora', write: true,
+    conflict: 'A foto está sob guarda (ordem de serviço fora da edição ou com aceite, ou exigência legal) ou outra pessoa mexeu agora', write: true, legalHold: true,
   },
   download: {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_ATTACHMENT_NOT_FOUND', 'SERVICE_ORDER_ITEM_INVALID', 'SERVICE_ORDER_STORAGE_UNAVAILABLE'],
@@ -290,7 +290,7 @@ function responsesFor(errors: OperationErrors) {
         : 'O perfil de acesso não permite a ação em ordens de serviço'),
   };
   if (codesWith(404).length > 0) response[404] = errorEnvelope(404, codesWith(404), errors.notFound ?? ORDER_NOT_FOUND);
-  if (codesWith(409).length > 0) response[409] = errorEnvelope(409, codesWith(409), errors.conflict ?? 'Conflito');
+  if (codesWith(409).length > 0) response[409] = errorEnvelope(409, [...codesWith(409), ...(errors.legalHold === true ? ['PRIVACY_LEGAL_HOLD'] : [])], errors.conflict ?? 'Conflito');
   if (codesWith(422).length > 0) response[422] = errorEnvelope(422, codesWith(422), errors.rule ?? 'Regra de negócio da ordem de serviço');
   if (errors.write === true || errors.storage === true) {
     response[503] = errorEnvelope(503, [...(errors.write === true ? ['AUDIT_WRITE_FAILED'] : []), ...codesWith(503)],

@@ -13,6 +13,7 @@ import {
   workspaceModuleDependencies,
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
+import { assertConversationRecordFree } from '../../privacy/subject-requests/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
@@ -334,6 +335,7 @@ export async function handleUpdateWorkspaceRecord(
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
+  if (resource === 'whatsapp' && dropsMessages(previous, body)) await assertConversationRecordFree(app, scope, id);
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
     actorId: actor.id,
@@ -422,6 +424,7 @@ export async function handleDeleteWorkspaceRecord(
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   await requireWorkspaceAccess(request, resource, 'delete', previous);
+  if (resource === 'whatsapp') await assertConversationRecordFree(app, scope, id);
 
   const audit = recordAudit(request, app);
   const deleted = await app.workspaceRecords.delete({
@@ -443,6 +446,13 @@ export async function handleDeleteWorkspaceRecord(
 
   await forgetStaleMemory(request, app, scope.tenantId, resource, previous);
   return successResponse({ deleted: true, id }, request.id);
+}
+
+/** R-SEG-19: a edição tira mensagem da conversa, sem volta. */
+function dropsMessages(previous: WorkspaceRecordData, body: WorkspaceRecordData): boolean {
+  if (!Object.hasOwn(body, 'messages') || !Array.isArray(previous.messages)) return false;
+  const kept = new Set((Array.isArray(body.messages) ? body.messages : []).map((message) => JSON.stringify(message)));
+  return previous.messages.some((message) => !kept.has(JSON.stringify(message)));
 }
 
 /** SEG-13: a exclusão ou a edição já valeu; índice fora do ar vira aviso, e a Sofia confere o registro antes de usar o item. */

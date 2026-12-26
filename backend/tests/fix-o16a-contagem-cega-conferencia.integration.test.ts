@@ -119,6 +119,7 @@ describeWithDatabase('FIX-O16A: a conferência de saldo na trilha durante a cont
       authorizeRecord: async (_request, resource, recordId) => ({ tenantId: A.tenantId, companyId: A.companyId, resource, id: recordId }),
       actorNames: async (actorIds) => new Map(actorIds.map((id) => [id, null])),
       anonymizedSubjects: async () => new Set<string>(),
+      teamChatOrigins: async () => new Set<string>(),
     };
   }
 

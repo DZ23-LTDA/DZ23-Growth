@@ -112,6 +112,7 @@ export class ServiceOrderAttachmentService<Tx> {
       if (!isEditableStatus(order.status) || accepted) {
         throw new ServiceOrderError('DOCUMENT_UNDER_LEGAL_RETENTION', { retentionClass: 'ordem_servico', status: order.status });
       }
+      await this.core.deps.backend.assertNoLegalHold?.(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, { partyIds: [order.customerPartyId] });
       const at = this.core.now();
       if (!(await this.repository.markAttachmentRemoved(tx, ctx, attachment.id, ctx.actorId, at))) throw new ServiceOrderError('SERVICE_ORDER_CONCURRENT_UPDATE');
       const updated = await this.core.bumpVersion(tx, ctx, order);

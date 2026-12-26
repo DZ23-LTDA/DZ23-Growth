@@ -43,7 +43,7 @@ function cpf(numero: number): string {
   return `${base}${primeiro}${digito(`${base}${primeiro}`)}`;
 }
 
-async function abrir(options: { correio?: boolean; semLimite?: string[] } = {}) {
+async function abrir(options: { correio?: boolean; semLimite?: string[]; env?: Record<string, string> } = {}) {
   const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
   const repository = new InMemoryBillingRepository({ plans, subscriptions: [] });
   const claims = new InMemoryTrialClaimRepository();
@@ -70,11 +70,11 @@ async function abrir(options: { correio?: boolean; semLimite?: string[] } = {}) 
       },
     },
   });
-  context = await buildTestApp({ APP_PUBLIC_URL: ORIGEM, RATE_LIMIT_MAX: '5000' }, { billing, billingProvisioning: provisioning });
+  context = await buildTestApp({ APP_PUBLIC_URL: ORIGEM, RATE_LIMIT_MAX: '5000', ...options.env }, { billing, billingProvisioning: provisioning });
   const app = context.app;
   const pedirCodigo = (ownerEmail: string, document: string) => app.inject({ method: 'POST', url: '/api/billing/checkout/trial-verification', payload: { ownerEmail, document } });
-  const contratar = (ownerEmail: string, extra: Record<string, unknown>, remoteAddress = '127.0.0.1') => app.inject({
-    method: 'POST', url: '/api/billing/checkout/public-session', remoteAddress,
+  const contratar = (ownerEmail: string, extra: Record<string, unknown>, remoteAddress = '127.0.0.1', headers: Record<string, string> = {}) => app.inject({
+    method: 'POST', url: '/api/billing/checkout/public-session', remoteAddress, headers,
     payload: {
       ownerEmail, ownerName: 'Pessoa Teste', companyName: 'Empresa Teste', planCode: 'business', interval: 'monthly',
       successUrl: `${ORIGEM}/checkout/success`, cancelUrl: `${ORIGEM}/checkout/cancel`,
@@ -83,10 +83,10 @@ async function abrir(options: { correio?: boolean; semLimite?: string[] } = {}) 
     },
   });
   /** O caminho honesto inteiro: pede o código, lê a carta e começa. */
-  const testar = async (ownerEmail: string, document: string, remoteAddress?: string) => {
+  const testar = async (ownerEmail: string, document: string, remoteAddress?: string, headers?: Record<string, string>) => {
     const pedido = await pedirCodigo(ownerEmail, document);
     expect(pedido.statusCode).toBe(200);
-    return contratar(ownerEmail, { document, trialVerification: { id: pedido.json().data.verificationId, code: cartas.at(-1)!.code } }, remoteAddress);
+    return contratar(ownerEmail, { document, trialVerification: { id: pedido.json().data.verificationId, code: cartas.at(-1)!.code } }, remoteAddress, headers);
   };
   const confirmar = (indice: number) => {
     const { successUrl: _s, cancelUrl: _c, ...dados } = sessoes[indice]!;
@@ -153,6 +153,17 @@ describe('muitos testes grátis do mesmo domínio próprio ou da mesma rede', ()
     for (let i = 20; i < 32; i += 1) expect((await t.testar(`pessoa${i}@hotmail.com`, cpf(i), '10.0.0.5')).statusCode, String(i)).toBe(200);
     t.avancar(25 * HORA_MS);
     expect((await t.testar('dz23-teste-10@gmail.com', cpf(10), rede)).statusCode).toBe(200);
+  });
+
+  it('com a camada de proteção na frente, cada cliente conta no próprio endereço', async () => {
+    const t = await abrir({ env: { TRUST_PROXY_HOPS: '1', TRUST_PROXY_ADDRESSES: '10.0.2.19', TRUST_CDN_RANGES: '104.16.0.0/13' } });
+    const borda = { 'x-forwarded-for': '104.16.3.7' };
+    for (let i = 0; i < 12; i += 1) {
+      expect((await t.testar(`dz23-teste-${i}@gmail.com`, cpf(i), '10.0.2.19', { ...borda, 'cf-connecting-ip': `177.10.${i}.7` })).statusCode, String(i)).toBe(200);
+    }
+    const mesmo = { ...borda, 'cf-connecting-ip': '177.20.1.7' };
+    for (let i = 20; i < 30; i += 1) expect((await t.testar(`dz23-teste-${i}@gmail.com`, cpf(i), '10.0.2.19', mesmo)).statusCode, String(i)).toBe(200);
+    expect(codigo(await t.testar('dz23-teste-30@gmail.com', cpf(30), '10.0.2.19', mesmo))).toBe('BILLING_TRIAL_LIMIT_REACHED');
   });
 
   it('no IPv6 a rede é o bloco /64 do cliente: trocar o fim do endereço não zera a conta', async () => {

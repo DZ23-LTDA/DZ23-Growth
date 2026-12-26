@@ -80,6 +80,11 @@ export function PausedGenerationCard({ companyId, licensed }: { companyId: strin
                 <span className="min-w-0 flex-1 break-words">
                   <strong className="font-medium">{item.label}</strong>
                   <span className="block text-muted-foreground">{KIND_LABELS[item.kind]}, desde {dateLabel(item.dueDate)}</span>
+                  {item.confirmBy && (
+                    <span className="block font-medium">
+                      {licensed ? "Confirme" : "Regularize a assinatura e confirme"} até {dateLabel(item.confirmBy)}. Depois, gere Pix ou boleto para a parcela.
+                    </span>
+                  )}
                 </span>
               </label>
             </li>

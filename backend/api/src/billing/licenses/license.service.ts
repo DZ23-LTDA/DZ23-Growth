@@ -6,6 +6,12 @@ import type {
 } from '../billing.types.js';
 import type { BillingRepository } from '../repositories/index.js';
 
+/**
+ * Folga entre o fim do período (ou do teste) e o aviso do pagamento. A carência de pagamento atrasado só começa quando a Stripe avisa do
+ * atraso; antes disso a regra não tem tolerância nenhuma, e a renovação em dia leva algum tempo para chegar.
+ */
+const PAYMENT_NOTICE_WAIT_MS = 24 * 3_600_000;
+
 export class LicenseService {
   constructor(private readonly repository: BillingRepository) {}
 
@@ -58,12 +64,18 @@ export class LicenseService {
 
   /**
    * Para as rotinas que geram sozinhas (billing/generation-gate): tem acesso agora e, se já dá para saber, quando ele termina
-   * (tolerância, teste grátis ou cancelamento marcado). Não vai para a trilha: roda a cada hora.
+   * (tolerância, teste grátis ou cancelamento marcado). `waitingUntil`: não tem acesso, mas o período acabou há pouco e o pagamento
+   * ainda pode estar a caminho. Não vai para a trilha: roda a cada hora.
    */
-  async generationAccess(input: { tenantId: string; companyId: string; now: Date }): Promise<{ allowed: boolean; endsAt?: string }> {
+  async generationAccess(input: { tenantId: string; companyId: string; now: Date }): Promise<{ allowed: boolean; endsAt?: string; waitingUntil?: string }> {
     const { license, payerCompanyId } = await this.resolveGroupLicense(input);
-    if (!license.allowed) return { allowed: false };
     const subscription = await this.repository.getActiveSubscription({ ...input, companyId: payerCompanyId });
+    if (!license.allowed) {
+      const ended = license.reasonCode === 'BILLING_LICENSE_TRIAL_EXPIRED' ? subscription?.trialEndsAt
+        : license.reasonCode === 'BILLING_LICENSE_EXPIRED' && subscription?.status === 'active' && !subscription.cancelAtPeriodEnd ? subscription.currentPeriodEnd : undefined;
+      const until = ended ? Date.parse(ended) + PAYMENT_NOTICE_WAIT_MS : 0;
+      return { allowed: false, ...(until > input.now.getTime() ? { waitingUntil: new Date(until).toISOString() } : {}) };
+    }
     const endsAt = license.status === 'grace_period' ? subscription?.gracePeriodEndsAt
       : license.status === 'trialing' ? subscription?.trialEndsAt
         : subscription?.cancelAtPeriodEnd ? subscription.currentPeriodEnd : undefined;

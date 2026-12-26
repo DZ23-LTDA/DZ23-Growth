@@ -5,7 +5,7 @@ import { PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from '../../recurring-contracts/cont
 import { BillingService } from '../billing.service.js';
 import { createBillingPlansFromEnv } from '../plans/billing-plan.catalog.js';
 import { BillingRepositoryFactory, InMemoryBillingRepository } from '../repositories/index.js';
-import { BillingGenerationGate } from './generation-gate.js';
+import { BillingGenerationGate, PIX_CONFIRM_LEAD_DAYS } from './generation-gate.js';
 
 import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
@@ -14,7 +14,7 @@ import type { GenerationKind, GenerationNotice, GenerationPause, GenerationPause
 const ACTOR = 'sistema:assinatura';
 const TITLES: Record<GenerationNotice['kind'], string> = {
   vai_parar: 'A geração automática vai parar', parou: 'A geração automática parou', voltou: 'Confira o que deixou de ser gerado',
-  pendente: 'Há geração automática esperando a sua decisão',
+  pendente: 'Há geração automática esperando a sua decisão', pix_prazo: 'Pix Automático com prazo para confirmar',
 };
 
 type PauseRow = { id: string; paused_at: Date | string; resumed_at: Date | string | null; resumed_on: string | null; confirmed_items: string[] };
@@ -106,7 +106,7 @@ export class PostgresGenerationPauses implements GenerationPauseStore {
         JOIN public.sales_documents AS s ON ${own('s')} AND s.contract_id = c.id
         JOIN public.fin_documents AS d ON ${own('d')} AND d.origin_ref = s.id::text AND d.origin IN ('venda', 'contrato') AND d.direction = 'receber' AND d.status = 'ativo'
         JOIN public.fin_installments AS i ON ${own('i')} AND i.document_id = d.id AND i.status IN ('aberta', 'parcial') AND i.amount_cents > i.paid_cents ${existed('i')}
-       WHERE ${own('c')} AND ${mandate} AND i.due_date BETWEEN ${input.today}::date + 2 AND ${input.until}::date + 10
+       WHERE ${own('c')} AND ${mandate} AND i.due_date BETWEEN ${input.today}::date + ${PIX_CONFIRM_LEAD_DAYS}::integer AND ${input.until}::date + 10
          AND NOT EXISTS (SELECT 1 FROM public.fin_charges AS h WHERE ${own('h')} AND h.installment_id = i.id AND h.status NOT IN ('cancelada', 'expirada'))
        GROUP BY c.id, c.number
       ORDER BY due_date, label

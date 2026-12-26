@@ -35,6 +35,14 @@ describe("geração automática parada", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("Pix Automático retido diz até que dia vale confirmar", async () => {
+    const pix = { kind: "pix_automatico", id: "p-1", label: "Pix Automático do contrato nº 7", dueDate: "2027-02-10", confirmBy: "2027-02-07" };
+    client.getPausedGeneration.mockResolvedValue(estado({ items: [pix, contrato] }));
+    renderWithClient(<PausedGenerationCard companyId="empresa-a" licensed />);
+    expect(await screen.findByText(/Confirme até 07\/02\/2027/u)).toBeInTheDocument();
+    expect(screen.getAllByText(/Confirme até/u)).toHaveLength(1);
+  });
+
   it("na volta nada vem marcado e só vai o que a pessoa marcou", async () => {
     client.getPausedGeneration.mockResolvedValue(estado({}));
     client.confirmPausedGeneration.mockResolvedValue(estado({ items: [recorrencia] }));

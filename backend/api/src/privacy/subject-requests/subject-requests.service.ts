@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { localTimeOf } from '../../../../shared/src/business-date.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
-import { eraseMustWait } from './legal-holds.js';
+import { eraseMustWait, holdSummary, holdsInForce, waitingFor } from './legal-holds.js';
 import { anonymizationResponseText, planPartyAnonymization } from './party-anonymizer.js';
 import { buildPartyPersonalDataExport } from './party-personal-data.export.js';
 import {
@@ -455,10 +455,13 @@ export class PrivacySubjectsService<Tx = unknown> {
     return { hold, resumed: await this.resumeSuspended(context, await this.store.suspendedRequests(scope, hold.partyId ?? undefined)) };
   }
 
-  /** Quem administra a empresa decide seguir com o apagamento mesmo com o processo aberto. Vale para os processos registrados até aqui. */
-  async decideSuspended(context: PrivacyContext, requestId: string, reason: string): Promise<ResumedRequest> {
+  /**
+   * Quem administra a empresa decide seguir com o apagamento mesmo com processo aberto. Vale só para os processos que a pessoa viu
+   * (holdIds): se a lista mudou, nada é decidido e a resposta traz a de agora.
+   */
+  async decideSuspended(context: PrivacyContext, requestId: string, input: { reason: string; holdIds: readonly string[] }): Promise<ResumedRequest> {
     const { scope, actorId } = context;
-    const partyId = await this.store.transaction(scope, async (tx) => {
+    const outcome = await this.store.transaction(scope, async (tx): Promise<{ partyId: string } | { changed: LegalHold[] }> => {
       const request = await this.store.getRequest(tx, scope, requestId, true);
       if (!request) throw privacyErrors.requestNotFound();
       if (request.status === 'concluido' || request.status === 'recusado') throw privacyErrors.requestClosed();
@@ -466,14 +469,21 @@ export class PrivacySubjectsService<Tx = unknown> {
       const party = await this.store.getParty(tx, scope, request.partyId, true);
       if (!party) throw privacyErrors.partyNotFound();
       context.authorizeParty(party);
-      await this.store.decideSuspension(tx, scope, { requestId, reason, actorId });
+      const holds = await holdsInForce(this.store, tx, { scope, partyId: party.id, suspension: await this.store.suspensionOf(tx, scope, requestId) });
+      const { reasons, holdIds } = waitingFor(holds);
+      if (holdIds.join() !== [...new Set(input.holdIds)].sort().join()) {
+        if (holds.length > 0) await this.store.suspendErase(tx, scope, { requestId, partyId: party.id, reasons, holdIds, actorId });
+        return { changed: holds };
+      }
+      await this.store.decideSuspension(tx, scope, { requestId, reason: input.reason, holdIds, actorId });
       await context.audit({
         action: 'privacy.subject.hold_decision', resource: 'privacy_requests', recordId: requestId,
-        summary: `Decidido seguir com o apagamento do pedido ${request.protocol} mesmo com processo aberto`, after: { motivo: reason, processos: request.legalHold.reasons }, scope,
+        summary: `Decidido seguir com o apagamento do pedido ${request.protocol} mesmo com processo aberto`, after: { motivo: input.reason, processos: holds.map(({ id, reason }) => ({ id, motivo: reason })) }, scope,
       }, this.store.auditTransaction(tx));
-      return request.partyId;
+      return { partyId: party.id };
     });
-    return (await this.resumeSuspended(context, [{ requestId, partyId }]))[0]!;
+    if ('changed' in outcome) throw privacyErrors.legalHoldsChanged(outcome.changed.map(holdSummary));
+    return (await this.resumeSuspended(context, [{ requestId, partyId: outcome.partyId }]))[0]!;
   }
 
   /** O que não puder seguir agora (conta em aberto, por exemplo) volta com o motivo e continua no pedido, para tentar depois. */

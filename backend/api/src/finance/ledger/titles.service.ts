@@ -4,6 +4,7 @@ import { businessToday } from '../../../../shared/src/finance.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { assertNotUnderLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { LedgerCategoryHistory, NO_RECONCILIATION_RULES, PostgresCategoryHistory, suggestCategory } from './category-suggestion.js';
 import { FinanceServiceError } from './finance.errors.js';
@@ -30,6 +31,7 @@ import type { AccessAction, EffectiveAccess } from '../../access-control/access.
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { ChargeContext } from '../../payments/charges/charges.service.js';
+import type { LegalHoldTarget } from '../../privacy/subject-requests/legal-hold-guard.js';
 import type { StorageService } from '../../storage/index.js';
 import type { FinanceScope, FinanceSetupRepository } from '../setup/setup.repository.js';
 import type { CategoryHistory, CategorySuggestion, ReconciliationRuleSuggester } from './category-suggestion.js';
@@ -67,6 +69,8 @@ export interface FinanceTitlesBackend<Tx = unknown> {
   savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** R-SEG-19: recusa (409) apagar o que um processo aberto alcança. Em memória não há processo a conferir. */
+  assertNoLegalHold?(tx: Tx, scope: FinanceScope, target: LegalHoldTarget): Promise<void>;
   /** F3-AE: log de eventos contábeis (padrão: Postgres na transação do banco, memória no app de teste). */
   events?: AccountingEventSink<Tx>;
 }
@@ -578,6 +582,8 @@ export class FinanceTitlesService<Tx = unknown> {
       await this.backend.ledger.lockInstallments(tx, context.scope, aggregate.installments.map((installment) => installment.id));
       const fresh = (await this.backend.ledger.findDocument(tx, context.scope, aggregate.document.id))!;
       if (fresh.settlements.some((settlement) => settlement.kind === 'baixa')) throw new FinanceTitlesError('FINANCE_ATTACHMENT_LOCKED');
+      await this.backend.assertNoLegalHold?.(tx, context.scope, { partyIds: [aggregate.document.partyId],
+        records: [{ source: 'fin_document', sourceId: aggregate.document.id }, ...aggregate.installments.map((installment) => ({ source: 'receivable', sourceId: installment.id }))] });
       if (!(await this.backend.ledger.deleteAttachment(tx, context.scope, attachment.id))) throw new FinanceTitlesError('FINANCE_ATTACHMENT_NOT_FOUND');
       await context.audit({ action: 'finance.attachment.delete', resource: 'fin_document_attachments', recordId: attachment.id, scope: context.scope,
         summary: `Anexo apagado do título: ${attachment.fileName}`.slice(0, 500),
@@ -742,6 +748,7 @@ export function postgresFinanceTitlesBackend(database: DatabaseService, options:
     transaction: (scope, work) => database.withTenantScope(scope, work),
     savepoint: (tx, work) => tx.transaction(work),
     auditTransaction: (tx) => tx,
+    assertNoLegalHold: (tx, scope, target) => assertNotUnderLegalHold(database, tx, scope, target),
   };
 }
 

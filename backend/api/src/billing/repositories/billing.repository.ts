@@ -117,10 +117,10 @@ export type WebhookEventClaimInput = {
 };
 /** F0-D6g: quem reserva recebe um `token` (claim_token); concluir e liberar conferem o token. */
 export type WebhookEventClaim = { claimed: true; token: string } | { claimed: false; existing?: WebhookEventRecord };
-/** F0-D6g: conclusão da reserva (processed/failed) só se o token ainda é o da reserva atual. */
+/** F0-D6g: conclusão da reserva (processed/failed) só se o token ainda é o da reserva atual. 'received' com errorCode: pendente, o reenvio processa de novo. */
 export type WebhookEventCompletion = {
   token: string;
-  record: WebhookEventRecord & { status: 'processed' | 'failed' };
+  record: WebhookEventRecord & { status: 'received' | 'processed' | 'failed' };
 };
 export type SubscriptionStatusUpdate = {
   tenantId: string;

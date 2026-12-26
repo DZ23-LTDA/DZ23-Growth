@@ -73,6 +73,28 @@ describe("Admin Master pages", () => {
     else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("mostra na visão geral os avisos de cobrança sem conclusão, ou que não deu para consultar", async () => {
+    const overview = (pendingBillingNotices: unknown) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false, pendingBillingNotices,
+    });
+    repoMock.getOverview.mockResolvedValueOnce(overview([
+      { id: "evt_1", type: "charge.refunded", reason: "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION", receivedAt: "2026-12-20T10:00:00.000Z" },
+      { id: "evt_2", type: "charge.dispute.created", reason: null, receivedAt: "2026-12-20T10:00:00.000Z" },
+    ]));
+    const first = renderWithQuery(<OverviewPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Estorno.*Não foi possível ligar a uma assinatura.*evt_1.*Contestação.*não terminou.*evt_2/u);
+    first.unmount();
+    repoMock.getOverview.mockResolvedValueOnce(overview([]));
+    const second = renderWithQuery(<OverviewPage />);
+    expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    second.unmount();
+    repoMock.getOverview.mockResolvedValueOnce(overview(null));
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há avisos de cobrança pendentes");
+  });
+
   it("does not render zero financial metrics when reconciliation is unavailable", async () => {
     repoMock.getBilling.mockResolvedValueOnce({
       metricsAvailable: false,

@@ -128,12 +128,18 @@ function seesWholeArea(actorId: string, access: EffectiveAccess, area: AccessRes
   return access.scopes?.bankAccountIds === 'all' && (area === 'bank_accounts' || access.scopes?.costCenterIds === 'all');
 }
 
-/** Decide, para cada recurso do evento, se o conteúdo pode sair. Sem acesso conhecido: nada sai. */
-export function auditContentVisibility(actorId: string, access: EffectiveAccess | undefined): (resource: string) => boolean {
+/** R-SEG-19: por qual processo um pedido espera e o que se decidiu dele: só para quem decide os pedidos do titular. */
+const LEGAL_HOLD_ACTION = /^privacy\.(?:legal_hold\.|subject\.hold_)/u;
+
+/** Decide, para cada evento (recurso e ação), se o conteúdo pode sair. Sem acesso conhecido: nada sai. */
+export type AuditContentVisibility = (resource: string, action?: string) => boolean;
+
+export function auditContentVisibility(actorId: string, access: EffectiveAccess | undefined): AuditContentVisibility {
   const cache = new Map<string, boolean>();
-  return (resource) => {
+  return (resource, action = '') => {
     if (!access) return false;
     if (access.isOwner === true) return true;
+    if (LEGAL_HOLD_ACTION.test(action) && !decideAccess(actorId, access, { resource: 'privacy_requests', action: 'approve' }).allowed) return false;
     const known = cache.get(resource);
     if (known !== undefined) return known;
     const areas = auditAreasFor(resource);
@@ -175,17 +181,6 @@ export function auditChangesForCost<T extends Record<string, [unknown, unknown]>
   if (costVisible || changes === null || !auditAreasFor(resource).includes('inventory')) return changes;
   return Object.fromEntries(Object.entries(changes).filter(([key]) => !isCostKey(key))
     .map(([key, pair]) => [key, [stripCost(pair[0]), stripCost(pair[1])]])) as T;
-}
-
-/**
- * SEG-13: tarefa que nasceu na conversa de uma pessoa da equipe com a Sofia. Os eventos antigos guardam o texto da conversa e a
- * trilha não se altera: o texto não sai na leitura, para ninguém. A tarefa de conversa com cliente sai como foi gravada.
- */
-const CONVERSATION_TEXT_KEYS: ReadonlySet<string> = new Set(['summary', 'customersummary', 'sofiasummary']);
-
-export function auditChangesForTeamChat<T extends Record<string, [unknown, unknown]> | null>(resource: string, changes: T): T {
-  if (changes === null || resource !== 'tasks' || !Array.isArray(changes.provider) || !changes.provider.includes('web_chat')) return changes;
-  return Object.fromEntries(Object.entries(changes).filter(([key]) => !CONVERSATION_TEXT_KEYS.has(normalizeKey(key)))) as T;
 }
 
 /** Resumo genérico, sem conteúdo: "Registro de Vendas alterado". */

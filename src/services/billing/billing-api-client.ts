@@ -97,6 +97,8 @@ export interface PausedGenerationItem {
   label: string;
   /** AAAA-MM-DD */
   dueDate: string;
+  /** AAAA-MM-DD: depois desse dia o Pix Automático não pode mais ser agendado. */
+  confirmBy?: string;
 }
 
 export interface PausedGenerationDto {

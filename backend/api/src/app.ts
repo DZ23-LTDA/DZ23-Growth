@@ -290,6 +290,7 @@ import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
 import { registerLicenseGatePlugin, type LicenseGateDependencies } from './plugins/license-gate.js';
 import { registerSecurityPlugins } from './plugins/security.js';
+import { cdnClientAddress } from './security/client-address.js';
 import { registerSessionsPlugin } from './plugins/sessions.js';
 import { registerSofiaOrchestratorPlugin } from './plugins/sofia-orchestrator.js';
 import { registerStoragePlugin } from './plugins/storage.js';
@@ -522,6 +523,14 @@ export async function buildApp(
     requestIdHeader: 'x-request-id',
     trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
   });
+  // Antes de tudo que usa o endereço: limite de uso, entrada, trilha e teste grátis leem o mesmo request.ip.
+  const clientAddress = cdnClientAddress(env);
+  if (clientAddress) {
+    app.addHook('onRequest', async (request) => {
+      const ip = clientAddress(request.ip, request.headers);
+      if (ip) Object.defineProperty(request, 'ip', { value: ip, configurable: true });
+    });
+  }
 
   await app.register(fastifyCookie);
 

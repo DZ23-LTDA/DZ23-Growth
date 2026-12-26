@@ -23,7 +23,7 @@ const mockedApi = apiMock(api);
 const PARTY = makeParty();
 const HOLD = { id: "h1", partyId: PARTY.id, reason: "processo_judicial", reference: "autos 1", createdAt: "2026-12-01T12:00:00.000Z", releasedAt: null };
 const NOTICE = "Parte dos seus dados precisa ficar guardada agora por exigência legal.";
-const WAITING = makeSubjectRequest({ type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", reasons: ["processo_judicial"], notice: NOTICE } });
+const WAITING = makeSubjectRequest({ type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", notice: NOTICE, holds: [{ id: "h1", reason: "processo_judicial", reference: "autos 1", createdAt: "2026-12-01T12:00:00.000Z" }] } });
 const state = vi.hoisted(() => ({ items: [] as unknown[], holds: [] as unknown[] }));
 
 function defaultRoutes() {
@@ -66,7 +66,7 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     const { container } = renderTab();
     const list = await screen.findByRole("list", { name: "Pedidos deste titular" });
     expect(list).toHaveTextContent("Aguardando desde 01/12/2026");
-    expect(list).toHaveTextContent("Processo na Justiça");
+    expect(within(list).getByRole("list", { name: /Processos que seguram/u })).toHaveTextContent("Processo na Justiça: autos 1 (registrado em 01/12/2026)");
     expect(list).toHaveTextContent(NOTICE);
     expect(within(list).queryByRole("button", { name: /Concluir/u })).not.toBeInTheDocument();
     await screen.findByRole("list", { name: "Processos ligados a esta pessoa" });
@@ -78,7 +78,7 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     state.items = [WAITING];
     renderTab();
     await user.click(await screen.findByRole("button", { name: /Registrar decisão do pedido/u }));
-    const field = screen.getByLabelText("Por que apagar mesmo com o processo aberto?");
+    const field = screen.getByLabelText("Por que apagar mesmo com este processo aberto?");
     await user.type(field, "curto");
     await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
     expect(field).toHaveFocus();
@@ -87,7 +87,23 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
     await user.type(field, " demais: o advogado liberou");
     await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("ainda não terminou"), { description: "Há parcela em aberto desta pessoa." }));
-    expect(mockedApi.post).toHaveBeenCalledWith(`/api/privacy/subject-requests/${WAITING.id}/legal-decision`, { reason: "curto demais: o advogado liberou" }, expect.anything());
+    expect(mockedApi.post).toHaveBeenCalledWith(`/api/privacy/subject-requests/${WAITING.id}/legal-decision`, { reason: "curto demais: o advogado liberou", holdIds: ["h1"] }, expect.anything());
+  });
+
+  it("lista de processos mudou: mostra a nova, não apaga e a próxima confirmação vai com ela", async () => {
+    const user = userEvent.setup();
+    state.items = [WAITING];
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: /Registrar decisão do pedido/u }));
+    await user.type(screen.getByLabelText("Por que apagar mesmo com este processo aberto?"), "O advogado liberou");
+    const novo = { id: "h2", reason: "fiscalizacao", reference: "auto 7", createdAt: "2026-12-05T12:00:00.000Z" };
+    mockedApi.post.mockRejectedValueOnce(apiError(409, "PRIVACY_LEGAL_HOLDS_CHANGED", "A lista de processos deste pedido mudou. Confira a lista nova e decida de novo.", { holds: [WAITING.legalHold!.holds![0], novo] }));
+    await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
+    expect(await screen.findByText(/Fiscalização: auto 7/u)).toBeInTheDocument();
+    expect(screen.getByText(/A lista de processos deste pedido mudou/u)).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Apagar mesmo assim" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenLastCalledWith(expect.stringContaining("/legal-decision"), { reason: "O advogado liberou", holdIds: ["h1", "h2"] }, expect.anything()));
   });
 
   it("registrar e encerrar processo; encerrar pede confirmação e conta que o apagamento terminou", async () => {
@@ -108,7 +124,7 @@ describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
 
   it("quem não aprova pedidos vê que está aguardando, mas não decide nem mexe nos processos", async () => {
     accessState.options = { denyActions: [["privacy_requests", "approve"]] };
-    state.items = [WAITING];
+    state.items = [{ ...WAITING, legalHold: { since: WAITING.legalHold!.since, notice: NOTICE } }];
     renderTab();
     expect(await screen.findByText(/Aguardando desde/u)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Registrar decisão/u })).not.toBeInTheDocument();

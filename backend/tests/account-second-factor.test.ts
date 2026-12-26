@@ -388,6 +388,18 @@ describe('quem não reconhece o segundo fator', () => {
     expect(consulted).not.toHaveBeenCalled();
   });
 
+  it('a visão geral mostra os avisos de cobrança não concluídos; consulta falhou, diz que não sabe', async () => {
+    const context = await build(true);
+    const scope = vi.spyOn(context.app.database, 'withPlatformScope');
+    const overview = async () => (await call(context, 'GET', '/api/platform/overview', undefined, await platformToken())).json().data.pendingBillingNotices;
+    scope.mockResolvedValue({ rows: [{ stripe_event_id: 'evt_1', event_type: 'charge.refunded', error_code: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION', created_at: '2026-12-20T10:00:00.000Z' }] } as never);
+    expect(await overview()).toEqual([{ id: 'evt_1', type: 'charge.refunded', reason: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION', receivedAt: '2026-12-20T10:00:00.000Z' }]);
+    scope.mockResolvedValue({ rows: [] } as never);
+    expect(await overview()).toEqual([]);
+    scope.mockRejectedValue(new Error('falha de teste'));
+    expect(await overview()).toBeNull();
+  });
+
   it('a visão geral avisa a administração master enquanto houver conta sem conferência, e só diz sim ou não', async () => {
     const context = await build(true);
     const scope = vi.spyOn(context.app.database, 'withPlatformScope');

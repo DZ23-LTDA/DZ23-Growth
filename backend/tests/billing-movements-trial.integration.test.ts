@@ -9,6 +9,7 @@ import { DrizzleTrialClaimRepository, PlanLimitService } from '../api/src/billin
 import { PostgresGenerationPauses } from '../api/src/billing/generation-gate/postgres-generation-gate.js';
 import { DrizzleBillingPersistenceClient } from '../api/src/billing/repositories/billing.database-client.js';
 import { DrizzleBillingRepository } from '../api/src/billing/repositories/billing.persistence.js';
+import { listPendingBillingNotices } from '../api/src/billing/webhooks/pending-billing-notices.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { PLAN_LIMITS } from '../shared/src/plan-matrix.js';
@@ -337,6 +338,48 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
       await depois.close();
     }
   }, 60_000);
+
+  it('estorno sem ligação aparece para a administração até o reenvio concluir; assinatura desconhecida não trava o aviso', async () => {
+    const id = `sub_pen_${run}`;
+    const s = await servidor(id);
+    const pendentes = async () => (await listPendingBillingNotices(context.database, 'master')).filter((item) => item.id.endsWith(run));
+    const aviso = avisoDeEstorno({ id: `evt_pen_${run}`, intent: 'pi_sem_ligacao' });
+    try {
+      expect((await avisar(s.app, aviso)).json()).toMatchObject({ data: { processed: false, reasonCode: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' } });
+      expect(await pendentes()).toMatchObject([{ id: aviso.id, type: 'charge.refunded', reason: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' }]);
+      // O mesmo aviso reenviado, agora com a ligação; a assinatura ainda não existe no DZ23.
+      expect((await avisar(s.app, { ...aviso, data: { object: { ...aviso.data.object, payment_intent: `pi_${id}` } } })).statusCode).toBe(200);
+      expect(await pendentes()).toEqual([]);
+      expect(await repository.listPaymentMovements(id)).toMatchObject([{ kind: 'refund', blocks: true }]);
+      // Um aviso que ficou sem conclusão só vira pendência depois de uma hora; fora do escopo da administração, nada aparece.
+      const parado = async (evento: string, horas: number) => admin.query(
+        "INSERT INTO public.webhook_events (id, stripe_event_id, event_type, status, payload_hash, created_at) VALUES (gen_random_uuid(), $1, 'invoice.paid', 'received', 'x', now() - make_interval(hours => $2))", [evento, horas]);
+      await parado(`evt_velho_${run}`, 2);
+      await parado(`evt_novo_${run}`, 0);
+      expect((await pendentes()).map((item) => item.id)).toEqual([`evt_velho_${run}`]);
+      expect((await context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT id FROM public.webhook_events'))).rows).toEqual([]);
+      const concluidos = await context.database.withPlatformScope('master', (tx) => tx.execute("SELECT id FROM public.webhook_events WHERE status <> 'received'"));
+      expect(concluidos.rows).toEqual([]);
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+
+  it('a migração dos avisos pendentes desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000330_billing_avisos_pendentes_na_administracao.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const tem = async () => (await admin.query("SELECT count(*)::int AS n FROM pg_policy WHERE polname = 'webhook_events_platform_pending_select'")).rows[0].n;
+    await admin.query('BEGIN');
+    try {
+      await admin.query(down);
+      expect(await tem()).toBe(0);
+      await admin.query(up);
+      expect(await tem()).toBe(1);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
 
   it('o down recusa enquanto houver registro; vazio, desce e sobe de novo', async () => {
     const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');

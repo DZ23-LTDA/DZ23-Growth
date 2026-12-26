@@ -109,6 +109,10 @@ const domainSchemas = {
 } satisfies Partial<Record<WorkspaceRecordResource, z.ZodType<WorkspaceRecordData>>>;
 
 export function validateWorkspaceDomainRecord(resource: WorkspaceRecordResource, data: WorkspaceRecordData, mode: 'create' | 'update'): WorkspaceRecordData {
+  // SEG-13: a conversa de cada pessoa com a Sofia é gravada pelo próprio sistema, nunca pela tela nem pela API.
+  if (resource === 'whatsapp' && data.provider === 'web_chat') {
+    throw new WorkspaceRecordValidationError('WHATSAPP_PROVIDER_RESERVED', 'O canal web_chat é o do chat com a Sofia e não se grava por aqui. Informe o canal da conversa com o cliente.');
+  }
   const schema = domainSchemas[resource as keyof typeof domainSchemas];
   if (!schema) return data;
   const parsed = mode === 'update' ? schema.partial().strict().parse(data) : schema.parse(data);

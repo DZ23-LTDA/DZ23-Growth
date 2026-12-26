@@ -125,6 +125,12 @@ export function logStartup(logger: FastifyBaseLogger, env: Pick<AppEnv, 'NODE_EN
   });
 }
 
+/** Sem o proxy configurado, todos os clientes dividem o endereço dele (limite de uso, trilha e teste grátis). Só avisa: o servidor sobe. */
+export function warnMissingTrustProxy(logger: Pick<FastifyBaseLogger, 'warn'>, env: Pick<AppEnv, 'NODE_ENV' | 'TRUST_PROXY_HOPS' | 'TRUST_PROXY_ADDRESSES'>): void {
+  if (env.NODE_ENV !== 'production' || (env.TRUST_PROXY_HOPS > 0 && env.TRUST_PROXY_ADDRESSES.length > 0)) return;
+  logger.warn({ event: 'trust_proxy_missing' }, 'Defina TRUST_PROXY_HOPS=1 e TRUST_PROXY_ADDRESSES com os endereços do proxy; veja docs/security/waf.md');
+}
+
 export function logShutdown(logger: FastifyBaseLogger, signal: string): void {
   logger.info({ event: 'app_shutdown', signal });
 }

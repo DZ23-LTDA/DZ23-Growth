@@ -14,7 +14,7 @@ import { InMemoryBillingParties, InMemoryBillingRuns, RecurringBillingJob } from
 import { inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
-import { DIA, segBilling } from './helpers/billing-stripe-events.js';
+import { DIA, HORA, segBilling } from './helpers/billing-stripe-events.js';
 import { buildSchedulerStores, FakePixAutomatico, fakeMandateRouter, MANDATE_NOW, MANDATE_SCOPE, MANDATE_SECRET } from './helpers/pix-mandates-fixtures.js';
 
 import type { ContractBillingSaleInput } from '../api/src/recurring-contracts/billing.job.js';
@@ -28,7 +28,7 @@ const scope = { tenantId: 'tenant-pausa', companyId: 'empresa-pausa' };
 const at = (date: string) => new Date(`${date}T15:00:00.000Z`);
 
 function porta() {
-  const licenca: { allowed: boolean; endsAt?: string } = { allowed: true };
+  const licenca: { allowed: boolean; endsAt?: string; waitingUntil?: string } = { allowed: true };
   const pauses = new InMemoryGenerationPauses();
   const gate = new BillingGenerationGate({ licenses: { generationAccess: async () => ({ ...licenca }) }, pauses });
   return { licenca, pauses, gate };
@@ -88,6 +88,30 @@ describe('contratos recorrentes', () => {
     await f.job.run({ now: at('2027-04-01') });
     await f.job.run({ now: at('2027-04-02') });
     expect(avisos(f.pauses)).toEqual(['parou', 'voltou', 'pendente']);
+  });
+
+  it('entre o fim do período e o aviso do pagamento não gera, mas também não retém: sai assim que o pagamento chega', async () => {
+    const f = montar();
+    await f.contrato(1);
+    Object.assign(f.licenca, { allowed: false, waitingUntil: '2027-01-11T12:00:00.000Z' });
+    expect((await f.job.run({ now: at('2027-01-10') })).companies[0]).toMatchObject({ generated: 0, failures: 0 });
+    expect([f.sales, f.pauses.pauses, f.pauses.notices]).toEqual([[], [], []]);
+    expect(await f.gate.confirm(scope, { now: at('2027-01-10'), today: '2027-01-10', actorId: 'dona', items: [] })).toBeUndefined();
+    Object.assign(f.licenca, { allowed: true, waitingUntil: undefined });
+    await f.job.run({ now: at('2027-01-10') });
+    expect(meses(f.sales)).toEqual(['2027-01']);
+    expect(avisos(f.pauses)).toEqual([]);
+  });
+
+  it('passada a folga sem pagamento, para como sempre; pausa já aberta não é encerrada pela folga', async () => {
+    const f = montar();
+    await f.contrato(1);
+    f.licenca.allowed = false;
+    await f.job.run({ now: at('2027-01-12') });
+    expect([f.pauses.pauses.length, avisos(f.pauses)]).toEqual([1, ['parou']]);
+    f.licenca.waitingUntil = '2027-02-11T12:00:00.000Z';
+    await f.job.run({ now: at('2027-02-10') });
+    expect([f.sales, f.pauses.pauses.length, f.pauses.pauses[0]!.resumedAt]).toEqual([[], 1, null]);
   });
 
   it('contrato que vence depois da volta e contrato novo seguem normais', async () => {
@@ -170,6 +194,70 @@ describe('a assinatura que a rotina lê', () => {
     for (const options of [{ status: 'canceled' as const }, { semAssinatura: true }, { status: 'past_due' as const, extra: { gracePeriodEndsAt: new Date(now.getTime() - DIA).toISOString() } }]) {
       expect(await ler(options)).toEqual({ allowed: false });
     }
+  });
+});
+
+describe('folga entre o fim do período e o aviso do pagamento', () => {
+  it('24 horas, só para quem ainda pode estar com o pagamento a caminho', async () => {
+    const now = new Date();
+    const ha = (horas: number) => new Date(now.getTime() - horas * HORA).toISOString();
+    const ler = (options: Parameters<typeof segBilling>[0]) => {
+      const { billing, subscription } = segBilling(options);
+      return billing.licenses.generationAccess({ tenantId: subscription.tenantId, companyId: subscription.companyId, now });
+    };
+    const ate = (horas: number) => new Date(now.getTime() + horas * HORA).toISOString();
+    expect(await ler({ extra: { currentPeriodEnd: ha(1) } })).toEqual({ allowed: false, waitingUntil: ate(23) });
+    expect(await ler({ status: 'trialing', extra: { trialEndsAt: ha(2) } })).toEqual({ allowed: false, waitingUntil: ate(22) });
+    const semFolga: Array<Parameters<typeof segBilling>[0]> = [
+      { extra: { currentPeriodEnd: ha(25) } },
+      { status: 'trialing', extra: { trialEndsAt: ha(25) } },
+      { extra: { currentPeriodEnd: ha(1), cancelAtPeriodEnd: true } },
+      { extra: { currentPeriodEnd: ha(1), paymentReversedAt: ha(3) } },
+      { status: 'canceled', extra: { currentPeriodEnd: ha(1) } },
+      { status: 'paused', extra: { currentPeriodEnd: ha(1) } },
+      { status: 'past_due', extra: { currentPeriodEnd: ha(1), gracePeriodEndsAt: ha(1) } },
+    ];
+    for (const options of semFolga) expect(await ler(options), JSON.stringify(options)).toEqual({ allowed: false });
+  });
+});
+
+describe('prazo do Pix Automático retido', () => {
+  const pix = (id: string, dueDate: string) => ({ kind: 'pix_automatico' as const, id, label: `Pix Automático do contrato nº ${id}`, dueDate, generationDate: '2027-01-01' });
+
+  it('a lista diz até que dia vale confirmar, e o dono recebe um aviso por prazo, nos últimos dias', async () => {
+    const p = porta();
+    p.licenca.allowed = false;
+    await p.gate.begin(scope, { now: at('2027-01-02'), today: '2027-01-02' });
+    p.licenca.allowed = true;
+    p.pauses.items = [pix('1', '2027-01-10'), pix('2', '2027-01-10'), pix('3', '2027-01-12')];
+    await p.gate.begin(scope, { now: at('2027-01-03'), today: '2027-01-03' });
+    expect((await p.gate.list(scope, '2027-01-03')).items.map((item) => item.confirmBy)).toEqual(['2027-01-07', '2027-01-07', '2027-01-09']);
+    expect(avisos(p.pauses)).toEqual(['parou', 'voltou']); // ainda há tempo
+
+    for (const dia of ['2027-01-04', '2027-01-05']) await p.gate.begin(scope, { now: at(dia), today: dia });
+    const prazo = p.pauses.notices.filter((item) => item.kind === 'pix_prazo');
+    expect(prazo).toHaveLength(1);
+    expect(prazo[0]!.message).toMatch(/07\/01\/2027.*contrato nº 1.*contrato nº 2/u);
+    expect(prazo[0]!.message).not.toContain('contrato nº 3');
+  });
+
+  it('com a empresa ainda parada também avisa; o confirmado não gera aviso; contrato não tem prazo', async () => {
+    const p = porta();
+    p.licenca.allowed = false;
+    p.pauses.items = [pix('1', '2027-01-06'), { kind: 'contrato', id: 'c', label: 'Contrato nº 9', dueDate: '2027-01-05', generationDate: '2027-01-01' }];
+    await p.gate.begin(scope, { now: at('2027-01-02'), today: '2027-01-02' });
+    expect(avisos(p.pauses)).toEqual(['parou', 'pix_prazo']);
+    expect((await p.gate.list(scope, '2027-01-02')).items.map((item) => item.confirmBy)).toEqual(['2027-01-03', undefined]);
+
+    const q = porta();
+    q.licenca.allowed = false;
+    await q.gate.begin(scope, { now: at('2027-01-02'), today: '2027-01-02' });
+    q.licenca.allowed = true;
+    await q.gate.begin(scope, { now: at('2027-01-02'), today: '2027-01-02' });
+    q.pauses.items = [pix('1', '2027-01-06')];
+    q.pauses.pauses[0]!.confirmedItems.push('pix_automatico:1');
+    await q.gate.begin(scope, { now: at('2027-01-02'), today: '2027-01-02' });
+    expect(avisos(q.pauses)).toEqual(['parou', 'voltou']);
   });
 });
 

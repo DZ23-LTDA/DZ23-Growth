@@ -31,6 +31,8 @@ export interface EraseJobInput {
   requestId: string | null;
   messageIds: readonly string[];
   customerId?: string;
+  /** De quem eram as conversas: cada tentativa confere se algum destes cadastros tem processo aberto. */
+  partyIds?: readonly string[];
   fileIds: readonly string[];
   actorId: string;
 }
@@ -61,7 +63,7 @@ function eraseFailure(step: string, error: unknown): EraseFailure {
 /** Uma rodada: `held` são as tarefas que esperam um processo (não é falha). */
 export interface EraseRound { done: number; failed: number; held?: number }
 
-type Pending = { id: string; requestId: string | null; messageIds: string[]; customerId: string | null; memoryPending: boolean; fileIds: string[]; attempts: number; response: string | null; legalBasis: string | null; createdBy: string };
+type Pending = { id: string; requestId: string | null; messageIds: string[]; customerId: string | null; partyIds: string[]; memoryPending: boolean; fileIds: string[]; attempts: number; response: string | null; legalBasis: string | null; createdBy: string };
 
 export const PRIVACY_ERASE_SYSTEM_ACTOR = 'sistema:apagamento-titular';
 
@@ -87,9 +89,9 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     const memory = this.ports.memoryEnabled() && (input.messageIds.length > 0 || input.customerId !== undefined);
     if (!memory && input.fileIds.length === 0) return null;
     const result = await tx.execute(sql`
-      INSERT INTO public.privacy_erase_jobs (tenant_id, company_id, request_id, message_ids, customer_id, memory_pending, file_ids, next_attempt_at, created_by)
+      INSERT INTO public.privacy_erase_jobs (tenant_id, company_id, request_id, message_ids, customer_id, party_ids, memory_pending, file_ids, next_attempt_at, created_by)
       VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.requestId}::uuid, ${JSON.stringify(memory ? input.messageIds : [])}::jsonb, ${input.customerId ?? null},
-        ${memory}, ${JSON.stringify([...input.fileIds].sort())}::jsonb, pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), ${input.actorId})
+        ${JSON.stringify([...new Set(input.partyIds ?? [])].sort())}::jsonb, ${memory}, ${JSON.stringify([...input.fileIds].sort())}::jsonb, pg_catalog.now() + pg_catalog.make_interval(secs => ${FIRST_TRY_SECONDS}), ${input.actorId})
       RETURNING id::text AS id`);
     return String((result.rows[0] as { id: unknown }).id);
   }
@@ -116,7 +118,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
 
   private async runWhere(scope: SubjectScope, condition: SQL, checkpoint?: () => Promise<void>): Promise<EraseRound> {
     const jobs = await this.database.withTenantScope(scope, async (tx) => (await tx.execute(sql`
-      SELECT id::text AS id, request_id::text AS request_id, message_ids, customer_id, memory_pending, file_ids, attempts, response, legal_basis, created_by
+      SELECT id::text AS id, request_id::text AS request_id, message_ids, customer_id, party_ids, memory_pending, file_ids, attempts, response, legal_basis, created_by
         FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND status = 'incompleto' AND ${condition}
        ORDER BY next_attempt_at, id LIMIT ${MAX_PER_ROUND}`)).rows as Array<Record<string, unknown>>);
     let done = 0;
@@ -124,7 +126,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     for (const row of jobs) {
       await checkpoint?.();
       const outcome = await this.run(scope, {
-        id: String(row.id), requestId: textOrNull(row.request_id), messageIds: texts(row.message_ids), customerId: textOrNull(row.customer_id), memoryPending: row.memory_pending === true,
+        id: String(row.id), requestId: textOrNull(row.request_id), messageIds: texts(row.message_ids), customerId: textOrNull(row.customer_id), partyIds: texts(row.party_ids), memoryPending: row.memory_pending === true,
         fileIds: texts(row.file_ids), attempts: Number(row.attempts), response: textOrNull(row.response), legalBasis: textOrNull(row.legal_basis), createdBy: String(row.created_by),
       });
       if (outcome === 'done') done += 1;
@@ -133,10 +135,13 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     return { done, failed: jobs.length - done - held, ...(held > 0 ? { held } : {}) };
   }
 
-  /** R-SEG-19: há processo aberto da pessoa? No pedido do titular, a espera fica gravada nele. */
+  /** R-SEG-19: há processo aberto de alguma das pessoas da tarefa? No pedido do titular, a espera fica gravada nele. */
   private async mustWait(tx: DatabaseTransaction, scope: SubjectScope, job: Pending): Promise<boolean> {
     const store = drizzlePrivacySubjectsStore(this.database);
-    if (job.requestId === null) return job.customerId !== null && (await store.openLegalHolds(tx, scope, job.customerId)).length > 0;
+    if (job.requestId === null) {
+      for (const partyId of new Set([...(job.customerId === null ? [] : [job.customerId]), ...job.partyIds])) if ((await store.openLegalHolds(tx, scope, partyId)).length > 0) return true;
+      return false;
+    }
     const request = await store.getRequest(tx, scope, job.requestId);
     if (!request?.partyId) return false;
     return eraseMustWait(store, tx, { scope, request, partyId: request.partyId, actorId: PRIVACY_ERASE_SYSTEM_ACTOR, audit: async (event) => { await this.options.audit?.(event, tx); } });
@@ -185,7 +190,7 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
   private async complete(scope: SubjectScope, job: Pending): Promise<void> {
     await this.database.withTenantScope(scope, async (tx) => {
       const closed = await tx.execute(sql`
-        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
+        UPDATE public.privacy_erase_jobs SET status = 'concluido', completed_at = pg_catalog.now(), customer_id = NULL, party_ids = '[]'::jsonb, response = NULL, legal_basis = NULL, last_error_code = NULL, updated_at = pg_catalog.now()
          WHERE ${owned(scope)} AND id = ${job.id}::uuid AND status = 'incompleto' RETURNING id`);
       // Outra tentativa ao mesmo tempo já concluiu.
       if (closed.rows.length === 0) return;

@@ -9,7 +9,6 @@ import {
   NO_AUDIT_BLIND_SCOPE,
   auditChangesForCatalogCost,
   auditChangesForCost,
-  auditChangesForTeamChat,
   auditCsvLine,
   auditEventForBlindCount,
   auditResourceHasBlindQuantity,
@@ -18,6 +17,7 @@ import {
   parseAuditListQuery,
   redactAnonymizedAuditEvent,
   restrictedAuditSummary,
+  withoutTeamChatText,
 } from '../../audit-trail/index.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
 import { successResponse } from '../../core/responses.js';
@@ -27,6 +27,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
   AnonymizedSubjectResolver,
   AuditBlindScope,
+  AuditContentVisibility,
   AuditSink,
   AuditTrailCursor,
   AuditTrailEvent,
@@ -36,6 +37,7 @@ import type {
   AuditTrailRepository,
   AuditTrailScope,
   AuditViewAccess,
+  TeamChatOriginResolver,
 } from '../../audit-trail/index.js';
 
 /**
@@ -62,6 +64,8 @@ export type AuditTrailRouteDependencies = {
    * valores pessoais de `changes` como "[anonimizado LGPD]" em TODA leitura (lista, histórico, CSV).
    */
   anonymizedSubjects: AnonymizedSubjectResolver;
+  /** SEG-13: eventos de registro que nasceu no chat da equipe com a Sofia: saem sem o texto da conversa, também nas três leituras. */
+  teamChatOrigins: TeamChatOriginResolver;
 };
 
 /** Nome de cada ator pedido (`null` quando não há nome para mostrar). */
@@ -151,15 +155,15 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
   const listed = page.slice(0, query.limit);
   const nextCursor = page.length > query.limit ? encodeAuditCursor(listed.at(-1)!.cursor) : null;
-  const items = await withoutAnonymizedSubjects(scope, listed, dependencies);
+  const items = await readableEvents(scope, listed, dependencies);
   const names = await dependencies.actorNames(items.map((item) => item.actorId));
   // FIX-O15A (R4-B-04): quantidade em contagem cega só para quem aprova inventário (e o dono).
   const blind = await blindScopeForEvents(request, scope, dependencies, items, canSeeContent);
   return successResponse({
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
-      return canSeeContent(item.resource)
-        ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, auditChangesForTeamChat(full.resource, full.changes), canSeeCost), canSeeCatalogCost) }, blind)
+      return canSeeContent(item.resource, item.action)
+        ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, full.changes, canSeeCost), canSeeCatalogCost) }, blind)
         : restrictItem(full);
     }),
     nextCursor,
@@ -178,7 +182,7 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
     typeof params.recordId === 'string' ? params.recordId : '',
   );
   const scope = { tenantId: target.tenantId, companyId: target.companyId };
-  const events = await withoutAnonymizedSubjects(scope, await dependencies.recordRepository.listByRecord(
+  const events = await readableEvents(scope, await dependencies.recordRepository.listByRecord(
     scope,
     target.resource,
     target.id,
@@ -194,7 +198,7 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
   return successResponse({
     items: events.map((event) => {
       const item = toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null);
-      return auditEventForBlindCount({ ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, auditChangesForTeamChat(item.resource, item.changes), canSeeCost), canSeeCatalogCost) }, blind);
+      return auditEventForBlindCount({ ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, item.changes, canSeeCost), canSeeCatalogCost) }, blind);
     }),
   }, request.id);
 }
@@ -242,16 +246,21 @@ export async function handleExportAuditTrail(
 
 /**
  * F2-FIX8: troca os eventos ligados a pessoa anonimizada pela versão redigida (a linha no banco não
- * muda). Erro ao resolver propaga: nada sai em vez de sair com o dado pessoal.
+ * muda). SEG-13: o registro nascido no chat da equipe sai sem o texto da conversa. Erro ao resolver propaga: nada sai em vez de
+ * sair com o dado pessoal.
  */
-async function withoutAnonymizedSubjects<T extends AuditTrailEvent>(
+async function readableEvents<T extends AuditTrailEvent>(
   scope: AuditTrailScope,
   events: readonly T[],
-  dependencies: Pick<AuditTrailRouteDependencies, 'anonymizedSubjects'>,
+  dependencies: Pick<AuditTrailRouteDependencies, 'anonymizedSubjects' | 'teamChatOrigins'>,
 ): Promise<T[]> {
   if (events.length === 0) return [];
   const anonymized = await dependencies.anonymizedSubjects(scope, events);
-  return events.map((event) => (anonymized.has(event.id) ? redactAnonymizedAuditEvent(event) : event));
+  const teamChat = await dependencies.teamChatOrigins(scope, events);
+  return events.map((event) => {
+    const readable = teamChat.has(event.id) ? withoutTeamChatText(event) : event;
+    return anonymized.has(event.id) ? redactAnonymizedAuditEvent(readable) : readable;
+  });
 }
 
 /** F1-FIX5: evento de área que o perfil não vê — sem conteúdo, com quem, quando, ação e área. */
@@ -272,8 +281,8 @@ async function authorizeAuditView(request: FastifyRequest, dependencies: AuditTr
 async function* csvChunks(
   scope: AuditTrailScope,
   filters: AuditTrailFilters,
-  dependencies: Pick<AuditTrailRouteDependencies, 'queryRepository' | 'anonymizedSubjects'>,
-  canSeeContent: (resource: string) => boolean,
+  dependencies: Pick<AuditTrailRouteDependencies, 'queryRepository' | 'anonymizedSubjects' | 'teamChatOrigins'>,
+  canSeeContent: AuditContentVisibility,
   blindFor: (events: ReadonlyArray<{ resource: string }>) => Promise<AuditBlindScope>,
 ): AsyncGenerator<string> {
   yield `${AUDIT_CSV_BOM}${AUDIT_CSV_HEADER}${AUDIT_CSV_LINE_END}`;
@@ -282,12 +291,12 @@ async function* csvChunks(
     const listed: AuditTrailListedEvent[] = await dependencies.queryRepository.list(scope, filters, after, AUDIT_EXPORT_PAGE_SIZE);
     if (listed.length === 0) return;
     // F2-FIX8: pessoa anonimizada sai redigida também no arquivo (o cursor segue o da página lida).
-    const page = await withoutAnonymizedSubjects(scope, listed, dependencies);
+    const page = await readableEvents(scope, listed, dependencies);
     // FIX-O15A (R4-B-04): resumo sem a quantidade em contagem cega para quem não aprova inventário.
     const blind = await blindFor(page);
     // F1-FIX5: o CSV não tem `changes`; de área que o perfil não vê, sai sem registro e com resumo genérico.
     yield page.map((event) => {
-      const visible = canSeeContent(event.resource);
+      const visible = canSeeContent(event.resource, event.action);
       return `${auditCsvLine({
         occurredAt: event.cursor.occurredAt,
         actorId: event.actorId,

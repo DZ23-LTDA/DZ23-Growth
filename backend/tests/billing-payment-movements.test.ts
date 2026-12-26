@@ -253,6 +253,23 @@ describe('estorno, contestação e cancelamento tiram o acesso', () => {
     expect((await licenca(app)).allowed).toBe(true);
   });
 
+  it('estorno sem ligação com assinatura fica pendente e o reenvio, já com a ligação, tira o acesso', async () => {
+    const payments: Record<string, typeof PERIODO_ATUAL> = {};
+    const { app, repository } = await abrir({ payments });
+    const event = estorno({ id: 'evt_sem_ligacao', intent: 'pi_atrasado' });
+    const pendencia = () => repository.getWebhookEvent('evt_sem_ligacao');
+    for (let vez = 0; vez < 2; vez += 1) {
+      expect((await avisar(app, event)).json()).toMatchObject({ data: { processed: false, status: 'failed', reasonCode: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' } });
+      expect(await pendencia()).toMatchObject({ status: 'received', errorCode: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' });
+    }
+    expect((await licenca(app)).allowed).toBe(true);
+    payments.pi_atrasado = PERIODO_ATUAL;
+    expect((await avisar(app, event)).json()).toMatchObject({ data: { processed: true } });
+    expect((await licenca(app)).allowed).toBe(false);
+    expect((await pendencia())?.status).toBe('processed');
+    expect((await pendencia())?.errorCode).toBeUndefined();
+  });
+
   it('cancelamento revoga na hora e um "updated" antigo não reabre; atraso só vale pela carência', async () => {
     const { app } = await abrir();
     await avisar(app, assinaturaEvento({ type: 'customer.subscription.deleted', status: 'canceled' }));

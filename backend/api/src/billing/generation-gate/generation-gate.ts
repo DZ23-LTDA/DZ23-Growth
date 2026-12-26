@@ -5,7 +5,8 @@
  * A pausa fica gravada. Quando a assinatura volta, o que deixou de ser gerado NÃO sai sozinho: fica retido até o dono confirmar,
  * item a item (GET e POST /api/billing/paused-generation), com um lembrete por mês. Um contrato retido espera inteiro: as
  * competências saem em ordem. Quem não quer gerar o atrasado suspende e retoma o contrato (ou a recorrência), como sempre.
- * Na tolerância e no teste grátis a empresa tem acesso, então nada para.
+ * Na tolerância e no teste grátis a empresa tem acesso, então nada para. Entre o fim do período e o aviso do pagamento (até 24 horas) a
+ * rotina espera: não gera e não abre pausa, então o item do dia sai na rodada seguinte ao pagamento.
  */
 export type GenerationScope = { tenantId: string; companyId: string };
 export const GENERATION_KINDS = ['contrato', 'recorrencia', 'pix_automatico'] as const;
@@ -41,8 +42,9 @@ export type GenerationPause = {
   confirmedItems: string[];
 };
 
-export type RetainedItem = { kind: GenerationKind; id: string; label: string; dueDate: string };
-export type GenerationNotice = { kind: 'vai_parar' | 'parou' | 'voltou' | 'pendente'; key: string; message: string };
+/** `confirmBy`: último dia em que confirmar ainda vale (só no Pix Automático, que tem janela para ser agendado). */
+export type RetainedItem = { kind: GenerationKind; id: string; label: string; dueDate: string; confirmBy?: string };
+export type GenerationNotice = { kind: 'vai_parar' | 'parou' | 'voltou' | 'pendente' | 'pix_prazo'; key: string; message: string };
 
 export interface GenerationPauseStore {
   latest(scope: GenerationScope): Promise<GenerationPause | undefined>;
@@ -59,13 +61,17 @@ export interface GenerationPauseStore {
 
 /** O que a pausa precisa saber da assinatura (LicenseService.generationAccess). */
 export type GenerationLicenses = {
-  generationAccess(input: GenerationScope & { now: Date }): Promise<{ allowed: boolean; endsAt?: string }>;
+  generationAccess(input: GenerationScope & { now: Date }): Promise<{ allowed: boolean; endsAt?: string; waitingUntil?: string }>;
 };
 
 const NOTICE_BEFORE_MS = 7 * 24 * 3_600_000;
+/** O agendamento vai até 2 dias antes do vencimento, numa rodada por dia, de manhã: a confirmação precisa existir na véspera. */
+export const PIX_CONFIRM_LEAD_DAYS = 3;
+const PIX_NOTICE_DAYS = 3;
 const WHAT = 'contratos recorrentes, lançamentos recorrentes e Pix Automático';
 
 export const itemKey = (kind: GenerationKind, id: string) => `${kind}:${id.toLowerCase()}`;
+const shiftDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00.000Z`) + days * 24 * 3_600_000).toISOString().slice(0, 10);
 const day = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
 
 /** Confirmar o contrato libera também o Pix Automático das parcelas dele. */
@@ -95,11 +101,13 @@ export class BillingGenerationGate implements GenerationGate {
     const access = await licenses.generationAccess({ tenantId: scope.tenantId, companyId: scope.companyId, now: input.now });
     let pause = await pauses.latest(scope);
     if (!access.allowed) {
+      if (access.waitingUntil && (!pause || pause.resumedAt)) return STOPPED;
       if ((!pause || pause.resumedAt) && await pauses.hasSources(scope)) {
         pause = await pauses.open(scope, input.now);
         await pauses.notify(scope, { kind: 'parou', key: pause.id, message: `Sem assinatura em dia, o DZ23 parou de gerar ${WHAT}. O que já existia continua valendo e pode ser recebido e baixado. `
           + 'Regularize em Planos; na volta, você escolhe o que ainda deve ser gerado.' }, input.now);
       }
+      if (pause) await this.warnPixDeadlines(scope, pause, input);
       return STOPPED;
     }
     if (pause && !pause.resumedAt) {
@@ -107,6 +115,7 @@ export class BillingGenerationGate implements GenerationGate {
       await pauses.notify(scope, { kind: 'voltou', key: pause.id, message: `A assinatura voltou e o DZ23 gera de novo ${WHAT}. O que deixou de ser gerado na pausa está em Planos e só é gerado `
         + 'com a sua confirmação.' }, input.now);
     }
+    if (pause) await this.warnPixDeadlines(scope, pause, input);
     const month = input.today.slice(0, 7);
     if (pause?.resumedOn && month > pause.resumedOn.slice(0, 7) && (await this.list(scope, input.today)).items.length > 0) {
       await pauses.notify(scope, { kind: 'pendente', key: `${pause.id}:${month}`, message: 'Ainda há contrato, lançamento recorrente ou Pix Automático parado desde a pausa da assinatura. '
@@ -118,12 +127,26 @@ export class BillingGenerationGate implements GenerationGate {
     return runAfter(pause);
   }
 
+  /** Pix Automático retido que vai perder a janela: um aviso por prazo, nos últimos dias. */
+  private async warnPixDeadlines(scope: GenerationScope, pause: GenerationPause, input: { now: Date; today: string }): Promise<void> {
+    // Só fica retido o que venceria até 10 dias depois da volta: passado isso, não há o que procurar.
+    if (pause.resumedOn && input.today > shiftDays(pause.resumedOn, 10)) return;
+    const limit = shiftDays(input.today, PIX_NOTICE_DAYS);
+    const near = (await this.list(scope, input.today)).items.filter((item) => item.confirmBy && item.confirmBy <= limit);
+    for (const date of new Set(near.map((item) => item.confirmBy!))) {
+      const items = near.filter((item) => item.confirmBy === date);
+      await this.deps.pauses.notify(scope, { kind: 'pix_prazo', key: `${pause.id}:${date}`, message: `Confirme em Planos até ${day(date)}${pause.resumedAt ? '' : ', com a assinatura em dia'}: `
+        + `${items.slice(0, 10).map((item) => item.label).join('; ')}${items.length > 10 ? ` e mais ${items.length - 10}` : ''}. Depois desse dia, gere Pix ou boleto para a parcela.` }, input.now);
+    }
+  }
+
   /** O que está retido agora (ou, com a empresa ainda parada, o que já deixou de ser gerado). */
   async list(scope: GenerationScope, today: string): Promise<{ paused: boolean; pausedAt: string | null; resumedAt: string | null; items: RetainedItem[] }> {
     const pause = await this.deps.pauses.latest(scope);
     if (!pause) return { paused: false, pausedAt: null, resumedAt: null, items: [] };
     const items = await this.deps.pauses.overdue(scope, { until: pause.resumedOn ?? today, today, createdBefore: pause.resumedAt ?? undefined });
-    return { paused: !pause.resumedAt, pausedAt: pause.pausedAt, resumedAt: pause.resumedAt, items: items.filter((item) => !confirmed(pause, item.kind, item.id)) };
+    return { paused: !pause.resumedAt, pausedAt: pause.pausedAt, resumedAt: pause.resumedAt, items: items.filter((item) => !confirmed(pause, item.kind, item.id))
+      .map((item) => (item.kind === 'pix_automatico' ? { ...item, confirmBy: shiftDays(item.dueDate, -PIX_CONFIRM_LEAD_DAYS) } : item)) };
   }
 
   /** O dono confirma: a próxima rodada gera. Só entra o que está na lista; o resto do pedido é ignorado. */

@@ -77,7 +77,7 @@ function useResuming<Input, Output>(mutationFn: (input: Input) => Promise<Output
 }
 
 export const useReleaseLegalHold = () => useResuming((id: string) => releaseLegalHold(id));
-export const useDecideLegalHold = () => useResuming((input: { requestId: string; reason: string }) => decideLegalHold(input.requestId, input.reason));
+export const useDecideLegalHold = () => useResuming((input: { requestId: string; reason: string; holdIds: readonly string[] }) => decideLegalHold(input.requestId, input.reason, input.holdIds));
 
 /** Depois de anonimizar, tudo da pessoa (ficha, resumo, listas, busca) e a fila são relidos. */
 export function useAnonymizeParty() {

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { accessTestMemberData, sendAs } from './helpers/access-members.js';
@@ -71,15 +73,69 @@ describe('SEG-13: conversa da equipe com a Sofia', () => {
 
 describe('SEG-13: histórico gravado antes', () => {
   it('a tarefa que nasceu no chat da equipe aparece no histórico sem o texto; a do cliente continua inteira', async () => {
-    const { read, trail } = await office();
-    const event = (id: string, provider: string) => trail.insert({ ...scope, actorId: 'sofia-enterprise', actorKind: 'agent', action: 'record.create', resource: 'tasks', recordId: id,
+    const { app, read, trail } = await office();
+    const ids = { interna: randomUUID(), cliente: randomUUID() };
+    const event = (id: string, provider: string) => trail.insert({ ...scope, actorId: 'sofia-enterprise', actorKind: 'agent', action: 'record.create', resource: 'tasks', recordId: ids[id as keyof typeof ids],
       summary: 'Tarefa criada', requestId: null, ipHash: null, changes: { provider: [null, provider], title: [null, `Tarefa ${id}`],
         summary: [null, `texto ${SECRET} ${id}`], customerSummary: [null, `texto ${SECRET} ${id}`], sofiaSummary: [null, `texto ${SECRET} ${id}`] } } as never);
     await event('interna', 'web_chat');
     await event('cliente', 'meta_whatsapp');
+    // A edição e a exclusão não repetem o canal: vale a origem da tarefa.
+    for (const id of ['interna', 'cliente'] as const) {
+      for (const action of ['record.update', 'record.delete']) {
+        await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action, resource: 'tasks', recordId: ids[id], summary: 'Tarefa mudou', requestId: null, ipHash: null,
+          changes: { status: ['aberta', 'feita'], summary: [`texto ${SECRET} ${id}`, 'resolvido'], customer_summary: [`texto ${SECRET} ${id}`, null] } } as never);
+      }
+    }
     const body = await read('/api/audit');
     expect(body).toContain('Tarefa interna');
     expect(body).not.toContain(`${SECRET} interna`);
     expect(body).toContain(`${SECRET} cliente`);
+    expect(await read('/api/audit/export.csv')).not.toContain(SECRET);
+    vi.spyOn(app.workspaceRecords, 'get').mockResolvedValue({ id: ids.interna, title: 'Tarefa interna' } as never);
+    const history = await read(`/api/audit/records/tasks/${ids.interna}`);
+    expect(history).toContain('feita');
+    expect(history).not.toContain(SECRET);
+  });
+
+  it('a conversa da equipe na trilha só sai com canal, situação e datas', async () => {
+    const { read, trail } = await office();
+    for (const [id, provider] of [['c-equipe', 'web_chat'], ['c-cliente', 'meta_whatsapp']] as const) {
+      await trail.insert({ ...scope, actorId: 'sofia-enterprise', actorKind: 'agent', action: 'record.create', resource: 'whatsapp', recordId: id, summary: 'Conversa', requestId: null, ipHash: null,
+        changes: { provider: [null, provider], status: [null, 'open'], customer: [null, `nome ${SECRET} ${id}`], campoNovo: [null, `texto ${SECRET} ${id}`] } } as never);
+      await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action: 'record.update', resource: 'whatsapp', recordId: id, summary: 'Conversa', requestId: null, ipHash: null,
+        changes: { status: ['open', 'closed'], lastMessage: [`texto ${SECRET} ${id}`, null] } } as never);
+    }
+    const body = await read('/api/audit');
+    expect(body).toContain('closed');
+    expect(body).not.toContain(`${SECRET} c-equipe`);
+    expect(body).toContain(`${SECRET} c-cliente`);
+  });
+
+  it('por qual processo um pedido espera só aparece na trilha para quem decide os pedidos', async () => {
+    const { app, read, trail } = await office();
+    await trail.insert({ ...scope, actorId: 'dono-1', actorKind: 'user', action: 'privacy.legal_hold.open', resource: 'privacy_requests', recordId: 'h-1', summary: 'Registrou autos SINTETICO-9', requestId: null, ipHash: null,
+      changes: { motivo: [null, 'processo_judicial'] } } as never);
+    expect(await read('/api/audit')).toContain('SINTETICO-9');
+    vi.spyOn(app.access, 'forRequest').mockResolvedValue({ profileId: 'p', profileName: 'Acompanha', isOwner: false, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+      grants: [{ resource: 'audit', actions: ['view'], ownOnly: false }, { resource: 'privacy_requests', actions: ['view'], ownOnly: false }] });
+    const body = await read('/api/audit');
+    expect(body).toContain('privacy.legal_hold.open');
+    expect(body).not.toMatch(/SINTETICO-9|processo_judicial/u);
+  });
+});
+
+describe('SEG-13: canal reservado', () => {
+  it('conversa com o canal do chat da Sofia não se grava pela API: 400 com o motivo, ao criar e ao editar', async () => {
+    const { app, saved } = await office();
+    const record = randomUUID();
+    vi.spyOn(app.workspaceRecords, 'get').mockResolvedValue({ id: record, provider: 'meta_whatsapp', status: 'open' } as never);
+    const payload = { customer: 'Rosa SINTETICO', provider: 'web_chat' };
+    for (const [method, url] of [['POST', '/api/whatsapp'], ['PATCH', `/api/whatsapp/${record}`]] as const) {
+      const response = await sendAs(app, 'dono-1', { method, url, payload });
+      expect(response.statusCode, response.body).toBe(400);
+      expect(response.body).toContain('WHATSAPP_PROVIDER_RESERVED');
+    }
+    expect(saved).toEqual([]);
   });
 });

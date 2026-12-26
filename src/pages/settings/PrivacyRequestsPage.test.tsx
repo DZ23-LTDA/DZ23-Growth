@@ -100,7 +100,7 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
 
   it("pedido à espera de um processo aparece como Aguardando, com o motivo e sem o botão de concluir", async () => {
     const user = userEvent.setup();
-    state.items = [makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", reasons: ["fiscalizacao"], notice: "Parte dos dados fica guardada por exigência legal." } })];
+    state.items = [makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", notice: "Parte dos dados fica guardada por exigência legal.", holds: [{ id: "h1", reason: "fiscalizacao", reference: null, createdAt: "2026-12-01T12:00:00.000Z" }] } })];
     renderWithProviders(<PrivacyRequestsPage />);
     const table = await screen.findByRole("table", { name: "Pedidos de titulares" });
     expect(table).toHaveTextContent("Aguardando");

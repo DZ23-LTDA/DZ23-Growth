@@ -11,12 +11,14 @@ import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
 import { companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { assertNotUnderLegalHold } from '../../privacy/subject-requests/legal-hold-guard.js';
 import { createPostgresServiceOrderExecution } from '../execution/postgres-execution.js';
 import { SERVICE_ORDER_STATUSES } from '../service-order.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { LegalHoldTarget } from '../../privacy/subject-requests/legal-hold-guard.js';
 import type {
   ChecklistItemType,
   ChecklistTemplateItem,
@@ -233,6 +235,8 @@ export interface ServiceOrderExecutionHooks<Tx> {
 export interface ServiceOrderBackend<Tx> {
   readonly repository: ServiceOrderRepository<Tx>;
   transaction<T>(scope: ServiceOrderScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** R-SEG-19: recusa (409) apagar o que um processo aberto alcança. Em memória não há processo a conferir. */
+  assertNoLegalHold?(tx: Tx, scope: ServiceOrderScope, target: LegalHoldTarget): Promise<void>;
   /** F5-E3: peças, mão de obra e agenda na transação da OS (Postgres: ligado por padrão). */
   readonly execution?: ServiceOrderExecutionHooks<Tx>;
 }
@@ -244,6 +248,7 @@ export function postgresServiceOrderBackend(database: DatabaseService, options: 
   return {
     repository: new PostgresServiceOrderRepository(),
     transaction: (scope, work) => database.withTenantScope(scope, work),
+    assertNoLegalHold: (tx, scope, target) => assertNotUnderLegalHold(database, tx, scope, target),
     ...(execution ? { execution } : {}),
   };
 }

@@ -80,7 +80,7 @@ export interface SubjectRequest {
   /** SEG-13: o cadastro já foi limpo, mas falta a memória da Sofia ou um arquivo; o sistema tenta de novo sozinho. */
   erasePending?: true;
   /** R-SEG-19: há processo aberto ligado à pessoa; nada mais é apagado até ele acabar ou alguém decidir seguir. */
-  legalHold?: { since: string; reasons: LegalHoldReason[]; notice: string };
+  legalHold?: { since: string; notice: string; /** Só para quem decide os pedidos. */ holds?: HoldSummary[] };
 }
 
 export const LEGAL_HOLD_LABELS = {
@@ -91,6 +91,9 @@ export const LEGAL_HOLD_LABELS = {
   outro: "Outro motivo",
 } as const;
 export type LegalHoldReason = keyof typeof LEGAL_HOLD_LABELS;
+
+/** Processo que segura o apagamento, como aparece no pedido. */
+export type HoldSummary = Pick<LegalHold, "id" | "reason" | "reference" | "createdAt">;
 
 export interface LegalHold {
   id: string;
@@ -209,9 +212,16 @@ export async function releaseLegalHold(id: string): Promise<{ hold: LegalHold; r
   return unwrap(await api.post(`/api/privacy/legal-holds/${enc(id)}/release`, {}, { skipGlobalErrorHandler: true }));
 }
 
-/** Segue com o apagamento mesmo com o processo aberto; o motivo fica no histórico. */
-export async function decideLegalHold(requestId: string, reason: string): Promise<ResumedRequest> {
-  return unwrap(await api.post(`${BASE}/${enc(requestId)}/legal-decision`, { reason: reason.trim() }, { skipGlobalErrorHandler: true }));
+/** Segue com o apagamento mesmo com os processos conferidos na tela; o motivo e cada processo ficam no histórico. */
+export async function decideLegalHold(requestId: string, reason: string, holdIds: readonly string[]): Promise<ResumedRequest> {
+  return unwrap(await api.post(`${BASE}/${enc(requestId)}/legal-decision`, { reason: reason.trim(), holdIds }, { skipGlobalErrorHandler: true }));
+}
+
+/** A lista de processos mudou enquanto a pessoa decidia: o servidor recusa e manda a de agora. */
+export function changedHolds(error: unknown): HoldSummary[] | null {
+  if (!(error instanceof ApiError) || serverCodeOf(error) !== "PRIVACY_LEGAL_HOLDS_CHANGED") return null;
+  const holds = error.details?.holds;
+  return Array.isArray(holds) ? (holds as HoldSummary[]) : [];
 }
 
 export function isOpenRequest(request: Pick<SubjectRequest, "status">): boolean {

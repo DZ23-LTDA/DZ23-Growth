@@ -14,6 +14,11 @@ export function conversationMemoryId(provider: string, messageId: string, part: 
   return `sofia:${provider}:${messageId}:${part}`;
 }
 
+/** A mensagem que gerou o item, pela chave dele; nulo quando o item não veio de conversa. */
+export function messageOfMemoryId(id: string): string | null {
+  return /^sofia:[a-z_]+:(.+):(?:in|out|learning)$/u.exec(id)?.[1] ?? null;
+}
+
 /** Apaga o que a Sofia guardou destas mensagens, em qualquer módulo, inclusive os itens antigos sem etiqueta de empresa. */
 export async function forgetMessageMemory(
   memory: QdrantMemoryService, tenantId: string, messageIds: readonly string[], providers: readonly string[] = CHANNEL_PROVIDERS,

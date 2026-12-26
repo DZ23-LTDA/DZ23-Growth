@@ -25,6 +25,7 @@ export const AUDIT_RESOURCE_LABELS: Readonly<Record<string, string>> = {
   audit: "Auditoria",
   access_profiles: "Perfis de acesso",
   company_memberships: "Pessoas da empresa",
+  billing_generation_pauses: "Rotinas paradas sem assinatura",
   company: "Empresa",
   company_settings: "Dados da empresa",
   session: "Sessão",
@@ -199,6 +200,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   "reports.delivery.skipped": "Pulou a entrega de um relatório",
   "reports.delivery.failed": "Não conseguiu entregar um relatório",
   "reports.delivery.uncertain": "Ficou sem a confirmação da entrega de um relatório",
+  "billing.generation.confirm": "Confirmou a geração do que ficou parado sem assinatura",
 };
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {

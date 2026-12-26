@@ -23,6 +23,7 @@ BEGIN
     RAISE EXCEPTION 'DZ23_SEG_PROCESSO_DOWN_COM_DADOS' USING HINT = 'Há pedido de apagamento que esperou um processo. Exporte antes e decida com a dona do sistema.';
   END IF;
   DROP TABLE public.privacy_erase_suspensions;
+  DROP FUNCTION dz23_private.privacy_erase_suspension_guard();
 END
 $segdown$;
 

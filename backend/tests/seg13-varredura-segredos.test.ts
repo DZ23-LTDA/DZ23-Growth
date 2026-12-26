@@ -158,4 +158,11 @@ describe('SEG-13: varredura de segredos', () => {
     expect((await scanForSecrets(root)).filter((finding) => finding.rule === 'forbidden-file').map((finding) => finding.file).sort())
       .toEqual(['.env', 'b.sql.gz', 'backend/.env.production', 'certs/a.pfx', 'copia.dump', 'k.pem', 'server.key']);
   });
+
+  it('o que é teste ou configuração vale pelo nome inteiro: pasta de teste ou final do arquivo, nunca um pedaço no meio', () => {
+    const phrase = `password: '${['correct', 'horse', 'battery'].join('-')}'`;
+    const found = (file: string) => inspectLine(file, phrase, 0).length > 0;
+    for (const file of ['tests/a.ts', 'src/test/a.ts', 'e2e/a/b.ts', 'src/a.test.ts', 'src/a.spec.tsx']) expect(found(file), file).toBe(false);
+    for (const file of ['src/a.ts', 'src/a.test.ts/b.ts', 'src/a.test.ts.bak/x', 'latest/a.ts', 'src/spec.ts']) expect(found(file), file).toBe(true);
+  });
 });

@@ -19,6 +19,7 @@ import {
   stripeSubscriptionSnapshot,
   subscriptionStatusFromStripe,
 } from '../stripe-subscription-snapshot.js';
+import { PAYMENT_WITHOUT_SUBSCRIPTION } from './pending-billing-notices.js';
 
 import type { BillingProvisioningService } from '../provisioning/index.js';
 import type { StripeSubscriptionSnapshot } from '../stripe-subscription-snapshot.js';
@@ -169,7 +170,10 @@ export class StripeWebhookService {
         createdAt: input.receivedAt?.toISOString() ?? new Date().toISOString(),
       };
       if ('error' in applied) {
-        const concluded = await this.concludeClaim({ token, record: { ...record, status: 'failed', errorCode: applied.error } });
+        // Estorno sem ligação com assinatura: pode ser de outro produto da mesma conta ou uma ligação que ainda não apareceu. Fica pendente
+        // para a administração master conferir, e o reenvio pela Stripe processa de novo (evento 'failed' não seria mais processado).
+        const pending = applied.error === PAYMENT_WITHOUT_SUBSCRIPTION;
+        const concluded = await this.concludeClaim({ token, record: { ...record, status: pending ? 'received' : 'failed', errorCode: applied.error } });
         settled = true;
         if (!concluded) return claimLostResult(parsed);
         await this.recordFailureTrail(parsed, applied.error);
@@ -514,7 +518,7 @@ export class StripeWebhookService {
     }
     const found = await this.findPaymentSubscription(payment);
     if (!found) {
-      throw new StripeWebhookError('STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION', 'Payment does not belong to a subscription.', 422);
+      throw new StripeWebhookError(PAYMENT_WITHOUT_SUBSCRIPTION, 'Payment does not belong to a subscription.', 422);
     }
     const base = {
       stripeSubscriptionId: found.stripeSubscriptionId,
@@ -537,10 +541,10 @@ export class StripeWebhookService {
     // O acesso já caiu acima. Só assinatura que o DZ23 conhece: a mesma conta da Stripe pode cobrar outros produtos.
     const renewalStopped = known && movement.blocks && payment.final ? await this.stopRenewal(found.stripeSubscriptionId) : false;
     if (known && !movement.blocks) await this.resumeRenewal(found.stripeSubscriptionId);
-    await this.repository.recordBillingEvent({
+    // Assinatura que o DZ23 não conhece não tem empresa: o movimento está guardado e a trilha do aviso basta.
+    if (scope) await this.repository.recordBillingEvent({
       id: crypto.randomUUID(),
-      tenantId: scope?.tenantId ?? 'unknown',
-      ...(scope ? { companyId: scope.companyId } : {}),
+      ...scope,
       eventType: 'payment_movement_recorded',
       status: 'recorded',
       reasonCode: movement.blocks ? 'STRIPE_PAYMENT_REVERSED' : 'STRIPE_PAYMENT_NOT_REVERSED',

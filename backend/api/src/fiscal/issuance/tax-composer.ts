@@ -37,6 +37,7 @@ const defaultDraftOf = (origin: FiscalOriginSnapshot): unknown => (origin.payloa
 
 /** Snapshot do cálculo (C1): o insumo inteiro e o resultado; total = soma das linhas de todos os itens. */
 export function calculationSnapshotOf(preview: FiscalPreview, scope: { tenantId: string; companyId: string }, actorId: string): TaxCalculationSnapshotInput {
+  const discounts = new Map(preview.input.items.map((item) => [item.itemId, item.discountCents]));
   const totalCents = preview.result.items.reduce((sum, item) => sum + item.taxes.reduce((lines, line) => lines + line.amountCents, 0), 0);
   return {
     tenantId: scope.tenantId,
@@ -49,7 +50,8 @@ export function calculationSnapshotOf(preview: FiscalPreview, scope: { tenantId:
     roundingRule: preview.result.roundingRule,
     rules: preview.result.rules,
     result: {
-      items: preview.result.items,
+      // O desconto da linha vai junto: a nova tentativa compara o que foi vendido e por quanto.
+      items: preview.result.items.map((item) => ({ ...item, discountCents: discounts.get(item.itemId) ?? 0 })),
       totals: preview.result.totals,
       warnings: preview.result.warnings,
       previewHash: preview.previewHash,

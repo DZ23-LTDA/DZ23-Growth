@@ -57,10 +57,15 @@ quem aprova pedidos de privacidade.
 
 Enquanto houver processo aberto da pessoa, ou de uma nota, título, contrato ou venda dela, o apagamento espera. O sistema confere no
 começo e de novo antes de cada etapa sem volta. O pedido aparece como **Aguardando**, com o motivo, e a tela traz a resposta pronta para o
-titular: parte dos dados fica guardada por exigência legal. O pedido "esquecer" da Sofia também recusa.
+titular: parte dos dados fica guardada por exigência legal. Quem só acompanha os pedidos vê que está aguardando, sem dizer por qual processo.
+
+A espera também vale para o que se apaga no dia a dia: o "esquecer" da Sofia (inclusive a tentativa seguinte de um que ficou pela metade),
+excluir uma conversa ou tirar mensagem dela, excluir arquivo de conversa, anexo de título e foto de ordem de serviço. O que nasceu de uma
+conversa e está na memória da Sofia segue a pessoa da conversa; sem achar de quem é, qualquer processo aberto da empresa o segura.
 
 O apagamento continua sozinho quando o processo é encerrado. Quem administra pode decidir seguir antes, escrevendo o motivo; a decisão
-fica na trilha e vale só para os processos registrados até ali. O que já tinha sido apagado antes do registro não volta.
+vale só para os processos mostrados na tela, e a trilha cita cada um. Se a lista mudou enquanto a pessoa decidia, nada é apagado e a tela
+mostra a nova. O que já tinha sido apagado antes do registro não volta.
 
 Processo que não foi registrado não segura nada: registre assim que souber dele.
 

@@ -256,7 +256,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1 AND direction = $2', [ids.conversation, 'inbound'])).rows).toEqual([{ body: 'segredo da Marina' }]);
   });
 
-  const later = () => new Date(Date.now() + 24 * 3_600_000);
+  const later = (days = 1) => new Date(Date.now() + days * 24 * 3_600_000);
 
   it('memória fora do ar: o banco já fica limpo, o pedido fica incompleto e a nova tentativa conclui', async () => {
     index.down = true;
@@ -388,6 +388,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     await actAs(A);
     return id;
   }
+  const lawful = (holdIds: string[], reason = 'Advogado liberou o apagamento SINTETICO') => ({ reason, holdIds });
   const endLawsuit = async (id: string) => { await actAs(A); await admin.query("UPDATE public.privacy_legal_holds SET released_at = now(), released_by = 'dona' WHERE id = $1", [id]); };
 
   it('com processo aberto da pessoa nada é apagado e o pedido fica aguardando; encerrado, o apagamento termina', async () => {
@@ -399,7 +400,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect(await stored(A)).toBe(before);
     expect([index.all(), removed]).toEqual([memory, []]);
     expect(result).toMatchObject({ name: 'Marina Alves', anonymizedAt: null });
-    expect(request).toMatchObject({ status: 'em_andamento', legalHold: { reasons: ['processo_judicial'], notice: expect.stringContaining('exigência legal') } });
+    expect(request).toMatchObject({ status: 'em_andamento', legalHold: { reasons: ['processo_judicial'], holds: [{ id: hold }], notice: expect.stringContaining('exigência legal') } });
     expect(request.legalHold!.notice).not.toMatch(/processo/iu);
     await expect(service.close(context(A), request.id, 'concluido', 'feito')).rejects.toMatchObject({ code: 'PRIVACY_LEGAL_HOLD', statusCode: 409 });
     expect((await service.list(A, { page: 1, pageSize: 10 })).items).toMatchObject([{ id: request.id, legalHold: { reasons: ['processo_judicial'] } }]);
@@ -444,19 +445,44 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     expect(removed).toEqual([ids.file]);
   });
 
-  it('a decisão de seguir vale para os processos que já existiam; um novo faz esperar de novo', async () => {
-    await lawsuit(A, { partyId: ids.marina });
+  it('a decisão de seguir vale só para os processos citados; um novo faz esperar de novo, e a lista antiga é recusada com a nova', async () => {
+    const first = await lawsuit(A, { partyId: ids.marina });
     const { request } = await anonymize(A, ids.marina);
+    // Chegou outro depois que a tela abriu: nada é decidido e a resposta traz a lista de agora, que também fica no pedido.
+    const late = await lawsuit(A, { partyId: ids.marina });
+    await expect(service.decideSuspended(context(A), request.id, lawful([first]))).rejects.toMatchObject({ code: 'PRIVACY_LEGAL_HOLDS_CHANGED', statusCode: 409, details: { holds: [{ id: first }, { id: late }] } });
+    expect(leftOver((await stored(A)).split('\n'))).not.toEqual([]);
+    expect(await service.get(A, request.id)).toMatchObject({ legalHold: { holds: [{ id: first }, { id: late }] } });
+    await endLawsuit(late);
+    await expect(service.decideSuspended(context(A), request.id, lawful([first, late]))).rejects.toMatchObject({ details: { holds: [{ id: first }] } });
     index.down = true;
-    expect(await service.decideSuspended(context(A), request.id, 'Advogado liberou o apagamento SINTETICO')).toMatchObject({ request: { status: 'em_andamento', erasePending: true } });
+    expect(await service.decideSuspended(context(A), request.id, lawful([first]))).toMatchObject({ request: { status: 'em_andamento', erasePending: true } });
     index.down = false;
-    await lawsuit(A, { partyId: ids.marina });
+    const second = await lawsuit(A, { partyId: ids.marina });
     expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 0, failed: 0, held: 1 });
-    expect(await service.decideSuspended(context(A), request.id, 'Advogado liberou também o segundo SINTETICO')).toMatchObject({ request: { status: 'concluido' } });
+    expect(await service.get(A, request.id)).toMatchObject({ legalHold: { holds: [{ id: second }] } });
+    expect(await service.decideSuspended(context(A), request.id, lawful([second], 'Advogado liberou também o segundo SINTETICO'))).toMatchObject({ request: { status: 'concluido' } });
     await actAs(A);
     expect((await admin.query('SELECT decided_by, decision_reason, resumed_at IS NOT NULL AS resumed FROM public.privacy_erase_suspensions WHERE tenant_id = $1', [tenantId])).rows)
       .toEqual([{ decided_by: 'dona', decision_reason: 'Advogado liberou também o segundo SINTETICO', resumed: true }]);
-    await expect(service.decideSuspended(context(A), request.id, 'Advogado liberou de novo SINTETICO')).rejects.toMatchObject({ code: 'PRIVACY_REQUEST_CLOSED' });
+    await expect(service.decideSuspended(context(A), request.id, lawful([second]))).rejects.toMatchObject({ code: 'PRIVACY_REQUEST_CLOSED' });
+  });
+
+  it('no banco: a decisão nasce vazia, cita processo aberto da empresa, tem a hora do banco e não se refaz', async () => {
+    const hold = await lawsuit(A, { partyId: ids.marina });
+    const other = await lawsuit(B, { partyId: ids.marinaB });
+    const { request } = await anonymize(A, ids.marina);
+    const { sql } = await import('drizzle-orm');
+    const write = (set: ReturnType<typeof sql>) => database.withTenantScope(A, (tx) => tx.execute(sql`UPDATE public.privacy_erase_suspensions SET ${set} WHERE request_id = ${request.id}::uuid`));
+    const reason = sql`decided_by = 'dona', decision_reason = 'Motivo da decisao SINTETICO'`;
+    const refused = { cause: { message: expect.stringContaining('PRIVACY_ERASE_DECISION_INVALID') } };
+    for (const target of [other, randomUUID()]) await expect(write(sql`${reason}, decided_at = now(), decided_holds = ARRAY[${target}::uuid]`), target).rejects.toMatchObject(refused);
+    await write(sql`${reason}, decided_at = '2030-01-01', decided_holds = ARRAY[${hold}::uuid]`);
+    await actAs(A);
+    expect((await admin.query('SELECT decided_at <= clock_timestamp() AS agora FROM public.privacy_erase_suspensions WHERE request_id = $1', [request.id])).rows).toEqual([{ agora: true }]);
+    await expect(write(sql`decided_at = '2020-01-01'`)).rejects.toMatchObject(refused);
+    await expect(write(sql`decision_reason = 'Outro motivo SINTETICO'`)).rejects.toMatchObject(refused);
+    await expect(write(sql`decided_holds = '{}'`)).rejects.toMatchObject({ cause: { message: expect.stringMatching(/PRIVACY_ERASE_DECISION_INVALID|check constraint/u) } });
   });
 
   it('processo ligado a um documento da pessoa também segura', async () => {
@@ -485,6 +511,77 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
     await endLawsuit(hold);
     await expect(forget({ ...base, scope: 'customer', customerId: ids.marina } as never)).resolves.toBeDefined();
     expect(leftOver((await stored(A)).split('\n'))).toEqual([]);
+  });
+
+  it('esquecer uma conversa que ficou pela metade: a nova tentativa e a rotina também conferem, mesmo com a pessoa fora do cadastro', async () => {
+    const forget = sofiaForgetExecutor(app);
+    const target = { ...A, requestedBy: 'dona', scope: 'conversation', conversationId: ids.conversation } as never;
+    const waiting = { code: 'PRIVACY_LEGAL_HOLD', statusCode: 409 };
+    index.down = true;
+    await expect(forget(target)).rejects.toMatchObject({ code: 'SOFIA_FORGET_INCOMPLETE', statusCode: 503 });
+    index.down = false;
+    const [memory, files] = [index.all(), [...removed]];
+    const hold = await lawsuit(A, { partyId: ids.marina });
+    await expect(forget(target)).rejects.toMatchObject(waiting);
+    expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 0, failed: 0, held: 1 });
+    await actAs(A);
+    await admin.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [ids.marina]);
+    await expect(forget(target)).rejects.toMatchObject(waiting);
+    expect(await eraser.runDue(A, { now: later(2) })).toEqual({ done: 0, failed: 0, held: 1 });
+    expect([index.all(), removed]).toEqual([memory, files]);
+    await endLawsuit(hold);
+    expect(await eraser.runDue(A, { now: later(3) })).toEqual({ done: 1, failed: 0 });
+    expect(index.all()).not.toContain('memoria marina caixa');
+    expect((await admin.query('SELECT status, party_ids FROM public.privacy_erase_jobs WHERE tenant_id = $1', [tenantId])).rows).toEqual([{ status: 'concluido', party_ids: [] }]);
+  });
+
+  it('esquecer a conversa de quem já tinha saído do cadastro também confere', async () => {
+    await actAs(A);
+    await admin.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [ids.marina]);
+    const hold = await lawsuit(A, { partyId: ids.marina });
+    const [before, memory] = [await stored(A), index.all()];
+    const target = { ...A, requestedBy: 'dona', scope: 'conversation', conversationId: ids.conversation } as never;
+    await expect(sofiaForgetExecutor(app)(target)).rejects.toMatchObject({ code: 'PRIVACY_LEGAL_HOLD' });
+    expect([await stored(A), index.all()]).toEqual([before, memory]);
+    await endLawsuit(hold);
+    await expect(sofiaForgetExecutor(app)(target)).resolves.toBeDefined();
+  });
+
+  it('esquecer um item da memória: o que veio da conversa segue a pessoa dela; artigo não espera processo', async () => {
+    const forget = (documentId: string) => sofiaForgetExecutor(app)({ ...A, requestedBy: 'dona', scope: 'memory_document', documentId } as never);
+    await remember(A, 'conversations', 'artigo-1', 'artigo da empresa');
+    const unknown = conversationMemoryId('meta_whatsapp', 'wamid.sem.dono', 'in');
+    await remember(A, 'conversations', unknown, 'memoria sem conversa');
+    const hold = await lawsuit(A, { partyId: ids.marina });
+    const memory = index.all();
+    for (const id of [conversationMemoryId('meta_whatsapp', 'wamid.marina.1', 'in'), conversationMemoryId('meta_whatsapp', 'wamid.marina.2', 'learning'), unknown]) {
+      await expect(forget(id), id).rejects.toMatchObject({ code: 'PRIVACY_LEGAL_HOLD', statusCode: 409 });
+    }
+    expect(index.all()).toBe(memory);
+    await expect(forget(conversationMemoryId('meta_whatsapp', 'wamid.rosa.1', 'in'))).resolves.toMatchObject({ erasedItems: 1 });
+    await expect(forget('artigo-1')).resolves.toMatchObject({ erasedItems: 1 });
+    await endLawsuit(hold);
+    await expect(forget(conversationMemoryId('meta_whatsapp', 'wamid.marina.1', 'in'))).resolves.toMatchObject({ erasedItems: 1 });
+  });
+
+  it('memória desligada no meio do apagamento: continua incompleto, sem dizer que apagou, e termina quando religa', async () => {
+    index.down = true;
+    const { request } = await anonymize(A, ids.marina);
+    index.down = false;
+    const on = app.aiMemory;
+    const off = ConfigService.fromEnv(validEnv({ AI_MEMORY_ENABLED: 'false' }));
+    Object.assign(app, { aiMemory: new QdrantMemoryService(off, index) });
+    try {
+      expect(await eraser.runDue(A, { now: later() })).toEqual({ done: 0, failed: 1 });
+      expect(index.all()).toContain('memoria marina');
+      expect(await service.get(A, request.id)).toMatchObject({ status: 'em_andamento', erasePending: true });
+      await expect(service.close(context(A), request.id, 'concluido', 'feito')).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      Object.assign(app, { aiMemory: on });
+    }
+    expect(await eraser.runDue(A, { now: later(2) })).toEqual({ done: 1, failed: 0 });
+    expect(index.all()).not.toContain('memoria marina');
+    expect(await service.get(A, request.id)).toMatchObject({ status: 'concluido' });
   });
 
   it('a volta da migração das etapas recusa enquanto houver apagamento incompleto', async () => {

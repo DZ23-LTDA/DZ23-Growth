@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
@@ -384,7 +386,7 @@ describe('R-SEG-19: apagamento à espera de um processo', () => {
     expect(opened.statusCode).toBe(201);
     const waiting = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
     expect(waiting.statusCode).toBe(200);
-    expect(body(waiting).data).toMatchObject({ party: { name: 'Maria Titular Souza', anonymizedAt: null }, request: { status: 'em_andamento', legalHold: { reasons: ['processo_judicial'], notice: expect.stringContaining(request.protocol) } } });
+    expect(body(waiting).data).toMatchObject({ party: { name: 'Maria Titular Souza', anonymizedAt: null }, request: { status: 'em_andamento', legalHold: { reasons: ['processo_judicial'], holds: [{ id: body(opened).data.id, reason: 'processo_judicial', reference: 'autos 1' }], notice: expect.stringContaining(request.protocol) } } });
     const complete = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/complete`, payload: { response: 'Dados apagados.' } });
     expect([complete.statusCode, errorCode(complete.body)]).toEqual([409, 'PRIVACY_LEGAL_HOLD']);
     const released = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/privacy/legal-holds/${body(opened).data.id}/release` });
@@ -397,14 +399,46 @@ describe('R-SEG-19: apagamento à espera de um processo', () => {
   it('seguir mesmo com o processo exige motivo, que fica na trilha; sem espera, recusa', async () => {
     const fixture = await buildFixture();
     const request = body(await openRequest(fixture)).data;
-    const decide = (reason: string) => sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason } });
+    let seen = [randomUUID()];
+    const decide = (reason: string) => sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason, holdIds: seen } });
     const early = await decide('O advogado liberou o apagamento');
     expect([early.statusCode, errorCode(early.body)]).toEqual([409, 'PRIVACY_REQUEST_NOT_SUSPENDED']);
-    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'fiscalizacao' } });
+    seen = [body(await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'fiscalizacao' } })).data.id];
     await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
     expect((await decide('curto')).statusCode).toBe(400);
     expect(body(await decide('O advogado liberou o apagamento')).data).toMatchObject({ request: { status: 'concluido' } });
     expect(JSON.stringify(auditOf(fixture, 'privacy.subject.hold_decision'))).toContain('O advogado liberou o apagamento');
+  });
+
+  it('a decisão vale só para os processos mostrados: lista diferente volta 409 com a de agora, e a trilha cita cada um', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const open = async (reference: string) => body(await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'processo_judicial', reference } })).data.id as string;
+    const first = await open('autos 1');
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    const second = await open('autos 2');
+    const decide = (holdIds?: string[]) => sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason: 'O advogado liberou o apagamento', ...(holdIds ? { holdIds } : {}) } });
+    expect((await decide()).statusCode).toBe(400);
+    for (const holdIds of [[first], [first, second, randomUUID()], [randomUUID()]]) {
+      const refused = await decide(holdIds);
+      expect([refused.statusCode, errorCode(refused.body)]).toEqual([409, 'PRIVACY_LEGAL_HOLDS_CHANGED']);
+      expect(JSON.parse(refused.body).error.details.holds).toMatchObject([{ id: first, reference: 'autos 1' }, { id: second, reference: 'autos 2' }]);
+    }
+    expect(auditOf(fixture, 'privacy.subject.hold_decision')).toEqual([]);
+    expect(body(await sendAs(fixture.app, 'dono-1', { method: 'GET', url: REQUESTS })).data.items[0]).toMatchObject({ status: 'em_andamento', legalHold: { holds: [{ id: first }, { id: second }] } });
+    expect(body(await decide([second, first])).data).toMatchObject({ request: { status: 'concluido' } });
+    const trail = JSON.stringify(auditOf(fixture, 'privacy.subject.hold_decision'));
+    expect([first, second].every((id) => trail.includes(id))).toBe(true);
+  });
+
+  it('quem só acompanha os pedidos vê que está aguardando, sem dizer por qual processo', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'processo_judicial', reference: 'autos 1' } });
+    await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    const seenBy = async (actor: string) => body(await sendAs(fixture.app, actor, { method: 'GET', url: REQUESTS })).data.items[0].legalHold;
+    expect(Object.keys(await seenBy('atendente-1')).sort()).toEqual(['notice', 'since']);
+    expect(Object.keys(await seenBy('dono-1')).sort()).toEqual(['holds', 'notice', 'reasons', 'since']);
   });
 
   it('só quem aprova pedidos e vê a pessoa registra, encerra ou decide', async () => {
@@ -417,7 +451,7 @@ describe('R-SEG-19: apagamento à espera de um processo', () => {
         await sendAs(fixture.app, actor, { method: 'GET', url: holds(fixture.maria.id) }),
         await sendAs(fixture.app, actor, { method: 'POST', url: holds(fixture.maria.id), payload: { reason: 'outro' } }),
         await sendAs(fixture.app, actor, { method: 'POST', url: `/api/privacy/legal-holds/${hold.id}/release` }),
-        await sendAs(fixture.app, actor, { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason: 'O advogado liberou o apagamento' } }),
+        await sendAs(fixture.app, actor, { method: 'POST', url: `${REQUESTS}/${request.id}/legal-decision`, payload: { reason: 'O advogado liberou o apagamento', holdIds: [hold.id] } }),
       ];
       expect(answers.map((answer) => answer.statusCode), actor).toEqual([403, 403, 403, 403]);
     }

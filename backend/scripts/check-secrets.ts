@@ -35,7 +35,7 @@ const ignoredFiles = new Set([
 ]);
 
 const binaryFilePattern = /\.(?:png|jpe?g|gif|webp|avif|ico|icns|woff2?|ttf|otf|eot|pdf|zip|gz|br|7z|tar|mp3|mp4|webm|wasm|xlsx?|docx?|exe|dll|node)$/iu;
-const forbiddenFilePattern = /(?:^|\/)\.env(?:\.[^/]+)?$|\.(?:pem|key|pfx|p12|jks|keystore|dump|sql\.gz)$/iu;
+const forbiddenFilePattern = /(?:(?:^|\/)\.env(?:\.[^/]+)?|\.(?:pem|key|pfx|p12|jks|keystore|dump|sql\.gz))$/iu;
 const exampleFilePattern = /\.example$/iu;
 
 const sensitiveKeyPattern = /(SECRET|PASSWORD|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|JWT)/iu;
@@ -63,9 +63,9 @@ const aboutSecretPattern = /^[_-]?(?:hash|digest|fingerprint|prefix|id|name|file
 /** Campo de senha, sem nada depois do nome: aqui até a senha feita só de palavras conta. */
 const passwordWordPattern = /^(?:password|passwd|pwd|senha)$/iu;
 /** Senha de teste é fictícia por regra e quase sempre feita de palavras; a sorteada é acusada também lá. */
-const testFilePattern = /(?:^|\/)(?:tests?|e2e)\/|\.(?:test|spec)\.\w+$/iu;
+const testFilePattern = /(?:(?:^|\/)(?:tests?|e2e)\/.*|\.(?:test|spec)\.\w+)$/isu;
 /** Onde o valor sem aspas é texto, e não o nome de uma variável do código. */
-const configFilePattern = /\.(?:ya?ml|ini|conf|cnf|toml|properties)$|(?:^|\/)\.env/iu;
+const configFilePattern = /(?:\.(?:ya?ml|ini|conf|cnf|toml|properties)|(?:^|\/)\.env.*)$/isu;
 const authorizationPattern = /\b(?:Bearer|Basic)\s{1,5}([A-Za-z0-9._~+/=-]{16,})/giu;
 const urlPasswordPattern = /:\/\/[^:/\s"'`]{1,100}:([^@/\s"'`]{1,200})@/u;
 /** Senha de endereço que só existe em teste e em texto de ajuda. */

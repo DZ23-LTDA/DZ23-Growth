@@ -34,6 +34,8 @@ export interface ConversationTargets {
   /** As de cima, para o que foi gravado a partir das mensagens delas também ficar como está. */
   doubtfulIds?: string[];
   customerId?: string;
+  /** De quem são as conversas (alvo de uma conversa só): vai na tarefa, para as próximas tentativas conferirem os processos. */
+  partyIds?: string[];
 }
 
 export interface ConversationEraseResult { conversations: number; messages: number; records: number; files: number; doubtful: number; memoryChecked: boolean; /** Tarefa que apaga a memória e os arquivos depois do COMMIT. */ jobId: string | null }
@@ -115,7 +117,18 @@ export async function conversationById(tx: DatabaseTransaction, scope: SubjectSc
   return { conversationIds, recordIds, phones: new Set(), doubtful: 0 };
 }
 
-/** De quem são estas conversas: os cadastros com o número de quem escreveu ou ligados à conversa (na dúvida, todos eles). */
+/** As conversas em que está esta mensagem do canal. */
+export async function conversationsOfMessage(tx: DatabaseTransaction, scope: SubjectScope, messageId: string): Promise<ConversationTargets> {
+  const conversationIds = idsOf(await tx.execute(sql`
+    SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
+     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND provider_message_id = ${messageId}`));
+  const recordIds = idsOf(await tx.execute(sql`
+    SELECT id::text AS id FROM public.workspace_records
+     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'whatsapp' AND data -> 'messages' @> ${JSON.stringify([{ id: messageId }])}::jsonb`));
+  return { conversationIds, recordIds, phones: new Set(), doubtful: 0 };
+}
+
+/** De quem são estas conversas: os cadastros com o número de quem escreveu ou ligados à conversa (na dúvida, todos eles), inclusive os excluídos: o processo de quem saiu do cadastro continua valendo. */
 export async function partiesOfConversations(tx: DatabaseTransaction, scope: SubjectScope, targets: ConversationTargets): Promise<string[]> {
   const contacts = rowsOf(await tx.execute(sql`
     SELECT i.external_id, i.phone, NULL AS customer, NULL AS client FROM public.inbox_conversations AS c
@@ -128,8 +141,8 @@ export async function partiesOfConversations(tx: DatabaseTransaction, scope: Sub
   const linked = contacts.flatMap((row) => [row.customer, row.client]).filter((id): id is string => typeof id === 'string' && id !== '');
   const tails = [...new Set([...phones].map((phone) => phone.slice(-8)))];
   const parties = tails.length === 0 ? [] : rowsOf(await tx.execute(sql`
-    SELECT DISTINCT p.id::text AS id FROM public.parties AS p LEFT JOIN public.party_contacts AS t ON t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id AND t.deleted_at IS NULL
-     WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL
+    SELECT DISTINCT p.id::text AS id FROM public.parties AS p LEFT JOIN public.party_contacts AS t ON t.tenant_id = p.tenant_id AND t.company_id = p.company_id AND t.party_id = p.id
+     WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId}
        AND (${lastDigits(sql`COALESCE(p.phone, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(p.mobile, '')`)} IN ${inList(tails)} OR ${lastDigits(sql`COALESCE(t.phone, '')`)} IN ${inList(tails)})`)).map((row) => String(row.id));
   return [...new Set([...linked, ...parties])];
 }
@@ -231,7 +244,7 @@ export async function eraseConversations(
   }
 
   // 5. Fora do banco: fica guardado o que falta, para depois do COMMIT.
-  const jobId = await jobs.create(tx, { scope, requestId: input.requestId, messageIds: [...messageIds], ...(targets.customerId ? { customerId: targets.customerId } : {}), fileIds: files, actorId: input.actorId });
+  const jobId = await jobs.create(tx, { scope, requestId: input.requestId, messageIds: [...messageIds], ...(targets.customerId ? { customerId: targets.customerId } : {}), ...(targets.partyIds ? { partyIds: targets.partyIds } : {}), fileIds: files, actorId: input.actorId });
 
   return {
     conversations: targets.conversationIds.length, messages: cleared, records: targets.recordIds.length, files: files.length,

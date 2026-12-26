@@ -306,6 +306,13 @@ function integrationCategorySummary(items: PlatformIntegration[]) {
 // Pages
 // ---------------------------------------------------------------------------
 
+function billingNoticeLabel(type: string): string {
+  if (type.startsWith("charge.dispute.")) return "Contestação";
+  if (type === "charge.refunded" || type === "refund.failed") return "Estorno";
+  if (type.startsWith("invoice.")) return "Fatura";
+  return type.startsWith("customer.subscription.") ? "Assinatura" : "Cobrança";
+}
+
 export function OverviewPage() {
   const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Visão geral");
@@ -352,6 +359,30 @@ export function OverviewPage() {
           <ShieldAlert className="h-4 w-4" />
           <AlertTitle>Não foi possível ver se há contas da administração master sem conferência</AlertTitle>
           <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.pendingBillingNotices === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há avisos de cobrança pendentes</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.pendingBillingNotices && o.pendingBillingNotices.length > 0 && (
+        <Alert>
+          <Wallet className="h-4 w-4" />
+          <AlertTitle>Avisos de cobrança da Stripe sem conclusão</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>Procure cada um no painel da Stripe pelo código. Se for de uma assinatura do DZ23, use a opção de reenviar o aviso: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer.</p>
+            <ul className="space-y-1">
+              {o.pendingBillingNotices.map((notice) => (
+                <li key={notice.id} className="break-words">
+                  <strong className="font-medium">{billingNoticeLabel(notice.type)}</strong>, recebido em {formatInstant(notice.receivedAt, companyZone, "completo")}.{" "}
+                  {notice.reason === "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION" ? "Não foi possível ligar a uma assinatura." : "O processamento não terminou."} Código: <code>{notice.id}</code>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
         </Alert>
       )}
       <StatGrid items={items} />

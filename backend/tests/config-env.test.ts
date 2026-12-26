@@ -18,6 +18,16 @@ describe('environment build metadata normalization', () => {
     expect(() => loadEnv(validEnv({ TRUST_PROXY_ADDRESSES: 'not-an-ip' }))).toThrow('TRUST_PROXY_ADDRESS_INVALID');
   });
 
+  it('lê as faixas da camada de proteção e recusa faixa inválida ou larga demais', () => {
+    expect(loadEnv(validEnv())).toMatchObject({ TRUST_CDN_RANGES: [], TRUST_CDN_CLIENT_HEADER: 'cf-connecting-ip' });
+    expect(loadEnv(validEnv({ TRUST_CDN_RANGES: '203.0.113.0/24, 2001:db8::/32', TRUST_CDN_CLIENT_HEADER: 'True-Client-IP' })))
+      .toMatchObject({ TRUST_CDN_RANGES: ['203.0.113.0/24', '2001:db8::/32'], TRUST_CDN_CLIENT_HEADER: 'true-client-ip' });
+    for (const faixa of ['203.0.113.0', '203.0.113.0/33', '0.0.0.0/0', '::/0', 'x/24', '203.0.113.0/', '203.0.113.0/24/1']) {
+      expect(() => loadEnv(validEnv({ TRUST_CDN_RANGES: faixa })), faixa).toThrow('TRUST_CDN_RANGE_INVALID');
+    }
+    expect(() => loadEnv(validEnv({ TRUST_CDN_CLIENT_HEADER: 'x: y' }))).toThrow('TRUST_CDN_CLIENT_HEADER_INVALID');
+  });
+
   it('uses SOURCE_COMMIT when BUILD_SHA is a stale deployment label', () => {
     const env = loadEnv(validEnv({
       BUILD_SHA: 'coolify-staging-dry-run',

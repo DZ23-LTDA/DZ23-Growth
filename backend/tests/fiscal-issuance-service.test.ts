@@ -6,6 +6,7 @@ import {
   fiscalReference,
   inMemoryFiscalIssuanceBackend,
 } from '../api/src/fiscal/issuance/index.js';
+import { calculationSnapshotOf } from '../api/src/fiscal/issuance/tax-composer.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import {
   FakeFiscalProvider,
@@ -392,6 +393,14 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
   });
 
+  it('o cálculo gravado leva o desconto de cada linha, que o resultado do motor não traz', () => {
+    const preview = {
+      input: { items: [{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }] },
+      result: { items: ['a', 'b'].map((itemId) => ({ itemId, grossCents: 1_000, taxes: [] })) },
+    } as unknown as Parameters<typeof calculationSnapshotOf>[0];
+    expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }]);
+  });
+
   it('sem assinatura, a nova tentativa só reenvia o mesmo documento: mudar cliente, item ou valor é nota nova', async () => {
     type Item = { descricao: string; brutoCents: number; descontoCents?: number; icmsCents?: number };
     const original = { cliente: 'cliente-1', itens: [{ descricao: 'Serviço A', brutoCents: 10_000 }] as Item[] };
@@ -409,7 +418,8 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
           ...base, totals: { documentCents: total, withheldCents: 0, expectedNetCents: total },
           calculation: { ...base.calculation, input: { ...atual }, totalCents: 0, result: { ...base.calculation.result, totals: {}, items: atual.itens.map((item, index) => ({
             itemId: String(index + 1), description: item.descricao, grossCents: item.brutoCents, taxes: [],
-            allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: item.descontoCents ?? 0 },
+            // Como na composição real: o rateio do cabeçalho vem zerado e o desconto é da linha.
+            allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 }, discountCents: item.descontoCents ?? 0,
           })) } },
         };
       });

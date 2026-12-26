@@ -7,7 +7,7 @@ import type { AccessService } from '../access-control/access.service.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AuditTrailScope } from './audit-trail.repository.js';
-import type { AuditBlindScope } from './audit-visibility.js';
+import type { AuditBlindScope, AuditContentVisibility } from './audit-visibility.js';
 
 /**
  * F1-D2/F1-C3: decide `audit.view` (ver e exportar a trilha) no servidor.
@@ -76,7 +76,7 @@ export class AuditViewAccess {
    * F1-FIX5: para cada recurso de evento, se o conteúdo (resumo, `changes`, registro) pode sair
    * para esta pessoa. Erro ao ler o acesso: nada sai (falha fechada).
    */
-  async contentVisibility(request: FastifyRequest): Promise<(resource: string) => boolean> {
+  async contentVisibility(request: FastifyRequest): Promise<AuditContentVisibility> {
     const actorId = request.actor?.id ?? '';
     try {
       return auditContentVisibility(actorId, await this.access.forRequest(request));

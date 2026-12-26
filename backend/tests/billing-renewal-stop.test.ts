@@ -72,6 +72,30 @@ describe('parar e retomar a renovação na Stripe', () => {
     expect(await gateway().resumeSubscriptionRenewal('sub_1')).toBe(true);
   });
 
+  it('as chamadas somadas têm 10 segundos, sem repetição da biblioteca; acabou o tempo, para sem pedir mais nada', async () => {
+    vi.useFakeTimers({ now: 0 });
+    try {
+      const demora = (metodo: typeof stripe.retrieve, ms: number) => {
+        const real = metodo.getMockImplementation()!;
+        metodo.mockImplementation(async (...args: unknown[]) => { vi.setSystemTime(Date.now() + ms); return real(...args); });
+      };
+      demora(stripe.retrieve, 4_000);
+      demora(stripe.update, 3_000);
+      await gateway().stopSubscriptionRenewal('sub_1');
+      expect(stripe.retrieve.mock.lastCall?.at(-1)).toEqual({ timeout: 10_000, maxNetworkRetries: 0 });
+      expect(stripe.update.mock.calls.map((call) => call.at(-1))).toEqual([{ timeout: 6_000, maxNetworkRetries: 0 }, { timeout: 3_000, maxNetworkRetries: 0 }]);
+      await gateway().resumeSubscriptionRenewal('sub_1');
+      expect(stripe.update.mock.lastCall?.at(-1)).toEqual({ timeout: 6_000, maxNetworkRetries: 0 });
+
+      stripe.update.mockClear();
+      demora(stripe.retrieve, 7_000);
+      await expect(gateway().stopSubscriptionRenewal('sub_1')).rejects.toMatchObject({ code: 'STRIPE_TIMEOUT' });
+      expect(stripe.update).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('assinatura já cancelada: não faz nada', async () => {
     sub.status = 'canceled';
     await gateway().stopSubscriptionRenewal('sub_1');

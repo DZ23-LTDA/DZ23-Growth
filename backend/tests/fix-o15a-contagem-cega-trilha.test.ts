@@ -118,6 +118,7 @@ function dependencies(source: Source | null, events: AuditTrailListedEvent[] = E
     authorizeRecord: async (_request, resource, recordId) => ({ tenantId: TENANT, companyId: COMPANY, resource, id: recordId }),
     actorNames: async (ids) => new Map(ids.map((id) => [id, null])),
     anonymizedSubjects: async () => new Set<string>(),
+    teamChatOrigins: async () => new Set<string>(),
   };
 }
 

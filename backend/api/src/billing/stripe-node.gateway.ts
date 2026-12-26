@@ -33,6 +33,20 @@ export type StripeNodeBillingGatewayOptions = {
 const RENEWAL_STOP_KEY = 'dz23RenewalStoppedAt';
 const RENEWAL_STOP_PENDING = 'pending';
 
+const LOCKED_CALLS_MS = 10_000;
+/**
+ * Chamadas feitas com a assinatura travada (e uma conexão do banco presa): 10 segundos somados, sem repetição da biblioteca. Estourou, erro:
+ * o servidor responde 503 e a Stripe reenvia o aviso. O prazo vai na própria chamada, para a trava não soltar com pedido em curso.
+ */
+function lockedCallOptions(): () => Stripe.RequestOptions {
+  const end = Date.now() + LOCKED_CALLS_MS;
+  return () => {
+    const timeout = end - Date.now();
+    if (timeout <= 0) throw new StripeNodeGatewayError('STRIPE_TIMEOUT', 'Stripe took too long to answer.', 503);
+    return { timeout, maxNetworkRetries: 0 };
+  };
+}
+
 export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   private readonly stripe: Stripe;
 
@@ -194,24 +208,26 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
    * dela não se confunde com a nossa. Assinatura que ela já tinha mandado terminar não é tocada.
    */
   async stopSubscriptionRenewal(stripeSubscriptionId: string): Promise<void> {
-    let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
+    const options = lockedCallOptions();
+    let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
     if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return;
     if (!subscription.cancel_at_period_end && !subscription.cancel_at) {
       subscription = await this.stripe.subscriptions.update(stripeSubscriptionId, {
         cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: RENEWAL_STOP_PENDING },
-      });
+      }, options());
     }
     // 'pending' aqui também é a repetição de uma parada que caiu entre as duas gravações.
     if (subscription.metadata?.[RENEWAL_STOP_KEY] === RENEWAL_STOP_PENDING) {
-      await this.stripe.subscriptions.update(stripeSubscriptionId, { metadata: { [RENEWAL_STOP_KEY]: String(subscription.canceled_at) } });
+      await this.stripe.subscriptions.update(stripeSubscriptionId, { metadata: { [RENEWAL_STOP_KEY]: String(subscription.canceled_at) } }, options());
     }
   }
 
   async resumeSubscriptionRenewal(stripeSubscriptionId: string): Promise<boolean> {
-    const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
+    const options = lockedCallOptions();
+    const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
     const ours = Boolean(subscription.canceled_at) && subscription.metadata?.[RENEWAL_STOP_KEY] === String(subscription.canceled_at);
     if (!ours || !subscription.cancel_at_period_end || subscription.status === 'canceled') return false;
-    await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } });
+    await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } }, options());
     return true;
   }
 

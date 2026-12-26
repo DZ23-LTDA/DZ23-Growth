@@ -174,10 +174,10 @@ const CONCLUDES_EXISTING: QuotaOptions = [{ concludesExisting: true }];
 /** O que foi vendido e por quanto, sem imposto e sem ligar para maiúscula ou espaço da descrição (nem para a ordem das chaves, que o banco muda). */
 function commercialItems(result: FiscalDocumentComposition['calculation']['result']): string[] {
   return result.items.map((item) => {
-    const { description, grossCents, allocated } = item as { description?: unknown; grossCents?: unknown; allocated?: unknown };
+    const { description, grossCents, allocated, discountCents } = item as { description?: unknown; grossCents?: unknown; allocated?: unknown; discountCents?: unknown };
     const text = typeof description === 'string' ? description.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : null;
-    // Cálculo antigo, sem o valor bruto: compara o item inteiro.
-    return canonicalJson(grossCents === undefined ? item : [text, grossCents, allocated ?? null]);
+    // Cálculo antigo: sem o valor bruto, compara o item inteiro; sem o desconto da linha, não dá para comparar e conta como nota nova.
+    return canonicalJson(grossCents === undefined ? item : [text, grossCents, allocated ?? null, discountCents ?? null]);
   }).sort();
 }
 /** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */

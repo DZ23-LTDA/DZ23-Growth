@@ -5,6 +5,8 @@ import {
   PostgresAnonymizedSubjects,
   SelectingAuditTrailRepository,
   noAnonymizedSubjects,
+  postgresTeamChatOrigins,
+  trailTeamChatOrigins,
 } from '../audit-trail/index.js';
 import {
   handleExportAuditTrail,
@@ -22,6 +24,7 @@ import type {
   AuditBlindSource,
   AuditTrailQueryRepository,
   AuditTrailRepository,
+  TeamChatOriginResolver,
 } from '../audit-trail/index.js';
 import type { AccessService } from '../access-control/access.service.js';
 import type { ConfigService } from '../config/config.service.js';
@@ -72,6 +75,8 @@ export type AuditTrailPluginDependencies = {
   authorizeRecord?: AuditTrailRouteDependencies['authorizeRecord'];
   /** F2-FIX8: padrão = Postgres (`parties.anonymized_at`) quando há banco; sem banco fora de produção, nenhum. */
   anonymizedSubjects?: AnonymizedSubjectResolver;
+  /** SEG-13: padrão = Postgres quando há banco; sem banco fora de produção, a própria trilha em memória. */
+  teamChatOrigins?: TeamChatOriginResolver;
   /**
    * FIX-O15A (R4-B-04): contagens cegas ativas da empresa para a leitura da trilha. Padrão = Postgres quando há banco; `null`
    * (ou sem banco) = sem fonte: quem não aprova inventário não vê a quantidade dos alertas de validade (falha fechada).
@@ -94,15 +99,24 @@ export function defaultAuditBlindSource(app: FastifyInstance): AuditBlindSource 
  */
 export function defaultAnonymizedSubjects(app: FastifyInstance, config: Pick<ConfigService, 'get'>): AnonymizedSubjectResolver {
   if (!app.hasDecorator('database') || !app.database) return noAnonymizedSubjects;
-  const database = app.database;
-  const postgres = new PostgresAnonymizedSubjects(database);
+  const postgres = new PostgresAnonymizedSubjects(app.database);
+  return whenConnected(app.database, config, (scope, events) => postgres.resolve(scope, events), noAnonymizedSubjects);
+}
+
+/** SEG-13: resolução padrão do que nasceu no chat da equipe, com a mesma falha fechada. */
+export function defaultTeamChatOrigins(app: FastifyInstance, config: Pick<ConfigService, 'get'>, trail: AuditTrailRepository): TeamChatOriginResolver {
+  const memory = trailTeamChatOrigins(trail);
+  return !app.hasDecorator('database') || !app.database ? memory : whenConnected(app.database, config, postgresTeamChatOrigins(app.database), memory);
+}
+
+function whenConnected(database: FastifyInstance['database'], config: Pick<ConfigService, 'get'>, postgres: AnonymizedSubjectResolver, memory: AnonymizedSubjectResolver): AnonymizedSubjectResolver {
   return async (scope, events) => {
     const connected = await database.health().then((health) => health.status === 'connected').catch(() => false);
-    if (connected) return postgres.resolve(scope, events);
+    if (connected) return postgres(scope, events);
     if (config.get('NODE_ENV') === 'production') {
       throw new Error('AUDIT_ANONYMIZATION_UNAVAILABLE: banco fora do ar; a trilha não sai sem a redação da LGPD.');
     }
-    return noAnonymizedSubjects(scope, events);
+    return memory(scope, events);
   };
 }
 
@@ -149,6 +163,7 @@ export async function registerAuditTrailRoutes(
     actorNames: dependencies.actorNames
       ?? (async (actorIds) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(actorIds)),
     anonymizedSubjects: dependencies.anonymizedSubjects ?? defaultAnonymizedSubjects(app, config),
+    teamChatOrigins: dependencies.teamChatOrigins ?? defaultTeamChatOrigins(app, config, repository),
   };
 
   app.get('/api/audit', {

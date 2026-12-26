@@ -1,15 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
+import { extractText } from 'unpdf';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { SelectingAuditTrailRepository } from '../api/src/audit-trail/index.js';
 import { JwtTokenIssuer, hashSessionToken } from '../api/src/auth/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository, OmnichannelService } from '../api/src/omnichannel/index.js';
+import { postgresReportReadExecutor } from '../api/src/reports/engine/index.js';
+import { postgresExportCompanyName, postgresReportExportBackend } from '../api/src/reports/export/export.repository.js';
 import { createJwtAuthConfig } from '../api/src/security/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -27,6 +32,22 @@ const companyId = randomUUID();
 const scope = { tenantId, companyId };
 const TABLES = ['inbox_contacts', 'inbox_conversations', 'inbox_messages', 'workspace_records'] as const;
 
+/** O texto de todas as partes da planilha (cabeçalho local do ZIP: 30 bytes, nome, extra e o conteúdo comprimido). */
+function sheetText(zip: Buffer): string {
+  const parts: string[] = [];
+  for (let at = 0; at + 30 < zip.length && zip.readUInt32LE(at) === 0x04034b50;) {
+    const start = at + 30 + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28);
+    const raw = zip.subarray(start, start + zip.readUInt32LE(at + 18));
+    parts.push((zip.readUInt16LE(at + 8) === 8 ? inflateRawSync(raw) : raw).toString('utf8'));
+    at = start + raw.length;
+  }
+  return parts.join('\n');
+}
+const FILE_TEXT = {
+  csv: async (file: Buffer) => file.toString('utf8'),
+  xlsx: async (file: Buffer) => sheetText(file),
+  pdf: async (file: Buffer) => (await extractText(new Uint8Array(file), { mergePages: true })).text.replace(/\s+/gu, ' '),
+};
 describeWithDatabase('SEG-13: conversa da equipe com a Sofia no PostgreSQL', () => {
   const admin = new Client({ connectionString: process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL });
   let database: DatabaseService;
@@ -54,7 +75,7 @@ describeWithDatabase('SEG-13: conversa da equipe com a Sofia no PostgreSQL', () 
   });
 
   afterAll(async () => {
-    for (const table of ['inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log', 'workspace_activity_events', 'workspace_records',
+    for (const table of ['inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'audit_trail', 'report_exports', 'sofia_human_queue', 'sofia_conversation_log', 'workspace_activity_events', 'workspace_records',
       'company_memberships', 'tenant_memberships', 'companies']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]).catch(() => undefined);
     }
@@ -68,7 +89,8 @@ describeWithDatabase('SEG-13: conversa da equipe com a Sofia no PostgreSQL', () 
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Anotado sobre ZETA-77.' } }] }), { status: 200, headers: { 'content-type': 'application/json' } })));
     const http = await buildTestApp(
       { DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000', DATABASE_CONNECTION_TIMEOUT: '5000', SOFIA_LLM_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'placeholder-deepseek-key' },
-      { billing: cobrancaComPlano('business', tenantId, companyId), moduleAccess: new InMemoryWorkspaceModuleAccessService() },
+      { billing: cobrancaComPlano('business', tenantId, companyId), moduleAccess: new InMemoryWorkspaceModuleAccessService(), auditTrailRepository: new SelectingAuditTrailRepository(ConfigService.fromEnv(validEnv({})), database),
+        reportsExports: { backend: postgresReportExportBackend(database), executor: postgresReportReadExecutor(database), companyName: postgresExportCompanyName, storage: { putObject: async () => undefined, deleteObject: async () => undefined, createSignedDownloadUrl: async () => 'http://localhost/arquivo' } } },
     );
     // Em teste a caixa de entrada é em memória; aqui ela lê e grava no banco, como no sistema.
     const channels = new DrizzleOmnichannelRepository(http.app.database);
@@ -90,7 +112,7 @@ describeWithDatabase('SEG-13: conversa da equipe com a Sofia no PostgreSQL', () 
         expect(response.statusCode, `${url} ${response.body}`).toBe(200);
         return response.body;
       };
-      return { id, send };
+      return { id, send, token: issued.tokens.accessToken };
     };
     return { http, ana: await person(), dona: await person() };
   }
@@ -112,6 +134,41 @@ describeWithDatabase('SEG-13: conversa da equipe com a Sofia no PostgreSQL', () 
     } finally { vi.unstubAllGlobals(); await http.close(); }
   }, 60_000);
 
+  it('histórico gravado antes: edição e exclusão da tarefa saem sem o texto, também quando só o registro ou só a criação diz o canal', async () => {
+    const { http, dona } = await office();
+    const [task, gone, client] = [randomUUID(), randomUUID(), randomUUID()];
+    const event = (recordId: string, action: string, changes: Record<string, unknown>) => admin.query(`INSERT INTO public.audit_trail (tenant_id, company_id, actor_id, actor_kind, action, resource, record_id, summary, changes)
+      VALUES ($1, $2, 'sofia-enterprise', 'agent', $3, 'tasks', $4, 'Tarefa SINTETICO', $5::jsonb)`, [tenantId, companyId, action, recordId, JSON.stringify(changes)]);
+    try {
+      await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, deleted_at) VALUES ($1, $2, $3, 'tasks', $4::jsonb, 'sofia', 'sofia', now())",
+        [task, tenantId, companyId, JSON.stringify({ provider: 'web_chat', title: 'Ligar' })]);
+      await event(gone, 'record.create', { provider: [null, 'web_chat'], customerSummary: [null, 'acordo ZETA-88'] });
+      await event(client, 'record.create', { provider: [null, 'meta_whatsapp'], customerSummary: [null, 'pedido ZETA-99'] });
+      for (const id of [task, gone]) for (const action of ['record.update', 'record.delete']) await event(id, action, { status: ['aberta', 'feita'], summary: ['acordo ZETA-88', null] });
+      for (const url of ['/api/audit?limit=100', '/api/audit/export.csv', `/api/audit/records/tasks/${task}`, `/api/audit/records/tasks/${gone}`]) {
+        const text = await dona.send('GET', url);
+        expect(text, url).toContain(url.includes('csv') ? 'record.delete' : 'feita');
+        expect(text, url).not.toContain('ZETA-88');
+      }
+      expect(await dona.send('GET', '/api/audit?limit=100')).toContain('ZETA-99');
+    } finally { vi.unstubAllGlobals(); await http.close(); }
+  }, 60_000);
+
+  it('relatórios de tarefas e atendimentos em CSV, planilha e PDF não levam a conversa da equipe', async () => {
+    const { http, ana } = await office();
+    try {
+      for (const text of ['quero falar com um atendente sobre ZETA-77', 'quero comprar o plano, orçamento ZETA-77']) await ana.send('POST', '/api/sofia/chat', { type: 'text', text });
+      await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'tasks', $4::jsonb, 'dona', 'dona')",
+        [randomUUID(), tenantId, companyId, JSON.stringify({ title: 'TarefaVisivel', status: 'todo' })]);
+      for (const report of ['tarefas', 'atendimentos']) for (const format of ['csv', 'xlsx', 'pdf'] as const) {
+        const response = await http.app.inject({ method: 'GET', url: `/api/reports/library/${report}/export?preset=mes_atual&format=${format}`, headers: { authorization: `Bearer ${ana.token}` } });
+        expect(response.statusCode, `${report} ${format} ${response.statusCode === 200 ? '' : response.body}`).toBe(200);
+        const text = await FILE_TEXT[format](response.rawPayload);
+        expect(text, `${report} ${format}`).toContain(report === 'tarefas' ? 'TarefaVisivel' : 'Contato');
+        expect(text, `${report} ${format}`).not.toContain('ZETA');
+      }
+    } finally { vi.unstubAllGlobals(); await http.close(); }
+  }, 90_000);
   it('a aplicação lê a conversa do cliente e não vê, não muda nem apaga a da equipe', async () => {
     for (const table of TABLES) {
       const column = table === 'inbox_messages' ? 'conversation_id' : 'id';

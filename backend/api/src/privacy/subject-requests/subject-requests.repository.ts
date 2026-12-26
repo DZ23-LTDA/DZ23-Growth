@@ -25,6 +25,7 @@ import type {
   FinanceSnapshot,
   FiscalAnonymizationCounts,
   FiscalSnapshot,
+  HoldSummary,
   LegalHold,
   LegalHoldReason,
   NewSubjectRequest,
@@ -99,7 +100,7 @@ type RequestRow = {
   created_at: Date | string;
   updated_at: Date | string;
   erase_pending: boolean;
-  legal_hold: { since: string; reasons: LegalHoldReason[] } | null;
+  legal_hold: { since: string; holds: HoldSummary[] } | null;
 };
 
 type HoldRow = { id: string; party_id: string | null; reason: LegalHoldReason; reference: string | null; created_at: Date | string; created_by: string; released_at: Date | string | null; released_by: string | null };
@@ -116,9 +117,12 @@ const ERASE_PENDING = `EXISTS (SELECT 1 FROM public.privacy_erase_jobs AS job WH
 const REQUEST_COLUMNS = sql.raw(`id::text AS id, protocol, party_id::text AS party_id, requester_name, channel, type, status, details,
   opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at,
   ${ERASE_PENDING} AS erase_pending,
-  (SELECT pg_catalog.jsonb_build_object('since', hold.suspended_at, 'reasons', hold.reasons) FROM public.privacy_erase_suspensions AS hold
-    WHERE hold.tenant_id = privacy_subject_requests.tenant_id AND hold.company_id = privacy_subject_requests.company_id AND hold.request_id = privacy_subject_requests.id
-      AND hold.resumed_at IS NULL AND privacy_subject_requests.status IN ('aberto', 'em_andamento')) AS legal_hold`);
+  (SELECT pg_catalog.jsonb_build_object('since', s.suspended_at, 'holds', waiting.holds) FROM public.privacy_erase_suspensions AS s CROSS JOIN LATERAL (
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', h.id, 'reason', h.reason, 'reference', h.reference, 'createdAt', h.created_at) ORDER BY h.created_at, h.id) AS holds
+        FROM public.privacy_legal_holds AS h WHERE h.tenant_id = s.tenant_id AND h.company_id = s.company_id AND h.released_at IS NULL
+         AND (h.party_id = s.party_id OR h.id = ANY (s.hold_ids)) AND h.id <> ALL (s.decided_holds)) AS waiting
+    WHERE s.tenant_id = privacy_subject_requests.tenant_id AND s.company_id = privacy_subject_requests.company_id AND s.request_id = privacy_subject_requests.id
+      AND s.resumed_at IS NULL AND waiting.holds IS NOT NULL AND privacy_subject_requests.status IN ('aberto', 'em_andamento')) AS legal_hold`);
 
 function iso(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
@@ -148,13 +152,16 @@ function toRequest(row: RequestRow): SubjectRequest {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
     ...(row.erase_pending ? { erasePending: true as const } : {}),
-    ...(row.legal_hold ? { legalHold: legalHoldView(row.protocol, iso(row.legal_hold.since), row.legal_hold.reasons) } : {}),
+    ...(row.legal_hold ? { legalHold: legalHoldView(row.protocol, iso(row.legal_hold.since), row.legal_hold.holds.map((hold) => ({ ...hold, createdAt: iso(hold.createdAt) }))) } : {}),
   };
 }
 
 function documentOf(kind: string | null, value: string | null): PartyDocument | null {
   return kind && value ? { kind: kind as PartyDocumentKind, value } : null;
 }
+
+/** Lista de ids como um parâmetro só. */
+const uuidList = (ids: readonly string[]): SQL => sql`${`{${ids.join(',')}}`}::uuid[]`;
 
 /** Empresa explícita em toda consulta (além do RLS da transação). */
 const by = (scope: SubjectScope): SQL => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
@@ -286,7 +293,6 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
   }
 
   async insertLegalHold(tx: DatabaseTransaction, scope: SubjectScope, input: { partyId: string; reason: LegalHoldReason; reference: string | null; actorId: string }): Promise<LegalHold> {
-    // A hora é a de agora, com a pessoa já travada: assim a decisão registrada antes nunca cobre um processo que ela não viu.
     const result = await tx.execute(sql`
       INSERT INTO public.privacy_legal_holds AS h (tenant_id, company_id, party_id, reason, reference, created_at, created_by, updated_by)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${input.partyId}::uuid, ${input.reason}, ${input.reference}, pg_catalog.clock_timestamp(), ${input.actorId}, ${input.actorId})
@@ -315,17 +321,18 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
 
   async suspensionOf(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<EraseSuspension | null> {
     const row = (await tx.execute(sql`
-      SELECT party_id::text AS party_id, pg_catalog.to_jsonb(reasons) AS reasons, suspended_at, resumed_at, decided_at FROM public.privacy_erase_suspensions
-       WHERE ${by(scope)} AND request_id = ${requestId}::uuid`)).rows[0] as { party_id: string; reasons: LegalHoldReason[]; suspended_at: Date | string; resumed_at: Date | string | null; decided_at: Date | string | null } | undefined;
-    return row ? { partyId: row.party_id, reasons: row.reasons, suspendedAt: iso(row.suspended_at), resumedAt: isoOrNull(row.resumed_at), decidedAt: isoOrNull(row.decided_at) } : null;
+      SELECT party_id::text AS party_id, pg_catalog.to_jsonb(reasons) AS reasons, pg_catalog.to_jsonb(hold_ids) AS hold_ids, suspended_at, resumed_at, pg_catalog.to_jsonb(decided_holds) AS decided_holds
+        FROM public.privacy_erase_suspensions
+       WHERE ${by(scope)} AND request_id = ${requestId}::uuid`)).rows[0] as { party_id: string; reasons: LegalHoldReason[]; hold_ids: string[]; suspended_at: Date | string; resumed_at: Date | string | null; decided_holds: string[] } | undefined;
+    return row ? { partyId: row.party_id, reasons: row.reasons, holdIds: row.hold_ids, suspendedAt: iso(row.suspended_at), resumedAt: isoOrNull(row.resumed_at), decidedHolds: row.decided_holds } : null;
   }
 
-  async suspendErase(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; actorId: string }): Promise<void> {
+  async suspendErase(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; holdIds: string[]; actorId: string }): Promise<void> {
     await tx.execute(sql`
-      INSERT INTO public.privacy_erase_suspensions AS s (tenant_id, company_id, request_id, party_id, reasons, created_by)
-      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.requestId}::uuid, ${input.partyId}::uuid, ${`{${input.reasons.join(',')}}`}::text[], ${input.actorId})
+      INSERT INTO public.privacy_erase_suspensions AS s (tenant_id, company_id, request_id, party_id, reasons, hold_ids, created_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.requestId}::uuid, ${input.partyId}::uuid, ${`{${input.reasons.join(',')}}`}::text[], ${uuidList(input.holdIds)}, ${input.actorId})
       ON CONFLICT (tenant_id, company_id, request_id) DO UPDATE
-        SET reasons = EXCLUDED.reasons, suspended_at = CASE WHEN s.resumed_at IS NULL THEN s.suspended_at ELSE pg_catalog.now() END, resumed_at = NULL, updated_at = pg_catalog.now()`);
+        SET reasons = EXCLUDED.reasons, hold_ids = EXCLUDED.hold_ids, suspended_at = CASE WHEN s.resumed_at IS NULL THEN s.suspended_at ELSE pg_catalog.now() END, resumed_at = NULL, updated_at = pg_catalog.now()`);
   }
 
   async resumeSuspended(tx: DatabaseTransaction, scope: SubjectScope, requestId: string): Promise<void> {
@@ -333,9 +340,10 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       WHERE ${by(scope)} AND request_id = ${requestId}::uuid AND resumed_at IS NULL`);
   }
 
-  async decideSuspension(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; reason: string; actorId: string }): Promise<void> {
+  async decideSuspension(tx: DatabaseTransaction, scope: SubjectScope, input: { requestId: string; reason: string; holdIds: string[]; actorId: string }): Promise<void> {
+    // O banco confere os processos citados e põe a hora da decisão (gatilho da tabela).
     await tx.execute(sql`UPDATE public.privacy_erase_suspensions
-        SET decision_reason = ${input.reason}, decided_by = ${input.actorId}, decided_at = pg_catalog.clock_timestamp(), updated_at = pg_catalog.now()
+        SET decided_holds = decided_holds || ${uuidList(input.holdIds)}, decision_reason = ${input.reason}, decided_by = ${input.actorId}, decided_at = pg_catalog.clock_timestamp(), updated_at = pg_catalog.now()
       WHERE ${by(scope)} AND request_id = ${input.requestId}::uuid AND resumed_at IS NULL`);
   }
 
@@ -1366,10 +1374,10 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     return structuredClone(this.memory.suspensions.get(requestId) ?? null);
   }
 
-  async suspendErase(_tx: unknown, _scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[] }): Promise<void> {
+  async suspendErase(_tx: unknown, _scope: SubjectScope, input: { requestId: string; partyId: string; reasons: LegalHoldReason[]; holdIds: string[] }): Promise<void> {
     const current = this.memory.suspensions.get(input.requestId);
     this.memory.suspensions.set(input.requestId, {
-      partyId: input.partyId, reasons: input.reasons, suspendedAt: current && current.resumedAt === null ? current.suspendedAt : this.tick(), resumedAt: null, decidedAt: current?.decidedAt ?? null,
+      partyId: input.partyId, reasons: input.reasons, holdIds: input.holdIds, suspendedAt: current && current.resumedAt === null ? current.suspendedAt : this.tick(), resumedAt: null, decidedHolds: current?.decidedHolds ?? [],
     });
   }
 
@@ -1378,9 +1386,9 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     if (current) this.memory.suspensions.set(requestId, { ...current, resumedAt: this.tick() });
   }
 
-  async decideSuspension(_tx: unknown, _scope: SubjectScope, input: { requestId: string }): Promise<void> {
+  async decideSuspension(_tx: unknown, _scope: SubjectScope, input: { requestId: string; holdIds: string[] }): Promise<void> {
     const current = this.memory.suspensions.get(input.requestId);
-    if (current) this.memory.suspensions.set(input.requestId, { ...current, decidedAt: this.tick() });
+    if (current) this.memory.suspensions.set(input.requestId, { ...current, decidedHolds: [...current.decidedHolds, ...input.holdIds] });
   }
 
   async suspendedRequests(scope: SubjectScope, partyId?: string): Promise<Array<{ requestId: string; partyId: string }>> {
@@ -1390,7 +1398,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     });
   }
 
-  /** Relógio que sempre anda: decisão e processo do mesmo milissegundo não empatam. */
+  /** Relógio que sempre anda: dois processos do mesmo milissegundo não empatam na ordem da lista. */
   private tick(): string {
     this.lastTick = Math.max(Date.now(), this.lastTick + 1);
     return new Date(this.lastTick).toISOString();
@@ -1398,8 +1406,10 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
 
   private view(request: SubjectRequest): SubjectRequest {
     const suspension = this.memory.suspensions.get(request.id);
-    return structuredClone(suspension && suspension.resumedAt === null && !isClosed(request)
-      ? { ...request, legalHold: legalHoldView(request.protocol, suspension.suspendedAt, suspension.reasons) } : request);
+    const holds = this.memory.holds.map((row) => row.hold).filter((hold) => suspension !== undefined && hold.releasedAt === null
+      && (hold.partyId === suspension.partyId || suspension.holdIds.includes(hold.id)) && !suspension.decidedHolds.includes(hold.id));
+    return structuredClone(suspension && suspension.resumedAt === null && !isClosed(request) && holds.length > 0
+      ? { ...request, legalHold: legalHoldView(request.protocol, suspension.suspendedAt, holds) } : request);
   }
 
   async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {

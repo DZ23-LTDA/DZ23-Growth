@@ -87705,11 +87705,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -87751,7 +87751,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -88549,11 +88550,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -88595,7 +88596,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -89748,11 +89750,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -89794,7 +89796,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -90241,11 +90244,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -90287,7 +90290,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -90723,11 +90727,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -90769,7 +90773,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -91216,11 +91221,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -91262,7 +91267,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -91698,11 +91704,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -91744,7 +91750,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -92180,11 +92187,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -92226,7 +92233,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -92811,11 +92819,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -92857,7 +92865,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -93658,11 +93667,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -93704,7 +93713,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -94493,11 +94503,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato; anexo que precisa ficar guardado por exigência legal)",
                   "type": "object",
                   "required": [
                     "success",
@@ -94539,7 +94549,8 @@
                             "FINANCE_DUPLICATE_SOURCE",
                             "INSTALLMENT_IN_PAYMENT_BATCH",
                             "INSTALLMENT_IN_SCHEDULED_PAYMENT",
-                            "SETTLEMENT_RECONCILED"
+                            "SETTLEMENT_RECONCILED",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -235571,11 +235582,11 @@
             }
           },
           "409": {
-            "description": "409: A foto está sob guarda (ordem de serviço fora da edição ou com aceite) ou outra pessoa mexeu agora",
+            "description": "409: A foto está sob guarda (ordem de serviço fora da edição ou com aceite, ou exigência legal) ou outra pessoa mexeu agora",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A foto está sob guarda (ordem de serviço fora da edição ou com aceite) ou outra pessoa mexeu agora",
+                  "description": "409: A foto está sob guarda (ordem de serviço fora da edição ou com aceite, ou exigência legal) ou outra pessoa mexeu agora",
                   "type": "object",
                   "required": [
                     "success",
@@ -235603,7 +235614,8 @@
                           "type": "string",
                           "enum": [
                             "DOCUMENT_UNDER_LEGAL_RETENTION",
-                            "SERVICE_ORDER_CONCURRENT_UPDATE"
+                            "SERVICE_ORDER_CONCURRENT_UPDATE",
+                            "PRIVACY_LEGAL_HOLD"
                           ]
                         },
                         "message": {
@@ -247512,11 +247524,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -247544,6 +247556,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
@@ -247644,7 +247657,7 @@
         "tags": [
           "privacy"
         ],
-        "description": "Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto; false: só os sem), page, pageSize. Exige privacy_requests.view.",
+        "description": "Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), erasePending (true: só os com apagamento incompleto; false: só os sem), page, pageSize. No pedido que espera, legalHold traz reasons e holds só para quem tem privacy_requests.approve. Exige privacy_requests.view.",
         "security": [
           {
             "bearerAuth": []
@@ -248109,11 +248122,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248141,6 +248154,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
@@ -248507,11 +248521,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -248539,6 +248553,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
@@ -248909,7 +248924,7 @@
           "privacy",
           "parties"
         ],
-        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, motivos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.",
+        "description": "Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por \"Titular anonimizado <protocolo>\"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Se a memória da Sofia ou um arquivo das conversas não puder ser apagado agora, responde 200 com request.status em_andamento e request.erasePending true: o sistema tenta de novo sozinho, e repetir a chamada tenta na hora. Com processo aberto ligado à pessoa, nada é apagado: responde 200 com party.anonymizedAt nulo e request.legalHold (desde quando, os processos e o texto para responder ao titular). Exige privacy_requests.approve e ver a pessoa.",
         "requestBody": {
           "required": true,
           "content": {
@@ -249177,11 +249192,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -249209,6 +249224,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
@@ -250171,11 +250187,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250203,6 +250219,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
@@ -250305,7 +250322,7 @@
         "tags": [
           "privacy"
         ],
-        "description": "Vale para os processos registrados até a decisão: um processo novo faz o pedido esperar de novo. Exige privacy_requests.approve e ver a pessoa.",
+        "description": "Corpo: { reason, holdIds }. Vale só para os processos enviados, que precisam ser os que seguram o pedido agora (request.legalHold.holds); se a lista mudou, 409 PRIVACY_LEGAL_HOLDS_CHANGED com a lista nova e nada é decidido. Exige privacy_requests.approve e ver a pessoa.",
         "requestBody": {
           "required": true,
           "content": {
@@ -250316,6 +250333,13 @@
                   "reason": {
                     "type": "string",
                     "description": "Motivo da decisão (10 a 1000)."
+                  },
+                  "holdIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Ids dos processos conferidos na tela (1 a 200)."
                   }
                 }
               }
@@ -250570,11 +250594,11 @@
             }
           },
           "409": {
-            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+            "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
+                  "description": "Pedido já fechado, ainda incompleto (falta apagar a memória da Sofia ou um arquivo) ou aguardando um processo, processo já encerrado, lista de processos diferente da enviada (a de agora vai em details.holds), chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -250602,6 +250626,7 @@
                             "PRIVACY_ERASE_PENDING",
                             "PRIVACY_LEGAL_HOLD",
                             "PRIVACY_LEGAL_HOLD_RELEASED",
+                            "PRIVACY_LEGAL_HOLDS_CHANGED",
                             "PRIVACY_REQUEST_NOT_SUSPENDED",
                             "PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED",
                             "PARTY_HAS_OPEN_RECEIVABLES",
