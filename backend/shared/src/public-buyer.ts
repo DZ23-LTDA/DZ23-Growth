@@ -37,9 +37,9 @@ export function buyerTypeFromLegalNature(legalNature: string | null | undefined,
   // Direito privado criado pelo poder público e organismo de vários países: a lei fala de direito público interno.
   if (/DE DIREITO PRIVADO|POLINACIONAL/u.test(nature)) return null;
   if (/ORGAO PUBLICO|AUTARQUIA|FUNDACAO PUBLICA|FUNDO PUBLICO|\bUNIAO$|ESTADO OU DISTRITO FEDERAL$|\bMUNICIPIO$/u.test(nature)) {
-    if (/MUNICIPAL|\bMUNICIPIO$/u.test(nature)) return 'municipio';
+    if (/MUNICIPAL/u.test(nature) || /\bMUNICIPIO$/u.test(nature)) return 'municipio';
     if (/ESTADUAL|DISTRITO FEDERAL|DISTRITAL/u.test(nature)) return plain(uf ?? '') === 'DF' ? 'distrito_federal' : 'estado';
-    return /FEDERAL|\bUNIAO$/u.test(nature) ? 'uniao' : null;
+    return /FEDERAL/u.test(nature) || /\bUNIAO$/u.test(nature) ? 'uniao' : null;
   }
   return PRIVATE_NATURE.test(nature) ? 'particular' : null;
 }
