@@ -38,13 +38,14 @@ import type {
   IdempotencyKind,
   InstallmentPatch,
   InstallmentRow,
-  LateFactSubject,
+  LateFactRef,
   LedgerEntryRow,
   NewAllocation,
   NewAttachment,
   NewDocument,
   NewInstallment,
   NewLateFact,
+  StoredLateFact,
   NewLedgerEntry,
   NewRenegotiation,
   NewRenegotiationItem,
@@ -128,14 +129,23 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     const id = lateFactId(scope, fact);
     if (store.lateFacts.some((row) => row.id === id)) return;
     const { createdBy: _createdBy, ...rest } = fact;
-    store.lateFacts.push({ ...rest, id, kind: 'fato_atrasado', description: fact.documentId ? store.documents.get(fact.documentId.toLowerCase())?.description ?? null : null,
+    store.lateFacts.push({ ...rest, id, kind: fact.kind ?? 'fato_atrasado', description: fact.documentId ? store.documents.get(fact.documentId.toLowerCase())?.description ?? null : null,
       status: 'aberta', resolvedBy: null, resolvedAt: null, resolutionNote: null, createdAt: this.stamp() });
   }
 
-  async findLateFact(_tx: unknown, scope: FinanceScope, subjectKind: LateFactSubject, subjectId: string): Promise<{ factDate: string; postedOn: string | null } | null> {
-    const id = lateFactId(scope, { subjectKind, subjectId });
+  async findLateFact(_tx: unknown, scope: FinanceScope, ref: LateFactRef): Promise<StoredLateFact | null> {
+    const id = lateFactId(scope, ref);
     const fact = this.store(scope).lateFacts.find((row) => row.id === id);
-    return fact ? { factDate: fact.factDate, postedOn: fact.postedOn } : null;
+    return fact ? { factDate: fact.factDate, postedOn: fact.postedOn, amountCents: fact.amountCents, status: fact.status } : null;
+  }
+
+  async resolveLateFact(_tx: unknown, scope: FinanceScope, ref: LateFactRef, input: { resolvedBy: string; note: string }): Promise<boolean> {
+    const id = lateFactId(scope, ref);
+    const store = this.store(scope);
+    const index = store.lateFacts.findIndex((row) => row.id === id && row.status === 'aberta');
+    if (index < 0) return false;
+    store.lateFacts[index] = { ...store.lateFacts[index]!, status: 'resolvida', resolvedBy: input.resolvedBy, resolvedAt: this.stamp(), resolutionNote: input.note };
+    return true;
   }
 
   private assertOpenPeriod(store: Store, day: string): void {

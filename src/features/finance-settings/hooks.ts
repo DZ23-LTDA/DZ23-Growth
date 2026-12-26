@@ -13,7 +13,9 @@ import {
   createCostCenter,
   deactivateCategory,
   deactivateCostCenter,
+  fixCancelledReturns,
   getApprovalPolicies,
+  getCancelledReturns,
   getDunningPolicy,
   getLegacyReport,
   getPeriodLock,
@@ -247,6 +249,22 @@ export function useChangePeriod() {
   return useMutation({
     mutationFn: ({ action, body }: { action: PeriodAction; body: PeriodChange }) => changePeriod(action, body),
     onSuccess: () => client.invalidateQueries({ queryKey: [...financeSettingsKeys.period(companyId), "state"] }),
+  });
+}
+
+/** Notas de devolução canceladas que ainda pesam no financeiro (só para quem aprova). */
+export function useCancelledReturns(enabled: boolean) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: [...financeSettingsKeys.period(companyId), "cancelled-returns"], queryFn: getCancelledReturns, enabled, staleTime: 0 });
+}
+
+/** Com ou sem sucesso, a prévia e as pendências são lidas de novo. */
+export function useFixCancelledReturns() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return useMutation({
+    mutationFn: (previewHash: string) => fixCancelledReturns(previewHash),
+    onSettled: () => Promise.all([client.invalidateQueries({ queryKey: financeSettingsKeys.period(companyId) }), client.invalidateQueries({ queryKey: financeKeys.all(companyId) })]),
   });
 }
 

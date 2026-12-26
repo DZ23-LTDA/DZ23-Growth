@@ -52,9 +52,9 @@ async function fixture(access: Partial<Record<AccessTestMember, EffectiveAccess>
 describe('R27 DIN-1: rotas da trava do mês', () => {
   it('toda rota do plugin tem decisão no inventário e vice-versa', async () => {
     const { app } = await fixture();
-    const registered = [...new Set(app.routePolicyInventory.filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(period-lock|late-facts)/u.test(route.path)).map((route) => `${route.method} ${route.path}`))].sort();
+    const registered = [...new Set(app.routePolicyInventory.filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(period-lock|late-facts|cancelled-returns)/u.test(route.path)).map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(financePeriodLockRouteAccess.routes).sort());
-    expect(registered).toHaveLength(6);
+    expect(registered).toHaveLength(8);
   });
 
   it('perfil vazio: toda rota nega com 403 antes de olhar o corpo', async () => {

@@ -28,6 +28,7 @@ const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const MIGRATION = '20261228000200_r27_trava_do_mes.sql';
+const NEXT_MIGRATION = '20261228000210_r27_devolucao_cancelada.sql';
 const auditRequest = { id: 'req-din1-trava', ip: '127.0.0.1', headers: {} } as unknown as FastifyRequest;
 const PERSON: FinanceActor = { actorId: 'pessoa-1', access: { isOwner: true } as never, via: 'api' };
 const SYSTEM: FinanceActor = { actorId: 'sistema:cobranca', access: 'system', via: 'cobranca' };
@@ -350,11 +351,14 @@ describeWithDatabase('R27 DIN-1: trava do mês no financeiro', () => {
         await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
       }
       const [full, cents] = [await structure(), await money()];
+      // Na ordem inversa: antes volta a migração seguinte, que amplia a mesma tabela.
+      await admin.query(read(`down/${NEXT_MIGRATION}`));
       await admin.query(read(`down/${MIGRATION}`));
       const down = await structure();
       expect(down.length).toBeLessThan(full.length);
       expect(JSON.stringify(down)).not.toContain('fin_period');
       await admin.query(read(MIGRATION));
+      await admin.query(read(NEXT_MIGRATION));
       expect(await structure()).toEqual(full);
       expect(await money()).toEqual(cents);
     } finally {

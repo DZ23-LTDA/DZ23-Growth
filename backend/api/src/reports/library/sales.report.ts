@@ -104,7 +104,7 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Devolução conta no dia em que a nota de devolução foi lançada no financeiro (a mesma base da DRE por competência), mesmo quando a venda é de outro período; por isso uma linha pode ter só devolução.',
   'Só entra a devolução feita por nota de devolução de uma venda registrada aqui. Dinheiro devolvido sem nota, ou nota avulsa sem venda, não aparece.',
   'Venda cancelada e estorno do caixa já ficam fora do faturamento: não são descontados de novo como devolução.',
-  'Cancelar a nota de devolução não desfaz o lançamento dela no financeiro: ela continua descontada aqui e na DRE.',
+  'Nota de devolução cancelada deixa de descontar a partir do dia do cancelamento, pelo que foi desfeito no financeiro: o mês da devolução não muda. O que o cliente já tinha usado do crédito continua descontado e aparece nas pendências do financeiro.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 export const RETURNS_CHECK_LABEL = 'Devoluções lançadas no financeiro × notas de devolução do período';

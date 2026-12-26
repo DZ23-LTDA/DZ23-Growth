@@ -516,8 +516,17 @@ export function periodClosedError(closedThrough: string): FinanceLedgerError {
 /** R27 DIN-1: fato com data em mês fechado (`fin_late_facts`), com o valor e o responsável por conferir. `postedOn` nulo = ainda não lançado. */
 export const LATE_FACT_SUBJECTS = ['titulo', 'baixa', 'transferencia', 'linha_extrato'] as const;
 export type LateFactSubject = (typeof LATE_FACT_SUBJECTS)[number];
+/**
+ * `fato_atrasado`: data em mês fechado. Da nota de devolução cancelada: `credito_usado` (o crédito do cliente já foi pago ou usado) e
+ * `estorno_pendente` (a parcela mudou depois e o valor não pôde ser desfeito sozinho).
+ */
+export const LATE_FACT_KINDS = ['fato_atrasado', 'credito_usado', 'estorno_pendente'] as const;
+export type LateFactKind = (typeof LATE_FACT_KINDS)[number];
+export type LateFactRef = { kind?: LateFactKind; subjectKind: LateFactSubject; subjectId: string };
+export type StoredLateFact = { factDate: string; postedOn: string | null; amountCents: number; status: 'aberta' | 'resolvida' };
 export type NewLateFact = {
-  source: string; subjectKind: LateFactSubject; subjectId: string; documentId: string | null; factDate: string; postedOn: string | null;
+  /** Padrão: `fato_atrasado`. */
+  kind?: LateFactKind; source: string; subjectKind: LateFactSubject; subjectId: string; documentId: string | null; factDate: string; postedOn: string | null;
   direction: FinanceDirection | null; amountCents: number; ownerId: string; createdBy: string;
 };
 

@@ -31,7 +31,8 @@ import type {
  *   O `totalCents` é a soma de controle das linhas (contrato da ADR-0003): quem lê o valor da nota lê `valor_documento`.
  * - `fiscal.document.returned`: a nota de DEVOLUÇÃO autorizada (finalidade `devolucao`, que aponta a nota devolvida),
  *   com sinal de dedução (receber: negativo).
- * - `fiscal.document.cancelled`: estorno do autorizado/devolvido (linhas espelhadas, mesma competência; data do fato =
+ * - `fiscal.document.cancelled`: estorno do autorizado/devolvido (linhas espelhadas, mesma competência; na devolução, a
+ *   competência é a do estorno no financeiro, `finance/period-lock/reversal-date.ts`; data do fato =
  *   data civil do registro do evento de cancelamento no fuso do estabelecimento).
  * - `fiscal.received.registered`: nota recebida autorizada com o XML completo guardado (a pagar: negativo).
  * - `finance.withholding.recorded` / `finance.withholding.reversed`: retenção da H4 (baixa sem caixa no razão por
@@ -161,7 +162,7 @@ function accessKeyRef(accessKey: string | null): Pick<AccountingEventRefs, 'acce
   return accessKey !== null && ACCESS_KEY.test(accessKey) ? { accessKey } : {};
 }
 
-function dateOfInstant(instant: string, timeZone: string, label: string): string {
+export function dateOfInstant(instant: string, timeZone: string, label: string): string {
   const parsed = Date.parse(instant);
   if (!Number.isFinite(parsed)) throw invalid(`${label}: instante inválido.`);
   return businessDateOf(new Date(parsed), timeZone);
@@ -246,6 +247,8 @@ export function fiscalDocumentAccountingEvent(scope: AccountingScope, input: {
 /** Cancelamento homologado → `fiscal.document.cancelled`, estorno do evento da autorização (ou da devolução). */
 export function fiscalCancellationAccountingEvent(scope: AccountingScope, input: {
   document: FiscalDocumentFact; original: AccountingEventPayload; cancelledAt: string; timeZone: string; actor: FiscalAccountingActor;
+  /** R27 DIN-1: o dia em que o estorno entra (nota de devolução: o mesmo do financeiro). Padrão: a competência do original. */
+  reversedOn?: string;
 }): AccountingEventPayload {
   const { document, original } = input;
   if (original.type !== 'fiscal.document.authorized' && original.type !== 'fiscal.document.returned') {
@@ -254,7 +257,7 @@ export function fiscalCancellationAccountingEvent(scope: AccountingScope, input:
   if (original.refs.fiscalDocumentId !== document.id.toLowerCase()) throw invalid('O evento original é de outra nota.');
   return buildAccountingEvent(scope, {
     type: 'fiscal.document.cancelled',
-    occurredOn: dateOfInstant(input.cancelledAt, input.timeZone, 'Registro do cancelamento'), competence: original.competence,
+    occurredOn: dateOfInstant(input.cancelledAt, input.timeZone, 'Registro do cancelamento'), competence: input.reversedOn === undefined ? original.competence : competenceOf(input.reversedOn),
     source: { domain: 'fiscal', entity: FISCAL_DOCUMENTS_ENTITY, entityId: document.id, eventId: fiscalAccountingFactId.cancellation(document.id) },
     direction: original.direction,
     lines: original.lines.map((line) => ({ ...line, amountCents: -line.amountCents })),

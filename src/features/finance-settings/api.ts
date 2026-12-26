@@ -9,6 +9,7 @@
  *   GET|PUT        /api/finance/dunning-policy
  *   GET|PUT        /api/finance/approval-policies
  *   GET|POST       /api/finance/period-lock[/preview|/close|/reopen] · GET|POST /api/finance/late-facts[/:id/resolve]
+ *   GET            /api/finance/cancelled-returns · POST /api/finance/cancelled-returns/fix
  *   GET            /api/legacy-migration-report
  *
  * Quem decide o acesso e as regras é o servidor; a tela só esconde e confere antes. Dinheiro sempre em centavos
@@ -268,7 +269,10 @@ export interface PeriodPreview {
   summary: { entries: number; cashInCents: number; cashOutCents: number; openLateFacts: number; pendingStatementLines: number };
 }
 export interface LateFact {
-  id: string; subjectKind: "titulo" | "baixa" | "transferencia" | "linha_extrato"; description: string | null; factDate: string; postedOn: string | null; amountCents: number;
+  id: string;
+  /** `credito_usado` e `estorno_pendente`: nota de devolução cancelada que o sistema não conseguiu desfazer por inteiro. */
+  kind: "fato_atrasado" | "credito_usado" | "estorno_pendente";
+  subjectKind: "titulo" | "baixa" | "transferencia" | "linha_extrato"; description: string | null; factDate: string; postedOn: string | null; amountCents: number;
 }
 export interface PeriodChange { closedThrough: string; previewHash: string; idempotencyKey: string; reason?: string }
 
@@ -290,6 +294,20 @@ export async function resolveLateFact(id: string, note: string): Promise<void> {
 /** A prévia ficou velha: algo foi lançado (ou o fechamento mudou) desde que a tela a leu. */
 export function isPeriodChanged(error: unknown): boolean {
   return error instanceof ApiError && (error.details as { serverCode?: unknown } | undefined)?.serverCode === "FINANCE_PERIOD_CHANGED";
+}
+
+/** Centavos por tipo de acerto das notas de devolução canceladas. */
+export interface CancelledReturnTotals { reversedCents: number; cancelledCreditCents: number; usedCreditCents: number; blockedCents: number }
+export interface CancelledReturn {
+  fiscalDocumentId: string; number: string | null; series: string | null; documentCents: number; cancelledOn: string | null; totals: CancelledReturnTotals;
+}
+export interface CancelledReturnsPreview { items: CancelledReturn[]; totals: CancelledReturnTotals; more: boolean; previewHash: string }
+
+export async function getCancelledReturns(): Promise<CancelledReturnsPreview> {
+  return unwrap<CancelledReturnsPreview>(await api.get("/api/finance/cancelled-returns", OPTIONS));
+}
+export async function fixCancelledReturns(previewHash: string): Promise<{ notes: number; totals: CancelledReturnTotals }> {
+  return unwrap<{ notes: number; totals: CancelledReturnTotals }>(await api.post("/api/finance/cancelled-returns/fix", { previewHash }, OPTIONS));
 }
 
 /* ------------------------------------------------------------------------------------------------

@@ -8,10 +8,13 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { brl, dateBr } from "@/features/finance/format";
+import { formatInstant } from "@/lib/instante";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { errorMessage, isPeriodChanged, type LateFact, type PeriodAction, type PeriodState } from "./api";
+import { CancelledReturns } from "./CancelledReturns";
 import { InlineError, NativeSelect, ReadOnlyNote } from "./fields";
 import { useChangePeriod, useFinanceSettingsCompanyId, useLateFacts, usePeriodLock, usePeriodPreview, useResolveLateFact } from "./hooks";
 import { financeSettingsKeys } from "./keys";
@@ -24,6 +27,12 @@ const SUBJECT_LABELS: Record<LateFact["subjectKind"], string> = {
   transferencia: "Transferência entre contas",
   linha_extrato: "Linha do extrato",
 };
+/** O que aconteceu com o valor, em uma frase. */
+function postingText(fact: LateFact): string {
+  if (fact.kind === "credito_usado") return "A nota de devolução foi cancelada, mas o cliente já tinha usado este crédito. Acerte o valor com ele.";
+  if (fact.kind === "estorno_pendente") return "A nota de devolução foi cancelada, mas esta parcela está em outra operação (lote de pagamento, renegociação ou cancelamento) e o valor não voltou sozinho.";
+  return fact.postedOn ? `Lançado em ${dateBr(fact.postedOn)}.` : "Ainda não lançado: concilie a linha do extrato.";
+}
 const PAGE_SIZE = 20;
 
 /** Configurações › Fechar o mês: até que dia o financeiro está fechado, fechar, reabrir com motivo, histórico e pendências. */
@@ -56,6 +65,7 @@ export function PeriodLockPanel() {
               </div>
               {canClose && state.closeOptions.length === 0 ? <p className="text-sm text-muted-foreground">Todos os meses que já terminaram estão fechados.</p> : null}
             </section>
+            {canReopen ? <CancelledReturns /> : null}
             <LateFacts canResolve={canClose} />
             <History state={state} />
           </div>
@@ -157,16 +167,16 @@ function LateFacts({ canResolve }: { canResolve: boolean }) {
   const data = query.data;
   return (
     <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-labelledby="fechamento-pendencias">
-      <h3 id="fechamento-pendencias" className="text-base font-semibold">Pendências de mês fechado{data && data.total > 0 ? ` (${data.total})` : ""}</h3>
+      <h3 id="fechamento-pendencias" className="text-base font-semibold">Pendências para conferir{data && data.total > 0 ? ` (${data.total})` : ""}</h3>
       <ScreenBody query={query} isEmpty={(value) => (value as { total: number }).total === 0}
-        empty={{ title: "Nada pendente", description: "O que chegar com data de mês fechado aparece aqui para você conferir." }} loadingTitle="Carregando as pendências…">
+        empty={{ title: "Nada pendente", description: "O que chegar com data de mês fechado, ou não puder ser desfeito sozinho, aparece aqui para você conferir." }} loadingTitle="Carregando as pendências…">
         <ul className="divide-y divide-border">
           {(data?.items ?? []).map((fact) => (
             <li key={fact.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 space-y-1 text-sm">
                 <p className="break-words font-medium">{SUBJECT_LABELS[fact.subjectKind]}{fact.description ? `: ${fact.description}` : ""}</p>
                 <p className="text-muted-foreground">
-                  Data do fato: {dateBr(fact.factDate)}. {fact.postedOn ? `Lançado em ${dateBr(fact.postedOn)}.` : "Ainda não lançado: concilie a linha do extrato."}
+                  Data do fato: {dateBr(fact.factDate)}. {postingText(fact)}
                 </p>
               </div>
               <div className="flex items-center justify-between gap-3 sm:justify-end">
@@ -224,6 +234,7 @@ function ResolvePanel({ fact, onClose }: { fact: LateFact | null; onClose: () =>
 }
 
 function History({ state }: { state: PeriodState }) {
+  const zone = useCompanyZone();
   return (
     <section className="space-y-3 rounded-lg border border-border bg-card p-4" aria-labelledby="fechamento-historico">
       <h3 id="fechamento-historico" className="text-base font-semibold">Histórico</h3>
@@ -234,7 +245,7 @@ function History({ state }: { state: PeriodState }) {
               <p className="font-medium">
                 {event.action === "fechar" ? `Fechado até ${dateBr(event.toThrough ?? "")}` : event.toThrough ? `Reaberto: segue fechado até ${dateBr(event.toThrough)}` : "Reaberto: nenhum mês fechado"}
               </p>
-              <p className="text-muted-foreground"><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</time></p>
+              <p className="text-muted-foreground"><time dateTime={event.createdAt}>{formatInstant(event.createdAt, zone, "curto")}</time></p>
               {event.reason ? <p className="break-words">{event.reason}</p> : null}
             </li>
           ))}

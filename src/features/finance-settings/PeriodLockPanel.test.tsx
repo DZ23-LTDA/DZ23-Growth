@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CompanyZoneContext } from "@/contexts/company-zone";
 import { api } from "@/lib/api";
 import { fakeAccess } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
@@ -67,7 +68,7 @@ describe("Fechar o mês (R27 DIN-1)", () => {
   });
 
   it("pendência mostra valor, data do fato e quando entrou; conferir pede uma observação", async () => {
-    server.period.lateFacts = [{ id: "f1", subjectKind: "baixa", description: "Mensalidade", factDate: "2026-11-28", postedOn: "2026-12-02", amountCents: 10_003 }];
+    server.period.lateFacts = [{ id: "f1", kind: "fato_atrasado", subjectKind: "baixa", description: "Mensalidade", factDate: "2026-11-28", postedOn: "2026-12-02", amountCents: 10_003 }];
     renderSettings(<PeriodLockPanel />);
     expect(await screen.findByText("Pagamento: Mensalidade")).toBeInTheDocument();
     expect(screen.getByText("Data do fato: 28/11/2026. Lançado em 02/12/2026.")).toBeInTheDocument();
@@ -78,6 +79,76 @@ describe("Fechar o mês (R27 DIN-1)", () => {
     await user.click(within(panel).getByRole("button", { name: "Marcar como conferida" }));
     expect(await screen.findByText("Nada pendente")).toBeInTheDocument();
     expect(posts("/api/finance/late-facts/f1/resolve")[0]!.body).toEqual({ note: "Conferi no banco" });
+  });
+
+  it("devolução cancelada que não voltou sozinha: a pendência diz o que houve com o valor", async () => {
+    server.period.lateFacts = [
+      { id: "f2", kind: "credito_usado", subjectKind: "baixa", description: "Crédito de devolução", factDate: "2026-12-08", postedOn: null, amountCents: 7_001 },
+      { id: "f3", kind: "estorno_pendente", subjectKind: "titulo", description: "Venda 12", factDate: "2026-12-08", postedOn: null, amountCents: 20_000 },
+    ];
+    renderSettings(<PeriodLockPanel />);
+    expect(await screen.findByText(/já tinha usado este crédito/u)).toBeInTheDocument();
+    expect(screen.getByText(/está em outra operação/u)).toBeInTheDocument();
+    expect(screen.queryByText(/concilie a linha do extrato/u)).toBeNull();
+  });
+
+  describe("notas de devolução canceladas", () => {
+    const items = [{ fiscalDocumentId: "n1", number: "77", series: "1", documentCents: 20_000, cancelledOn: "2026-12-08", totals: { reversedCents: 12_999, cancelledCreditCents: 0, usedCreditCents: 7_001, blockedCents: 0 } }];
+    const pending = { items, totals: items[0]!.totals, more: false, previewHash: "c".repeat(64) };
+
+    it("sem nota a acertar, nada aparece; quem não aprova nem pergunta", async () => {
+      const { unmount } = renderSettings(<PeriodLockPanel />);
+      await screen.findByText("Nada pendente");
+      await waitFor(() => expect(server.calls.some((call) => call.path === "/api/finance/cancelled-returns")).toBe(true));
+      expect(screen.queryByText(/devolução cancelada/iu)).toBeNull();
+      unmount();
+      server.calls.length = 0;
+      server.period.cancelledReturns = pending;
+      mocks.access.current = fakeAccess({ denyActions: [["finance_setup", "approve"]] });
+      renderSettings(<PeriodLockPanel />);
+      await screen.findByText("Nada pendente");
+      expect(server.calls.some((call) => call.path === "/api/finance/cancelled-returns")).toBe(false);
+    });
+
+    it("mostra a prévia por nota, confirma aquela prévia e some depois; sem violação de axe", async () => {
+      server.period.cancelledReturns = pending;
+      const { container } = renderSettings(<PeriodLockPanel />);
+      const user = userEvent.setup();
+      expect(await screen.findByRole("heading", { name: "Notas de devolução canceladas (1)" })).toBeInTheDocument();
+      await screen.findByText("Nada pendente");
+      await expectNoAxeViolations(container);
+      await user.click(screen.getByRole("button", { name: "Conferir e acertar" }));
+      const panel = await screen.findByRole("dialog", { name: "Acertar notas de devolução canceladas" });
+      expect(within(panel).getByText("Nota 77, série 1")).toBeInTheDocument();
+      expect(within(panel).getByLabelText("Total do acerto")).toHaveTextContent(/129,99.*70,01/u);
+      expect(posts("/api/finance/cancelled-returns/fix")).toHaveLength(0);
+      await expectNoAxeViolations(panel);
+      await user.click(within(panel).getByRole("button", { name: "Acertar agora" }));
+      await waitFor(() => expect(posts("/api/finance/cancelled-returns/fix")[0]?.body).toEqual({ previewHash: "c".repeat(64) }));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: /Notas de devolução canceladas/u })).toBeNull());
+      expect(mocks.toast.success).toHaveBeenCalledWith("1 nota acertada. O que não pôde voltar está nas pendências.");
+    });
+
+    it("prévia velha: mostra o aviso do servidor e lê de novo antes de deixar confirmar", async () => {
+      server.period.cancelledReturns = pending;
+      server.overrides.set("POST /api/finance/cancelled-returns/fix", () => { throw apiError(409, "FINANCE_CANCELLED_RETURNS_CHANGED", "Confira a prévia de novo."); });
+      renderSettings(<PeriodLockPanel />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Conferir e acertar" }));
+      const panel = await screen.findByRole("dialog");
+      const reads = () => server.calls.filter((call) => call.method === "GET" && call.path === "/api/finance/cancelled-returns").length;
+      const before = reads();
+      await user.click(within(panel).getByRole("button", { name: "Acertar agora" }));
+      expect(await within(panel).findByText("Confira a prévia de novo.")).toBeInTheDocument();
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await waitFor(() => expect(within(panel).getByRole("button", { name: "Acertar agora" })).toBeEnabled());
+    });
+  });
+
+  it("o histórico mostra a hora da empresa, não a do aparelho", async () => {
+    server.period.history = [{ id: "h1", action: "fechar", toThrough: "2026-11-30", reason: null, createdAt: "2026-12-06T02:30:00.000Z" }];
+    renderSettings(<CompanyZoneContext.Provider value="America/Manaus"><PeriodLockPanel /></CompanyZoneContext.Provider>);
+    expect(await screen.findByText("05/12/2026, 22:30")).toBeInTheDocument();
   });
 
   it("quem só vê não tem botões", async () => {
