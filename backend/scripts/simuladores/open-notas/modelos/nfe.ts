@@ -141,6 +141,13 @@ const ALIQUOTAS_DO_ANO: Readonly<Record<string, { uf: number; mun: number; cbs: 
   2026: { uf: 1_000, mun: 0, cbs: 9_000 }, 2027: { uf: 500, mun: 500, cbs: 104_000 },
 };
 
+/**
+ * Exceção 2 das regras UB18-10, UB37-10 e UB56: a complementar e a devolução levam a alíquota da nota de origem. A CBS só entra nela desde 2027,
+ * como no emissor (`_entes_fora`).
+ */
+const levaAliquotaDaOrigem = (corpo: Record<string, unknown>, tag: string) => (corpo.finNFe === '2' || corpo.finNFe === '4')
+  && (tag !== 'gCBS.pCBS_ppm' || emissao(corpo).slice(0, 4) >= '2027');
+
 /** N11-10 (origem, menos no MEI), UB14-20 (CST e cClassTrib são um par) e UB18-10, UB37-10 e UB56 (alíquota do ano). */
 function regraClassificacao(corpo: Record<string, unknown>): Detalhe[] {
   const crt = String(pegar(corpo, 'emitente.crt')[0] ?? '');
@@ -160,7 +167,7 @@ function regraClassificacao(corpo: Record<string, unknown>): Detalhe[] {
       ['gCBS.pCBS_ppm', 'UB56-10 (1037): alíquota da CBS', ano.cbs],
     ] as const) {
       const [recebida] = pegar(item, `${grupo}.${caminho}`);
-      if (recebida !== devida) falha(`${grupo}.${caminho}`, `${texto} difere da do ano`, recebida, devida);
+      if (recebida !== devida && !levaAliquotaDaOrigem(corpo, caminho)) falha(`${grupo}.${caminho}`, `${texto} difere da do ano`, recebida, devida);
     }
     return problemas;
   });

@@ -12,6 +12,7 @@ export const fiscalBellRouteAccess: RouteAccessFragment = {
   routes: {
     'GET /api/fiscal/v2/alerts/sales-without-document': deny([['fiscal', 'view']], 'F4-PEND-SRV: "só os seus" pelo dono da venda (fiscal ou vendas só dos seus).'),
     'GET /api/fiscal/v2/alerts/year-end-pending': deny([['fiscal', 'view']], 'R27-AVISO (R-27-33): "só os seus" pelo dono da venda e do contrato; unidade só as da pessoa.'),
+    'GET /api/fiscal/v2/alerts/buyers-to-identify': deny([['fiscal', 'view']], 'R27 (REV-B6, achado 5): lista da empresa inteira; "só os seus" recebe vazia, marcada restricted.'),
     'GET /api/fiscal/v2/received/alerts': deny([['fiscal_received', 'view']]),
   },
 };

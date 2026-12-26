@@ -24,6 +24,7 @@ import {
 } from './adjustment.service.js';
 import { contractAmountCents, contractsTimeZoneOf, postgresContractsStore } from './contracts.service.js';
 import { MAX_GENERATE_DAYS_BEFORE, PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from './contracts.types.js';
+import { BUYER_WAIT_CODE, releasedText, waitOf, waitedDueDate, waitingText } from './waiting-charge.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseClient } from '../database/connection/client.js';
@@ -292,7 +293,7 @@ const FAILURE_REASONS: Record<string, string> = {
   BILLING_COMPETENCE_CANCELLED: 'a cobrança deste mês já existe e está cancelada',
   SALES_FISCAL_NOT_READY: 'o preço do contrato é sem imposto e a nota deste mês ainda não pode sair pelo DZ23, então o total não está confirmado',
   SALES_TAX_UNKNOWN: 'o preço do contrato é sem imposto e ainda não dá para calcular o que soma por fora',
-  PUBLIC_BUYER_UNCONFIRMED: 'o cliente do contrato parece ser órgão público e o cadastro não confirma',
+  PUBLIC_BUYER_UNCONFIRMED: 'o cadastro do cliente do contrato não diz se ele é particular ou órgão público',
   PUBLIC_BUYER_UNSUPPORTED: 'o cliente do contrato é órgão público, e o DZ23 ainda não calcula o imposto reduzido dessa venda',
 };
 
@@ -451,7 +452,7 @@ export class RecurringBillingJob<Tx = unknown> {
         tally.failures += 1;
         const code = errorCode(error, 'BILLING_FAILED');
         tally.errors.push({ contractId: id, competence, code });
-        await this.reportFailure(scope, contract, competence, code, fiscalAdvice(error)).catch(() => {
+        await this.reportFailure(scope, contract, competence, code, fiscalAdvice(error), { today, dueDate, termDays: timing.generateDaysBefore }).catch(() => {
           tally.errors.push({ contractId: id, competence, code: 'NOTICE_FAILED' });
         });
         return;
@@ -541,11 +542,17 @@ export class RecurringBillingJob<Tx = unknown> {
     const deferReason = pending && !records.some((record) => record.competence === competence)
       ? await this.deferReason(scope, contract, competence)
       : undefined;
+    const chargeDue = async (tx: Tx): Promise<{ dueDate: string; own: boolean }> => {
+      const wait = waitOf(await this.options.notices.waits(tx, scope, contract.id, competence), competence, billingGenerationDate(timing, dueDate));
+      return { own: wait?.competence === competence,
+        dueDate: wait ? waitedDueDate({ today: day.today, dueDate, termDays: timing.generateDaysBefore, chosen: wait.billingDueDate }) : dueDate };
+    };
+    const { dueDate: chargeDueDate } = await store.transaction(scope, chargeDue);
     const billingId = randomUUID();
     const termsOf = (record: ContractAdjustmentRecord | undefined): BillingTerms => (pending && record?.status === 'proposto' && !noticeTooLate(record, timing, dueDate, day.timeZone)
       ? repriceContract(contract, record.accumulatedPercent!) : { items: contract.items, discount: contract.discount, amountCents: contractAmountCents(contract) });
     const saleInput = (terms: Pick<RecurringContract, 'items' | 'discount'>, amountCents: number) => ({
-      contract: { ...contract, items: terms.items, discount: terms.discount }, competence, dueDate, issueDate: day.today, amountCents,
+      contract: { ...contract, items: terms.items, discount: terms.discount }, competence, dueDate: chargeDueDate, issueDate: day.today, amountCents,
       idempotencyKey: `contrato:${contract.id}:${competence}`, billingId,
     });
     const expected = termsOf(records.find((record) => record.competence === competence));
@@ -613,9 +620,12 @@ export class RecurringBillingJob<Tx = unknown> {
         };
         const { before, after } = await store.repository.update(tx, scope, contract.id, patch, RECURRING_BILLING_ACTOR);
         if (before.version !== contract.version || before.status !== 'ativo' || before.nextBillingDate !== dueDate) throw new BillingRaceError();
+        // Com o contrato travado: se a pessoa acabou de escolher outro vencimento, lê tudo de novo.
+        const waited = await chargeDue(tx);
+        if (waited.dueDate !== chargeDueDate) throw new BillingRaceError();
 
         // O valor da cobrança é o que o cliente paga (com o que soma por fora), igual à venda, ao título e à nota.
-        const billing = await store.repository.insertBillingOnce(tx, scope, { id: billingId, contractId: contract.id, competence, dueDate, amountCents: totalCents }, RECURRING_BILLING_ACTOR);
+        const billing = await store.repository.insertBillingOnce(tx, scope, { id: billingId, contractId: contract.id, competence, dueDate: chargeDueDate, amountCents: totalCents }, RECURRING_BILLING_ACTOR);
         if (!billing) throw new BillingAlreadyChargedError();
         // Só aqui: contrato que já andou ou competência já cobrada não é falha de preço.
         if (price && 'error' in price) throw price.error;
@@ -634,6 +644,7 @@ export class RecurringBillingJob<Tx = unknown> {
           });
         }
         await store.repository.updateBilling(tx, scope, billing.id, { salesDocumentId: sale.id }, RECURRING_BILLING_ACTOR);
+        if (waited.own) await this.options.notices.updateWait(tx, scope, { contractId: contract.id, competence }, { releasedOn: day.today, advice: releasedText(day.today, chargeDueDate) }, RECURRING_BILLING_ACTOR);
 
         const auditTx = store.auditTransaction(tx);
         if (applied) {
@@ -662,7 +673,7 @@ export class RecurringBillingJob<Tx = unknown> {
           resource: 'sales_contracts',
           recordId: contract.id,
           summary: `Contrato nº ${contract.number}: cobrança de ${monthLabel(competence)} gerada (venda nº ${sale.number})`,
-          after: { competence, dueDate, amountCents: totalCents, ...(totalCents === amountCents ? {} : { agreedCents: amountCents, taxesOnTopCents: totalCents - amountCents }), saleId: sale.id, saleNumber: sale.number, nextBillingDate: nextDate ?? null },
+          after: { competence, dueDate: chargeDueDate, ...(chargeDueDate === dueDate ? {} : { originalDueDate: dueDate }), amountCents: totalCents, ...(totalCents === amountCents ? {} : { agreedCents: amountCents, taxesOnTopCents: totalCents - amountCents }), saleId: sale.id, saleNumber: sale.number, nextBillingDate: nextDate ?? null },
           scope,
         }, auditTx);
         if (!nextDate) {
@@ -770,7 +781,8 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Aviso único (por contrato, competência e código) e trilha, numa transação própria. */
-  private async reportFailure(scope: ContractsScope, contract: RecurringContract, competence: string, code: string, advice?: string): Promise<void> {
+  private async reportFailure(scope: ContractsScope, contract: RecurringContract, competence: string, code: string, advice?: string,
+    charge?: { today: string; dueDate: string; termDays: number }): Promise<void> {
     const reason = FAILURE_REASONS[code] ?? 'houve um erro ao gerar a venda';
     const notice: ContractNotice = {
       kind: 'cobranca_falhou',
@@ -784,7 +796,17 @@ export class RecurringBillingJob<Tx = unknown> {
         + (FAILURE_ADVICE[code] ?? advice ?? DEFAULT_FAILURE_ADVICE),
     };
     await this.options.store.transaction(scope, async (tx) => {
-      if (!(await this.options.notices.notify(tx, scope, notice))) return;
+      const { notices } = this.options;
+      if (code === BUYER_WAIT_CODE && charge) {
+        const chosen = (await notices.waits(tx, scope, contract.id, competence)).find((wait) => wait.competence === competence)?.billingDueDate;
+        const newDueDate = waitedDueDate({ ...charge, chosen });
+        notice.advice = waitingText({ ...charge, newDueDate, chosen: newDueDate === chosen });
+        notice.message += ` ${notice.advice}`;
+      }
+      if (!(await notices.notify(tx, scope, notice))) {
+        if (notice.advice) await notices.updateWait(tx, scope, { contractId: contract.id, competence }, { advice: notice.advice }, RECURRING_BILLING_ACTOR);
+        return;
+      }
       await this.audit({
         action: 'contract.billing.fail',
         resource: 'sales_contracts',

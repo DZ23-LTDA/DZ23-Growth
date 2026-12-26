@@ -59,7 +59,7 @@ export async function createFaturamentoMemoria(scope: InventoryScope, cadastro?:
 
   /** Cliente da venda (pessoa com o papel de cliente) e da OS, com o MESMO id. */
   async function customer(name = 'Cliente SINTETICO'): Promise<string> {
-    const party = await parties.create(undefined, scope, { kind: 'pj', roles: ['customer'], name }, 'dono-1');
+    const party = await parties.create(undefined, scope, { kind: 'pj', roles: ['customer'], name, buyerType: 'particular' }, 'dono-1');
     env.addCustomer(party.id);
     return party.id;
   }

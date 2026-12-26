@@ -10,6 +10,7 @@ import { adjustmentDeferReason } from './adjustment-defer-reason.js';
 import { isUuid } from './contracts-validation.js';
 import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, requireVersions } from './contracts.service.js';
 import { RECURRING_BILLING_ACTOR } from './contracts.types.js';
+import { BUYER_WAIT_CODE } from './waiting-charge.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { AdjustmentDeferReason } from './adjustment-defer-reason.js';
@@ -24,6 +25,7 @@ import type {
   RecurringContract,
   RecurringContractItem,
 } from './contracts.types.js';
+import type { ChargeWait } from './waiting-charge.js';
 
 /**
  * F2-D4: reajuste do contrato recorrente — regras puras (janela do índice, data da proposta,
@@ -125,6 +127,9 @@ export function adjustmentPendingFor(
  * Aviso na caixa de tarefas
  * ---------------------------------------------------------------------------------------------- */
 
+/** Até onde uma espera anterior pode ter segurado a competência: o que a rotina gera numa execução. */
+const WAIT_MONTHS = 36;
+
 export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada' | 'nota_travada';
 
 export interface ContractNotice {
@@ -138,6 +143,8 @@ export interface ContractNotice {
   message: string;
   /** Código do erro (só na falha da cobrança). */
   code?: string;
+  /** R-R27-B6-06: o trecho de `message` que muda com os dias (o vencimento com que a cobrança sairá). */
+  advice?: string;
 }
 
 /**
@@ -155,6 +162,19 @@ export function contractNoticeId(scope: ContractsScope, notice: Pick<ContractNot
 export interface ContractNoticePort<Tx> {
   /** Grava o aviso na transação de quem chama; `false` quando o mesmo aviso já existia. */
   notify(tx: Tx, scope: ContractsScope, notice: ContractNotice): Promise<boolean>;
+  /** R-R27-B6-06: as esperas pela resposta "particular ou órgão público" desta competência e das anteriores, até 36 meses. */
+  waits(tx: Tx, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]>;
+  /** Atualiza a tarefa da espera; do texto, troca só o trecho `advice` (o que a pessoa escreveu fica). `false` = nada mudou. */
+  updateWait(tx: Tx, scope: ContractsScope, wait: WaitKey, patch: WaitPatch, actorId: string): Promise<boolean>;
+}
+
+export type WaitKey = { contractId: string; competence: string };
+export type WaitPatch = Partial<Pick<ChargeWait, 'billingDueDate' | 'releasedOn'>> & { advice: string };
+
+const waitNoticeId = (scope: ContractsScope, wait: WaitKey): string => contractNoticeId(scope, { kind: 'cobranca_falhou', code: BUYER_WAIT_CODE, ...wait });
+
+function waitIds(scope: ContractsScope, contractId: string, competence: string): string[] {
+  return lastMonths(competence, WAIT_MONTHS).map((month) => waitNoticeId(scope, { contractId, competence: month }));
 }
 
 /**
@@ -179,6 +199,7 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
       contractNumber: notice.contractNumber,
       competence: notice.competence,
       ...(notice.code ? { code: notice.code } : {}),
+      ...(notice.advice ? { advice: notice.advice } : {}),
     };
     const result = await tx.execute(sql`
       INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at)
@@ -189,16 +210,56 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
     `);
     return result.rows.length === 1;
   }
+
+  async waits(tx: DatabaseTransaction, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]> {
+    // Tarefa apagada ou concluída continua valendo: a espera aconteceu.
+    const { rows } = await tx.execute(sql`
+      SELECT data->>'competence' AS competence, data->>'billingDueDate' AS due_date, data->>'releasedOn' AS released_on
+        FROM public.workspace_records
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'tasks'
+         AND id = ANY (${`{${waitIds(scope, contractId, competence).join(',')}}`}::uuid[])
+    `);
+    return (rows as Array<{ competence: string; due_date: string | null; released_on: string | null }>).map((row) => ({
+      competence: row.competence, ...(row.due_date === null ? {} : { billingDueDate: row.due_date }), ...(row.released_on === null ? {} : { releasedOn: row.released_on }),
+    }));
+  }
+
+  async updateWait(tx: DatabaseTransaction, scope: ContractsScope, wait: WaitKey, patch: WaitPatch, actorId: string): Promise<boolean> {
+    const result = await tx.execute(sql`
+      UPDATE public.workspace_records
+         SET data = data || ${JSON.stringify(patch)}::jsonb
+               || pg_catalog.jsonb_build_object('description', pg_catalog.replace(data->>'description', data->>'advice', ${patch.advice}::text)),
+             updated_by = ${actorId}, updated_at = ${new Date()}
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'tasks' AND id = ${waitNoticeId(scope, wait)}::uuid
+         AND data->>'advice' <> ${patch.advice}::text
+      RETURNING id
+    `);
+    return result.rows.length === 1;
+  }
 }
 
 /** Memória (testes): mesma regra de "um aviso por id". */
 export class InMemoryContractNotices implements ContractNoticePort<unknown> {
-  readonly notices: Array<ContractNotice & { id: string; scope: ContractsScope }> = [];
+  readonly notices: Array<ContractNotice & Omit<ChargeWait, 'competence'> & { id: string; scope: ContractsScope }> = [];
 
   async notify(_tx: unknown, scope: ContractsScope, notice: ContractNotice): Promise<boolean> {
     const id = contractNoticeId(scope, notice);
     if (this.notices.some((entry) => entry.id === id)) return false;
     this.notices.push({ ...notice, id, scope: { ...scope } });
+    return true;
+  }
+
+  async waits(_tx: unknown, scope: ContractsScope, contractId: string, competence: string): Promise<ChargeWait[]> {
+    const ids = new Set(waitIds(scope, contractId, competence));
+    return this.notices.filter((entry) => ids.has(entry.id)).map(({ competence: month, billingDueDate, releasedOn }) => ({
+      competence: month, ...(billingDueDate === undefined ? {} : { billingDueDate }), ...(releasedOn === undefined ? {} : { releasedOn }),
+    }));
+  }
+
+  async updateWait(_tx: unknown, scope: ContractsScope, wait: WaitKey, patch: WaitPatch): Promise<boolean> {
+    const entry = this.notices.find((item) => item.id === waitNoticeId(scope, wait));
+    if (!entry?.advice || entry.advice === patch.advice) return false;
+    Object.assign(entry, patch, { message: entry.message.replace(entry.advice, patch.advice) });
     return true;
   }
 }

@@ -199,7 +199,9 @@ export async function getFiscalDocumentDetail(id: string): Promise<FiscalDocumen
 }
 
 export async function getDocumentCalculation(id: string): Promise<DocumentCalculation> {
-  return unwrap<{ calculation: DocumentCalculation }>(await api.get(`${base(id)}/calculation`, { skipGlobalErrorHandler: true })).calculation;
+  const { calculation } = unwrap<{ calculation?: DocumentCalculation }>(await api.get(`${base(id)}/calculation`, { skipGlobalErrorHandler: true }));
+  if (!calculation) throw new Error("resposta sem o cálculo da nota");
+  return calculation;
 }
 
 export async function refreshFiscalDocument(id: string): Promise<FiscalDocument> {
@@ -274,7 +276,8 @@ const STALE_CODES = new Set(["FISCAL_CANCEL_PREVIEW_STALE", "FISCAL_CCE_PREVIEW_
 
 /** Texto para a pessoa: a mensagem do servidor quando existe; senão, uma frase curta com o que fazer. */
 export function detailErrorInfo(error: unknown, fallback = "Não foi possível concluir. Tente de novo em instantes."): DetailErrorInfo {
-  const failure = ApiError.from(error);
+  // Falha que não veio do servidor (resposta vazia, erro da própria tela): o texto dela é técnico.
+  const failure = error instanceof ApiError ? error : new ApiError({ code: "unknown", message: fallback, cause: error });
   const serverCode = typeof failure.details?.serverCode === "string" ? failure.details.serverCode : null;
   const status = failure.httpStatus ?? null;
   const network = failure.code === "network" || failure.code === "timeout" || status === 0;

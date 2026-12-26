@@ -6,7 +6,9 @@ import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.servi
 import { SalesService } from '../api/src/sales/sales.service.js';
 import { catalogRepository, officialCodeLookup, operationFor, recordScenarioRules, resolverOf } from './helpers/fiscal-cenarios.js';
 import { InMemoryPriceCompositions } from './helpers/price-compositions.js';
-import { NFE_RULE, NFSE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
+import { posMirrorMarker } from '../api/src/commissions/pos-commission.bridge.js';
+import { POS_SYSTEM_ACTOR, posConsumerPartyId } from '../api/src/pos/pos-sales.bridge.js';
+import { NFCE_RULE, NFE_RULE, NFSE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
 import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { ReleaseGates } from '../api/src/fiscal/release-gates/index.js';
@@ -309,6 +311,37 @@ describe('nota que não vai sair', () => {
     for (const kind of ['venda', 'orcamento'] as const) {
       expect(await erro(service.create(contexto(), pedido(kind)))).toMatchObject({ code: 'SALES_TAX_UNKNOWN', statusCode: 422 });
     }
+  });
+
+  it('caixa: a nota que daria outro total (IPI por fora) não muda o que foi recebido; a trilha diz por quê, e nenhuma conta é gravada', async () => {
+    const venda = (posSaleId: string) => h.store.transaction(SCOPE, (tx) => vendas().createConfirmedSaleInTransaction(tx, h.salesContext(POS_SYSTEM_ACTOR), { idempotencyKey: `pdv-venda:${posSaleId}`, origin: 'pdv', partyId: posConsumerPartyId(SCOPE),
+      issueDate: EM_2027, items: mil(), internalNotes: posMirrorMarker(posSaleId), overrideCreditLimit: true }));
+    const motivos = () => h.salesAudits.flatMap((event) => (event.after as { reasons?: Array<{ code: string }> } | undefined)?.reasons ?? []).map((reason) => reason.code);
+    const comum = await venda('0c5a0000-0000-4000-8000-00000000c001');
+    expect(comum.totals.totalCents).toBe(100_000);
+    expect(motivos()).toEqual([]);
+    expect(composicoes.recorded).toBe(1);
+    h.context.state.operations.set(NFCE_RULE, operationFor({ id: NFCE_RULE, documentType: 'nfce', ibsCbs: REFORMA, ipi: { cst: '50', useTipi: true } }));
+    const comIpi = await venda('0c5a0000-0000-4000-8000-00000000c002');
+    expect(comIpi.totals.totalCents).toBe(100_000);
+    expect(motivos()).toEqual(['POS_TOTAL_MISMATCH']);
+    expect(composicoes.recorded).toBe(1);
+  });
+
+  it('mercadoria e serviço com uma natureza só: orienta a fazer duas vendas, e cada uma sozinha fecha', async () => {
+    const mista = [...mil(), { itemId: h.suporte.id, quantity: '1', unitPriceCents: 50_000 }];
+    await modo('sem');
+    const porFora = await erro(vendas().create(contexto(), pedido('venda', { items: mista, fiscalOperationRuleId: NFE_RULE })));
+    expect(porFora).toMatchObject({ statusCode: 422, code: 'SALES_TAX_UNKNOWN', details: { reasons: [{ code: 'SALE_MIXED_ITEMS', model: null }] } });
+    expect(porFora.message).toMatch(/mercadoria e serviço/u);
+    expect(porFora.message).toMatch(/duas vendas/u);
+    await modo('inclui');
+    const inclui = await erro(vendas().create(contexto(), pedido('venda', { items: mista, fiscalOperationRuleId: NFSE_RULE })));
+    expect(inclui).toMatchObject({ statusCode: 409, code: 'SALES_FISCAL_NOT_READY', details: { reasons: [{ code: 'SALE_MIXED_ITEMS' }] } });
+    expect((await vendas().create(contexto(), pedido('venda', { fiscalOperationRuleId: NFE_RULE }))).totals.totalCents).toBe(100_000);
+    expect((await vendas().create(contexto(), pedido('venda', { items: [mista[1]!], fiscalOperationRuleId: NFSE_RULE }))).totals.totalCents).toBe(50_000);
+    // Em 2026 a venda mista segue como sempre.
+    expect((await vendas({ hoje: '2026-12-31' }).create(contexto(), pedido('venda', { issueDate: '2026-12-31', items: mista, fiscalOperationRuleId: NFE_RULE }))).totals.totalCents).toBe(150_000);
   });
 
   it('falha de leitura não vira motivo fiscal', async () => {

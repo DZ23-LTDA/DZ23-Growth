@@ -338,6 +338,14 @@ describe("FiscalDocumentDetail — ações por estado e permissão (F4-I2)", () 
     expect(mockedApi.post.mock.calls.some((call) => String(call[0]).endsWith("/correction-letters/preview"))).toBe(false);
   });
 
+  it("resposta sem o cálculo: mostra uma frase em português, nunca o texto técnico da falha", async () => {
+    renderDetail({ setup: (server) => { (server as { calculation?: unknown }).calculation = undefined; } });
+    const section = await screen.findByRole("region", { name: "Impostos da nota" });
+    expect(await within(section).findByText("Não foi possível carregar os impostos")).toBeInTheDocument();
+    expect(section).toHaveTextContent("Não foi possível concluir. Tente de novo em instantes.");
+    expect(section).not.toHaveTextContent(/undefined|snapshot/iu);
+  });
+
   it("impostos por item e totais com a fonte de cada alíquota, como o servidor leu do snapshot (nada calculado aqui)", async () => {
     renderDetail();
     const section = await screen.findByRole("region", { name: "Impostos da nota" });

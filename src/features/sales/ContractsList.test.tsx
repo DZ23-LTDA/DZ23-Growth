@@ -91,6 +91,14 @@ describe("ContractsList (F2-G5)", () => {
     expect(await within(panel).findByText("Valores sem os impostos por fora, que entram em cada cobrança.")).toBeInTheDocument();
   });
 
+  it("contrato em rascunho com imposto por fora: a prévia dos 12 meses diz quanto a primeira cobrança custa ao cliente", async () => {
+    server.contracts = [{ ...makeContract(), status: "rascunho", next: null }];
+    server.previewCharge = { competence: "2027-01", agreedCents: 25_000, taxesOnTopCents: 2_153, totalCents: 27_153, fiscalBlock: null };
+    renderList("contrato-1");
+    const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+    expect(await within(panel).findByText(/Valores sem os impostos por fora, que entram em cada cobrança\. A primeira sai por R\$\s271,53/u)).toBeInTheDocument();
+  });
+
   it("R-R27-B6-04: mensalidade de serviço sem conta exata: mostra o ajuste de centavo", async () => {
     server.contracts = [{ ...makeContract(), nextCharge: { competence: "2027-01", agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199, fiscalBlock: null } }];
     renderList("contrato-1");

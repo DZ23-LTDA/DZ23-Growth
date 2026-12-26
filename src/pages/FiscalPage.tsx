@@ -10,9 +10,11 @@ import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
 import { FiscalDocumentsList } from "@/features/fiscal/FiscalDocumentsList";
+import { BuyersStrip } from "@/features/fiscal/buyers/BuyersStrip";
+import { BuyersToIdentifyList } from "@/features/fiscal/buyers/BuyersToIdentifyList";
 import { LegacyDocumentsSection } from "@/features/fiscal/legacy/LegacyDocumentsSection";
 import { useFiscalModels } from "@/features/fiscal/hooks";
-import { FISCAL_SETUP_PATH, PENDING_PARAM, SALES_PATH, YEAR_END_PENDING } from "@/features/fiscal/paths";
+import { BUYERS_PENDING, FISCAL_SETUP_PATH, PENDING_PARAM, SALES_PATH, YEAR_END_PENDING } from "@/features/fiscal/paths";
 import { ALL_TAB_ID, buildFiscalTabs, modelPanel } from "@/features/fiscal/tabs";
 import { useVehicles } from "@/features/fiscal/transport/hooks";
 import { YearEndSalesList } from "@/features/fiscal/year-end/YearEndSalesList";
@@ -57,11 +59,14 @@ export function FiscalPage() {
   const firstTab = fromSearch ? ALL_TAB_ID : (requestedTab ?? layout.tabs[0]?.id ?? ALL_TAB_ID);
   const activeId = chosenTab ?? firstTab;
   // R27-AVISO: `?pendencia=vendas-sem-nota` (sino) troca as notas pela lista das vendas de antes da virada sem nota.
-  const yearEndOpen = seesIssued && params.get(PENDING_PARAM) === YEAR_END_PENDING;
-  const toggleYearEnd = () => setParams((current) => {
+  // R27: ?pendencia=tipo-de-comprador, a lista dos clientes que falta identificar.
+  const pending = seesIssued ? params.get(PENDING_PARAM) : null;
+  const yearEndOpen = pending === YEAR_END_PENDING;
+  const buyersOpen = pending === BUYERS_PENDING;
+  const togglePending = (list: string) => setParams((current) => {
     const next = new URLSearchParams(current);
-    if (yearEndOpen) next.delete(PENDING_PARAM);
-    else next.set(PENDING_PARAM, YEAR_END_PENDING);
+    if (pending === list) next.delete(PENDING_PARAM);
+    else next.set(PENDING_PARAM, list);
     return next;
   });
 
@@ -107,8 +112,9 @@ export function FiscalPage() {
         </div>
       ) : null}
 
-      {seesIssued ? <YearEndStrip open={yearEndOpen} onToggle={toggleYearEnd} /> : null}
-      {yearEndOpen ? <YearEndSalesList /> : (
+      {seesIssued ? <YearEndStrip open={yearEndOpen} onToggle={() => togglePending(YEAR_END_PENDING)} /> : null}
+      {seesIssued ? <BuyersStrip open={buyersOpen} onToggle={() => togglePending(BUYERS_PENDING)} /> : null}
+      {yearEndOpen ? <YearEndSalesList /> : buyersOpen ? <BuyersToIdentifyList /> : (
         <>
           <Tabs value={activeId} onValueChange={setChosenTab}>
             <div className="flex flex-wrap items-end gap-3">

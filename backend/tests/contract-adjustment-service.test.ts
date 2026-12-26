@@ -264,13 +264,15 @@ async function httpFixture() {
     } as unknown as FastifyRequest['membershipContext'];
   });
   await registerErrorHandlerPlugin(app);
+  const notices = new InMemoryContractNotices();
   await registerRecurringContractsAdjustmentsRoutes(app, {
     store,
+    notices,
     audit: new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }),
     now: () => new Date('2027-12-28T15:00:00.000Z'),
   });
   await app.ready();
-  return { app, store, contract, adjustment, auditStore };
+  return { app, store, contract, adjustment, auditStore, notices };
 }
 
 type Body = { data: { items?: Array<{ status: string }>; status?: string; afterCents?: number } | null; error: { code: string; message: string } | null };
@@ -281,11 +283,12 @@ async function call(app: FastifyInstance, actor: string | null, method: 'GET' | 
 }
 
 describe('F2-D4: rotas dos reajustes (perfil antes do corpo, "só os seus", só enquanto proposto)', () => {
-  it('o fragmento f2-contratos-reajuste tem as 3 rotas, todas por contracts', () => {
+  it('o fragmento f2-contratos-reajuste tem as 4 rotas, todas por contracts', () => {
     expect(Object.keys(contractAdjustmentsRouteAccess.routes).sort()).toEqual([
       'GET /api/sales/contracts/:id/adjustments',
       'POST /api/sales/contracts/:id/adjustments/:adjId/edit',
       'POST /api/sales/contracts/:id/adjustments/:adjId/reject',
+      'POST /api/sales/contracts/:id/waiting-charge/due-date',
     ]);
   });
 
@@ -313,6 +316,22 @@ describe('F2-D4: rotas dos reajustes (perfil antes do corpo, "só os seus", só 
     const hidden = await call(f.app, 'outroDono', 'GET', base);
     expect(hidden.status).toBe(404);
     expect(hidden.body.error?.code).toBe('CONTRACT_NOT_FOUND');
+  });
+
+  it('R-R27-B6-06, vencimento da cobrança que espera: 401, 403 antes do corpo, 404 de outro dono, 400, 422, 409 e 200 com trilha', async () => {
+    const f = await httpFixture();
+    const url = `/api/sales/contracts/${f.contract.id}/waiting-charge/due-date`;
+    const competence = f.contract.nextBillingDate!.slice(0, 7);
+    const body = { competence, dueDate: '2028-01-20' };
+    expect((await call(f.app, null, 'POST', url, body)).status).toBe(401);
+    for (const actor of ['vendedor', 'vazio', 'leitor']) expect((await call(f.app, actor, 'POST', url, { lixo: true })).status, actor).toBe(403);
+    expect((await call(f.app, 'outroDono', 'POST', url, body)).status).toBe(404);
+    for (const invalid of [undefined, { competence }, { ...body, dueDate: '2028-02-30' }, { ...body, competence: '2028-13' }, { ...body, extra: 1 }]) expect((await call(f.app, 'dono', 'POST', url, invalid)).status).toBe(400);
+    expect((await call(f.app, 'dono', 'POST', url, { ...body, dueDate: '2027-12-27' })).body.error?.code).toBe('CONTRACT_DUE_DATE_INVALID');
+    expect((await call(f.app, 'dono', 'POST', url, body)).body.error?.code).toBe('CONTRACT_CHARGE_NOT_WAITING');
+    await f.notices.notify(undefined, scope, { kind: 'cobranca_falhou', code: 'PUBLIC_BUYER_UNCONFIRMED', contractId: f.contract.id, contractNumber: f.contract.number, competence, ownerId: OWNER, title: 'SINTETICO', message: 'SINTETICO', advice: 'SINTETICO' });
+    expect(await call(f.app, 'dono', 'POST', url, body)).toMatchObject({ status: 200, body: { data: { contractId: f.contract.id, ...body } } });
+    expect((await f.auditStore.listByRecord(scope, 'sales_contracts', f.contract.id)).map((record) => record.action)).toEqual(['contract.billing.due_date']);
   });
 
   it('dono recusa (200, auditoria contract.adjustment.reject) e de novo recebe 409; editar corpo inválido 400, decidido 409', async () => {

@@ -31,7 +31,7 @@ const summary = (row: Row): SaleFiscalDocumentSummary => ({
 });
 
 /** As notas (`d`) da venda: pela origem ou pelo vínculo. */
-const ofSale = (scope: Scope, saleId: string) => sql`d.tenant_id::text = ${scope.tenantId} AND d.company_id::text = ${scope.companyId} AND d.model_version = 2
+export const ofSale = (scope: Scope, saleId: string) => sql`d.tenant_id::text = ${scope.tenantId} AND d.company_id::text = ${scope.companyId} AND d.model_version = 2
         AND ((d.origin_kind = 'venda' AND d.origin_id = ${saleId})
           OR (d.origin_kind = 'contrato_ciclo'
               AND d.origin_id IN (SELECT b.contract_id::text || ':' || b.id::text FROM public.sales_contract_billings AS b

@@ -96,7 +96,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
 
   // Cadastros SINTETICOS.
   const cliente = await parties.create(undefined, scope, {
-    kind: 'pj', roles: ['customer'], name: 'Cliente Contribuinte SINTETICO', document: { kind: 'cnpj', value: '11222333000181' },
+    kind: 'pj', roles: ['customer'], name: 'Cliente Contribuinte SINTETICO', buyerType: 'particular', document: { kind: 'cnpj', value: '11222333000181' },
     stateRegistration: '110042490114', stateRegistrationUf: 'SP', taxpayerIndicator: 'contribuinte',
     addresses: [{ kind: 'principal', street: 'Rua A', number: '10', district: 'Centro', city: 'São Paulo', cityIbge: '3550308', state: 'SP', postalCode: '01001000' }],
   }, 'user-dono');

@@ -20,6 +20,8 @@ import {
   suspendContractRouteSchema,
   updateContractRouteSchema,
 } from '../routes/recurring-contracts/contracts.schemas.js';
+import { appBuyerNature } from '../fiscal/origins/buyer-nature.js';
+import { liveSaleEmitter } from '../fiscal/origins/sale-emitter.js';
 import { postgresContractSales, salesServiceChargePort } from '../recurring-contracts/contract-charges.js';
 import {
   ContractsService,
@@ -71,7 +73,7 @@ export type RecurringContractsPluginDependencies = {
  */
 export async function registerRecurringContractsRoutes(app: FastifyInstance, dependencies: RecurringContractsPluginDependencies = {}): Promise<void> {
   const charges = dependencies.charges
-    ?? (dependencies.store ? undefined : salesServiceChargePort(postgresContractSales(app.database, auditSinkOf(app)), postgresSalesStore(app.database).repository));
+    ?? (dependencies.store ? undefined : salesServiceChargePort(postgresContractSales(app.database, auditSinkOf(app), liveSaleEmitter(() => app.fiscalProviders.router), appBuyerNature(app, { now: () => new Date() })), postgresSalesStore(app.database).repository));
   const service = new ContractsService<unknown>({
     store: dependencies.store ?? (postgresContractsStore(app.database) as ContractsStore<unknown>),
     lookups: dependencies.lookups ?? postgresContractLookups(app.database),

@@ -47,7 +47,7 @@ export async function uploadOpenNotasCertificate(
   const target = new URL(http.baseUrl);
   if (target.protocol !== 'https:' && !isLoopbackHostname(target.hostname)) {
     throw new ProviderError('FISCAL_PROVIDER_REJECTED', {
-      message: 'O certificado A1 e a senha só vão ao open_notas_br por https (ou para o serviço na própria máquina). Nada foi enviado; configure OPEN_NOTAS_BR_BASE_URL com https.',
+      message: 'O certificado A1 e a senha só vão ao emissor fiscal por https (ou para o serviço na própria máquina). Nada foi enviado; configure OPEN_NOTAS_BR_BASE_URL com https.',
     });
   }
   const alias = typeof req.alias === 'string' ? req.alias.trim() : '';
@@ -107,15 +107,15 @@ export async function uploadOpenNotasCertificate(
   if (status === 401 || status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
   if (status === 422 || status === 400) {
     throw new ProviderError('FISCAL_PROVIDER_REJECTED', {
-      message: 'O open_notas_br recusou o certificado A1 (arquivo, senha ou apelido). Nada foi guardado; confira o arquivo .pfx e a senha.',
+      message: 'O emissor fiscal recusou o certificado A1 (arquivo, senha ou apelido). Nada foi guardado; confira o arquivo .pfx e a senha.',
     });
   }
   if (status === 429 || status === 503) {
-    throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br está ocupado. O certificado não foi guardado; tente de novo em alguns minutos.' });
+    throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O emissor fiscal está ocupado. O certificado não foi guardado; tente de novo em alguns minutos.' });
   }
   if (status !== 201 && status !== 200) {
     throw new ProviderError(status >= 500 ? 'FISCAL_PROVIDER_CONNECTION_LOST' : 'FISCAL_PROVIDER_REJECTED', {
-      message: 'O open_notas_br não confirmou o certificado A1. Nada foi guardado no DZ23; envie de novo.',
+      message: 'O emissor fiscal não confirmou o certificado A1. Nada foi guardado no DZ23; envie de novo.',
     });
   }
   const fingerprint = text(body?.fingerprint_sha256, /^[0-9A-Fa-f:]{64,95}$/u);
@@ -179,12 +179,12 @@ async function certificateCall(
 function throwForCertificateStatus(status: number): void {
   if (status === 401 || status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
   if (status === 429 || status === 503) {
-    throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br está ocupado. O certificado não foi removido; tente de novo em alguns minutos.' });
+    throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O emissor fiscal está ocupado. O certificado não foi removido; tente de novo em alguns minutos.' });
   }
   if (status === 422 || status === 400) {
-    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br recusou a remoção do certificado A1. Nada foi removido no DZ23.' });
+    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor fiscal recusou a remoção do certificado A1. Nada foi removido no DZ23.' });
   }
-  if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O open_notas_br não confirmou a remoção do certificado. Nada foi removido no DZ23; tente de novo.' });
+  if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O emissor fiscal não confirmou a remoção do certificado. Nada foi removido no DZ23; tente de novo.' });
 }
 
 export async function removeOpenNotasCertificate(

@@ -41,11 +41,11 @@ function header(headers: Readonly<Record<string, string | undefined>>, name: str
 }
 
 function credentialRejected(message: string): ProviderError {
-  return new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED', { message: `Aviso do open_notas_br recusado: ${message}.` });
+  return new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED', { message: `Aviso do emissor fiscal recusado: ${message}.` });
 }
 
 function rejected(message: string): ProviderError {
-  return new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `Aviso do open_notas_br recusado: ${message}.` });
+  return new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `Aviso do emissor fiscal recusado: ${message}.` });
 }
 
 function parseSignature(value: string | undefined): { t: number; signatures: Buffer[] } | null {
@@ -69,7 +69,7 @@ export function verifyOpenNotasV2Webhook(
   const secrets = (config?.secrets ?? []).filter((secret) => typeof secret === 'string' && secret.length >= OPEN_NOTAS_V2_WEBHOOK_MIN_SECRET_LENGTH);
   if (secrets.length === 0) {
     throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', {
-      message: 'O aviso do open_notas_br não está configurado (segredo do aviso). Nada foi alterado; o DZ23 segue consultando as notas.',
+      message: 'O aviso do emissor fiscal não está configurado (segredo do aviso). Nada foi alterado; o DZ23 segue consultando as notas.',
     });
   }
   if (!Buffer.isBuffer(rawBody) || rawBody.byteLength > OPEN_NOTAS_V2_WEBHOOK_MAX_BYTES) throw rejected('corpo maior que 256 KB');

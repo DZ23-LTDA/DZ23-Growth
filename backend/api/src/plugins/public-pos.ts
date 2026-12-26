@@ -1,4 +1,6 @@
 import { PosFinanceLedgerService } from '../finance/pos-finance-ledger.service.js';
+import { appBuyerNature } from '../fiscal/origins/buyer-nature.js';
+import { liveSaleEmitter } from '../fiscal/origins/sale-emitter.js';
 import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { PosRepository } from '../pos/index.js';
 import { createPostgresPosQuotesFacade } from '../pos/pos-quotes.facade.js';
@@ -68,7 +70,7 @@ export async function registerPublicPosRoutes(
   app.decorate('pos', new PosRepository(app.database));
   app.decorate('posSales', dependencies.sales ?? createPostgresPosSalesBridge(app.database, {
     // R27: a conta única do preço, a mesma da tela de Vendas, e o acerto dos títulos quando ela só ficou pronta depois.
-    price: postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock),
+    price: postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock, liveSaleEmitter(() => app.fiscalProviders.router), appBuyerNature(app, clock)),
     finance: new PosFinanceLedgerService<DatabaseTransaction>(),
   }));
   app.decorate('posQuotes', dependencies.quotes ?? (createPostgresPosQuotesFacade(app.database) as unknown as PosQuotesFacade<unknown>));

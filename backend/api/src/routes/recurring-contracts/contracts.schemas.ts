@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { PRICE_TAX_MODES } from '../../../../shared/src/price-tax.js';
+import { PUBLIC_BUYER_CODES } from '../../../../shared/src/public-buyer.js';
 import { BILLING_FREQUENCIES, MAX_BILLING_DATES } from '../../../../shared/src/recurrence.js';
 import { PAYMENT_METHODS, SALES_DISCOUNT_TYPES } from '../../../../shared/src/sales.js';
 import { versionSchema } from '../../database/row-version.js';
@@ -171,8 +172,8 @@ const E409 = errorEnvelope(409, ['CONTRACT_TRANSITION_INVALID', 'CONTRACT_FIELD_
   'Mudança de situação fora da tabela, campo de calendário travado depois de ativar (details.fields), contrato encerrado, ou contrato que mudou desde a versão lida (CONTRACT_CHANGED: details.current traz versão, situação, valor e próxima cobrança atuais)');
 const E422 = errorEnvelope(422, ['CONTRACT_INVALID', 'CONTRACT_PARTY_NOT_FOUND', 'CONTRACT_PARTY_NOT_CUSTOMER', 'CONTRACT_SALESPERSON_NOT_FOUND', 'CONTRACT_ITEM_NOT_FOUND',
   'CONTRACT_ITEM_INACTIVE', 'CONTRACT_ITEM_INVALID', 'CONTRACT_TOO_MANY_ITEMS', 'CONTRACT_ITEMS_REQUIRED', 'CONTRACT_DAY_REQUIRED', 'CONTRACT_AMOUNT_INVALID',
-  'CONTRACT_END_INVALID', 'CONTRACT_END_BEFORE_START', 'CONTRACT_END_BEFORE_BILLED', 'CONTRACT_END_REACHED', 'CONTRACT_FINANCE_REF_NOT_FOUND'],
-  'Pessoa, item ou vendedor inválidos, contrato sem itens ou sem dia de vencimento, valor zero, fim incoerente, ou categoria/centro/conta que não é do Financeiro desta empresa');
+  'CONTRACT_END_INVALID', 'CONTRACT_END_BEFORE_START', 'CONTRACT_END_BEFORE_BILLED', 'CONTRACT_END_REACHED', 'CONTRACT_FINANCE_REF_NOT_FOUND', ...PUBLIC_BUYER_CODES],
+  'Cliente órgão público (ou que o cadastro não diz se é) em contrato que cobra da Reforma em diante, pessoa, item ou vendedor inválidos, contrato sem itens ou sem dia de vencimento, valor zero, fim incoerente, ou categoria/centro/conta que não é do Financeiro desta empresa');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 
 const security = [{ bearerAuth: [] }];
@@ -229,7 +230,8 @@ export const previewContractRouteSchema = {
   description: 'Query: count (1 a 60, padrão 12). Reajuste por índice ainda não decidido sai com projected: true e o acumulado dos últimos 12 meses CONHECIDOS (cache do Banco Central), '
     + 'ou percent: null e note "sem índice ainda". Só lê; nunca grava nem chama o Banco Central.',
   params: id,
-  response: { 200: ok('{ items: [{ dueDate, competence, amountCents, projected, adjustment? }] }'), 400: E400, 401: E401, 403: E403, 404: E404, 422: E422 },
+  response: { 200: ok('{ items: [{ dueDate, competence, amountCents, projected, adjustment? }], nextCharge? }. amountCents é o preço combinado; nextCharge ({ competence, agreedCents, taxesOnTopCents, totalCents, fiscalBlock }) vem '
+    + 'quando a primeira cobrança custa outro valor ao cliente (imposto por fora ou ajuste de centavo) ou a nota não vai sair'), 400: E400, 401: E401, 403: E403, 404: E404, 422: E422 },
 } as const;
 
 export const createContractRouteSchema = {

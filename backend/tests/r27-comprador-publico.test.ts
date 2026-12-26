@@ -19,6 +19,7 @@ import { NFE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-harness.js'
 import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { FiscalProfileVersion } from '../api/src/fiscal/profile/fiscal-profile.types.js';
+import type { BuyerNaturePort } from '../api/src/fiscal/origins/buyer-nature.js';
 import type { ReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import type { SaleV2ActorContext } from '../api/src/pos/sales-v2/index.js';
 import type { SalesDocumentKind } from '../shared/src/sales.js';
@@ -42,7 +43,7 @@ let h: SalesFiscalHarness;
 let composicoes: InMemoryPriceCompositions;
 let seq = 0;
 
-function montar(hoje: string) {
+function montar(hoje: string, nature?: BuyerNaturePort) {
   const clock = { now: () => new Date(`${hoje}T15:00:00.000Z`) };
   const rules = catalogRepository();
   recordScenarioRules(rules, [
@@ -52,7 +53,7 @@ function montar(hoje: string) {
   ], SCOPE);
   const preview = new FiscalPreviewService({ context: h.context, resolver: resolverOf(rules, '2027-01-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock });
   const sources = inMemoryFiscalOriginSources({ sales: h.salesRepository, parties: h.parties, catalog: h.catalog, contracts: h.contracts, compositions: composicoes.rows });
-  const price = createSalePricePort<unknown>({ sources, drafts: h.drafts, preview, profiles: h.context, compositions: composicoes, read: (_scope, work) => work(null), clock, gates: ABERTA });
+  const price = createSalePricePort<unknown>({ sources, drafts: h.drafts, preview, profiles: h.context, compositions: composicoes, read: (_scope, work) => work(null), clock, gates: ABERTA, ...(nature ? { nature } : {}) });
   const vendas = new SalesService<unknown>({
     store: h.store as never, lookups: { parties: h.parties, catalog: h.catalog, pricing: { getPriceList: async () => null, getSalesperson: async () => null, findSalespersonByUserId: async () => null } as never },
     receivables: new RecordingReceivablesPort(SCOPE) as never, commissions: new RecordingCommissionsPort() as never, inventory: new RecordingInventoryPort() as never, today: () => hoje, price,
@@ -134,6 +135,15 @@ describe('quem é órgão público', () => {
     expect(looksLikePublicBuyer(nome)).toBe(false);
   });
 
+  it.each(['Hospital São José', 'Escola Técnica de Exemplo', 'Empresa de Saneamento de Exemplo', 'Mercearia do João ME', 'Ltda Comércio', 'Prefeitura Municipal de Exemplo'])('empresa sem resposta, "%s": pergunta', (name) => {
+    expect(needsBuyerType({ kind: 'pj', name })).toBe(true);
+    expect(publicBuyerRefusal({ kind: 'pj', name })).toMatchObject({ code: 'PUBLIC_BUYER_UNCONFIRMED' });
+  });
+
+  it.each(['Mercearia do João Ltda', 'PADARIA EXEMPLO LTDA.', 'Peças Exemplo Eireli', 'Posto Exemplo S/A', 'Posto Exemplo S.A.', 'Bar Exemplo Ltda ME', 'Oficina Limitada'])('a firma "%s" já diz que é particular: não pergunta', (name) => {
+    expect(needsBuyerType({ kind: 'pj', name })).toBe(false);
+  });
+
   it('só empresa sem resposta é perguntada; a resposta "particular" encerra a dúvida', () => {
     expect(needsBuyerType({ kind: 'pj', name: 'Prefeitura de Exemplo' })).toBe(true);
     expect(needsBuyerType({ kind: 'pj', name: 'Prefeitura de Exemplo', buyerType: 'particular' })).toBe(false);
@@ -186,6 +196,29 @@ describe('orçamento, pedido e venda', () => {
     expect((await vendas.create(h.salesContext(), pedido('venda', EM_2027))).totals.totalCents).toBe(100_000);
   });
 
+  it.each([['municipio', 'PUBLIC_BUYER_UNSUPPORTED'], ['particular', null], [null, 'PUBLIC_BUYER_UNCONFIRMED']] as const)('empresa que o cadastro não diz o que é: a base de CNPJ responde "%s" antes de perguntar', async (resposta, codigo) => {
+    const consultas: string[] = [];
+    const { vendas } = montar(EM_2027, { learn: async (_scope, partyId) => { consultas.push(partyId); if (resposta) await comprador(resposta, 'Hospital São José'); return resposta; } });
+    await comprador(null, 'Hospital São José');
+    const vender = () => vendas.create(h.salesContext(), pedido('venda', EM_2027));
+    if (codigo) {
+      const recusa = await erro(vender());
+      expect(recusa).toMatchObject({ code: codigo, statusCode: 422 });
+      if (codigo === 'PUBLIC_BUYER_UNCONFIRMED') expect(recusa.message).toMatch(/não diz se ele é particular ou órgão público.*tipo de comprador/u);
+    } else expect((await vender()).totals.totalCents).toBe(100_000);
+    expect(new Set(consultas)).toEqual(new Set([h.cliente.id]));
+    const antes = consultas.length;
+    if (resposta) await vender().catch(() => null);
+    expect(consultas).toHaveLength(antes);
+  });
+
+  it('em 2026 ninguém é perguntado nem consultado', async () => {
+    const consultas: string[] = [];
+    await comprador(null, 'Hospital São José');
+    await montar(EM_2026, { learn: async (_scope, partyId) => { consultas.push(partyId); return null; } }).vendas.create(h.salesContext(), pedido('venda', EM_2026));
+    expect(consultas).toEqual([]);
+  });
+
   it('não há ciência que libere: o aceite de nota que não sai não vale aqui', async () => {
     const { vendas } = montar(EM_2027);
     await comprador('municipio');
@@ -198,6 +231,29 @@ describe('orçamento, pedido e venda', () => {
     expect(orcamento.totals.totalCents).toBe(100_000);
     const { vendas } = montar(EM_2027);
     expect(await erro(vendas.create(h.salesContext(), { ...pedido('venda', EM_2027), sourceDocumentId: orcamento.id } as never))).toMatchObject({ code: 'PUBLIC_BUYER_UNSUPPORTED' });
+  });
+
+  it('orçamento de 2026 de cliente sem resposta: a conversão de 2027 pergunta sem mexer no orçamento; respondido, a venda sai com o mesmo conteúdo', async () => {
+    await comprador(null, 'Hospital São José');
+    const orcamento = await montar(EM_2026).vendas.create(h.salesContext(), pedido('orcamento', EM_2026, { notes: 'Entregar pela manhã' }));
+    const { vendas } = montar(EM_2027);
+    const converter = () => vendas.convert(h.salesContext(), orcamento.id, { to: 'venda', idempotencyKey: 'converte-SINTETICO' } as never);
+    expect(await erro(converter())).toMatchObject({ code: 'PUBLIC_BUYER_UNCONFIRMED', statusCode: 422 });
+    expect(await h.salesRepository.get(SCOPE, orcamento.id)).toEqual(orcamento);
+    await comprador('particular', 'Hospital São José');
+    const venda = await converter();
+    expect(venda).toMatchObject({ kind: 'venda', notes: 'Entregar pela manhã', totals: orcamento.totals });
+    expect(venda.items.map((item) => [item.itemId, item.quantity, item.unitPriceCents])).toEqual(orcamento.items.map((item) => [item.itemId, item.quantity, item.unitPriceCents]));
+    // A resposta é do cliente: a próxima venda dele não pergunta.
+    expect((await vendas.create(h.salesContext(), pedido('venda', EM_2027))).kind).toBe('venda');
+  });
+
+  it('cliente com CPF compra em 2027 sem pergunta e sem consulta', async () => {
+    const consultas: string[] = [];
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { kind: 'pf', buyerType: null, name: 'Prefeitura da Silva', document: { kind: 'cpf', value: '52998224725' } } as never, 'dono');
+    const { vendas } = montar(EM_2027, { learn: async (_scope, partyId) => { consultas.push(partyId); return null; } });
+    expect((await vendas.create(h.salesContext(), pedido('venda', EM_2027))).totals.totalCents).toBe(100_000);
+    expect(consultas).toEqual([]);
   });
 
   it('venda de 2026 para órgão público é idêntica em centavos à do cliente particular', async () => {
@@ -293,6 +349,13 @@ describe('caixa', () => {
     const { vender } = caixa(EM_2027);
     await expect(vender({ offline: { soldAt: '2027-01-04T14:00:00.000Z' } })).resolves.toMatchObject({ replayed: false });
     await expect(vender({ payments: [{ method: 'credito', amountCents: PRECO, installments: 1, tefTransactionId: randomUUID() }] })).resolves.toMatchObject({ replayed: false });
+  });
+
+  it('vale o dia em que a venda aconteceu: a de 31/12/2026 que chega em janeiro não é avisada', async () => {
+    await comprador('municipio');
+    const { price } = montar(EM_2027);
+    expect(await price.buyerRefusal(SCOPE, h.cliente.id, new Date('2026-12-31T20:00:00.000Z'))).toBeNull();
+    expect(await price.buyerRefusal(SCOPE, h.cliente.id)).toMatchObject({ code: 'PUBLIC_BUYER_UNSUPPORTED' });
   });
 
   it('sem cliente nada é lido; em 2026 e no Simples da guia única a venda sai', async () => {

@@ -17,6 +17,7 @@ import {
 } from '../sales-v2/index.js';
 import { CLOCK_TOLERANCE_MS, OFFLINE_PAYMENT_METHODS, OFFLINE_REFUSAL_MESSAGES, OfflineSyncError } from './offline-sync.types.js';
 
+import type { PublicBuyerRefusal } from '../../../../shared/src/public-buyer.js';
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { SaleTaxesOnTop } from '../../sales/sale-price.port.js';
 import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ServiceOptions, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
@@ -55,6 +56,8 @@ export interface OfflineSyncServiceOptions {
   now?: () => Date;
   /** R27: o mesmo da venda com internet (`SaleV2ServiceOptions.taxes`). */
   taxes?: SaleV2ServiceOptions['taxes'];
+  /** R27: o mesmo da venda com internet, no dia em que a venda aconteceu. Aqui avisa, não recusa. */
+  buyerRefusal?: (scope: SaleV2Scope, partyId: string, at: Date) => Promise<PublicBuyerRefusal | null>;
 }
 
 /** Conflitos de estoque que viram pendência (a venda já aconteceu; ADR-0008 §2.8). */
@@ -331,6 +334,9 @@ export class OfflineSyncService<Tx = unknown> {
     const businessSoldAt = this.businessSoldAt(envelope.soldAt, window);
     if (businessSoldAt !== envelope.soldAt) conflicts.push({ kind: 'relogio_divergente', declaredSoldAt: envelope.soldAt, businessSoldAt });
     if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
+    // A venda já foi paga: se esta pergunta falhar, ela entra do mesmo jeito, e a nota confere de novo.
+    const refusedBuyer = clientDropped || !declaredClient ? null : await this.options.buyerRefusal?.(ctx.scope, declaredClient, new Date(businessSoldAt)).catch(() => null);
+    if (refusedBuyer) conflicts.push({ kind: 'comprador_publico', code: refusedBuyer.code, message: refusedBuyer.message, nextStep: refusedBuyer.nextStep });
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {

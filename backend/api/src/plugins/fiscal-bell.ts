@@ -4,15 +4,19 @@ import { AccessContextError } from '../access-control/access.service.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
+import { BUYERS_LIMIT, BUYER_SITUATIONS, postgresBuyersToIdentify, readBuyersToIdentify } from '../fiscal/alerts/buyers-to-identify.js';
 import { SALES_WITHOUT_DOCUMENT_MAX_LIMIT, postgresSalesWithoutDocument } from '../fiscal/alerts/sales-without-document.js';
 import { YEAR_END_FILTERS, YEAR_END_LIMIT, YEAR_END_SITUATIONS, postgresYearEndPending, readYearEndPending } from '../fiscal/alerts/year-end-pending.js';
+import { postgresOriginDraftDependencies } from '../fiscal/origins/origin-drafts.js';
 import { FiscalManifestationService, MANIFEST_BELL_ALERTS_LIMIT, notConnectedManifestSender, postgresFiscalManifestationBackend } from '../fiscal/received/index.js';
 import { productionReleaseGates } from '../fiscal/release-gates/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
+import type { BuyersToIdentifySource } from '../fiscal/alerts/buyers-to-identify.js';
 import type { SalesWithoutDocumentSource } from '../fiscal/alerts/sales-without-document.js';
 import type { YearEndPendingSource } from '../fiscal/alerts/year-end-pending.js';
 import type { FiscalScope } from '../fiscal/issuance/index.js';
@@ -27,6 +31,9 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
  *   GET /api/fiscal/v2/alerts/year-end-pending         fiscal: ver            R27-AVISO (R-27-33): vendas de antes da virada da Reforma ainda sem
  *                                                                              nota: fase, prazo, resumo por situação e a página da lista. "Só os
  *                                                                              seus" pelo dono; unidade como na F5 (só o dono da empresa vê todas).
+ *   GET /api/fiscal/v2/alerts/buyers-to-identify       fiscal: ver            R27 (REV-B6, achado 5): clientes com CNPJ e algo em aberto que ninguém disse
+ *                                                                              se são particulares ou órgão público. Lista da empresa inteira: "só os
+ *                                                                              seus" recebe a lista vazia, com `restricted`.
  *   GET /api/fiscal/v2/received/alerts                 notas recebidas: ver   alertas de manifestação gravados pela rotina
  *                                                                              `prazos-manifestacao` (7, 3 e 1 dia do prazo, uma vez cada):
  *                                                                              { count, alerts } — só os acionáveis (FIX-O8 item 2: nota
@@ -46,6 +53,8 @@ export type FiscalBellPluginDependencies = {
   sales?: SalesWithoutDocumentSource;
   /** Padrão: Postgres (`app.database`). */
   yearEnd?: YearEndPendingSource;
+  /** Padrão: Postgres (`app.database`). */
+  buyers?: BuyersToIdentifySource;
   /** Padrão: Postgres (`app.database`), o mesmo backend da manifestação (F4-F2). */
   manifestationBackend?: FiscalManifestationBackend<unknown>;
   clock?: { now(): Date };
@@ -59,6 +68,10 @@ const salesQuery = z.object({
 const yearEndQuery = z.object({
   situation: z.enum(YEAR_END_FILTERS).optional(),
   limit: z.coerce.number().int().min(1).max(YEAR_END_LIMIT.max).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+}).strict();
+const buyersQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(BUYERS_LIMIT.max).optional(),
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
 }).strict();
 const alertsQuery = z.object({
@@ -120,6 +133,30 @@ const yearEndData = {
   },
 } as const;
 
+const COUNT = { type: 'integer', minimum: 0 } as const;
+const buyersData = {
+  type: 'object',
+  required: ['startsOn', 'today', 'started', 'notify', 'restricted', 'unanswered', 'publicBodies', 'total', 'limit', 'offset', 'items'],
+  properties: {
+    startsOn: { ...DAY, description: 'O dia da virada' }, today: { ...DAY, description: 'Hoje no fuso da empresa' }, started: { type: 'boolean', description: 'A virada já passou' },
+    notify: { type: 'boolean', description: 'O sino e a faixa devem avisar agora' }, restricted: { type: 'boolean', description: 'A pessoa só vê os próprios registros: a lista vem vazia' },
+    unanswered: { ...COUNT, description: 'Sem resposta sobre o tipo de comprador' }, publicBodies: { ...COUNT, description: 'Órgãos públicos com algo em aberto' }, total: COUNT, limit: COUNT, offset: COUNT,
+    items: {
+      type: 'array',
+      items: {
+        type: 'object', required: ['partyId', 'name', 'situation', 'contracts', 'quotes', 'serviceOrders', 'waitingCharges'],
+        properties: { partyId: { type: 'string', format: 'uuid' }, name: { type: 'string' }, situation: { type: 'string', enum: [...BUYER_SITUATIONS] },
+          contracts: { ...COUNT, description: 'Contratos ativos ou suspensos' }, quotes: { ...COUNT, description: 'Orçamentos e pedidos em aberto' }, serviceOrders: { ...COUNT, description: 'Ordens de serviço não faturadas' },
+          waitingCharges: { type: 'array', description: 'Uma por contrato com cobrança parada à espera da resposta; a mais antiga. Para escolher outro vencimento: POST /api/sales/contracts/:id/waiting-charge/due-date', items: {
+            type: 'object', required: ['contractId', 'contractNumber', 'competence', 'originalDueDate', 'dueDate'],
+            properties: { contractId: { type: 'string', format: 'uuid' }, contractNumber: { type: 'integer' }, competence: { type: 'string', description: 'AAAA-MM' }, originalDueDate: { type: 'string', format: 'date' },
+              dueDate: { type: 'string', format: 'date', description: 'O vencimento com que a cobrança sai se a resposta for dada hoje' } },
+          } } },
+      },
+    },
+  },
+} as const;
+
 const schemas = {
   salesWithoutDocument: {
     tags, security, summary: 'Vendas confirmadas sem nota fiscal viva (aviso do sino)',
@@ -144,6 +181,17 @@ const schemas = {
       },
     },
     response: { 200: { ...ok('{ phase, today, deadline, notify, pending, summary, total, items }'), required: ['success', 'data'], properties: { success: { type: 'boolean', enum: [true] }, data: yearEndData } }, 400: E400, 401: E401, 403: E403 },
+  },
+  buyersToIdentify: {
+    tags, security, summary: 'Clientes que precisam dizer se são órgão público antes da virada (aviso do sino)',
+    description: 'Clientes com CNPJ, sem a resposta "particular" no cadastro, que têm contrato, orçamento, pedido ou ordem de serviço em aberto. Quem tem contrato vem antes. '
+      + `Filtros: limit (1 a ${BUYERS_LIMIT.max}, padrão ${BUYERS_LIMIT.default}) e offset. A resposta fica no cadastro do cliente (PATCH /api/parties/:id, buyerType). `
+      + 'Empresa que não cobra CBS e IBS (guia única, MEI) ou sem configuração fiscal recebe a lista vazia. Exige notas fiscais: ver; "só os seus" recebe a lista vazia com restricted.',
+    querystring: {
+      type: 'object',
+      properties: { limit: { type: 'integer', minimum: 1, maximum: BUYERS_LIMIT.max, default: BUYERS_LIMIT.default }, offset: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 } },
+    },
+    response: { 200: { ...ok('{ notify, unanswered, publicBodies, total, items }'), required: ['success', 'data'], properties: { success: { type: 'boolean', enum: [true] }, data: buyersData } }, 400: E400, 401: E401, 403: E403 },
   },
   receivedAlerts: {
     tags, security, summary: 'Alertas de manifestação das notas recebidas (aviso do sino)',
@@ -195,6 +243,10 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
   const sales = dependencies.sales ?? postgresSalesWithoutDocument(app.database);
   const clock = dependencies.clock ?? { now: () => new Date() };
   const yearEnd = { source: dependencies.yearEnd ?? postgresYearEndPending(app.database), gates: productionReleaseGates, clock };
+  const buyers = { source: dependencies.buyers ?? postgresBuyersToIdentify(app.database, {
+    headOffice: (scope) => postgresOriginDraftDependencies(app.database, clock).headOffice(scope),
+    profileAt: (scope, establishmentId, on, asOf) => postgresFiscalPreviewContext(app, clock).profileAt(scope, establishmentId, on, asOf),
+  }, clock), gates: productionReleaseGates, clock };
   const manifestation = new FiscalManifestationService({
     backend: dependencies.manifestationBackend ?? (postgresFiscalManifestationBackend(app.database) as FiscalManifestationBackend<unknown>),
     sender: notConnectedManifestSender,
@@ -220,6 +272,12 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
       businessUnitIds: access.isOwner ? null : request.membershipContext?.allowedBusinessUnitIds ?? [],
       situation: query.situation ?? 'pendentes', limit: query.limit ?? YEAR_END_LIMIT.default, offset: query.offset ?? 0,
     }), request.id);
+  });
+
+  app.get('/api/fiscal/v2/alerts/buyers-to-identify', { schema: schemas.buyersToIdentify, preValidation: viewFirst('fiscal') }, async (request) => {
+    const session = sessionOf(request);
+    const query = buyersQuery.parse(request.query ?? {});
+    return successResponse(await readBuyersToIdentify(buyers, session.scope, { limit: query.limit ?? BUYERS_LIMIT.default, offset: query.offset ?? 0, restricted: await ownOnly(request) }), request.id);
   });
 
   app.get('/api/fiscal/v2/received/alerts', { schema: schemas.receivedAlerts, preValidation: viewFirst('fiscal_received') }, async (request) => {

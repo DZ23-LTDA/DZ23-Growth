@@ -22,13 +22,18 @@ import {
   quoteStatusRouteSchema,
   updateSalesDocumentRouteSchema,
 } from '../routes/sales/sales.schemas.js';
+import { appBuyerNature } from '../fiscal/origins/buyer-nature.js';
+import { liveSaleEmitter } from '../fiscal/origins/sale-emitter.js';
 import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { postgresLateChargesReader } from '../fiscal/readiness/late-charges.reader.js';
+import { PendingSaleOutputsService, postgresPendingSaleOutputsBackend } from '../inventory/pending-sale-outputs.service.js';
+import { SalesInventoryAdapter } from '../inventory/sales-inventory.adapter.js';
 import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 import { UncollectedTaxesService, postgresUncollectedTaxesBackend } from '../sales/uncollected-taxes.service.js';
 import { defaultFiscalPreviewService, postgresFiscalPreviewContext } from './fiscal-preview.js';
+import { registerPendingSaleOutputsRoutes } from './sales-pending-stock-outputs.js';
 import { registerLateChargesRoute } from './sales-late-charges.js';
 import { registerUncollectedTaxesRoutes } from './sales-uncollected-taxes.js';
 
@@ -73,6 +78,7 @@ export type SalesPluginDependencies = {
  *   POST   /api/sales/documents/:id/duplicate  → 201                                                  sales: criar
  *   GET   /api/sales/late-charges               (R27: `sales-late-charges.ts`)                         reports e finance_receivables: ver, empresa inteira
  *   GET e POST /api/sales/uncollected-taxes    (R27: `sales-uncollected-taxes.ts`)                    finance_setup: aprovar
+ *   GET e POST /api/sales/pending-stock-outputs (PEND-278: `sales-pending-stock-outputs.ts`)  inventory: aprovar, empresa inteira
  *
  * Acesso: fragmento `f2-vendas` do inventário de rotas; regras em `sales/sales-access.ts`.
  * Junção: `app.ts` chama `registerSalesRoutes(app, { receivables, commissions })` depois do banco, do
@@ -82,7 +88,7 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
   if (!dependencies?.receivables || !dependencies.commissions) throw new Error('SALES_PORTS_REQUIRED');
   const clock = { now: () => new Date() };
   const price = dependencies.price
-    ?? (dependencies.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
+    ?? (dependencies.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock, liveSaleEmitter(() => app.fiscalProviders.router), appBuyerNature(app, clock)) as SalePricePort<unknown>);
   const service = new SalesService<unknown>({
     store: dependencies.store ?? (postgresSalesStore(app.database) as SalesStore<unknown>),
     lookups: dependencies.lookups ?? postgresSalesLookups(app.database),
@@ -122,6 +128,10 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
   const ledger = dependencies.receivables as unknown as LedgerReceivablesAdapter<DatabaseTransaction>;
   registerUncollectedTaxesRoutes(app, { audit: routeDependencies.audit, service: price && !dependencies.store && typeof ledger.createTaxSupplement === 'function'
     ? new UncollectedTaxesService<DatabaseTransaction>(postgresUncollectedTaxesBackend(app.database, postgresSalesStore(app.database), ledger), price as SalePricePort<DatabaseTransaction>) as UncollectedTaxesService<unknown>
+    : null });
+  // PEND-278: só com o razão do estoque no Postgres.
+  registerPendingSaleOutputsRoutes(app, { audit: routeDependencies.audit, service: !dependencies.store && dependencies.inventory instanceof SalesInventoryAdapter
+    ? new PendingSaleOutputsService<DatabaseTransaction>(postgresPendingSaleOutputsBackend(app.database, postgresSalesStore(app.database)), dependencies.inventory as SalesInventoryAdapter<DatabaseTransaction>) as PendingSaleOutputsService<unknown>
     : null });
   registerLateChargesRoute(app, dependencies.store ? null : postgresLateChargesReader(app.database));
 }

@@ -331,13 +331,13 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
  */
 function EmissionSituation({ note, contingency }: {
   note: FiscalDocumentDetailData;
-  contingency: { modelLabel: string; issuerLabel: string; modes: readonly string[] } | null;
+  contingency: { modelLabel: string; modes: readonly string[] } | null;
 }) {
   let title: string | null = null;
   let text: string | null = null;
   // REQ-F4-119: o emissor não oferece contingência neste modelo — a nota espera a SEFAZ voltar (o motivo vem do servidor).
   const noContingency = contingency !== null && contingency.modes.length === 0 && AWAITING_AUTHORITY.includes(note.status)
-    ? `Contingência indisponível: o emissor ${contingency.issuerLabel} não oferece emissão em contingência para ${contingency.modelLabel}. `
+    ? `Contingência indisponível: o emissor de notas não oferece emissão em contingência para ${contingency.modelLabel}. `
       + "Se a SEFAZ estiver fora do ar, a nota espera ela voltar e o DZ23 consulta até a autorização."
     : null;
   if (note.status === "em_contingencia") {

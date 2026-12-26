@@ -163,6 +163,9 @@ function skipsInventory(doc: Pick<SalesDocument, 'origin'>): boolean {
   return SALES_INVENTORY_SKIPPED_ORIGINS.has(doc.origin);
 }
 
+/** PEND-278: quanto a venda tira do estoque de um produto. */
+export type SaleOutputLine = { productId: string; productName: string; qtyMilli: number; /** Linhas da venda que levam o produto (o kit, pela linha dele). */ saleLineIds: string[] };
+
 type OutflowLine = { lineId: string; productId: string; productName: string; qtyMilli: number; tracksLots: boolean };
 
 /** FIX-F5-O3 (M3): linha do dono da reserva por lote — `<linha do pedido>:lote:<id do lote>` (estável na repetição). */
@@ -203,12 +206,36 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
 
   async onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void> {
     if (sale.kind !== 'venda' || sale.status !== 'confirmada' || skipsInventory(sale)) return;
+    await this.deliver(tx, sale, {});
+  }
+
+  /** PEND-278: o que a venda tira do estoque, somado por produto. Só lê. */
+  async outputOf(tx: Tx, sale: SalesDocument): Promise<SaleOutputLine[]> {
+    const { lines } = await this.plan(tx, await this.reads.scopeOf(tx), sale, 'venda');
+    const byProduct = new Map<string, SaleOutputLine>();
+    for (const { lineId, productId, productName, qtyMilli } of lines) {
+      const known = byProduct.get(productId);
+      byProduct.set(productId, { productId, productName, qtyMilli: (known?.qtyMilli ?? 0) + qtyMilli, saleLineIds: [...(known?.saleLineIds ?? []), lineId.split(':')[0]!] });
+    }
+    return [...byProduct.values()];
+  }
+
+  /**
+   * PEND-278: a pessoa completa a baixa que ficou faltando. Não olha a origem: quem chama já conferiu que nenhum outro caminho baixou esta venda.
+   * Sai hoje, porque o razão não aceita data passada (o custo médio é sequencial); `skip`: produtos em que a pessoa escolheu não mexer.
+   */
+  async completeOutput(tx: Tx, sale: SalesDocument, options: { actorId: string; reason: string; skip: ReadonlySet<string> }): Promise<void> {
+    await this.deliver(tx, sale, options);
+  }
+
+  private async deliver(tx: Tx, sale: SalesDocument, options: { actorId?: string; reason?: string; skip?: ReadonlySet<string> }): Promise<void> {
     const scope = await this.reads.scopeOf(tx);
-    const plan = await this.plan(tx, scope, sale, 'venda');
+    const full = await this.plan(tx, scope, sale, 'venda');
+    const plan = options.skip ? { ...full, lines: full.lines.filter((line) => !options.skip!.has(line.productId)) } : full;
     if (plan.lines.length === 0 && plan.roundedToZero.length === 0) return;
     // Repetição para a mesma venda (a venda nasce uma vez; isto é só defesa): as saídas já estão no razão.
     if ((await this.reads.saleOutputs(tx, scope, sale.id)).length > 0) return;
-    const actorId = await this.reads.actorOf(tx, scope, sale.id);
+    const actorId = options.actorId ?? await this.reads.actorOf(tx, scope, sale.id);
     const location = plan.lines.length > 0 ? await this.defaultLocation(tx, scope, actorId) : null;
 
     // Pedido faturado com reserva: cada linha consome UMA reserva ativa do pedido no mesmo produto e depósito, no `post`.
@@ -224,7 +251,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
       lower(reservation.productId) === lower(line.productId) && lower(reservation.locationId) === lower(location!.id);
     const requests: StockMovementRequest[] = plan.lines.flatMap((line) => {
       const base = { kind: 'sale_output' as const, productId: line.productId, locationId: location!.id, origin: { kind: SALES_INVENTORY_ORIGIN_KIND, id: sale.id, lineId: line.lineId },
-        reason: `Venda nº ${sale.number}` };
+        reason: options.reason ?? `Venda nº ${sale.number}` };
       if (!line.tracksLots) {
         const index = free.findIndex(matches(line));
         const reservation = index >= 0 ? free.splice(index, 1)[0]! : null;
@@ -251,7 +278,7 @@ export class SalesInventoryAdapter<Tx> implements InventoryPort<Tx> {
         effectKey: parts.length === 1 ? saleOutputEffectKey(sale.id, line.lineId) : `${saleOutputEffectKey(sale.id, line.lineId)}:parte-${index + 1}`,
       }));
     });
-    await this.post(tx, scope, actorId, requests, plan.roundedToZero, 'A venda não foi confirmada.');
+    await this.post(tx, scope, actorId, requests, plan.roundedToZero, options.reason ? 'A baixa não foi completada.' : 'A venda não foi confirmada.');
     // Reserva do pedido que a venda não usou (ou já vencida): liberada DEPOIS do `post` (T2 → T5 na ordem, ADR-0007 §2.9 (c2)).
     const leftover = [...free, ...unusable];
     if (leftover.length > 0 && this.reservations) {

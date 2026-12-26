@@ -10,13 +10,16 @@
  */
 import { semVazio, type Conferencia, type Json, type Leitor } from './leitor.js';
 
+/** Enquanto o contrato do emissor não publicar a classificação, toda NFS-e com IBS/CBS recusa; a venda avisa antes (`origins/sale-emitter`). */
+export const NFSE_SEM_CLASSIFICACAO = 'o emissor ainda não informa como classifica o IBS e a CBS do serviço, e o DZ23 não consegue garantir que a nota saia igual à venda';
+
 /** O que interessa de `TenantFiscalConfigOut`. */
 export interface ConfigFiscalDoEmissor {
   municipio_ibge?: unknown; ambiente?: unknown; aderente_emissor_nacional?: unknown; codigo_tributacao_nacional?: unknown; aliquota_iss?: unknown; simples_nacional?: unknown;
   optante_mei?: unknown; inscricao_municipal?: unknown;
 }
 
-const NA_CONFIGURACAO = 'corrija a configuração fiscal da empresa no open_notas_br (PUT /v1/me/config-fiscal)';
+const NA_CONFIGURACAO = 'corrija a configuração fiscal da empresa no emissor fiscal (PUT /v1/me/config-fiscal)';
 
 /** Fração em texto (`0.0200`) → ppm inteiro, sem ponto flutuante. */
 function fracaoEmPpm(valor: unknown): number | null {
@@ -33,27 +36,27 @@ function conferirConfiguracao(documento: Leitor, dados: { municipio: string | un
   const doMunicipio = configs.filter((item) => item.municipio_ibge === dados.municipio);
   const config = doMunicipio.find((item) => (item.ambiente === 'producao') === producao) ?? doMunicipio[0];
   if (!config) {
-    documento.problema('cLocEmi', `o open_notas_br não tem a configuração fiscal do município ${String(dados.municipio)}: ${NA_CONFIGURACAO}`);
+    documento.problema('cLocEmi', `o emissor fiscal não tem a configuração fiscal do município ${String(dados.municipio)}: ${NA_CONFIGURACAO}`);
     return;
   }
-  if (config.aderente_emissor_nacional === false) documento.problema('cLocEmi', 'no open_notas_br este município não está marcado como do Emissor Nacional');
+  if (config.aderente_emissor_nacional === false) documento.problema('cLocEmi', 'no emissor fiscal este município não está marcado como do Emissor Nacional');
   if (digitos(config.codigo_tributacao_nacional) !== digitos(dados.servico)) {
-    documento.problema('serv.cServ.cTribNac', `a nota é do serviço ${String(dados.servico)} e o open_notas_br está configurado com ${String(config.codigo_tributacao_nacional ?? 'nenhum')}: ${NA_CONFIGURACAO}`);
+    documento.problema('serv.cServ.cTribNac', `a nota é do serviço ${String(dados.servico)} e o emissor fiscal está configurado com ${String(config.codigo_tributacao_nacional ?? 'nenhum')}: ${NA_CONFIGURACAO}`);
   }
   const regime = config.optante_mei === true ? '2' : config.simples_nacional === true ? '3' : '1';
-  if (dados.simples !== undefined && dados.simples !== regime) documento.problema('emitente.regTrib.opSimpNac', `o regime da nota (${dados.simples}) difere do configurado no open_notas_br (${regime}): ${NA_CONFIGURACAO}`);
+  if (dados.simples !== undefined && dados.simples !== regime) documento.problema('emitente.regTrib.opSimpNac', `o regime da nota (${dados.simples}) difere do configurado no emissor fiscal (${regime}): ${NA_CONFIGURACAO}`);
   const aliquota = fracaoEmPpm(config.aliquota_iss);
   if (dados.aliquota !== undefined && aliquota !== dados.aliquota) {
-    documento.problema('valores.trib.tribMun.pAliq_ppm', `o ISS do DZ23 é de ${dados.aliquota / 10_000}% e o do open_notas_br é ${aliquota === null ? 'não informado' : `${aliquota / 10_000}%`}: ${NA_CONFIGURACAO}`);
+    documento.problema('valores.trib.tribMun.pAliq_ppm', `o ISS do DZ23 é de ${dados.aliquota / 10_000}% e o do emissor fiscal é ${aliquota === null ? 'não informado' : `${aliquota / 10_000}%`}: ${NA_CONFIGURACAO}`);
   }
-  if (dados.inscricao && digitos(config.inscricao_municipal) !== digitos(dados.inscricao)) conferencia.aviso('emitente.IM', 'a inscrição municipal sai da configuração do open_notas_br, que está diferente (ou vazia)');
+  if (dados.inscricao && digitos(config.inscricao_municipal) !== digitos(dados.inscricao)) conferencia.aviso('emitente.IM', 'a inscrição municipal sai da configuração do emissor fiscal, que está diferente (ou vazia)');
 }
 
 export function nfseNacionalParaContrato(emit: Leitor, documento: Leitor, dhEmi: string, configs: readonly ConfigFiscalDoEmissor[], conferencia: Conferencia, producao: boolean): Json {
   const regime = emit.grupo('regTrib');
   const simples = regime?.texto('opSimpNac');
-  regime?.fixo('regEspTrib', '0', 'o regime especial do ISS não cabe no pedido e o open_notas_br não o publica na configuração');
-  regime?.fixo('regApTribSN', '1', 'a apuração do Simples fora do DAS não cabe no pedido do open_notas_br');
+  regime?.fixo('regEspTrib', '0', 'o regime especial do ISS não cabe no pedido e o emissor fiscal não o publica na configuração');
+  regime?.fixo('regApTribSN', '1', 'a apuração do Simples fora do DAS não cabe no pedido do emissor fiscal');
   const inscricao = emit.texto('IM');
   emit.derivado('CNPJ', 'xNome', 'end', 'IE', 'CRT', 'enderEmit');
 
@@ -87,7 +90,7 @@ export function nfseNacionalParaContrato(emit: Leitor, documento: Leitor, dhEmi:
   const aliquota = municipal?.inteiro('pAliq_ppm');
   if (trib?.cru('tribFed') !== undefined) trib.problema('tribFed', 'o emissor não tem campo para PIS, COFINS nem retenções federais na NFS-e');
   trib?.derivado('totTrib');
-  if (documento.cru('IBSCBS') !== undefined) documento.problema('IBSCBS', 'o IBS/CBS da NFS-e sai da configuração do emissor, que não o publica: o DZ23 não consegue garantir a classificação da prévia');
+  if (documento.cru('IBSCBS') !== undefined) documento.problema('IBSCBS', NFSE_SEM_CLASSIFICACAO);
 
   conferirConfiguracao(documento, { municipio, servico: codigo, aliquota, simples, inscricao }, configs, conferencia, producao);
   return semVazio({

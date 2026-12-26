@@ -28,8 +28,8 @@ import { confirmIssue, noteField, openNote, previewDialog, receiveSaleInstallmen
  * F4-J2 passo 5 — Reforma Tributária (E2E-19, parte F4), com o catálogo oficial carregado pelos scripts do projeto:
  *   1. nota com fato gerador em 2026: a prévia e o detalhe mostram CBS 0,9 % e IBS estadual 0,1 % do ano-teste, só em
  *      destaque, com a FONTE (LC 214/2025, art. 346 e 343) — cenário 3 da C5: base R$ 783,50, CBS R$ 7,05, IBS-UF R$ 0,78;
- *   2. simulação com fato gerador em 2027: a K1 marcou a resolução do Senado da CBS de 2027 como NÃO PUBLICADA → a tela
- *      mostra "Aguardando ato oficial" e nenhum valor (nenhuma alíquota inventada);
+ *   2. simulação com fato gerador em 2027: CBS de 10,4 % com a fonte (Resolução do Senado 61/2026); com fato gerador em 2028, cuja
+ *      resolução ainda não saiu, a tela mostra "Aguardando ato oficial" e nenhum valor (nenhuma alíquota inventada);
  *   3. nota emitida às 23h30 de 31/12/2026 no fuso do estabelecimento (America/Sao_Paulo = 02h30 de 01/01/2027 em UTC):
  *      a emissão automática roda no worker com o relógio FIXO nesse instante; a nota sai autorizada com a regra de 2026
  *      (CBS 0,9 %), não a de 2027 (que recusaria). A data do fato da NF-e da venda é a data da VENDA (hoje), não a do
@@ -42,10 +42,10 @@ async function saleId(page: Page, company: F4Company, number: string): Promise<s
   return rows[0]!.id;
 }
 
-test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30 de 31/12", () => {
+test.describe("F4-J2 Reforma: 2026 com fonte, 2027 com a resolução do Senado, 2028 aguardando ato oficial, 23h30 de 31/12", () => {
   test.skip(!F4_ENABLED, F4_SKIP_REASON);
 
-  test("CBS/IBS do ano-teste com a fonte, simulação de 2027 sem ato oficial e a virada do ano no fuso do estabelecimento", async ({ page, context, isMobile }, testInfo) => {
+  test("CBS/IBS do ano-teste com a fonte, simulação de 2027 com fonte, de 2028 sem ato oficial e a virada do ano no fuso do estabelecimento", async ({ page, context, isMobile }, testInfo) => {
     const company = companyFor("reforma", testInfo);
     const blocked = await blockExternalNetwork(context);
     const screenErrors = await watchScreenErrors(page);
@@ -87,7 +87,7 @@ test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30
     });
 
     let simulation = "";
-    await test.step("simulação com fato gerador em 2027: aguardando ato oficial", async () => {
+    await test.step("simulação: 2027 com a CBS da resolução do Senado; 2028 aguardando ato oficial", async () => {
       await openRoute(page, "/dashboard/fiscal");
       await page.getByRole("tab", { name: "Reforma Tributária" }).click();
       const form = page.getByRole("form", { name: "Simulador por item" });
@@ -105,10 +105,16 @@ test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30
       await form.getByRole("button", { name: "Simular" }).click();
       const outcome = page.getByRole("region", { name: "Resultado da simulação" }).or(page.getByRole("alert").filter({ hasText: "Não foi possível simular" }));
       await expect(outcome).toBeVisible({ timeout: 30_000 });
-      await expect(outcome).toContainText("Aguardando ato oficial");
-      await expect(outcome).not.toContainText(/10,5 ?%|10,4 ?%|11,3 ?%/u);
+      await expect(outcome).toContainText(/10,4 ?%/u);
+      await expect(outcome).toContainText("Resolução do Senado Federal nº 61");
+      await expect(outcome).not.toContainText("Aguardando ato oficial");
       simulation = (await outcome.innerText()).replace(/\s+/gu, " ").slice(0, 400);
       summary.simulacao2027 = simulation;
+      // A CBS de cada ano depende da sua resolução: a de 2028 ainda não saiu, e nenhuma alíquota é suposta.
+      await form.getByLabel("Data do fato gerador").fill("2028-03-10");
+      await form.getByRole("button", { name: "Simular" }).click();
+      await expect(outcome).toContainText("Aguardando ato oficial", { timeout: 30_000 });
+      await expect(outcome).not.toContainText(/10,5 ?%|10,4 ?%/u);
     });
 
     await test.step("nota emitida às 23h30 de 31/12/2026 (fuso do estabelecimento) usa a regra de 2026", async () => {

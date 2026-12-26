@@ -132,7 +132,7 @@ export class OpenNotasReceivedClient implements ReceivedDistributionClient {
       if (response.status === 429 && json?.codigo === 'DISTRIBUICAO_EM_ESPERA') return instantOf(json.proxima_consulta_em);
       this.throwForStatus(response.status, 'busca das notas recebidas');
       if (!json || typeof json.deve_continuar !== 'boolean') {
-        throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br respondeu à busca das notas recebidas fora do contrato.' });
+        throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor fiscal respondeu à busca das notas recebidas fora do contrato.' });
       }
       if (!json.deve_continuar) return instantOf(json.proxima_consulta_em);
     }
@@ -162,9 +162,9 @@ export class OpenNotasReceivedClient implements ReceivedDistributionClient {
     const response = await this.request(ctx, `/v2/recebidos?${query.toString()}`, 'application/json', MAX_JSON_BYTES);
     this.throwForStatus(response.status, 'leitura das notas recebidas');
     const json = this.jsonOf(response.bytes);
-    if (!json) throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu a lista de recebidos ilegível. Nada foi gravado.' });
+    if (!json) throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor fiscal devolveu a lista de recebidos ilegível. Nada foi gravado.' });
     if (!Array.isArray(json.itens)) {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu a lista de recebidos fora do contrato. Nada foi gravado.' });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor fiscal devolveu a lista de recebidos fora do contrato. Nada foi gravado.' });
     }
     const items = json.itens.filter(isRecord).map(receivedItemFromV2).filter((item): item is ReceivedDistributionItem => item !== null)
       .map((item) => ({ ...item, recipientCnpj: item.recipientCnpj ?? digits(ctx.emitterCnpj) }));
@@ -198,10 +198,10 @@ export class OpenNotasReceivedClient implements ReceivedDistributionClient {
     if (status >= 200 && status < 300) return;
     if (status === 401 || status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
     if (status === 429 || status === 503) {
-      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O open_notas_br está ocupado (${what}). Nada foi gravado; o DZ23 tenta de novo depois.` });
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O emissor fiscal está ocupado (${what}). Nada foi gravado; o DZ23 tenta de novo depois.` });
     }
-    if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O open_notas_br respondeu com erro (${what}). Nada foi gravado.` });
-    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br recusou o pedido de ${what}. Nada foi gravado.` });
+    if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O emissor fiscal respondeu com erro (${what}). Nada foi gravado.` });
+    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O emissor fiscal recusou o pedido de ${what}. Nada foi gravado.` });
   }
 
   private async request(ctx: ProviderContext, path: string, accept: string, maxBytes: number, body?: string): Promise<{ status: number; bytes: Buffer; headers: Headers }> {

@@ -12,9 +12,12 @@ import { createSalePricePort, postgresFiscalOriginSources, postgresOriginDraftDe
 import { PostgresPriceCompositionRepository } from '../api/src/fiscal/price-composition/index.js';
 import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
+import { postgresBuyersToIdentify } from '../api/src/fiscal/alerts/buyers-to-identify.js';
+import { WorkspaceTaskNotices } from '../api/src/recurring-contracts/adjustment.service.js';
 import { postgresRecurringBillingJob } from '../api/src/recurring-contracts/billing.job.js';
 import { salesServiceChargePort } from '../api/src/recurring-contracts/contract-charges.js';
 import { ContractsService, postgresContractLookups, postgresContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
+import { chooseWaitedDueDate } from '../api/src/recurring-contracts/waiting-charge.js';
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { createServiceOrderBillingService, salesServiceBillingPort } from '../api/src/service-orders/billing/index.js';
@@ -68,8 +71,8 @@ describeWithDatabase('R27-B6: contrato e ordem de serviço com o valor da nota n
       await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'operator', 'active')", [randomUUID(), tenantId, A.companyId, member]);
     }
     party = randomUUID();
-    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, owner_id, created_by, updated_by)
-      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'dono-1', 'dono-1', 'dono-1')`, [party, tenantId, A.companyId]);
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, buyer_type, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'particular', 'dono-1', 'dono-1', 'dono-1')`, [party, tenantId, A.companyId]);
     await admin.query(`INSERT INTO public.party_addresses (tenant_id, company_id, party_id, kind, street, number, district, city, city_ibge, state, postal_code, created_by, updated_by)
       VALUES ($1, $2, $3, 'principal', 'Rua SINTETICA', '10', 'Centro', 'São Paulo', '3550308', 'SP', '01001000', 'dono-1', 'dono-1')`, [tenantId, A.companyId, party]);
     servico = (await database.withTenantScope(A, (tx) => new DrizzleCatalogRepository(database).create(tx, A, { type: 'servico', format: 'simples', name: 'Suporte SINTETICO', sku: 'SUP-R27',
@@ -86,7 +89,7 @@ describeWithDatabase('R27-B6: contrato e ordem de serviço com o valor da nota n
     const regra = operationFor({ id: NFSE, name: 'Serviço SINTETICO', documentType: 'nfse', cfopInternal: null, cfopInterstate: null, cfopExport: null, icms: { cst: null }, pisCofins: { cst: '01' },
       iss: { lc116: '0107', ratePpm: 50_000, retained: false }, ibsCbs: { cstIbsCbs: '000', cclasstrib: '000001' } });
     context.state.operations.set(NFSE, regra);
-    const preview = new FiscalPreviewService({ context, resolver: resolverOf(rules, '2027-01-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock });
+    const preview = new FiscalPreviewService({ context, resolver: resolverOf(rules, '2027-12-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock });
     receivables = createLedgerReceivablesAdapter(database, { now: () => clock.now() });
     sales = new SalesService<DatabaseTransaction>({
       store: postgresSalesStore(database), lookups: postgresSalesLookups(database), receivables, commissions: new RecordingCommissionsPort<DatabaseTransaction>(), inventory: new NoopInventoryPort(),
@@ -111,7 +114,7 @@ describeWithDatabase('R27-B6: contrato e ordem de serviço com o valor da nota n
       await admin.query('DELETE FROM public.fiscal_price_compositions WHERE tenant_id = $1', [tenantId]);
       for (const table of COMPOSITIONS) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
       await admin.query('COMMIT');
-      for (const table of ['recurring_billing_runs', 'sales_contract_billings', 'sales_contract_adjustments', 'sales_contract_items', 'sales_contracts']) {
+      for (const table of ['recurring_billing_runs', 'sales_contract_billings', 'sales_contract_adjustments', 'sales_contract_items', 'sales_contracts', 'workspace_records']) {
         await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
       }
       await cleanupEstoqueTenant(admin, tenantId, [A.companyId, B.companyId]).catch(() => undefined);
@@ -147,6 +150,83 @@ describeWithDatabase('R27-B6: contrato e ordem de serviço com o valor da nota n
       { competencia: '2026-12', cobranca: 150_000, venda: 150_000, por_fora: 0, parcelas: 150_000, composicao: null, titulo: 150_000 },
       { competencia: '2027-01', cobranca: 164_962, venda: 164_962, por_fora: 14_962, parcelas: 164_962, composicao: 164_962, titulo: 164_962 },
     ]);
+    await admin.query("UPDATE public.sales_contracts SET status = 'suspenso' WHERE id = $1", [novo.id]);
+  });
+
+  it('cliente que ninguém identificou: dezembro cobra, janeiro e fevereiro ficam à vista numa tarefa só; respondido, saem os dois, cada um na sua competência, uma vez', async () => {
+    const responder = (tipo: string | null) => admin.query('UPDATE public.parties SET buyer_type = $2 WHERE id = $1', [party, tipo]);
+    const passar = async (dia: string) => {
+      hoje = dia;
+      const job = postgresRecurringBillingJob({ database, sales, audit: async () => undefined, indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }), companies: { list: async () => [A] }, lease });
+      return (await job.run({ now: clock.now() })).companies[0]!;
+    };
+    hoje = '2026-12-01';
+    const novo = await contracts.create(contexto(), { idempotencyKey: `chave-${randomUUID()}`, partyId: party, items: [{ itemId: servico, description: 'Suporte mensal SINTETICO', quantity: '1', unitPriceCents: 90_000 }],
+      billing: { frequency: 'mensal', dayOfMonth: 5, startDate: '2026-12-05', end: { mode: 'sem_fim' }, paymentMethod: 'boleto', generateDaysBefore: 0 } });
+    await contracts.activate(contexto(), novo.id);
+    const tarefas = async () => (await admin.query("SELECT data::text AS dados FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'tasks' AND data::text LIKE '%' || $2 || '%'", [tenantId, novo.id])).rows as Array<{ dados: string }>;
+    await responder(null);
+    try {
+      expect((await passar('2026-12-05')).errors).toEqual([]);
+      for (const dia of ['2027-01-05', '2027-01-05', '2027-02-05']) {
+        expect((await passar(dia)).errors).toEqual([expect.objectContaining({ contractId: novo.id, competence: '2027-01', code: 'PUBLIC_BUYER_UNCONFIRMED' })]);
+      }
+      expect((await cobrancas(novo.id)).map((row) => row.competencia)).toEqual(['2026-12']);
+      expect(await tarefas()).toEqual([{ dados: expect.stringMatching(/tipo de comprador/u) }]);
+    } finally {
+      await responder('particular');
+    }
+    expect((await passar('2027-02-06')).errors).toEqual([]);
+    expect((await passar('2027-02-06')).errors).toEqual([]);
+    expect((await cobrancas(novo.id)).map((row) => [row.competencia, row.cobranca, row.venda, row.composicao, row.titulo])).toEqual([
+      ['2026-12', 90_000, 90_000, null, 90_000], ['2027-01', 90_000, 90_000, 90_000, 90_000], ['2027-02', 90_000, 90_000, 90_000, 90_000],
+    ]);
+    await admin.query("UPDATE public.sales_contracts SET status = 'suspenso' WHERE id = $1", [novo.id]);
+  });
+
+  it.each([
+    ['1 dia depois do vencimento', '2027-01-21', null, [['2027-01', '2027-01-26']]],
+    ['40 dias depois, com janeiro e fevereiro esperando', '2027-03-01', null, [['2027-01', '2027-03-06'], ['2027-02', '2027-03-06']]],
+    ['40 dias depois, com o vencimento escolhido antes da resposta', '2027-03-01', '2027-03-20', [['2027-01', '2027-03-20'], ['2027-02', '2027-03-20']]],
+  ] as const)('R-R27-B6-06, resposta %s: a cobrança, a parcela e o título não nascem vencidos, e a competência é a original', async (_caso, dia, escolhido, esperado) => {
+    const responder = (tipo: string | null) => admin.query('UPDATE public.parties SET buyer_type = $2 WHERE id = $1', [party, tipo]);
+    const job = postgresRecurringBillingJob({ database, sales, audit: async () => undefined, indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }), companies: { list: async () => [A] }, lease });
+    const passar = async (data: string) => { hoje = data; return (await job.run({ now: clock.now() })).companies[0]!; };
+    const naoUsado = { headOffice: async () => null, profileAt: async () => { throw new Error('não usado'); } };
+    const parada = async (scope: EstoqueScope) => (await postgresBuyersToIdentify(database, naoUsado, clock).open(scope)).flatMap((item) => item.waiting ?? []);
+    hoje = '2026-12-20';
+    const novo = await contracts.create(contexto(), { idempotencyKey: `chave-${randomUUID()}`, partyId: party, items: [{ itemId: servico, description: 'Suporte mensal SINTETICO', quantity: '1', unitPriceCents: 90_000 }],
+      billing: { frequency: 'mensal', dayOfMonth: 20, startDate: '2027-01-20', end: { mode: 'sem_fim' }, paymentMethod: 'boleto', generateDaysBefore: 5 } });
+    await contracts.activate(contexto(), novo.id);
+    const tarefa = async () => (await admin.query("SELECT data->>'description' AS texto, updated_by AS por FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'tasks' AND data->>'contractId' = $2", [tenantId, novo.id])).rows as Array<{ texto: string; por: string }>;
+    await responder(null);
+    try {
+      expect((await passar('2027-01-15')).errors).toEqual([expect.objectContaining({ contractId: novo.id, code: 'PUBLIC_BUYER_UNCONFIRMED' })]);
+      expect((await tarefa())[0]!.texto).toContain('Respondendo hoje (15/01/2027), a cobrança sairá com vencimento em 20/01/2027');
+      await passar(dia);
+      expect(await parada(A)).toEqual([{ contractId: novo.id, contractNumber: novo.number, competence: '2027-01', dueDate: '2027-01-20', termDays: 5, chosen: null }]);
+      expect(await parada(B)).toEqual([]);
+      if (escolhido) {
+        const escolher = (scope: EstoqueScope) => chooseWaitedDueDate({ store: postgresContractsStore(database), notices: new WorkspaceTaskNotices(), now: () => clock.now() }, { ...contexto(), scope }, novo.id, { competence: '2027-01', dueDate: escolhido });
+        await expect(escolher(B)).rejects.toMatchObject({ code: 'CONTRACT_NOT_FOUND' });
+        expect(await escolher(A)).toMatchObject({ dueDate: escolhido });
+        expect((await parada(A))[0]!.chosen).toBe(escolhido);
+        expect(await tarefa()).toEqual([{ texto: expect.stringContaining('a data escolhida'), por: 'dono-1' }]);
+      }
+    } finally {
+      await responder('particular');
+    }
+    expect((await passar(dia)).errors).toEqual([]);
+    expect((await passar(dia)).errors).toEqual([]);
+    const { rows } = await admin.query(`SELECT b.competence AS mes, b.due_date::text AS cobranca, i.due_date::text AS parcela, t.due_date::text AS titulo, f.competence_date::text AS competencia
+        FROM public.sales_contract_billings b JOIN public.sales_document_installments i ON i.document_id = b.sales_document_id
+        JOIN public.fin_documents f ON f.tenant_id = b.tenant_id AND f.idempotency_key = 'venda:' || b.sales_document_id::text JOIN public.fin_installments t ON t.document_id = f.id
+       WHERE b.contract_id = $1 ORDER BY b.competence`, [novo.id]);
+    expect(rows.map((row: Record<string, string>) => [row.mes, row.cobranca, row.parcela, row.titulo])).toEqual(esperado.map(([mes, data]) => [mes, data, data, data]));
+    expect(await parada(A)).toEqual([]);
+    expect((await tarefa())[0]!.texto).toContain(`Resolvido: a cobrança saiu em ${dia.split('-').reverse().join('/')}, com vencimento em ${esperado[0][1].split('-').reverse().join('/')}.`);
+    expect((await contracts.get(A, novo.id))!.nextBillingDate).toBe(esperado.length === 1 ? '2027-02-20' : '2027-03-20');
+    await admin.query("UPDATE public.sales_contracts SET status = 'suspenso' WHERE id = $1", [novo.id]);
   });
 
   it('contrato com imposto no preço cobra os mesmos 1.500,00 em janeiro, e outra empresa não vê nem o contrato nem a conta', async () => {

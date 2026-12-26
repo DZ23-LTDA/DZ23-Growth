@@ -262,7 +262,7 @@ export function openFocusEnvelope(doc: ProviderDocument, model: DocumentKind): F
       if (left.length > 0) {
         throw new FocusPayloadError(
           'FOCUS_PAYLOAD_UNMAPPED',
-          `O documento tem campo sem correspondente na Focus NFe (${left.slice(0, 5).join(', ')}${left.length > 5 ? `, e mais ${left.length - 5}` : ''}); nada foi enviado. Emita este documento pelo open_notas_br.`,
+          `O documento tem campo sem correspondente na Focus NFe (${left.slice(0, 5).join(', ')}${left.length > 5 ? `, e mais ${left.length - 5}` : ''}); nada foi enviado. Emita este documento pelo emissor fiscal.`,
           left[0],
         );
       }

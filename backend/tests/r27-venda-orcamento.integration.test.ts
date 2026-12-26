@@ -66,8 +66,8 @@ describeWithDatabase('R27-B6: orçamento, pedido e venda com imposto por fora no
     [A, B] = created.scopes as [EstoqueScope, EstoqueScope];
     await database.withTenantScope(A, (tx) => provisionFinanceDefaults(tx, A));
     party = randomUUID();
-    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, owner_id, created_by, updated_by)
-      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'dono', 'dono', 'dono')`, [party, tenantId, A.companyId]);
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, buyer_type, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'particular', 'dono', 'dono', 'dono')`, [party, tenantId, A.companyId]);
     await admin.query(`INSERT INTO public.party_addresses (tenant_id, company_id, party_id, kind, street, number, district, city, city_ibge, state, postal_code, created_by, updated_by)
       VALUES ($1, $2, $3, 'principal', 'Rua SINTETICA', '10', 'Centro', 'São Paulo', '3550308', 'SP', '01001000', 'dono', 'dono')`, [tenantId, A.companyId, party]);
     mesa = (await database.withTenantScope(A, (tx) => new DrizzleCatalogRepository(database).create(tx, A, { type: 'produto', format: 'simples', name: 'Mesa SINTETICO', sku: 'MESA-R27',
@@ -157,6 +157,27 @@ describeWithDatabase('R27-B6: orçamento, pedido e venda com imposto por fora no
     const venda = await sales.create(contexto(), corpo('venda'));
     hoje = '2027-01-04';
     expect(await gravada(venda.id)).toEqual({ total: '1000.00', por_fora: 0, modo: 'sem', parcelas: '1000.00', composicao: null, linhas: 0 });
+  });
+
+  it('orçamento de 2026 de cliente sem resposta: a conversão de 2027 pergunta e não muda nada; respondido, vira venda com o que já estava preenchido', async () => {
+    const responder = (tipo: string | null) => admin.query('UPDATE public.parties SET buyer_type = $2 WHERE id = $1', [party, tipo]);
+    await responder(null);
+    try {
+      hoje = '2026-12-31';
+      const orcamento = await sales.create(contexto(), corpo('orcamento', { notes: 'Entregar pela manhã' }));
+      hoje = '2027-01-04';
+      const converter = () => sales.convert(contexto(), orcamento.id, { to: 'venda', idempotencyKey: 'converte-virada-SINTETICO', expectedTotalCents: 108_610 });
+      await expect(converter()).rejects.toMatchObject({ code: 'PUBLIC_BUYER_UNCONFIRMED' });
+      expect(await sales.get(A, orcamento.id)).toEqual(orcamento);
+      await responder('particular');
+      const venda = await converter();
+      expect(venda).toMatchObject({ kind: 'venda', notes: 'Entregar pela manhã', totals: { itemsCents: 100_000, taxesOnTopCents: 8_610, totalCents: 108_610 } });
+      expect((await converter()).id).toBe(venda.id);
+      expect(await gravada(venda.id)).toMatchObject({ total: '1086.10', parcelas: '1086.10', composicao: 108_610 });
+    } finally {
+      hoje = '2027-01-04';
+      await responder('particular');
+    }
   });
 
   const rateio = async (documentKey: string) => Object.fromEntries((await admin.query<{ chave: string; centavos: number }>(`SELECT c.system_key AS chave, a.amount_cents::int AS centavos

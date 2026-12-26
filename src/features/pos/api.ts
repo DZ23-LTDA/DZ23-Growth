@@ -263,7 +263,8 @@ export type OfflineConflict =
   | { kind: "estoque"; productIds: string[] }
   | { kind: "catalogo_ausente"; productIds: string[] }
   | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string }
-  | { kind: "cliente_removido" };
+  | { kind: "cliente_removido" }
+  | { kind: "comprador_publico"; code: string; message: string; nextStep: string };
 
 export interface OfflineSaleView {
   id: string;

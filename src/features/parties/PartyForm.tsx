@@ -16,7 +16,7 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 import { useCepLookup } from "@/services/hooks/useCepLookup";
 import type { CnpjLookupResult } from "@/types/publicApis";
-import { BUYER_TYPES, BUYER_TYPE_LABELS, buyerTypeFromLegalNature, needsBuyerType, type BuyerType } from "../../../backend/shared/src/public-buyer";
+import { BUYER_TYPES, BUYER_TYPE_LABELS, buyerTypeFromLegalNature, looksLikePublicBuyer, needsBuyerType, type BuyerType } from "../../../backend/shared/src/public-buyer";
 import { FOREIGN_TAX_ID_ABSENCE_REASONS, type ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
 import { UFS } from "../../../backend/shared/src/state-registration";
 import { FiscalCodeField } from "../catalog/FiscalCodeField";
@@ -649,7 +649,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
             </fieldset>
 
             <TextField id={ids.name} label="Nome" value={values.name} onChange={(value) => update("name", value)} error={errors.name}
-              hint={askBuyerType ? "Parece um órgão público: responda o tipo de comprador na parte Fiscal." : values.kind === "pj" ? "Razão social, como no CNPJ." : undefined} autoComplete="off" />
+              hint={askBuyerType && looksLikePublicBuyer(values.name) ? "Parece um órgão público: responda o tipo de comprador na parte Fiscal." : values.kind === "pj" ? "Razão social, como no CNPJ." : undefined} autoComplete="off" />
             {values.kind !== "pf" ? (
               <TextField id={ids.tradeName} label="Nome fantasia" value={values.tradeName} onChange={(value) => update("tradeName", value)} />
             ) : null}
@@ -815,9 +815,9 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
               onChange={(value) => update("municipalRegistration", value)} />
             {values.kind === "pj" ? (
               <SelectField id={ids.buyerType} label="Tipo de comprador" value={values.buyerType} onChange={(value) => update("buyerType", value as "" | BuyerType)} error={errors.buyerType}
-                hint={askBuyerType
+                hint={askBuyerType && looksLikePublicBuyer(values.name)
                   ? "É um órgão público? De 2027 em diante o imposto da venda depende desta resposta. Escolha o tipo para poder vender."
-                  : "De 2027 em diante, a venda para órgão público tem imposto diferente. A busca pelo CNPJ preenche quando dá."}>
+                  : "De 2027 em diante, a venda para órgão público tem imposto diferente, e a venda para empresa sem esta resposta para e pergunta. A busca pelo CNPJ preenche quando dá."}>
                 <option value="">Não respondido</option>
                 {BUYER_TYPES.map((item) => <option key={item} value={item}>{BUYER_TYPE_LABELS[item]}</option>)}
               </SelectField>

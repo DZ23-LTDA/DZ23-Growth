@@ -4,7 +4,7 @@ import { businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, formatBRL } from '../../../shared/src/money.js';
 import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { isPublicBuyerCode } from '../../../shared/src/public-buyer.js';
-import { RecurrenceError, adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
+import { RecurrenceError, adjustmentDue, billingDates, competenceOf, daysInMonth } from '../../../shared/src/recurrence.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
@@ -76,6 +76,8 @@ export type ContractApiErrorCode =
   | 'CONTRACT_ITEMS_REQUIRED'
   | 'CONTRACT_DAY_REQUIRED'
   | 'CONTRACT_AMOUNT_INVALID'
+  | 'CONTRACT_DUE_DATE_INVALID'
+  | 'CONTRACT_CHARGE_NOT_WAITING'
   | 'CONTRACT_END_INVALID'
   | 'CONTRACT_END_BEFORE_START'
   | 'CONTRACT_END_BEFORE_BILLED'
@@ -644,7 +646,8 @@ export class ContractsService<Tx = unknown> {
       competenceOf(date); // data inexistente → 422
       if (date < seen.billing.startDate) throw apiError(422, 'CONTRACT_END_BEFORE_START');
       const billings = await this.store.repository.listBillings(scope, seen.id);
-      const lastBilled = billings.filter((billing) => billing.status === 'gerada' && billing.dueDate > date).map((billing) => billing.dueDate).sort().pop();
+      // R-R27-B6-06: a cobrança que esperou vence depois do mês dela; aqui vale o dia do contrato na competência.
+      const lastBilled = billings.filter((billing) => billing.status === 'gerada').map((billing) => cycleDateOf(seen, billing)).filter((day) => day > date).sort().pop();
       if (lastBilled) throw apiError(422, 'CONTRACT_END_BEFORE_BILLED', { lastDueDate: lastBilled });
 
       const endNow: ContractPatch = { status: 'encerrado', endedOn: date, nextBillingDate: null };
@@ -666,7 +669,7 @@ export class ContractsService<Tx = unknown> {
   /**
    * R27: a pessoa confere o total por cobrança antes de gravar quando ele é diferente do combinado (imposto por fora ou ajuste de centavo) ou ao
    * trocar o modo do preço. O total é o da próxima competência em que os impostos novos valem; se o contrato acaba antes, o da próxima.
-   * `previous` nulo = ativação. Com o imposto dentro do preço, o que falta para calcular não segura o contrato: a cobrança avisa na hora dela.
+   * `previous` nulo = ativação: aí a nota que não vai sair também para, mesmo com o total igual. Com o imposto dentro do preço, o que falta para calcular não segura o contrato: a cobrança avisa na hora dela.
    */
   private async confirmCharge(scope: ContractsScope, previous: RecurringContract | null, contract: RecurringContract, expected: number | undefined, modeChanged: boolean): Promise<void> {
     const included = contract.priceTaxMode !== 'sem' && !modeChanged;
@@ -674,19 +677,20 @@ export class ContractsService<Tx = unknown> {
     if (!this.charges) throw apiError(422, 'CONTRACT_TAX_UNKNOWN');
     const cycle = chargedCycleOf(contract);
     if (!cycle) return;
-    const charge = await (included ? this.chargeOrNull(scope, contract, cycle) : this.charges.charge(scope, contract, cycle));
+    const charge = await (included ? this.chargeOrNull(scope, contract, cycle, previous === null) : this.charges.charge(scope, contract, cycle));
     if (charge === null || expected === charge.totalCents) return;
     const known = previous && modeChanged && previous.priceTaxMode === 'sem' ? null : charge.agreedCents;
-    if (expected === undefined && charge.totalCents === known) return;
+    if (expected === undefined && charge.totalCents === known && (previous || !charge.fiscalBlock)) return;
     throw totalChanged(charge, contract.priceTaxMode === 'sem');
   }
 
-  private async chargeOrNull(scope: ContractsScope, contract: RecurringContract, cycle: { competence: string; dueDate: string }): Promise<ContractCharge | null> {
+  /** `activating`: contrato para órgão público não começa a valer, porque nenhuma cobrança dele sairia de 2027 em diante. */
+  private async chargeOrNull(scope: ContractsScope, contract: RecurringContract, cycle: { competence: string; dueDate: string }, activating: boolean): Promise<ContractCharge | null> {
     try {
       return await this.charges!.charge(scope, contract, cycle);
     } catch (error) {
-      const { statusCode } = error as { statusCode?: number };
-      if (typeof statusCode === 'number' && statusCode < 500) return null;
+      const { code, statusCode } = error as { code?: string; statusCode?: number };
+      if (typeof statusCode === 'number' && statusCode < 500 && !(activating && isPublicBuyerCode(code))) return null;
       throw error;
     }
   }
@@ -715,6 +719,13 @@ export class ContractsService<Tx = unknown> {
     } catch (error) {
       throw translateContractError(error);
     }
+  }
+
+  /** A prévia e, quando há imposto por fora, ajuste de centavo ou aviso da nota, quanto a primeira cobrança custa ao cliente. */
+  async previewWithCharge(scope: ContractsScope, contract: RecurringContract, count: number): Promise<{ items: ContractPreviewEntry[]; nextCharge?: ContractNextCharge }> {
+    const items = await this.preview(scope, contract, count);
+    const nextCharge = items[0] ? await this.nextChargeOf(scope, contract, items[0]) : undefined;
+    return { items, ...(nextCharge ? { nextCharge } : {}) };
   }
 
   private async previewOf(scope: ContractsScope, contract: RecurringContract, count: number): Promise<ContractPreviewEntry[]> {
@@ -893,6 +904,12 @@ function contractWith(contract: RecurringContract, patch: ContractPatch): Recurr
 }
 
 /** A primeira competência com os impostos novos ou, se o contrato acaba antes, a próxima. */
+function cycleDateOf(contract: RecurringContract, billing: { competence: string; dueDate: string }): string {
+  if (competenceOf(billing.dueDate) === billing.competence) return billing.dueDate;
+  const [year, month] = billing.competence.split('-').map(Number) as [number, number];
+  return `${billing.competence}-${String(Math.min(contract.billing.dayOfMonth ?? 1, daysInMonth(year, month))).padStart(2, '0')}`;
+}
+
 function chargedCycleOf(contract: RecurringContract): { competence: string; dueDate: string } | null {
   const { dayOfMonth } = contract.billing;
   if (dayOfMonth === undefined || !contract.nextBillingDate) return null;
@@ -904,9 +921,14 @@ function chargedCycleOf(contract: RecurringContract): { competence: string; dueD
 function totalChanged(charge: ContractCharge, taxesOnTop: boolean): ContractApiError {
   const month = charge.competence.split('-').reverse().join('/');
   const sum = totalSumText(charge.agreedCents, charge.totalCents);
+  const blocked = charge.fiscalBlock?.reasons;
+  if (blocked && !taxesOnTop && charge.totalCents === charge.agreedCents) {
+    return new ContractApiError(409, 'CONTRACT_TOTAL_CHANGED', `A nota das cobranças deste contrato não vai sair pelo DZ23 a partir de ${month}. ${blocked.map((reason) => `${reason.message} ${reason.nextStep}`).join(' ')} `
+      + 'As cobranças continuam sendo feitas. Nada foi gravado: se quiser ativar assim mesmo, confirme de novo.', { ...charge });
+  }
 
-  const stopped = taxesOnTop && charge.fiscalBlock
-    ? ` A cobrança deste contrato não é gerada enquanto a nota não puder sair. ${charge.fiscalBlock.reasons.map((reason) => `Motivo: ${reason.message}`).join(' ')}` : '';
+  const stopped = !blocked ? '' : !taxesOnTop ? ` A nota também não vai sair pelo DZ23: ${blocked.map((reason) => reason.message).join(' ')}`
+    : ` A cobrança deste contrato não é gerada enquanto a nota não puder sair. ${blocked.map((reason) => `Motivo: ${reason.message}`).join(' ')}`;
   return new ContractApiError(409, 'CONTRACT_TOTAL_CHANGED',
     `Confira com o cliente quanto ele vai pagar por cobrança em ${month}: ${sum}.${stopped} Nada foi gravado: se estiver certo, confirme de novo.`, { ...charge });
 }

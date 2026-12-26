@@ -151,9 +151,9 @@ export class PosSalesBridge<Tx = unknown> {
     return await this.options.price?.readiness?.({ tenantId: scope.tenantId, companyId: scope.companyId }, 'nfce') ?? null;
   }
 
-  /** R27: dá para vender hoje a este cliente? `null` = dá. */
-  async buyerRefusal(scope: Scope, partyId: string): Promise<PublicBuyerRefusal | null> {
-    return await this.options.price?.buyerRefusal?.({ tenantId: scope.tenantId, companyId: scope.companyId }, partyId) ?? null;
+  /** R27: dá para vender a este cliente? `null` = dá. `at` = quando a venda aconteceu (sem ele, agora). */
+  async buyerRefusal(scope: Scope, partyId: string, at?: Date): Promise<PublicBuyerRefusal | null> {
+    return await this.options.price?.buyerRefusal?.({ tenantId: scope.tenantId, companyId: scope.companyId }, partyId, at) ?? null;
   }
 
   async recordSale(input: { scope: PosScope; sale: PosSale; actorId: string; audit: SalesAuditWriter }): Promise<PosSalesBridgeResult> {

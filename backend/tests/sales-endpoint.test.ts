@@ -170,6 +170,32 @@ describe('R27-B6 (PEND-146): vendas cobradas sem o IPI e o ICMS-ST', () => {
   });
 });
 
+describe('PEND-278: vendas sem a baixa de estoque', () => {
+  const URL_LISTA = '/api/sales/pending-stock-outputs';
+  const URL_COMPLETA = `${URL_LISTA}/${uuid(1)}/complete`;
+
+  it('só quem aprova no estoque vê a lista e completa; sem sessão, 401', async () => {
+    const f = await buildFixture();
+    expect((await call(f.app, null, 'GET', URL_LISTA)).status).toBe(401);
+    for (const actor of ['vendedor', 'atendente']) {
+      expect((await call(f.app, actor, 'GET', URL_LISTA)).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+      expect((await call(f.app, actor, 'POST', URL_COMPLETA, {})).body.error?.code, actor).toBe('ACCESS_ACTION_DENIED');
+    }
+    expect(await call(f.app, 'dono', 'GET', URL_LISTA)).toMatchObject({ status: 200, body: { data: { items: [], next: null } } });
+  });
+
+  it('corpo fora do formato → 400; venda que saiu da lista → 409', async () => {
+    const f = await buildFixture();
+    const items = [{ productId: uuid(2), takeFromStock: true }];
+    const certo = { previewHash: 'a'.repeat(64), items };
+    for (const errado of [{}, { ...certo, previewHash: 'x' }, { previewHash: certo.previewHash }, { ...certo, items: [] }, { ...certo, items: [{ productId: uuid(2) }] }, { ...certo, saleIds: [uuid(1), uuid(2)] }]) {
+      expect(await call(f.app, 'dono', 'POST', URL_COMPLETA, errado), JSON.stringify(errado)).toMatchObject({ status: 400, body: { error: { code: 'VALIDATION_ERROR' } } });
+    }
+    expect(await call(f.app, 'dono', 'GET', `${URL_LISTA}?after=x`)).toMatchObject({ status: 400 });
+    expect(await call(f.app, 'dono', 'POST', URL_COMPLETA, certo)).toMatchObject({ status: 409, body: { error: { code: 'INVENTORY_PREVIEW_STALE' } } });
+  });
+});
+
 describe('F2-C4: acesso decidido pelo perfil antes do corpo', () => {
   it('sem sessão: 401', async () => {
     const f = await buildFixture();

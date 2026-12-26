@@ -76,8 +76,8 @@ describeWithDatabase('R27: preço de serviço sem conta exata, por HTTP e no Pos
       await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'operator', 'active')", [randomUUID(), tenantId, A.companyId, member]);
     }
     party = randomUUID();
-    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, owner_id, created_by, updated_by)
-      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'dono-1', 'dono-1', 'dono-1')`, [party, tenantId, A.companyId]);
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, taxpayer_indicator, buyer_type, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente SINTETICO', 'cnpj', '11444777000161', 'nao_contribuinte', 'particular', 'dono-1', 'dono-1', 'dono-1')`, [party, tenantId, A.companyId]);
     await admin.query(`INSERT INTO public.party_addresses (tenant_id, company_id, party_id, kind, street, number, district, city, city_ibge, state, postal_code, created_by, updated_by)
       VALUES ($1, $2, $3, 'principal', 'Rua SINTETICA', '10', 'Centro', 'São Paulo', '3550308', 'SP', '01001000', 'dono-1', 'dono-1')`, [tenantId, A.companyId, party]);
     servico = (await database.withTenantScope(A, (tx) => new DrizzleCatalogRepository(database).create(tx, A, { type: 'servico', format: 'simples', name: 'Suporte SINTETICO', sku: 'SUP-R27',

@@ -138,6 +138,12 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     await expectNoAxeViolations(container);
   });
 
+  it("R27: venda sem internet para cliente que pode ser órgão público: a pendência diz por que a nota não sai e o que fazer", async () => {
+    server.offlineSales = [makeOfflineSale({ conflicts: [{ kind: "comprador_publico", code: "PUBLIC_BUYER_UNCONFIRMED", message: "O cadastro deste cliente não diz se ele é particular ou órgão público.", nextStep: "Responda no cadastro do cliente." }] })];
+    renderPos(<PendingSyncPanel />);
+    expect(await screen.findByText(/não diz se ele é particular ou órgão público.*a nota dela não sai assim.*Responda no cadastro do cliente/u)).toBeInTheDocument();
+  });
+
   it("Enviar agora roda a sincronização", async () => {
     const user = userEvent.setup();
     renderPos(<PendingSyncPanel />);

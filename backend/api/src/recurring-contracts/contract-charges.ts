@@ -18,6 +18,8 @@ import { contractAmountCents } from './contracts.service.js';
 import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { AuditSink } from '../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { BuyerNaturePort } from '../fiscal/origins/buyer-nature.js';
+import type { SaleEmitterPort } from '../fiscal/origins/sale-emitter.js';
 import type { SaleFiscalBlock } from '../sales/sale-price.port.js';
 import type { InventoryPort } from '../sales/sales.ports.js';
 import type { SalesRepository } from '../sales/sales.types.js';
@@ -56,7 +58,7 @@ export function salesServiceChargePort<Tx>(sales: SalesService<Tx>, settings: Pi
 }
 
 /** As vendas do contrato no Postgres: título no razão, comissão, cadastros do financeiro e a conta única do preço. */
-export function postgresContractSales(database: DatabaseService, audit: AuditSink | undefined,
+export function postgresContractSales(database: DatabaseService, audit: AuditSink | undefined, emitter: SaleEmitterPort, nature: BuyerNaturePort,
   inventory: InventoryPort<DatabaseTransaction> = new NoopInventoryPort<DatabaseTransaction>()): SalesService<DatabaseTransaction> {
   const clock = { now: () => new Date() };
   const receivables = createLedgerReceivablesAdapter(database, audit ? { audit } : {});
@@ -66,6 +68,6 @@ export function postgresContractSales(database: DatabaseService, audit: AuditSin
     receivables,
     commissions: new CommissionsService(drizzleCommissionStore(database), { receivables }),
     inventory,
-    price: postgresSalePricePort(database, defaultFiscalPreviewService({ database }, clock), postgresFiscalPreviewContext({ database }, clock), clock),
+    price: postgresSalePricePort(database, defaultFiscalPreviewService({ database }, clock), postgresFiscalPreviewContext({ database }, clock), clock, emitter, nature),
   });
 }

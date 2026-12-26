@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
-import { countersOf, fiscalRoutes, makeDoc, makeYearEnd, makeYearEndSale, newFake, renderFiscal, ESTAB_MATRIZ, ESTAB_FILIAL, type FakeFiscal } from "@/features/fiscal/test-utils";
+import { countersOf, fiscalRoutes, makeBuyers, makeDoc, makeYearEnd, makeYearEndSale, newFake, renderFiscal, ESTAB_MATRIZ, ESTAB_FILIAL, type FakeFiscal } from "@/features/fiscal/test-utils";
 import { expectNoAxeViolations } from "@/test/axe";
 import type { FakeAccessOptions } from "@/test/access";
 import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
@@ -253,6 +253,21 @@ describe("sino — avisos fiscais (F4-I7)", () => {
     expect(item).toHaveAttribute("href", "/dashboard/fiscal?pendencia=vendas-sem-nota");
     expect(fake.calls.filter((call) => call.path === "/api/fiscal/v2/alerts/year-end-pending").map((call) => call.query)).toEqual([{ situation: "pendentes", limit: 1, offset: 0 }]);
     expect(fake.calls.filter((call) => call.path === "/api/fiscal/v2/alerts/sales-without-document")).toHaveLength(0);
+  });
+
+  it("R27: clientes sem tipo de comprador viram um aviso com o link da lista; falha ao ler é dita", async () => {
+    const user = userEvent.setup();
+    const buyer = { partyId: "66666666-0000-4000-8000-000000000001", name: "Hospital SINTETICO", situation: "sem_resposta", contracts: 1, quotes: 0, serviceOrders: 0, waitingCharges: [] } as const;
+    serve({ buyers: makeBuyers([buyer]) });
+    const first = mount();
+    await user.click(await screen.findByRole("button", { name: "Notificações, 1 aviso" }));
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /1 cliente com CNPJ sem tipo de comprador/u })).toHaveAttribute("href", "/dashboard/fiscal?pendencia=tipo-de-comprador");
+    first.unmount();
+    serve();
+    fake.overrides.set("GET /api/fiscal/v2/alerts/buyers-to-identify", () => { throw apiError(500, "INTERNAL", "Falhou."); });
+    mount();
+    await user.click(await trigger());
+    expect(await within(await screen.findByRole("menu")).findByText("Não foi possível ler os avisos de clientes sem tipo de comprador. Tente de novo.")).toBeInTheDocument();
   });
 
   it("R27-AVISO: depois da virada o aviso geral conta só as vendas a partir dela", async () => {

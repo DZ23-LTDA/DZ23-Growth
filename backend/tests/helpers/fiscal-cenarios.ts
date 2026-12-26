@@ -85,7 +85,7 @@ export function resolverOf(repository: InMemoryTaxRuleRepository, clock: string 
  * Tabelas oficiais de códigos (B1–B6)
  * ---------------------------------------------------------------------------------------------- */
 
-const CODE_TABLES = ['cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cst_pis_cofins', 'ncm', 'cest', 'tipi', 'lc116', 'nbs', 'cclasstrib', 'cst_ibscbs'] as const;
+const CODE_TABLES = ['cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cenq', 'cst_pis_cofins', 'ncm', 'cest', 'tipi', 'lc116', 'nbs', 'cclasstrib', 'cst_ibscbs'] as const;
 
 function splitCsvLine(line: string): string[] {
   const out: string[] = [];

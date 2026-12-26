@@ -24,6 +24,7 @@ import { fiscalSetupLink } from "./paths";
 import { listReceivedAlerts } from "./received/api";
 import { receivedKeys } from "./received/keys";
 import { listAutoIssuePendings } from "./settings/api";
+import { BUYERS_SUMMARY, useBuyersToIdentify } from "./buyers/api";
 import { YEAR_END_SUMMARY, useYearEndPending } from "./year-end/hooks";
 
 /** Empresa ativa (chave do cache). Fora do provedor (testes isolados) vale "". */
@@ -230,6 +231,7 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
   const autoIssue = useAutoIssuePendingProbe(canNotes);
   // R27-AVISO: antes da virada, o aviso dela já conta as vendas sem nota (o geral nem é pedido); depois, o geral conta só as novas.
   const yearEnd = useYearEndPending(YEAR_END_SUMMARY, { enabled: canNotes });
+  const buyers = useBuyersToIdentify(BUYERS_SUMMARY, { enabled: canNotes });
   const yearEndNotice = yearEnd.data?.notify ? yearEnd.data : null;
   const canSales = canNotes && !yearEnd.isPending && yearEndNotice?.phase !== "antes_da_virada";
   const sales = useSalesWithoutDocument(canSales, yearEndNotice?.startsOn ?? null);
@@ -255,6 +257,7 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
       : null,
     salesWithoutDocument: sales.data ?? null,
     yearEnd: yearEnd.data ?? null,
+    buyers: buyers.data ?? null,
     certificates: active.flatMap((item, index) => {
       const status = certificates[index]?.data;
       return status ? [{ establishmentId: item.id, name: item.name, status }] : [];
@@ -265,12 +268,14 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
     ...(canReceived && received.isError ? ["notas recebidas"] : []),
     ...(canNotes && autoIssue.isError ? ["emissão automática"] : []),
     ...((canSales && sales.isError) || (canNotes && yearEnd.isError) ? ["vendas sem nota"] : []),
+    ...(canNotes && buyers.isError ? ["clientes sem tipo de comprador"] : []),
     ...(canSetup && (establishments.isError || certificates.some((query) => query.isError)) ? ["certificado"] : []),
   ];
   const pending = (canNotes && notes.isPending && notes.fetchStatus !== "idle")
     || (canReceived && received.isPending && received.fetchStatus !== "idle")
     || (canNotes && autoIssue.isPending && autoIssue.fetchStatus !== "idle")
     || (canNotes && yearEnd.isPending && yearEnd.fetchStatus !== "idle")
+    || (canNotes && buyers.isPending && buyers.fetchStatus !== "idle")
     || (canSales && sales.isPending && sales.fetchStatus !== "idle")
     || (canSetup && establishments.isPending && establishments.fetchStatus !== "idle")
     || certificates.some((query) => query.isPending && query.fetchStatus !== "idle");
@@ -284,6 +289,7 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
       if (canReceived) void deadlines.refetch();
       if (canNotes) void autoIssue.refetch();
       if (canNotes) void yearEnd.refetch();
+      if (canNotes) void buyers.refetch();
       if (canSales) void sales.refetch();
       if (canSetup) {
         void establishments.refetch();

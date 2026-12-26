@@ -23,6 +23,7 @@ import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
 
 import { PAYMENT_METHODS, type PaymentMethod, type SalesDocument } from "../../../backend/shared/src/sales";
 import { getUnitPrice, salesErrorInfo, type CreditProblem, type CustomerOption, type RecurringContractResult, type SaleApproval, type SalesDocumentPatch, type SaleToConfirm, type SellableItem } from "./api";
+import { BuyerRecordLink } from "./BuyerRecordLink";
 import { DocumentTotals } from "./DocumentTotals";
 import {
   useActivateContract,
@@ -61,6 +62,7 @@ import {
   planInstallments,
   recurrencePreview,
   reseedSalesDays,
+  splitByNote,
   toContractBody,
   toSalesDocumentBody,
   validateSalesForm,
@@ -97,6 +99,8 @@ interface Problem {
   nextAction?: string;
   credit?: CreditProblem;
   confirm?: SaleToConfirm;
+  askBuyerType?: boolean;
+  mixedItems?: boolean;
   /** R27: o total com impostos que a pessoa já conferiu. */
   seenTotalCents?: number;
   maxDiscountBp?: number;
@@ -126,11 +130,16 @@ const PERCENT = (bp: number) => `${(bp / 100).toLocaleString("pt-BR", { maximumF
  * próxima ação (403 de desconto, 409 de crédito, 409 de documento travado, 422 de parcelas).
  */
 export function SalesDocumentForm(props: SalesDocumentFormProps) {
-  const [session, setSession] = useState(0);
-  return <SalesDocumentFormBody key={`${props.initialKind}-${session}`} {...props} onRestart={() => setSession((value) => value + 1)} />;
+  const [session, setSession] = useState<{ count: number; start?: SalesFormValues }>({ count: 0 });
+  const onRestart = (start?: SalesFormValues) => setSession((current) => ({ count: current.count + 1, start }));
+  return <SalesDocumentFormBody key={`${props.initialKind}-${session.count}`} {...props} start={session.start} onRestart={onRestart} />;
 }
 
-function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, onRestart, editing }: SalesDocumentFormProps & { onRestart: () => void }) {
+function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, onRestart, start, editing }: SalesDocumentFormProps & {
+  onRestart: (start?: SalesFormValues) => void;
+  /** R27: a segunda venda, quando a pessoa separou mercadoria e serviço. */
+  start?: SalesFormValues;
+}) {
   const baseId = useId();
   const { can } = useAccess();
   // FUSO-TELAS: o "hoje" é o da empresa ativa. Enquanto o fuso carrega (ou se deu erro) as datas ficam vazias e a pessoa escolhe;
@@ -157,6 +166,10 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const { values, setValues } = form;
   const valuesRef = useRef(values);
   valuesRef.current = values;
+  // A segunda venda entra como preenchimento da pessoa: tem rascunho e pergunta antes de fechar.
+  useEffect(() => {
+    if (start) setValues(start);
+  }, [start, setValues]);
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
   const dirtyRef = useRef(form.isDirty);
   dirtyRef.current = form.isDirty;
@@ -282,6 +295,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       itemId: item.id,
       variantId: "",
       description: item.name,
+      type: item.type,
       unitPrice: centsToInput(item.salePriceCents),
       priceSource: "item",
       priceListUsed: undefined,
@@ -373,6 +387,13 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     contractKeeper.current.reset();
     savedContract.current = null;
     form.clearOnSave();
+    const { later, ...saved } = values;
+    if (later?.length) {
+      toast.success(message, { description: "Agora confira e salve a do serviço." });
+      onDone(result, { ...intent, andNew: true });
+      onRestart({ ...saved, items: later, freight: "", otherCosts: "" });
+      return;
+    }
     toast.success(message, { description: intent.andNew ? "Pronto para o próximo." : undefined });
     onDone(result, intent);
     if (intent.andNew) onRestart();
@@ -381,7 +402,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const fail = (error: unknown) => {
     const info = salesErrorInfo(error);
     setErrors((current) => ({ ...current, ...info.fieldErrors }));
-    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, confirm: info.confirm, seenTotalCents: lastApproval.current.expectedTotalCents, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
+    setProblem({ message: info.message, nextAction: info.nextAction, credit: info.credit, confirm: info.confirm, askBuyerType: info.askBuyerType, mixedItems: info.mixedItems, seenTotalCents: lastApproval.current.expectedTotalCents, maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? maxDiscountBp : undefined) });
     setFocusTick((tick) => tick + 1);
   };
 
@@ -467,7 +488,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
                 nextAction: "Se estiver certo, clique em Salvar de novo para ativar.",
               });
               return;
-            }            setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho, mas não foi ativado: ${info.message}`, nextAction: "Corrija e clique em Salvar de novo: só a ativação será repetida." });
+            }            setProblem({ message: `Contrato nº ${contract.number} salvo em rascunho, mas não foi ativado: ${info.message}`, nextAction: "Corrija e clique em Salvar de novo: só a ativação será repetida.", askBuyerType: info.askBuyerType });
             setErrors(info.fieldErrors);
             return;
           }
@@ -494,6 +515,14 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       setBusy(false);
     }
   };
+
+  const split = problem?.mixedItems && !editingDoc ? splitByNote(values) : null;
+  const splitSale = () => {
+    if (!split) return;
+    patch(split);
+    setProblem(null);
+  };
+  const joinSale = () => patch({ items: [...values.items, ...(values.later ?? [])], later: undefined });
 
   const cancel = () => form.requestClose(() => onCancel?.());
 
@@ -570,7 +599,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         </fieldset>
 
         {problem ? (
-          <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">
+          <div ref={alertRef} role="alert" tabIndex={-1} className={`space-y-2 outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md border p-3 text-sm ${problem.confirm ? "border-warning/40 bg-warning/10 text-foreground" : "border-danger/40 bg-danger/5 text-danger"}`}>
             <p className="font-medium">{problem.message}</p>
             {problem.maxDiscountBp !== undefined ? (
               <p>Peça aprovação a quem aprova descontos (até {PERCENT(problem.maxDiscountBp)} você pode dar sozinho).</p>
@@ -602,6 +631,15 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               />
             ) : null}
             {problem.nextAction ? <p>{problem.nextAction}</p> : null}
+            {split ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={splitSale}>{kind === "orcamento" ? "Separar em dois orçamentos" : "Separar em duas vendas"}</Button> : null}
+            {problem.askBuyerType && values.partyId && sees.customers ? <BuyerRecordLink partyId={values.partyId} /> : null}
+          </div>
+        ) : null}
+
+        {values.later?.length ? (
+          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm">
+            <p>{`${kind === "orcamento" ? "Este orçamento" : "Esta venda"} ficou só com a mercadoria. Ao salvar, abre outr${kind === "orcamento" ? "o" : "a"} só com o serviço (${values.later.map((line) => line.description).join(", ")}), para o mesmo cliente.`}</p>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={joinSale}>Juntar de novo</Button>
           </div>
         ) : null}
 

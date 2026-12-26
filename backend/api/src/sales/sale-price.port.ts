@@ -40,8 +40,8 @@ export interface SalePrice {
 /** A nota do modelo pode sair hoje? `null` = pode, ou a empresa não emite nota pelo DZ23. Só responde da Reforma em diante. */
 export interface SaleReadinessPort {
   readiness(scope: SalesScope, model: 'nfce'): Promise<SaleFiscalBlock | null>;
-  /** Dá para vender hoje a este cliente? `null` = dá. */
-  buyerRefusal(scope: SalesScope, partyId: string): Promise<PublicBuyerRefusal | null>;
+  /** Dá para vender a este cliente? `null` = dá. `at` = quando a venda aconteceu (sem ele, agora). */
+  buyerRefusal(scope: SalesScope, partyId: string, at?: Date): Promise<PublicBuyerRefusal | null>;
 }
 
 /** Venda que cobra a competência de um contrato: a data do fato é o 1º dia dela, e a conta fica no nome do ciclo (o mesmo da nota). */

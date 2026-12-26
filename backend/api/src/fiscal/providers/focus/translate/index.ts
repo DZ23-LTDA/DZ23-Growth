@@ -19,7 +19,7 @@ export async function translateDz23ToFocus(raw: unknown, model: DocumentKind, ct
   const doc = readDz23Document(raw, model);
   // R27: vItem, vNFTot e a nota sem PIS e COFINS não estão ligados na ponte da Focus.
   if (doc.totais.aPagarCents !== undefined || doc.tributosExtintos !== undefined) {
-    unsupported('totais.aPagarCents', 'A Focus ainda não leva a nota com CBS e IBS cobrados e sem PIS e COFINS. Emita pelo open_notas_br.');
+    unsupported('totais.aPagarCents', 'A Focus ainda não leva a nota com CBS e IBS cobrados e sem PIS e COFINS. Emita pelo emissor fiscal.');
   }
   switch (doc.modelo) {
     case 'nfe':

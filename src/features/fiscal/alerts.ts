@@ -5,15 +5,17 @@
  * vendas confirmadas sem nota (F4-PEND-SRV: total e as primeiras, como o servidor conta).
  * O navegador não conta dia, não soma nem decide prazo: só escreve o que veio. Cada aviso tem id estável e aparece UMA vez.
  */
-import { FISCAL_PATH, FISCAL_YEAR_END_PATH, SALES_PATH, fiscalReceivedPath, fiscalSetupLink } from "./paths";
+import { FISCAL_BUYERS_PATH, FISCAL_PATH, FISCAL_YEAR_END_PATH, SALES_PATH, fiscalReceivedPath, fiscalSetupLink } from "./paths";
 import { dateBr } from "./format";
 
+import { buyersTexts } from "./buyers/texts";
 import { yearEndTexts } from "./year-end/texts";
 
 import type { FiscalCertificateStatus, FiscalEnvironment } from "./api";
+import type { BuyersToIdentify } from "./buyers/api";
 import type { YearEndPending } from "./year-end/api";
 
-export type FiscalAlertKind = "certificado" | "rejeitadas" | "manifestar" | "emissao-automatica" | "venda-sem-nota" | "venda-antes-da-virada";
+export type FiscalAlertKind = "certificado" | "rejeitadas" | "manifestar" | "emissao-automatica" | "venda-sem-nota" | "venda-antes-da-virada" | "tipo-de-comprador";
 
 /**
  * Quantas pendências da emissão automática o sino pede de uma vez (o máximo da rota), para saber o estabelecimento delas. FIX-O9
@@ -58,6 +60,8 @@ export interface FiscalAlertInput {
   salesWithoutDocument?: { count: number; items: ReadonlyArray<{ number: string; partyName: string | null; issueDate: string }> } | null;
   /** R27-AVISO: vendas de antes da virada ainda sem nota; só vira aviso quando o servidor manda (`notify`). */
   yearEnd?: YearEndPending | null;
+  /** R27: clientes com CNPJ e algo em aberto que falta identificar; só vira aviso quando o servidor manda (`notify`). */
+  buyers?: BuyersToIdentify | null;
 }
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
@@ -141,7 +145,11 @@ export function buildFiscalAlerts(input: FiscalAlertInput): FiscalAlert[] {
     const text = yearEndTexts(yearEnd);
     alerts.push({ id: "vendas-antes-da-virada", kind: "venda-antes-da-virada", title: text.title, detail: `${text.value} ${text.action}`, to: FISCAL_YEAR_END_PATH, actionLabel: "Ver as vendas sem nota" });
   }
-  // Antes da virada o aviso acima já conta as mesmas vendas: um assunto, um aviso.
+  if (input.buyers?.notify) {
+    const text = buyersTexts(input.buyers);
+    alerts.push({ id: "clientes-sem-tipo-de-comprador", kind: "tipo-de-comprador", title: text.title, detail: text.detail, to: FISCAL_BUYERS_PATH, actionLabel: "Ver os clientes" });
+  }
+  // Antes da virada o aviso das vendas de antes dela já conta as mesmas vendas: um assunto, um aviso.
   const sales = yearEnd?.phase === "antes_da_virada" ? null : input.salesWithoutDocument;
   if (sales && sales.count > 0) {
     const latest = sales.items[0];

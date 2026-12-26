@@ -158,7 +158,7 @@ export async function handlePreviewContract(request: FastifyRequest, dependencie
   const id = contractIdParamsSchema.parse(request.params).id;
   const query = previewQuerySchema.parse(queryObject(request));
   const contract = await visibleContract(dependencies, scope, id, actorId, access);
-  return successResponse({ items: await dependencies.service.preview(scope, contract, query.count) }, request.id);
+  return successResponse(await dependencies.service.previewWithCharge(scope, contract, query.count), request.id);
 }
 
 export async function handleCreateContract(request: FastifyRequest, reply: FastifyReply, dependencies: ContractsRouteDependencies) {

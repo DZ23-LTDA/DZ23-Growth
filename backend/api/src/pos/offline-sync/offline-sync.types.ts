@@ -1,3 +1,4 @@
+import type { PublicBuyerCode } from '../../../../shared/src/public-buyer.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PosSaleV2CancelPreview, PosSaleV2Input, PosSaleV2ItemInput, SaleV2Backend, SaleV2Scope } from '../sales-v2/index.js';
 
@@ -24,7 +25,9 @@ export type OfflineConflict =
   | { kind: 'catalogo_ausente'; productIds: string[] }
   | { kind: 'relogio_divergente'; declaredSoldAt: string; businessSoldAt: string }
   /** FIX-O14C: o cliente informado não existe mais nesta empresa; a venda entrou sem cliente (sem guardar o texto digitado). */
-  | { kind: 'cliente_removido' };
+  | { kind: 'cliente_removido' }
+  /** R27: cliente órgão público, ou empresa que o cadastro não diz o que é: a venda entrou (o dinheiro já foi recebido), mas a nota não sai. */
+  | { kind: 'comprador_publico'; code: PublicBuyerCode; message: string; nextStep: string };
 
 /** Linha da venda offline: o nome gravado no aparelho serve para o item que saiu do catálogo (ADR-0008 §2.8). */
 export type OfflineSaleItemInput = PosSaleV2ItemInput & { name?: string | undefined };

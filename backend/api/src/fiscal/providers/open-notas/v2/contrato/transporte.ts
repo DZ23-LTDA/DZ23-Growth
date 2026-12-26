@@ -334,7 +334,7 @@ export function mdfeParaContrato(emit: Leitor, documento: Leitor, dhEmi: string,
   ender.semLugar('CEP', 'o emissor não tem campo para o CEP do emitente no MDF-e');
   ide.fixo('modal', '1', 'o MDF-e do emissor é só rodoviário');
   ide.derivado('cUF', 'mod', 'tpEmis', 'procEmi', 'verProc');
-  if (ide.cru('indCarregaPosterior') !== undefined) ide.problema('indCarregaPosterior', 'o emissor open_notas_br ainda não faz o MDF-e com carregamento posterior');
+  if (ide.cru('indCarregaPosterior') !== undefined) ide.problema('indCarregaPosterior', 'o emissor fiscal ainda não faz o MDF-e com carregamento posterior');
   const tipoEmitente = ide.exigir('tpEmit');
 
   const modal = documento.grupo('infModal');

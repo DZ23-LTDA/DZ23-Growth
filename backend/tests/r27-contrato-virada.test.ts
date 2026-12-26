@@ -7,6 +7,7 @@ import { InMemoryContractNotices, inMemoryAdjustmentLocks } from '../api/src/rec
 import { InMemoryBillingParties, InMemoryBillingRuns, RecurringBillingJob, salesServiceBillingPort } from '../api/src/recurring-contracts/billing.job.js';
 import { salesServiceChargePort } from '../api/src/recurring-contracts/contract-charges.js';
 import { ContractsService, inMemoryContractsStore } from '../api/src/recurring-contracts/contracts.service.js';
+import { chooseWaitedDueDate } from '../api/src/recurring-contracts/waiting-charge.js';
 import { SalesService } from '../api/src/sales/sales.service.js';
 import { catalogRepository, officialCodeLookup, operationFor, recordScenarioRules, resolverOf } from './helpers/fiscal-cenarios.js';
 import { InMemoryPriceCompositions } from './helpers/price-compositions.js';
@@ -48,7 +49,7 @@ function vendas(hoje: string, gates: ReleaseGates = ABERTA) {
   recordScenarioRules(rules, [
     { id: 'empresa.icms.interna.sp.SINTETICO', taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180_000 },
   ], SCOPE);
-  const preview = new FiscalPreviewService({ context: h.context, resolver: resolverOf(rules, '2027-01-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock });
+  const preview = new FiscalPreviewService({ context: h.context, resolver: resolverOf(rules, '2027-12-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock });
   return new SalesService<unknown>({
     store: h.store as never, lookups: { parties: h.parties, catalog: h.catalog, pricing: { getPriceList: async () => null, getSalesperson: async () => null, findSalespersonByUserId: async () => null } as never },
     receivables: titulos as never, commissions: new RecordingCommissionsPort() as never, inventory: new RecordingInventoryPort() as never, today: () => hoje,
@@ -200,12 +201,119 @@ describe('nota travada ou imposto que não dá para calcular', () => {
     await rotina('2027-01-12');
     expect((await cobrado(id)).at(-1)).toEqual(['2027-01', priceTaxMode === 'sem' ? 164_962 : 150_000]);
   });
+  it('cliente que ninguém identificou: janeiro e fevereiro ficam à vista, um aviso por mês; respondido, saem os dois, cada um na sua competência e uma vez só', async () => {
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: null }, DONO);
+    const { id } = await contrato();
+    for (const dia of ['2027-01-10', '2027-01-10', '2027-01-20', '2027-02-10']) {
+      expect(await rotina(dia)).toMatchObject({ generated: 0, errors: [expect.objectContaining({ contractId: id, competence: '2027-01', code: 'PUBLIC_BUYER_UNCONFIRMED' })] });
+    }
+    expect(await cobrado(id)).toEqual([]);
+    expect(avisos.notices).toEqual([expect.objectContaining({ kind: 'cobranca_falhou', code: 'PUBLIC_BUYER_UNCONFIRMED', competence: '2027-01', message: expect.stringMatching(/não diz se ele é particular ou órgão público.*tipo de comprador/su) })]);
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    expect(await rotina('2027-02-11')).toMatchObject({ generated: 2, errors: [] });
+    expect(await rotina('2027-02-11')).toMatchObject({ generated: 0, errors: [] });
+    expect(await cobrado(id)).toEqual([['2027-01', 150_000], ['2027-02', 150_000]]);
+    for (const mes of ['2027-01', '2027-02']) expect((await composicao(id, mes)).split).toMatchObject({ mode: 'inclui', payableCents: 150_000 });
+    expect(avisos.notices.map((item) => item.kind)).toEqual(['cobranca_falhou']);
+  });
+
   it('imposto por fora sem regra para calcular: não cobra e diz o que falta', async () => {
     const { id } = await contrato({ priceTaxMode: 'sem' });
     h.context.state.operations.delete(NFSE_RULE);
     expect(await rotina('2027-01-10')).toMatchObject({ generated: 0, errors: [expect.objectContaining({ code: 'SALES_TAX_UNKNOWN' })] });
     expect(await cobrado(id)).toEqual([]);
     expect(avisos.notices).toEqual([expect.objectContaining({ kind: 'cobranca_falhou', code: 'SALES_TAX_UNKNOWN' })]);
+  });
+});
+
+describe('R-R27-B6-06: a cobrança que esperou a resposta não nasce vencida', () => {
+  const vencimentos = async (id: string) => [...await h.contracts.listBillings(SCOPE, id)].map((row) => [row.competence, row.dueDate]).sort();
+  const responder = (buyerType: 'particular' | null) => h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType }, DONO);
+  const comPrazo = (generateDaysBefore: number) => contrato({ billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2026-12-10', end: { mode: 'sem_fim' }, paymentMethod: 'boleto', generateDaysBefore, installmentsPerBilling: 1 } });
+
+  it.each([
+    ['1 dia depois, sem antecedência', 0, '2027-01-11', [['2027-01', '2027-01-11']]],
+    ['1 dia depois, com 5 dias de prazo', 5, '2027-01-11', [['2027-01', '2027-01-16']]],
+    ['antes do vencimento, mas com menos prazo que o do contrato', 5, '2027-01-08', [['2027-01', '2027-01-13']]],
+    ['no dia certo de cobrar', 5, '2027-01-05', [['2027-01', '2027-01-10']]],
+    ['40 dias depois: janeiro e fevereiro esperaram', 5, '2027-02-19', [['2027-01', '2027-02-24'], ['2027-02', '2027-02-24']]],
+  ])('resposta %s', async (_caso, prazo, dia, esperado) => {
+    await responder(null);
+    const { id } = await comPrazo(prazo);
+    expect((await rotina(prazo === 0 ? '2027-01-10' : '2027-01-05')).errors).toEqual([expect.objectContaining({ code: 'PUBLIC_BUYER_UNCONFIRMED' })]);
+    await responder('particular');
+    expect(await rotina(dia)).toMatchObject({ errors: [] });
+    // `cobrado` confere a parcela da venda com o vencimento da cobrança.
+    await cobrado(id);
+    expect(await vencimentos(id)).toEqual(esperado);
+    // O contrato continua no calendário dele.
+    expect((await h.contracts.get(SCOPE, id))!.nextBillingDate).toBe(esperado.length === 1 ? '2027-02-10' : '2027-03-10');
+  });
+
+  it('a tarefa diz o vencimento antes da resposta, e a data acompanha os dias; cobrança atrasada por outro motivo não muda de vencimento', async () => {
+    await responder(null);
+    await comPrazo(5);
+    await rotina('2027-01-05');
+    expect(avisos.notices[0]!.message).toContain('Respondendo hoje (05/01/2027), a cobrança sairá com vencimento em 10/01/2027');
+    await rotina('2027-01-20');
+    expect(avisos.notices).toHaveLength(1);
+    expect(avisos.notices[0]!.message).toMatch(/Respondendo hoje \(20\/01\/2027\), a cobrança sairá com vencimento em 25\/01\/2027.*10\/01\/2027.*sem multa nem juros/su);
+    await responder('particular');
+    const outro = await contrato();
+    await rotina('2027-01-20');
+    expect(await vencimentos(outro.id)).toEqual([['2027-01', '2027-01-10']]);
+    expect(avisos.notices[0]!.message).toContain('saiu em 20/01/2027, com vencimento em 25/01/2027');
+  });
+});
+
+describe('R-R27-B6-06: a pessoa escolhe o vencimento antes de responder', () => {
+  const parado = async () => {
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: null }, DONO);
+    const novo = await contrato({ billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2026-12-10', end: { mode: 'sem_fim' }, paymentMethod: 'boleto', generateDaysBefore: 5, installmentsPerBilling: 1 } });
+    await rotina('2027-01-20');
+    return novo;
+  };
+  const escolher = (hoje: string, id: string, dueDate: string, competence = '2027-01', context = contexto()) =>
+    chooseWaitedDueDate<unknown>({ store: contratos() as never, notices: avisos, now: () => em(hoje) }, context, id, { competence, dueDate });
+  const vencimentos = async (id: string) => [...await h.contracts.listBillings(SCOPE, id)].map((row) => [row.competence, row.dueDate]).sort();
+
+  it('a data escolhida vale para as que esperaram, fica na tarefa e na trilha; se ela também passar, volta o prazo do contrato', async () => {
+    const { id } = await parado();
+    expect(await escolher('2027-01-20', id, '2027-03-15')).toEqual({ contractId: id, competence: '2027-01', dueDate: '2027-03-15' });
+    expect(trilha.at(-1)).toMatchObject({ action: 'contract.billing.due_date', recordId: id, before: { dueDate: '2027-01-10' }, after: { competence: '2027-01', dueDate: '2027-03-15' } });
+    await rotina('2027-02-10');
+    expect(avisos.notices[0]!.message).toContain('vencimento em 15/03/2027, a data escolhida');
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    await rotina('2027-02-11');
+    await cobrado(id);
+    expect(await vencimentos(id)).toEqual([['2027-01', '2027-03-15'], ['2027-02', '2027-03-15']]);
+    // Encerrar em fevereiro não esbarra no vencimento de março: o mês cobrado é o que conta.
+    expect((await cadastro('2027-02-12').end(contexto(), id, { date: '2027-02-12' })).status).toBe('encerrado');
+
+    const outro = await parado();
+    await escolher('2027-01-20', outro.id, '2027-01-22');
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    await rotina('2027-01-30');
+    expect(await vencimentos(outro.id)).toEqual([['2027-01', '2027-02-04']]);
+  });
+
+  it('recusa data passada ou longe demais, competência que não espera, contrato de outra pessoa e cobrança que já saiu', async () => {
+    const { id } = await parado();
+    for (const data of ['2027-01-19', '2028-01-21']) expect(await erro(escolher('2027-01-20', id, data))).toMatchObject({ code: 'CONTRACT_DUE_DATE_INVALID', statusCode: 422 });
+    expect(await erro(escolher('2027-01-20', id, '2027-02-20', '2027-02'))).toMatchObject({ code: 'CONTRACT_CHARGE_NOT_WAITING', statusCode: 409 });
+    expect(await erro(escolher('2027-01-20', '00000000-0000-4000-8000-00000000ffff', '2027-02-20'))).toMatchObject({ code: 'CONTRACT_NOT_FOUND', statusCode: 404 });
+    expect(await erro(escolher('2027-01-20', id, '2027-02-20', '2027-01', { ...contexto(), authorize: () => { throw Object.assign(new Error('x'), { code: 'CONTRACT_NOT_FOUND' }); } }))).toMatchObject({ code: 'CONTRACT_NOT_FOUND' });
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    await rotina('2027-01-21');
+    expect(await erro(escolher('2027-01-21', id, '2027-02-20'))).toMatchObject({ code: 'CONTRACT_CHARGE_NOT_WAITING' });
+    expect(await vencimentos(id)).toEqual([['2027-01', '2027-01-26']]);
+  });
+
+  it('o que a pessoa escreveu na tarefa fica quando a data muda', async () => {
+    await parado();
+    avisos.notices[0]!.message += ' Anotação SINTETICO.';
+    await rotina('2027-01-25');
+    expect(avisos.notices[0]!.message).toMatch(/vencimento em 30\/01\/2027.*Anotação SINTETICO\.$/su);
   });
 });
 
@@ -223,11 +331,15 @@ describe('mudar o contrato para "mais impostos"', () => {
     const depois = await service.update(contexto(), antes.id, { ...pedido, expectedTotalCents: 164_962 });
     expect(depois.priceTaxMode).toBe('sem');
     expect(trilha.at(-1)).toMatchObject({ action: 'contract.update', after: { priceTaxMode: 'sem', effectiveFromCompetence: '2027-01' } });
+    // A prévia das próximas cobranças também diz o que soma por fora, sem mudar o preço combinado de cada uma.
+    expect(await service.previewWithCharge(SCOPE, depois, 2)).toMatchObject({ items: [{ competence: '2027-01', amountCents: 150_000 }, { competence: '2027-02', amountCents: 150_000 }],
+      nextCharge: { competence: '2027-01', taxesOnTopCents: 14_962, totalCents: 164_962 } });
     expect((await service.detail(SCOPE, depois)).nextCharge).toEqual({ competence: '2027-01', agreedCents: 150_000, taxesOnTopCents: 14_962, totalCents: 164_962, fiscalBlock: null });
 
     const volta = await service.update(contexto(), antes.id, { version: depois.version, priceTaxMode: 'inclui', expectedTotalCents: 150_000 });
     expect(volta).not.toHaveProperty('priceTaxMode');
     expect(await service.detail(SCOPE, volta)).not.toHaveProperty('nextCharge');
+    expect(await service.previewWithCharge(SCOPE, volta, 2)).not.toHaveProperty('nextCharge');
   });
 
   it('exige a versão lida e recusa quando não dá para calcular o imposto', async () => {
@@ -249,6 +361,20 @@ describe('mudar o contrato para "mais impostos"', () => {
       billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2026-12-20' } });
     expect(comum).not.toHaveProperty('priceTaxMode');
     expect((await service.activate(contexto(), comum.id)).status).toBe('ativo');
+  });
+
+  it.each([['municipio', 'PUBLIC_BUYER_UNSUPPORTED'], [null, 'PUBLIC_BUYER_UNCONFIRMED']] as const)('contrato com imposto dentro para comprador "%s": não ativa, diz por quê, e o rascunho continua rascunho', async (buyerType, code) => {
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType }, DONO);
+    const service = cadastro('2026-12-15');
+    const criar = (chave: string, end: ContractInput['billing']['end']) => service.create(contexto(), { idempotencyKey: chave, partyId: h.cliente.id, items: [{ itemId: h.suporte.id, quantity: '1' }],
+      billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2026-12-15', end } });
+    const novo = await criar('chave-publico-1', { mode: 'sem_fim' });
+    const recusa = await erro(service.activate(contexto(), novo.id));
+    expect(recusa).toMatchObject({ code, statusCode: 422 });
+    expect(recusa.message).toMatch(/cadastro do cliente/u);
+    expect((await h.contracts.get(SCOPE, novo.id))!.status).toBe('rascunho');
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    expect((await service.activate(contexto(), novo.id)).status).toBe('ativo');
   });
 
   it('R-R27-B6-04: mensalidade de R$ 32,00 com imposto dentro e sem conta exata: ativar avisa R$ 31,99, e a rotina cobra isso', async () => {

@@ -67,12 +67,12 @@ export function tipoDoEvento(kind: string): string {
 
 /** Eventos que o DZ23 conhece e que não saem pelo emissor de hoje, com o motivo para a tela. */
 export const EVENTOS_INDISPONIVEIS: Partial<Record<DocumentKind, Partial<Record<ProviderEventKind, string>>>> = (() => {
-  const comprovante = 'O emissor open_notas_br calcula o hash a partir da imagem do comprovante, e o DZ23 só guarda o hash.';
-  const epec = 'O emissor open_notas_br não faz a emissão prévia em contingência (EPEC).';
-  const desacordo = 'O emissor open_notas_br só registra o desacordo sobre CT-e recebido.';
+  const comprovante = 'O emissor fiscal calcula o hash a partir da imagem do comprovante, e o DZ23 só guarda o hash.';
+  const epec = 'O emissor fiscal não faz a emissão prévia em contingência (EPEC).';
+  const desacordo = 'O emissor fiscal só registra o desacordo sobre CT-e recebido.';
   const cte = { comprovante_entrega: comprovante, epec, desacordo, cancelamento_desacordo: desacordo };
   return {
-    nfe: { epec, rtc: 'O emissor open_notas_br ainda não faz os eventos da reforma tributária no contrato v2.' },
+    nfe: { epec, rtc: 'O emissor fiscal ainda não faz os eventos da reforma tributária no contrato v2.' },
     cte, cte_simplificado: cte, cteos: { informacoes_gtv: 'O DZ23 ainda não monta a guia de transporte de valores.', desacordo, cancelamento_desacordo: desacordo },
     mdfe: { pagamento_operacao: 'O DZ23 ainda não monta o pagamento da operação do MDF-e.' },
   };

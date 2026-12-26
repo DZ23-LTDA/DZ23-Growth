@@ -116,6 +116,24 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     expect(second?.body).toMatchObject({ expectedTotalCents: 108_610, idempotencyKey: (first?.body as { idempotencyKey: string }).idempotencyKey });
   });
 
+  it("R27: orçamento de cliente sem tipo de comprador: a conversão pergunta, leva ao cadastro em outra aba e funciona depois da resposta", async () => {
+    let answered = false;
+    server.overrides.set("POST /api/sales/documents/doc-orc-1/convert", () => {
+      if (answered) return { data: makeSale() };
+      throw apiError(422, "PUBLIC_BUYER_UNCONFIRMED", "O cadastro deste cliente não diz se ele é particular ou órgão público.", { reasons: [] });
+    });
+    const user = userEvent.setup();
+    const { props } = renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
+    const link = within(await within(panel).findByRole("alert")).getByRole("link", { name: "Abrir o cadastro do cliente (nova aba)" });
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("href")).toMatch(/^\/dashboard\/contatos\?registro=.+/u);
+    answered = true;
+    await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
+    await waitFor(() => expect(props.onOpenDocument).toHaveBeenCalled());
+  });
+
   it("R27: o detalhe separa os impostos por fora do preço", async () => {
     server = newServer({ docs: [makeDoc({ id: "orc-imposto", number: 21, totals: { itemsCents: 100_000, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: 8_610, totalCents: 108_610 } })] });
     routeApi(mockedApi, salesRoutes(server));

@@ -231,7 +231,7 @@ function carrierRntrcOf(ctx: ProviderContext): string | undefined {
 }
 
 function capabilityUnavailable(what: string): ProviderError {
-  return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', { message: `O emissor open_notas_br não oferece ${what}. Nada foi enviado.` });
+  return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', { message: `O emissor fiscal não oferece ${what}. Nada foi enviado.` });
 }
 
 export interface OpenNotasV2LiveCapabilities {
@@ -249,6 +249,15 @@ export interface OpenNotasV2LiveCapabilities {
    * chamada (o contrato publicado o recebe no pedido). Só sim/não: o número nunca vem.
    */
   carrierRntrcConfigured: boolean;
+  /** R27 (ONB-R27-12): dia desde o qual o serviço aceita a NF-e sem PIS e COFINS; `null` = não declarou. */
+  nfeSemPisCofinsDesde: string | null;
+}
+
+/** `conteudo_fiscal.pis_cofins_opcional` do item `nfe`. Fora do formato = não declarado. */
+function nfeSemPisCofinsDesde(items: readonly unknown[]): string | null {
+  const nfe = items.find((item) => isRecord(item) && item.modelo === OPEN_NOTAS_V2_ROUTE.nfe) as { conteudo_fiscal?: { pis_cofins_opcional?: { disponivel?: unknown; desde?: unknown } } | null } | undefined;
+  const declared = nfe?.conteudo_fiscal?.pis_cofins_opcional;
+  return declared?.disponivel === true && typeof declared.desde === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(declared.desde) ? declared.desde : null;
 }
 
 /** O emissor não conhece a tentativa que este pedido substituiria? Só com a recusa exata dele para a MESMA referência; na dúvida, não. */
@@ -339,6 +348,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       },
       withoutEngine,
       dceRoles,
+      nfeSemPisCofinsDesde: nfeSemPisCofinsDesde(items),
       // R27-B0: o emissor recebe o RNTRC no pedido; o do cadastro do estabelecimento no DZ23 (na credencial da chamada) basta.
       carrierRntrcConfigured: carrierRntrcDeclared(json, ctx.emitterCnpj) || carrierRntrcOf(ctx) !== undefined,
     };
@@ -399,7 +409,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       if (problem?.code === 'DOCUMENTO_NAO_ENCONTRADO' && problem.processedDeclared === false) {
         return {
           ...outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'erro_envio', providerStatus: 'nao_localizada' }),
-          rejection: { code: 'nao_localizada', message: 'O open_notas_br não tem documento com esta referência: o envio não chegou. A nota pode ser emitida de novo (tentativa nova).' },
+          rejection: { code: 'nao_localizada', message: 'O emissor fiscal não tem documento com esta referência: o envio não chegou. A nota pode ser emitida de novo (tentativa nova).' },
         };
       }
       return outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'situacao_incerta', providerStatus: 'nao_localizada' });
@@ -506,10 +516,10 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     const declared = response.headers.get('x-sha256')?.trim().toLowerCase() ?? '';
     const actual = createHash('sha256').update(response.bytes).digest('hex');
     if (!/^[0-9a-f]{64}$/u.test(declared) || declared !== actual) {
-      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O XML chegou diferente do hash informado pelo open_notas_br (X-Sha256). Nada foi guardado; o DZ23 baixa de novo.' });
+      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O XML chegou diferente do hash informado pelo emissor fiscal (X-Sha256). Nada foi guardado; o DZ23 baixa de novo.' });
     }
     if (!response.bytes.toString('utf8', 0, 200).trimStart().startsWith('<')) {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu um XML ilegível.' });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor fiscal devolveu um XML ilegível.' });
     }
     return new Uint8Array(response.bytes);
   }
@@ -520,7 +530,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     const response = await this.request(ctx, 'GET', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}/pdf`, { accept: 'application/pdf', maxBytes: MAX_PDF_BYTES });
     if (response.status !== 200) this.throwForProblem(response, parseJson(response.bytes), 'download do PDF');
     if (response.bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'A representação em PDF não está disponível para este documento no open_notas_br.' });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'A representação em PDF não está disponível para este documento no emissor fiscal.' });
     }
     return new Uint8Array(response.bytes);
   }
@@ -609,18 +619,18 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       message,
     });
     try {
-      if (!ctx.credential.apiKey) return report('nao_configurado', 'Emissor fiscal (open_notas_br) pronto, aguardando a chave da empresa.', false);
+      if (!ctx.credential.apiKey) return report('nao_configurado', 'Emissor fiscal pronto, aguardando a chave da empresa.', false);
       this.guardContext(ctx, null);
       const version = await this.request(null, 'GET', '/v2/version', {});
       const body = parseJson(version.bytes);
-      if (version.status !== 200 || !body) return report('falha', 'O open_notas_br não respondeu a versão do contrato v2.');
-      if (body.contrato !== 2) return report('degradado', 'O open_notas_br respondeu outra versão de contrato (esperado: 2).');
+      if (version.status !== 200 || !body) return report('falha', 'O emissor fiscal não respondeu a versão do contrato v2.');
+      if (body.contrato !== 2) return report('degradado', 'O emissor fiscal respondeu outra versão de contrato (esperado: 2).');
       const capabilities = await this.request(ctx, 'GET', '/v2/capacidades', {});
-      if (capabilities.status === 401 || capabilities.status === 403) return report('falha', 'O open_notas_br recusou a chave da empresa.');
-      if (capabilities.status !== 200) return report('falha', 'O open_notas_br não confirmou as capacidades da empresa.');
-      return report('ok', this.mode === 'simulador' ? 'Simulador do open_notas_br (contrato v2) respondendo — sem valor fiscal.' : 'Emissor fiscal open_notas_br respondendo.');
+      if (capabilities.status === 401 || capabilities.status === 403) return report('falha', 'O emissor fiscal recusou a chave da empresa.');
+      if (capabilities.status !== 200) return report('falha', 'O emissor fiscal não confirmou as capacidades da empresa.');
+      return report('ok', this.mode === 'simulador' ? 'Simulador do emissor fiscal (contrato v2) respondendo — sem valor fiscal.' : 'Emissor fiscal respondendo.');
     } catch {
-      return report('falha', 'O serviço open_notas_br não respondeu.');
+      return report('falha', 'O emissor fiscal não respondeu.');
     }
   }
 
@@ -762,10 +772,10 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     try {
       response = await this.request(ctx, 'GET', '/v1/me/config-fiscal', {});
     } catch (error) {
-      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br não respondeu a configuração fiscal da empresa. Nada foi enviado; tente de novo em alguns minutos.', cause: error });
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O emissor fiscal não respondeu a configuração fiscal da empresa. Nada foi enviado; tente de novo em alguns minutos.', cause: error });
     }
     if (response.status === 401 || response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
-    if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br não informou a configuração fiscal da empresa. Nada foi enviado; tente de novo em alguns minutos.' });
+    if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O emissor fiscal não informou a configuração fiscal da empresa. Nada foi enviado; tente de novo em alguns minutos.' });
     return parseList(response.bytes);
   }
 
@@ -779,7 +789,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
   private async acceptsWithoutPisCofins(ctx: ProviderContext, type: DocumentKind, document: ProviderDocument): Promise<boolean> {
     const { tributosExtintos, identificacao } = document as { tributosExtintos?: unknown[]; identificacao?: { dhEmi?: unknown } };
     if (type !== 'nfe' || !Array.isArray(tributosExtintos) || tributosExtintos.length === 0) return false;
-    const unreachable = (cause?: unknown) => new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O open_notas_br não informou o que aceita na NF-e. Nada foi enviado; tente de novo em alguns minutos.', cause });
+    const unreachable = (cause?: unknown) => new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: 'O emissor fiscal não informou o que aceita na NF-e. Nada foi enviado; tente de novo em alguns minutos.', cause });
     let response: HttpResult;
     try {
       response = await this.request(ctx, 'GET', '/v2/capacidades', {});
@@ -787,11 +797,10 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       throw unreachable(error);
     }
     if (response.status === 401 || response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
-    const json = parseJson(response.bytes) as { modelos?: Array<{ modelo?: unknown; conteudo_fiscal?: { pis_cofins_opcional?: { disponivel?: unknown; desde?: unknown } } | null }> } | null;
+    const json = parseJson(response.bytes);
     if (response.status !== 200 || !Array.isArray(json?.modelos)) throw unreachable();
-    const declared = json.modelos.find((entry) => entry?.modelo === OPEN_NOTAS_V2_ROUTE.nfe)?.conteudo_fiscal?.pis_cofins_opcional;
-    const issueDate = String(identificacao?.dhEmi ?? '').slice(0, 10);
-    return declared?.disponivel === true && typeof declared.desde === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(declared.desde) && declared.desde <= issueDate;
+    const since = nfeSemPisCofinsDesde(json.modelos);
+    return since !== null && since <= String(identificacao?.dhEmi ?? '').slice(0, 10);
   }
 
   /** Modelo, credencial e ambiente antes de qualquer chamada. */
@@ -840,17 +849,17 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     if (problem && !problem.mayHaveBeenProcessed && !undeclared5xx) throw errorFromProblem(problem);
     if (response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
     if (response.status === 429 || response.status === 503) {
-      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O open_notas_br está ocupado (${what}). O pedido não foi processado; tente de novo em alguns minutos.` });
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O emissor fiscal está ocupado (${what}). O pedido não foi processado; tente de novo em alguns minutos.` });
     }
     if (response.status === 404 || response.status === 405) {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br não reconheceu a rota de ${what}. Confira o endereço do serviço (OPEN_NOTAS_BR_BASE_URL) e a versão do contrato.` });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O emissor fiscal não reconheceu a rota de ${what}. Confira o endereço do serviço (OPEN_NOTAS_BR_BASE_URL) e a versão do contrato.` });
     }
     if (response.status >= 400 && response.status < 500) {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br recusou o pedido de ${what} sem dizer o motivo.` });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O emissor fiscal recusou o pedido de ${what} sem dizer o motivo.` });
     }
     if (problem?.mayHaveBeenProcessed || response.status >= 500) {
       if (what === 'emissão' || what === 'consulta') return; // documentResponse marca situacao_incerta
-      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O open_notas_br respondeu com erro (${what}). O DZ23 reconsulta antes de qualquer repetição.` });
+      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O emissor fiscal respondeu com erro (${what}). O DZ23 reconsulta antes de qualquer repetição.` });
     }
   }
 

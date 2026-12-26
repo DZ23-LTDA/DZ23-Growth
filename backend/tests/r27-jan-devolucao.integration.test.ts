@@ -1,17 +1,27 @@
 import { randomUUID } from 'node:crypto';
 
+import Fastify from 'fastify';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
+import { AccessService } from '../api/src/access-control/access.service.js';
+import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { postgresFiscalReturnBackend } from '../api/src/fiscal/events/returns/index.js';
 import { postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
+import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
+import { registerFiscalReturnRoutes } from '../api/src/plugins/fiscal-returns.js';
 import { validEnv } from './helpers/env.js';
 import { JANUARY, januaryHarness, reformOf } from './helpers/fiscal-january-harness.js';
 import { MATRIZ } from './helpers/fiscal-cenarios.js';
+import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+import type { FastifyRequest } from 'fastify';
+import type { AccessGrant } from '../api/src/access-control/access.types.js';
+import type { JanuaryHarness } from './helpers/fiscal-january-harness.js';
 
 /*
  * R27-JAN no Postgres real (banco descartável dz23_r27jan*): o que as devoluções vivas já copiaram da original é lido do cálculo gravado
@@ -118,6 +128,80 @@ describeWithDatabase('R27-JAN: devolução e complementar de janeiro no PostgreS
     const rest = await h.giveBack(document.id, [{ itemId, quantity: '4' }]);
     const base = reformOf(taxes[itemId]!)[0]!.baseCents;
     expect(reformOf(rest.taxes[itemId]!)[0]!.baseCents).toBe(base - Math.round(base / 5));
+  });
+
+  /** A rota de verdade sobre o serviço do cenário: `quem` é o cabeçalho; cada pessoa tem a empresa e o perfil dela. */
+  async function overHttp(h: JanuaryHarness) {
+    const fiscal = (actions: AccessGrant['actions'], ownOnly = false) => [{ resource: 'fiscal', actions, ownOnly }] as AccessGrant[];
+    const access = new InMemoryAccessRepository();
+    const people: Record<string, { target: typeof scope; grants: AccessGrant[] }> = {
+      emite: { target: scope, grants: fiscal(['view', 'create']) }, soVe: { target: scope, grants: fiscal(['view']) }, semFiscal: { target: scope, grants: [] },
+      soOsSeus: { target: scope, grants: fiscal(['view', 'create'], true) }, outraEmpresa: { target: stranger, grants: fiscal(['view', 'create']) },
+    };
+    for (const [userId, { target, grants }] of Object.entries(people)) {
+      access.addMember(target, { userId, companyRole: 'operator', tenantRole: 'operator', accessProfileId: access.addProfile(target, { name: userId, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } }) });
+    }
+    const app = Fastify();
+    app.decorateRequest('authenticated', false);
+    for (const name of ['actor', 'membershipContext', 'authContext'] as const) app.decorateRequest(name, undefined);
+    app.decorate('access', new AccessService(access));
+    app.decorate('config', ConfigService.fromEnv(validEnv()));
+    app.addHook('onRequest', async (request) => {
+      const id = String(request.headers['x-quem'] ?? '');
+      const person = people[id];
+      if (!person) return;
+      const { tenantId, companyId } = person.target;
+      const role = 'operator';
+      request.authenticated = true;
+      request.actor = { id, role, tenantId, companyId, companyIds: [companyId] } as FastifyRequest['actor'];
+      request.membershipContext = { actorId: id, tenantId, companyId, tenantRole: role, companyRole: role, status: 'active', allowedCompanyIds: [companyId], allowedBusinessUnitIds: [], roles: [role],
+        tenantMembership: { tenantId, actorId: id, role, status: 'active' }, companyMembership: { tenantId, companyId, actorId: id, role, status: 'active' } } as unknown as FastifyRequest['membershipContext'];
+    });
+    await registerErrorHandlerPlugin(app);
+    await registerFiscalReturnRoutes(app, { services: { returns: h.returns, complementary: h.complementary }, audit: new AuditTrailService({ repository: new InMemoryAuditTrailStore(), nodeEnv: 'test' }) });
+    await app.ready();
+    const preview = async (quem: string | null, documentId: string, lines: Array<{ itemId: string; quantity: string }>) => {
+      const response = await app.inject({ method: 'POST', url: `/api/fiscal/v2/documents/${documentId}/returns/preview`, headers: quem ? { 'x-quem': quem } : {}, payload: { lines } });
+      const body = response.json() as { data?: { preview?: { closing?: { paidCents: number; returnedCents: number; rounding: boolean }; preview: { result: { totals: { documentCents: number } } } } }; error?: { code: string } };
+      return { status: response.statusCode, code: body.error?.code, seen: body.data?.preview, text: response.body };
+    };
+    return { preview, close: () => app.close() };
+  }
+
+  it('prévia pela rota, nota devolvida em quatro partes: a última mostra o pago, a soma das notas vivas e a diferença; quem não pode devolver e outra empresa não recebem valor nenhum', async () => {
+    const h = await januaryHarness(scope, { sale: { ipi: { cst: '50', useTipi: true } }, storage: { documents: postgresFiscalIssuanceBackend(database), returns: postgresFiscalReturnBackend(database),
+      calculations: new PostgresTaxCalculationRepository() } });
+    const { document, items } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '7', unitPriceCents: 33_333 }] });
+    const itemId = items[0]!;
+    const parts = [await h.giveBack(document.id, [{ itemId, quantity: '2' }]), await h.giveBack(document.id, [{ itemId, quantity: '1' }])];
+    // Feita e cancelada: não conta na soma.
+    const mistake = await h.giveBack(document.id, [{ itemId, quantity: '3' }]);
+    await h.cancel(mistake.document.id);
+    parts.push(await h.giveBack(document.id, [{ itemId, quantity: '3' }]));
+    const http = await overHttp(h);
+    try {
+      const rest = [{ itemId, quantity: '1' }];
+      const last = await http.preview('emite', document.id, rest);
+      expect(last.status, last.text).toBe(200);
+      const paidCents = document.totals.documentCents;
+      const returnedCents = parts.reduce((sum, part) => sum + part.document.totals.documentCents, 0) + last.seen!.preview.result.totals.documentCents;
+      expect(last.seen!.closing).toEqual({ paidCents, returnedCents, rounding: false });
+      // O IPI cobrado na venda não volta nestas notas: a diferença é ele, e a tela a mostra antes de confirmar.
+      const ipiCents = (await h.taxesOf(document.id))[itemId]!.filter((tax) => tax.taxKind === 'ipi').reduce((sum, tax) => sum + tax.amountCents, 0);
+      expect(ipiCents).toBeGreaterThan(0);
+      expect(paidCents - returnedCents).toBe(ipiCents);
+
+      const refused = { semSessao: await http.preview(null, document.id, rest), soVe: await http.preview('soVe', document.id, rest), semFiscal: await http.preview('semFiscal', document.id, rest),
+        soOsSeus: await http.preview('soOsSeus', document.id, rest), outraEmpresa: await http.preview('outraEmpresa', document.id, rest) };
+      expect(Object.fromEntries(Object.entries(refused).map(([quem, { status, code }]) => [quem, [status, code]]))).toEqual({ semSessao: [401, 'AUTH_REQUIRED'], soVe: [403, 'ACCESS_ACTION_DENIED'],
+        semFiscal: [403, 'ACCESS_ACTION_DENIED'], soOsSeus: [404, 'FISCAL_RETURN_ORIGINAL_NOT_FOUND'], outraEmpresa: [404, 'FISCAL_RETURN_ORIGINAL_NOT_FOUND'] });
+      for (const [quem, { seen, text }] of Object.entries(refused)) {
+        expect(seen, quem).toBeUndefined();
+        for (const secret of ['closing', 'Cents', String(paidCents), String(returnedCents), 'Mesa']) expect(text, quem).not.toContain(secret);
+      }
+    } finally {
+      await http.close();
+    }
   });
 
   it('duas parciais ao mesmo tempo: a trava por original deixa passar só o que cabe, e a soma continua igual à original', async () => {

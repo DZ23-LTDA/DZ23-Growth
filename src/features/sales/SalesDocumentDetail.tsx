@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 
 import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
+import { BuyerRecordLink } from "./BuyerRecordLink";
 import { salesErrorInfo, type CreditProblem, type SaleApproval, type SalesDocumentDetail as Detail, type SalesErrorInfo, type SaleToConfirm } from "./api";
 import { ConvertButton, type ConvertTarget } from "./ConvertButton";
 import { useCancelSalesDocument, useDuplicateSalesDocument, usePartyNames, useReloadSalesDocument, useSalesDocument, useSalesLookupAccess, useSalespeople } from "./hooks";
@@ -62,6 +63,7 @@ interface Problem {
   credit?: CreditProblem;
   maxDiscountBp?: number;
   confirm?: SaleToConfirm;
+  askBuyerType?: boolean;
   financeLink?: string;
   retry?: (approval: SaleApproval) => void;
 }
@@ -165,6 +167,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
       nextAction: info.nextAction,
       credit: info.credit,
       confirm: info.confirm,
+      askBuyerType: info.askBuyerType,
       maxDiscountBp: info.maxDiscountBp ?? (info.serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" ? 10_000 : undefined),
       ...(info.serverCode === "SALE_HAS_PAYMENTS" ? { financeLink: `${FINANCE_PATH}?registro=${encodeURIComponent(paid?.receivableId ?? "")}` } : {}),
       ...(retry ? { retry } : {}),
@@ -258,6 +261,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
             <SaleConfirmation sale={problem.confirm} onConfirm={(approval) => { const retry = problem.retry!; setProblem(null); retry(approval); }} />
           ) : null}
           {problem.nextAction ? <p>{problem.nextAction}</p> : null}
+          {problem.askBuyerType && can("customers", "view") ? <BuyerRecordLink partyId={doc.partyId} /> : null}
           {problem.financeLink ? (
             <Link to={problem.financeLink} className="font-medium text-foreground underline underline-offset-2">Abrir no Financeiro</Link>
           ) : null}

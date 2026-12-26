@@ -11,6 +11,7 @@ import { listCatalogItems, type CatalogItem } from "@/features/catalog/api";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { isPublicBuyerCode } from "../../../backend/shared/src/public-buyer";
 import type { BillingFrequency, ContractEnd } from "../../../backend/shared/src/recurrence";
 import {
   DEFAULT_SALES_SETTINGS,
@@ -354,8 +355,8 @@ export async function getContract(id: string): Promise<ContractDetail> {
   return unwrap<ContractDetail>(await api.get(contractPath(id)));
 }
 
-export async function previewContract(id: string, count = 12): Promise<ContractPreviewEntry[]> {
-  return unwrap<{ items: ContractPreviewEntry[] }>(await api.get(contractPath(id, "/preview"), { query: { count } })).items;
+export async function previewContract(id: string, count = 12): Promise<{ items: ContractPreviewEntry[]; nextCharge?: ContractDetail["nextCharge"] }> {
+  return unwrap(await api.get(contractPath(id, "/preview"), { query: { count } }));
 }
 
 export async function listContractAdjustments(id: string): Promise<ContractAdjustmentRecord[]> {
@@ -481,6 +482,10 @@ export interface SalesErrorInfo {
   credit?: CreditProblem;
   confirm?: SaleToConfirm;
   maxDiscountBp?: number;
+  /** R27: a resposta está no cadastro do cliente (órgão público ou particular): a tela mostra o caminho até ele. */
+  askBuyerType?: boolean;
+  /** R27: mercadoria e serviço juntos: a saída é fazer duas vendas. */
+  mixedItems?: boolean;
 }
 
 const INSTALLMENT_CODES = new Set(["SALES_INSTALLMENTS_INVALID", "SALES_INSTALLMENTS_MISMATCH"]);
@@ -545,6 +550,8 @@ export function salesErrorInfo(error: unknown): SalesErrorInfo {
       blocked: details.reason === "credito_bloqueado",
     };
   }
+  if (isPublicBuyerCode(serverCode)) info.askBuyerType = true;
+  if (Array.isArray(details.reasons) && details.reasons.some((reason) => (reason as { code?: unknown } | null)?.code === "SALE_MIXED_ITEMS")) info.mixedItems = true;
   if (serverCode && CONFIRM_CODES.has(serverCode)) info.confirm = saleToConfirm(details);
   if (serverCode === "SALES_DISCOUNT_APPROVAL_REQUIRED" && typeof details.maxDiscountBp === "number") info.maxDiscountBp = details.maxDiscountBp;
   return info;

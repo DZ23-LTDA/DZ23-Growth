@@ -114,7 +114,7 @@ export function useModelContingency(model: FiscalDocumentModel, establishmentId:
     select: (models) => {
       const item = models.items.find((entry) => entry.model === model);
       if (!item?.capabilities || !item.issuer) return null;
-      return { modelLabel: item.label, issuerLabel: item.issuer.label, modes: item.capabilities.contingency };
+      return { modelLabel: item.label, modes: item.capabilities.contingency };
     },
     enabled,
     retry: false,

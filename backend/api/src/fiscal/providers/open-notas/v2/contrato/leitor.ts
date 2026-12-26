@@ -63,7 +63,7 @@ export class Conferencia {
 
   /** Fim da tradução: campo que ninguém leu é problema; com problema, nada sai. `antes`: o que a pessoa faz, na frente do motivo. */
   fechar(antes = ''): void {
-    for (const leitor of this.leitores) for (const campo of leitor.sobras()) this.problema(campo, 'o emissor open_notas_br não tem lugar para este dado');
+    for (const leitor of this.leitores) for (const campo of leitor.sobras()) this.problema(campo, 'o emissor fiscal não tem lugar para este dado');
     if (this.problemas.length > 0) {
       const resumo = this.problemas.slice(0, 3).map((item) => `${String(item.campo)}: ${String(item.problema)}`).join('; ');
       throw invalid(`${antes}${resumo}${this.problemas.length > 3 ? ` (e mais ${this.problemas.length - 3})` : ''}.`, this.problemas);

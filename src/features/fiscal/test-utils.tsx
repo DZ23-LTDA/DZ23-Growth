@@ -26,6 +26,7 @@ import type {
   FiscalSelectionLink,
   FiscalStatus,
 } from "./api";
+import type { BuyerToIdentify, BuyersToIdentify } from "./buyers/api";
 import type { LegacyDocument } from "./legacy/api";
 import type { YearEndPending, YearEndSale, YearEndSituation } from "./year-end/api";
 
@@ -131,7 +132,7 @@ export function makeModels(branch: BusinessBranch | null = "comercio", subtype: 
       availability: hasEngine(model) ? "disponivel" : "ainda_nao_disponivel",
       placement: listed(primary, model) ? "principal" : listed(more, model) ? "mais" : hasEngine(model) ? "outros" : null,
       // Capacidades como o servidor devolve pelo emissor do modelo (carta de correção só onde o leiaute tem: NF-e, CT-e, CT-e OS).
-      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", simulated: false } : null,
+      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor fiscal", simulated: false } : null,
       actions: hasEngine(model)
         ? {
           cancel: true, correctionLetter: ["nfe", "cte", "cteos"].includes(model), voidNumbers: ["nfe", "nfce", "cte"].includes(model), pdf: true, eventXml: true,
@@ -167,6 +168,12 @@ export function makeYearEndSale(number: number, overrides: Partial<YearEndSale> 
   };
 }
 
+/** Resposta de `buyers-to-identify`, contada como o servidor. */
+export function makeBuyers(items: BuyerToIdentify[], overrides: Partial<BuyersToIdentify> = {}): BuyersToIdentify {
+  const publicBodies = items.filter((item) => item.situation === "orgao_publico").length;
+  return { startsOn: "2027-01-01", today: "2026-12-22", started: false, notify: items.length > 0, restricted: false, unanswered: items.length - publicBodies, publicBodies, total: items.length, limit: 50, offset: 0, items, ...overrides };
+}
+
 /** Filtro e página como o servidor. */
 function yearEndPage(data: YearEndPending, query: Record<string, unknown> | undefined): YearEndPending {
   const situation = String(query?.situation ?? "pendentes");
@@ -199,6 +206,8 @@ export interface FakeFiscal {
   salesWithoutDocument: { count: number; items: Array<{ saleId: string; number: string; issueDate: string; totalCents: number; partyName: string | null; ownerId: string }> };
   /** Vendas de antes da virada ainda sem nota (GET /api/fiscal/v2/alerts/year-end-pending); `null` = nada pendente. */
   yearEnd: YearEndPending | null;
+  /** Clientes que falta identificar (GET /api/fiscal/v2/alerts/buyers-to-identify); `null` = nenhum. */
+  buyers: BuyersToIdentify | null;
   posts: Array<{ path: string; body: unknown }>;
   calls: Array<{ method: string; path: string; query?: Record<string, unknown> }>;
   /** Respostas forçadas por "MÉTODO caminho" (lança o erro ou devolve o valor). */
@@ -221,6 +230,7 @@ export function newFake(partial: Partial<FakeFiscal> = {}): FakeFiscal {
     autoIssuePendings: partial.autoIssuePendings ?? { items: [], restricted: false },
     salesWithoutDocument: partial.salesWithoutDocument ?? { count: 0, items: [] },
     yearEnd: partial.yearEnd ?? null,
+    buyers: partial.buyers ?? null,
     posts: [],
     calls: [],
     overrides: new Map(),
@@ -285,6 +295,11 @@ export function fiscalRoutes(server: FakeFiscal): ApiRoutes {
       if (path === "/api/fiscal/v2/auto-issue/pendings") return ok({ ...server.autoIssuePendings, items: server.autoIssuePendings.items.slice(0, Number(query?.limit ?? 50)), count: server.autoIssuePendings.restricted ? 0 : server.autoIssuePendings.items.length });
       if (path === "/api/fiscal/v2/alerts/sales-without-document") return ok({ count: server.salesWithoutDocument.count, items: server.salesWithoutDocument.items.slice(0, Number(query?.limit ?? 5)) });
       if (path === "/api/fiscal/v2/alerts/year-end-pending") return ok(yearEndPage(server.yearEnd ?? makeYearEnd({ sales: [] }), query));
+      if (path === "/api/fiscal/v2/alerts/buyers-to-identify") {
+        const buyers = server.buyers ?? makeBuyers([]);
+        const [offset, limit] = [Number(query?.offset ?? 0), Number(query?.limit ?? 50)];
+        return ok({ ...buyers, limit, offset, items: buyers.items.slice(offset, offset + limit) });
+      }
       if (path === "/api/fiscal/v2/models") return ok(server.models);
       if (path === "/api/establishments") return ok({ items: server.establishments });
       // F4-M8a: a página consulta a frota para decidir se o MDF-e de carga própria ganha aba (sem veículo, nada em destaque).

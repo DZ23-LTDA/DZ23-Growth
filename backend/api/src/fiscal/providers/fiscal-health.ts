@@ -161,7 +161,7 @@ function nextActionFor(mode: ProviderMode, health: ProviderHealth | null, label:
 
 /** Cartão do emissor principal. `runtimeOf` só para teste; o padrão é o conjunto ligado na subida. */
 export function createFiscalIssuerHealthEntry(runtimeOf: RuntimeOf = boundFiscalProviderRuntime): ProviderHealthEntryFactory {
-  const label = 'Emissor fiscal (open_notas_br)';
+  const label = 'Emissor fiscal';
   return (deps) => ({
     id: FISCAL_ISSUER_HEALTH_ID,
     name: label,
@@ -211,12 +211,12 @@ export function createFocusReserveHealthEntry(runtimeOf: RuntimeOf = boundFiscal
         }
       }
       if (!runtime || !on) {
-        return notConfigured(runtime?.clock.now() ?? new Date(), 'Ponte desligada (padrão): as notas saem pelo emissor fiscal (open_notas_br). A Focus NFe pode servir de ponte para os modelos que ela emite (NF-e, NFC-e, NFS-e, CT-e, MDF-e, DC-e, NFCom e NFGás), escolhidos um a um. Nada a verificar.');
+        return notConfigured(runtime?.clock.now() ?? new Date(), 'Ponte desligada (padrão): as notas saem pelo emissor fiscal. A Focus NFe pode servir de ponte para os modelos que ela emite (NF-e, NFC-e, NFS-e, CT-e, MDF-e, DC-e, NFCom e NFGás), escolhidos um a um. Nada a verificar.');
       }
       return checkProvider(runtime, scope, 'focus_nfe', label);
     },
     nextAction: (mode, health) => (mode === 'desligado'
-      ? 'Ponte desligada (padrão). Se o emissor fiscal travar, o dono pode ligar a Focus NFe como ponte, por estabelecimento e por modelo, em Configurações fiscais, com confirmação; voltar ao open_notas_br é só desligar.'
+      ? 'Ponte desligada (padrão). Se o emissor fiscal travar, o dono pode ligar a Focus NFe como ponte, por estabelecimento e por modelo, em Configurações fiscais, com confirmação; voltar ao emissor fiscal é só desligar.'
       : nextActionFor(mode, health, label)),
   } satisfies ProviderHealthEntry);
 }

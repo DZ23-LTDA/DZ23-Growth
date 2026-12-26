@@ -15,6 +15,9 @@ export const fiscalReceivedPath = (filter?: "a_manifestar" | "vence_7_dias" | "s
 export const PENDING_PARAM = "pendencia";
 export const YEAR_END_PENDING = "vendas-sem-nota";
 export const FISCAL_YEAR_END_PATH = `${FISCAL_PATH}?${PENDING_PARAM}=${YEAR_END_PENDING}`;
+/** R27: Notas fiscais já com a lista dos clientes sem tipo de comprador. */
+export const BUYERS_PENDING = "tipo-de-comprador";
+export const FISCAL_BUYERS_PATH = `${FISCAL_PATH}?${PENDING_PARAM}=${BUYERS_PENDING}`;
 
 export const fiscalDocumentPath = (id: string): string => `${FISCAL_PATH}/${encodeURIComponent(id)}`;
 

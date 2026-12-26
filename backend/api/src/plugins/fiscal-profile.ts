@@ -189,7 +189,7 @@ const schemas = {
   },
   previewActivation: {
     tags, security, params, summary: 'Prévia de ligar produção ou a Focus NFe (ponte) por modelo',
-    description: 'Corpo { emissionEnvironment?, fiscalProviderOverride? (focus_nfe ou null = open_notas_br), fiscalProviderModels? (modelos que saem pela '
+    description: 'Corpo { emissionEnvironment?, fiscalProviderOverride? (focus_nfe ou null = emissor fiscal), fiscalProviderModels? (modelos que saem pela '
       + 'Focus; null = todos; só com a Focus ligada), validFrom, reason }. Devolve o que vai acontecer, cada vigência afetada '
       + '(affected: validFrom, validTo, current, proposed) e o previewHash. Nenhuma vigência muda → 409 FISCAL_PROFILE_UNCHANGED. '
       + 'Exige configurações fiscais: aprovar.',

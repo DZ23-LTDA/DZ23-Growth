@@ -121,6 +121,23 @@ describe("SaleScreen — venda rápida por teclado com a prévia do servidor (F5
     await user.keyboard("{F4}");
     expect(screen.queryByRole("dialog", { name: "Pagamento" })).toBeNull();
   });
+
+  it("R27: a internet cai depois da recusa do cliente: o aparelho continua barrando; trocando o cliente, vende", async () => {
+    const user = userEvent.setup();
+    server.failures.push({ method: "POST", path: /\/api\/pos\/v2\/sales\/preview$/u, error: new ApiError({ httpStatus: 422, code: "validation", message: "O cliente é órgão público. SINTETICO", details: { serverCode: "POS_PUBLIC_BUYER", field: "clientId" } }) });
+    renderPos(<SaleScreen terminalId={TERMINAL} shift={makeShift()} initialDetails={{ clientId: "c1c1c1c1-0000-4000-8000-000000000101", clientName: "Prefeitura SINTETICO" }} />);
+    await addPao(user);
+    expect(await screen.findByText(/O cliente é órgão público/u)).toBeInTheDocument();
+    act(() => markConnection(true));
+    expect(await screen.findByText(/R\$\s*1,10/u, { selector: "[data-testid='total-venda']" })).toBeInTheDocument();
+    expect(screen.getByText(/O cliente é órgão público/u)).toBeInTheDocument();
+    await user.keyboard("{F4}");
+    expect(screen.queryByRole("dialog", { name: "Pagamento" })).toBeNull();
+    await user.clear(screen.getByLabelText("Cliente da venda"));
+    await user.keyboard("{Escape}{F4}");
+    expect(await screen.findByRole("dialog", { name: "Pagamento" })).toBeInTheDocument();
+  });
+
   it("F2 leva à busca, F8 tira o último item e Esc fecha o pagamento", async () => {
     const user = userEvent.setup();
     renderSale();

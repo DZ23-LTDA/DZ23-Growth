@@ -82,6 +82,16 @@ describe("PartyDetail — ficha 360° (F2-G1)", () => {
     renderDetail();
     expect(await screen.findByText(/Falta responder/u)).toBeInTheDocument();
   });
+  it("R27: a ficha pede a resposta de quem o nome não decide, e não pede da empresa limitada", async () => {
+    state.party = { ...PARTY, kind: "pj", name: "Hospital Santa SINTETICO" };
+    const { unmount } = renderDetail();
+    expect(await screen.findByText(/^Falta responder\. Edite o cadastro/u)).toBeInTheDocument();
+    unmount();
+    state.party = { ...PARTY, kind: "pj", name: "Comércio SINTETICO Ltda" };
+    renderDetail();
+    await screen.findByRole("dialog", { name: "Comércio SINTETICO Ltda" });
+    expect(screen.queryByText("Tipo de comprador")).toBeNull();
+  });
   it("cliente sem vendas: \"R$ 0,00\" e \"Nenhuma venda\" no Resumo (zero real, não erro)", async () => {
     renderDetail();
     const panel = await screen.findByRole("dialog", { name: "Maria Souza" });

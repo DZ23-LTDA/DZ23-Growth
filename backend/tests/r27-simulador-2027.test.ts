@@ -150,6 +150,17 @@ describe('operação, destinatário e classificação: o que o emissor recusa', 
     expect(recusa(body)).toMatch(esperado);
   });
 
+  it('devolução de nota de 2026 em janeiro de 2027 leva as alíquotas de 2026: aceita (exceção 2 das regras), e a venda não', () => {
+    const body = nota();
+    const { gIBSCBS } = body.itens[0].IBSCBS;
+    gIBSCBS.gIBSUF.pIBSUF_ppm = 1_000;
+    gIBSCBS.gIBSMun.pIBSMun_ppm = 0;
+    gIBSCBS.gCBS.pCBS_ppm = 9_000;
+    expect(recusa(body)).toMatch(/1026.*1036.*1037/u);
+    body.finNFe = '4';
+    expect(recusa(body)).not.toMatch(/1026|1036|1037/u);
+  });
+
   it('MEI não informa a origem, e 31/12/2026 usa as alíquotas daquele ano', () => {
     const mei = corpo(guiaUnica('4', VIRADA.primeiro), false);
     delete mei.itens[0].ICMS.orig;

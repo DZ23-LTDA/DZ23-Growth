@@ -39,6 +39,8 @@ import {
   updateStageRouteSchema,
   winOpportunityRouteSchema,
 } from '../routes/crm/crm.schemas.js';
+import { appBuyerNature } from '../fiscal/origins/buyer-nature.js';
+import { liveSaleEmitter } from '../fiscal/origins/sale-emitter.js';
 import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
@@ -100,7 +102,7 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
     // R27: o orçamento do funil soma o imposto por fora pela mesma conta da tela de Vendas; com `store` informado (app de teste), nenhuma.
     const clock = { now: () => new Date() };
     const price = dependencies.sales.price
-      ?? (dependencies.sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
+      ?? (dependencies.sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock, liveSaleEmitter(() => app.fiscalProviders.router), appBuyerNature(app, clock)) as SalePricePort<unknown>);
     const sales = new SalesService<unknown>({
       store,
       lookups: dependencies.sales.lookups ?? postgresSalesLookups(app.database),

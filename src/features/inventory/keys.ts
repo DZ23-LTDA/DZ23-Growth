@@ -16,6 +16,7 @@ export const inventoryKeys = {
   transfer: (companyId: string, transferId: string) => ["inventory", companyId, "transfer", transferId] as const,
   settings: (companyId: string) => ["inventory", companyId, "settings"] as const,
   businessUnits: (companyId: string) => ["inventory", companyId, "business-units"] as const,
+  pendingSaleOutputs: (companyId: string, after: string | null) => ["inventory", companyId, "pending-sale-outputs", after] as const,
   // F5-F3
   counts: (companyId: string, params: object) => ["inventory", companyId, "counts", params] as const,
   count: (companyId: string, countId: string) => ["inventory", companyId, "count", countId] as const,

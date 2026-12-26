@@ -7,7 +7,7 @@
  *   existe da Reforma em diante.
  * - Fato antes da Reforma sem cadastro fiscal completo: a venda segue como sempre, sem imposto por fora. A nota, se um dia for pedida,
  *   confere o pagamento e recusa se faltar IPI ou ICMS-ST.
- * - Da Reforma em diante, o que falta (ou a trava) volta em `block`: quem confirma fica sabendo antes.
+ * - Da Reforma em diante, o que falta, a trava e o que o emissor não aceita voltam em `block`: quem confirma fica sabendo antes.
  */
 import { createHash } from 'node:crypto';
 
@@ -17,9 +17,10 @@ import { buyerRefusalFor } from '../issuance/issue-buyer.js';
 import { issueDayOf } from '../issuance/issue-day.js';
 import { posFactDateOf, readPosMirrorMarker } from '../../commissions/pos-commission.bridge.js';
 import { posConsumerPartyId } from '../../pos/pos-sales.bridge.js';
+import { IPI_UNTAXED_CSTS } from '../tax-engine/ipi.js';
 import { PriceCompositionService } from '../price-composition/composition.service.js';
 import { PostgresPriceCompositionRepository } from '../price-composition/composition.repository.js';
-import { gateTaxpayerOf, productionReleaseGates } from '../release-gates/index.js';
+import { gateConditionsOf, gateTaxpayerOf, productionReleaseGates } from '../release-gates/index.js';
 import { contractCycleOriginId } from './contract-origin.reader.js';
 import { buildOriginDraft } from './origin-composer.js';
 import { postgresOriginDraftDependencies } from './origin-drafts.js';
@@ -31,26 +32,33 @@ import type { SalesDocument } from '../../../../shared/src/sales.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { SaleContractCycle, SaleFiscalBlock, SaleFiscalBlockReason, SalePrice, SalePricePort, SaleReadinessPort } from '../../sales/sale-price.port.js';
 import type { FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
+import type { FiscalProviderId } from '../providers/fiscal-provider.port.js';
 import type { CompositionOrigin, PriceCompositionRepository } from '../price-composition/composition.repository.js';
 import type { CompositionDocument, PreparedComposition } from '../price-composition/composition.service.js';
-import type { GateTaxpayer, ReleaseGates } from '../release-gates/index.js';
+import type { GateAnswer, GateTaxpayer, ReleaseGates } from '../release-gates/index.js';
 import type { FiscalPreviewContext, FiscalPreviewService } from '../tax-engine/preview.service.js';
 import type { TaxClock } from '../tax-rules/tax-rule.types.js';
 import type { OriginFiscalServiceDependencies } from './origin-fiscal.service.js';
 import type { FiscalOriginSources } from './origin-sources.js';
 import type { OriginDocumentType, OriginFiscalPayload } from './origin.types.js';
+import type { BuyerNaturePort } from './buyer-nature.js';
+import type { SaleEmitterPort } from './sale-emitter.js';
 
 export interface SalePriceDependencies<Tx> {
   sources: FiscalOriginSources<Tx>;
   drafts: OriginFiscalServiceDependencies['drafts'];
   preview: Pick<FiscalPreviewService, 'composePrice'>;
   /** Perfil fiscal na data: a trava responde por tipo de contribuinte. */
-  profiles: Pick<FiscalPreviewContext, 'profileAt'>;
+  profiles: Pick<FiscalPreviewContext, 'profileAt' | 'operationRuleAt'>;
   compositions: PriceCompositionRepository<Tx>;
   /** Transação de leitura no escopo da empresa. */
   read<T>(scope: FiscalScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   clock: TaxClock;
   gates?: ReleaseGates;
+  /** O emissor aceita? Só perguntado com a trava aberta. Ausente = não se sabe (testes sem emissor). */
+  emitter?: SaleEmitterPort;
+  /** Descobre sozinho se o cliente sem resposta é órgão público. Ausente = só pergunta. */
+  nature?: BuyerNaturePort;
 }
 
 /** O que `price` entrega a `record`: a conta e as notas em que ela sai. */
@@ -67,12 +75,19 @@ const NOT_CONFIGURED = { code: 'FISCAL_NOT_CONFIGURED', model: null, message: 'A
 const POS_TOTAL = { code: 'POS_TOTAL_MISMATCH', model: 'nfce', message: 'A nota desta venda daria um total diferente do que o caixa recebeu (há IPI, ICMS-ST ou serviço na venda).',
   nextStep: 'Emita esta venda pela tela de Vendas, com o cliente identificado, ou fale com o seu contador.' } satisfies SaleFiscalBlockReason;
 
-type Refusal = Error & { statusCode: number; code?: string; details?: { nextStep?: unknown } };
+const MIXED = { code: 'SALE_MIXED_ITEMS', model: null, message: 'Aqui há mercadoria e serviço juntos, e cada um sai numa nota com a sua própria natureza de operação.',
+  nextStep: 'Faça duas vendas (ou dois contratos): uma só com a mercadoria e outra só com o serviço, cada uma com a sua natureza de operação.' } satisfies SaleFiscalBlockReason;
+
+type Refusal = Error & { statusCode: number; code?: string; details?: { nextStep?: unknown; gaps?: unknown } };
 /** Recusa de negócio (4xx). Falha de banco ou de rede não é motivo fiscal: sobe como ela é. */
 const isRefusal = (error: unknown): error is Refusal => {
   const status = (error as { statusCode?: unknown } | null)?.statusCode;
   return error instanceof Error && typeof status === 'number' && status >= 400 && status < 500;
 };
+
+/** Só falta a natureza de operação deste modelo. */
+const onlyRuleMissing = (error: Refusal) => Array.isArray(error.details?.gaps) && error.details.gaps.length > 0
+  && error.details.gaps.every((gap: { code?: unknown }) => gap.code === 'OPERATION_RULE_MISSING');
 
 function reasonOf(error: Refusal, model: string | null): SaleFiscalBlockReason {
   if (error.code === 'FISCAL_PROFILE_MISSING') return NOT_CONFIGURED;
@@ -83,6 +98,12 @@ function blockOf(reasons: readonly SaleFiscalBlockReason[]): SaleFiscalBlock | n
   if (reasons.length === 0) return null;
   return { readinessHash: createHash('sha256').update(canonicalJson({ info: 'dz23:sale-readiness:v1', reasons }), 'utf8').digest('hex'), reasons: [...reasons] };
 }
+
+const ipiFrameworkMissing = (rule: string): SaleFiscalBlockReason => ({ code: 'FISCAL_IPI_FRAMEWORK_MISSING', model: 'nfe',
+  message: `A nota desta venda não vai sair: falta o código de enquadramento do IPI na natureza de operação "${rule}".`,
+  nextStep: 'Peça o código ao contador e complete a natureza de operação em Configurações fiscais. Depois, confirme a venda.' });
+
+const blockedBy = (answer: Extract<GateAnswer, { open: false }>, model: string): SaleFiscalBlockReason => ({ code: 'FISCAL_RELEASE_BLOCKED', model, message: answer.message, nextStep: answer.nextStep });
 
 /** Venda que nasceu numa ordem de serviço, na competência de um contrato ou no caixa: a composição é gravada no nome dessa origem. */
 export function compositionOriginOf(sale: Pick<SalesDocument, 'id' | 'serviceOrderId'> & Partial<Pick<SalesDocument, 'origin' | 'internalNotes'>>, cycle?: SaleContractCycle): CompositionOrigin {
@@ -120,21 +141,20 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
 
   /** O documento do grupo no primeiro modelo que serve; se nenhum serve, o motivo do modelo usual. */
   const firstThatFits = async (scope: FiscalScope, snapshot: FiscalOriginSnapshot, models: readonly OriginDocumentType[], establishmentId: string) => {
-    let refusal: SaleFiscalBlockReason | null = null;
+    let refusal: { reason: SaleFiscalBlockReason; onlyRule: boolean } | null = null;
     for (const model of models) {
       try {
         return { document: await documentOf(scope, snapshot, model, establishmentId) };
       } catch (error) {
         if (!isRefusal(error)) throw error;
-        refusal ??= reasonOf(error, model);
+        refusal ??= { reason: reasonOf(error, model), onlyRule: onlyRuleMissing(error) };
       }
     }
     return { refusal: refusal! };
   };
 
   /** Hoje na matriz e o contribuinte dela, só da Reforma em diante. `null` = antes disso, ou empresa que não configurou a emissão. */
-  const reformedToday = async (scope: FiscalScope): Promise<{ today: string; taxpayer: GateTaxpayer | null } | null> => {
-    const now = deps.clock.now();
+  const reformedToday = async (scope: FiscalScope, now = deps.clock.now()): Promise<{ today: string; taxpayer: GateTaxpayer | null; crt: string; establishmentId: string } | null> => {
     // Antes da virada em qualquer fuso: nem lê.
     if (businessDateOf(now, FIRST_TIME_ZONE) < gates.startsOn) return null;
     const head = await deps.drafts.headOffice(scope);
@@ -143,11 +163,21 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
     const today = issueDayOf(now, (await deps.drafts.establishment(scope, establishmentId))?.timeZone);
     if (today < gates.startsOn) return null;
     try {
-      return { today, taxpayer: gateTaxpayerOf(await deps.profiles.profileAt(scope, establishmentId, today, now)) };
+      const profile = await deps.profiles.profileAt(scope, establishmentId, today, now);
+      return { today, taxpayer: gateTaxpayerOf(profile), crt: profile.crt, establishmentId };
     } catch (error) {
       if (isRefusal(error) && error.code === 'FISCAL_PROFILE_MISSING') return null;
       throw error;
     }
+  };
+
+  /** Antes de perguntar à pessoa, a base pública de CNPJ responde (e fica gravado no cadastro). */
+  const refusalOf = async (scope: FiscalScope, partyId: string, factDate: string, taxpayer: GateTaxpayer | null) => {
+    const party = await deps.read(scope, (tx) => deps.sources.party(tx, scope, partyId, factDate));
+    const refusal = buyerRefusalFor(party, taxpayer);
+    if (!party || refusal?.code !== 'PUBLIC_BUYER_UNCONFIRMED') return refusal;
+    const buyerType = await deps.nature?.learn(scope, partyId);
+    return buyerType ? buyerRefusalFor({ ...party, buyerType }, taxpayer) : refusal;
   };
 
   return {
@@ -164,18 +194,23 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
       const reasons: SaleFiscalBlockReason[] = [];
       const documents: CompositionDocument[] = [];
       let complete = true;
+      const mixed = !pos && items.some((item) => item.group === 'produto') && items.some((item) => item.group === 'servico');
       const issuedOn = issueDayOf(deps.clock.now(), (await deps.drafts.establishment(scope, establishmentId))?.timeZone);
       let taxpayer: GateTaxpayer | null = null;
+      let crt = '';
+      const emitters: Array<{ model: OriginDocumentType; provider: FiscalProviderId }> = [];
       if (reformed) {
         try {
-          taxpayer = gateTaxpayerOf(await deps.profiles.profileAt(scope, establishmentId, factDate, deps.clock.now()));
+          const profile = await deps.profiles.profileAt(scope, establishmentId, factDate, deps.clock.now());
+          taxpayer = gateTaxpayerOf(profile);
+          crt = profile.crt;
         } catch (error) {
           if (!isRefusal(error)) throw error;
           return { taxesOnTopCents: null, block: blockOf([reasonOf(error, null)]) };
         }
       }
       if (reformed && !pos) {
-        const refusal = buyerRefusalFor(await deps.read(scope, (tx) => deps.sources.party(tx, scope, sale.partyId, factDate)), taxpayer);
+        const refusal = await refusalOf(scope, sale.partyId, factDate, taxpayer);
         if (refusal) return { taxesOnTopCents: null, block: null, refusal };
       }
       for (const group of ['produto', 'servico'] as const) {
@@ -183,21 +218,41 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
         const found = await firstThatFits(scope, snapshot, (pos ? POS_MODELS : MODELS)[group], establishmentId);
         const model = 'document' in found ? found.document!.model : (pos ? POS_MODELS : MODELS)[group][0]!;
         const release = gates.screen({ factDate, issuedOn, model, purpose: 'normal', taxpayer });
-        if (!release.open) reasons.push({ code: 'FISCAL_RELEASE_BLOCKED', model, message: release.message, nextStep: release.nextStep });
+        if (!release.open) reasons.push(blockedBy(release, model));
+        else if (reformed && deps.emitter) {
+          const { providerId, reason } = await deps.emitter.ask(scope, { model, establishmentId, crt, issuedOn: issuedOn > factDate ? issuedOn : factDate });
+          if (reason) reasons.push(reason);
+          else if (providerId) emitters.push({ model, provider: providerId });
+        }
         if ('document' in found) documents.push(found.document!);
         else {
           complete = false;
-          if (reformed) reasons.push(found.refusal);
+          // Uma venda escolhe uma natureza só: na mista, a que falta não se resolve escolhendo outra.
+          const reason = mixed && found.refusal.onlyRule ? MIXED : found.refusal.reason;
+          if (reformed && !reasons.includes(reason)) reasons.push(reason);
         }
       }
       if (!complete) return { taxesOnTopCents: reformed ? null : 0, block: blockOf(reasons) };
       try {
         const prepared = await service.prepare(scope, { mode, documents });
+        const goods = documents.find((document) => document.model === 'nfe');
+        if (reformed && goods) {
+          // A mesma exigência do tradutor da NF-e (`ipiView`): IPI calculado, ou CST sem destaque, pede o código. O 999 é escolha do contador.
+          const rule = await deps.profiles.operationRuleAt(scope, goods.draft.operationRuleId, factDate, deps.clock.now());
+          const charged = prepared.kind === 'composta' && prepared.value.lines.some((line) => line.documentModel === 'nfe' && line.otherOnTop?.some((piece) => piece.taxKind === 'ipi'));
+          if (!rule.ipi.cEnq && (charged || IPI_UNTAXED_CSTS.includes(rule.ipi.cst ?? ''))) reasons.push(ipiFrameworkMissing(rule.name));
+        }
         if (prepared.kind === 'sem_efeito') return { taxesOnTopCents: 0, block: blockOf(reasons) };
         const { value } = prepared;
         const taxesOnTopCents = value.payableCents - value.lines.reduce((sum, line) => sum + line.agreedCents, 0);
         // O caixa já recebeu: a conta que dá outro total não vale para ele, e a nota recusa pelo pagamento.
         if (pos && taxesOnTopCents !== 0) return { taxesOnTopCents: 0, block: blockOf([...reasons, POS_TOTAL]) };
+        // A liberação vale por emissor, modo de preço e condição (a mesma pergunta da emissão).
+        const conditions = [...gateConditionsOf(snapshot, null, gates.startsOn), ...(value.otherOnTopCents > 0 ? ['ipi_ou_st_por_fora' as const] : [])];
+        for (const { model, provider } of emitters) {
+          const release = gates.check({ factDate, issuedOn, model, purpose: 'normal', taxpayer, priceMode: mode, provider, conditions });
+          if (!release.open) reasons.push(blockedBy(release, model));
+        }
         return {
           taxesOnTopCents,
           taxes: { cbsCents: value.cbsCents, ibsCents: value.ibsCents, otherOnTopCents: value.otherOnTopCents },
@@ -214,13 +269,16 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
     async readiness(scope, model): Promise<SaleFiscalBlock | null> {
       const now = await reformedToday(scope);
       if (!now) return null;
-      const release = gates.screen({ factDate: now.today, issuedOn: now.today, model, purpose: 'normal', taxpayer: now.taxpayer });
-      return release.open ? null : blockOf([{ code: 'FISCAL_RELEASE_BLOCKED', model, message: release.message, nextStep: release.nextStep }]);
+      const { today, taxpayer, crt, establishmentId } = now;
+      const release = gates.screen({ factDate: today, issuedOn: today, model, purpose: 'normal', taxpayer });
+      if (!release.open) return blockOf([blockedBy(release, model)]);
+      const reason = (await deps.emitter?.ask(scope, { model, establishmentId, crt, issuedOn: today }))?.reason;
+      return reason ? blockOf([reason]) : null;
     },
 
-    async buyerRefusal(scope, partyId) {
-      const now = await reformedToday(scope);
-      return now && buyerRefusalFor(await deps.read(scope, (tx) => deps.sources.party(tx, scope, partyId, now.today)), now.taxpayer);
+    async buyerRefusal(scope, partyId, at) {
+      const day = await reformedToday(scope, at);
+      return day && refusalOf(scope, partyId, day.today, day.taxpayer);
     },
 
     async record(tx, scope, sale, price, actorId): Promise<void> {
@@ -235,9 +293,10 @@ export function createSalePricePort<Tx>(deps: SalePriceDependencies<Tx>): SalePr
 }
 
 export function postgresSalePricePort(database: DatabaseService, preview: Pick<FiscalPreviewService, 'composePrice'>,
-  profiles: Pick<FiscalPreviewContext, 'profileAt'>, clock: TaxClock): SalePricePort<DatabaseTransaction> & SaleReadinessPort {
+  profiles: SalePriceDependencies<DatabaseTransaction>['profiles'], clock: TaxClock, emitter: SaleEmitterPort, nature?: BuyerNaturePort): SalePricePort<DatabaseTransaction> & SaleReadinessPort {
   return createSalePricePort<DatabaseTransaction>({
     sources: postgresFiscalOriginSources(database), drafts: postgresOriginDraftDependencies(database, clock), preview, profiles,
-    compositions: new PostgresPriceCompositionRepository(), read: (scope, work) => database.withTenantScope(scope, work), clock,
+    compositions: new PostgresPriceCompositionRepository(), read: (scope, work) => database.withTenantScope(scope, work), clock, emitter,
+    ...(nature ? { nature } : {}),
   });
 }

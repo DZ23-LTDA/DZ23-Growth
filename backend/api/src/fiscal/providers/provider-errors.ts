@@ -24,7 +24,7 @@ export const FISCAL_PROVIDER_ERROR_CODES = [
  * JUNCAO-R27-W1: a NFS-e da prefeitura não sai pelo `open_notas_br` (pedido ONB-R27-18). A pessoa lê isto na prévia, antes de confirmar, e na
  * recusa da emissão.
  */
-export const NFSE_MUNICIPAL_SEM_EMISSOR = 'A NFS-e municipal ainda não tem emissor no open_notas_br: por ele só sai a NFS-e do padrão nacional. Nada foi enviado. '
+export const NFSE_MUNICIPAL_SEM_EMISSOR = 'A NFS-e municipal ainda não tem emissor: pelo emissor fiscal só sai a NFS-e do padrão nacional. Nada foi enviado. '
   + 'O que fazer: se a sua cidade usa o padrão nacional, escolha "NFS-e Nacional"; se não usa, emita no site da prefeitura. Se a empresa tem conta na Focus NFe, o suporte do DZ23 pode ligá-la para a NFS-e.';
 
 export type FiscalProviderErrorCode = (typeof FISCAL_PROVIDER_ERROR_CODES)[number];

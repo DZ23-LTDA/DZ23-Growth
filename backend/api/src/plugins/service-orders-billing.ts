@@ -5,6 +5,8 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { appBuyerNature } from '../fiscal/origins/buyer-nature.js';
+import { liveSaleEmitter } from '../fiscal/origins/sale-emitter.js';
 import { postgresSalePricePort } from '../fiscal/origins/sale-price.js';
 import { FiscalProfileService, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
@@ -227,7 +229,7 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
     const sales = dependencies.sales!;
     // R27: a mesma conta do preço da tela de Vendas; com `store` informado (app de teste), nenhuma.
     const price = sales.price
-      ?? (sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock) as SalePricePort<unknown>);
+      ?? (sales.store ? undefined : postgresSalePricePort(app.database, defaultFiscalPreviewService(app, clock), postgresFiscalPreviewContext(app, clock), clock, liveSaleEmitter(() => app.fiscalProviders.router), appBuyerNature(app, clock)) as SalePricePort<unknown>);
     const service = new SalesService<unknown>({
       store: sales.store ?? (postgresSalesStore(app.database) as SalesStore<unknown>),
       lookups: sales.lookups ?? postgresSalesLookups(app.database),

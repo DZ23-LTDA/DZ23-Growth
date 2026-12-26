@@ -54,6 +54,9 @@ const PUBLIC_NAME = new RegExp([
   '\\bDEPARTAMENTO (MUNICIPAL|ESTADUAL|NACIONAL)\\b', '\\bCONSORCIO (PUBLICO|INTERMUNICIPAL)\\b', '\\bINSTITUTO NACIONAL D', '\\bCOMITE GESTOR DO (IBS|IMPOSTO)\\b',
 ].join('|'), 'u');
 
+/** Firma que só empresa de direito privado usa (Código Civil, arts. 1.158 e 1.160): nenhum órgão, autarquia ou fundação pública termina assim. */
+const PRIVATE_FIRM = /\b(LTDA|LIMITADA|EIRELI|S[./ ]?A)\b\.?( (ME|EPP))?$/u;
+
 /** O nome lembra órgão público? É só motivo para perguntar; quem decide é a pessoa ou a natureza jurídica. */
 export function looksLikePublicBuyer(name: string | null | undefined): boolean {
   const text = plain(name ?? '');
@@ -62,8 +65,8 @@ export function looksLikePublicBuyer(name: string | null | undefined): boolean {
 
 export interface BuyerFacts { kind: string; name: string; buyerType?: BuyerType | null }
 
-/** Empresa sem tipo de comprador e com nome de órgão público: pergunta antes de vender ou emitir. */
-export const needsBuyerType = (buyer: BuyerFacts): boolean => buyer.kind === 'pj' && !buyer.buyerType && looksLikePublicBuyer(buyer.name);
+/** Empresa sem tipo de comprador: pergunta antes de vender ou emitir, a não ser que a própria firma diga que é particular. */
+export const needsBuyerType = (buyer: BuyerFacts): boolean => buyer.kind === 'pj' && !buyer.buyerType && (looksLikePublicBuyer(buyer.name) || !PRIVATE_FIRM.test(plain(buyer.name)));
 
 export const PUBLIC_BUYER_CODES = ['PUBLIC_BUYER_UNCONFIRMED', 'PUBLIC_BUYER_UNSUPPORTED'] as const;
 export type PublicBuyerCode = (typeof PUBLIC_BUYER_CODES)[number];
@@ -79,8 +82,9 @@ export interface PublicBuyerRefusal { code: PublicBuyerCode; message: string; ne
 export function publicBuyerRefusal(buyer: BuyerFacts | null | undefined): PublicBuyerRefusal | null {
   if (!buyer || buyer.kind !== 'pj') return null;
   if (needsBuyerType(buyer)) {
-    return { code: 'PUBLIC_BUYER_UNCONFIRMED', message: 'Este cliente parece ser um órgão público, e o cadastro não confirma. De 2027 em diante o imposto da venda depende disso.',
-      nextStep: 'Abra o cadastro do cliente, escolha o tipo de comprador na parte Fiscal e tente de novo.' };
+    const doubt = looksLikePublicBuyer(buyer.name) ? 'Este cliente parece ser um órgão público, e o cadastro não confirma.' : 'O cadastro deste cliente não diz se ele é particular ou órgão público.';
+    return { code: 'PUBLIC_BUYER_UNCONFIRMED', message: doubt + ' De 2027 em diante o imposto da venda depende disso.',
+      nextStep: 'Abra o cadastro do cliente, escolha o tipo de comprador na parte Fiscal e tente de novo. É só uma vez por cliente.' };
   }
   if (!buyer.buyerType || buyer.buyerType === 'particular') return null;
   return { code: 'PUBLIC_BUYER_UNSUPPORTED', message: 'O cliente é órgão público. De 2027 em diante a venda para ele leva CBS e IBS reduzidos, e o DZ23 ainda não faz essa conta.',

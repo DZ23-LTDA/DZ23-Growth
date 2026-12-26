@@ -244,7 +244,7 @@ describe('devolução', () => {
 describe('Focus: a nota de 2027 é recusada antes de enviar', () => {
   it.each<[string, () => Json]>([['regime normal', () => venda2027('V02')], ['caixa', caixa2027], ['Simples', () => guiaUnica('1', VIRADA.primeiro)]])('%s', async (_nome, doc) => {
     const nota = doc();
-    await expect(translateDz23ToFocus(nota, nota.modelo, FOCUS)).rejects.toMatchObject({ reason: 'FISCAL_TRANSLATION_UNSUPPORTED', message: expect.stringMatching(/Focus.*open_notas_br|IBS\/CBS/u) as string });
+    await expect(translateDz23ToFocus(nota, nota.modelo, FOCUS)).rejects.toMatchObject({ reason: 'FISCAL_TRANSLATION_UNSUPPORTED', message: expect.stringMatching(/Focus.*emissor fiscal|IBS\/CBS/u) as string });
   });
 });
 

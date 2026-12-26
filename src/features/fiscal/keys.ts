@@ -1,4 +1,5 @@
 import type { FiscalListParams } from "./api";
+import type { BuyersParams } from "./buyers/api";
 import type { AutoIssuePendingsQuery } from "./settings/api";
 import type { YearEndParams } from "./year-end/api";
 
@@ -17,6 +18,9 @@ export const fiscalKeys = {
   salesWithoutDocument: (companyId: string, from: string | null) => ["fiscal", companyId, "sales-without-document", from] as const,
   // R27-AVISO: vendas de antes da virada ainda sem nota (sino, faixa e lista).
   yearEndPending: (companyId: string, params: YearEndParams) => ["fiscal", companyId, "year-end-pending", params] as const,
+  // R27: clientes sem tipo de comprador (sino, faixa e lista).
+  buyersToIdentifyAll: (companyId: string) => ["fiscal", companyId, "buyers-to-identify"] as const,
+  buyersToIdentify: (companyId: string, params: BuyersParams) => ["fiscal", companyId, "buyers-to-identify", params] as const,
   establishments: (companyId: string) => ["fiscal", companyId, "establishments"] as const,
   certificate: (companyId: string, establishmentId: string) => ["fiscal", companyId, "certificate", establishmentId] as const,
   regime: (companyId: string, establishmentId: string) => ["fiscal", companyId, "regime", establishmentId] as const,

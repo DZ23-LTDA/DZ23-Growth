@@ -107,7 +107,7 @@ export interface FiscalProviderRouter {
 export const DEFAULT_ROUTING_PROFILE: FiscalRoutingProfile = Object.freeze({ fiscalProviderOverride: null, fiscalProviderModels: null, emissionEnvironment: 'homologacao' });
 
 const PROVIDER_LABEL: Readonly<Record<FiscalProviderId, string>> = Object.freeze({
-  open_notas_br: 'emissor fiscal (open_notas_br)',
+  open_notas_br: 'emissor fiscal',
   focus_nfe: 'Focus NFe (ponte)',
 });
 
@@ -220,7 +220,7 @@ export function createFiscalProviderRouter(deps: FiscalProviderRouterDeps): Fisc
       if (!client.capabilities().documentTypes.includes(input.type)) {
         throw new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', {
           message: providerId === 'focus_nfe'
-            ? `A ${PROVIDER_LABEL.focus_nfe} não emite o modelo "${input.type}": ele só sai pelo emissor fiscal (open_notas_br). Nada foi enviado; em Configurações fiscais, tire este modelo da lista da Focus NFe (ou desligue a ponte) para emiti-lo pelo open_notas_br.`
+            ? `A ${PROVIDER_LABEL.focus_nfe} não emite o modelo "${input.type}": ele só sai pelo emissor fiscal. Nada foi enviado; em Configurações fiscais, tire este modelo da lista da Focus NFe (ou desligue a ponte) para emiti-lo pelo emissor fiscal.`
             : input.type === 'nfse' ? NFSE_MUNICIPAL_SEM_EMISSOR
             : `O ${PROVIDER_LABEL.open_notas_br} não oferece o modelo "${input.type}" para esta empresa. Nada foi enviado.`,
         });

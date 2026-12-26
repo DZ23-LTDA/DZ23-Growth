@@ -50,9 +50,9 @@ async function addressOf(view: NfeAddressView, ctx: FocusTranslationContext, fie
 function itemOf(item: NfeItemView): FocusNfeItemInput {
   const icms = item.icms;
   // R27-JAN: a tabela da Focus não tem CRT 4 (o MEI vai como 1); a devolução do MEI com CSOSN 900 não foi provada ali.
-  if (icms.group === 'ICMSSN900') unsupported(`itens[${item.number - 1}].impostos.icms`, 'Devolução do MEI com CSOSN 900 não sai pela Focus. Emita pelo open_notas_br.');
+  if (icms.group === 'ICMSSN900') unsupported(`itens[${item.number - 1}].impostos.icms`, 'Devolução do MEI com CSOSN 900 não sai pela Focus. Emita pelo emissor fiscal.');
   const { pis, cofins } = item;
-  if (!pis || !cofins) return unsupported('tributosExtintos', 'A Focus ainda não leva a nota sem PIS e COFINS. Emita pelo open_notas_br.');
+  if (!pis || !cofins) return unsupported('tributosExtintos', 'A Focus ainda não leva a nota sem PIS e COFINS. Emita pelo emissor fiscal.');
   const out: FocusNfeItemInput = {
     number: item.number, productCode: item.code, description: item.description, ncm: item.ncm, cfop: item.cfop, unit: item.unit, quantity: item.quantityDec,
     unitPriceCents: item.unitCents, grossCents: item.grossCents,
@@ -93,7 +93,7 @@ function itemOf(item: NfeItemView): FocusNfeItemInput {
   if (item.ibsCbs) {
     if (!item.ibsCbs.values) {
       unsupported(`itens[${item.number - 1}].reforma`, 'IBS/CBS sem destaque (só CST e cClassTrib): a documentação da Focus não mostra o grupo sem valores. '
-        + 'Emita pelo open_notas_br.');
+        + 'Emita pelo emissor fiscal.');
     }
     const values = item.ibsCbs.values;
     out.ibsCbs = {
@@ -153,7 +153,7 @@ export async function focusNfeInputOf(view: NfeView, ctx: FocusTranslationContex
   if (recipient) {
     if (recipient.documentKind === 'estrangeiro' && recipient.document === '') {
       unsupported('identificacao.destinatario.nif', 'Destinatário no exterior sem NIF: a Focus pede o id_estrangeiro_destinatario (5 a 20 caracteres). Emita pelo '
-        + 'open_notas_br ou informe o NIF no cadastro do cliente.');
+        + 'emissor fiscal ou informe o NIF no cadastro do cliente.');
     }
     input.recipient = {
       document: { type: recipient.documentKind, value: recipient.document }, name: recipient.name, stateRegistrationIndicator: Number(recipient.indIEDest) as 1 | 2 | 9,

@@ -11,6 +11,7 @@ import {
   cancelCount,
   cancelProduction,
   closeCount,
+  completePendingSaleOutput,
   completeProduction,
   createBom,
   createProductionOrder,
@@ -50,6 +51,7 @@ import {
   listLocations,
   listLots,
   listMovements,
+  listPendingSaleOutputs,
   listReservations,
   listTransfers,
   previewReverse,
@@ -83,6 +85,17 @@ export function useInventoryCompanyId(): string {
 export function useLocations(enabled = true) {
   const companyId = useInventoryCompanyId();
   return useQuery({ queryKey: inventoryKeys.locations(companyId), queryFn: listLocations, enabled });
+}
+
+/** PEND-278: só lê quando a pessoa pede (`enabled`). */
+export function usePendingSaleOutputs(after: string | null, enabled: boolean) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.pendingSaleOutputs(companyId, after), queryFn: () => listPendingSaleOutputs(after), enabled, staleTime: 0, gcTime: 0, retry: false });
+}
+
+export function useCompletePendingSaleOutput() {
+  const onSettled = useRefresh();
+  return useMutation({ mutationFn: completePendingSaleOutput, onSettled });
 }
 
 export function useBalances(filters: BalanceFilters) {
