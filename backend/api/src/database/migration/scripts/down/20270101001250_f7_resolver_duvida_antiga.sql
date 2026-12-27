@@ -22,8 +22,6 @@ BEGIN
 
   UPDATE public.agent_tool_operations SET output_envelope = NULL WHERE connection_id IS NOT NULL AND purged_at IS NOT NULL AND output_envelope IS NOT NULL;
   DROP INDEX public.idx_agent_tool_operations_old_answers;
-END
-$f7fixk4f_down$;
 
 CREATE OR REPLACE FUNCTION dz23_private.agent_tool_connection_operation_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -107,5 +105,7 @@ BEGIN
   RETURN v_count;
 END;
 $purge$;
+END
+$f7fixk4f_down$;
 
 SET LOCAL search_path TO DEFAULT;

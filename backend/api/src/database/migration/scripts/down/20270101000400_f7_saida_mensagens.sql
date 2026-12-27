@@ -34,8 +34,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_SAIDA_MENSAGENS_DOWN_COM_DADOS:modelos=% exigidas=%', v_templates, v_required
       USING HINT = 'Há mensagem com modelo ou empresa que já exige autorização na régua; a reversão os perderia.';
   END IF;
-END
-$f7b1_down$;
 
 CREATE OR REPLACE FUNCTION public.omnichannel_outbox_settle_message(p_tenant_id text, p_company_id text, p_message_id uuid, p_outbox_id uuid, p_delivery_status text, p_reason_code text, p_cause text) RETURNS boolean
     LANGUAGE plpgsql
@@ -209,5 +207,7 @@ DROP INDEX public.idx_inbox_channel_outbox_company_due;
 DROP INDEX public.idx_inbox_channel_outbox_company_served;
 ALTER TABLE public.inbox_channel_outbox DROP COLUMN conversation_id, DROP COLUMN channel, DROP COLUMN queue_seq, DROP COLUMN claimed_at, DROP COLUMN throttled_count;
 ALTER TABLE public.inbox_messages DROP COLUMN template, DROP COLUMN category, DROP COLUMN initiative, DROP COLUMN reason_code;
+END
+$f7b1_down$;
 
 SET LOCAL search_path TO DEFAULT;

@@ -40,13 +40,13 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_CONEXOES_DOWN_COM_DADOS:empresas=%,conexoes=%,reservas=%', v_settings, v_permissions, v_usage
       USING HINT = 'Há escolha, limite ou reserva gravada; sem ela, some o que a pessoa autorizou e o que já foi gasto.';
   END IF;
-END
-$f7k2_down$;
 
 DROP TABLE public.connection_daily_usage;
 DROP TABLE public.connection_permissions;
 DROP TABLE public.connection_company_settings;
 DROP FUNCTION dz23_private.connection_daily_usage_guard();
 ALTER TABLE public.developer_api_keys DROP CONSTRAINT developer_api_keys_tenant_company_id_key;
+END
+$f7k2_down$;
 
 SET LOCAL search_path TO DEFAULT;

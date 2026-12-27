@@ -93,6 +93,15 @@ describe("Cobranças: enviando, enviado, não saiu (F7-FILA-EXTERNA)", () => {
     await expectNoAxeViolations(dialog);
   });
 
+  it("pedido que acabou de entrar na fila: a lista e o detalhe dizem que está sendo enviado, e não que o banco deixou de responder", async () => {
+    setup([{ ...CHARGE_CRIANDO, sending: sending("gerar", "enviando") }]);
+    const note = "A cobrança está sendo enviada ao banco. Não precisa gerar outra.";
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    const dialog = await openDetail(/Ver cobrança de/u);
+    expect(within(dialog).getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText(/O banco não respondeu/u)).not.toBeInTheDocument();
+  });
+
   it("a hora já passou, ou o que espera é o cancelamento: a frase continua certa", () => {
     const waiting = (action: ChargeSending["action"], nextCheckAt: string) => sendingNote({ status: "ativa", sending: { ...sending(action, "enviando"), code: "PAYMENT_PROVIDER_TIMEOUT", nextCheckAt } }, null);
     expect(waiting("gerar", "2026-01-01T12:00:00.000Z")).toMatch(/^O banco não respondeu a este pedido\. Vamos conferir de novo em instantes: /u);

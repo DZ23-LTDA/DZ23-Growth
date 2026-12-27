@@ -37,8 +37,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_DESPACHO_DOWN_COM_DADOS:trilha=%,reservas=%', v_trail, v_open
       USING HINT = 'A trilha diz o que veio de uma conexão, ou há reserva aberta com o resumo do pedido. Sem as colunas, isso se perde.';
   END IF;
-END
-$f7segk3_down$;
 
 ALTER TABLE public.audit_trail DROP CONSTRAINT audit_trail_via_check;
 ALTER TABLE public.audit_trail DROP COLUMN via_operation_id, DROP COLUMN via_function_key, DROP COLUMN via_client_name, DROP COLUMN via_connection_id;
@@ -66,5 +64,7 @@ END;
 $guard$;
 ALTER TABLE public.connection_daily_usage DROP CONSTRAINT connection_daily_usage_request_hash_check;
 ALTER TABLE public.connection_daily_usage DROP COLUMN request_hash;
+END
+$f7segk3_down$;
 
 SET LOCAL search_path TO DEFAULT;

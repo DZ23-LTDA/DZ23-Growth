@@ -147,6 +147,8 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
   readonly sends: OutsideSendsRepository<Tx>;
   /** F4-H5 (F3 B1): fuso de negócio da empresa (sem isto: America/Sao_Paulo). */
   businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
+  /** A hora do banco: a mesma para todos os programas, qualquer que seja o relógio de cada um. */
+  currentTime(tx: Tx): Promise<Date>;
   /** `lock: true` (F3-FIX4) trava a linha da parcela (`FOR UPDATE`) até o fim da transação. */
   installmentContext(tx: Tx, scope: FinanceScope, installmentId: string, options?: { lock?: boolean }): Promise<ChargeInstallmentContext | null>;
   insert(tx: Tx, scope: FinanceScope, row: NewCharge): Promise<InsertOutcome>;
@@ -269,6 +271,11 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
   readonly sends = new DrizzleOutsideSendsRepository();
 
   constructor(private readonly database?: DatabaseService) {}
+
+  async currentTime(tx: DatabaseTransaction): Promise<Date> {
+    const { rows: [row] } = await tx.execute(sql`SELECT pg_catalog.clock_timestamp() AS now`) as { rows: Array<{ now: Date | string }> };
+    return new Date(row!.now);
+  }
 
   businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
     return readCompanyTimeZone(tx, scope);
@@ -589,6 +596,10 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
 
   seedCompany(scope: FinanceScope, name: string): void {
     this.companies.set(`${scope.tenantId}|${scope.companyId}`, name);
+  }
+
+  async currentTime(): Promise<Date> {
+    return this.clock();
   }
 
   seedInstallment(scope: FinanceScope, context: ChargeInstallmentContext & { partyId?: string | null }): void {

@@ -22,8 +22,6 @@ BEGIN
   IF pg_catalog.to_regprocedure('dz23_private.f4_fiscal_document_guard()') IS NULL THEN
     RAISE EXCEPTION 'DZ23_F7_NOTA_REENVIO_DEPENDENCY_MISSING:%', 'dz23_private.f4_fiscal_document_guard()';
   END IF;
-END
-$k4i_down$;
 
 CREATE OR REPLACE FUNCTION dz23_private.f4_fiscal_document_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -166,5 +164,7 @@ END;
 $guard$;
 ALTER FUNCTION dz23_private.f4_fiscal_document_guard() OWNER TO dz23_migrator;
 REVOKE ALL ON FUNCTION dz23_private.f4_fiscal_document_guard() FROM PUBLIC;
+END
+$k4i_down$;
 
 SET LOCAL search_path TO DEFAULT;

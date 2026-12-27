@@ -17,8 +17,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_TRILHA_FUSO_DOWN_NOT_IN_TRANSACTION'
       USING HINT = 'Rode numa transação explícita, no psql cada comando na sua linha: BEGIN;  depois  \i down/20270101001802_f7_trilha_troca_de_fuso.sql  depois  COMMIT;';
   END IF;
-END
-$f7fuso_down$;
 
 CREATE OR REPLACE FUNCTION dz23_private.companies_timezone_opening_date() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -37,4 +35,7 @@ BEGIN
   RETURN NULL;
 END;
 $opening$;
+END
+$f7fuso_down$;
+
 SET LOCAL search_path TO DEFAULT;

@@ -12,12 +12,12 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
  * comando na sua transação (autocommit), um erro não para os seguintes — sobre o banco com TODAS as migrações e com dado
  * (empresa SINTETICA com os perfis prontos da F5). A guarda recusa (fora de transação) e NADA muda: o catálogo (tabelas,
  * colunas, CHECKs, gatilhos e se estão ligados, políticas, RLS/FORCE, funções e corpos) e o conteúdo das tabelas que os downs
- * tocam ficam idênticos. Antes do FIX-F5-O3 a guarda abortava só o próprio DO e os ALTER/DROP seguintes rodavam.
+ * tocam ficam idênticos. Antes do FIX-F5-O3 a guarda abortava só o próprio DO e os ALTER/DROP seguintes rodavam. As voltas da F7 seguem a mesma regra.
  */
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 const downDir = new URL('../api/src/database/migration/scripts/down/', import.meta.url);
-const downs = readdirSync(downDir).filter((name) => /^20261213\d{6}_f5_.+\.sql$/u.test(name)).sort().reverse();
+const downs = readdirSync(downDir).filter((name) => /^(?:20261213\d{6}_f5|20270101\d{6}_f7)_.+\.sql$/u.test(name)).sort().reverse();
 
 /** Retrato do catálogo de public e dz23_private + o conteúdo das tabelas de dado que os downs da F5 mudam. */
 const CATALOG_SQL = `
@@ -61,7 +61,7 @@ const TENANT_DATA_TABLES = ['access_profiles', 'access_profile_grants', 'company
   'inventory_locations', 'inventory_settings', 'pos_terminals', 'pos_settings'];
 const GLOBAL_DATA_TABLES = ['privacy_retention_policies'];
 
-describeWithDatabase('FIX-F5-O3 (M2): os down/ da F5 em autocommit, comando a comando, não mudam nada (Postgres real)', () => {
+describeWithDatabase('FIX-F5-O3 (M2): os down/ da F5 e da F7 em autocommit, comando a comando, não mudam nada (Postgres real)', () => {
   const admin = new Client({ connectionString: migrationUrl });
   let tenantId = '';
   let companyId = '';
@@ -134,7 +134,7 @@ describeWithDatabase('FIX-F5-O3 (M2): os down/ da F5 em autocommit, comando a co
     const sql = readFileSync(new URL(name, downDir), 'utf8');
     const before = await snapshot();
     const errors = await runDownAutocommitEachStatement(admin, sql);
-    expect(errors.map((error) => error.message), 'a guarda recusa').toEqual([expect.stringMatching(/^DZ23_F5_[A-Z_]+_DOWN_NOT_IN_TRANSACTION$/u)]);
+    expect(errors.map((error) => error.message), 'a guarda recusa').toEqual([expect.stringMatching(name.includes('_f7_') ? /^DZ23_F7_[A-Z0-9_]+_DOWN_NOT_IN_TRANSACTION$/u : /^DZ23_F5_[A-Z_]+_DOWN_NOT_IN_TRANSACTION$/u)]);
     expect(await snapshot()).toEqual(before);
     expect((await admin.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid = pg_backend_pid() AND state LIKE 'idle in transaction%'")).rows[0]!.n).toBe(0);
   }, 60_000);

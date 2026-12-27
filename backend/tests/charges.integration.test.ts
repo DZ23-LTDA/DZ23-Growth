@@ -266,8 +266,9 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
     }) as never;
     return later0(wrapped);
   };
+  /** Dez minutos depois: a hora que vale é a do banco. */
   const later0 = (barrierRepository: DrizzleChargesRepository) => new ChargesService<DatabaseTransaction>({
-    backend: { repository: barrierRepository, publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
+    backend: { repository: Object.assign(Object.create(barrierRepository) as DrizzleChargesRepository, { currentTime: async () => new Date(Date.now() + 10 * 60_000) }), publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
     router, publicBaseUrl: 'https://app.dz23.test', tokenSecret: 'segredo-de-teste-da-e1-com-32-bytes!!', now: () => new Date(Date.now() + 10 * 60_000),
   });
   const creations = (chargeId: string) => simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments'

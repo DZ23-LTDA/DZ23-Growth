@@ -28,8 +28,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_CREDENCIAIS_DOWN_COM_DADOS:chaves=%', v_rows
       USING HINT = 'Há chave criada para uso de sistema. Sem a coluna, a escolha se perde.';
   END IF;
-END
-$f7lote1_down$;
 
 DROP TRIGGER trg_developer_api_keys_guard ON public.developer_api_keys;
 DROP FUNCTION dz23_private.developer_api_keys_guard();
@@ -42,4 +40,7 @@ ALTER TABLE public.developer_api_keys
   DROP CONSTRAINT developer_api_keys_usage_kind_check,
   DROP COLUMN usage_kind,
   DROP COLUMN secret_held_by;
+END
+$f7lote1_down$;
+
 SET LOCAL search_path TO DEFAULT;

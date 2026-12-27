@@ -30,10 +30,10 @@ BEGIN
       FROM public.fin_charge_payment_rechecks AS r) AS kept
    WHERE kept.place > 1 AND gone.tenant_id = kept.tenant_id AND gone.company_id = kept.company_id AND gone.charge_id = kept.charge_id
      AND gone.provider_charge_id = kept.provider_charge_id;
-END
-$f7reconsulta_down$;
 
 ALTER TABLE public.fin_charge_payment_rechecks DROP CONSTRAINT fin_charge_payment_rechecks_pkey;
 ALTER TABLE public.fin_charge_payment_rechecks ADD CONSTRAINT fin_charge_payment_rechecks_pkey PRIMARY KEY (tenant_id, company_id, charge_id);
+END
+$f7reconsulta_down$;
 
 SET LOCAL search_path TO DEFAULT;

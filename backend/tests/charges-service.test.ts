@@ -393,6 +393,47 @@ describe('ChargesService (F3-E1)', () => {
     expect(provider.calls.map((call) => call.chargeId)).toEqual([STALE_ID]);
   });
 
+  it.each([['adiantado', 3, 0, 'criando'], ['atrasado', 0, 3, 'ativa']] as const)('programa com o relógio %s: a cobrança parada é retomada 2 minutos depois pela hora do banco', async (_clock, program, database, status) => {
+    const { service, repository, context, advance } = setup();
+    await repository.insert(undefined, scope, staleRow());
+    advance(program * 60_000);
+    Object.assign(repository, { currentTime: async () => new Date(NOW.getTime() + database * 60_000) });
+    expect(await service.refresh(context(), scope, STALE_ID)).toMatchObject({ status });
+  });
+
+  it('na espera, gerar outra e cancelar são recusados com a hora da próxima conferência, no fuso da empresa', async () => {
+    const { service, provider, context, advance } = await unanswered();
+    Object.assign(provider, { findCharge: async () => null, findCharges: async () => [] });
+    const other = () => errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }));
+    const expected = { code: 'CHARGE_CREATION_IN_PROGRESS', statusCode: 409, details: { chargeId: STALE_ID, nextCheckAt: new Date(NOW.getTime() + 10 * 60_000).toISOString() },
+      message: 'Ainda não sabemos se o banco gerou esta cobrança. Vamos conferir de novo às 12:10. Até lá, não dá para gerar outra nem cancelar.' };
+    expect(await other()).toMatchObject(expected);
+    expect(await errorOf(service.cancel(context(), scope, { chargeId: STALE_ID, reason: 'Desistiu' }))).toMatchObject(expected);
+    // A hora passou, e a rotina ainda não conferiu.
+    advance(7 * 60_000);
+    expect((await errorOf(service.cancel(context(), scope, { chargeId: STALE_ID, reason: 'Desistiu' }))).message).toMatch(/Vamos conferir de novo em instantes\./u);
+    expect(provider.calls).toEqual([]);
+  });
+
+  it('a próxima conferência cai no dia seguinte: a recusa diz o dia também', async () => {
+    let clock = new Date('2026-12-04T02:55:00.000Z');
+    const { service, provider, repository, context } = setup({ now: () => clock });
+    Object.assign(provider!, { findCharge: async () => null, findCharges: async () => [] });
+    await repository.insert(undefined, scope, staleRow());
+    await repository.update(undefined, scope, STALE_ID, 'criando', { attemptedAt: clock.toISOString(), updatedBy: 'teste' });
+    clock = new Date('2026-12-04T02:58:00.000Z');
+    expect((await errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }))).message).toMatch(/Vamos conferir de novo em 04\/12\/2026 às 00:05\./u);
+  });
+
+  it('cancelamento sem resposta: pedir outra coisa para a mesma cobrança é recusado com a hora da próxima tentativa', async () => {
+    const { service, provider, context } = setup();
+    const { charge } = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    Object.assign(provider, { cancelCharge: async () => { throw new PaymentProviderError('PAYMENT_PROVIDER_UNAVAILABLE', 503, 'Sem resposta.'); } });
+    await errorOf(service.cancel(context(), scope, { chargeId: charge.id, reason: 'Desistiu' }));
+    expect(await errorOf(service.reissue(context(), scope, { chargeId: charge.id, dueDate: '2026-12-19', idempotencyKey: 'reemissao-0001' }))).toMatchObject({ code: 'CHARGE_SEND_IN_PROGRESS',
+      message: 'Ainda não sabemos se o banco atendeu ao pedido anterior desta cobrança. Vamos tentar de novo às 12:01. Até lá, não dá para fazer outro.' });
+  });
+
   it('quem reconhece o pedido repetido não espera: o mesmo pedido, com a mesma chave, devolve a que já existe', async () => {
     const { service, provider, context } = await unanswered();
     expect(await service.refresh(context(), scope, STALE_ID)).toMatchObject({ status: 'ativa' });

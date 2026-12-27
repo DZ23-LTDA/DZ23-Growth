@@ -32,12 +32,12 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_ACOES_PREVIA_DOWN_COM_DADOS:operacoes=%', v_previews
       USING HINT = 'Há ação com prévia gravada; sem ela, some a prova do que foi aprovado.';
   END IF;
-END
-$f7c5_down$;
 
 ALTER TABLE public.agent_tool_operations DROP CONSTRAINT agent_tool_operations_preview_pair_check;
 ALTER TABLE public.agent_tool_operations DROP CONSTRAINT agent_tool_operations_preview_hash_check;
 ALTER TABLE public.agent_tool_operations DROP COLUMN preview_hash;
 ALTER TABLE public.agent_tool_operations DROP COLUMN preview_envelope;
+END
+$f7c5_down$;
 
 SET LOCAL search_path TO DEFAULT;

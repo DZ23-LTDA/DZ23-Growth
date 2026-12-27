@@ -40,8 +40,6 @@ BEGIN
     EXECUTE pg_catalog.format('ALTER TABLE public.%I DROP CONSTRAINT %I', v_name, v_name || '_via_check');
     EXECUTE pg_catalog.format('ALTER TABLE public.%I DROP COLUMN via_operation_id, DROP COLUMN via_function_key, DROP COLUMN via_client_name, DROP COLUMN via_connection_id', v_name);
   END LOOP;
-END
-$f7seg2_down$;
 
 ALTER TABLE public.audit_trail
   ALTER COLUMN via_connection_id DROP DEFAULT,
@@ -72,4 +70,7 @@ BEGIN
   RETURN NEW;
 END;
 $guard$;
+END
+$f7seg2_down$;
+
 SET LOCAL search_path TO DEFAULT;

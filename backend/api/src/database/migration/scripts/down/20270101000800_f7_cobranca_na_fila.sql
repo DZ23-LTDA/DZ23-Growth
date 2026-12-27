@@ -32,8 +32,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_COBRANCA_NA_FILA_DOWN_COM_DADOS:despachos=%', v_linked
       USING HINT = 'Há cobrança ligada a mensagem da fila; sem a ligação, ela poderia ser enviada de novo.';
   END IF;
-END
-$f7b7_down$;
 
 CREATE OR REPLACE FUNCTION dz23_private.fin_dunning_dispatch_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -69,5 +67,7 @@ DROP INDEX public.uq_fin_dunning_dispatches_inbox_message;
 ALTER TABLE public.fin_dunning_dispatches DROP CONSTRAINT fin_dunning_dispatches_inbox_message_fk;
 ALTER TABLE public.fin_dunning_dispatches DROP CONSTRAINT fin_dunning_dispatches_inbox_message_check;
 ALTER TABLE public.fin_dunning_dispatches DROP COLUMN inbox_message_id;
+END
+$f7b7_down$;
 
 SET LOCAL search_path TO DEFAULT;

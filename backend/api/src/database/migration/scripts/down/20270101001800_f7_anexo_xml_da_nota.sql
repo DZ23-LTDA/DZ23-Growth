@@ -26,10 +26,11 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_ANEXO_XML_DOWN_COM_DADOS:anexos=%', v_rows
       USING HINT = 'Há XML de nota anexado a título. A versão anterior não aceita esse tipo.';
   END IF;
-END
-$f7xml_down$;
 
 ALTER TABLE public.fin_document_attachments
   DROP CONSTRAINT fin_document_attachments_mime_check,
   ADD CONSTRAINT fin_document_attachments_mime_check CHECK (mime = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text]));
+END
+$f7xml_down$;
+
 SET LOCAL search_path TO DEFAULT;

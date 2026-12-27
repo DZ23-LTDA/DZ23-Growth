@@ -142,12 +142,12 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   let router: PaymentProviderRouter;
   /** O mesmo corte, para uma rota chamada por HTTP. */
   let appDeath: Death | undefined;
-  /** Um processo do DZ23. Com `cut`, ele morre naquele ponto da chamada `method`. */
-  const processOf = (at?: Cut, method = 'createCharge') => {
+  /** Um processo do DZ23. Com `cut`, ele morre naquele ponto da chamada `method`. `minutes`: quanto o relógio dele está adiantado (ou, negativo, atrasado). */
+  const processOf = (at?: Cut, method = 'createCharge', minutes = 0) => {
     const cut = at ? { at, answered: false, method } : undefined;
     const options = chargesServiceOptions(app, { router: routed(router, () => cut) });
     const { backend } = options;
-    return new ChargesService<unknown>({ ...options, backend: { ...backend, repository: backend.repository, publicScope: backend.publicScope, transaction: (scope, work) => (cut?.answered ? never() : backend.transaction(scope, work)) } });
+    return new ChargesService<unknown>({ ...options, now: () => new Date(Date.now() + minutes * 60_000), backend: { ...backend, repository: backend.repository, publicScope: backend.publicScope, transaction: (scope, work) => (cut?.answered ? never() : backend.transaction(scope, work)) } });
   };
   const trail: Json[] = [];
   const audit: ChargeContext['audit'] = async (event) => { trail.push(event); };
@@ -167,6 +167,12 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   const sendsOf = (recordId: string) => rows('SELECT id::text AS id, kind, state, attempts, result_code, request IS NULL AS vazio, requested_by, lease_token, operation_id::text AS operation_id FROM public.outside_sends WHERE record_id::text = $1 ORDER BY created_at', recordId);
 
   const screen = (method: 'GET' | 'POST', url: string, payload?: object) => app.inject({ method, url, headers: { authorization: `Bearer ${session}` }, ...(payload ? { payload } : {}) });
+  /** Entra de novo. O limite de pedidos por minuto é de cada sessão: uma por caso, e nenhum caso gasta o limite do outro. */
+  const signIn = async () => {
+    const opened = await app.sessions.createSession({ userId: ana, tenantId: A.tenantId, companyIds: [A.companyId], allowedBusinessUnitIds: [], role: 'tenant_owner', metadata: {}, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+    session = await new SignJWT({ tenantId: A.tenantId, role: 'tenant_owner', allowedRoles: ['tenant_owner'], allowedCompanyIds: [A], sessionId: opened.id })
+      .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject(ana).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+  };
   const create = async (url: string, payload: object): Promise<Json> => {
     const answer = await screen('POST', url, { idempotencyKey: `fila-${randomUUID()}`, ...payload });
     expect(answer.statusCode, `${url}: ${answer.body}`).toBeLessThan(300);
@@ -218,9 +224,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     operations = app.connectionOperations;
     await rows('SELECT dz23_private.provision_company_access_presets($1, $2)', A.tenantId, A.companyId);
     await database.withTenantScope(A, (tx) => provisionFinanceDefaults(tx, A));
-    const opened = await app.sessions.createSession({ userId: ana, tenantId: A.tenantId, companyIds: [A.companyId], allowedBusinessUnitIds: [], role: 'tenant_owner', metadata: {}, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
-    session = await new SignJWT({ tenantId: A.tenantId, role: 'tenant_owner', allowedRoles: ['tenant_owner'], allowedCompanyIds: [A], sessionId: opened.id })
-      .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject(ana).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+    await signIn();
     customer = (await create('/api/parties', { kind: 'pj', roles: ['customer'], name: 'Cliente SINTETICO', document: '11222333000181', email: 'cliente@sintetico.test',
       addresses: [{ kind: 'principal', street: 'Rua A', number: '10', district: 'Centro', city: 'São Paulo', cityIbge: '3550308', state: 'SP', postalCode: '01001000' }] })).id;
     account = (await create('/api/finance/bank-accounts', { name: 'Banco SINTETICO', kind: 'corrente', openingDate: '2026-11-01', openingBalanceCents: 100_000 })).bankAccount.id;
@@ -237,6 +241,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     whileCreating = undefined;
     appDeath = undefined;
     trail.length = 0;
+    await signIn();
     await rows('DELETE FROM public.outside_sends WHERE company_id = $1', A.companyId);
     await rows('DELETE FROM public.function_card_incidents WHERE tenant_id = $1', A.tenantId);
     const { record } = await app.developerApiKeys.create({ ...A, actorId: ana, requestId: 'semente', name: 'Assistente SINTETICO', environment: 'production', permissions: ['sales:read', 'sales:write'], ipAllowlist: [] });
@@ -891,12 +896,61 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const looked = (await look(chargeId)).body.data.charge;
     expect(looked).toMatchObject({ status: 'criando', sending: { ...sending, nextCheckAt: expect.any(String) } });
     expect(Math.abs(Date.parse(looked.sending.nextCheckAt) - Date.parse(next)), 'a hora é a mesma').toBeLessThan(5_000);
-    expect((await again(installmentId)).json().error?.code).toBe('CHARGE_CREATION_IN_PROGRESS');
+    // Quem tenta gerar outra, ou cancelar, recebe a mesma hora.
+    for (const answer of [await again(installmentId), await screen('POST', `/api/finance/charges/${chargeId}/cancel`, { reason: 'SINTETICO' })]) {
+      const { code, message, details } = answer.json().error;
+      expect([answer.statusCode, code], answer.body).toEqual([409, 'CHARGE_CREATION_IN_PROGRESS']);
+      expect(Math.abs(Date.parse(details.nextCheckAt) - Date.parse(next)), answer.body).toBeLessThan(5_000);
+      expect(message).toContain(new Intl.DateTimeFormat('pt-BR', { timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).format(new Date(details.nextCheckAt)));
+    }
     expect(count()).toEqual({ criou: 0, cancelou: 0 });
     // O pedido chegou: quem atualiza a tela já a recebe pronta, sem esperar a hora.
     await lands(chargeId);
     expect((await look(chargeId)).body.data.charge).toMatchObject({ status: 'ativa' });
     expect([await alive(installmentId), await routine()]).toEqual([1, { processed: 0, failed: 0, errors: [] }]);
+  });
+
+  it('o pedido que acabou de entrar na fila está sendo enviado: a tela não recebe hora de conferência, porque ninguém deixou de responder', async () => {
+    const installmentId = await installment();
+    await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
+    const [{ id: chargeId }] = await chargesOf(installmentId);
+    const shown = [(await listed(installmentId))[0], (await screen('GET', `/api/finance/charges/${chargeId}`)).json().data.charge, (await look(chargeId)).body.data.charge];
+    for (const { status, sending } of shown) {
+      expect({ status, sending }).toMatchObject({ status: 'criando', sending: { action: 'gerar', state: 'enviando', code: null } });
+      expect(sending).not.toHaveProperty('nextCheckAt');
+    }
+    expect((await again(installmentId)).json().error.message).toBe('A cobrança desta parcela está sendo gerada agora. Aguarde alguns segundos e atualize.');
+  });
+
+  // O relógio de quem mandou e o de quem confere, em minutos fora da hora certa.
+  it.each([[0, 9], [0, -9], [9, 0], [-9, 0], [-9, 9], [9, -9]])('os 10 minutos são os do banco: quem mandou com o relógio em %i min e quem confere em %i min, e o pedido não sai antes nem duas vezes', async (sender, checker) => {
+    const installmentId = await installment();
+    const count = since();
+    await dies(processOf('antes', 'createCharge', sender).create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    const [{ id: chargeId }] = await chargesOf(installmentId);
+    const pass = async (seconds: number) => {
+      await force('fin_charges', `UPDATE public.fin_charges SET attempted_at = attempted_at - interval '${seconds} seconds' WHERE id::text = $1`, chargeId);
+      await rows(`UPDATE public.outside_sends SET next_attempt_at = next_attempt_at - interval '${seconds} seconds' WHERE state = 'aguardando' AND company_id = $1`, A.companyId);
+    };
+    await pass(130);
+    expect(await routine(processOf(undefined, undefined, checker))).toEqual({ processed: 1, failed: 0, errors: [] });
+    expect(count(), 'com 130 segundos ainda não sai').toEqual({ criou: 0, cancelou: 0 });
+    const waiting = await waitingOf(chargeId);
+    expect(waiting).toMatchObject({ state: 'aguardando', code: 'CHARGE_AWAITING_CHECK' });
+    expect(Math.abs(waiting.seconds - 470), JSON.stringify(waiting)).toBeLessThan(20);
+    await pass(waiting.seconds + 2);
+    expect(await routine(processOf(undefined, undefined, checker))).toEqual({ processed: 1, failed: 0, errors: [] });
+    expect([count(), await alive(installmentId)]).toEqual([{ criou: 1, cancelou: 0 }, 1]);
+  });
+
+  it.each([9, -9])('conferir uma dúvida também usa a hora do banco: com o relógio do programa em %i min, "não existe" só vale depois dos 10 minutos', async (minutes) => {
+    const installmentId = await installment();
+    const chargeId = await doubt(installmentId);
+    const checker = processOf(undefined, undefined, minutes);
+    await force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '130 seconds' WHERE id::text = $1", chargeId);
+    await expect(checker.refresh(person(), A, chargeId)).rejects.toMatchObject({ code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 8 minutos.' });
+    await longAgo(installmentId);
+    expect(await checker.refresh(person(), A, chargeId)).toMatchObject({ status: 'falhou', outcomeUncertain: false });
   });
 
   it('o parceiro não responde à conferência: também espera, sem mandar outra vez', async () => {
@@ -1423,8 +1477,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const [item] = await listed(installmentId);
     expect(item).toMatchObject({ status: 'criando', needsAction: true, sending: { action: 'gerar', state: 'incerto', code: 'OUTSIDE_SEND_EXPIRED' } });
     // Dias depois, quem abre a tela atualiza a situação: o mesmo pedido volta à fila e sai uma vez.
-    const later = new ChargesService<unknown>({ ...chargesServiceOptions(app, { router: routed(router) }), now: () => new Date(Date.now() + 10 * 60_000) });
-    expect(await later.refresh(person(), A, item.id)).toMatchObject({ status: 'ativa' });
+    await force('fin_charges', "UPDATE public.fin_charges SET created_at = now() - interval '8 days' WHERE id::text = $1", item.id);
+    expect(await processOf().refresh(person(), A, item.id)).toMatchObject({ status: 'ativa' });
     expect(count()).toEqual({ criou: 1, cancelou: 0 });
   });
 

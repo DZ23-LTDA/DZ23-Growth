@@ -31,10 +31,10 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_EXTRACOES_DOWN_COM_DADOS:leituras=%', v_rows
       USING HINT = 'Há leitura gravada; sem ela, some a prova de quem conferiu e lançou.';
   END IF;
-END
-$f7c4_down$;
 
 DROP TABLE public.sofia_extractions;
 DROP FUNCTION dz23_private.sofia_extractions_guard();
+END
+$f7c4_down$;
 
 SET LOCAL search_path TO DEFAULT;

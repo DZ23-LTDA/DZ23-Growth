@@ -117,6 +117,7 @@ describe('M1: TEF — número de cartão com separadores', () => {
  * ---------------------------------------------------------------------------------------------- */
 
 const MARKER = "SELECT pg_catalog.set_config('dz23.f5_down_xid', pg_catalog.txid_current()::text, true);";
+const MARKER_F7 = MARKER.replace('f5_down_xid', 'f7_down_xid');
 const downDir = new URL('api/src/database/migration/scripts/down/', root);
 const f5Downs = readdirSync(downDir).filter((name) => /^20261213\d{6}_f5_.+\.sql$/u.test(name)).sort();
 
@@ -125,7 +126,9 @@ function withoutLineComments(sql: string): string {
   return sql.split('\n').map((line) => (/^\s*--/u.test(line) ? '' : line)).join('\n');
 }
 
-describe('M2: down/ da F5 — guarda e mudanças no mesmo DO', () => {
+const f7Downs = readdirSync(downDir).filter((name) => /^20270101\d{6}_f7_.+\.sql$/u.test(name)).sort();
+
+describe('M2: down/ da F5 e da F7 — guarda e mudanças no mesmo DO', () => {
   // FIX-F5-O3b (B6): sem contagem fixa (a próxima onda traz migração nova): cada migração da F5 tem o seu down/ com o mesmo nome.
   it('cada migração da F5 tem a sua reversão na pasta (up × down pelo nome)', () => {
     const ups = readdirSync(new URL('api/src/database/migration/scripts/', root)).filter((name) => /^20261213\d{6}_f5_.+\.sql$/u.test(name)).sort();
@@ -133,11 +136,18 @@ describe('M2: down/ da F5 — guarda e mudanças no mesmo DO', () => {
     expect(f5Downs.length).toBeGreaterThanOrEqual(13);
   });
 
-  it.each(f5Downs)('%s: depois do marcador, UM bloco DO e só o SET final (nenhum ALTER/DROP/UPDATE/DELETE fora dele)', (name) => {
+  it('cada migração da F7 tem a sua reversão na pasta (up × down pelo nome)', () => {
+    const ups = readdirSync(new URL('api/src/database/migration/scripts/', root)).filter((name) => /^20270101\d{6}_f7_.+\.sql$/u.test(name)).sort();
+    expect(f7Downs).toEqual(ups);
+    expect(f7Downs.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it.each([...f5Downs, ...f7Downs])('%s: depois do marcador, UM bloco DO e só o SET final (nenhum ALTER/DROP/UPDATE/DELETE fora dele)', (name) => {
     const sql = readFileSync(new URL(name, downDir), 'utf8');
-    const at = sql.indexOf(MARKER);
+    const marker = name.includes('_f7_') ? MARKER_F7 : MARKER;
+    const at = sql.indexOf(marker);
     expect(at, 'marcador de transação').toBeGreaterThan(0);
-    const rest = withoutLineComments(sql.slice(at + MARKER.length)).trim();
+    const rest = withoutLineComments(sql.slice(at + marker.length)).trim();
     const match = /^DO (\$[a-z0-9_]+\$)\n([\s\S]*)\n\1;\s*SET LOCAL search_path TO DEFAULT;$/u.exec(rest);
     expect(match, 'um DO só, terminado pelo SET LOCAL search_path').not.toBeNull();
     const body = match![2]!;

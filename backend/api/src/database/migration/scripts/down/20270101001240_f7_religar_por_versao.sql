@@ -21,8 +21,6 @@ BEGIN
 
   DROP FUNCTION dz23_private.function_card_other_version_off(text, text);
   DROP FUNCTION dz23_private.function_card_reopen(text, text, text, text);
-END
-$f7fixk4e_down$;
 
 CREATE FUNCTION dz23_private.function_card_reopen(p_function_key text, p_resolved_by text, p_resolution text) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
@@ -40,5 +38,7 @@ $reopen$;
 ALTER FUNCTION dz23_private.function_card_reopen(text, text, text) OWNER TO dz23_migrator;
 REVOKE ALL ON FUNCTION dz23_private.function_card_reopen(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dz23_private.function_card_reopen(text, text, text) FROM dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
+END
+$f7fixk4e_down$;
 
 SET LOCAL search_path TO DEFAULT;

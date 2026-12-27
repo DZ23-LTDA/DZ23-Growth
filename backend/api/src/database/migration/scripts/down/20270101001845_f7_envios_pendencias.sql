@@ -1,10 +1,13 @@
 -- Reversão de 20270101001845_f7_envios_pendencias.sql (F7-FILA-EXTERNA): devolve a limpeza à definição da 001840. Nenhum dado muda. Vem antes da volta da 001840.
+-- RECUSA antes de mudar qualquer coisa: se não for dz23_migrator; e se rodar fora de transação explícita.
 -- ATENÇÃO, operador: a volta da 001840 recusa quando há qualquer envio gravado, mesmo já terminado. Depois do primeiro uso, ela só roda se o histórico
 -- de public.outside_sends for guardado fora e apagado à mão, com decisão registrada.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
 SELECT pg_catalog.set_config('search_path', '', true);
+-- Marca a transação: o DO a seguir confere que continua NA MESMA (o psql sem BEGIN perde a marca e recusa).
+SELECT pg_catalog.set_config('dz23.f7_down_xid', pg_catalog.txid_current()::text, true);
 
 DO $f7pend_role$
 BEGIN
@@ -13,11 +16,14 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_PENDENCIAS_MIGRATION_ROLE:%', CURRENT_USER
       USING HINT = 'Rode as migrações como dz23_migrator.';
   END IF;
+  IF pg_catalog.txid_current_if_assigned() IS NULL
+     OR pg_catalog.current_setting('dz23.f7_down_xid', true) IS DISTINCT FROM pg_catalog.txid_current_if_assigned()::text THEN
+    RAISE EXCEPTION 'DZ23_F7_PENDENCIAS_DOWN_NOT_IN_TRANSACTION'
+      USING HINT = 'Rode numa transação explícita, no psql cada comando na sua linha: BEGIN;  depois  \i down/20270101001845_f7_envios_pendencias.sql  depois  COMMIT;';
+  END IF;
   IF pg_catalog.to_regprocedure('dz23_private.outside_send_purge(integer, integer)') IS NULL THEN
     RAISE EXCEPTION 'DZ23_F7_PENDENCIAS_DEPENDENCY_MISSING:%', 'outside_send_purge';
   END IF;
-END
-$f7pend_role$;
 
 CREATE OR REPLACE FUNCTION dz23_private.outside_send_purge(p_days integer, p_limit integer) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
@@ -47,5 +53,7 @@ BEGIN
   RETURN v_removed;
 END;
 $purge$;
+END
+$f7pend_role$;
 
 SET LOCAL search_path TO DEFAULT;

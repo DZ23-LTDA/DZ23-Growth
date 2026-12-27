@@ -25,8 +25,6 @@ BEGIN
   DROP TRIGGER trg_connection_reads_guard ON public.connection_reads;
   DROP FUNCTION dz23_private.connection_reads_guard();
   COMMENT ON COLUMN public.agent_tool_operations.touch_reason IS NULL;
-END
-$f7fixk4_down$;
 
 CREATE OR REPLACE FUNCTION dz23_private.agent_tool_connection_operation_guard() RETURNS trigger
     LANGUAGE plpgsql
@@ -69,5 +67,7 @@ END;
 $guard$;
 
 ALTER TABLE public.agent_tool_operations DROP COLUMN purged_at;
+END
+$f7fixk4_down$;
 
 SET LOCAL search_path TO DEFAULT;

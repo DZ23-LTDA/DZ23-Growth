@@ -36,8 +36,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_ACOES_CONEXAO_DOWN_COM_DADOS:pedidos=%,leituras=%', v_operations, v_reads
       USING HINT = 'Há pedido de conexão ou leitura gravada; sem eles, some a prova do que foi confirmado e o que a conexão já leu.';
   END IF;
-END
-$f7k4_down$;
 
 DROP TABLE public.connection_reads;
 DROP TRIGGER trg_agent_tool_connection_operation_guard ON public.agent_tool_operations;
@@ -62,5 +60,7 @@ ALTER TABLE public.agent_tool_operations
   DROP COLUMN connection_id;
 CREATE TRIGGER trg_agent_tool_operation_scope BEFORE INSERT OR UPDATE ON public.agent_tool_operations FOR EACH ROW EXECUTE FUNCTION public.enforce_agent_tool_agent_scope();
 GRANT DELETE ON TABLE public.agent_tool_operations TO dz23_app;
+END
+$f7k4_down$;
 
 SET LOCAL search_path TO DEFAULT;

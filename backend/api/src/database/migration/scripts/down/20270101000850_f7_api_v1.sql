@@ -41,8 +41,6 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F7_API_V1_DOWN_COM_DADOS:empresas_de_teste=%,chaves=%,trilha=%', v_test, v_keys, v_trail
       USING HINT = 'Sem a marca, a empresa de teste passaria por empresa de verdade; sem as chaves, um pedido repetido poderia gravar de novo.';
   END IF;
-END
-$f7c2_down$;
 
 ALTER TABLE public.oauth_audit_events DROP CONSTRAINT oauth_audit_events_action_check;
 ALTER TABLE public.oauth_audit_events ADD CONSTRAINT oauth_audit_events_action_check CHECK (action = ANY (ARRAY['cliente_cadastrado'::text, 'cliente_desativado'::text, 'autorizacao_concedida'::text, 'codigo_trocado'::text,
@@ -54,5 +52,7 @@ DROP FUNCTION dz23_private.public_api_idempotency_guard();
 DROP TRIGGER trg_companies_test_mark ON public.companies;
 DROP FUNCTION dz23_private.company_test_mark_guard();
 ALTER TABLE public.companies DROP COLUMN is_test;
+END
+$f7c2_down$;
 
 SET LOCAL search_path TO DEFAULT;
