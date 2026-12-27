@@ -607,6 +607,17 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect((await raw('indicadores', day)).margem_bruta_gerencial_bp).toBe(4_000);
   });
 
+  it('PEND-218: serviço não tem estoque e não pede baixa: sozinho, a margem é calculada sem aviso; com mercadoria, quem decide é o custo dela', async () => {
+    const [service, frame] = [await createCatalogProduct(admin, A, { name: 'Consultoria', type: 'servico' }), await createCatalogProduct(admin, A, { name: 'Quadro' })];
+    await goodsSale(920, '2026-08-03', [[service, 50_000]]);
+    expect(await margins('2026-08-03'), 'só serviço: não há mercadoria, e a gerencial é de 100 %').toEqual({ shown: [null, 10_000], notice: false });
+    const both = await goodsSale(921, '2026-08-04', [[service, 50_000], [frame, 100_000]]);
+    expect(await margins('2026-08-04'), 'a mercadoria ainda sem baixa').toEqual({ shown: [null, null], notice: true });
+    await move('2026-08-01', { kind: 'purchase_receipt', qtyMilli: 10_000, valueCents: 600_000, productId: frame });
+    await move('2026-08-04', { kind: 'sale_output', qtyMilli: 1_000, productId: frame, origin: { kind: 'venda', id: both } });
+    expect(await margins('2026-08-04'), 'com a baixa, o serviço continua na conta').toEqual({ shown: [4_000, 6_000], notice: false });
+  });
+
   it('PEND-218: a devolução do item sem custo lançado fica fora da margem, como a venda dele, também quando a venda é de outro dia', async () => {
     const vase = await createCatalogProduct(admin, A, { name: 'Vaso' });
     const uncosted = await goodsSale(911, '2026-12-30', [[vase, 20_000]]);

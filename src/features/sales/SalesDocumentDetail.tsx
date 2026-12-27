@@ -25,7 +25,7 @@ import { makeIdempotencyKey } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 
 import { totalDifferenceLabel } from "../../../backend/shared/src/price-tax";
-import type { SalesDocument } from "../../../backend/shared/src/sales";
+import { bornFromPosQuote, type SalesDocument } from "../../../backend/shared/src/sales";
 import { BuyerRecordLink } from "./BuyerRecordLink";
 import { salesErrorInfo, type CreditProblem, type SaleApproval, type SalesDocumentDetail as Detail, type SalesErrorInfo, type SaleToConfirm } from "./api";
 import { ConvertButton, type ConvertTarget } from "./ConvertButton";
@@ -386,10 +386,11 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           origin={{ kind: "venda", saleId: doc.id }}
           type="nfe"
           label="Emitir nota"
-          allowedTypes={["nfe", "nfse", "nfse_nacional"]}
+          allowedTypes={bornFromPosQuote(doc) ? ["nfe", "nfce", "nfse", "nfse_nacional"] : ["nfe", "nfse", "nfse_nacional"]}
+          usualFromServer={bornFromPosQuote(doc)}
           itemLabels={Object.fromEntries(doc.items.map((item) => [item.id, item.description]))}
           issuable={doc.status === "confirmada"}
-          blockedReason={FISCAL_ELSEWHERE[doc.origin]}
+          blockedReason={bornFromPosQuote(doc) ? undefined : FISCAL_ELSEWHERE[doc.origin]}
           heading="Nota fiscal"
         />
       ) : null}

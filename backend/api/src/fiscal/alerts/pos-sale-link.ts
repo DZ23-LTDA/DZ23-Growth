@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 
 import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { postgresSalesChannelReader } from '../../reports/library/sales-channel.reader.js';
+import { notPosMirror } from '../../reports/library/sales-channel.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -18,6 +19,9 @@ import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 export const POS_SALE_JOIN = sql`CROSS JOIN LATERAL (SELECT CASE WHEN d.origin = 'pdv' AND pg_catalog.pg_input_is_valid(d.internal_notes, 'jsonb')
                                             THEN pg_catalog.lower(d.internal_notes::jsonb ->> 'pdvSaleId') END AS pos_key) AS mirror
             LEFT JOIN public.pos_sales AS ps ON ps.tenant_id = d.tenant_id AND ps.company_id = d.company_id AND ps.id::text = mirror.pos_key`;
+
+/** Origem que os avisos mostram: a venda nascida de um orçamento do caixa não está no caixa, e a nota dela sai pela própria venda. */
+export const SHOWN_ORIGIN = sql`CASE WHEN d.origin = 'pdv' AND ${notPosMirror('d')} THEN 'orcamento_do_caixa' ELSE d.origin END`;
 
 export const POS_SALE_STANDS = sql`(ps.id IS NULL OR (ps.status <> 'cancelada' AND ps.deleted_at IS NULL))`;
 

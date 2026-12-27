@@ -70,6 +70,13 @@ export const SALES_EDITABLE_STATUSES = {
  * Venda confirmada: só estes campos mudam (o resto é `SALE_LOCKED`). F2-FIX16: o vendedor saiu — a
  * venda já gerou comissão e conta no relatório "por vendedor"; para corrigir, cancele e refaça.
  */
+/**
+ * A venda nasceu de um orçamento do caixa: guardou a origem dele (PEND-278), mas nunca passou pelo caixa. É venda de Vendas, com documento de
+ * origem e sem a marca que o espelho do caixa leva nas observações internas. A mesma regra em SQL é `notPosMirror` (`sales-channel.sql.ts`).
+ */
+export const bornFromPosQuote = (sale: { origin: string; sourceDocumentId?: string | null | undefined; internalNotes?: string | null | undefined }): boolean =>
+  sale.origin === 'pdv' && Boolean(sale.sourceDocumentId) && !(sale.internalNotes ?? '').includes('"pdvSaleId"');
+
 export const SALE_CONFIRMED_EDITABLE_FIELDS = ['notes', 'internalNotes'] as const;
 export type SaleConfirmedEditableField = (typeof SALE_CONFIRMED_EDITABLE_FIELDS)[number];
 

@@ -226,6 +226,14 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     await expectNoAxeViolations(document.body);
   });
 
+  it("parada, a lista não agenda atualização da busca: nada muda depois que ela aparece", async () => {
+    const schedule = vi.spyOn(window, "setTimeout");
+    renderList();
+    await screen.findByText("Mensalidade de novembro");
+    expect(schedule.mock.calls.filter(([, delay]) => delay === 300)).toEqual([]);
+    schedule.mockRestore();
+  });
+
   it("acessibilidade (axe) da lista", async () => {
     renderList();
     await screen.findByText("Mensalidade de novembro");

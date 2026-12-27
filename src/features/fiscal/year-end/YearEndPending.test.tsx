@@ -177,6 +177,15 @@ describe("lista das vendas sem nota", () => {
     expect(screen.queryByRole("link", { name: "Abrir a venda 41" })).toBeNull();
   });
 
+  it("venda nascida de um orçamento do caixa: diz a origem e leva à própria venda para emitir", async () => {
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(43, { origin: "orcamento_do_caixa" })] }) });
+    renderFiscal(<FiscalPage />, OPEN);
+    const row = within(await screen.findByRole("table", { name: "Vendas sem nota" })).getAllByRole("row")[1]!;
+    expect(row).toHaveTextContent(/Orçamento do caixa/u);
+    expect(row).toHaveTextContent(/Abra a venda e emita a nota/u);
+    expect(within(row).getByRole("link", { name: "Abrir a venda 43" })).toHaveAttribute("href", expect.stringContaining("/dashboard/vendas?documento="));
+  });
+
   it("marcar: pede por quê e o motivo, manda ao servidor e a venda sai da lista; a venda só no caixa vai como caixa e não tem link", async () => {
     const user = userEvent.setup();
     serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41), makeYearEndSale(42, { origin: "pdv", number: "do caixa às 14:32", inSales: false })] }) });

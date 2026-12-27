@@ -175,30 +175,32 @@ async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Pro
 
 /**
  * PEND-218: o custo das margens, VENDA POR VENDA: o que o razão baixou para aquela venda, menos o que voltou, pela corrente de saldo e em
- * qualquer data, posto no dia dela. A peça da ordem de serviço vem do registro de peças da ordem. É regra própria, escrita a partir da venda (o
- * relatório parte do movimento): custo contado em outro dia aparece como diferença. Por último, o que saiu no período sem venda nem ordem.
+ * qualquer data, posto no dia dela. A peça da ordem de serviço vem do registro de peças da ordem. É regra própria (o relatório soma o valor do
+ * movimento): custo contado em outro dia aparece como diferença. Por último, o que saiu no período sem venda nem ordem.
  */
 async function costOfSales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
-  const taken = (which: SQL, types: readonly string[]): SQL => sql`COALESCE((SELECT SUM(m.previous_value_cents - m.resulting_value_cents) FROM public.inventory_stock_movements AS m
+  const taken = (from: SQL, types: readonly string[], which: SQL): SQL => sql`COALESCE((SELECT SUM(m.previous_value_cents - m.resulting_value_cents) FROM ${from}
        WHERE ${mine('m', query)} AND m.location_id IS NOT NULL AND m.movement_type IN ${list(types)} AND ${which}), 0)`;
+  const sale = sql`${mine('s', query)} AND s.kind = 'venda' AND ${onDays('s.issue_date', query)}`;
   const row = await one(tx, sql`
-    SELECT ((SELECT COALESCE(SUM(sale.cents), 0) FROM (
-               SELECT ${taken(sql`m.origin_kind = 'venda' AND m.origin_id = s.id::text`, ['sale_output', 'sale_reversal'])}
-                    + CASE WHEN s.service_order_id IS NOT NULL AND s.status = 'confirmada' AND s.deleted_at IS NULL THEN
-                        ${taken(sql`m.id IN (SELECT w.movement_id FROM public.service_order_part_movements AS w WHERE ${mine('w', query)} AND w.service_order_id = s.service_order_id)`, ['service_order_consume', 'service_order_reversal'])} ELSE 0 END AS cents
-                 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND ${onDays('s.issue_date', query)}
-               UNION ALL
-               SELECT ${taken(sql`m.sale_id = p.id`, ['pos_sale', 'pos_reversal'])} FROM public.pos_sales AS p WHERE ${mine('p', query)} AND ${onDays('p.business_date', query)}) AS sale)
-          + ${taken(sql`${during('m.created_at', query)} AND ${ofRegisteredSale(query)} IS NOT TRUE`, [...COGS_OUTFLOWS, ...COGS_RETURNS])})::text AS cents`);
+    SELECT (${taken(sql`public.sales_documents AS s JOIN public.inventory_stock_movements AS m ON m.origin_kind = 'venda' AND m.origin_id = s.id::text`, ['sale_output', 'sale_reversal'], sale)}
+          + ${taken(sql`public.sales_documents AS s JOIN public.service_order_part_movements AS w ON ${mine('w', query)} AND w.service_order_id = s.service_order_id JOIN public.inventory_stock_movements AS m ON m.id = w.movement_id`,
+            ['service_order_consume', 'service_order_reversal'], sql`${sale} AND s.status = 'confirmada' AND s.deleted_at IS NULL`)}
+          + ${taken(sql`public.pos_sales AS p JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id`, ['pos_sale', 'pos_reversal'], sql`${mine('p', query)} AND ${onDays('p.business_date', query)}`)}
+          + ${taken(sql`public.inventory_stock_movements AS m`, [...COGS_OUTFLOWS, ...COGS_RETURNS], sql`${during('m.created_at', query)} AND ${ofRegisteredSale(query)} IS NOT TRUE`)})::text AS cents`);
   return big(row.cents);
 }
 
+/** O texto como identificador, ou nada: assim a procura usa o índice da coluna, em vez de percorrer todas as linhas da empresa. */
+const asId = (text: SQL): SQL => sql`CASE WHEN ${text} ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN (${text})::uuid END`;
+
 /** O movimento `m` é de uma venda, de uma venda do caixa ou de uma peça de ordem registrada, de qualquer data e situação. */
 function ofRegisteredSale(query: RawTotalsQuery): SQL {
-  return sql`((m.origin_kind = 'venda' AND m.origin_id IN (SELECT x.id::text FROM public.sales_documents AS x WHERE ${mine('x', query)} AND x.kind = 'venda'))
-    OR m.sale_id IN (SELECT x.id FROM public.pos_sales AS x WHERE ${mine('x', query)})
-    OR (m.origin_kind = 'pdv_venda' AND m.sale_id IS NULL AND m.origin_id IN (SELECT x.id::text FROM public.pos_sales AS x WHERE ${mine('x', query)}))
-    OR m.id IN (SELECT x.movement_id FROM public.service_order_part_movements AS x WHERE ${mine('x', query)}))`;
+  const till = (id: SQL): SQL => sql`EXISTS (SELECT 1 FROM public.pos_sales AS x WHERE ${mine('x', query)} AND x.id = ${id})`;
+  return sql`((m.origin_kind = 'venda' AND EXISTS (SELECT 1 FROM public.sales_documents AS x WHERE ${mine('x', query)} AND x.kind = 'venda' AND x.id = ${asId(sql`m.origin_id`)}))
+    OR ${till(sql`m.sale_id`)}
+    OR (m.origin_kind = 'pdv_venda' AND m.sale_id IS NULL AND ${till(asId(sql`m.origin_id`))})
+    OR EXISTS (SELECT 1 FROM public.service_order_part_movements AS x WHERE ${mine('x', query)} AND x.movement_id = m.id))`;
 }
 
 async function cogs(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
@@ -240,70 +242,81 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
     chargedCents: big(row.sales_cents) + big(row.pos_cents) };
 }
 
-/** PEND-218: falta custo a algum produto da linha? A saída tem custo quando baixou o valor do estoque, pela corrente de saldo. */
-function lacksCost(query: RawTotalsQuery, sale: SQL, order: SQL, product: SQL): SQL {
-  const costed = sql`m.location_id IS NOT NULL AND m.previous_value_cents > m.resulting_value_cents AND m.movement_type IN ${list(COGS_OUTFLOWS)}`;
-  return sql`EXISTS (SELECT 1 FROM (
-      SELECT ${product} AS id WHERE NOT EXISTS (SELECT 1 FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.id::text = ${product} AND k.type = 'kit')
-      UNION ALL SELECT COALESCE(kc.component_variant_id, kc.component_item_id)::text FROM public.catalog_kit_components AS kc JOIN public.catalog_items AS k ON ${mine('k', query)} AND k.id = kc.component_item_id AND k.type = 'produto'
-       WHERE ${mine('kc', query)} AND kc.kit_item_id::text = ${product}) AS need
-    WHERE NOT EXISTS (SELECT 1 FROM public.inventory_stock_movements AS m WHERE ${mine('m', query)} AND m.origin_kind IN ('venda', 'pdv_venda') AND m.origin_id = ${sale} AND m.product_id::text = need.id AND ${costed})
-      AND NOT EXISTS (SELECT 1 FROM public.inventory_stock_movements AS m WHERE ${mine('m', query)} AND m.sale_id::text = ${sale} AND m.product_id::text = need.id AND ${costed})
-      AND NOT EXISTS (SELECT 1 FROM public.service_order_part_movements AS w JOIN public.inventory_stock_movements AS m ON m.id = w.movement_id AND ${mine('m', query)}
-                       WHERE ${mine('w', query)} AND w.service_order_id = ${order} AND w.product_id::text = need.id AND ${costed})
-      AND need.id <> ALL (ARRAY(SELECT m.product_id::text FROM public.inventory_stock_movements AS m WHERE ${mine('m', query)} AND ${during('m.created_at', query)} AND ${costed} AND ${ofRegisteredSale(query)} IS NOT TRUE)))`;
+/**
+ * PEND-218: `lacking` (venda, produto) = falta custo a algum produto da linha? A saída tem custo quando baixou o valor do estoque, pela corrente
+ * de saldo. `sold` traz as linhas a olhar: sale, sale_id, service_order_id, product. Tudo por conjunto, com uma leitura do razão: linha a linha, o mês
+ * com dezenas de milhares de vendas não terminava.
+ */
+function lackingOf(query: RawTotalsQuery, sold: SQL): SQL {
+  const costed = sql`${mine('m', query)} AND m.location_id IS NOT NULL AND m.previous_value_cents > m.resulting_value_cents AND m.movement_type IN ${list(COGS_OUTFLOWS)}`;
+  return sql`sold AS MATERIALIZED (${sold}),
+    needed AS (
+      SELECT d.sale, d.product, d.product AS part FROM sold AS d WHERE d.product NOT IN (SELECT k.id::text FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.type = 'kit')
+      UNION ALL SELECT d.sale, d.product, COALESCE(kc.component_variant_id, kc.component_item_id)::text FROM sold AS d JOIN public.catalog_kit_components AS kc ON ${mine('kc', query)} AND kc.kit_item_id::text = d.product
+        JOIN public.catalog_items AS k ON ${mine('k', query)} AND k.id = kc.component_item_id AND k.type = 'produto'),
+    costed AS (
+      SELECT m.origin_id AS sale, m.product_id::text AS part FROM public.inventory_stock_movements AS m WHERE ${costed} AND m.origin_kind IN ('venda', 'pdv_venda') AND m.origin_id IN (SELECT d.sale FROM sold AS d)
+      UNION ALL SELECT m.sale_id::text, m.product_id::text FROM public.inventory_stock_movements AS m WHERE ${costed} AND m.sale_id IN (SELECT d.sale_id FROM sold AS d)
+      UNION ALL SELECT o.sale, w.product_id::text FROM (SELECT DISTINCT d.sale, d.service_order_id FROM sold AS d WHERE d.service_order_id IS NOT NULL) AS o
+        JOIN public.service_order_part_movements AS w ON ${mine('w', query)} AND w.service_order_id = o.service_order_id JOIN public.inventory_stock_movements AS m ON m.id = w.movement_id AND ${costed}),
+    loose AS MATERIALIZED (SELECT DISTINCT m.product_id::text AS part FROM public.inventory_stock_movements AS m WHERE ${costed} AND ${during('m.created_at', query)} AND ${ofRegisteredSale(query)} IS NOT TRUE),
+    lacking AS MATERIALIZED (
+      SELECT DISTINCT g.sale, p.product
+        FROM (SELECT u.sale, u.part, pg_catalog.array_agg(DISTINCT u.product) AS products
+                FROM (SELECT n.sale, n.part, n.product FROM needed AS n UNION ALL SELECT c.sale, c.part, NULL FROM costed AS c) AS u
+               GROUP BY u.sale, u.part HAVING bool_and(u.product IS NOT NULL)) AS g CROSS JOIN LATERAL pg_catalog.unnest(g.products) AS p(product)
+       WHERE g.part NOT IN (SELECT f.part FROM loose AS f))`;
 }
+
+/** O item é serviço, ou opção de um serviço? */
+const isService = (query: RawTotalsQuery, item: string): SQL => sql`(lower(${sql.raw(item)}) IN (SELECT k.id::text FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.type = 'servico'
+     UNION ALL SELECT v.id::text FROM public.catalog_item_variants AS v JOIN public.catalog_items AS k ON k.id = v.item_id AND ${mine('k', query)} AND k.type = 'servico' WHERE ${mine('v', query)}))`;
+const confirmedIn = (query: RawTotalsQuery): SQL => sql`${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND ${OF_SALES} AND ${onDays('s.issue_date', query)}`;
+const tillIn = (query: RawTotalsQuery): SQL => sql`${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)}`;
+
+/** `lacking` das vendas do período que contam no faturamento, sem os serviços. */
+const lackingInPeriod = (query: RawTotalsQuery): SQL => lackingOf(query, sql`
+      SELECT s.id::text AS sale, s.id AS sale_id, s.service_order_id, COALESCE(i.variant_id, i.item_id)::text AS product
+        FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.document_id = s.id AND ${mine('i', query)} WHERE ${confirmedIn(query)} AND NOT ${isService(query, 'i.item_id::text')}
+      UNION ALL SELECT p.id::text, p.id, NULL::uuid, lower(i.product_id)
+        FROM public.pos_sales AS p JOIN public.pos_sale_items AS i ON i.sale_id = p.id AND ${mine('i', query)} WHERE ${tillIn(query)} AND NOT ${isService(query, 'i.product_id')}`);
 
 /**
  * PEND-218: a mercadoria vendida (sem a que não tem custo lançado), por outro caminho que o relatório. Em Vendas, linha a linha dos itens que não são serviço. No caixa, o
  * líquido das vendas menos a parte de cada serviço (e do item sem custo), refeita venda a venda (a linha arredondada, menos o rateio do desconto da venda).
  */
-async function goodsSold(tx: DatabaseTransaction, query: RawTotalsQuery, posCents: bigint): Promise<bigint> {
+async function goodsSold(tx: DatabaseTransaction, query: RawTotalsQuery, posCents: bigint): Promise<{ cents: bigint; withoutCost: boolean }> {
   const latest = sql`c.version = (SELECT MAX(o.version) FROM public.fiscal_price_compositions AS o WHERE ${mine('o', query)} AND o.origin_kind = c.origin_kind AND o.origin_id = c.origin_id)`;
   const lines = sql`public.fiscal_price_composition_lines AS l JOIN public.fiscal_price_compositions AS c ON c.id = l.composition_id AND ${mine('c', query)} AND ${latest}`;
-  const isService = (item: string): SQL => sql`(lower(${sql.raw(item)}) IN (SELECT k.id::text FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.type = 'servico'
-     UNION ALL SELECT v.id::text FROM public.catalog_item_variants AS v JOIN public.catalog_items AS k ON k.id = v.item_id AND ${mine('k', query)} AND k.type = 'servico' WHERE ${mine('v', query)}))`;
-  const documents = await one(tx, sql`
-    SELECT COALESCE(SUM(COALESCE((SELECT l.product_cents - l.discount_cents FROM ${lines} WHERE ${mine('l', query)} AND c.sales_document_id = s.id AND l.item_id = i.id::text),
-             ((i.line_total - i.allocated_discount) * 100)::bigint)), 0)::text AS cents
-      FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.document_id = s.id AND ${mine('i', query)}
-     WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND ${OF_SALES} AND ${onDays('s.issue_date', query)}
-       AND NOT ${isService('i.item_id::text')} AND NOT ${lacksCost(query, sql`s.id::text`, sql`s.service_order_id`, sql`COALESCE(i.variant_id, i.item_id)::text`)}`);
-  const till = sql`${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)}`;
-  const apart = sql`(${isService('i.product_id')} OR ${lacksCost(query, sql`p.id::text`, sql`NULL::uuid`, sql`lower(i.product_id)`)})`;
-  const rows = (await tx.execute(sql`
-    SELECT * FROM (SELECT p.id::text AS sale_id, p.discount_cents::text AS sale_discount, (i.quantity * 1000)::bigint::text AS milli, i.unit_price_cents::text AS price, i.discount_cents::text AS discount,
-             ${apart} AS service, bool_or(${apart}) OVER (PARTITION BY p.id) AS mixed, i.created_at, i.id
-        FROM public.pos_sales AS p JOIN public.pos_sale_items AS i ON i.sale_id = p.id AND ${mine('i', query)} WHERE ${till}) AS line
-     WHERE line.mixed ORDER BY line.sale_id, line.created_at, line.id`)).rows as Row[];
-  const taxes = await one(tx, sql`
-    SELECT COALESCE(SUM(l.cbs_cents + l.ibs_uf_cents + l.ibs_mun_cents + l.ipi_cents + l.icms_st_cents), 0)::text AS cents
-      FROM ${lines} JOIN public.sales_document_items AS i ON i.id::text = l.item_id AND ${mine('i', query)}
-     WHERE ${mine('l', query)} AND c.pos_sale_id IN (SELECT p.id FROM public.pos_sales AS p WHERE ${till})
-       AND (${isService('i.item_id::text')} OR ${lacksCost(query, sql`c.pos_sale_id::text`, sql`NULL::uuid`, sql`COALESCE(i.variant_id, i.item_id)::text`)})`);
+  const lacks = (sale: SQL, product: SQL): SQL => sql`LEFT JOIN lacking AS x ON x.sale = ${sale} AND x.product = ${product}`;
+  // Um comando só: `lacking` é a parte cara e serve às três somas e ao aviso.
+  const row = await one(tx, sql`
+    WITH ${lackingInPeriod(query)}
+    SELECT EXISTS (SELECT 1 FROM lacking) AS without_cost,
+      (SELECT COALESCE(SUM(COALESCE((SELECT l.product_cents - l.discount_cents FROM ${lines} WHERE ${mine('l', query)} AND c.sales_document_id = s.id AND l.item_id = i.id::text),
+             ((i.line_total - i.allocated_discount) * 100)::bigint)), 0)::text
+         FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.document_id = s.id AND ${mine('i', query)} ${lacks(sql`s.id::text`, sql`COALESCE(i.variant_id, i.item_id)::text`)}
+        WHERE ${confirmedIn(query)} AND x.sale IS NULL AND NOT ${isService(query, 'i.item_id::text')}) AS documents,
+      (SELECT COALESCE(SUM(l.cbs_cents + l.ibs_uf_cents + l.ibs_mun_cents + l.ipi_cents + l.icms_st_cents), 0)::text
+         FROM ${lines} JOIN public.sales_document_items AS i ON i.id::text = l.item_id AND ${mine('i', query)} ${lacks(sql`c.pos_sale_id::text`, sql`COALESCE(i.variant_id, i.item_id)::text`)}
+        WHERE ${mine('l', query)} AND c.pos_sale_id IN (SELECT p.id FROM public.pos_sales AS p WHERE ${tillIn(query)})
+          AND (x.sale IS NOT NULL OR ${isService(query, 'i.item_id::text')})) AS taxes,
+      (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.to_json(line) ORDER BY line.sale_id, line.created_at, line.id), '[]'::json)
+         FROM (SELECT line.*, bool_or(line.service) OVER (PARTITION BY line.sale_id) AS mixed
+                 FROM (SELECT p.id::text AS sale_id, p.discount_cents::text AS sale_discount, (i.quantity * 1000)::bigint::text AS milli, i.unit_price_cents::text AS price, i.discount_cents::text AS discount,
+                              (x.sale IS NOT NULL OR ${isService(query, 'i.product_id')}) AS service, i.created_at, i.id
+                         FROM public.pos_sales AS p JOIN public.pos_sale_items AS i ON i.sale_id = p.id AND ${mine('i', query)} ${lacks(sql`p.id::text`, sql`lower(i.product_id)`)} WHERE ${tillIn(query)}) AS line) AS line
+        WHERE line.mixed) AS rows`);
+  const rows = row.rows as Row[];
   const sales = new Map<string, Row[]>();
   for (const row of rows) sales.set(String(row.sale_id), [...sales.get(String(row.sale_id)) ?? [], row]);
-  let serviceCents = -big(taxes.cents);
+  let serviceCents = -big(row.taxes);
   for (const items of sales.values()) {
     const values = items.map((item) => safe(divideRoundHalfEven(big(item.milli) * big(item.price), 1000n) - big(item.discount)));
     const shares = allocateProportionally(safe(big(items[0]!.sale_discount)), values.map((value) => Math.max(value, 0)));
     items.forEach((item, index) => { if (item.service === true) serviceCents += BigInt(values[index]! - shares[index]!); });
   }
-  return big(documents.cents) + posCents - serviceCents;
-}
-
-/** Há, no período, item vendido que não é serviço e está sem custo lançado? */
-async function soldWithoutCost(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<boolean> {
-  const goods = (item: string): SQL => sql`NOT EXISTS (SELECT 1 FROM public.catalog_items AS k LEFT JOIN public.catalog_item_variants AS v ON v.item_id = k.id AND ${mine('v', query)}
-       WHERE ${mine('k', query)} AND k.type = 'servico' AND lower(${sql.raw(item)}) IN (k.id::text, v.id::text))`;
-  const row = await one(tx, sql`
-    SELECT (EXISTS (SELECT 1 FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.document_id = s.id AND ${mine('i', query)}
-                     WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND ${OF_SALES} AND ${onDays('s.issue_date', query)}
-                       AND ${goods('i.item_id::text')} AND ${lacksCost(query, sql`s.id::text`, sql`s.service_order_id`, sql`COALESCE(i.variant_id, i.item_id)::text`)})
-         OR EXISTS (SELECT 1 FROM public.pos_sales AS p JOIN public.pos_sale_items AS i ON i.sale_id = p.id AND ${mine('i', query)}
-                     WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)}
-                       AND ${goods('i.product_id')} AND ${lacksCost(query, sql`p.id::text`, sql`NULL::uuid`, sql`lower(i.product_id)`)})) AS lacks`);
-  return row.lacks === true;
+  return { cents: big(row.documents) + posCents - serviceCents, withoutCost: row.without_cost === true };
 }
 
 /**
@@ -379,19 +392,24 @@ async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): 
 async function returnedGoods(tx: DatabaseTransaction, query: RawTotalsQuery, notes: ReadonlyArray<{ note: string; cents: bigint }>): Promise<bigint> {
   let total = 0n;
   for (const { note, cents: back } of notes) {
+    const sale = sql`COALESCE(link.pos_sale_id::text, CASE WHEN o.origin_kind = 'pdv' THEN lower(o.origin_id) END, lower(substring(v.internal_notes from '"pdvSaleId"\\s*:\\s*"([0-9a-fA-F-]{36})"')), v.id::text)`;
+    const from = sql`public.fiscal_documents AS n
+        JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+        LEFT JOIN public.fiscal_document_origins AS link ON link.fiscal_document_id = o.id
+        JOIN public.sales_documents AS v ON ${mine('v', query)} AND v.id::text = COALESCE(link.sales_document_id::text, CASE WHEN o.origin_kind = 'venda' THEN lower(o.origin_id) END)
+        JOIN public.sales_document_items AS i ON i.document_id = v.id AND ${mine('i', query)}`;
+    const which = sql`n.id = ${note}::uuid AND n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId}
+         AND NOT EXISTS (SELECT 1 FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.id = i.item_id AND k.type = 'servico')`;
+    const sold = sql`SELECT ${sale} AS sale, ${asId(sale)} AS sale_id, v.service_order_id, COALESCE(i.variant_id, i.item_id)::text AS product FROM ${from} WHERE ${which}`;
     const lines = (await tx.execute(sql`
+      WITH ${lackingOf(query, sold)}
       SELECT COALESCE((SELECT (l.product_cents - l.discount_cents)::numeric FROM public.fiscal_price_composition_lines AS l JOIN public.fiscal_price_compositions AS c ON c.id = l.composition_id AND ${mine('c', query)}
                         WHERE ${mine('l', query)} AND c.sales_document_id = v.id AND l.item_id = i.id::text ORDER BY c.version DESC LIMIT 1), (i.line_total - i.allocated_discount) * 100)::bigint::text AS cents,
              (i.quantity * 10000)::bigint::text AS sold, (SELECT (SUM((a.line ->> 'quantity')::numeric) * 10000)::bigint::text FROM public.fiscal_return_requests AS q CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.lines) AS a(line)
                WHERE q.tenant_id = n.tenant_id AND q.company_id = n.company_id AND q.id::text = n.origin_id AND a.line ->> 'itemId' = i.id::text) AS returned,
-             ${lacksCost(query, sql`COALESCE(link.pos_sale_id::text, CASE WHEN o.origin_kind = 'pdv' THEN lower(o.origin_id) END, lower(substring(v.internal_notes from '"pdvSaleId"\\s*:\\s*"([0-9a-fA-F-]{36})"')), v.id::text)`, sql`v.service_order_id`, sql`COALESCE(i.variant_id, i.item_id)::text`)} AS lacks
-        FROM public.fiscal_documents AS n
-        JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
-        LEFT JOIN public.fiscal_document_origins AS link ON link.fiscal_document_id = o.id
-        JOIN public.sales_documents AS v ON ${mine('v', query)} AND v.id::text = COALESCE(link.sales_document_id::text, CASE WHEN o.origin_kind = 'venda' THEN lower(o.origin_id) END)
-        JOIN public.sales_document_items AS i ON i.document_id = v.id AND ${mine('i', query)}
-       WHERE n.id = ${note}::uuid AND n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId}
-         AND NOT EXISTS (SELECT 1 FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.id = i.item_id AND k.type = 'servico')`)).rows as Row[];
+             (x.sale IS NOT NULL) AS lacks
+        FROM ${from} LEFT JOIN lacking AS x ON x.sale = ${sale} AND x.product = COALESCE(i.variant_id, i.item_id)::text
+       WHERE ${which}`)).rows as Row[];
     const cited = lines.some((line) => line.returned !== null);
     // Pesos em milionésimos de centavo: a divisão pela quantidade vendida não perde nada que apareça no centavo.
     const weightOf = (line: Row): bigint => (cited ? (big(line.sold) === 0n ? 0n : big(line.cents) * big(line.returned ?? 0) * 1_000_000n / big(line.sold)) : big(line.cents) * 1_000_000n);
@@ -564,10 +582,11 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
   const facts = await salesFacts(tx, query);
   const returned = await returnedByNotes(tx, query);
   const revenue = facts.salesCents + facts.posCents - returned.cents;
-  const goods = await goodsSold(tx, query, facts.posCents) - await returnedGoods(tx, query, returned.goods);
+  const sold = await goodsSold(tx, query, facts.posCents);
+  const goods = sold.cents - await returnedGoods(tx, query, returned.goods);
   const cost = await costOfSales(tx, query);
   // Venda sem a baixa do estoque e nenhum custo no período: a margem de 100 % não vale.
-  const costless = cost <= 0n && await soldWithoutCost(tx, query);
+  const costless = cost <= 0n && sold.withoutCost;
   const position = query.to < query.today ? query.to : query.today;
   // Pago até o dia = baixas − estornos até o dia, por parcela; somado por vencimento.
   const due = (await tx.execute(sql`

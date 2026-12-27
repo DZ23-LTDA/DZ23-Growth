@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { FiscalOriginError, isOwnProductionCfop } from '../api/src/fiscal/origins/index.js';
 import { createSaleOriginReader } from '../api/src/fiscal/origins/sale-origin.reader.js';
+import { posConsumerPartyId } from '../api/src/pos/pos-sales.bridge.js';
 import { SalesApiError } from '../api/src/sales/sales.service.js';
 import { MATRIZ, operationFor } from './helpers/fiscal-cenarios.js';
 import { NFE_RULE, NFSE_RULE, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
@@ -209,6 +210,45 @@ describe('F4-H1: prévia e emissão a partir da venda', () => {
     const { sale } = await h.contractCycle('2026-11');
     expect(await failure(h.service.preview(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfse' })))
       .toMatchObject({ code: 'FISCAL_ORIGIN_USE_OTHER', statusCode: 409 });
+  });
+
+  describe('venda nascida de um orçamento do caixa', () => {
+    const born = async (partyId?: string) => {
+      const items = [{ itemId: h.mesa.id, quantity: '1', unitPriceCents: 100000 }];
+      const quote = await h.sales.create(h.salesContext(), { kind: 'orcamento', idempotencyKey: `orc-${Math.random()}`, partyId: partyId ?? h.cliente.id, items });
+      return h.store.transaction(SCOPE, (tx) => h.sales.createConfirmedSaleInTransaction(tx, h.salesContext(), { idempotencyKey: `conv-${Math.random()}`, origin: 'pdv', sourceDocumentId: quote.id,
+        partyId: partyId ?? h.cliente.id, items }));
+    };
+    const of = (sale: SalesDocument) => ({ kind: 'venda' as const, id: sale.id });
+
+    it('com o cliente identificado, sai pela própria venda, uma vez só, em NF-e ou NFC-e', async () => {
+      const sale = await born();
+      expect((await h.service.list(h.actor(), of(sale))).groups).toMatchObject([{ group: 'produto', types: ['nfe', 'nfce'], live: null }]);
+      const nfe = await h.service.preview(h.actor(), of(sale), { type: 'nfe' });
+      const nfce = await h.service.preview(h.actor(), of(sale), { type: 'nfce' });
+      const issued = await h.service.issue(h.actor(), of(sale), { type: 'nfe', previewHash: nfe.previewHash, idempotencyKey: KEY('orc-1') });
+      expect(issued.document).toMatchObject({ type: 'nfe', status: 'autorizada', origin: { kind: 'venda', id: sale.id }, totals: { documentCents: 100000 } });
+      expect(await failure(h.service.issue(h.actor(), of(sale), { type: 'nfce', previewHash: nfce.previewHash, idempotencyKey: KEY('orc-2') }))).toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED', statusCode: 409 });
+      expect(await failure(h.service.preview(h.actor(), { kind: 'pdv', id: sale.id }, { type: 'nfce' }))).toMatchObject({ statusCode: 409 });
+      expect((h.providers as unknown as { issueCalls: number }).issueCalls).toBe(1);
+    });
+
+    it('sem o cliente identificado, sai em NFC-e presencial; a NF-e recusa e diz para emitir a NFC-e', async () => {
+      const sale = await born(posConsumerPartyId(SCOPE));
+      expect((await h.service.list(h.actor(), of(sale))).groups).toMatchObject([{ types: ['nfce', 'nfe'] }]);
+      expect(await failure(h.service.preview(h.actor(), of(sale), { type: 'nfe' }))).toMatchObject({ details: { gaps: [expect.objectContaining({ message: expect.stringMatching(/emita a NFC-e/u) as string })] } });
+      const { previewHash } = await h.service.preview(h.actor(), of(sale), { type: 'nfce' });
+      const issued = await h.service.issue(h.actor(), of(sale), { type: 'nfce', previewHash, idempotencyKey: KEY('orc-3') });
+      expect(issued.document).toMatchObject({ type: 'nfce', status: 'autorizada', recipientPartyId: null });
+      expect((h.provider.issued.at(-1)!.document as { identificacao: unknown }).identificacao).toMatchObject({ presenca: 'presencial', destinatario: null });
+    });
+
+    it('a venda feita no caixa continua com a nota do caixa', async () => {
+      const mirror = await h.posSale('5f0c0e52-0f6e-4d3a-9d9e-0a4f5b6c7d8e', [{ itemId: h.mesa.id, quantity: '1', unitPriceCents: 100000 }]);
+      expect(await failure(h.service.preview(h.actor(), of(mirror), { type: 'nfe' }))).toMatchObject({ code: 'FISCAL_ORIGIN_USE_OTHER', statusCode: 409 });
+      const manual = await h.sale([{ itemId: h.mesa.id, quantity: '1', unitPriceCents: 100000 }]);
+      expect(await failure(h.service.preview(h.actor(), of(manual), { type: 'nfce' }))).toMatchObject({ code: 'FISCAL_ORIGIN_MODEL_MISMATCH' });
+    });
   });
 
   it('fato gerador do IS pelo CFOP da regra de operação: venda de produção própria sim, revenda não', () => {

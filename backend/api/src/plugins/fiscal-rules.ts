@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
-import { ICMS_BASE_ANSWERS, ICMS_BASE_REASON_MAX, ICMS_BASE_REASON_MIN } from '../../../shared/src/icms-base-choice.js';
+import { ICMS_BASE_ANSWERS, ICMS_BASE_CONFIRMED_BY_MAX, ICMS_BASE_CONFIRMED_BY_MIN, ICMS_BASE_EXCEPTION_KINDS, ICMS_BASE_REASON_MAX, ICMS_BASE_REASON_MIN } from '../../../shared/src/icms-base-choice.js';
 import { isUf } from '../../../shared/src/state-registration.js';
+import { decideAccess } from '../access-control/access-policy.js';
 import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
@@ -28,7 +29,7 @@ import type { CompanyTaxRuleAudit, CompanyTaxRuleView, CompanyTaxRulesBackend, C
  *
  *   GET  /api/fiscal/v2/tax-rules                      fiscal_setup: ver      { companyRules, pendingSource }
  *   GET  /api/fiscal/v2/tax-rules/icms-base            fiscal_setup: ver      PEND-257: { today, startsOn, applies, companyStates, acts, choices, example }
- *   POST /api/fiscal/v2/tax-rules/icms-base            fiscal_setup: editar   PEND-257: { uf, answer, validFrom, reason, accountantConfirmed, seen }
+ *   POST /api/fiscal/v2/tax-rules/icms-base            fiscal_setup: editar   PEND-257: { uf, answer, validFrom, reason, accountantConfirmed, seen, exception? }
  *   POST /api/fiscal/v2/tax-rules/:ruleId/validate     fiscal_setup: editar   { expectedVersion } — o contador valida (versão nova)
  *
  * Ordem (padrão F2/F3/F4): sessão (401) → empresa da sessão → RBAC → perfil (403 ACCESS_*) no `preValidation`, antes do corpo →
@@ -55,6 +56,11 @@ const icmsBaseBody = z.object({
   reason: z.string().trim().min(ICMS_BASE_REASON_MIN, `Escreva o motivo da escolha (pelo menos ${ICMS_BASE_REASON_MIN} letras).`).max(ICMS_BASE_REASON_MAX),
   accountantConfirmed: z.boolean(),
   seen: z.array(z.string().max(80)).max(100),
+  exception: z.object({
+    kind: z.enum(ICMS_BASE_EXCEPTION_KINDS, { error: 'Diga se é decisão judicial ou orientação do contador.' }),
+    confirmedBy: z.string().trim().min(ICMS_BASE_CONFIRMED_BY_MIN, 'Diga quem confirmou a exceção.').max(ICMS_BASE_CONFIRMED_BY_MAX),
+    lastDay: z.iso.date('Use uma data válida (AAAA-MM-DD).').nullable(),
+  }).strict().optional(),
 }).strict();
 const validateBody = z.object({ expectedVersion: z.number().int().min(1) }).strict();
 
@@ -95,14 +101,15 @@ const schemas = {
   },
   icmsBase: {
     tags, security, summary: 'CBS e IBS na base do ICMS: atos dos estados, escolhas da empresa e exemplo de preço',
-    description: 'acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência. example: uma venda de R$ 1.000,00 dos dois jeitos '
+    description: 'acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência; exception = exceção à orientação do estado (motivo e quem confirmou). mayMakeException: quem vê pode registrar exceção. example: uma venda de R$ 1.000,00 dos dois jeitos '
       + '(null sem alíquota publicada). Exige configurações fiscais: ver.',
     response: { 200: ok('{ today, startsOn, applies, companyStates, acts, choices, example }'), 400: E400, 401: E401, 403: E403 },
   },
   chooseIcmsBase: {
     tags, security, summary: 'Escolhe se a CBS e o IBS entram na base do ICMS de um estado',
     description: 'Corpo { uf, answer: dentro | fora, validFrom, reason, accountantConfirmed, seen }. Vale de validFrom em diante (hoje ou depois, no fuso da empresa); nota emitida não muda. '
-      + 'seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com ato publicado no período, 422. Exige configurações fiscais: editar.',
+      + 'seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com lei ou decreto no período, 422. Onde o estado só publicou orientação, a resposta contrária exige exception { kind: decisao_judicial | orientacao_do_contador, confirmedBy, lastDay (ou null) }, '
+      + 'só do dono da empresa ou do contador; a mesma resposta do estado encerra a exceção. Exige configurações fiscais: editar.',
     response: { 200: ok('A mesma escolha de antes'), 201: ok('{ choices } do estado'), 400: E400, 401: E401, 403: E403, 409: E409, 422: E422, 503: E503 },
   },
   validate: {
@@ -126,6 +133,12 @@ const accessFirst = (action: Extract<AccessAction, 'view' | 'edit'>) => async (r
   sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
   await requireCompanyWideAccess(request, { resource: 'fiscal_setup', action }); // FIX-O9: configuração não tem dono
 };
+
+/** Exceção à orientação do estado: só o dono da empresa e o contador, e só com a permissão de editar. */
+async function mayMakeException(request: FastifyRequest): Promise<boolean> {
+  const access = await request.server.access.forRequest(request);
+  return access.isOwner || (access.isAccountant === true && decideAccess(request.actor?.id ?? '', access, { resource: 'fiscal_setup', action: 'edit' }).allowed);
+}
 
 const clock = { now: () => new Date() };
 
@@ -164,13 +177,13 @@ export async function registerFiscalRulesRoutes(app: FastifyInstance, dependenci
     const session = sessionOf(request, 'workspace:data:read');
     listQuery.parse(request.query ?? {});
     const [view, context] = await Promise.all([service.icmsBase(session.scope), icmsBaseContext(session.scope)]);
-    return successResponse({ ...context, ...view, choices: await withNames(view.choices) }, request.id);
+    return successResponse({ ...context, ...view, mayMakeException: await mayMakeException(request), choices: await withNames(view.choices) }, request.id);
   });
 
   app.post('/api/fiscal/v2/tax-rules/icms-base', { schema: schemas.chooseIcmsBase, preValidation: accessFirst('edit') }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = icmsBaseBody.parse(request.body ?? {});
-    const result = await service.chooseIcmsBase({ ...session, audit: auditFor(request) }, body);
+    const result = await service.chooseIcmsBase({ ...session, mayMakeException: await mayMakeException(request), audit: auditFor(request) }, body);
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ choices: await withNames(result.choices) }, request.id));
   });
 

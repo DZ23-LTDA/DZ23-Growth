@@ -79,9 +79,10 @@ const titleName = (item: TitleListItem) => item.description;
 function useDebounced<T>(value: T, delay: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
+    if (Object.is(value, debounced)) return undefined;
     const timer = window.setTimeout(() => setDebounced(value), delay);
     return () => window.clearTimeout(timer);
-  }, [value, delay]);
+  }, [value, debounced, delay]);
   return debounced;
 }
 

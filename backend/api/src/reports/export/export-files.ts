@@ -98,6 +98,8 @@ export interface ExportDocument {
   companyName?: string | null;
   reconciliation: ReconciliationLine[];
   limitations: string[];
+  /** Avisos do período: primeira coisa do rodapé do CSV e da aba "Sobre"; no PDF, logo abaixo do título. */
+  notices?: string[];
 }
 
 export interface RenderedExport {
@@ -144,6 +146,7 @@ function periodText(doc: ExportDocument): string {
 /** Linhas de rodapé (CSV) e da aba "Sobre" (XLSX): contexto, acesso, conferência e limitações. */
 function aboutLines(doc: ExportDocument): string[] {
   return [
+    ...(doc.notices ?? []).map((text) => `Aviso: ${text}`),
     `Período: ${periodText(doc)} (fuso da empresa: ${doc.timeZone}).`,
     `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone}).`,
     ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),

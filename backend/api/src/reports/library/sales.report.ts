@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { OFFLINE_NOTE } from '../../../../shared/src/report-metric-texts.js';
-import { assertSafeCents } from '../../../../shared/src/money.js';
+import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
 import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { divideCentsNbr5891 } from '../../sales-reports/index.js';
@@ -9,13 +9,14 @@ import { salesListScope } from '../../sales/sales-access.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { SALES_METRICS } from '../catalog/metrics/vendas.metrics.js';
 import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
+import { periodKeyLabel } from './sales-channel.aggregates.js';
 import { postgresSalesChannelReader } from './sales-channel.reader.js';
 import { serviceSalesAggregates } from './sales-channel.services.js';
 
 import type { MetricLookup } from '../engine/index.js';
 import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
 import type { PosChannelFacts, SalesChannelFacts } from './sales-channel.aggregates.js';
-import type { SalesChannelReader } from './sales-channel.reader.js';
+import type { PosQuoteMonth, SalesChannelReader } from './sales-channel.reader.js';
 import type { SalesReturnsFacts } from './sales-returns.reader.js';
 
 /*
@@ -116,6 +117,11 @@ const POS_OWN_LIMITATION = 'Parcial pelo seu acesso: no canal PDV, só as vendas
 const POS_UNIT_LIMITATION = 'Parcial pelo seu acesso: no canal PDV, só as vendas sem unidade de negócio e as das unidades que você vê.';
 const NO_CONSOLIDATED_CHECK = 'A conferência do consolidado com o relatório de vendas só aparece com a visão completa (sem "só os seus" e com todas as unidades).';
 
+/** Só nos meses em que o número mudou: quem baixou o relatório antes vai comparar. */
+export const posQuotesNotice = (months: readonly PosQuoteMonth[]): string => 'Vendas antigas nascidas de orçamento do caixa agora contam no canal Vendas. O faturamento passou a incluir '
+  + `${months.map(({ month, count, cents }) => `${formatBRL(cents)} em ${periodKeyLabel(month)} (${count} ${count === 1 ? 'venda' : 'vendas'})`).join('; ')}. `
+  + 'Ele pode aparecer maior do que em relatórios já baixados.';
+
 export interface SalesReportOptions {
   reader?: SalesChannelReader;
   /** Catálogo para o envelope (padrão: o catálogo real com as métricas de vendas, antes e depois da junção). */
@@ -179,6 +185,8 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         sales: sales ? { ownerId: salesOwner } : null,
         pos: pos ? { ownerId: posOwner, businessUnitIds: posUnits, complete: ctx.businessUnitIds === null && !posOwnOnly } : null,
       })) ?? null;
+
+      const posQuotes = sales ? await reader.fromPosQuotes?.(ctx.tx, scope, { from: period.from, to: period.to }, salesOwner) ?? [] : [];
 
       // Linhas.
       const buckets = new Map<string, Bucket>();
@@ -301,6 +309,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
         partial: (sales !== null && salesOwn) || (pos !== null && posOwnOnly) || posRestricted || posUnitCut,
         restricted: posRestricted ? ['canal_pdv'] : [],
         limitations,
+        notices: posQuotes.length > 0 ? [posQuotesNotice(posQuotes)] : [],
       }, lookup);
     },
   };

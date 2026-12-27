@@ -162338,7 +162338,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência. example: uma venda de R$ 1.000,00 dos dois jeitos (null sem alíquota publicada). Exige configurações fiscais: ver.",
+        "description": "acts: o que cada estado já publicou (vence a escolha da empresa). choices: escolhas correntes da empresa, por estado e vigência; exception = exceção à orientação do estado (motivo e quem confirmou). mayMakeException: quem vê pode registrar exceção. example: uma venda de R$ 1.000,00 dos dois jeitos (null sem alíquota publicada). Exige configurações fiscais: ver.",
         "security": [
           {
             "bearerAuth": []
@@ -162545,7 +162545,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Corpo { uf, answer: dentro | fora, validFrom, reason, accountantConfirmed, seen }. Vale de validFrom em diante (hoje ou depois, no fuso da empresa); nota emitida não muda. seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com ato publicado no período, 422. Exige configurações fiscais: editar.",
+        "description": "Corpo { uf, answer: dentro | fora, validFrom, reason, accountantConfirmed, seen }. Vale de validFrom em diante (hoje ou depois, no fuso da empresa); nota emitida não muda. seen: as escolhas do estado que a pessoa via (id@vN); se mudaram, 409. Estado com lei ou decreto no período, 422. Onde o estado só publicou orientação, a resposta contrária exige exception { kind: decisao_judicial | orientacao_do_contador, confirmedBy, lastDay (ou null) }, só do dono da empresa ou do contador; a mesma resposta do estado encerra a exceção. Exige configurações fiscais: editar.",
         "security": [
           {
             "bearerAuth": []

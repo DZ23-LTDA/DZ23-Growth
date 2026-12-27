@@ -102,7 +102,7 @@ export function originIdentificationParts(kind: string, payload: OriginFiscalPay
   const methods = payload.paymentMethods ?? [];
   const installments = methods.length === payload.installments.length ? payload.installments : [];
   return {
-    presenca: kind === 'pdv' ? 'presencial' : 'nao_presencial',
+    presenca: kind === 'pdv' || payload.posQuote ? 'presencial' : 'nao_presencial',
     destinatario: partyIdentification(payload.recipient),
     itens: payload.items.filter((item) => item.identity).map((item) => ({
       itemId: item.itemId, codigo: item.identity!.code, unidade: item.identity!.unit, gtin: item.identity!.gtin,

@@ -131,6 +131,17 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.getByTestId("relatorio-totais").textContent).not.toMatch(/Cents|Milli|vendasVendas|vendasPdv/u);
   });
 
+  it("o aviso do período aparece à vista, fora do trecho que abre e fecha; sem aviso, nada", () => {
+    const text = "O faturamento passou a incluir R$ 100,00 em 11/2026 (1 venda).";
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ notices: [text] })} />);
+    const note = screen.getByText(text);
+    expect(note).toHaveAttribute("role", "note");
+    expect(note.closest("details")).toBeNull();
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult()} />);
+    expect(screen.queryByText(/passou a incluir/u)).not.toBeInTheDocument();
+  });
+
   it("parcial, conferência com diferença, 'sem base' e 'Restrito ao seu perfil' vêm do servidor", () => {
     const result = sinteticoResult({
       partial: true, restricted: ["faturamentoCents"],

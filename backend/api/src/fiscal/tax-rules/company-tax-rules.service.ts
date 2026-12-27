@@ -19,17 +19,20 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { businessToday } from '../../../../shared/src/business-date.js';
+import { ICMS_BASE_EXCEPTION_LABELS, icmsBaseExceptionRisk } from '../../../../shared/src/icms-base-choice.js';
+import { AccessDeniedError } from '../../access-control/require-access.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../../companies/business-time-zone.js';
-import { ACCOUNTANT_CONFIRMED_TAG, icmsBaseActOf, icmsBaseAnswerOf, isIcmsBaseChoice, planIcmsBaseChoice } from './icms-base-choice.js';
+import { ACCOUNTANT_CONFIRMED_TAG, icmsBaseActOf, icmsBaseAnswerOf, icmsBaseExceptionOf, isIcmsBaseChoice, planIcmsBaseChoice } from './icms-base-choice.js';
 import { CATALOG_COLUMNS, COMPANY_COLUMNS, recordCompanyTaxRuleVersion, ruleFromRow } from './tax-rule.repository.js';
 import { instantKey, normalizeRuleContent } from './tax-rule.model.js';
 import { assertIcmsBaseChoice, assertTaxNotEnded } from './tax-rule.resolver.js';
 import { ICMS_BASE_DECISION_CRITERION, STATE_GUIDANCE_TAG, TaxRuleError } from './tax-rule.types.js';
 
 import type { SQL } from 'drizzle-orm';
-import type { IcmsBaseAct, IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
+import type { IcmsBaseAct, IcmsBaseAnswer, IcmsBaseExceptionKind } from '../../../../shared/src/icms-base-choice.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { IcmsBaseChoiceInput } from './icms-base-choice.js';
+import type { TaxRuleContent } from './tax-rule.model.js';
 import type { RuleRow } from './tax-rule.repository.js';
 import type { TaxClock, TaxRule } from './tax-rule.types.js';
 
@@ -70,6 +73,8 @@ export interface IcmsBaseChoiceView extends CompanyTaxRuleView {
   answer: IcmsBaseAnswer;
   /** A empresa disse que já confirmou a escolha com o contador. */
   accountantConfirmed: boolean;
+  /** Exceção à orientação do estado: o motivo e quem confirmou. `null` = escolha onde o estado não respondeu. */
+  exception: { kind: IcmsBaseExceptionKind; confirmedBy: string } | null;
 }
 
 export interface CompanyTaxRulesList {
@@ -80,6 +85,11 @@ export interface CompanyTaxRulesList {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function explanationOf(rule: TaxRule): string {
+  const exception = icmsBaseExceptionOf(rule);
+  if (exception) {
+    return `Exceção da empresa à orientação do estado: a CBS e o IBS ${icmsBaseAnswerOf(rule) === 'dentro' ? 'entram' : 'não entram'} na base do ICMS em ${rule.match.ufOrigin}. `
+      + `${ICMS_BASE_EXCEPTION_LABELS[exception.kind]}, confirmada por ${exception.confirmedBy}. Motivo: ${rule.notes ?? ''} Registrada por ${rule.source.validatedBy ?? ''}. ${icmsBaseExceptionRisk(rule.match.ufOrigin ?? '')}`;
+  }
   if (isIcmsBaseChoice(rule) && rule.source.validatedBy) {
     return `A CBS e o IBS ${icmsBaseAnswerOf(rule) === 'dentro' ? 'entram' : 'não entram'} na base do ICMS em ${rule.match.ufOrigin}. Motivo: ${rule.notes ?? ''} `
       + `Escolha registrada por ${rule.source.validatedBy}. ${rule.scenarios.includes(ACCOUNTANT_CONFIRMED_TAG) ? 'Confirmada com o contador.' : 'Ainda não confirmada com o contador.'}`;
@@ -101,7 +111,8 @@ function viewOf(rule: TaxRule, origin: CompanyTaxRuleView['origin']): CompanyTax
   return { ...rule, origin, explanation: explanationOf(rule), awaitingValidation: rule.source.status === 'configurada_empresa' && rule.source.validatedBy === null };
 }
 
-const choiceViewOf = (rule: TaxRule): IcmsBaseChoiceView => ({ ...viewOf(rule, 'empresa'), answer: icmsBaseAnswerOf(rule), accountantConfirmed: rule.scenarios.includes(ACCOUNTANT_CONFIRMED_TAG) });
+const choiceViewOf = (rule: TaxRule): IcmsBaseChoiceView => ({ ...viewOf(rule, 'empresa'), answer: icmsBaseAnswerOf(rule), accountantConfirmed: rule.scenarios.includes(ACCOUNTANT_CONFIRMED_TAG),
+  exception: icmsBaseExceptionOf(rule) });
 
 /** Conteúdo da versão nova (o mesmo da corrente, com quem validou). */
 function contentOf(rule: TaxRule, validatedBy: string): Record<string, unknown> {
@@ -137,6 +148,7 @@ export class CompanyTaxRulesService<Tx = unknown> {
           ? 'Regra sem ato oficial não é validada: ela continua pendente até a fonte ser publicada.'
           : 'Regra oficial já tem o ato como fonte; não precisa de validação.');
       }
+      if (icmsBaseExceptionOf(current)) throw new TaxRuleError('TAX_RULE_INVALID', 'A exceção já diz quem confirmou e quem registrou. Para mudar, registre outra em CBS e IBS na base do ICMS.');
       const saved = await this.backend.recordVersion(tx, ctx.scope, current, contentOf(current, ctx.actorId), ctx.actorId);
       await ctx.audit({
         action: 'fiscal_rule.version.validate', resource: 'fiscal_company_tax_rules', recordId: saved.id,
@@ -156,20 +168,29 @@ export class CompanyTaxRulesService<Tx = unknown> {
     }));
   }
 
-  /** PEND-257: grava a escolha do estado de `validFrom` em diante. Pedido igual ao que já está gravado não cria versão. */
-  async chooseIcmsBase(ctx: { scope: CompanyTaxRulesScope; actorId: string; audit: CompanyTaxRuleAudit }, input: IcmsBaseChoiceInput):
+  /**
+   * PEND-257: grava a escolha do estado de `validFrom` em diante. Pedido igual ao que já está gravado não cria versão. A exceção à orientação do
+   * estado só é criada, trocada ou desfeita por quem `mayMakeException` (dono da empresa ou contador).
+   */
+  async chooseIcmsBase(ctx: { scope: CompanyTaxRulesScope; actorId: string; mayMakeException?: boolean; audit: CompanyTaxRuleAudit }, input: IcmsBaseChoiceInput):
     Promise<{ choices: IcmsBaseChoiceView[]; replayed: boolean }> {
     return this.backend.transaction(ctx.scope, async (tx) => {
       await this.backend.lockIcmsBase(tx, ctx.scope);
       const steps = planIcmsBaseChoice(await this.backend.listCompanyRules(tx, ctx.scope), await this.backend.listIcmsBaseActs(tx), input,
         { companyId: ctx.scope.companyId, actorId: ctx.actorId, today: await this.backend.today(tx, ctx.scope) });
-      const described = (rule: TaxRule) => ({ version: rule.version, uf: input.uf, answer: icmsBaseAnswerOf(rule), validFrom: rule.validFrom, validTo: rule.validTo, reason: rule.notes });
+      const described = (rule: TaxRule) => ({ version: rule.version, uf: input.uf, answer: icmsBaseAnswerOf(rule), validFrom: rule.validFrom, validTo: rule.validTo, reason: rule.notes,
+        ...(icmsBaseExceptionOf(rule) ? { exception: icmsBaseExceptionOf(rule) } : {}) });
+      const touches = (rule: TaxRuleContent | null) => rule !== null && icmsBaseExceptionOf(rule) !== null;
+      if (!ctx.mayMakeException && steps.some(({ rule, content }) => touches(rule) || touches(content))) {
+        throw new AccessDeniedError('ACCESS_ACTION_DENIED', 'Só o dono da empresa ou o contador registra, troca ou encerra uma exceção à orientação do estado. Nada foi gravado.');
+      }
       for (const { rule, content } of steps) {
         const saved = await this.backend.recordVersion(tx, ctx.scope, rule, content, ctx.actorId);
         await ctx.audit({
           action: 'fiscal_rule.version.create', resource: 'fiscal_company_tax_rules', recordId: saved.id,
-          summary: `CBS e IBS ${icmsBaseAnswerOf(saved)} da base do ICMS em ${input.uf} (versão ${saved.version}).`,
-          ...(rule ? { before: described(rule) } : {}), after: described(saved),
+          summary: rule && touches(rule) && !input.exception ? `Exceção à orientação do estado de ${input.uf} encerrada (versão ${saved.version}).`
+            : `${input.exception ? 'Exceção à orientação do estado: ' : ''}CBS e IBS ${icmsBaseAnswerOf(saved)} da base do ICMS em ${input.uf} (versão ${saved.version}).`,
+          ...(rule ? { before: described(rule) } : {}), after: { ...described(saved), ...(saved.notes === input.reason.trim() ? {} : { changeReason: input.reason.trim() }) },
         }, tx);
       }
       return { choices: (await this.icmsBaseChoices(tx, ctx.scope)).filter((choice) => choice.match.ufOrigin === input.uf), replayed: steps.length === 0 };

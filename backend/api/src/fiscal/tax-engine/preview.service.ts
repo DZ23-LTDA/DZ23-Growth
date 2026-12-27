@@ -25,6 +25,7 @@ import { calculateTaxes } from './calculate.js';
 import { ORIGINAL_NOTE_RULE_PREFIX, TaxCalculationError } from './calculation.types.js';
 import { createReformItemTaxes } from './reform-extension.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
+import { icmsBaseExceptionOf } from '../tax-rules/icms-base-choice.js';
 import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
 import { OPERATION_PURPOSES } from '../profile/fiscal-profile.types.js';
 import { bindTaxRuleResolver } from './engine-ports.js';
@@ -32,6 +33,7 @@ import { confirmedIcmsBase } from './confirmed-icms-base.js';
 import { assertSameAsRecorded, barredBase, contraryGuidance, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
 import { PriceCompositionError } from '../price-composition/composition.types.js';
 import { composePrice } from '../price-composition/solve-inclusive.js';
+import { icmsBaseExceptionRisk } from '../../../../shared/src/icms-base-choice.js';
 
 import type { PriceTaxMode, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { ComposedAmounts, PriceComposition } from '../price-composition/composition.types.js';
@@ -291,6 +293,10 @@ export function unsupportedCombinationGaps(result: Pick<TaxCalculationResult, 'i
   }
   return gaps;
 }
+
+/** A nota que usa uma exceção à orientação do estado leva sempre o aviso de risco. */
+const exceptionWarnings = (rules: ReadonlyArray<TaxRule | undefined>): string[] =>
+  [...new Set(rules.flatMap((rule) => (rule && icmsBaseExceptionOf(rule) ? [icmsBaseExceptionRisk(rule.match.ufOrigin ?? '')] : [])))];
 
 /** PEND-65: a base do PIS/COFINS hoje inclui o ICMS (exclusão do Tema 69 do STF sem fonte capturada). */
 export function pendingWarnings(result: Pick<TaxCalculationResult, 'items'>, rules: ReadonlyArray<{ source: RuleSourceView }>): string[] {
@@ -563,7 +569,7 @@ export class FiscalPreviewService {
       ...(composition ? { composition } : {}),
       items,
       rules,
-      warnings: [...result.warnings, ...pendingWarnings(result, rules), ...(contrary ? [contraryGuidance(contrary)] : [])],
+      warnings: [...result.warnings, ...pendingWarnings(result, rules), ...(contrary ? [contraryGuidance(contrary)] : []), ...exceptionWarnings(result.rules.map((rule) => seen.get(`${rule.id}@${rule.version}`)))],
     };
   }
 }

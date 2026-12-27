@@ -35,7 +35,7 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 
 type Company = { tenantId: string; companyId: string; establishmentId: string; customerId: string; product: string; service: string };
 type SaleInput = {
-  number: number; date?: string; owner?: string; status?: string; kind?: string; origin?: string; demo?: boolean; notes?: string; serviceOrderId?: string;
+  number: number; date?: string; owner?: string; status?: string; kind?: string; origin?: string; demo?: boolean; notes?: string; serviceOrderId?: string; sourceId?: string;
   /** Reais por item; o padrão é um produto de 100,00. */
   items?: Array<{ item: 'product' | 'service'; reais: string; allocated?: string }>; total?: string;
 };
@@ -94,10 +94,10 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     const discount = items.reduce((sum, item) => sum + Number(item.allocated ?? 0), 0).toFixed(2);
     await database.withTenantScope(company, async (tx) => {
       await tx.execute(sql`INSERT INTO public.sales_documents (id, tenant_id, company_id, kind, number, status, party_id, issue_date, items_total, discount, total, origin, owner_id, is_demo, internal_notes,
-          service_order_id, created_by, updated_by)
+          service_order_id, source_document_id, created_by, updated_by)
         VALUES (${id}::uuid, ${company.tenantId}, ${company.companyId}, ${input.kind ?? 'venda'}, ${input.number}, ${input.status ?? 'confirmada'}, ${company.customerId}::uuid,
           ${input.date ?? '2026-12-10'}::date, ${gross}::numeric, ${discount}::numeric, ${total}::numeric, ${input.origin ?? 'manual'}, ${owner}, ${input.demo ?? false}, ${input.notes ?? null},
-          ${input.serviceOrderId ?? null}::uuid, ${owner}, ${owner})`);
+          ${input.serviceOrderId ?? null}::uuid, ${input.sourceId ?? null}::uuid, ${owner}, ${owner})`);
       for (const [index, item] of items.entries()) {
         await tx.execute(sql`INSERT INTO public.sales_document_items (tenant_id, company_id, document_id, position, item_id, description, quantity, unit_price, line_total, allocated_discount)
           VALUES (${company.tenantId}, ${company.companyId}, ${id}::uuid, ${index + 1}, ${company[item.item]}::uuid, 'Item SINTETICO', 1, ${item.reais}::numeric, ${item.reais}::numeric, ${item.allocated ?? '0'}::numeric)`);
@@ -192,6 +192,12 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     await admin.query(`INSERT INTO public.service_orders (id, tenant_id, company_id, number, sequence_number, customer_party_id, business_unit_id, reported_issue, created_by)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Defeito SINTETICO', 'teste:aviso')`, [id, company.tenantId, company.companyId, `OS-${String(input.number).padStart(6, '0')}`, input.number, company.customerId, input.unit ?? null]);
     return sale(company, { number: input.number, origin: 'ordem_servico', serviceOrderId: id, items: [{ item: 'service', reais: '80.00' }] });
+  }
+
+  /** Como a conversão gravava antes: a venda herdava a origem "caixa" do orçamento, sem passar pelo caixa. */
+  async function quoteSale(company: Company, input: SaleInput): Promise<string> {
+    const sourceId = await sale(company, { number: 10_000 + input.number, kind: 'orcamento', status: 'rascunho', origin: 'pdv', ...(input.owner ? { owner: input.owner } : {}) });
+    return sale(company, { ...input, origin: 'pdv', sourceId });
   }
 
   const query = (overrides: Partial<YearEndQuery> = {}): YearEndQuery => ({ owner: null, businessUnitIds: null, situation: 'pendentes', limit: 50, offset: 0, ...overrides });
@@ -621,4 +627,102 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     expect(await read(manaus, '2027-01-01T03:30:00.000Z')).toMatchObject({ today: '2026-12-31', phase: 'antes_da_virada', notify: true, pending: { count: 1, cents: 10_000 } });
     expect(await read(manaus, '2027-01-01T04:00:00.000Z')).toMatchObject({ today: '2027-01-01', phase: 'travada' });
   });
+
+  it('venda nascida de um orçamento do caixa: uma linha só, com a origem dela, para o dono e para os demais; a nota emitida na própria venda tira da lista', async () => {
+    const company = await createCompany(tenants[0]);
+    const id = await quoteSale(company, { number: 2 });
+    for (const units of [null, []]) {
+      expect((await list(company, { businessUnitIds: units })).items, String(units)).toEqual([expect.objectContaining({ saleId: id, number: '2', origin: 'orcamento_do_caixa', missingCents: 10_000 })]);
+      expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50, businessUnitIds: units })).items.map((item) => item.saleId)).toEqual([id]);
+    }
+    await note(company, { originId: id, type: 'nfce' });
+    expect((await list(company)).items).toEqual([]);
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).items).toEqual([]);
+  });
+
+  it('sorteio de 260 vendas de todas as origens, com o orçamento do caixa: cada uma aparece em um lugar só, com o valor certo', async () => {
+    const company = await createCompany(tenants[0], { profileSince: '2026-03-01' });
+    const [u1, u2] = [await unit(company, 'R1'), await unit(company, 'R2')];
+    let seed = 20261227; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
+    type Need = { grp: 'produto' | 'servico'; cents: number };
+    type Rec = { id: string; canal: string; fact: string; total: number; needs: Need[]; notes: Array<{ grp: string; ok: boolean; running: boolean }>; marked: boolean; eligible: boolean; unit: string | null };
+    const all: Rec[] = [];
+    const ESTADOS = [['autorizada', 'simulacao', 1, 0], ['cancelamento_pendente', 'simulacao', 1, 0], ['enviando', 'simulacao', 0, 1], ['enviando', 'homologacao', 0, 0], ['autorizada', 'homologacao', 0, 0], ['rejeitada', 'simulacao', 0, 0], ['cancelada', 'simulacao', 0, 0], ['erro_envio', 'simulacao', 0, 0]] as const;
+    for (let n = 1; n <= 260; n += 1) {
+      const canal = pick(['manual', 'manual', 'manual', 'os', 'contrato', 'caixa', 'caixa_espera', 'orcamento_do_caixa', 'orcamento_do_caixa']);
+      const date = pick(['2025-11-30', '2026-02-10', '2026-03-01', '2026-12-31', '2027-01-01', '2027-03-03']);
+      const rec: Rec = { id: '', canal, fact: date, total: 0, needs: [], notes: [], marked: false, eligible: true, unit: null };
+      let kind: 'venda' | 'pdv' | 'contrato_ciclo' = 'venda'; let origin = ''; let source: 'vendas' | 'caixa' = 'vendas';
+      if (canal === 'manual' || canal === 'orcamento_do_caixa') {
+        const shape = pick(['p', 's', 'ps']);
+        const items = [...(shape.includes('p') ? [{ item: 'product' as const, reais: '100.00', allocated: '7.33' }] : []), ...(shape.includes('s') ? [{ item: 'service' as const, reais: '50.00' }] : [])];
+        const dead = rnd() < 0.12 ? pick(['cancelada', 'demo', 'orcamento']) : '';
+        rec.id = await (canal === 'manual' ? sale : quoteSale)(company, { number: n, date, items, ...(dead === 'cancelada' ? { status: 'cancelada' } : dead === 'demo' ? { demo: true } : dead === 'orcamento' ? { kind: 'orcamento', status: 'rascunho' } : {}) });
+        rec.eligible = dead === ''; origin = rec.id;
+        if (shape.includes('p')) rec.needs.push({ grp: 'produto', cents: 9_267 }); if (shape.includes('s')) rec.needs.push({ grp: 'servico', cents: 5_000 });
+      } else if (canal === 'os') {
+        rec.unit = pick([null, u1, u2]); rec.id = await serviceOrderSale(company, { number: n, ...(rec.unit ? { unit: rec.unit } : {}) }); origin = rec.id; rec.fact = '2026-12-10'; rec.needs.push({ grp: 'servico', cents: 8_000 });
+      } else if (canal === 'contrato') {
+        const competence = pick(['2025-12', '2026-02', '2026-12', '2027-01']); const off = rnd() < 0.15;
+        const made = await contractSale(company, { number: n, date, competence, ...(off ? { billingStatus: 'cancelada' } : {}) });
+        rec.id = made.saleId; origin = made.cycle; kind = 'contrato_ciclo'; rec.fact = `${competence}-01`; rec.eligible = !off; rec.needs.push({ grp: 'servico', cents: 25_000 });
+      } else {
+        rec.unit = pick([null, u1, u2]); const off = rnd() < 0.15; const waiting = canal === 'caixa_espera';
+        const made = await posSale(company, { number: n, ...(rec.unit ? { unit: rec.unit } : {}), ...(off ? { status: 'cancelada' } : {}), ...(waiting ? { waiting: true } : {}) });
+        rec.id = waiting ? made.posId : made.saleId; origin = made.posId; kind = 'pdv'; rec.eligible = !off; rec.fact = waiting ? '2026-12-20' : '2026-12-10';
+        if (waiting) { source = 'caixa'; rec.needs.push({ grp: 'produto', cents: 7_500 }, { grp: 'servico', cents: 2_500 }); } else rec.needs.push({ grp: 'produto', cents: 10_000 });
+      }
+      rec.total = rec.needs.reduce((sum, need) => sum + need.cents, 0);
+      let attempt = 0;
+      const emit = async () => {
+        for (const need of rec.needs) {
+          if (rnd() < 0.4) continue;
+          const type = need.grp === 'servico' ? pick(['nfse', 'nfse_nacional'] as const) : kind === 'pdv' ? 'nfce' as const : 'nfe' as const;
+          for (let tries = pick([0, 0, 1, 2]); tries > 0; tries -= 1) await note(company, { kind, originId: origin, type, status: pick(['rejeitada', 'cancelada', 'erro_envio'] as const), attempt: attempt += 1 });
+          const [status, environment, ok, running] = pick(ESTADOS);
+          await note(company, { kind, originId: origin, type, status, attempt: attempt += 1, ...(environment === 'homologacao' ? { environment } : {}) });
+          rec.notes.push({ grp: need.grp, ok: ok === 1, running: running === 1 });
+        }
+      };
+      const tag = async () => {
+        if (!rec.eligible || rnd() >= 0.3) return;
+        await scoped(company, rec.unit ? [rec.unit] : []);
+        try { const made = await marks().mark(context(company), outside(source, source === 'caixa' ? origin : rec.id)); rec.marked = true; if (rnd() < 0.25) { await marks().undo(context(company), made.id, 'Desfeita no sorteio'); rec.marked = false; } }
+        catch (error) { expect((error as { code?: string }).code).toMatch(/^SALE_NOTE_MARK_/u); }
+      };
+      if (rnd() < 0.5) { await tag(); await emit(); } else { await emit(); await tag(); }
+      all.push(rec);
+    }
+    /** A regra escrita à parte, só a partir do que foi gravado. */
+    const placeOf = (rec: Rec): { place: string; cents: number } => {
+      if (!rec.eligible) return { place: 'nao pede', cents: 0 };
+      const open = rec.needs.filter((need) => !rec.notes.some((row) => row.grp === need.grp && row.ok));
+      if (open.length === 0) return { place: 'com nota', cents: 0 };
+      const act = open.filter((need) => !rec.notes.some((row) => row.grp === need.grp && row.running));
+      const shown = act.length > 0 ? act : open; const cents = shown.length === rec.needs.length ? rec.total : shown.reduce((sum, need) => sum + need.cents, 0);
+      if (act.length === 0) return { place: rec.fact < '2026-01-01' ? 'processando 2025' : 'processando', cents };
+      if (rec.marked) return { place: 'marcada', cents };
+      return { place: rec.fact < '2026-01-01' ? 'pendente 2025' : 'pendente', cents };
+    };
+    const check = async (units: readonly string[] | null) => {
+      const seen = new Map<string, Array<{ place: string; cents: number | null }>>();
+      const put = (place: string, items: ReadonlyArray<{ saleId: string; missingCents?: number }>) => { for (const item of items) seen.set(item.saleId, [...(seen.get(item.saleId) ?? []), { place, cents: item.missingCents ?? null }]); };
+      const big = { limit: 1_000, businessUnitIds: units };
+      put('pendente', (await list(company, big)).items); put('pendente', (await list(company, { ...big, situation: 'sem_configuracao' })).items);
+      put('pendente', (await postgresSalesWithoutDocument(database).list(company, { limit: 1_000, from: WINDOW.startsOn, businessUnitIds: units })).items);
+      for (const window of [WINDOW, { ...WINDOW, from: WINDOW.startsOn, startsOn: '2028-01-01' }]) put('processando', (await postgresYearEndPending(database).list(company, window, query({ ...big, situation: 'em_processamento' }))).items);
+      put('marcada', (await list(company, { ...big, situation: 'marcada' })).items);
+      const wrong: unknown[] = [];
+      for (const rec of all.filter((row) => units === null || row.unit === null || units.includes(row.unit))) {
+        const want = placeOf(rec); const got = seen.get(rec.id) ?? []; seen.delete(rec.id);
+        const visible = ['pendente', 'processando', 'marcada'].includes(want.place);
+        if (visible ? got.length !== 1 || got[0]!.place !== want.place || (got[0]!.cents !== null && got[0]!.cents !== want.cents) : got.length !== 0) wrong.push({ rec, want, got });
+      }
+      return [...wrong, ...[...seen].map(([id, got]) => ({ id, got }))];
+    };
+    const total = [...await check(null), ...await check([u1]), ...await check([])];
+    expect(total).toEqual([]);
+    expect(all.filter((rec) => rec.canal === 'orcamento_do_caixa' && placeOf(rec).place === 'pendente').length).toBeGreaterThan(5);
+  }, 400_000);
 });

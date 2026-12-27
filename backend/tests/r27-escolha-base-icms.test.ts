@@ -24,7 +24,7 @@ const REASON = 'Orientação SINTETICA do contador para o estado.';
 function preset(member: AccessTestMember): EffectiveAccess {
   const profile = PRESET_PROFILES[ACCESS_TEST_MEMBERS[member].preset];
   return {
-    profileId: `preset:${member}`, profileName: profile.name, isOwner: profile.isOwner,
+    profileId: `preset:${member}`, profileName: profile.name, isOwner: profile.isOwner, ...(ACCESS_TEST_MEMBERS[member].preset === 'contador' ? { isAccountant: true as const } : {}),
     grants: profile.grants.map((grant) => ({ resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })),
     scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
   };
@@ -157,6 +157,113 @@ describe('PEND-257: escolha da empresa, por estado, sobre a CBS e o IBS na base 
     expect(current()[0]).toMatchObject({ validFrom: '2026-12-26', validTo: '2027-03-01' });
     expect(answerAt('2027-02-28', '2026-12-26T15:00:00.000Z', 'MG')).toBe(false);
     expect(answerAt('2027-03-01', '2026-12-26T15:00:00.000Z', 'MG')).toBe(true);
+  });
+
+  describe('exceção à orientação do estado, sem lei nem decreto', () => {
+    const orientacao = (uf: string, validFrom = '2027-01-01', validTo: string | null = '2033-01-01'): TaxRule => {
+      const rule = act(uf, validFrom, validTo);
+      return { ...rule, id: `${rule.id}.orientacao`, scenarios: [...rule.scenarios, 'fonte:orientacao-do-estado'] };
+    };
+    const JUDICIAL = { kind: 'decisao_judicial', confirmedBy: 'Contadora SINTETICA, CRC 0000', lastDay: null };
+    const montar = async (uf = 'BA') => {
+      const fixture = await buildFixture();
+      fixture.backend.rows.push({ owner: null, rule: orientacao(uf) });
+      const at = (day: string, knownAt?: string) => fixture.answerAt(day, knownAt, uf);
+      const pedir = (over: Record<string, unknown> = {}, actor?: AccessTestMember) => fixture.choose({ uf, validFrom: '2027-01-01', exception: JUDICIAL, ...over }, actor);
+      return { ...fixture, at, pedir };
+    };
+
+    it.each(['BA', 'GO'])('em %s: a orientação responde sozinha; a exceção responde na vigência dela, com motivo, quem confirmou, aviso e trilha', async (uf) => {
+      const { at, pedir, send, events, clock } = await montar(uf);
+      expect(at('2027-06-01')).toBe(true);
+      const saved = await pedir({ exception: { ...JUDICIAL, lastDay: '2027-12-31' } });
+      expect(saved.statusCode, saved.body).toBe(201);
+      expect(data(saved).choices).toMatchObject([{ answer: 'fora', validFrom: '2027-01-01', validTo: '2028-01-01', notes: REASON, exception: { kind: 'decisao_judicial', confirmedBy: 'Contadora SINTETICA, CRC 0000' },
+        accountantConfirmed: false, source: { validatedBy: 'dono-1' } }]);
+      expect(data(saved).choices[0].explanation).toMatch(new RegExp(`contraria a orientação da Receita do ${uf}.*multa e juros`, 'u'));
+      expect(events).toMatchObject([{ action: 'fiscal_rule.version.create', summary: expect.stringMatching(/^Exceção à orientação do estado/u) as string,
+        after: { reason: REASON, exception: { kind: 'decisao_judicial', confirmedBy: 'Contadora SINTETICA, CRC 0000' }, validTo: '2028-01-01' } }]);
+      const before = clock.at;
+      clock.at = '2026-12-26T15:00:01.000Z';
+      expect([at('2027-01-01'), at('2027-12-31'), at('2028-01-01')]).toEqual([false, false, true]);
+      expect(at('2027-06-01', '2026-12-26T14:59:59.000Z'), `o que se sabia antes de ${before} não muda`).toBe(true);
+      expect(data(await send('contador-1', 'GET', URL_CHOICE))).toMatchObject({ mayMakeException: true });
+      expect(data(await send('admin-1', 'GET', URL_CHOICE))).toMatchObject({ mayMakeException: false });
+    });
+
+    it('sem motivo, sem tipo ou sem quem confirmou, nada é gravado; a resposta contrária sem exceção explica o que falta', async () => {
+      const { pedir, current } = await montar();
+      const plain = await pedir({ exception: undefined });
+      expect(plain.statusCode, plain.body).toBe(422);
+      expect(message(plain)).toMatch(/BA já respondeu.*registre uma exceção: diga o motivo e quem confirmou/u);
+      for (const over of [{ reason: '  ' }, { exception: { ...JUDICIAL, kind: 'porque_sim' } }, { exception: { ...JUDICIAL, confirmedBy: ' ' } }, { exception: { kind: 'decisao_judicial' } }]) {
+        expect((await pedir(over)).statusCode, JSON.stringify(over)).toBe(400);
+      }
+      const same = await pedir({ answer: 'dentro' });
+      expect(message(same)).toMatch(/já é a resposta do estado/u);
+      expect(message(await pedir({ exception: { ...JUDICIAL, lastDay: '2026-12-31' } }))).toMatch(/último dia da exceção vem antes do primeiro/u);
+      expect(current()).toEqual([]);
+    });
+
+    it('só o dono e o contador: administrador que edita o fiscal não registra nem encerra', async () => {
+      const { pedir, current, seen, choose } = await montar();
+      const refused = await pedir({}, 'admin-1');
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(message(refused)).toMatch(/Só o dono da empresa ou o contador/u);
+      expect(current()).toEqual([]);
+      expect((await choose({}, 'admin-1')).statusCode, 'estado sem resposta continua como era').toBe(201);
+      expect((await pedir({ exception: { ...JUDICIAL, kind: 'orientacao_do_contador' } }, 'contador-1')).statusCode).toBe(201);
+      const baOnly = seen().filter((key) => current().some((rule) => rule.match.ufOrigin === 'BA' && key.startsWith(rule.id)));
+      expect((await pedir({ answer: 'dentro', exception: undefined, seen: baOnly }, 'admin-1')).statusCode).toBe(403);
+      expect(current().filter((rule) => rule.match.ufOrigin === 'BA')).toMatchObject([{ validTo: '2033-01-01', version: 1 }]);
+    });
+
+    it('lei ou decreto não tem exceção, nem antes, nem depois da orientação', async () => {
+      const { pedir, choose, backend, at, clock } = await montar();
+      const law = await choose({ uf: 'PR', validFrom: '2027-01-01', exception: JUDICIAL });
+      expect(law.statusCode, law.body).toBe(422);
+      expect(message(law)).toMatch(/lei e decreto não têm exceção/u);
+      expect(message(await choose({ uf: 'SP', exception: JUDICIAL }))).toMatch(/exceção só existe onde o estado publicou orientação/u);
+      // Lei que começa no meio da orientação: a exceção para na véspera; lei publicada depois vence a exceção.
+      backend.rows.push({ owner: null, rule: act('BA', '2029-01-01') });
+      expect(data(await pedir()).choices).toMatchObject([{ validFrom: '2027-01-01', validTo: '2029-01-01' }]);
+      backend.rows.push({ owner: null, rule: { ...act('BA', '2028-01-01', '2029-01-01'), id: 'uf.ba.lei-SINTETICA' } });
+      clock.at = '2026-12-26T15:00:01.000Z';
+      expect([at('2027-12-31'), at('2028-01-01')]).toEqual([false, true]);
+    });
+
+    it('voltar a seguir o estado encerra a exceção no dia pedido, guarda o que passou e o motivo; a que não começou é desfeita e pode ser refeita', async () => {
+      const { pedir, seen, current, at, clock, events, send } = await montar();
+      await pedir();
+      clock.at = '2027-03-10T15:00:00.000Z';
+      const ended = await pedir({ answer: 'dentro', validFrom: '2027-04-01', exception: undefined, reason: 'A liminar SINTETICA caiu.', seen: seen() });
+      expect(ended.statusCode, ended.body).toBe(201);
+      expect(current()).toMatchObject([{ validFrom: '2027-01-01', validTo: '2027-04-01', notes: REASON }]);
+      expect(events.at(-1)).toMatchObject({ summary: expect.stringMatching(/encerrada/u) as string, after: { changeReason: 'A liminar SINTETICA caiu.' } });
+      expect((await pedir({ validFrom: '2027-06-01', seen: seen() })).statusCode).toBe(201);
+      expect((await pedir({ answer: 'dentro', validFrom: '2027-05-01', exception: undefined, seen: seen() })).statusCode).toBe(201);
+      clock.at = '2027-03-10T15:00:01.000Z';
+      expect([at('2027-03-31'), at('2027-04-01'), at('2027-06-01')]).toEqual([false, true, true]);
+      const visible = data(await send('dono-1', 'GET', URL_CHOICE)).choices as Array<{ id: string; version: number }>;
+      expect(visible).toHaveLength(1);
+      const none = await pedir({ answer: 'dentro', validFrom: '2027-05-01', exception: undefined, seen: visible.map((choice) => `${choice.id}@v${choice.version}`) });
+      expect(message(none)).toMatch(/não tem exceção de 01\/05\/2027 em diante/u);
+      expect((await pedir({ validFrom: '2027-05-01', seen: visible.map((choice) => `${choice.id}@v${choice.version}`) })).statusCode).toBe(201);
+      clock.at = '2027-03-10T15:00:02.000Z';
+      expect([at('2027-04-30'), at('2027-05-01'), at('2027-06-01'), at('2032-12-31')]).toEqual([true, false, false, false]);
+      const windows = current().map((rule) => [rule.validFrom, rule.validTo]);
+      expect(windows.slice(1).every(([from], index) => windows[index]![1]! <= from!), JSON.stringify(windows)).toBe(true);
+    });
+
+    it('repetir o pedido não grava de novo, e ninguém assume a exceção de outro pela validação de regras', async () => {
+      const { pedir, current, send } = await montar();
+      await pedir();
+      expect((await pedir()).statusCode).toBe(200);
+      const [rule] = current();
+      const taken = await send('admin-1', 'POST', `/api/fiscal/v2/tax-rules/${rule!.id}/validate`, { expectedVersion: 1 });
+      expect(taken.statusCode, taken.body).toBe(422);
+      expect(current()).toMatchObject([{ version: 1, source: { validatedBy: 'dono-1' } }]);
+    });
   });
 
   it('um estado não responde por outro', async () => {

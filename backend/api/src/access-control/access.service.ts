@@ -67,6 +67,7 @@ export class AccessService {
       profileId: `preset:${key}`,
       profileName: preset.name,
       isOwner: preset.isOwner,
+      ...(key === 'contador' ? { isAccountant: true as const } : {}),
       grants: preset.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })),
       scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
     };
@@ -89,6 +90,7 @@ function fromStored(profile: StoredAccessProfile): EffectiveAccess {
     profileId: profile.id,
     profileName: profile.name,
     isOwner: profile.isSystem && profile.presetKey === 'dono',
+    ...(profile.isSystem && profile.presetKey === 'contador' ? { isAccountant: true as const } : {}),
     grants: profile.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })),
     scopes: {
       bankAccountIds: profile.scopes.bankAccountIds === 'all' ? 'all' : [...profile.scopes.bankAccountIds],

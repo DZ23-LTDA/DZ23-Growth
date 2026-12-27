@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { sumCents } from '../../../shared/src/money.js';
 import { saleTaxesKey } from '../finance/ledger-receivables.adapter.js';
 import { productionReleaseGates } from '../fiscal/release-gates/index.js';
+import { notPosMirror } from '../reports/library/sales-channel.sql.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -111,9 +112,12 @@ function hashOf(scope: SalesScope, after: string | null, items: readonly Uncolle
 
 export function postgresUncollectedTaxesBackend(database: DatabaseService, store: SalesStore<DatabaseTransaction>,
   receivables: Pick<LedgerReceivablesAdapter<DatabaseTransaction>, 'createTaxSupplement' | 'statusForSale'>): UncollectedTaxesBackend<DatabaseTransaction> {
-  /** Confirmada antes da Reforma, com produto, sem imposto por fora no total e sem o título da diferença. A venda do caixa é cobrada pelo caixa. */
+  /**
+   * Confirmada antes da Reforma, com produto, sem imposto por fora no total e sem o título da diferença. A venda do caixa é cobrada
+   * pelo caixa; a que só nasceu de um orçamento dele é de Vendas.
+   */
   const eligible = (scope: SalesScope) => sql`s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
-    AND NOT s.is_demo AND s.origin <> 'pdv' AND s.taxes_on_top_cents = 0 AND s.issue_date < ${productionReleaseGates.startsOn}::date
+    AND NOT s.is_demo AND ${notPosMirror('s')} AND s.taxes_on_top_cents = 0 AND s.issue_date < ${productionReleaseGates.startsOn}::date
     AND NOT EXISTS (SELECT 1 FROM public.fin_documents AS d WHERE d.tenant_id = s.tenant_id AND d.company_id = s.company_id AND d.idempotency_key = ${saleTaxesKey('')} || s.id::text)`;
   return {
     transaction: (scope, work) => database.withTenantScope(scope, work),

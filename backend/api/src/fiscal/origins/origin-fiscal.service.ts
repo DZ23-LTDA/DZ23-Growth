@@ -281,7 +281,7 @@ export class OriginFiscalService<Tx = unknown> {
       if (error instanceof FiscalOriginError || error instanceof FiscalIssuanceError) return [];
       throw error;
     }
-    const allowed = allowedOriginTypes(origin.kind);
+    const allowed = allowedOriginTypes(origin.kind, payload);
     return (['produto', 'servico'] as const).flatMap((group): OriginItemGroupView[] => {
       const items = payload.items.filter((item) => item.group === group);
       if (items.length === 0) return [];

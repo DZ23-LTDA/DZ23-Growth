@@ -110,6 +110,8 @@ export interface OriginFiscalPayload {
   contractId: string | null;
   contractBillingId: string | null;
   posSaleId: string | null;
+  /** Venda nascida de um orçamento do caixa: também sai em NFC-e. Ausente = não é. */
+  posQuote?: true;
   /** Regra de operação escolhida na venda (C2); sem ela, a natureza de operação em texto. */
   operationRuleId: string | null;
   operationNature: string | null;

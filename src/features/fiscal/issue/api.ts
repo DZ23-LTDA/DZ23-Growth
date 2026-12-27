@@ -152,7 +152,8 @@ function unwrap<T>(value: unknown): T {
 }
 
 export const ORIGIN_DOCUMENT_TYPES: Record<IssueOrigin["kind"], IssueDocumentType[]> = {
-  venda: ["nfe", "nfse", "nfse_nacional"],
+  // NFC-e só na venda nascida de um orçamento do caixa: quem decide é o servidor.
+  venda: ["nfe", "nfce", "nfse", "nfse_nacional"],
   contrato_ciclo: ["nfse", "nfse_nacional", "nfe"],
   pdv: ["nfce", "nfe"],
 };

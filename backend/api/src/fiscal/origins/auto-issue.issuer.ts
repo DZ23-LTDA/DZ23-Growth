@@ -72,7 +72,7 @@ export function createAutoIssueIssuer<Tx>(parts: AutoIssueIssuerParts<Tx>): Auto
       const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
       const snapshot = await parts.backend.transaction(scope, (tx) => parts.origins.read(tx, scope, origin, { actorId: ctx.actorId }));
       const payload = originPayloadOf(snapshot);
-      const allowed = allowedOriginTypes(origin.kind);
+      const allowed = allowedOriginTypes(origin.kind, payload);
       return (['produto', 'servico'] as const).flatMap((group: OriginItemGroup) => {
         if (!payload.items.some((item) => item.group === group)) return [];
         return [{ group, types: allowed.filter((type) => groupOfType(type) === group) }];

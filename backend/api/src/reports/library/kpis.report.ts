@@ -119,7 +119,7 @@ const COLUMNS: readonly ReportColumn[] = Object.freeze([
 ] satisfies ReportColumn[]);
 
 /** O que uma fonte (relatório da biblioteca) devolve e os indicadores leem. */
-export type KpiSourceResult = Pick<ReportResult<unknown>, 'totals' | 'partial' | 'restricted'> & { reconciliation?: readonly ReconciliationLine[] };
+export type KpiSourceResult = Pick<ReportResult<unknown>, 'totals' | 'partial' | 'restricted' | 'notices'> & { reconciliation?: readonly ReconciliationLine[] };
 
 /** Giro e cobertura da empresa inteira pela F5-B7 (texto com 2 casas); `null` = indisponível (cega, razão sem fechar, recorte). */
 export type KpiTurnover = { turns: string | null; coverageDays: string | null } | null;
@@ -337,10 +337,12 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
       let liquidoCents: number | null = null;
       let salesFull = false;
       let salesFailed = false;
+      let notices: string[] = [];
       if (salesMissing.length === 0) {
         const sales = await isolated('vendas', (inner) => sources.sales(inner, period));
         salesFailed = sales === null;
         if (sales) {
+          notices = sales.notices ?? [];
           salesFull = sales.partial !== true && sales.restricted.length === 0;
           liquidoCents = totalOf(sales, 'faturamentoLiquidoCents');
           if (salesFull) reconciliation.push(...(sales.reconciliation ?? []).filter((line) => line.label === RETURNS_CHECK_LABEL));
@@ -486,6 +488,7 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         partial: rows.some((row) => row.situacao === 'parcial_pelo_acesso'),
         restricted: [...hidden, ...missingSources],
         limitations: [...new Set(limitations)],
+        notices,
       }, lookup);
     },
   };

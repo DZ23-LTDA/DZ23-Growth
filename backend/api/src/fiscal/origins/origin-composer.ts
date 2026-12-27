@@ -77,9 +77,14 @@ export function originPayloadOf(origin: FiscalOriginSnapshot): OriginFiscalPaylo
   return payload;
 }
 
-/** Modelos que a origem emite (o primeiro de cada grupo é o usual). */
-export function allowedOriginTypes(kind: FiscalOriginSnapshot['kind']): readonly OriginDocumentType[] {
-  return kind === 'pdv' ? ['nfce', 'nfe'] : ['nfe', 'nfse', 'nfse_nacional'];
+/**
+ * Modelos que a origem emite (o primeiro de cada grupo é o usual). A venda nascida de um orçamento do caixa também sai em NFC-e, que é a única
+ * nota possível quando o cliente não foi identificado.
+ */
+export function allowedOriginTypes(kind: FiscalOriginSnapshot['kind'], payload?: Pick<OriginFiscalPayload, 'posQuote' | 'recipient'>): readonly OriginDocumentType[] {
+  if (kind === 'pdv') return ['nfce', 'nfe'];
+  if (payload?.posQuote) return payload.recipient === null ? ['nfce', 'nfe', 'nfse', 'nfse_nacional'] : ['nfe', 'nfce', 'nfse', 'nfse_nacional'];
+  return ['nfe', 'nfse', 'nfse_nacional'];
 }
 
 /**
@@ -132,10 +137,10 @@ async function originDraftWithEstablishment(deps: OriginDraftDependencies, scope
   establishmentId: string, tx?: unknown): Promise<{ draft: FiscalCalculationDraft; establishment: Establishment }> {
   const payload = originPayloadOf(origin);
   const typed = type as OriginDocumentType;
-  if (!(ORIGIN_DOCUMENT_TYPES as readonly string[]).includes(type) || !allowedOriginTypes(origin.kind).includes(typed)) {
+  if (!(ORIGIN_DOCUMENT_TYPES as readonly string[]).includes(type) || !allowedOriginTypes(origin.kind, payload).includes(typed)) {
     throw new FiscalOriginError('FISCAL_ORIGIN_MODEL_MISMATCH', origin.kind === 'pdv'
       ? 'A venda do PDV sai em NFC-e (ou NF-e com o cliente identificado).'
-      : 'A venda e o contrato saem em NF-e (produtos) ou NFS-e (serviços); NFC-e é a nota do caixa (PDV).', { type, allowed: allowedOriginTypes(origin.kind) });
+      : 'A venda e o contrato saem em NF-e (produtos) ou NFS-e (serviços); NFC-e é a nota do caixa (PDV).', { type, allowed: allowedOriginTypes(origin.kind, payload) });
   }
   const group = groupOfType(typed);
   const items = payload.items.filter((item) => item.group === group);
@@ -166,14 +171,14 @@ async function originDraftWithEstablishment(deps: OriginDraftDependencies, scope
     if (payload.recipient === null && groupCents + payload.freightCents + payload.otherCents >= NFCE_ANONYMOUS_LIMIT_CENTS) {
       gaps.push({ code: 'CONSUMER_IDENTIFICATION_REQUIRED', itemId: null, field: 'partyId', link: null,
         message: 'NFC-e de R$ 10.000,00 ou mais precisa identificar o consumidor pelo CPF (Ajuste SINIEF 19/16, cláusula 4ª, VII, "a"). '
-          + 'Informe o cliente na venda do PDV ou emita NF-e.' });
+          + (payload.posQuote ? 'Esta venda não tem o cliente: cancele-a e refaça com o cliente identificado.' : 'Informe o cliente na venda do PDV ou emita NF-e.') });
     }
     // Venda presencial no caixa: operação interna, consumidor final, não contribuinte.
     recipient = { kind: payload.recipient?.kind === 'pj' ? 'pj' : 'pf', uf: establishment.uf ?? '', cityIbge: establishment.cityIbge,
       icmsTaxpayer: '9', finalConsumer: true };
   } else if (payload.recipient === null) {
     gaps.push({ code: 'CUSTOMER_FISCAL_DATA_MISSING', itemId: null, field: 'partyId', link: ORIGIN_LINKS.sale(payload.salesDocumentId),
-      message: `${FISCAL_MODEL_INFO[typed].label} precisa de cliente identificado (CPF ou CNPJ). Escolha o cliente na venda.` });
+      message: `${FISCAL_MODEL_INFO[typed].label} precisa de cliente identificado (CPF ou CNPJ). ${payload.posQuote && group === 'produto' ? 'Esta venda não tem o cliente: emita a NFC-e.' : 'Escolha o cliente na venda.'}` });
     recipient = { kind: 'pf', uf: establishment.uf ?? '', cityIbge: establishment.cityIbge, icmsTaxpayer: '9', finalConsumer: true };
   } else {
     gaps.push(...payload.recipient.gaps);

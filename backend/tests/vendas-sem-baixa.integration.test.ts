@@ -9,6 +9,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
+import { createSaleOriginReader, postgresFiscalOriginSources } from '../api/src/fiscal/origins/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { InventoryCountService, postgresCountBackend } from '../api/src/inventory/counts/index.js';
 import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, findDivergences } from '../api/src/inventory/ledger/index.js';
@@ -19,6 +20,7 @@ import { kpisReport } from '../api/src/reports/library/kpis.report.js';
 import { salesReport } from '../api/src/reports/library/sales.report.js';
 import { REPORT_CHECKS } from '../api/src/reports/reconciliation/index.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
+import { UncollectedTaxesService, postgresUncollectedTaxesBackend } from '../api/src/sales/uncollected-taxes.service.js';
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -355,4 +357,55 @@ describeWithDatabase('PEND-278: vendas sem a baixa de estoque (Postgres real)', 
     expect(await margins('2026-11-05')).toEqual({ shown: [null, null], notice: false });
     expect(await margins(todayInCompany)).toEqual(today);
   }, 90_000);
+
+  it('o relatório de vendas e os indicadores avisam só no mês em que a venda nascida de orçamento do caixa mudou o faturamento, e quanto', async () => {
+    const productId = await createCatalogProduct(admin, A, { name: 'Aviso REV4', salePrice: '12.50' });
+    await post({ kind: 'purchase_receipt', productId, lotId: null, qtyMilli: 100_000, valueCents: 10_000 });
+    for (const [day, quantity] of [['2026-08-03', '1'], ['2026-08-31', '2'], ['2026-09-01', '4']] as const) await vendaAntiga([[productId, quantity]], day);
+    await sales.create(salesCtx(), { kind: 'venda', idempotencyKey: `comum-rev4-${randomUUID()}`, partyId: party, issueDate: '2026-07-10', items: [{ itemId: productId, quantity: '1' }] });
+    const cancelled = await vendaAntiga([[productId, '1']], '2026-06-05');
+    await sales.cancel(salesCtx(), cancelled.id, { reason: 'Desistência SINTETICO' });
+    const open = (report: unknown, from: string, to: string, ownOnly = false) => runReport(report as AnyLibraryReport, reportScopeOf({ ...A, actorId: 'outro-vendedor', memberBusinessUnitIds: [], timeZone: 'America/Sao_Paulo', now: new Date(),
+      access: { profileId: 'teste', profileName: 'Teste SINTETICO', isOwner: !ownOnly, grants: ownOnly ? [{ resource: 'sales', actions: ['view'], ownOnly: true }] : [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } }),
+    { preset: 'personalizado', from, to }, { executor: postgresReportReadExecutor(database) });
+    for (const report of [salesReport, kpisReport]) {
+      const { notices } = await open(report, '2026-06-01', '2026-09-30');
+      expect(notices).toEqual([expect.stringMatching(/orçamento do caixa agora contam no canal Vendas.*R\$\s37,50 em agosto de 2026 \(2 vendas\); R\$\s50,00 em setembro de 2026 \(1 venda\).*maior do que em relatórios já baixados/u)]);
+      for (const [from, to] of [['2026-07-01', '2026-07-31'], ['2026-06-01', '2026-06-30']] as const) expect(await open(report, from, to), from).not.toHaveProperty('notices');
+    }
+    expect((await open(salesReport, '2026-08-01', '2026-08-31')).totals).toMatchObject({ faturamentoVendasCents: 3_750 });
+    expect(await open(salesReport, '2026-08-01', '2026-08-31', true), 'venda de outra pessoa não aparece nem no aviso').not.toHaveProperty('notices');
+  }, 60_000);
+
+  it('a nota sai pela própria venda, uma vez, sem mexer no estoque nem nos títulos; e a venda entra na lista de impostos não cobrados', async () => {
+    const productId = await produto('Nota REV4');
+    const old = await vendaAntiga([[productId, '2']], '2026-12-15');
+    const taxes = new UncollectedTaxesService<DatabaseTransaction>(postgresUncollectedTaxesBackend(database, postgresSalesStore(database), createLedgerReceivablesAdapter(database)),
+      { price: async () => ({ taxesOnTopCents: 100, taxes: { cbsCents: 0, ibsCents: 0, otherOnTopCents: 100 }, block: null }) });
+    const waiting = await taxes.preview(A, null);
+    expect(waiting.items.find((item) => item.saleId === old.id)).toMatchObject({ chargedCents: 1_000, differenceCents: 100, noteIssued: false });
+
+    const found = await admin.query<{ id: string }>('SELECT id::text AS id FROM public.company_establishments WHERE company_id = $1 LIMIT 1', [A.companyId]);
+    const establishmentId = found.rows[0]?.id ?? (await admin.query<{ id: string }>(`INSERT INTO public.company_establishments (tenant_id, company_id, is_head_office, name, cnpj, time_zone, created_by)
+      VALUES ($1, $2, true, 'Matriz SINTETICO', '11222333000181', 'America/Sao_Paulo', 'teste') RETURNING id::text AS id`, [A.tenantId, A.companyId])).rows[0]!.id;
+    const provider = new FakeFiscalProvider();
+    provider.issueScript = (_reference, type) => authorizedOutcome(type, 9_001);
+    const composer = fakeComposer();
+    const issuance = new FiscalIssuanceService({ backend: postgresFiscalIssuanceBackend(database), origins: createSaleOriginReader(postgresFiscalOriginSources(database)), composer,
+      calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock: { now: () => new Date('2026-12-16T15:00:00.000Z') } });
+    const issue = (type: 'nfe' | 'nfce') => issuance.issue({ ...A, actorId: 'dono-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined }, { origin: { kind: 'venda', id: old.id }, type, establishmentId,
+      previewHash: composer.previewHash(), idempotencyKey: `nota-rev4-${randomUUID()}` });
+    const titles = () => rows('SELECT to_jsonb(d) AS row FROM public.fin_documents AS d WHERE d.company_id = $1 ORDER BY d.id', [A.companyId]);
+    const before = [await stockOf(productId), await movementsOf(old.id), await titles()];
+    const results = await Promise.allSettled([issue('nfe'), issue('nfce')]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: expect.stringMatching(/^FISCAL_(?:DOCUMENT_ALREADY_ISSUED|RETRY_SUPERSEDED)$/u) });
+    await expect(issue('nfe')).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED' });
+    expect([await stockOf(productId), await movementsOf(old.id), await titles()]).toEqual(before);
+    await complete(await itemOf(old.id));
+    expect(await stockOf(productId), 'a baixa continua sendo uma só').toBe('8.000');
+
+    await taxes.charge(salesCtx(), { previewHash: waiting.previewHash, after: null, saleIds: [old.id], dueDate: '2027-01-15' });
+    expect((await taxes.preview(A, null)).items.map((item) => item.saleId)).not.toContain(old.id);
+  }, 60_000);
 });

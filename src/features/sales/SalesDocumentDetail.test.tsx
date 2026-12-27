@@ -233,6 +233,19 @@ describe("SalesDocumentDetail — emitir nota (F4-I3)", () => {
     expect(within(panel).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
   });
 
+  it("venda nascida de um orçamento do caixa emite por aqui, no modelo que o servidor indica", async () => {
+    server.docs.push(makeSale({ id: "venda-orcamento", number: 43, origin: "pdv", sourceDocumentId: "doc-orcamento-9" }));
+    server.overrides.set("GET /api/sales/venda-orcamento/fiscal-documents", () => ({ success: true, data: { documents: [], live: [], groups: [
+      { group: "produto", types: ["nfce", "nfe"], itemCount: 1, items: [{ itemId: "i-1", description: "Arroz 5 kg" }], live: null }] } }));
+    server.overrides.set("POST /api/sales/venda-orcamento/fiscal-documents/preview", () => ({ success: true, data: { preview: makePreview() } }));
+    const user = userEvent.setup();
+    renderDetail("venda-orcamento");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 43" });
+    await user.click(await within(panel).findByRole("button", { name: "Emitir nota" }));
+    expect(await screen.findByRole("dialog", { name: /Emitir NFC-e/u })).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent(/nasceu no PDV/u);
+  });
+
   it("sem fiscal.create não há 'Emitir nota'", async () => {
     accessState.options = { denyActions: [["fiscal", "create"]] };
     renderDetail("doc-venda-1");

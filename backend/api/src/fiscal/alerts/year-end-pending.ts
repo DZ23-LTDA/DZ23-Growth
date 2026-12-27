@@ -32,10 +32,11 @@ import { sql } from 'drizzle-orm';
 import { businessDateOf } from '../../../../shared/src/business-date.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { unitCondition } from '../../reports/indicators/operational-summary.reader.js';
+import { notPosMirror } from '../../reports/library/sales-channel.sql.js';
 import { financialEffectEnvironments } from '../issuance/financial-effects.js';
 import { LIVE_FISCAL_STATUSES, RETRYABLE_FISCAL_STATUSES } from '../issuance/state-machine.js';
 import { dayBefore } from '../release-gates/index.js';
-import { POS_SALE_JOIN, POS_SALE_STANDS, posSaleLabel, posSalesWaiting, withSaleUnits } from './pos-sale-link.js';
+import { POS_SALE_JOIN, POS_SALE_STANDS, SHOWN_ORIGIN, posSaleLabel, posSalesWaiting, withSaleUnits } from './pos-sale-link.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/index.js';
@@ -59,7 +60,7 @@ export type YearEndSummary = Record<YearEndSituation, YearEndSum>;
 export type YearEndSale = {
   saleId: string;
   number: string;
-  /** Origem da venda em Vendas: manual, pdv, contrato, ordem_servico... */
+  /** Origem da venda em Vendas: manual, pdv, contrato, ordem_servico...; `orcamento_do_caixa` = nasceu de um orçamento do caixa. */
   origin: string;
   factDate: string;
   totalCents: number;
@@ -185,8 +186,9 @@ export async function withClassifiedSales<Row>(
   const inWindow = (day: SQL) => sql`(${window.from === null ? sql`TRUE` : sql`${day} >= ${window.from}::date`} AND ${window.before === null ? sql`TRUE` : sql`${day} < ${window.before}::date`})`;
   const own = query.owner === null ? sql`` : sql` AND d.owner_id = ${query.owner} AND (c.id IS NULL OR c.owner_id = ${query.owner})`;
   const till = query.owner === null ? sql`` : sql` AND r.created_by = ${query.owner}`;
-  // O dono da empresa lê o caixa de todas as unidades; para os demais, venda do caixa escondida pela RLS sai da conta.
-  const units = query.businessUnitIds === null ? sql`` : sql` AND (d.origin <> 'pdv' OR ps.id IS NOT NULL)
+  // O dono da empresa lê o caixa de todas as unidades; para os demais, venda do caixa escondida pela RLS sai da conta. A que nasceu de um
+  // orçamento do caixa não tem venda no caixa para esconder.
+  const units = query.businessUnitIds === null ? sql`` : sql` AND (${notPosMirror('d')} OR ps.id IS NOT NULL)
              AND ${unitCondition(sql`ps.business_unit_id`, query.businessUnitIds)} AND ${unitCondition(sql`so.business_unit_id`, query.businessUnitIds)}`;
   // As ligações nota ↔ venda são as de `sales/sales-fiscal-view.ts`. Cada CTE lê a sua tabela uma vez (MATERIALIZED): com a RLS
   // ligada, a subconsulta por venda relia as notas da empresa a cada linha.
@@ -208,7 +210,7 @@ export async function withClassifiedSales<Row>(
            WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.undone_at IS NULL
         ), sale AS MATERIALIZED (
           -- As da janela e as marcadas de qualquer data: a venda marcada nunca some.
-          SELECT d.id, d.number, d.number::text AS label, d.origin, d.party_id::text AS party_key, TRUE AS in_sales, (pg_catalog.round(d.total * 100))::bigint AS total_cents,
+          SELECT d.id, d.number, d.number::text AS label, ${SHOWN_ORIGIN} AS origin, d.party_id::text AS party_key, TRUE AS in_sales, (pg_catalog.round(d.total * 100))::bigint AS total_cents,
                  COALESCE((b.competence || '-01')::date, d.issue_date) AS fact_date, d.id::text AS sale_key,
                  b.contract_id::text || ':' || b.id::text AS cycle_key, mirror.pos_key, d.owner_id, d.issue_date AS sale_day, ${inWindow(sql`COALESCE((b.competence || '-01')::date, d.issue_date)`)} AS in_window
             FROM public.sales_documents AS d

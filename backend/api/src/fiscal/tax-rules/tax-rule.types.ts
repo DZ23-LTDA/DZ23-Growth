@@ -108,6 +108,10 @@ export const ICMS_BASE_TAGS = {
 } as const;
 /** Etiqueta da regra que é orientação publicada pela Receita do estado, sem citar lei nem decreto: responde a venda nova e avisa, mas não barra nota. */
 export const STATE_GUIDANCE_TAG = 'fonte:orientacao-do-estado';
+/** Escolha da empresa que vence a orientação do estado (nunca a lei nem o decreto), na vigência dela. */
+export const GUIDANCE_EXCEPTION_TAG = 'excecao:orientacao-do-estado';
+/** Exceção desfeita antes de começar: fica guardada e não responde nada. */
+export const VOID_EXCEPTION_TAG = 'excecao:desfeita';
 
 /** `TAX_RULE_NOT_APPLICABLE`: há regra da empresa, mas o tributo está extinto na data do fato. */
 export type ResolveFailureCode = 'TAX_RULE_NOT_APPLICABLE' | 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';

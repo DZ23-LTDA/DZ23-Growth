@@ -8,7 +8,7 @@ import { paraContrato } from '../api/src/fiscal/providers/open-notas/v2/contrato
 import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/envelope.mapper.js';
 import { translateDz23ToOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/translate/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
-import { STATE_GUIDANCE_TAG } from '../api/src/fiscal/tax-rules/tax-rule.types.js';
+import { GUIDANCE_EXCEPTION_TAG, STATE_GUIDANCE_TAG } from '../api/src/fiscal/tax-rules/tax-rule.types.js';
 import { conferir } from '../scripts/simuladores/open-notas/envelope.js';
 import { nfe } from '../scripts/simuladores/open-notas/modelos/nfe.js';
 import { catalogRepository, COMPANY, fakePreviewContext, MATRIZ, officialCodeLookup, OPERATION_ID, operationFor, recordScenarioRules, resolverOf, TENANT } from './helpers/fiscal-cenarios.js';
@@ -73,9 +73,9 @@ function montar(options: { ipi?: boolean } = {}) {
     type: document.model, purpose: 'normal', establishmentId: MATRIZ, knownAt: clock.now(), origin: { kind: 'venda', id: VENDA, ownerUserId: 'financeiro-1', factDate: document.factDate,
       recipientPartyId: null, referencedDocumentId: null, payload: { fiscal: document.draft, origin: price ? { price } : {} } } });
   /** Prepara, grava e emite, como a venda faz. */
-  const vender = async (request: CompositionRequest) => {
+  const vender = async (request: CompositionRequest, id = VENDA) => {
     const prepared = value(await service.prepare(SCOPE, request));
-    const recorded = await service.commit('tx', SCOPE, prepared, { kind: 'venda', id: VENDA }, request, 'vendas-1');
+    const recorded = await service.commit('tx', SCOPE, prepared, { kind: 'venda', id }, request, 'vendas-1');
     return { prepared, recorded, notas: await Promise.all(request.documents.map((document) => nota(document, { mode: recorded.mode, recorded }))) };
   };
   return { service, preview, nota, vender, produto, resolve, context, repository };
@@ -236,6 +236,29 @@ describe('P257: a nota usa a base do ICMS com que a venda foi confirmada', () =>
     publicar(h, DENTRO, undefined, true);
     expect((await h.nota(venda('sem').documents[0]!, price)).totals.payableCents).toBe(108_610);
     expect((await previa()).filter((text) => /orienta/u.test(text))).toEqual([expect.stringMatching(/fora da base do ICMS, e a Receita do SP orienta o contrário \(Orientação SINTETICO 1\/2027\).*Confira com o contador/u)]);
+  });
+
+  it('exceção à orientação do estado: vale nas vendas novas, com o aviso de risco na nota; a venda já confirmada não muda, nem quando a exceção é registrada, nem quando acaba', async () => {
+    const h = montar();
+    publicar(h, DENTRO, undefined, true);
+    const excecao = (validTo: string | null, gravadaEm: string) => h.repository.record(BASE.id, { taxKind: 'icms', scope: { kind: 'empresa', companyId: SCOPE.companyId },
+      match: BASE.match, ratePpm: null, baseReductionPpm: 0, mvaPpm: null, cst: null, csosn: null, cstIbsCbs: null, validFrom: '2027-01-01', validTo,
+      scenarios: [FORA!, GUIDANCE_EXCEPTION_TAG, 'motivo:decisao-judicial'], notes: 'Liminar SINTETICA', source: { act: 'Exceção SINTETICA', url: '', article: 'Contadora SINTETICA', publishedOn: null,
+        capturedOn: '2027-01-20', documentSha256: null, status: 'configurada_empresa', validatedBy: 'dono-1' } }, new Date(gravadaEm), SCOPE);
+    const nota = (recorded: Json) => h.nota(venda('sem').documents[0]!, { mode: 'sem', recorded: recorded as never });
+    const avisos = async (recorded: Json) => { const { draft, factDate } = venda('sem').documents[0]!;
+      return (await h.preview.preview(SCOPE, { establishmentId: MATRIZ, model: 'nfe', purpose: 'normal', factDate, draft, price: { mode: 'sem', recorded: recorded as never } })).warnings.join(' '); };
+    const antes = await h.vender(venda('sem'));
+    expect(antes.notas[0]!.totals.payableCents, 'segue o estado').toBe(108_450);
+    excecao(null, '2027-01-20T11:00:00.000Z');
+    expect((await nota(antes.recorded as never)).totals.payableCents).toBe(108_450);
+    expect(await avisos(antes.recorded as never)).not.toMatch(/exceção contraria/u);
+    const nova = await h.vender(venda('sem'), 'venda-nova-SINTETICO');
+    expect(nova.notas[0]!.totals.payableCents).toBe(108_610);
+    expect(await avisos(nova.recorded as never)).toMatch(/exceção contraria a orientação da Receita do SP.*multa e juros/u);
+    excecao('2027-01-15', '2027-01-20T11:30:00.000Z');
+    expect(value(await h.service.prepare(SCOPE, venda('sem'))).payableCents, 'a exceção acabou').toBe(108_450);
+    expect((await nota(nova.recorded as never)).totals.payableCents).toBe(108_610);
   });
 
   it('a orientação de verdade do Paraná é orientação: avisa e não barra', () => {

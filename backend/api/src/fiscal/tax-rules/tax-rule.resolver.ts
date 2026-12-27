@@ -7,13 +7,14 @@
  * 3. Só valem as regras cujos critérios TODOS batem com o item. Vence o escopo mais específico e, no mesmo escopo, o
  *    maior vetor de especificidade. Empate → `TAX_RULE_AMBIGUOUS` (o motor nunca escolhe calado).
  * 4. Regra da empresa não traz de volta tributo que o catálogo diz extinto → `TAX_RULE_NOT_APPLICABLE`.
- *    CBS e IBS na base do ICMS: só respondem as regras com esse critério, e o ato publicado do estado vence a escolha da empresa.
+ *    CBS e IBS na base do ICMS: só respondem as regras com esse critério, e o ato publicado do estado vence a escolha da empresa. A orientação
+ *    da Receita do estado, sem lei nem decreto, só perde para a exceção registrada pela empresa.
  * 5. A vencedora `pendente_fonte` → `TAX_RULE_PENDING_OFFICIAL_SOURCE` com o que falta; nenhuma → `TAX_RULE_NOT_FOUND`
  *    com o imposto e os critérios.
  */
 
 import { brDate, compareSpecificity, endedTaxWithin, isCalendarDate, isEndedTaxRule, isTaxKind, isVisibleAt, matchApplies, normalizeMatch } from './tax-rule.model.js';
-import { CATALOG_SCOPE_KINDS, ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, STATE_GUIDANCE_TAG, TaxRuleError } from './tax-rule.types.js';
+import { CATALOG_SCOPE_KINDS, ICMS_BASE_DECISION_CRITERION, GUIDANCE_EXCEPTION_TAG, ICMS_BASE_TAGS, STATE_GUIDANCE_TAG, TaxRuleError, VOID_EXCEPTION_TAG } from './tax-rule.types.js';
 
 import type { TaxRuleContent } from './tax-rule.model.js';
 import type { TaxRuleRepository } from './tax-rule.repository.js';
@@ -92,7 +93,10 @@ export function assertIcmsBaseChoice(content: TaxRuleContent, catalog: readonly 
     throw refuse('a escolha diz dentro ou fora, sem alíquota.');
   }
   if (!content.notes) throw refuse('escreva o motivo da escolha.');
-  const act = catalog.find((rule) => rule.match.operationId === ICMS_BASE_DECISION_CRITERION && rule.source.status === 'oficial' && rule.scope.kind === 'uf' && rule.scope.uf === uf
+  if (content.scenarios.includes(VOID_EXCEPTION_TAG)) return;
+  const exception = content.scenarios.includes(GUIDANCE_EXCEPTION_TAG);
+  if (exception && !content.source.article) throw refuse('diga quem confirmou a exceção.');
+  const act = catalog.find((rule) => !(exception && rule.scenarios.includes(STATE_GUIDANCE_TAG)) && rule.match.operationId === ICMS_BASE_DECISION_CRITERION && rule.source.status === 'oficial' && rule.scope.kind === 'uf' && rule.scope.uf === uf
     && (content.validTo === null || rule.validFrom < content.validTo) && (rule.validTo === null || content.validFrom < rule.validTo));
   if (act) {
     throw refuse(`${uf} já respondeu${act.scenarios.includes(STATE_GUIDANCE_TAG) ? '' : ' por ato oficial'} (${act.source.act}), que vale de ${brDate(act.validFrom)}${act.validTo ? ` até antes de ${brDate(act.validTo)}` : ' em diante'}. A escolha da empresa não entra nesse período.`);
@@ -139,12 +143,14 @@ export function selectTaxRule(candidates: readonly TaxRule[], scope: TaxRuleReso
   const { match, jurisdiction } = validateQuery(query);
   const asksIcmsBase = query.taxKind === 'icms' && match.operationId === ICMS_BASE_DECISION_CRITERION;
   const matching = candidates.filter((rule) => rule.taxKind === query.taxKind
-    && (!asksIcmsBase || rule.match.operationId === ICMS_BASE_DECISION_CRITERION)
+    && (!asksIcmsBase || (rule.match.operationId === ICMS_BASE_DECISION_CRITERION && !rule.scenarios.includes(VOID_EXCEPTION_TAG)))
     && isVisibleAt(rule, query.factDate, query.knownAt)
     && scopeApplies(rule, scope, jurisdiction)
     && matchApplies(rule.match, match));
   const stateActs = asksIcmsBase ? matching.filter((rule) => rule.source.status === 'oficial' && (CATALOG_SCOPE_KINDS as readonly string[]).includes(rule.scope.kind)) : [];
-  const applicable = stateActs.length > 0 ? stateActs : matching;
+  const laws = stateActs.filter((rule) => !rule.scenarios.includes(STATE_GUIDANCE_TAG));
+  const exceptions = asksIcmsBase ? matching.filter((rule) => isCompanyRule(rule) && rule.scenarios.includes(GUIDANCE_EXCEPTION_TAG)) : [];
+  const applicable = [laws, exceptions, stateActs].find((rules) => rules.length > 0) ?? matching;
 
   if (applicable.length === 0) {
     return {

@@ -58,7 +58,12 @@ export interface SalesChannelReader {
   aggregates?(tx: DatabaseTransaction): SalesChannelAggregates;
   /** FIX-REV-A (M3): devoluções de venda confirmadas no período. Sem ela (testes em memória), não há devolução. */
   returns?(tx: DatabaseTransaction, query: SalesReturnsQuery): Promise<SalesReturnsFacts>;
+  /** PEND-278: vendas nascidas de um orçamento do caixa que passaram a contar no canal Vendas, por mês; mês sem diferença não vem. */
+  fromPosQuotes?(tx: DatabaseTransaction, scope: SalesScope, period: { from: string; to: string }, ownerId: string | null): Promise<PosQuoteMonth[]>;
 }
+
+/** Um mês (AAAA-MM), quantas vendas e quanto somam no faturamento, sem os impostos cobrados do cliente. */
+export interface PosQuoteMonth { month: string; count: number; cents: number }
 
 const ALIAS = /^[a-z][a-z0-9_]{0,30}$/u;
 const METHODS: ReadonlySet<string> = new Set(POS_PAYMENT_METHODS);
@@ -345,5 +350,15 @@ export const postgresSalesChannelReader: SalesChannelReader = Object.freeze<Sale
          AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin = ${POS_MIRROR_ORIGIN}
        WHERE (s.issue_date BETWEEN ${from}::date AND ${to}::date) <> m.inside`));
     return safeInt(row?.cents ?? '0', 'mirror_shift');
+  },
+  async fromPosQuotes(tx: DatabaseTransaction, scope: SalesScope, { from, to }, ownerId): Promise<PosQuoteMonth[]> {
+    const rows = rowsOf(await tx.execute(sql`
+      SELECT pg_catalog.to_char(s.issue_date, 'YYYY-MM') AS month, pg_catalog.count(*)::text AS n,
+             (pg_catalog.sum(s.total) * 100 - COALESCE(pg_catalog.sum(tax.cents), 0))::bigint::text AS cents
+        FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)}
+       WHERE ${salesBaseExcludingMirrors(scope)} AND s.origin = ${POS_MIRROR_ORIGIN} AND s.issue_date BETWEEN ${from}::date AND ${to}::date
+         ${ownerId === null ? sql`` : sql`AND s.owner_id = ${ownerId}`}
+       GROUP BY 1 ORDER BY 1`));
+    return rows.map((row) => ({ month: String(row.month), count: safeInt(row.n, 'pos_quote_count'), cents: safeInt(row.cents, 'pos_quote_cents') })).filter((row) => row.cents !== 0);
   },
 });

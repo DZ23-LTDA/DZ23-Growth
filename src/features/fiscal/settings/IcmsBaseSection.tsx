@@ -14,7 +14,10 @@ import { NativeSelect } from "@/features/catalog/fields";
 import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { formatBRL, fromCents } from "@/lib/money";
 
-import { ICMS_BASE_REASON_MAX, ICMS_BASE_REASON_MIN, type IcmsBaseAct, type IcmsBaseAnswer, type IcmsBaseExampleSide } from "../../../../backend/shared/src/icms-base-choice";
+import {
+  ICMS_BASE_CONFIRMED_BY_MAX, ICMS_BASE_CONFIRMED_BY_MIN, ICMS_BASE_EXCEPTION_KINDS, ICMS_BASE_EXCEPTION_LABELS, ICMS_BASE_REASON_MAX, ICMS_BASE_REASON_MIN, icmsBaseExceptionRisk,
+  type IcmsBaseAct, type IcmsBaseAnswer, type IcmsBaseExampleSide, type IcmsBaseExceptionKind,
+} from "../../../../backend/shared/src/icms-base-choice";
 import { UFS } from "../../../../backend/shared/src/state-registration";
 import { fiscalErrorInfo } from "../api";
 import { dateBr } from "../format";
@@ -36,7 +39,7 @@ function actOn(view: IcmsBaseView, uf: string, on: string): IcmsBaseAct | null {
 
 /**
  * PEND-257 — a CBS e o IBS entram ou não na base do ICMS, por estado. Onde o estado publicou ato ou orientação, vale o que ele publicou; onde não há norma conferida, a tela diz isso e a empresa
- * responde, sem sugestão, com o motivo, de hoje em diante. O exemplo vem pronto do servidor; a tela não calcula imposto.
+ * responde, sem sugestão, com o motivo, de hoje em diante. Orientação sem lei nem decreto aceita exceção, só do dono ou do contador, com o motivo e o aviso de risco. O exemplo vem pronto do servidor; a tela não calcula imposto.
  */
 export function IcmsBaseSection() {
   const { can } = useAccess();
@@ -129,7 +132,20 @@ function States({ view }: { view: IcmsBaseView }) {
   );
 }
 
+/** O aviso de risco da exceção fica sempre à vista, no formulário e na lista. */
+const RiskNote = ({ uf }: { uf: string }) => <p role="note" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">{icmsBaseExceptionRisk(uf)}</p>;
+
 function ChoiceLine({ choice }: { choice: IcmsBaseChoice }) {
+  if (choice.exception) {
+    return (
+      <div className="space-y-1">
+        <p><span className="font-medium">Exceção à orientação do estado:</span> {ANSWER_LABEL[choice.answer].toLowerCase().replace("icms", "ICMS")}, {period(choice.validFrom, choice.validTo)}.</p>
+        <p className="break-words text-muted-foreground">{ICMS_BASE_EXCEPTION_LABELS[choice.exception.kind]}, confirmada por {choice.exception.confirmedBy}. Motivo: {choice.notes}</p>
+        <p className="text-muted-foreground">Registrada por <ActorLabel name={choice.validatedByName ?? null} id={choice.source.validatedBy ?? ""} />.</p>
+        <RiskNote uf={String(choice.match.ufOrigin ?? "")} />
+      </div>
+    );
+  }
   return (
     <div>
       <p>{ANSWER_LABEL[choice.answer]}, {period(choice.validFrom, choice.validTo)}. Escolha da empresa.</p>
@@ -154,9 +170,16 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
   const [answer, setAnswer] = useState<IcmsBaseAnswer | "">("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [kind, setKind] = useState<IcmsBaseExceptionKind | "">("");
+  const [confirmedBy, setConfirmedBy] = useState("");
+  const [lastDay, setLastDay] = useState("");
   const [problem, setProblem] = useState<{ message: string; nonce: number } | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const act = uf === "" ? null : actOn(view, uf, from.value);
+  const running = choicesOf(view, uf).some((choice) => choice.exception && (choice.validTo === null || choice.validTo > from.value));
+  const mayExcept = act?.guidance === true && view.mayMakeException === true;
+  const excepting = act !== null && answer !== "" && answer !== act.answer;
+  const returning = act !== null && answer === act.answer;
   const refuse = (message: string) => setProblem((current) => ({ message, nonce: (current?.nonce ?? 0) + 1 }));
 
   const submit = async (event: FormEvent) => {
@@ -164,18 +187,26 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
     if (busy.current) return;
     setSaved(null);
     setProblem(null);
-    const validFrom = from.current();
+    const day = from.current();
+    const validFrom = act && day !== "" && day < act.validFrom ? act.validFrom : day;
     if (uf === "") return refuse("Escolha o estado.");
     if (answer === "") return refuse("Escolha dentro ou fora da base do ICMS.");
     if (validFrom === "") return refuse("Escolha a partir de que dia vale.");
+    if (excepting && kind === "") return refuse("Diga se é decisão judicial ou orientação do contador.");
+    if (excepting && confirmedBy.trim().length < ICMS_BASE_CONFIRMED_BY_MIN) return refuse("Diga quem confirmou a exceção.");
+    if (excepting && lastDay !== "" && lastDay < validFrom) return refuse(`O último dia precisa ser ${dateBr(validFrom)} ou depois.`);
     if (reason.trim().length < ICMS_BASE_REASON_MIN) return refuse(`Escreva o motivo da escolha, com pelo menos ${ICMS_BASE_REASON_MIN} letras.`);
     busy.current = true;
     try {
-      await save.mutateAsync({ uf, answer, validFrom, reason: reason.trim(), accountantConfirmed: confirmed, seen: choicesOf(view, uf).map((choice) => `${choice.id}@v${choice.version}`) });
-      setSaved(`Escolha salva para ${uf}. Vale a partir de ${dateBr(validFrom)}. Venda já confirmada e nota já emitida ficam como estão.`);
+      await save.mutateAsync({ uf, answer, validFrom, reason: reason.trim(), accountantConfirmed: act ? false : confirmed, seen: choicesOf(view, uf).map((choice) => `${choice.id}@v${choice.version}`),
+        ...(excepting && kind !== "" ? { exception: { kind, confirmedBy: confirmedBy.trim(), lastDay: lastDay || null } } : {}) });
+      setSaved(`${excepting ? "Exceção registrada" : returning ? "Exceção encerrada" : "Escolha salva"} para ${uf}. Vale a partir de ${dateBr(validFrom)}. Venda já confirmada e nota já emitida ficam como estão.`);
       setAnswer("");
       setReason("");
       setConfirmed(false);
+      setKind("");
+      setConfirmedBy("");
+      setLastDay("");
     } catch (error) {
       const stale = (error as { details?: { serverCode?: string } } | null)?.details?.serverCode === "TAX_RULE_VERSION_CONFLICT";
       if (stale) refresh();
@@ -191,17 +222,20 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
       {saved ? <SuccessNote>{saved}</SuccessNote> : null}
       {problem ? <ProblemNote focusKey={problem.nonce}>{problem.message}</ProblemNote> : null}
       <Field label="Estado" className="max-w-xs">
-        <NativeSelect value={uf} onChange={(event) => { setUf(event.target.value); setSaved(null); setProblem(null); }}>
+        <NativeSelect value={uf} onChange={(event) => { setUf(event.target.value); setAnswer(""); setSaved(null); setProblem(null); }}>
           <option value="">Escolha o estado</option>
           {UFS.map((state) => <option key={state} value={state}>{state}</option>)}
         </NativeSelect>
       </Field>
       {act ? (
-        <p className="text-sm">{uf} já respondeu{act.guidance ? "" : " por ato oficial"}: {ANSWER_LABEL[act.answer].toLowerCase().replace("icms", "ICMS")}, {period(act.validFrom, act.validTo)} ({act.act}). Não há o que escolher.</p>
-      ) : (
+        <p className="text-sm">{uf} já respondeu{act.guidance ? "" : " por ato oficial"}: {ANSWER_LABEL[act.answer].toLowerCase().replace("icms", "ICMS")}, {period(act.validFrom, act.validTo)} ({act.act}).{mayExcept ? "" : " Não há o que escolher."}</p>
+      ) : null}
+      {act?.guidance && !mayExcept ? <p className="text-sm text-muted-foreground">Se há decisão judicial ou orientação do contador para usar a outra resposta, só o dono da empresa ou o contador registra a exceção.</p> : null}
+      {mayExcept ? <p className="text-sm">É uma orientação, sem lei nem decreto. Se há decisão judicial ou orientação do contador para usar a outra resposta, registre uma exceção.{running ? " Para voltar a seguir o estado, marque a resposta dele." : ""}</p> : null}
+      {!act || mayExcept ? (
         <>
           <RadioGroup value={answer} onValueChange={(value) => setAnswer(value as IcmsBaseAnswer)} aria-label="A CBS e o IBS entram na base do ICMS?">
-            {(["dentro", "fora"] as const).map((value) => (
+            {(["dentro", "fora"] as const).filter((value) => !act || running || value !== act.answer).map((value) => (
               <div key={value} className="flex items-center gap-2">
                 <RadioGroupItem id={`${baseId}-${value}`} value={value} />
                 <Label htmlFor={`${baseId}-${value}`}>{ANSWER_LABEL[value]}</Label>
@@ -213,18 +247,33 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
             <BusinessDayNotice day={from.day} />
             <p className="text-sm text-muted-foreground">Vale para as vendas confirmadas daí em diante. Venda já confirmada e nota já emitida ficam como estão.</p>
           </div>
-          <Field label="Motivo da escolha"><Textarea value={reason} maxLength={ICMS_BASE_REASON_MAX} onChange={(event) => setReason(event.target.value)} /></Field>
-          <div className="flex items-start gap-2">
+          {excepting && act ? (
+            <>
+              <RadioGroup value={kind} onValueChange={(value) => setKind(value as IcmsBaseExceptionKind)} aria-label="Por que a empresa não segue a orientação do estado?">
+                {ICMS_BASE_EXCEPTION_KINDS.map((value) => (
+                  <div key={value} className="flex items-center gap-2">
+                    <RadioGroupItem id={`${baseId}-${value}`} value={value} />
+                    <Label htmlFor={`${baseId}-${value}`}>{ICMS_BASE_EXCEPTION_LABELS[value]}</Label>
+                  </div>
+                ))}
+              </RadioGroup>
+              <Field label="Quem confirmou" className="max-w-md"><Input value={confirmedBy} maxLength={ICMS_BASE_CONFIRMED_BY_MAX} onChange={(event) => setConfirmedBy(event.target.value)} /></Field>
+              <Field label="Último dia da exceção (opcional)" className="max-w-xs"><Input type="date" min={act.validFrom} value={lastDay} onChange={(event) => setLastDay(event.target.value)} /></Field>
+              <RiskNote uf={uf} />
+            </>
+          ) : null}
+          <Field label={excepting ? "Motivo da exceção" : returning ? "Motivo para voltar a seguir o estado" : "Motivo da escolha"}><Textarea value={reason} maxLength={ICMS_BASE_REASON_MAX} onChange={(event) => setReason(event.target.value)} /></Field>
+          {!act ? <div className="flex items-start gap-2">
             <Checkbox id={`${baseId}-contador`} checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} className="mt-0.5" />
             <Label htmlFor={`${baseId}-contador`}>Já confirmei esta escolha com o contador</Label>
-          </div>
-          {!confirmed ? <p className="text-sm text-muted-foreground">Sem a confirmação, a escolha vale, mas fica marcada como não confirmada até você salvar de novo.</p> : null}
+          </div> : null}
+          {!act && !confirmed ? <p className="text-sm text-muted-foreground">Sem a confirmação, a escolha vale, mas fica marcada como não confirmada até você salvar de novo.</p> : null}
           <Button type="submit" disabled={save.isPending} aria-busy={save.isPending}>
             {save.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-            Salvar escolha{uf ? ` para ${uf}` : ""}
+            {excepting ? "Registrar exceção" : returning ? "Voltar a seguir o estado" : "Salvar escolha"}{uf && !returning ? ` para ${uf}` : ""}
           </Button>
         </>
-      )}
+      ) : null}
     </form>
   );
 }

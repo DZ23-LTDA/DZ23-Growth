@@ -22,7 +22,7 @@ import type { YearEndFilter, YearEndSale, YearEndSituation } from "./api";
 
 const PAGE_SIZE = 50;
 const SITUATIONS = Object.keys(YEAR_END_SITUATION_LABELS) as YearEndSituation[];
-const ORIGIN_LABELS: Record<string, string> = { pdv: "Caixa", contrato: "Contrato", ordem_servico: "Ordem de serviço" };
+const ORIGIN_LABELS: Record<string, string> = { pdv: "Caixa", orcamento_do_caixa: "Orçamento do caixa", contrato: "Contrato", ordem_servico: "Ordem de serviço" };
 
 /** O que fazer em cada situação, em uma frase; com a emissão travada (depois da virada), `lockedStep` no lugar do que manda emitir. */
 const NEXT_STEP: Record<YearEndSituation, string> = {

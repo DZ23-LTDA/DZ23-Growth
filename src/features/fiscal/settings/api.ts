@@ -25,7 +25,7 @@
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
-import type { IcmsBaseAct, IcmsBaseAnswer, IcmsBaseContext } from "../../../../backend/shared/src/icms-base-choice";
+import type { IcmsBaseAct, IcmsBaseAnswer, IcmsBaseContext, IcmsBaseExceptionKind } from "../../../../backend/shared/src/icms-base-choice";
 
 import { unwrap } from "../api";
 
@@ -686,6 +686,8 @@ export async function listCompanyTaxRules(): Promise<CompanyTaxRules> {
 export interface IcmsBaseChoice extends CompanyTaxRule {
   answer: IcmsBaseAnswer;
   accountantConfirmed: boolean;
+  /** Exceção à orientação do estado: o motivo e quem confirmou. */
+  exception?: { kind: IcmsBaseExceptionKind; confirmedBy: string } | null;
 }
 
 export interface IcmsBaseView extends IcmsBaseContext {
@@ -702,6 +704,8 @@ export interface IcmsBaseSave {
   accountantConfirmed: boolean;
   /** As escolhas do estado que a pessoa via (`id@vN`). */
   seen: string[];
+  /** Só para contrariar a orientação do estado. `lastDay`: último dia; `null` = enquanto a orientação valer. */
+  exception?: { kind: IcmsBaseExceptionKind; confirmedBy: string; lastDay: string | null };
 }
 
 export async function getIcmsBase(): Promise<IcmsBaseView> {

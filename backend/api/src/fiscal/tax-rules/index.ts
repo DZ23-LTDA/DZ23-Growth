@@ -22,7 +22,7 @@ export { createTaxRuleResolver, selectTaxRule, taxKindLabel, validateQuery } fro
 export { PostgresTaxRuleRepository, recordCompanyTaxRuleVersion, selectTaxRuleCandidates } from './tax-rule.repository.js';
 export type { CompanyTaxRuleWrite, TaxRuleCandidateQuery, TaxRuleRepository } from './tax-rule.repository.js';
 export { InMemoryTaxRuleRepository } from './in-memory-tax-rule.repository.js';
-export { icmsBaseAnswerOf } from './icms-base-choice.js';
+export { icmsBaseAnswerOf, icmsBaseExceptionOf } from './icms-base-choice.js';
 export type { IcmsBaseChoiceInput } from './icms-base-choice.js';
 export { CompanyTaxRulesService, inMemoryCompanyTaxRulesBackend, postgresCompanyTaxRulesBackend } from './company-tax-rules.service.js';
 export type {

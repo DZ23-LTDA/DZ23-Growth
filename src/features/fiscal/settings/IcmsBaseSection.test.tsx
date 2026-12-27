@@ -109,6 +109,63 @@ describe("IcmsBaseSection — escolha por estado (PEND-257)", () => {
     expect(within(area).queryByRole("button", { name: /Salvar escolha/u })).not.toBeInTheDocument();
   });
 
+  describe("exceção à orientação do estado", () => {
+    const guidance = (uf: string) => ({ uf, answer: "dentro" as const, act: `Orientação oficial da Receita do ${uf}: Boletim SINTETICO`, guidance: true, validFrom: "2027-01-01", validTo: null });
+    const exception = makeIcmsBaseChoice({ validFrom: "2027-01-01", notes: "Liminar SINTETICA 123", exception: { kind: "decisao_judicial", confirmedBy: "Contadora SINTETICA" },
+      match: { operationId: "base-do-icms:cbs-ibs", ufOrigin: "PR" } });
+
+    it.each(["PR", "GO"])("%s: dono registra com tipo do motivo, quem confirmou, último dia e motivo, com o risco à vista", async (uf) => {
+      const user = userEvent.setup();
+      const { area, container } = await open({ companyStates: [uf], acts: [guidance(uf)], mayMakeException: true });
+      await user.selectOptions(within(area).getByLabelText("Estado"), uf);
+      expect(within(area).queryByRole("radio", { name: "Dentro da base do ICMS" })).not.toBeInTheDocument();
+      await user.click(within(area).getByRole("radio", { name: "Fora da base do ICMS" }));
+      expect(within(area).getByRole("note")).toHaveTextContent(new RegExp(`contraria a orientação da Receita do ${uf}.*multa e juros`, "u"));
+      const button = within(area).getByRole("button", { name: `Registrar exceção para ${uf}` });
+      await user.click(button);
+      expect(within(area).getByRole("alert")).toHaveTextContent(/decisão judicial ou orientação do contador/u);
+      await user.click(within(area).getByRole("radio", { name: "Decisão judicial" }));
+      await user.click(button);
+      expect(within(area).getByRole("alert")).toHaveTextContent(/quem confirmou/u);
+      await user.type(within(area).getByLabelText("Quem confirmou"), "Contadora SINTETICA");
+      await user.type(within(area).getByLabelText("Último dia da exceção (opcional)"), "2099-12-31");
+      await user.type(within(area).getByLabelText("Motivo da exceção"), "Liminar SINTETICA 123");
+      await expectNoAxeViolations(container);
+      await user.click(button);
+      expect(await within(area).findByRole("status")).toHaveTextContent(new RegExp(`Exceção registrada para ${uf}`, "u"));
+      const validFrom = today() > "2027-01-01" ? today() : "2027-01-01";
+      expect(fake.writes).toEqual([{ method: "POST", path: PATH, body: { uf, answer: "fora", validFrom, reason: "Liminar SINTETICA 123", accountantConfirmed: false, seen: [],
+        exception: { kind: "decisao_judicial", confirmedBy: "Contadora SINTETICA", lastDay: "2099-12-31" } } }]);
+    });
+
+    it("a exceção aparece na situação do estado com motivo, quem confirmou, quem registrou e o risco; dá para voltar a seguir o estado", async () => {
+      const user = userEvent.setup();
+      const { area } = await open({ companyStates: ["PR"], acts: [guidance("PR")], mayMakeException: true, choices: [exception] });
+      const [item] = within(within(area).getByRole("list", { name: "Estados da sua empresa" })).getAllByRole("listitem");
+      expect(item).toHaveTextContent(/Exceção à orientação do estado: fora da base do ICMS.*01\/01\/2027.*Decisão judicial, confirmada por Contadora SINTETICA.*Liminar SINTETICA 123.*Dona SINTETICA.*contraria a orientação/u);
+      await user.selectOptions(within(area).getByLabelText("Estado"), "PR");
+      await user.click(within(area).getByRole("radio", { name: "Dentro da base do ICMS" }));
+      await user.type(within(area).getByLabelText("Motivo para voltar a seguir o estado"), "A liminar SINTETICA caiu");
+      await user.click(within(area).getByRole("button", { name: "Voltar a seguir o estado" }));
+      expect(await within(area).findByRole("status")).toHaveTextContent(/Exceção encerrada para PR/u);
+      expect(fake.writes[0]!.body).toMatchObject({ uf: "PR", answer: "dentro", seen: [`${exception.id}@v1`] });
+      expect(fake.writes[0]!.body).not.toHaveProperty("exception");
+    });
+
+    it("quem não é dono nem contador lê quem pode registrar; lei ou decreto não oferece exceção", async () => {
+      const user = userEvent.setup();
+      const first = await open({ acts: [guidance("PR")], mayMakeException: false });
+      await user.selectOptions(within(first.area).getByLabelText("Estado"), "PR");
+      expect(first.area).toHaveTextContent(/só o dono da empresa ou o contador registra a exceção/u);
+      expect(within(first.area).queryByRole("radio")).not.toBeInTheDocument();
+      first.unmount();
+      const second = await open({ mayMakeException: true });
+      await user.selectOptions(within(second.area).getByLabelText("Estado"), "PR");
+      expect(second.area).toHaveTextContent(/ato oficial.*Não há o que escolher/u);
+      expect(within(second.area).queryByRole("radio")).not.toBeInTheDocument();
+    });
+  });
+
   it("recusa do servidor aparece com o que fazer; escolha que mudou recarrega a lista", async () => {
     const user = userEvent.setup();
     const { area } = await open();
