@@ -228,17 +228,20 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
 
   async habits(tx: DatabaseTransaction, scope: SaleV2Scope, deviceId: string, since: string): Promise<OfflineSaleHabits> {
     const device = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS received,
+        COALESCE(pg_catalog.sum((SELECT pg_catalog.sum((payment.value ->> 'amountCents')::numeric) FROM pg_catalog.jsonb_array_elements(o.payload -> 'payments') AS payment(value)) - (o.payload ->> 'changeCents')::numeric), 0)::bigint::text AS cents,
+        COALESCE(pg_catalog.bool_or(o.conflicts @> '[{"kind":"fora_do_normal","reasons":["soma_do_dia"]}]'::jsonb), false) AS warned_total,
         COALESCE(pg_catalog.bool_or(o.conflicts @> '[{"kind":"fora_do_normal","reasons":["muitas_vendas"]}]'::jsonb), false) AS warned
       FROM public.pos_offline_sales AS o
       WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.device_id = ${deviceId.toLowerCase()}::uuid
         AND o.received_at > ${since}::timestamptz`);
     const recent = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS total, COALESCE(pg_catalog.trunc(pg_catalog.avg(s.total_cents)), 0)::bigint::text AS average
       FROM (SELECT p.total_cents FROM public.pos_sales AS p
-             WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.status = 'concluida'
+             WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.status = 'concluida' AND p.created_at <= ${since}::timestamptz
              ORDER BY p.created_at DESC, p.id LIMIT 200) AS s`);
-    const own = device.rows[0] as { received: number | string; warned: boolean };
+    const own = device.rows[0] as { received: number | string; warned: boolean; cents: string; warned_total: boolean };
     const company = recent.rows[0] as { total: number | string; average: string };
-    return { receivedToday: Number(own.received), warnedToday: own.warned === true, recentSales: Number(company.total), averageCents: safeInt(company.average) };
+    return { receivedToday: Number(own.received), warnedToday: own.warned === true, receivedTodayCents: safeInt(own.cents), warnedTotalToday: own.warned_total === true,
+      recentSales: Number(company.total), averageCents: safeInt(company.average) };
   }
 
   async setSoldAt(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void> {

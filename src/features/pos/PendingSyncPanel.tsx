@@ -41,6 +41,7 @@ function approvalText(approval: OfflineSaleApproval): string {
 /** SEG-13: por que a venda sem internet chamou a atenção. Motivo que esta tela ainda não conhece vira um texto geral. */
 const UNUSUAL_LABEL: Record<string, string> = {
   muitas_vendas: "muitas vendas do mesmo aparelho em um dia",
+  soma_do_dia: "soma das vendas do aparelho em um dia muito acima do costume",
   valor_alto: "valor muito acima do costume",
   data_no_futuro: "data da venda no futuro",
   venda_antiga: "chegou mais de um dia depois de feita",

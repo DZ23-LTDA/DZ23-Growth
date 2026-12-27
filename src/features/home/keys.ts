@@ -22,6 +22,7 @@ export const operationsKeys = {
   purchaseCounters: (companyId: string) => ["home-operations", companyId, "purchase-counters"] as const,
   enterableNotes: (companyId: string) => ["home-operations", companyId, "enterable-notes"] as const,
   staleNotes: (companyId: string, to: string) => ["home-operations", companyId, "stale-notes", to] as const,
+  numberChanges: (companyId: string) => ["home-operations", companyId, "number-changes"] as const,
   costAlerts: (companyId: string) => ["home-operations", companyId, "cost-alerts"] as const,
   pos: (companyId: string) => ["home-operations", companyId, "pos"] as const,
   serviceOrdersToday: (companyId: string, day: string) => ["home-operations", companyId, "os-today", day] as const,

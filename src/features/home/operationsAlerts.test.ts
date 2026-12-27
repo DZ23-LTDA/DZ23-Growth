@@ -35,6 +35,14 @@ describe("alertas do sino da F5 (F5-H3)", () => {
     expect(buildOperationsAlerts({ ...NONE, offlineUnusual: 0 })).toEqual([]);
   });
 
+  it("SEG-13: número que mudou de dono avisa quem aprova, com o prazo para desfazer", () => {
+    const [alert, ...others] = buildOperationsAlerts({ ...NONE, numberChanges: 2 });
+    expect(others).toEqual([]);
+    expect(alert).toMatchObject({ id: "numero-mudou-de-dono", title: "2 números de telefone mudaram de dono", to: "/dashboard/mensagens", detail: expect.stringContaining("30 dias") });
+    expect(buildOperationsAlerts({ ...NONE, numberChanges: 1 })[0]?.title).toBe("1 número de telefone mudou de dono");
+    expect(buildOperationsAlerts({ ...NONE, numberChanges: 0 })).toEqual([]);
+  });
+
   it("os sete avisos, na ordem do sino, com texto no plural certo, o que fazer e o lugar onde se resolve", () => {
     const alerts = buildOperationsAlerts({
       belowMinimum: 7,

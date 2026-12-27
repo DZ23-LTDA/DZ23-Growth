@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { ErasureLogError, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { defaultReplayTools, exportErasures, replayErasures, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
+import { admitReplay, defaultReplayTools, exportErasures, logRefusal, replayErasures, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
 
 import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
 
@@ -21,6 +21,8 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  *   npm run privacy:erasures -- reaplicar --arquivo <caminho> --parou-em <data e hora em que o sistema parou de gravar> [--janela-conferida "<nome>"]
  *     depois de restaurar uma cópia e aplicar as migrações, com o sistema fechado ao público: refaz os apagamentos e confere um a um
  *
+ * O arquivo leva a identidade do sistema que o exportou: vazio, de outro sistema ou com menos apagamentos do que o banco conhece é recusado antes
+ * de gravar qualquer linha.
  * Código de saída: 0, pode liberar; 2, NÃO libere (a resposta diz o que falta); 1, erro ou arquivo incompleto: também não libere.
  * `--janela-conferida`: quem opera declara que conferiu, por fora, os pedidos feitos entre a última exportação e a parada.
  *
@@ -46,15 +48,19 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
     const { entries, head } = await readErasureLog(command.path);
     if (!head) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Sem ele não dá para saber o que a cópia trouxe de volta: não libere o sistema.');
     if (command.action === 'conferir') {
+      const refusal = await logRefusal(admin, { entries, head });
       const stored = await storedErasures(admin, entries);
-      return answer(stored.length === 0 ? 0 : 2, { total: entries.length, exportadoEm: head.exportedAt, aindaGuardados: stored.map(({ kind, companyId, subjectId }) => ({ kind, companyId, subjectId })) });
+      return answer(stored.length === 0 && !refusal ? 0 : 2, { ...(refusal ? { motivo: refusal } : {}), total: entries.length, exportadoEm: head.exportedAt, aindaGuardados: stored.map(({ kind, companyId, subjectId }) => ({ kind, companyId, subjectId })) });
     }
     const config = ConfigService.fromEnv(env);
     database = new DatabaseService(config);
     // Sem banco os serviços cairiam na versão em memória, que aqui não faria nada.
     if ((await database.health()).status !== 'connected') return failure('DATABASE_UNAVAILABLE', 'O banco da API não respondeu. Nada foi refeito.');
+    // Antes de gravar qualquer linha: registro vazio, de outro sistema ou mais antigo que a cópia não refaz nada.
+    const refusal = await admitReplay(admin, { entries, head });
+    if (refusal) return answer(2, { liberado: false, total: entries.length, motivo: refusal });
     const report = await replayErasures(admin, database, tools?.(database) ?? defaultReplayTools(database, config, (event) => console.error(JSON.stringify(event))), entries);
-    const uncovered = Date.parse(head.exportedAt) < command.stoppedAt!.getTime() && !command.windowCheckedBy;
+    const uncovered = !coversStop(head.exportedAt, command.stoppedAt!) && !command.windowCheckedBy;
     const released = report.pending.length === 0 && report.unfinishedJobs === 0 && !uncovered;
     return answer(released ? 0 : 2, {
       liberado: released, total: report.total, vieramDeVolta: report.restored, refeitos: report.redone, pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs,
@@ -71,6 +77,9 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
     await database?.shutdown();
   }
 }
+
+/** O registro alcança a hora da parada? Na dúvida, não. */
+export const coversStop = (exportedAt: string, stoppedAt: Date): boolean => Date.parse(exportedAt) >= stoppedAt.getTime();
 
 function readCommand([action, ...rest]: string[]): Command | null {
   if (action !== 'exportar' && action !== 'conferir' && action !== 'reaplicar') return null;

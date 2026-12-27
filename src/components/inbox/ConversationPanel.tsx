@@ -21,7 +21,7 @@ import {
   Popover, PopoverTrigger, PopoverContent,
 } from "@/components/ui/popover";
 import { useInboxStore, type InboxThread, type InboxPriority } from "@/stores/inboxStore";
-import { NumberChangedDialog } from "@/components/inbox/NumberChangedDialog";
+import { NumberChangedDialog, NumberChangedNotice } from "@/components/inbox/NumberChangedDialog";
 import { useTeamStore } from "@/stores/teamStore";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -421,8 +421,8 @@ export function ConversationPanel({ thread }: Props) {
                       {m.author === "agent" && m.deliveryStatus === "uncertain" && !resentOriginals.has(m.id) && (
                         <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-background/90 px-2 py-1.5 text-xs text-foreground">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-                          <span>Envio incerto — confira com o cliente antes de reenviar</span>
-                          <Button
+                          <span>{thread.numberChanged ? "Envio incerto" : "Envio incerto — confira com o cliente antes de reenviar"}</span>
+                          {!thread.numberChanged && <Button
                             type="button"
                             size="sm"
                             variant="outline"
@@ -432,7 +432,7 @@ export function ConversationPanel({ thread }: Props) {
                             onClick={() => void resendUncertain(m.id)}
                           >
                             <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" /> Reenviar
-                          </Button>
+                          </Button>}
                         </div>
                       )}
                     </div>
@@ -444,9 +444,7 @@ export function ConversationPanel({ thread }: Props) {
           </ScrollArea>
 
           {thread.numberChanged ? (
-            <p role="status" className="border-t border-border p-3 text-sm text-muted-foreground">
-              O número desta conversa mudou de dono. Ela fica só como histórico. Para falar com quem usa o número hoje, abra uma conversa nova.
-            </p>
+            <NumberChangedNotice key={thread.id} threadId={thread.id} canUndo={can("inbox", "edit")} />
           ) : (
           <div className="border-t border-border p-3">
             <Textarea

@@ -10,6 +10,7 @@ import {
   getCostAlerts,
   getEnterableNotesCount,
   getExpiryAlerts,
+  getRecentNumberChanges,
   getPosOverview,
   getPurchaseCounters,
   getServiceOrderCounts,
@@ -38,6 +39,7 @@ export const useExpiringLots = (enabled: boolean) => useOperationsRead(operation
 export const usePurchaseCounters = (enabled: boolean) => useOperationsRead(operationsKeys.purchaseCounters, getPurchaseCounters, enabled);
 export const useEnterableNotes = (enabled: boolean) => useOperationsRead(operationsKeys.enterableNotes, getEnterableNotesCount, enabled);
 export const useCostAlerts = (enabled: boolean) => useOperationsRead(operationsKeys.costAlerts, () => getCostAlerts(), enabled);
+export const useRecentNumberChanges = (enabled: boolean) => useOperationsRead(operationsKeys.numberChanges, getRecentNumberChanges, enabled);
 export const usePosOverview = (enabled: boolean) => useOperationsRead(operationsKeys.pos, getPosOverview, enabled);
 export const useServiceOrderCounts = (enabled: boolean) => useOperationsRead(operationsKeys.serviceOrderCounts, getServiceOrderCounts, enabled);
 

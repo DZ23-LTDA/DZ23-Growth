@@ -16,6 +16,10 @@ import { DrizzleAuthSessionAuditRepository } from '../session-audit/auth-session
 import { DrizzleSessionPersistenceClient } from '../sessions/session.database-client.js';
 import { DrizzleSessionRepository } from '../sessions/session.persistence.js';
 import { PostgresTotpRepository } from '../totp/totp.repository.js';
+import { decideAccess } from '../../access-control/access-policy.js';
+import { DatabaseAccessRepository } from '../../access-control/access.repository.js';
+import { AccessCheckUnavailableError, AccessService, rolesFromMembership } from '../../access-control/access.service.js';
+import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { databaseInTransaction } from '../../database/transaction/database-in-transaction.js';
 import { DeveloperApiKeyService } from '../../developer/developer-api-key.service.js';
 import { DrizzleDeveloperApiKeyRepository } from '../../developer/drizzle-developer-api-key.repository.js';
@@ -107,7 +111,9 @@ export type AccountChangeDependencies = {
   membership: MembershipService;
   accountFlows: AccountFlowService;
   audit: Pick<AuthSessionAuditRepository, 'record'>;
-  apiKeys: Pick<DeveloperApiKeyService, 'suspendAllCreatedBy' | 'revokeCreatedBy'>;
+  apiKeys: DeveloperApiKeyService;
+  /** Permissões finas, sem banco (testes e desenvolvimento). */
+  access(): AccessService;
   /** Verificação em duas etapas e pedidos guardados fora do banco (testes e desenvolvimento). */
   secondFactor: SecondFactorPort;
   secondFactorRequests: SecondFactorRequestRepository;
@@ -134,7 +140,7 @@ type AccountPorts = {
   membership: MembershipService;
   links: Pick<AccountFlowRepository, 'acceptTeamInvitation' | 'consumePasswordResetToken' | 'revokePendingPasswordResetTokensForUser'>;
   audit: Pick<AuthSessionAuditRepository, 'record'>;
-  apiKeys: Pick<DeveloperApiKeyService, 'suspendAllCreatedBy' | 'revokeCreatedBy'>;
+  apiKeys: DeveloperApiKeyService;
   secondFactor: SecondFactorPort;
   requests: SecondFactorRequestRepository;
   /** false: não havia nenhuma. */
@@ -389,6 +395,27 @@ export class AccountChangeService {
   }
 
   /**
+   * Criar, mudar, renovar ou religar chave de API: na fila da pessoa, a mesma de quem muda o acesso dela, com a sessão do pedido ainda
+   * ativa e a permissão lida de novo ali dentro. A chave só nasce para quem administra naquele instante.
+   */
+  async changeApiKeys<T>(
+    input: { actorId: string; sessionId?: string | undefined; tenantId: string; companyId: string },
+    work: (apiKeys: DeveloperApiKeyService) => Promise<T>,
+  ): Promise<T> {
+    const { actorId, sessionId, tenantId, companyId } = input;
+    return this.run(actorId, async (ports) => {
+      if (sessionId && !(await ports.sessions.listActiveSessionsByUser(actorId)).some((session) => session.id === sessionId)) {
+        throw new AccountChangeRejected('session_ended');
+      }
+      const target = { resource: 'settings', action: 'edit' } as const;
+      const access = await currentAccess(ports, this.dependencies.access, { actorId, tenantId, companyId });
+      const decision = access ? decideAccess(actorId, access, target) : { allowed: false as const, code: 'ACCESS_ACTION_DENIED' as const };
+      if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
+      return work(ports.apiKeys);
+    });
+  }
+
+  /**
    * Quem não reconhece o segundo fator: registra o pedido (um aberto por pessoa) e avisa. Não libera nada. Depois de
    * uma recusa há um intervalo até o próximo.
    */
@@ -579,6 +606,22 @@ export class AccountChangeService {
     } finally {
       if (queue.get(userId) === settled) queue.delete(userId);
     }
+  }
+}
+
+/** O acesso da pessoa como está agora, lido na transação da mudança. null: sem vínculo ativo. */
+async function currentAccess(ports: AccountPorts, inMemory: () => AccessService, input: { actorId: string; tenantId: string; companyId: string }) {
+  const { actorId, tenantId, companyId } = input;
+  const context = createTenantContext({
+    identity: { tenantId, companyId, actorId }, scope: 'actor', source: 'authenticated_actor', policy: { allowedCompanyIds: [companyId] },
+  });
+  try {
+    const resolution = await ports.membership.resolveMembership(context, { actorId, tenantId, companyId });
+    if (!resolution.success) return null;
+    const access = ports.database ? new AccessService(new DatabaseAccessRepository(ports.database)) : inMemory();
+    return await access.effectiveFor(tenantId, companyId, actorId, rolesFromMembership(resolution.context));
+  } catch (error) {
+    throw new AccessCheckUnavailableError(error);
   }
 }
 

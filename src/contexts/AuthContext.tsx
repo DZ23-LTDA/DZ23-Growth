@@ -520,7 +520,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: runtime.USE_REST_API ? Boolean(user && session?.accessToken) : !!user,
       session,
       loading,
-      serverUnavailable,
+      // Quem entrou depois da falha já foi atendido.
+      serverUnavailable: serverUnavailable && !session,
       signIn,
       signInWithPasskey,
       signInWithGoogleCredential,

@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
 import { inboxAuditEvents, inboxConversations, inboxMessages } from '../inbox/inbox.schema.js';
 import { InboxError } from '../inbox/inbox.types.js';
-import { archiveNumber, numberAlreadyChanged } from './number-changed.js';
+import { archiveNumber, listNumberChanges, numberAlreadyChanged, undoNumberChange } from './number-changed.js';
 import { archivedAddressSql, isArchivedAddress } from './previous-owner.js';
 import type { OmnichannelRepository, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 import { inboxChannelDeliveryEvents, inboxChannelOutbox, inboxContacts } from './omnichannel.schema.js';
@@ -79,6 +79,21 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
 
   async numberChanged(input: Parameters<OmnichannelRepository['numberChanged']>[0]) {
     return this.database.withTenantScope(input.scope, (tx) => archiveNumber(tx, input.scope, input));
+  }
+
+  async undoNumberChange(input: Parameters<OmnichannelRepository['undoNumberChange']>[0]) {
+    const undo = () => this.database.withTenantScope(input.scope, (tx) => undoNumberChange(tx, input.scope, input));
+    try {
+      return await undo();
+    } catch (error) {
+      // Uma mensagem nova abriu contato ou conversa neste instante: de novo, já contando com ela.
+      if ((error as { cause?: { code?: unknown } }).cause?.code !== '23505') throw error;
+      return undo();
+    }
+  }
+
+  async listNumberChanges(input: Parameters<OmnichannelRepository['listNumberChanges']>[0]) {
+    return this.database.withTenantScope(input.scope, (tx) => listNumberChanges(tx, input.scope, input.now));
   }
 
   async findConversationRecipient(scope: Parameters<OmnichannelRepository['findConversationRecipient']>[0], conversationId: string) {

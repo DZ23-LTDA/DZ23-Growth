@@ -15,7 +15,7 @@ import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
 import type { PrivacyEraseJobs } from '../subject-requests/erase-jobs.js';
 import type { LinkedPartyAnonymizer, SubjectScope } from '../subject-requests/subject-requests.types.js';
-import type { Erasure, ErasureKind, ErasureLogHead } from './erasure-log.js';
+import type { Erasure, ErasureKind, ErasureLog, ErasureLogHead } from './erasure-log.js';
 
 /*
  * SEG-13: leva o registro dos apagamentos (dz23_private.privacy_erasures, migração 20261229000630) para fora do banco e, depois de restaurar uma
@@ -31,6 +31,15 @@ export interface PendingErasure { kind: ErasureKind; tenantId: string; companyId
 export interface ErasureReplayReport { total: number; restored: number; redone: number; pending: PendingErasure[]; unfinishedJobs: number }
 
 const SCOPE = "SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)";
+/** A conexão é a do comando, e o contexto vale por comando: ao terminar, com ou sem erro, ela não fica em nenhuma empresa. */
+async function leavingNoScope<T>(admin: Client, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } finally {
+    await admin.query(SCOPE, ['', '']).catch(() => undefined);
+  }
+}
+
 /** O que ainda está guardado, de uma lista de identificadores ($3) da empresa ($1, $2). */
 const STILL_STORED: Record<ErasureKind, string> = {
   registro: 'SELECT id::text AS id FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND id = ANY ($3::uuid[]) AND deleted_at IS NULL',
@@ -59,7 +68,7 @@ function byScope(entries: readonly Erasure[]): Array<{ scope: SubjectScope; entr
 }
 
 /** O que a base tem de volta, do que está no registro. */
-export async function storedErasures(admin: Client, entries: readonly Erasure[]): Promise<Erasure[]> {
+export const storedErasures = (admin: Client, entries: readonly Erasure[]): Promise<Erasure[]> => leavingNoScope(admin, async () => {
   const stored: Erasure[] = [];
   for (const { scope, entries: own } of byScope(entries)) {
     // A caixa de entrada só mostra a empresa da sessão, também para o papel da migração.
@@ -72,7 +81,7 @@ export async function storedErasures(admin: Client, entries: readonly Erasure[])
     }
   }
   return stored;
-}
+});
 
 async function databaseErasures(admin: Client): Promise<Erasure[]> {
   // ponytail: lê tudo a cada vez; se passar de alguns milhões de linhas, ler só as novas por data.
@@ -81,9 +90,39 @@ async function databaseErasures(admin: Client): Promise<Erasure[]> {
   return rows.map((row) => ({ ...row, erasedAt: row.erasedAt.toISOString() }));
 }
 
-/** Copia para o arquivo o que o banco registrou desde a última vez. Banco sem algo que o arquivo tem é cópia restaurada: recusa até refazer. */
+/** A identidade deste sistema e, com uma reaplicação começada e ainda não exportada, o resumo do registro dela. */
+async function databaseOrigin(admin: Client): Promise<{ origin: string; replayHash: string | null }> {
+  const { rows } = await admin.query<{ origin: string; replayHash: string | null }>('SELECT origin, replay_log_hash AS "replayHash" FROM dz23_private.privacy_erasure_origin');
+  if (!rows[0]) throw new Error('PRIVACY_ERASURE_ORIGIN_MISSING');
+  return rows[0];
+}
+
+const OTHER_SYSTEM = 'Este registro de apagamentos é de outro sistema. Use o que foi exportado por este.';
+
+/** Por que este registro não serve para este banco; null: serve. Só lê. */
+export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureLog, 'entries' | 'head'>): Promise<string | null> {
+  const { origin, replayHash } = await databaseOrigin(admin);
+  if (!head?.origin) return 'O registro de apagamentos não diz de que sistema é. Use o arquivo exportado por este sistema, com a cabeça dele.';
+  if (head.origin !== origin) return OTHER_SYSTEM;
+  // Refazer também apaga: o que nasceu disso ainda não está no arquivo, até a próxima exportação.
+  if (replayHash === head.hash) return null;
+  const known = new Set(entries.map(erasureKey));
+  const missing = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry))).length;
+  return missing > 0 ? `O banco conhece ${missing} apagamento(s) que não estão neste registro: ele é mais antigo que a cópia restaurada. Use o último exportado.` : null;
+}
+
+/** Confere se o registro é deste banco e anota que a reaplicação dele começou. Recusado, nada é gravado. */
+export async function admitReplay(admin: Client, log: Pick<ErasureLog, 'entries' | 'head'>): Promise<string | null> {
+  const refusal = await logRefusal(admin, log);
+  if (refusal === null) await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = $1', [log.head!.hash]);
+  return refusal;
+}
+
+/** Copia para o arquivo o que o banco registrou desde a última vez. Arquivo de outro sistema não é tocado. Banco sem algo que o arquivo tem é cópia restaurada: recusa até refazer. */
 export async function exportErasures(admin: Client, path: string, now: Date = new Date()): Promise<{ added: number; head: ErasureLogHead }> {
   const log = await readErasureLog(path);
+  const { origin } = await databaseOrigin(admin);
+  if (log.head?.origin && log.head.origin !== origin) throw new ErasureLogError('ERASURE_LOG_OTHER_SYSTEM', OTHER_SYSTEM);
   const known = new Set(log.entries.map(erasureKey));
   const stored = await databaseErasures(admin);
   const present = new Set(stored.map(erasureKey));
@@ -92,7 +131,9 @@ export async function exportErasures(admin: Client, path: string, now: Date = ne
     throw new ErasureLogError('ERASURE_DATABASE_BEHIND', `O banco não tem ${absent} apagamento(s) deste registro: parece uma cópia restaurada. Rode "reaplicar" antes de liberar o sistema.`);
   }
   const added = stored.filter((entry) => !known.has(erasureKey(entry)));
-  return { added: added.length, head: await appendErasureLog(path, log, added, now) };
+  const head = await appendErasureLog(path, log, added, now, origin);
+  await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL WHERE replay_log_hash IS NOT NULL');
+  return { added: added.length, head };
 }
 
 export interface ReplayTools {
@@ -180,7 +221,7 @@ async function finishJobs(admin: Client, tools: ReplayTools, scope: SubjectScope
   let left = await unfinished();
   while (left > 0) {
     // Sem esperar a hora de cada uma: quem opera está esperando.
-    const { done, running = 0 } = await tools.jobs(scope).runDue(scope, { now: new Date(Date.now() + 7 * 24 * 3_600_000) });
+    const { done, running = 0 } = await tools.jobs(scope).runPending(scope);
     left = await unfinished();
     if (done + running === 0) break;
   }
@@ -188,7 +229,7 @@ async function finishJobs(admin: Client, tools: ReplayTools, scope: SubjectScope
 }
 
 /** Refaz os apagamentos do registro que a cópia trouxe de volta e confere um a um. Repetir não muda o que já saiu. */
-export async function replayErasures(admin: Client, database: DatabaseService, tools: ReplayTools, entries: readonly Erasure[]): Promise<ErasureReplayReport> {
+export const replayErasures = (admin: Client, database: DatabaseService, tools: ReplayTools, entries: readonly Erasure[]): Promise<ErasureReplayReport> => leavingNoScope(admin, async () => {
   // Primeiro o próprio registro volta para o banco: a hora de cada apagamento é a do original.
   for (let start = 0; start < entries.length; start += 1000) {
     const part = entries.slice(start, start + 1000);
@@ -218,4 +259,4 @@ export async function replayErasures(admin: Client, database: DatabaseService, t
   let unfinishedJobs = 0;
   for (const { scope } of byScope(entries)) unfinishedJobs += await finishJobs(admin, tools, scope);
   return { total: entries.length, restored: back.length, redone: back.length - pending.length, pending, unfinishedJobs };
-}
+});

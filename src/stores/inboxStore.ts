@@ -91,6 +91,7 @@ interface State {
   resendMessage: (id: string, messageId: string) => Promise<InboxMessage["deliveryStatus"] | false>;
   /** O número desta conversa mudou de dono: separa o histórico de quem usa o número hoje. */
   numberChanged: (id: string) => Promise<NumberChangeResult>;
+  undoNumberChange: (id: string) => Promise<{ conversations: number }>;
   addNote: (id: string, body: string, author?: string) => Promise<void>;
   assign: (id: string, agent: string | null) => Promise<void>;
   take: (id: string, agent: string) => Promise<void>;
@@ -253,6 +254,11 @@ export const useInboxStore = create<State>()(
           set({ error: "Só uma mensagem com envio incerto pode ser reenviada." });
           return false;
         }
+        // O servidor também recusa: o conteúdo era para quem tinha o número antes.
+        if (thread.numberChanged) {
+          set({ error: "O número desta conversa mudou de dono. Para falar com quem usa o número hoje, abra uma conversa nova." });
+          return false;
+        }
         // F0-D8d: no máximo um reenvio por mensagem original (o backend também recusa com 409).
         if (thread.messages.some((item) => item.resendOfMessageId === messageId)) {
           set({ error: "Esta mensagem já foi reenviada." });
@@ -289,6 +295,11 @@ export const useInboxStore = create<State>()(
       },
       numberChanged: async (id) => {
         const result = await InboxApiClient.numberChanged(id);
+        await useInboxStore.getState().loadThreads({ silent: true });
+        return result;
+      },
+      undoNumberChange: async (id) => {
+        const result = await InboxApiClient.undoNumberChange(id);
         await useInboxStore.getState().loadThreads({ silent: true });
         return result;
       },

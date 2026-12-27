@@ -160,3 +160,12 @@ export async function getServiceOrdersOpenedOn(day: string): Promise<number> {
 export async function getServiceOrderCounts(): Promise<ServiceOrderList["counts"]> {
   return (await listServiceOrders({ limit: 1, offset: 0 })).counts;
 }
+
+/* ------------------------------------------------------------------------------------------------
+ * Atendimento
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Números que a equipe disse que mudaram de dono nos últimos 7 dias, e ainda não desfeitos. */
+export async function getRecentNumberChanges(): Promise<number> {
+  return serverCount(unwrapData<{ recent?: unknown }>(await api.get("/api/inbox/number-changes", QUIET))?.recent, "números que mudaram de dono");
+}

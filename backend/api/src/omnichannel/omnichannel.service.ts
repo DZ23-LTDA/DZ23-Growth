@@ -56,6 +56,16 @@ export class OmnichannelService {
     return this.repository.numberChanged({ scope, conversationId, actorId, now: new Date() });
   }
 
+  async undoNumberChange(scope: InboxScope, conversationId: string, actorId: string) {
+    validateScope(scope);
+    return this.repository.undoNumberChange({ scope, conversationId, actorId, now: new Date() });
+  }
+
+  async listNumberChanges(scope: InboxScope) {
+    validateScope(scope);
+    return this.repository.listNumberChanges({ scope, now: new Date() });
+  }
+
   async recordDelivery(scope: InboxScope, channel: ChannelKind, providerMessageId: string, status: ChannelDeliveryStatus, occurredAt = new Date()) {
     validateScope(scope);
     if (!providerMessageId) throw new OmnichannelError('CHANNEL_PROVIDER_MESSAGE_ID_REQUIRED', 'Provider message id is required.', 400);

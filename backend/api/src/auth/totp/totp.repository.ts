@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { TotpError } from './totp.types.js';
-import { TOTP_CHALLENGE_MAX_ATTEMPTS, TOTP_PERIOD_SECONDS } from './totp.js';
+import { TOTP_CHALLENGE_MAX_ATTEMPTS, TOTP_PERIOD_SECONDS, TOTP_WINDOW_STEPS } from './totp.js';
 
 import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
@@ -438,8 +438,8 @@ function toRecord(row: Row): TotpRecord {
     confirmedAt: toDate(row.confirmed_at),
     recoveryCodesHash: Array.isArray(row.recovery_codes_hash) ? row.recovery_codes_hash.map(String) : [],
     lastUsedStep,
-    // Código usado antes de existir a coluna do horário: vale o começo do passo dele.
-    lastUsedAt: toDate(row.last_used_at) ?? (lastUsedStep === null ? null : new Date(lastUsedStep * TOTP_PERIOD_SECONDS * 1000)),
+    // Código usado antes de existir a coluna do horário: vale o último instante em que ele ainda era aceito.
+    lastUsedAt: toDate(row.last_used_at) ?? (lastUsedStep === null ? null : new Date((lastUsedStep + 1 + TOTP_WINDOW_STEPS) * TOTP_PERIOD_SECONDS * 1000)),
     failedAttempts: Number(row.failed_attempts ?? 0),
     lockedUntil: toDate(row.locked_until),
   };

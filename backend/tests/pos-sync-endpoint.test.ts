@@ -102,6 +102,18 @@ async function pendingSale(app: FastifyInstance) {
   return { ...result, previewHash };
 }
 
+describe('lista de vendas sem internet: o filtro das fora do normal', () => {
+  it('chega à consulta para quem confere a empresa inteira; quem só opera o caixa recebe 403', async () => {
+    const { app } = await appWith();
+    const { offlineSaleId } = await pendingSale(app);
+    const items = async (query: string) => ((await call(app, 'dono-1', 'GET', `/api/pos/v2/offline-sales${query}`)).body.data as unknown as { items: Array<{ id: string }> }).items.map((item) => item.id);
+    expect(await items('')).toEqual([offlineSaleId]);
+    expect(await items('?unusual=true')).toEqual([]);
+    expect((await call(app, 'caixa-1', 'GET', '/api/pos/v2/offline-sales?unusual=true')).status).toBe(403);
+    expect((await call(app, 'dono-1', 'GET', '/api/pos/v2/offline-sales?unusual=talvez')).status).toBe(400);
+  });
+});
+
 describe('F5 FIX-O6 D-13: estorno da venda offline pendente espelha o cancelamento em Vendas', () => {
   it('estornar chama o espelho `cancelar` uma vez depois do commit; repetir (409) não chama de novo', async () => {
     const { app, env, syncs } = await appWith();

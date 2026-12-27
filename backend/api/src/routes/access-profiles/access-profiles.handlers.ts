@@ -250,13 +250,17 @@ function profileHolders(members: CompanyMemberAccess[], profileId: string): stri
 
 type Permissions = Pick<AccessProfileInput, 'grants' | 'scopes'>;
 
-/** Mesmas permissões e contas, em qualquer ordem. */
+/** O valor como texto, sem depender da ordem das listas nem dos campos. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).sort().join(',')}]`;
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  return `{${Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).sort().join(',')}}`;
+}
+
+/** Mesmas permissões e contas, em qualquer ordem. Compara tudo o que houver nelas: campo ou lista nova já entra sozinha. */
 export function samePermissions(left: Permissions, right: Permissions): boolean {
-  const canonical = ({ grants, scopes }: Permissions) => JSON.stringify([
-    grants.map((grant) => `${grant.resource}:${[...grant.actions].sort().join(',')}:${grant.ownOnly}`).sort(),
-    ...[scopes.bankAccountIds, scopes.costCenterIds].map((ids) => (ids === 'all' ? ids : [...ids].sort())),
-  ]);
-  return canonical(left) === canonical(right);
+  const all = ({ grants, scopes }: Permissions) => canonical({ grants, scopes });
+  return all(left) === all(right);
 }
 
 function changeAuthor(request: FastifyRequest, scope: AccessScope) {

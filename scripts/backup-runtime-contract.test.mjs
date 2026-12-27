@@ -186,6 +186,10 @@ test('the erasure log leaves the server every five minutes and never restarts si
   assert.match(script, /privacy-erasures\.js exportar --arquivo/u);
   assert.match(script, /registro-de-apagamentos\/\$day\/\$file/u);
   assert.ok(script.indexOf('exportar --arquivo') < script.indexOf('mv -f --'));
+  // Toda parada diz no registro do sistema qual conferência falhou.
+  assert.match(script, /trap 'fail "[^']*\$LINENO[^']*"' ERR/u);
+  for (const check of ['root', 'a pasta', '0700', 'contêiner', 'registro anterior']) assert.match(script, new RegExp(`fail "[^\n]*${check}`, 'u'));
+  assert.doesNotMatch(script, /^\s*(?:\[\[.*\]\]|\(\(.*\)\))\s*$/mu);
   assert.match(service, /EnvironmentFile=\/etc\/dz23-backup\/r2\.env/u);
   assert.match(service, /StateDirectoryMode=0700/u);
   assert.match(service, /ProtectSystem=strict/u);

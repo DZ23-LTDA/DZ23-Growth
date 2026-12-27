@@ -55,6 +55,8 @@ export type SofiaMemoryResult = {
   score?: number;
   source: SofiaMemorySource;
   metadata: AiMemoryMetadata;
+  /** A chave com que o item foi gravado (a mensagem que o gerou). */
+  documentKey?: string;
 };
 
 export type SofiaContextItem = {
@@ -62,6 +64,8 @@ export type SofiaContextItem = {
   score: number;
   source: SofiaMemorySource;
   metadata: AiMemoryMetadata;
+  /** Só para conferir de quem é; não segue para a resposta. */
+  documentKey?: string;
 };
 
 export type SofiaMemoryHealth = {

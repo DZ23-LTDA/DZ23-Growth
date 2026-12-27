@@ -10,10 +10,15 @@ From the repository root:
 
 ```powershell
 $env:API_EXPECTED_BUILD_SHA = "<expected-production-api-sha>"
-$env:OPS_SSH_TARGET = "dz23-prod"
+$env:OPS_SSH_TARGET = "<servidor>"
 npm run ops:evidence
 Remove-Item Env:API_EXPECTED_BUILD_SHA,Env:OPS_SSH_TARGET -ErrorAction SilentlyContinue
 ```
+
+The server alias, container names and backup folders have no default: the
+collector also reads `OPS_API_APP`, `OPS_FRONTEND_APP`, `OPS_OLLAMA_CONTAINER`,
+`OPS_EVOLUTION_CONTAINER`, `OPS_UPTIME_KUMA_CONTAINER`, `OPS_BACKUP_DIR` and
+`OPS_STATEFUL_BACKUP_DIR`, and stops naming the ones that are missing.
 
 The script validates:
 
@@ -58,7 +63,7 @@ client-facing status update.
 
 ```powershell
 $env:API_EXPECTED_BUILD_SHA = "<expected-production-api-sha>"
-$env:OPS_SSH_TARGET = "dz23-prod"
+$env:OPS_SSH_TARGET = "<servidor>"
 npm run ops:evidence
 Remove-Item Env:API_EXPECTED_BUILD_SHA,Env:OPS_SSH_TARGET -ErrorAction SilentlyContinue
 ```
@@ -76,7 +81,7 @@ Remove-Item Env:API_EXPECTED_BUILD_SHA -ErrorAction SilentlyContinue
 3. Backup evidence:
 
 ```bash
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
 ```
 
 4. Restore rehearsal status:
@@ -108,8 +113,8 @@ proof or volume/object DR evidence is still missing.
 Read-only host checks:
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --filter name=<app-da-api> --filter name=<app-do-site> --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
-ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1"
+ssh <servidor> "sudo -n docker ps -a --filter name=<app-da-api> --filter name=<app-do-site> --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
+ssh <servidor> "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1"
 ```
 
 Public readiness checks:
@@ -124,11 +129,11 @@ curl -fsS https://api.dz23.com.br/api/version >/dev/null
 Runtime checks inside the API container:
 
 ```bash
-API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
-ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run production:check"
-ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run db:migration:status"
-ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run infra:diagnostics"
-ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run security:runtime-inventory"
+API_CONTAINER="$(ssh <servidor> "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
+ssh <servidor> "sudo -n docker exec $API_CONTAINER npm run production:check"
+ssh <servidor> "sudo -n docker exec $API_CONTAINER npm run db:migration:status"
+ssh <servidor> "sudo -n docker exec $API_CONTAINER npm run infra:diagnostics"
+ssh <servidor> "sudo -n docker exec $API_CONTAINER npm run security:runtime-inventory"
 ```
 
 ## Logs Without Secrets
@@ -137,8 +142,8 @@ Do not paste raw `docker logs` output into chat, issues or docs. Use counts and
 event codes only.
 
 ```bash
-API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
-ssh dz23-prod "sudo -n docker logs --since 30m $API_CONTAINER 2>&1 | awk 'BEGIN{total=0;warn=0;err=0;secretish=0} {total++; l=tolower(\$0); if(l ~ /warn/) warn++; if(l ~ /error|exception|fatal|unhandled|failed/) err++; if(\$0 ~ /(SECRET|TOKEN|PASSWORD|AUTHORIZATION|API[_-]?KEY|DATABASE_URL|JWT_SECRET|PRIVATE_KEY)/) secretish++} END{printf \"lines=%d warnings=%d errors=%d secret_like_lines=%d\\n\", total, warn, err, secretish}'"
+API_CONTAINER="$(ssh <servidor> "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
+ssh <servidor> "sudo -n docker logs --since 30m $API_CONTAINER 2>&1 | awk 'BEGIN{total=0;warn=0;err=0;secretish=0} {total++; l=tolower(\$0); if(l ~ /warn/) warn++; if(l ~ /error|exception|fatal|unhandled|failed/) err++; if(\$0 ~ /(SECRET|TOKEN|PASSWORD|AUTHORIZATION|API[_-]?KEY|DATABASE_URL|JWT_SECRET|PRIVATE_KEY)/) secretish++} END{printf \"lines=%d warnings=%d errors=%d secret_like_lines=%d\\n\", total, warn, err, secretish}'"
 ```
 
 If `secret_like_lines` is greater than zero, inspect privately on the host and
@@ -149,10 +154,10 @@ rotate any exposed value. Do not copy the raw lines into a shared channel.
 Non-destructive checks for the latest backup directory:
 
 ```bash
-ssh dz23-prod "sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1"
-ssh dz23-prod "sudo -n find /home/ubuntu/dz23-backups -maxdepth 2 -type f \( -name '*.dump.gz' -o -name 'SHA256SUMS' -o -name 'README.txt' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n' | sort | tail -n 20"
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); cd \"\$latest\" && sha256sum -c SHA256SUMS"
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
+ssh <servidor> "sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1"
+ssh <servidor> "sudo -n find <pasta-das-copias> -maxdepth 2 -type f \( -name '*.dump.gz' -o -name 'SHA256SUMS' -o -name 'README.txt' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n' | sort | tail -n 20"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); cd \"\$latest\" && sha256sum -c SHA256SUMS"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
 ```
 
 These commands verify artifact presence, checksums and gzip integrity. They do
@@ -214,13 +219,13 @@ independent off-site target and access policy have been approved.
 
 Run a fresh backup after every schema-changing release or before any
 unrestricted go-live claim. The backup directory must be a new timestamped
-directory under `/home/ubuntu/dz23-backups`; never overwrite an existing backup.
+directory under `<pasta-das-copias>`; never overwrite an existing backup.
 
 Use the production Postgres containers directly so database credentials stay
 inside the containers and are not printed:
 
 ```bash
-backup_dir="/home/ubuntu/dz23-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+backup_dir="<pasta-das-copias>/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$backup_dir"
 chmod 750 "$backup_dir"
 
@@ -281,7 +286,7 @@ published ports and a read-only mount of the backup directory. Remove only those
 temporary containers after the rehearsal:
 
 ```bash
-backup_dir="/home/ubuntu/dz23-backups/<timestamp>"
+backup_dir="<pasta-das-copias>/<timestamp>"
 run_id="$(date -u +%Y%m%dT%H%M%SZ)"
 dz="dz23-restore-${run_id}"
 
@@ -323,8 +328,8 @@ configuration.
 Read-only inventory:
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'minio|coolify|traefik'"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'minio|coolify'"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'minio|coolify|traefik'"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'minio|coolify'"
 ```
 
 Current volume restore rehearsal backlog:
@@ -340,7 +345,7 @@ Current volume restore rehearsal backlog:
 Coolify config backup evidence without printing env values:
 
 ```bash
-ssh dz23-prod "sudo -n find /data/coolify/applications/<app-da-api> /data/coolify/applications/<app-do-site> -maxdepth 1 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n'"
+ssh <servidor> "sudo -n find <pasta-do-coolify>/applications/<app-da-api> <pasta-do-coolify>/applications/<app-do-site> -maxdepth 1 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n'"
 ```
 
 MinIO evidence must not print access keys. Prefer a controlled private operator
@@ -352,7 +357,7 @@ Volume restore rehearsal should be run only into isolated target volumes:
 
 ```bash
 # Example shape only. Do not overwrite production volumes.
-ssh dz23-prod "sudo -n docker run --rm -v <source-volume>:/source:ro -v <restore-test-volume>:/restore alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && find /restore -maxdepth 2 | wc -l'"
+ssh <servidor> "sudo -n docker run --rm -v <source-volume>:/source:ro -v <restore-test-volume>:/restore alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && find /restore -maxdepth 2 | wc -l'"
 ```
 
 Exit criteria for this section:
@@ -376,9 +381,9 @@ Record the component inventory first. This proves what exists and what still
 needs a restore rehearsal.
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'postgres|redis|minio|qdrant|ollama|coolify|traefik|grafana|prometheus|loki|kuma' || true"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'postgres|redis|minio|qdrant|ollama|coolify|grafana|prometheus|loki|kuma' || true"
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'minio|qdrant|ollama|coolify|grafana|prometheus|loki|kuma' | while read c; do echo \"container=$c\"; sudo -n docker inspect \"$c\" --format '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Destination}}{{println}}{{end}}'; done"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'postgres|redis|minio|qdrant|ollama|coolify|traefik|grafana|prometheus|loki|kuma' || true"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'postgres|redis|minio|qdrant|ollama|coolify|grafana|prometheus|loki|kuma' || true"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'minio|qdrant|ollama|coolify|grafana|prometheus|loki|kuma' | while read c; do echo \"container=$c\"; sudo -n docker inspect \"$c\" --format '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Destination}}{{println}}{{end}}'; done"
 ```
 
 Pass criteria:
@@ -395,15 +400,15 @@ Required proof: backup artifact plus isolated restore or object-list evidence
 without access keys or object contents.
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'minio' || true"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'minio|s3|object' || true"
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'minio' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'minio' || true"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'minio|s3|object' || true"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'minio' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
 ```
 
 Restore rehearsal pattern:
 
 ```bash
-ssh dz23-prod "src='<minio-source-volume>'; dst='dz23-minio-restore-test-$(date -u +%Y%m%dT%H%M%SZ)'; case \"$dst\" in *restore-test*) ;; *) exit 2;; esac; sudo -n docker volume create \"$dst\" >/dev/null; sudo -n docker run --rm -v \"$src:/source:ro\" -v \"$dst:/restore\" alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && printf \"restored_entries=\" && find /restore -mindepth 1 -maxdepth 3 | wc -l'; sudo -n docker volume rm \"$dst\" >/dev/null"
+ssh <servidor> "src='<minio-source-volume>'; dst='dz23-minio-restore-test-$(date -u +%Y%m%dT%H%M%SZ)'; case \"$dst\" in *restore-test*) ;; *) exit 2;; esac; sudo -n docker volume create \"$dst\" >/dev/null; sudo -n docker run --rm -v \"$src:/source:ro\" -v \"$dst:/restore\" alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && printf \"restored_entries=\" && find /restore -mindepth 1 -maxdepth 3 | wc -l'; sudo -n docker volume rm \"$dst\" >/dev/null"
 ```
 
 Pass criteria:
@@ -420,15 +425,15 @@ Required proof: volume backup plus isolated restore visibility, or a documented
 reason why Qdrant can be rebuilt from PostgreSQL/MinIO sources.
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'qdrant' || true"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'qdrant|vector' || true"
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'qdrant' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'qdrant' || true"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'qdrant|vector' || true"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'qdrant' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
 ```
 
 Restore rehearsal pattern:
 
 ```bash
-ssh dz23-prod "src='<qdrant-source-volume>'; dst='dz23-qdrant-restore-test-$(date -u +%Y%m%dT%H%M%SZ)'; case \"$dst\" in *restore-test*) ;; *) exit 2;; esac; sudo -n docker volume create \"$dst\" >/dev/null; sudo -n docker run --rm -v \"$src:/source:ro\" -v \"$dst:/restore\" alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && printf \"restored_entries=\" && find /restore -mindepth 1 -maxdepth 4 | wc -l'; sudo -n docker volume rm \"$dst\" >/dev/null"
+ssh <servidor> "src='<qdrant-source-volume>'; dst='dz23-qdrant-restore-test-$(date -u +%Y%m%dT%H%M%SZ)'; case \"$dst\" in *restore-test*) ;; *) exit 2;; esac; sudo -n docker volume create \"$dst\" >/dev/null; sudo -n docker run --rm -v \"$src:/source:ro\" -v \"$dst:/restore\" alpine sh -lc 'cd /source && tar cf - . | tar xf - -C /restore && printf \"restored_entries=\" && find /restore -mindepth 1 -maxdepth 4 | wc -l'; sudo -n docker volume rm \"$dst\" >/dev/null"
 ```
 
 Pass criteria:
@@ -445,16 +450,16 @@ Required proof: model cache inventory and either isolated cache restore or a
 documented model re-pull plan with expected duration.
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'ollama' || true"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'ollama|model' || true"
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'ollama' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'ollama' || true"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'ollama|model' || true"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}' | grep -Ei 'ollama' | head -n 1 | xargs -r -I{} sudo -n docker inspect {} --format '{{json .Mounts}}'"
 ```
 
 If a private operator can run inside the Ollama container without exposing
 payloads, record model names and sizes only:
 
 ```bash
-ssh dz23-prod "c=\$(sudo -n docker ps --format '{{.Names}}' | grep -Ei 'ollama' | head -n 1); [ -n \"\$c\" ] && sudo -n docker exec \"\$c\" ollama list | sed -E 's/[[:space:]]+/ /g' || true"
+ssh <servidor> "c=\$(sudo -n docker ps --format '{{.Names}}' | grep -Ei 'ollama' | head -n 1); [ -n \"\$c\" ] && sudo -n docker exec \"\$c\" ollama list | sed -E 's/[[:space:]]+/ /g' || true"
 ```
 
 Pass criteria:
@@ -470,9 +475,9 @@ Required proof: application compose/config inventory plus Coolify state backup.
 Do not print `.env`, compose env values, database URLs or private keys.
 
 ```bash
-ssh dz23-prod "sudo -n find /data/coolify/applications -maxdepth 2 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n' | sort"
-ssh dz23-prod "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'coolify|redis|postgres' || true"
-ssh dz23-prod "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'coolify|redis|postgres' || true"
+ssh <servidor> "sudo -n find <pasta-do-coolify>/applications -maxdepth 2 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n' | sort"
+ssh <servidor> "sudo -n docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}' | grep -Ei 'coolify|redis|postgres' || true"
+ssh <servidor> "sudo -n docker volume ls --format '{{.Name}}' | grep -Ei 'coolify|redis|postgres' || true"
 ```
 
 Pass criteria:

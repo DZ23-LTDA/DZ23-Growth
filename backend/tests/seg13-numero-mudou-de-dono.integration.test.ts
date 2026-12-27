@@ -11,11 +11,18 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository, OmnichannelService } from '../api/src/omnichannel/index.js';
-import { conversationsOfParty } from '../api/src/privacy/subject-requests/party-conversations.finder.js';
+import { formerOwnersOf } from '../api/src/omnichannel/number-changed.js';
+import { PrivacyEraseJobs, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
+import { privacyEraseOperationsJob } from '../api/src/privacy/subject-requests/erase-jobs.job.js';
+import { eraseConversations } from '../api/src/privacy/subject-requests/party-conversations.eraser.js';
+import { conversationsOfParty, withCopies } from '../api/src/privacy/subject-requests/party-conversations.finder.js';
 import { holdReached, reachItems } from '../api/src/privacy/subject-requests/legal-hold-reach.js';
 import { inboxConversationLinks } from '../api/src/reports/indicators/inbox-customer-link.js';
+import { postgresOperationalListsReader } from '../api/src/reports/library/operational-lists.reader.js';
+import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 
@@ -30,7 +37,7 @@ const B = { tenantId, companyId: randomUUID() };
 type Scope = typeof A;
 const number = '5511988776655';
 const access = { isOwner: true, grants: PRESET_PROFILES.dono.grants, profileId: 'dono' } as unknown as EffectiveAccess;
-const TABLES = ['party_contacts', 'parties', 'inbox_channel_outbox', 'inbox_messages', 'inbox_audit_events', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log',
+const TABLES = ['privacy_erase_doubts', 'privacy_erase_jobs', 'party_contacts', 'parties', 'inbox_channel_outbox', 'inbox_messages', 'inbox_audit_events', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log',
   'sofia_response_evaluations', 'workspace_activity_events', 'workspace_records'];
 
 describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
@@ -42,6 +49,7 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
   const actAs = async (scope: Scope) => { await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [scope.tenantId, scope.companyId]); };
   const rows = async (scope: Scope, text: string, values: unknown[] = []) => { await actAs(scope); return (await admin.query(text, values)).rows as Array<Record<string, unknown>>; };
   const cleanup = async () => {
+    await deleteLegalHolds(admin, [A, B]);
     // A trilha das conversas só recebe linha nova: a limpeza do teste desliga a guarda dentro da transação, que a devolve ligada se algo falhar.
     await admin.query('BEGIN');
     try {
@@ -107,7 +115,7 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
   it('separa conversas, tarefas, fila e registros do número; as outras conversas, a outra empresa e o número só digitado ficam', async () => {
     const { marina, old, others, thread, task, typed, outbox, messageId } = await office();
     expect(await customer()).toMatchObject({ id: marina });
-    await expect(channels.numberChanged(A, old.conversationId, 'ana')).resolves.toEqual({ conversations: 1, unsentMessages: 1, partiesWithNumber: [{ id: marina, name: 'Marina Alves' }] });
+    await expect(channels.numberChanged(A, old.conversationId, 'ana')).resolves.toEqual({ conversations: 1, unsentMessages: 1, partiesWithNumber: [{ id: marina, name: 'Marina Alves' }], undoUntil: expect.any(String) });
 
     const again = await receive(A, 'm2', 'João');
     expect(again.conversationId).not.toBe(old.conversationId);
@@ -119,7 +127,8 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
     const repository = new DrizzleOmnichannelRepository(database);
     await expect(repository.loadOutboundDispatch({ scope: A, id: outbox, messageId })).resolves.toBeUndefined();
     const recipient = await repository.findConversationRecipient(A, old.conversationId);
-    expect(recipient?.recipient.phone).toBeUndefined();
+    expect(recipient).toMatchObject({ recipient: { externalId: expect.stringMatching(/^anterior:/u) } });
+    expect(recipient!.recipient).not.toHaveProperty('phone');
 
     const records = new Map((await rows(A, 'SELECT id::text AS id, data FROM public.workspace_records WHERE tenant_id = $1', [tenantId])).map((row) => [row.id, row.data as Record<string, unknown>]));
     expect(records.get(thread)).toMatchObject({ contactWaId: expect.stringMatching(/^anterior:/u), tags: ['vip'], messages: [{ id: 'wamid.x', body: 'segredo' }] });
@@ -177,6 +186,109 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
     expect(people).toEqual([marina]);
   });
 
+  /** O processo como a tela o registra, com os números antigos que a pessoa informou. */
+  const hold = (partyId: string, previousPhones: string[]) => database.withTenantScope(A, (tx) => drizzlePrivacySubjectsStore(database)
+    .insertLegalHold(tx, A, { partyId, reason: 'processo_judicial', reference: null, previousPhones, actorId: 'dona' }));
+  const reach = (conversationId: string) => database.withTenantScope(A, async (tx) => holdReached(tx, A, await reachItems(tx, A, { conversationIds: [conversationId], recordIds: [] })));
+
+  it('processo registrado depois da troca, pelo número, segura a conversa antiga de todos os donos, e a separação do atendimento continua', async () => {
+    const [marina, joao] = [await party(A, 'Marina Alves', null), await party(A, 'João', null)];
+    const old = await receive(A, 'm1', 'Marina');
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    const second = await receive(A, 'm2', 'João');
+    await channels.numberChanged(A, second.conversationId, 'ana');
+    const third = await receive(A, 'm3', 'Outra pessoa');
+    expect(await reach(old.conversationId)).toEqual({ people: [], held: false });
+    await hold(marina, ['(11) 98877-6655']);
+    for (const { conversationId } of [old, second, third]) expect(await reach(conversationId)).toEqual({ people: [marina], held: true });
+    await hold(joao, ['(11) 98877-6655']);
+    for (const { conversationId } of [old, second, third]) expect(await reach(conversationId)).toEqual({ people: [marina, joao].sort(), held: true });
+    // Outro número não é alcançado, e o atendimento segue separado.
+    expect(await reach((await receive(A, 'r1', 'Rosa', '5511977665544')).conversationId)).toEqual({ people: [], held: false });
+    expect((await receive(A, 'm4', 'Outra pessoa')).conversationId).toBe(third.conversationId);
+  });
+
+  it('desfazer devolve tudo ao número como estava, menos a mensagem cancelada, com quem e quando na trilha', async () => {
+    const { marina, old, thread, task, outbox } = await office();
+    const state = async () => ({
+      contacts: await rows(A, 'SELECT id, external_id, phone, display_name FROM public.inbox_contacts WHERE tenant_id = $1 ORDER BY id', [tenantId]),
+      conversations: await rows(A, 'SELECT id, provider_conversation_id, status, resolved_at, contact_id FROM public.inbox_conversations WHERE tenant_id = $1 ORDER BY id', [tenantId]),
+      records: await rows(A, "SELECT id, data - 'tags' AS data, ARRAY(SELECT jsonb_array_elements_text(COALESCE(data -> 'tags', '[]')) ORDER BY 1) AS tags FROM public.workspace_records WHERE tenant_id = $1 ORDER BY id", [tenantId]),
+      queue: await rows(A, 'SELECT id, contact_wa_id, status FROM public.sofia_human_queue WHERE tenant_id::text = $1 ORDER BY id', [tenantId]),
+    });
+    const before = await state();
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    expect(await channels.listNumberChanges(A)).toMatchObject({ recent: 1, items: [{ conversationId: old.conversationId, changedBy: 'ana', conversations: 1, canUndo: true }] });
+    expect(await channels.listNumberChanges(B)).toEqual({ recent: 0, items: [] });
+    await expect(channels.undoNumberChange(B, old.conversationId, 'bia')).rejects.toMatchObject({ code: 'INBOX_NUMBER_UNDO_UNAVAILABLE' });
+    await expect(channels.undoNumberChange(A, old.conversationId, 'bia')).resolves.toEqual({ conversations: 1 });
+    const after = await state();
+    // Tarefa sem etiqueta passa a ter a lista vazia; o resto é igual.
+    expect(after).toEqual(before);
+    expect(after.records.map((row) => row.id)).toEqual(expect.arrayContaining([thread, task]));
+    expect(await customer()).toMatchObject({ id: marina });
+    expect((await receive(A, 'm2', 'Marina')).conversationId).toBe(old.conversationId);
+    expect(await rows(A, 'SELECT status FROM public.inbox_channel_outbox WHERE id = $1', [outbox])).toEqual([{ status: 'dead_letter' }]);
+    const [event] = await rows(A, "SELECT actor_id, metadata FROM public.inbox_audit_events WHERE tenant_id = $1 AND action = 'conversation.number_change_undone'", [tenantId]);
+    expect(event).toMatchObject({ actor_id: 'bia', metadata: { conversations: 1, records: 2 } });
+    expect(JSON.stringify(event)).not.toContain('988776655');
+    // O que era preciso para desfazer não fica guardado depois.
+    expect(await rows(A, 'SELECT undone_by, restore FROM public.inbox_number_changes WHERE tenant_id = $1', [tenantId])).toEqual([{ undone_by: 'bia', restore: null }]);
+    await expect(channels.undoNumberChange(A, old.conversationId, 'bia')).rejects.toMatchObject({ code: 'INBOX_NUMBER_UNDO_UNAVAILABLE' });
+  });
+
+  it('desfazer com conversa nova no número junta as duas pessoas num contato só, e a conversa nova continua recebendo', async () => {
+    const { old } = await office();
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    const now = await receive(A, 'm2', 'Marina de novo');
+    await channels.undoNumberChange(A, old.conversationId, 'ana');
+    expect(await rows(A, 'SELECT id, contact_id FROM public.inbox_conversations WHERE id = ANY ($1::uuid[]) ORDER BY created_at', [[old.conversationId, now.conversationId]]))
+      .toEqual([{ id: old.conversationId, contact_id: now.contactId }, { id: now.conversationId, contact_id: now.contactId }]);
+    expect(await rows(A, 'SELECT id FROM public.inbox_contacts WHERE id = $1', [old.contactId])).toEqual([]);
+    expect((await receive(A, 'm3', 'Marina')).conversationId).toBe(now.conversationId);
+  });
+
+  it('não desfaz depois de 30 dias, nem com troca mais nova do mesmo número, nem com parte do histórico apagada; vencido, o guardado some', async () => {
+    const repository = new DrizzleOmnichannelRepository(database);
+    const { old, thread } = await office();
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    const undo = (conversationId: string, days = 0) => repository.undoNumberChange({ scope: A, conversationId, actorId: 'ana', now: new Date(Date.now() + days * 24 * 60 * 60_000) });
+    await expect(undo(old.conversationId, 31)).rejects.toMatchObject({ message: expect.stringContaining('30 dias') });
+    const second = await receive(A, 'm2', 'João');
+    await channels.numberChanged(A, second.conversationId, 'ana');
+    await expect(undo(old.conversationId)).rejects.toMatchObject({ message: expect.stringContaining('outra vez') });
+    await undo(second.conversationId);
+
+    const jobs = new PrivacyEraseJobs(database, { memoryEnabled: () => false, forgetMemory: async () => false, removeFile: async () => undefined });
+    await database.withTenantScope(A, async (tx) => { await eraseConversations(tx, jobs, { scope: A, targets: { ...await withCopies(tx, A, []), recordIds: [thread] }, actorId: 'dona', requestId: null }); });
+    await expect(undo(old.conversationId)).rejects.toMatchObject({ message: expect.stringContaining('foi apagada') });
+    await database.withTenantScope(A, async (tx) => { await eraseConversations(tx, jobs, { scope: A, targets: await withCopies(tx, A, [old.conversationId]), actorId: 'dona', requestId: null }); });
+    await expect(undo(old.conversationId)).rejects.toMatchObject({ code: 'INBOX_NUMBER_UNDO_UNAVAILABLE' });
+    const kept = await rows(A, 'SELECT * FROM public.inbox_number_changes WHERE tenant_id = $1', [tenantId]);
+    expect(kept).toHaveLength(2);
+    expect(JSON.stringify(kept)).not.toContain('988776655');
+
+    const rosa = (await rows(A, "SELECT c.id FROM public.inbox_conversations AS c JOIN public.inbox_contacts AS i ON i.id = c.contact_id WHERE i.external_id = '5511977665544' AND c.tenant_id = $1", [tenantId]))[0]!;
+    await channels.numberChanged(A, String(rosa.id), 'ana');
+    await rows(A, "UPDATE public.inbox_number_changes SET undo_until = now() - interval '1 minute' WHERE conversation_id = $1", [rosa.id]);
+    // Só interessa o que a rotina faz com a troca vencida; o resto dela depende do armazenamento, que este teste não tem.
+    await privacyEraseOperationsJob.run({ scope: A, database, now: new Date(), checkpoint: async () => undefined, logger: { error: () => undefined } } as never).catch(() => undefined);
+    expect(await rows(A, 'SELECT restore FROM public.inbox_number_changes WHERE conversation_id = $1', [rosa.id])).toEqual([{ restore: null }]);
+  });
+
+  it('busca, lista exportada e aviso depois da troca: cada pessoa aparece com o próprio nome, e o aviso não traz o número', async () => {
+    const { old } = await office();
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    const again = await receive(A, 'm2', 'João');
+    const search = async (term: string) => (await new PostgresSearchRepository(database).search({ ...A, term, compact: null, types: [{ type: 'conversation' }], perTypeLimit: 10 })).map((item) => [item.id, (item.data as { name?: string }).name]);
+    expect(await search('Marina')).toEqual([[old.conversationId, 'Marina']]);
+    expect(await search('João')).toEqual([[again.conversationId, 'João']]);
+    const { items } = await database.withTenantScope(A, (tx) => postgresOperationalListsReader.conversations(tx, { ...A, ownerId: null, now: new Date().toISOString() } as never, { limit: 50, offset: 0 }));
+    expect(Object.fromEntries(items.map((item) => [item.id, item.customerName]))).toMatchObject({ [old.conversationId]: 'Marina', [again.conversationId]: 'João' });
+    expect(JSON.stringify(items)).not.toMatch(/988776655|anterior:/u);
+    expect(JSON.stringify(await channels.listNumberChanges(A))).not.toMatch(/988776655|Marina|anterior:/u);
+  });
+
   it('o número que muda de dono outra vez separa só o histórico do último; por conversa separada nada mais sai', async () => {
     const { old } = await office();
     const place = async () => (await rows(A, 'SELECT i.external_id, c.version::int AS version FROM public.inbox_conversations AS c JOIN public.inbox_contacts AS i ON i.id = c.contact_id WHERE c.id = $1', [old.conversationId]))[0];
@@ -188,6 +300,30 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
     const inbox = new InboxService(new DrizzleInboxRepository(database), undefined, new DrizzleOmnichannelRepository(database));
     await expect(inbox.addMessage({ ...A, actorId: 'ana', conversationId: old.conversationId, body: 'oi', direction: 'outbound', idempotencyKey: 'resposta-0000000000' })).rejects.toMatchObject({ code: 'INBOX_NUMBER_CHANGED' });
     expect(await rows(A, "SELECT 1 FROM public.inbox_messages WHERE conversation_id = $1 AND body = 'oi'", [old.conversationId])).toEqual([]);
+  });
+
+  it('contato com outro telefone ao lado: o número da conversa sai, o cadastro não volta a ele e o outro número segue com a pessoa', async () => {
+    const { marina, rosa, old, others } = await office();
+    await rows(A, "UPDATE public.inbox_contacts SET phone = '+5511977665544' WHERE id = $1", [old.contactId]);
+    await expect(channels.numberChanged(A, old.conversationId, 'ana')).resolves.toMatchObject({ conversations: 1 });
+    expect(await rows(A, 'SELECT phone FROM public.inbox_contacts WHERE id = $1', [old.contactId])).toEqual([{ phone: '+5511988776655 / +5511977665544' }]);
+    await receive(A, 'm2', 'João');
+    expect(await customer()).toBeNull();
+    const [byOldNumber, byOther] = [await formerOwnersOf(database, A, number), await formerOwnersOf(database, A, '5511977665544')];
+    expect(byOldNumber).toContain(marina);
+    expect(byOther).toEqual([]);
+    expect((await receive(A, 'r2', 'Rosa', '5511977665544')).conversationId).toBe(others[0]!.conversationId);
+    expect(await findCustomerByChannelPhone(postgresCommercialContextReaders(database), { scope: A, actorId: 'dona', access, contactId: '5511977665544' })).toMatchObject({ id: rosa });
+  });
+
+  it('mensagem de envio incerto da conversa separada não é reenviada', async () => {
+    const { old, messageId } = await office();
+    await rows(A, "UPDATE public.inbox_messages SET delivery_status = 'uncertain' WHERE id = $1", [messageId]);
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    await rows(A, "UPDATE public.inbox_messages SET delivery_status = 'uncertain' WHERE id = $1", [messageId]);
+    const inbox = new InboxService(new DrizzleInboxRepository(database), undefined, new DrizzleOmnichannelRepository(database));
+    await expect(inbox.resendUncertainMessage({ ...A, actorId: 'ana', conversationId: old.conversationId, messageId, idempotencyKey: 'reenvio-0000000000' })).rejects.toMatchObject({ code: 'INBOX_NUMBER_CHANGED' });
+    expect(await rows(A, 'SELECT 1 FROM public.inbox_messages WHERE resend_of_message_id = $1', [messageId])).toEqual([]);
   });
 
   it('se alguma parte falha, nada muda', async () => {

@@ -6,19 +6,27 @@ import { DEFAULT_MAX_BACKUP_AGE_HOURS, DEFAULT_MAX_RESTORE_AGE_DAYS, validateBac
 import { findForbiddenLegacyRuntimeKeys } from "./legacy-runtime-config-policy.mjs";
 import { isNonApiRuntimePath } from "./lib/public-version-policy.mjs";
 
+/** Nomes e caminhos do servidor só existem no ambiente de quem opera: aqui, nenhum valor padrão. */
+const missingOperatorSettings = [];
+const operatorSetting = (name) => {
+  const value = clean(process.env[name]);
+  if (!value) missingOperatorSettings.push(name);
+  return value ?? "";
+};
+
 const config = {
   apiBaseUrl: stripTrailingSlash(process.env.API_BASE_URL ?? "https://api.dz23.com.br"),
   expectedBuild: normalizeSha(process.env.API_EXPECTED_BUILD_SHA ?? process.env.EXPECTED_BUILD_SHA ?? readGitHead()),
-  sshTarget: process.env.OPS_SSH_TARGET ?? "dz23-prod",
+  sshTarget: operatorSetting("OPS_SSH_TARGET"),
   skipSsh: process.env.OPS_SKIP_SSH === "true",
-  apiApp: process.env.OPS_API_APP ?? "ilpq1qfz496ec30yng1eg14g",
-  frontendApp: process.env.OPS_FRONTEND_APP ?? "lplf1bpjzgj7rb5ksyp6c1p3",
+  apiApp: operatorSetting("OPS_API_APP"),
+  frontendApp: operatorSetting("OPS_FRONTEND_APP"),
   statusPageUrl: stripTrailingSlash(process.env.OPS_STATUS_PAGE_URL ?? "https://status.dz23.com.br/status/dz23"),
-  ollamaContainer: process.env.OPS_OLLAMA_CONTAINER ?? "ollama-dz23",
-  evolutionContainer: process.env.OPS_EVOLUTION_CONTAINER ?? "api-g6x5z9h39pwde4y0phywbu9t",
-  uptimeKumaContainer: process.env.OPS_UPTIME_KUMA_CONTAINER ?? "uptime-kuma-hcp9qvjq2lcpcqsjf2ytlcjf",
-  backupDir: process.env.OPS_BACKUP_DIR ?? "/home/ubuntu/dz23-backups",
-  statefulBackupDir: process.env.OPS_STATEFUL_BACKUP_DIR ?? "/home/ubuntu/dz23-stateful-backups",
+  ollamaContainer: operatorSetting("OPS_OLLAMA_CONTAINER"),
+  evolutionContainer: operatorSetting("OPS_EVOLUTION_CONTAINER"),
+  uptimeKumaContainer: operatorSetting("OPS_UPTIME_KUMA_CONTAINER"),
+  backupDir: operatorSetting("OPS_BACKUP_DIR"),
+  statefulBackupDir: operatorSetting("OPS_STATEFUL_BACKUP_DIR"),
   logSince: process.env.OPS_LOG_SINCE ?? "30m",
   drRestoreRehearsalAt: clean(process.env.DR_RESTORE_REHEARSAL_AT),
   drRestoreRehearsalScopes: parseScopes(process.env.DR_RESTORE_REHEARSAL_SCOPES),
@@ -32,6 +40,11 @@ const config = {
   drRestoreMigrationCount: clean(process.env.DR_RESTORE_REHEARSAL_MIGRATION_COUNT),
   expectedMigrationCount: Number(process.env.GO_LIVE_EXPECTED_MIGRATION_COUNT ?? countMigrationFiles()),
 };
+
+if (!config.skipSsh && missingOperatorSettings.length > 0) {
+  console.error(`Faltam no ambiente: ${missingOperatorSettings.join(", ")}. Para conferir só o que é público, use OPS_SKIP_SSH=true.`);
+  process.exit(1);
+}
 
 const startedAt = performance.now();
 const results = [];

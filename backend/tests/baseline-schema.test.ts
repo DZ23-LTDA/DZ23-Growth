@@ -230,6 +230,10 @@ const FORWARD_MIGRATIONS = [
   '20261229000620_seg_eliminacao_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
   '20261229000630_seg_registro_de_apagamentos.sql', // SEG-13: seg13-migracoes-fecho.test.ts
   '20261229000640_seg_processo_guarda_emails.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000650_seg_apagamento_sem_empresa.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000660_seg_origem_do_registro.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000670_seg_confirmacao_da_eliminacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000680_seg_troca_de_numero_desfeita.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

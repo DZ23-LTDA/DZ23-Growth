@@ -44,7 +44,7 @@ export type OfflineConflict =
   /** SEG-13: a venda fugiu do costume; é aviso para quem responde pelas vendas da empresa, e não muda a venda. */
   | { kind: 'fora_do_normal'; reasons: OfflineUnusualReason[] };
 
-export type OfflineUnusualReason = 'muitas_vendas' | 'valor_alto' | 'data_no_futuro' | 'venda_antiga' | 'fora_do_turno' | 'aparelho_nao_liberado' | 'aparelho_parado' | 'sem_assinatura';
+export type OfflineUnusualReason = 'muitas_vendas' | 'soma_do_dia' | 'valor_alto' | 'data_no_futuro' | 'venda_antiga' | 'fora_do_turno' | 'aparelho_nao_liberado' | 'aparelho_parado' | 'sem_assinatura';
 /** Por quantos dias a venda fora do normal fica no sino e na lista própria (na venda e na trilha fica sempre). */
 export const OFFLINE_UNUSUAL_DAYS = 7;
 

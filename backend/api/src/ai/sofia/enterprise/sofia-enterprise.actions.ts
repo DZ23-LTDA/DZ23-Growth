@@ -4,6 +4,7 @@ import { AuditWriteError, auditHook } from '../../../audit-trail/audit-writer.js
 import { auditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
 import { searchCommercialContext } from '../../../commercial-context/commercial-context.js';
 import { listVisibleTitles } from '../../../finance/finance-read-backend.js';
+import { messageOfMemoryId } from '../memory/forget-record-memory.js';
 import { knowledgeArticleText } from '../memory/knowledge-article-text.js';
 import { requiredResources } from '../memory/sofia-memory-marks.js';
 import { collectChannelContext, isPublishedArticle, isStaffRoute } from './sofia-channel-context.js';
@@ -207,6 +208,8 @@ export class SofiaEnterpriseActionsService {
     private readonly commercial?: CommercialContextReaders,
     /** F3-C4: razão do financeiro (títulos). Sem ele, nada do financeiro no contexto. */
     private readonly finance?: FinanceReadBackend<unknown>,
+    /** SEG-13: a mensagem é de quem tinha o número antes de ele mudar de dono? */
+    private readonly fromPreviousOwner?: (scope: { tenantId: string; companyId: string }, messageId: string) => Promise<boolean>,
   ) {}
 
   /**
@@ -246,14 +249,20 @@ export class SofiaEnterpriseActionsService {
    * Artigo da base: o texto de hoje, do banco (excluído não entra; no canal, só publicado). No canal, nada
    * além de artigo: o que a Sofia aprendeu com um contato não vai para outro. Na equipe: conversa interna só
    * volta para a própria pessoa, e toda conversa exige que o leitor veja, agora, as fontes que ela usou.
+   * O que veio de quem tinha o número antes de ele mudar de dono também fica fora.
    * Sem dono, sem marca ou sem como conferir (inclusive o que foi gravado antes das marcas): fora.
    */
-  async currentMemoryItem(route: SofiaChannelRoute, item: SofiaContextItem): Promise<SofiaContextItem | undefined> {
+  async currentMemoryItem(route: SofiaChannelRoute, found: SofiaContextItem): Promise<SofiaContextItem | undefined> {
+    const { documentKey, ...item } = found;
     try {
       if (item.metadata?.origin === 'workspace-knowledge-base') return await this.currentArticle(route, item);
       if (!isStaffRoute(route) || !this.contextAccess) return undefined;
       const { audience, ownerActorId } = item.metadata ?? {};
       if (audience !== 'customer' && !(audience === 'staff' && route.actorId && ownerActorId === route.actorId)) return undefined;
+      if (audience === 'customer' && this.fromPreviousOwner) {
+        const messageId = messageOfMemoryId(documentKey ?? '');
+        if (messageId === null || !route.companyId || await this.fromPreviousOwner({ tenantId: route.tenantId, companyId: route.companyId }, messageId)) return undefined;
+      }
       const resources = requiredResources(item.metadata);
       const access = resources ? await this.contextAccess(route) : null;
       if (!resources || !access) return undefined;

@@ -126,6 +126,7 @@ export class SofiaMemoryEngine {
         score: result.score,
         source: sourceFromInput(effectiveInput, policy.module, result.id),
         metadata: redactAiMemoryMetadata(result.metadata),
+        documentKey: result.documentKey ?? result.id,
       }));
   }
 

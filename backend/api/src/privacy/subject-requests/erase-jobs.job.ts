@@ -3,6 +3,8 @@
  * Sofia ou arquivo que não confirmou) e já venceram a espera, tenta de novo e conclui o pedido do titular quando não falta mais nada.
  * Sobrou falha → a saúde das rotinas degrada; o detalhe técnico fica só no registro do servidor.
  */
+import { sql } from 'drizzle-orm';
+
 import { createQdrantMemoryService } from '../../ai/memory/index.js';
 import { AssetService, DrizzleAssetRepository } from '../../assets/index.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
@@ -56,4 +58,14 @@ export function createPrivacyEraseJob(build: (ctx: FinanceJobContext) => Pick<Pr
   };
 }
 
-export const privacyEraseOperationsJob: FinanceJob = createPrivacyEraseJob((ctx) => defaultPrivacyEraseJobs(ctx));
+const eraseJob = createPrivacyEraseJob((ctx) => defaultPrivacyEraseJobs(ctx));
+export const privacyEraseOperationsJob: FinanceJob = {
+  ...eraseJob,
+  async run(ctx) {
+    // Vencido o prazo para desfazer uma troca de número, o endereço de antes não tem mais uso.
+    const scope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
+    await ctx.database.withTenantScope(scope, (tx) => tx.execute(sql`UPDATE public.inbox_number_changes SET restore = NULL
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND undone_at IS NULL AND restore IS NOT NULL AND undo_until < ${ctx.now}`));
+    return eraseJob.run(ctx);
+  },
+};

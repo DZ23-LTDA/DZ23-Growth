@@ -1,6 +1,6 @@
 #!/bin/bash
 # Leva para fora do servidor o registro dos apagamentos (docs/security/politica-de-retencao.md, "Cópias de segurança").
-# Uso: dz23-registro-apagamentos [--primeira-vez]. O registro tem só identificador, resumo e hora; nenhum dado pessoal.
+# Uso: dz23-registro-apagamentos [--primeira-vez]. O registro tem só identificador, resumo e hora: dado pseudonimizado, lido só pelo root.
 # Se o banco for uma cópia restaurada, a exportação recusa e nada aqui é trocado: siga docs/disaster-recovery-runbook.md.
 set -Eeuo pipefail
 umask 077
@@ -8,20 +8,30 @@ umask 077
 dir=/var/lib/dz23-registro-apagamentos
 log=apagamentos.jsonl
 head=$log.cabeca.json
-uploader=${R2_UPLOADER:-/data/platform/shared/backup-jobs/r2put.py}
-[[ $EUID -eq 0 && -d "$dir" && ! -L "$dir" && $(stat -c '%u:%a' "$dir") == 0:700 ]]
+uploader=${R2_UPLOADER:-}
+# Como achar o contêiner da API, no formato de `docker ps --filter`.
+api_filter=${DZ23_API_CONTAINER_FILTER:-}
+
+# O serviço só guarda no registro do sistema o que sai aqui: toda parada diz qual conferência falhou.
+fail() { trap - ERR; echo "FALHA: $1" >&2; exit 1; }
+trap 'fail "o comando da linha $LINENO não terminou. Nada mais foi feito nesta rodada."' ERR
+[[ $EUID -eq 0 ]] || fail "rode como root."
+[[ -d "$dir" && ! -L "$dir" ]] || fail "a pasta $dir não existe ou é um atalho."
+[[ $(stat -c '%u:%a' "$dir") == 0:700 ]] || fail "a pasta $dir tem de ser do root, com permissão 0700."
+
+[[ -n "$uploader" && -f "$uploader" ]] || fail "falta dizer, em R2_UPLOADER, o programa que envia a cópia para fora."
+[[ -n "$api_filter" ]] || fail "falta dizer, em DZ23_API_CONTAINER_FILTER, como achar o contêiner da API."
 
 exec 9>/run/lock/dz23-registro-apagamentos.lock
 flock -n 9 || exit 0
 
 # Pasta vazia é servidor novo ou disco perdido: começar do zero esconderia o que já foi apagado.
 if [[ ! -f "$dir/$log" && "${1:-}" != --primeira-vez ]]; then
-  echo 'FALHA: falta o registro anterior. Traga a cópia dele, ou rode uma vez com --primeira-vez se ele nunca existiu.' >&2
-  exit 1
+  fail "falta o registro anterior. Traga a cópia dele, ou rode uma vez com --primeira-vez se ele nunca existiu."
 fi
 
-mapfile -t containers < <(docker ps --filter 'label=coolify.resourceName=dz23-api-production' --format '{{.ID}}')
-(( ${#containers[@]} == 1 ))
+mapfile -t containers < <(docker ps --filter "$api_filter" --format '{{.ID}}')
+(( ${#containers[@]} == 1 )) || fail "esperava 1 contêiner da API no ar e achei ${#containers[@]}."
 api=${containers[0]}
 work=$(docker exec "$api" mktemp -d /tmp/registro-apagamentos.XXXXXX)
 trap 'docker exec "$api" rm -rf -- "$work" >/dev/null 2>&1 || true' EXIT

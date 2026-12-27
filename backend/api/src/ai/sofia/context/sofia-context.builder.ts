@@ -27,6 +27,7 @@ export class SofiaContextBuilder {
         score: result.score,
         source: result.source,
         metadata: result.metadata,
+        ...(result.documentKey ? { documentKey: result.documentKey } : {}),
       }));
   }
 }

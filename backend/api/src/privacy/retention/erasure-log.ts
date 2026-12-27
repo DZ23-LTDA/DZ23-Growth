@@ -3,7 +3,8 @@ import { open, readFile, rename, truncate, writeFile } from 'node:fs/promises';
 
 /*
  * SEG-13: o registro dos apagamentos fora do banco (docs/security/politica-de-retencao.md, "Cópias de segurança"). Um arquivo com uma linha por
- * apagamento, sem dado pessoal: o que foi, a empresa, o identificador, um resumo irreversível e a hora. Cada linha leva o resumo da anterior, e a
+ * apagamento: o que foi, a empresa, o identificador, um resumo irreversível e a hora. Nenhum nome, telefone, e-mail ou texto, mas identificador é dado
+ * pseudonimizado: quem acessa e por quanto tempo está na política. Cada linha leva o resumo da anterior, e a
  * cabeça (arquivo ao lado) diz quantas linhas há e o resumo da última: linha tirada, trocada ou cortada aparece na leitura.
  *
  * O encadeamento mostra perda e estrago, não protege de quem pode reescrever os dois arquivos: por isso eles ficam fora do servidor do banco.
@@ -12,11 +13,12 @@ export const ERASURE_KINDS = ['registro', 'documento', 'arquivo', 'arquivo_nome'
 export type ErasureKind = (typeof ERASURE_KINDS)[number];
 
 export interface Erasure { kind: ErasureKind; tenantId: string; companyId: string; subjectId: string; digest: string; erasedAt: string }
-export interface ErasureLogHead { count: number; hash: string; exportedAt: string }
+/** `origin`: de que sistema é o registro (dz23_private.privacy_erasure_origin). */
+export interface ErasureLogHead { count: number; hash: string; exportedAt: string; origin?: string }
 export interface ErasureLog { entries: Erasure[]; head: ErasureLogHead | null; /** Bytes até a última linha inteira. */ size: number; lastHash: string }
 
 export class ErasureLogError extends Error {
-  constructor(readonly code: 'ERASURE_LOG_BROKEN' | 'ERASURE_LOG_MISSING' | 'ERASURE_DATABASE_BEHIND', message: string) {
+  constructor(readonly code: 'ERASURE_LOG_BROKEN' | 'ERASURE_LOG_MISSING' | 'ERASURE_DATABASE_BEHIND' | 'ERASURE_LOG_OTHER_SYSTEM', message: string) {
     super(message);
     this.name = 'ErasureLogError';
   }
@@ -43,6 +45,9 @@ async function textOf(path: string): Promise<string | null> {
   }
 }
 
+/** A hora exatamente como este arquivo a grava: qualquer outra coisa não diz até quando o registro vai. */
+const isInstant = (value: unknown): boolean => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
+
 const broken = (detail: string): ErasureLogError => new ErasureLogError('ERASURE_LOG_BROKEN', `O registro de apagamentos está incompleto ou foi alterado (${detail}). Use a cópia dele que fica fora do servidor.`);
 
 /** Lê e confere tudo. Sem os dois arquivos: registro ainda vazio. Só um deles: falta o outro. */
@@ -52,11 +57,11 @@ export async function readErasureLog(path: string): Promise<ErasureLog> {
   if (text === null || headText === null) throw broken(text === null ? 'falta o arquivo' : 'falta a cabeça');
   let head: ErasureLogHead;
   try {
-    head = JSON.parse(headText) as ErasureLogHead;
+    head = (JSON.parse(headText) ?? {}) as ErasureLogHead;
   } catch {
     throw broken('a cabeça não dá para ler');
   }
-  if (!Number.isSafeInteger(head.count) || Number.isNaN(Date.parse(head.exportedAt))) throw broken('a cabeça não dá para ler');
+  if (!Number.isSafeInteger(head.count) || head.count < 0 || !isInstant(head.exportedAt) || (head.origin !== undefined && !/^[0-9a-f]{64}$/u.test(String(head.origin)))) throw broken('a cabeça não dá para ler');
 
   const entries: Erasure[] = [];
   let [lastHash, size] = [FIRST_HASH, 0];
@@ -84,7 +89,7 @@ export async function readErasureLog(path: string): Promise<ErasureLog> {
 }
 
 /** Acrescenta o que falta e grava a cabeça, nesta ordem: uma queda no meio deixa linhas a mais, nunca a menos. */
-export async function appendErasureLog(path: string, log: ErasureLog, added: readonly Erasure[], now: Date): Promise<ErasureLogHead> {
+export async function appendErasureLog(path: string, log: ErasureLog, added: readonly Erasure[], now: Date, origin?: string): Promise<ErasureLogHead> {
   let hash = log.lastHash;
   const lines = added.map((entry) => {
     const next = lineOf(entry, hash);
@@ -99,7 +104,7 @@ export async function appendErasureLog(path: string, log: ErasureLog, added: rea
   } finally {
     await file.close();
   }
-  const head: ErasureLogHead = { count: log.entries.length + added.length, hash, exportedAt: now.toISOString() };
+  const head: ErasureLogHead = { count: log.entries.length + added.length, hash, exportedAt: now.toISOString(), ...(origin ? { origin } : {}) };
   const partial = `${erasureHeadPath(path)}.parcial`;
   await writeFile(partial, `${JSON.stringify(head)}\n`, { encoding: 'utf8', mode: 0o600 });
   await rename(partial, erasureHeadPath(path));

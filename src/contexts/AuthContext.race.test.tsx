@@ -180,6 +180,17 @@ describe("AuthProvider bootstrap race", () => {
     await waitFor(() => expect(screen.getByTestId("server")).toHaveTextContent(server));
   });
 
+  it("servidor fora na abertura e a pessoa entra de novo: o aviso sai", async () => {
+    useAuthStore.setState({ sessionId: "old-session" });
+    refreshMock.mockRejectedValue(new ApiError({ code: "server", message: "x", httpStatus: 503 }));
+    meMock.mockResolvedValue({ user: newLogin.user });
+    renderProvider();
+    await waitFor(() => expect(screen.getByTestId("server")).toHaveTextContent("fora"));
+    fireEvent.click(screen.getByRole("button", { name: "login-new" }));
+    await waitFor(() => expect(screen.getByTestId("token")).toHaveTextContent("new-access-token"));
+    expect(screen.getByTestId("server")).toHaveTextContent("ok");
+  });
+
   it("does not let a late bootstrap success overwrite a manual login", async () => {
     let resolveRefresh!: (value: typeof oldTokens) => void;
     refreshMock.mockImplementation(({ sessionId }: { sessionId: string }) => {

@@ -39,7 +39,7 @@ runbooks into one operator path. All evidence must be collected without secrets.
 
 | Component | Recovery source | Non-destructive evidence | Recovery note |
 | --- | --- | --- | --- |
-| PostgreSQL DZ23 | `/home/ubuntu/dz23-backups/<timestamp>/dz23-postgres.dump.gz` | `SHA256SUMS`, `gzip -t`, isolated restore, table/migration counts | Restore to isolated Postgres first; production restore requires incident approval. |
+| PostgreSQL DZ23 | `<pasta-das-copias>/<timestamp>/dz23-postgres.dump.gz` | `SHA256SUMS`, `gzip -t`, isolated restore, table/migration counts | Restore to isolated Postgres first; production restore requires incident approval. |
 | Redis | Coolify/container volume or rebuild from transient state | container status, volume/path inventory | Treat as cache/queue unless operations documents durable job requirements. |
 | MinIO | MinIO/S3 volume or object backup | container status, volume/path, isolated copy or bucket/object counts without contents | Never print access key, secret key, bucket policy or object payload. |
 | Qdrant | Qdrant volume backup or rebuild from source data | container status, volume/path, isolated copy or rebuild plan/RTO | If rebuild-only, record expected rebuild duration and source of truth. |
@@ -51,8 +51,8 @@ runbooks into one operator path. All evidence must be collected without secrets.
 Use read-only backup checks before every release claim:
 
 ```bash
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
 ```
 
 Expected result:
@@ -72,46 +72,56 @@ Minimum pass criteria:
 
 - DZ23 dump restores with exit code `0`;
 - restored DZ23 migration count matches the backup line being claimed;
-- erasures are reapplied with exit code `0` (next section);
+- os apagamentos foram refeitos com código de saída `0` (seção seguinte);
 - temporary restore containers are removed after validation.
 
 Do not treat an old successful restore as current for a later schema-changing
 release. A new migration requires a fresh backup or a documented launch risk.
 
-## Reapply Erasures Before Opening
+## Refazer os apagamentos antes de abrir
 
-A backup brings back what was erased after it was taken. No restored database
-may serve users until the erasure log has been reapplied and verified.
+Uma cópia de segurança traz de volta o que foi apagado depois dela. Nenhum banco
+restaurado atende ninguém antes de os apagamentos serem refeitos e conferidos.
 
-1. Keep the system closed: no public traffic, no workers. Write down the time
-   the old system stopped accepting writes (ISO 8601 with offset).
-2. Stop `dz23-registro-apagamentos.timer`. Fetch the most recent off-server
-   copy of `apagamentos.jsonl` and `apagamentos.jsonl.cabeca.json` (prefix
-   `registro-de-apagamentos/<date>/`) into one directory. Never start a new
-   log over a restored database.
-3. Restore the database, apply migrations, and prefer rebuilding the vector
-   index from source data over restoring it.
-4. With the API environment (database, storage, Sofia memory) and
-   `DATABASE_MIGRATION_URL`, run in the API image:
+1. Deixe o sistema fechado: sem acesso do público e sem rotinas. Anote a hora em
+   que o sistema antigo parou de gravar (ISO 8601, com o fuso).
+2. Pare o `dz23-registro-apagamentos.timer`. Traga a cópia mais nova, guardada
+   fora do servidor, de `apagamentos.jsonl` e `apagamentos.jsonl.cabeca.json`
+   (pasta `registro-de-apagamentos/<dia>/`), as duas para o mesmo lugar. Nunca
+   comece um registro novo sobre um banco restaurado.
+3. Restaure o banco e aplique as migrações. Prefira reconstruir o índice da Sofia
+   a partir dos dados em vez de restaurar o antigo.
+4. Com o ambiente da API (banco, armazenamento, memória da Sofia) e a
+   `DATABASE_MIGRATION_URL`, rode na imagem da API:
 
 ```bash
-npm run privacy:erasures -- conferir --arquivo <path>/apagamentos.jsonl
-npm run privacy:erasures -- reaplicar --arquivo <path>/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
+npm run privacy:erasures -- conferir --arquivo <pasta>/apagamentos.jsonl
+npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
 ```
 
-5. Open the system only on exit code `0`. Exit code `2` lists what is still
-   stored and why; `1` means the log is missing, broken or the run failed.
-   Resolve and repeat: the command is safe to run again.
-6. When the log ends before the stop time, the command refuses. Check the
-   erasure requests of that interval by other means, redo them, and repeat with
-   `--janela-conferida "<operator name>"`.
-7. Run `privacy:erasures -- exportar` once by hand, then start the timer again.
+5. Abra o sistema só com o código de saída `0`. O código `2` diz o que ainda está
+   guardado e por quê, ou por que o registro não serve; o `1`, que o registro
+   falta, está estragado ou a execução falhou. Resolva e repita: o comando pode
+   ser rodado de novo.
+6. O registro diz de que sistema é. Registro vazio, de outro sistema ou com menos
+   apagamentos do que o próprio banco conhece é recusado antes de gravar qualquer
+   coisa: procure o arquivo certo.
+7. Se o registro acaba antes da hora da parada, o comando recusa. Confira por
+   outro meio os pedidos desse intervalo, refaça cada um e repita com
+   `--janela-conferida "<nome de quem conferiu>"`.
+8. Rode `privacy:erasures -- exportar` uma vez à mão e só então ligue o timer.
 
-Installation: `ops/backup/dz23-registro-apagamentos` goes to
-`/usr/local/sbin/`, the units to `/etc/systemd/system/`, and the first run is
-`systemctl start` after one manual `dz23-registro-apagamentos --primeira-vez`.
-A failed run stays visible in `systemctl --failed`; the log must not be older
-than the accepted window.
+O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
+Só o root no servidor (pasta 0700, arquivos 0600) e quem cuida das cópias podem
+lê-lo, só para refazer apagamentos, enquanto existir uma cópia que possa trazer o
+dado de volta.
+
+Instalação: `ops/backup/dz23-registro-apagamentos` vai para `/usr/local/sbin/`, as
+unidades de `ops/systemd/` para `/etc/systemd/system/`. No arquivo de ambiente da
+unidade, defina `R2_UPLOADER` (o programa que envia a cópia para fora) e
+`DZ23_API_CONTAINER_FILTER` (como achar o contêiner da API, no formato de
+`docker ps --filter`). Rode uma vez à mão com `--primeira-vez` e depois ligue o
+timer. Uma rodada que falhou aparece em `systemctl --failed`.
 
 ## Volume and Object Restore Evidence
 

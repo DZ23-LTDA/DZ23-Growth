@@ -74,6 +74,8 @@ export type NumberChangeResult = {
   conversations: number; unsentMessages: number;
   /** Quantos cadastros ainda têm o número; quais, só para quem vê todos os cadastros. */
   partiesWithNumber: number; parties?: Array<{ id: string; name: string }>;
+  /** Até quando dá para desfazer. */
+  undoUntil?: string;
 };
 export type InboxQuality = {
   volume: number; resolved: number; firstResponseAverageMinutes?: number; resolutionAverageMinutes?: number;
@@ -396,6 +398,10 @@ export const InboxApiClient = {
   /** A equipe disse que o número mudou de dono: o histórico fica separado e a próxima mensagem abre uma conversa nova. */
   async numberChanged(conversationId: string) {
     return (await api.post<Envelope<NumberChangeResult>>(`/api/inbox/conversations/${encodeURIComponent(conversationId)}/number-changed${companyQuery()}`, {}, options)).data;
+  },
+  /** Desfaz a troca em até 30 dias; o servidor diz por que não quando não dá. */
+  async undoNumberChange(conversationId: string) {
+    return (await api.post<Envelope<{ conversations: number }>>(`/api/inbox/conversations/${encodeURIComponent(conversationId)}/number-changed/undo${companyQuery()}`, {}, options)).data;
   },
   async sendWhatsAppText(input: {
     to: string;

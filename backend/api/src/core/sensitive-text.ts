@@ -47,10 +47,10 @@ const PIX_RANDOM_KEY = /((?:chave(?:\s+pix)?|pix(?:\s*key)?)\W{0,5})[0-9a-f]{8}-
 const BANK_ACCOUNT = /\b((?:conta(?:\s+corrente)?|ag[eê]ncia|account(?:\s*number)?|branch)\W{1,4})\d[\d.]*(?:-[\dxX])?/giu;
 const FORMATTED_DOCUMENT = /(?<![\d.])(?:\d{3}\.\d{3}\.\d{3}-\d{2}|[A-Z0-9]{2}\.[A-Z0-9]{3}\.[A-Z0-9]{3}\/[A-Z0-9]{4}-\d{2})(?!\d)/gu;
 const PHONE = /(?<![\w.,-])(?:\+\d{2}\s?\(?\d{2}\)?\s?9?\d{4}[-\s]?\d{4}|\(\d{2}\)\s?9?\d{4}[-\s]?\d{4}|\d{2}\s9\d{4}[-\s]\d{4})(?!\d)/gu;
-/** Celular brasileiro com o 55, como o WhatsApp identifica a pessoa. Hora em milissegundos não começa por 55. */
-const WHATSAPP_NUMBER = /(?<![\w.,-])55[1-9]\d9\d{8}(?![\w-]|[.,]\d)/gu;
+/** Telefone brasileiro com o 55 (celular, com ou sem o nono dígito, e fixo), como o WhatsApp identifica a pessoa. Hora em milissegundos não começa por 55. */
+const WHATSAPP_NUMBER = /(?<![\w.,-])55[1-9]\d(?:9\d{8}|[2-9]\d{7})(?![\w-]|[.,]\d)/gu;
 /** Sem pontuação, onze algarismos podem ser um pedido: só é telefone depois do nome do campo ou da palavra. */
-const NAMED_PHONE = /(?<=(?:telefone|celular|fone|phone|whats\s?app|wa_?id)(?:(?:\s+d[aeo]s?\s+\p{L}+)?\W{1,4}))(?:\+?55)?0?[1-9]\d(?:9\d{8}|[2-5]\d{7})(?!\d)/giu;
+const NAMED_PHONE = /(?<=(?:telefone|celular|fone|phone|whats\s?app|wa_?id|(?<!\p{L})tel)(?:(?:\s+d[aeo]s?\s+\p{L}+)?\W{1,4}))(?:\+?55)?0?[1-9]\d(?:9\d{8}|[2-9]\d{7})(?!\d)/giu;
 const DIGIT_RUN = /(?<![\w.,-])\d(?:[ -]?\d){10,18}(?![\w-]|[.,]\d)/gu;
 
 /** `keep` devolve true para o valor que pode ficar (ex.: o telefone que a própria pessoa escreveu). */

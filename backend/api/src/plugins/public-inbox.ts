@@ -243,9 +243,9 @@ export async function registerPublicInboxRoutes(
     await requireValidLicense(app.billing.licenses, scope);
     return scope;
   };
-  const readable = async (request: FastifyRequest) => {
+  const readable = async (request: FastifyRequest, target: AccessTarget = inboxTarget('view')) => {
     const scope = resolve(request, 'workspace:data:read');
-    await requireAccess(request, inboxTarget('view'));
+    await requireAccess(request, target);
     return scope;
   };
   // Listas respeitam `view`: perfil com "só as suas" em conversas vê só as atribuídas a ele (e a
@@ -665,17 +665,35 @@ export async function registerPublicInboxRoutes(
   });
   // SEG-13: o número mudou de dono. O histórico fica com a empresa, separado de quem usa o número hoje. Vale para todas as conversas
   // dele, por isso quem só vê "as suas" não faz.
+  const requireAllConversations = async (request: FastifyRequest) => {
+    if (!await canViewAllOf(request, 'inbox')) {
+      throw new InboxError('INBOX_ALL_CONVERSATIONS_REQUIRED', 'Peça a quem vê todas as conversas da empresa: esta ação vale para todas as conversas deste número.', 403);
+    }
+  };
   app.post('/api/inbox/conversations/:id/number-changed', mutation, async (request) => {
     const actor = requireAuthentication(request);
     const scope = await writable(request, inboxTarget('edit'));
     const { id } = params.parse(request.params);
     await conversationFor(request, scope, id, 'edit');
-    if (!await canViewAllOf(request, 'inbox')) {
-      throw new InboxError('INBOX_ALL_CONVERSATIONS_REQUIRED', 'Peça a quem vê todas as conversas da empresa: esta ação vale para todas as conversas deste número.', 403);
-    }
+    await requireAllConversations(request);
     const { partiesWithNumber, ...change } = await app.omnichannel.numberChanged(scope, id, actor.id);
     const named = await canViewAllOf(request, 'customers') && await canViewAllOf(request, 'suppliers');
     return successResponse({ ...change, partiesWithNumber: partiesWithNumber.length, ...(named ? { parties: partiesWithNumber } : {}) }, request.id);
+  });
+  // Desfazer vale para as mesmas conversas, em até 30 dias; fica na trilha da conversa.
+  app.post('/api/inbox/conversations/:id/number-changed/undo', mutation, async (request) => {
+    const actor = requireAuthentication(request);
+    const scope = await writable(request, inboxTarget('edit'));
+    const { id } = params.parse(request.params);
+    await conversationFor(request, scope, id, 'edit');
+    await requireAllConversations(request);
+    return successResponse(await app.omnichannel.undoNumberChange(scope, id, actor.id), request.id);
+  });
+  // As trocas que ainda podem ser desfeitas, para o sino de quem aprova.
+  app.get('/api/inbox/number-changes', async (request) => {
+    const scope = await readable(request, inboxTarget('approve'));
+    await requireAllConversations(request);
+    return successResponse(await app.omnichannel.listNumberChanges(scope), request.id);
   });
   // F0-D8c (DEC-52): reenvio EXPLÍCITO de uma mensagem com envio incerto. Cria uma NOVA mensagem
   // (nova linha na fila, novo Idempotency-Key obrigatório), audita `message.resent` com o id da
@@ -924,6 +942,7 @@ function registerPolicies(app: FastifyInstance) {
     '/api/inbox/audit',
     '/api/inbox/conversations',
     '/api/inbox/quality',
+    '/api/inbox/number-changes',
   ];
   const write: Array<[string, string]> = [
     ['POST', '/api/inbox/channels/:channel/ingest'],
@@ -948,6 +967,8 @@ function registerPolicies(app: FastifyInstance) {
     ['DELETE', '/api/inbox/macros/:id'],
     ['POST', '/api/inbox/conversations'],
     ['PATCH', '/api/inbox/conversations/:id'],
+    ['POST', '/api/inbox/conversations/:id/number-changed'],
+    ['POST', '/api/inbox/conversations/:id/number-changed/undo'],
     ['POST', '/api/inbox/conversations/:id/messages'],
     ['POST', '/api/inbox/conversations/:id/messages/:messageId/resend'],
     ['POST', '/api/inbox/conversations/:id/intelligence'],

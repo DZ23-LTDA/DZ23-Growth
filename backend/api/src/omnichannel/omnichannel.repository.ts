@@ -129,11 +129,31 @@ export interface NumberChange {
   unsentMessages: number;
   /** Cadastros do dono anterior que ainda têm o número. */
   partiesWithNumber: Array<{ id: string; name: string }>;
+  /** Até quando dá para desfazer. */
+  undoUntil: string;
+}
+/** A troca desfeita: quantas conversas voltaram para o número. */
+export interface NumberChangeUndone { conversations: number }
+export interface NumberChangeSummary {
+  id: string;
+  /** A conversa em que a equipe registrou a troca. */
+  conversationId: string;
+  changedBy: string;
+  changedAt: string;
+  /** Desde quando havia conversa com o dono anterior; vai até `changedAt`. */
+  periodFrom: string;
+  undoUntil: string;
+  conversations: number;
+  /** false: parte do histórico já foi apagada. */
+  canUndo: boolean;
 }
 
 export interface OmnichannelRepository extends OutboundMessageEnqueuer {
   /** Separa do número tudo o que era do dono anterior; a próxima mensagem abre uma conversa nova. */
   numberChanged(input: { scope: InboxScope; conversationId: string; actorId: string; now: Date }): Promise<NumberChange>;
+  /** Desfaz a troca em até 30 dias. */
+  undoNumberChange(input: { scope: InboxScope; conversationId: string; actorId: string; now: Date }): Promise<NumberChangeUndone>;
+  listNumberChanges(input: { scope: InboxScope; now: Date }): Promise<{ recent: number; items: NumberChangeSummary[] }>;
   ingest(input: {
     scope: InboxScope;
     channel: ChannelKind;

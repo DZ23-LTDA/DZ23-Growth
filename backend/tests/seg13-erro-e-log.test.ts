@@ -54,13 +54,14 @@ describe('SEG-13: log', () => {
     const phones = [
       'contactWaId 5511987654321', 'telefone 11987654321', 'Telefone: 1133334444', 'phone=5521987654321', '"customerPhone":"21987654321"', 'WhatsApp do cliente: 011987654321',
       'waId=5511987654321', 'celular (11987654321)', 'mensagem para 5511987654321 recusada', 'fone 2133334444',
+      'tel 11987654321', 'Tel.: 1133334444', 'para 551133334444 recusada', '551187654321@s.whatsapp.net',
     ];
     const { stream, text } = capture();
     const logger = pino(createLoggerOptions(env), stream);
     for (const line of phones) logger.warn({ erro: new Error(line), motivo: line, contactWaId: '5511987654321' }, line);
-    expect(text()).not.toMatch(/987654321|33334444/u);
+    expect(text()).not.toMatch(/987654321|87654321|33334444/u);
 
-    const kept = ['pedido 11987654321', 'durou 1790000000000 ms', 'phone_number_id 109876543210987', 'nota 35261211222333000181550010000000011000000015', 'lote 5511987654321987'];
+    const kept = ['pedido 11987654321', 'hotel 11987654321', 'pedido 1133334444', 'durou 1790000000000 ms', 'phone_number_id 109876543210987', 'nota 35261211222333000181550010000000011000000015', 'lote 5511987654321987'];
     const second = capture();
     for (const line of kept) pino(createLoggerOptions(env), second.stream).warn(line);
     for (const line of kept) expect(second.text()).toContain(line);

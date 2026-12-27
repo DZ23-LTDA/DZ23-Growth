@@ -9,6 +9,7 @@ import type {
   OfflineSaleRow,
   OfflineSyncBackend,
   OfflineSyncRepository,
+  OfflineUnusualReason,
   PosDeviceRow,
 } from '../../api/src/pos/offline-sync/index.js';
 import type { SaleV2ActorContext, SaleV2ShiftRow } from '../../api/src/pos/sales-v2/index.js';
@@ -38,6 +39,8 @@ export function fakeOfflineSync(options: {
   const soldAt = new Map<string, string>();
   const events: Array<{ registerId: string; saleId: string; payload: Record<string, unknown> }> = [];
   const stocked: string[] = [];
+  /** O costume da empresa nas vendas de antes de hoje. */
+  const usual = { recentSales: 0, averageCents: 0 };
   const window = { openedAt: OPENED_AT, closedAt: options.closedAt ?? null };
 
   const repository: OfflineSyncRepository<unknown> = {
@@ -116,10 +119,11 @@ export function fakeOfflineSync(options: {
     countReceivedSince: async (_tx, _scope, deviceId, since) => [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since).length,
     habits: async (_tx, _scope, deviceId, since) => {
       const own = [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since);
-      const total = [...env.sales.values()].reduce((sum, sale) => sum + sale.totalCents, 0);
+      const warned = (reason: OfflineUnusualReason) => own.some((row) => row.conflicts.some((item) => item.kind === 'fora_do_normal' && item.reasons.includes(reason)));
+      const cents = own.reduce((sum, row) => sum + (row.payload.payments as Array<{ amountCents: number }>).reduce((paid, payment) => paid + payment.amountCents, 0) - (row.payload.changeCents as number), 0);
       return {
-        receivedToday: own.length, warnedToday: own.some((row) => row.conflicts.some((item) => item.kind === 'fora_do_normal' && item.reasons.includes('muitas_vendas'))),
-        recentSales: env.sales.size, averageCents: env.sales.size > 0 ? Math.trunc(total / env.sales.size) : 0,
+        receivedToday: own.length, warnedToday: warned('muitas_vendas'), receivedTodayCents: cents, warnedTotalToday: warned('soma_do_dia'),
+        ...usual,
       };
     },
     setSoldAt: async (_tx, _scope, saleId, at) => { soldAt.set(saleId, at); log.push('setSoldAt'); },
@@ -166,5 +170,5 @@ export function fakeOfflineSync(options: {
     items: [{ productId: PRODUTO, qtyMilli: 1500, unitPriceCents: 3333, discountCents: 0, name: 'Caneta SINTETICO' }], discountCents: 0,
     payments: [{ method: 'dinheiro', amountCents: 6000 }], changeCents: 1000, offline: { soldAt: '2026-12-14T12:30:00.000Z' }, ...extra,
   });
-  return { ...env, settings, devices, offline, soldAt, events, stocked, window, saleOptions, backend, service, ctx, deviceId, register, sale, audits, otherTerminalId };
+  return { ...env, settings, devices, offline, soldAt, events, stocked, window, saleOptions, usual, backend, service, ctx, deviceId, register, sale, audits, otherTerminalId };
 }

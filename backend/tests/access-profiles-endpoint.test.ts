@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { registerAccessProfileRoutes } from '../api/src/plugins/access-profiles.js';
+import { samePermissions } from '../api/src/routes/access-profiles/access-profiles.handlers.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { InMemoryAccessStore } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
@@ -217,6 +218,17 @@ describe('F1-C4: atribuir perfil a membro', () => {
     const effective = await new AccessService(repository).effectiveFor(tenant, company, actors.operador!.id, { activeTenantRole: null, companyRole: 'operator' });
     expect(effective).toMatchObject({ profileId: id, profileName: 'Caixa da loja', isOwner: false, grants: caixa.grants, scopes: caixa.scopes });
     expect(audit.at(-1)).toMatchObject({ action: 'access.member.assign', resource: 'company_memberships', recordId: actors.operador!.id });
+  });
+
+  it('a comparação das permissões olha todas as listas, também uma que ainda não existe', () => {
+    const base = { grants: [{ resource: 'pos', actions: ['view', 'create'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: ['c1', 'c2'] } };
+    const same = (change: object) => samePermissions(base as never, { ...base, ...change } as never);
+    expect(same({ scopes: { costCenterIds: ['c2', 'c1'], bankAccountIds: 'all' } })).toBe(true);
+    expect(same({ grants: [{ ownOnly: false, actions: ['create', 'view'], resource: 'pos' }] })).toBe(true);
+    expect(same({ scopes: { ...base.scopes, bankAccountIds: ['b1'] } })).toBe(false);
+    expect(same({ scopes: { ...base.scopes, warehouseIds: ['d1'] } })).toBe(false);
+    expect(same({ scopes: { ...base.scopes, warehouseIds: undefined } })).toBe(true);
+    expect(same({ grants: [{ ...base.grants[0], ownUnitOnly: true }] })).toBe(false);
   });
 
   it('só quem teve a permissão mudada perde a sessão: nome novo, mesma lista em outra ordem, repetir o perfil e excluir sem ninguém não tiram ninguém', async () => {

@@ -3,6 +3,8 @@ import { auditedRecordWritesFor } from '../audit-trail/workspace-record-audit.js
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
+import { AccountChangeRejected } from '../auth/account-changes/account-change.service.js';
+import { accountChangesFor } from '../auth/account-changes/account-change.runtime.js';
 import { successResponse } from '../core/responses.js';
 import { deliverDeveloperWebhook } from '../developer/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
@@ -11,7 +13,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
-import type { DeveloperApiKeyRecord } from '../developer/index.js';
+import type { DeveloperApiKeyRecord, DeveloperApiKeyService } from '../developer/index.js';
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/index.js';
 
@@ -122,6 +124,17 @@ class DeveloperRouteError extends Error {
   }
 }
 
+/** Toda mudança de chave de API espera a sua vez na fila da pessoa e confere, lá dentro, a sessão e a permissão. */
+async function changeApiKeys<T>(request: FastifyRequest, scope: { tenantId: string; companyId: string }, work: (apiKeys: DeveloperApiKeyService) => Promise<T>): Promise<T> {
+  const { id: actorId } = requireAuthentication(request);
+  try {
+    return await accountChangesFor(request.server).changeApiKeys({ ...scope, actorId, sessionId: request.authContext?.sessionId }, work);
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw error;
+    throw new DeveloperRouteError('AUTH_SESSION_NOT_FOUND', 'Sua sessão terminou. Entre de novo para continuar.', 401);
+  }
+}
+
 export async function registerPublicDeveloperRoutes(
   app: FastifyInstance,
   config: ConfigService,
@@ -181,7 +194,7 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const body = createApiKeySchema.parse(request.body);
-    const created = await app.developerApiKeys.create({
+    const created = await changeApiKeys(request, scope, (apiKeys) => apiKeys.create({
       ...scope,
       actorId: actor.id,
       requestId: request.id,
@@ -191,7 +204,7 @@ export async function registerPublicDeveloperRoutes(
       permissions: [...body.permissions],
       ipAllowlist: body.ipAllowlist,
       ...(body.expiresAt ? { expiresAt: new Date(normalizeDateString(body.expiresAt)) } : {}),
-    });
+    }));
     return successResponse({
       apiKey: serializeApiKey(created.record),
       oneTimeToken: created.oneTimeToken,
@@ -203,7 +216,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const body = updateApiKeySchema.parse(request.body);
-    const updated = await app.developerApiKeys.update({
+    const updated = await changeApiKeys(request, scope, (apiKeys) => apiKeys.update({
       ...scope,
       id,
       actorId: actor.id,
@@ -215,7 +228,7 @@ export async function registerPublicDeveloperRoutes(
         ...(body.ipAllowlist !== undefined ? { ipAllowlist: body.ipAllowlist } : {}),
         ...(body.expiresAt ? { expiresAt: new Date(normalizeDateString(body.expiresAt)) } : {}),
       },
-    });
+    }));
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse(serializeApiKey(updated), request.id);
@@ -226,7 +239,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const { active } = toggleSchema.parse(request.body ?? {});
-    const updated = await app.developerApiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id, active });
+    const updated = await changeApiKeys(request, scope, (apiKeys) => apiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id, active }));
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse(serializeApiKey(updated), request.id);
@@ -236,7 +249,7 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    const updated = await app.developerApiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id });
+    const updated = await changeApiKeys(request, scope, (apiKeys) => apiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id }));
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse({
@@ -249,7 +262,7 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    const deleted = await app.developerApiKeys.revoke({ ...scope, id, actorId: actor.id, requestId: request.id });
+    const deleted = await changeApiKeys(request, scope, (apiKeys) => apiKeys.revoke({ ...scope, id, actorId: actor.id, requestId: request.id }));
 
     return successResponse({ deleted, id }, request.id);
   });

@@ -15,7 +15,8 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const authenticated = isAuthenticated || hasPersistedSession;
   if (loading && !authenticated) return null;
-  if (!authenticated && serverUnavailable && savedSession) {
+  // Só quem ainda não entrou: a sessão renovada sem os dados da pessoa abriria um painel vazio.
+  if (!isAuthenticated && serverUnavailable && savedSession) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4">
         <StateShell

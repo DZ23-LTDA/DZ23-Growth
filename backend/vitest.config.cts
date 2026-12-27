@@ -22,6 +22,10 @@ const GLOBAL_FISCAL_REFERENCE_SUITES = [
   'tests/f4-subtipos-de-ramo.integration.test.ts',
   // Exporta e refaz o registro de apagamentos, que é um só para o banco inteiro (dz23_private.privacy_erasures).
   'tests/seg13-apagamentos-reaplicados.integration.test.ts',
+  // Ligam a confirmação da eliminação definitiva ou aplicam as voltas do fecho: valem para o banco inteiro.
+  'tests/seg13-excluido-nao-relido.integration.test.ts',
+  'tests/seg13-voltas-do-fecho.integration.test.ts',
+  'tests/f3-guarda.integration.test.ts',
 ];
 
 /**

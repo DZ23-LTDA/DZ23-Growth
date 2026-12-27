@@ -15,11 +15,11 @@ to change environment variables, run migrations, or bypass an active deployment.
 ## Read-only status checks
 
 ```powershell
-ssh dz23-prod "sudo -n docker ps -a --filter name=<app-da-api> --filter name=<app-do-site> --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
+ssh <servidor> "sudo -n docker ps -a --filter name=<app-da-api> --filter name=<app-do-site> --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
 
-ssh dz23-prod "sudo -n docker inspect --format '{{.Name}} image={{.Config.Image}} status={{.State.Status}} running={{.State.Running}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' <container-da-api> <app-do-site>-190036655896"
+ssh <servidor> "sudo -n docker inspect --format '{{.Name}} image={{.Config.Image}} status={{.State.Status}} running={{.State.Running}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' <container-da-api> <app-do-site>-190036655896"
 
-ssh dz23-prod "sudo -n docker compose --project-directory /data/coolify/applications/<app-da-api> -f /data/coolify/applications/<app-da-api>/docker-compose.yaml ps"
+ssh <servidor> "sudo -n docker compose --project-directory <pasta-do-coolify>/applications/<app-da-api> -f <pasta-do-coolify>/applications/<app-da-api>/docker-compose.yaml ps"
 ```
 
 If the API container is running with the expected image tag, prefer validation
@@ -31,7 +31,7 @@ Run this only after confirming the API container is missing or exited and no
 Coolify deployment is still active:
 
 ```powershell
-ssh dz23-prod "sudo -n docker compose --project-directory /data/coolify/applications/<app-da-api> -f /data/coolify/applications/<app-da-api>/docker-compose.yaml up -d"
+ssh <servidor> "sudo -n docker compose --project-directory <pasta-do-coolify>/applications/<app-da-api> -f <pasta-do-coolify>/applications/<app-da-api>/docker-compose.yaml up -d"
 ```
 
 This command recreates the service from Coolify's persisted compose file and
@@ -41,9 +41,9 @@ combined with edits to compose, `.env`, or secrets.
 ## Post-recovery gates
 
 ```powershell
-ssh dz23-prod "sudo -n docker exec <container-da-api> node dist/scripts/production-check.js"
+ssh <servidor> "sudo -n docker exec <container-da-api> node dist/scripts/production-check.js"
 
-ssh dz23-prod "sudo -n docker exec <container-da-api> node dist/api/src/database/migration/status.js"
+ssh <servidor> "sudo -n docker exec <container-da-api> node dist/api/src/database/migration/status.js"
 
 $env:API_EXPECTED_BUILD_SHA='<expected-api-build-sha>'; npm run smoke:version; Remove-Item Env:API_EXPECTED_BUILD_SHA
 

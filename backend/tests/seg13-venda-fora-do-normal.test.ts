@@ -24,7 +24,7 @@ describe('o que é fora do normal', () => {
     id: randomUUID(), deviceId: randomUUID(), terminalId: randomUUID(), businessUnitId: null, active: true, lastHeartbeatAt: at(-60), pendingCount: 0,
     oldestSoldAt: null, createdAt: at(-90 * DAY), createdBy: 'x', deactivatedAt: null, deactivatedBy: null,
   };
-  const habits: OfflineSaleHabits = { receivedToday: 3, warnedToday: false, recentSales: 200, averageCents: 6_000 };
+  const habits: OfflineSaleHabits = { receivedToday: 3, warnedToday: false, receivedTodayCents: 20_000, warnedTotalToday: false, recentSales: 200, averageCents: 6_000 };
   const reasons = (extra: Partial<Parameters<typeof unusualReasons>[0]> & { total?: number }): OfflineUnusualReason[] => unusualReasons({
     sale: { ...(pay(extra.total ?? 5_000) as OfflineSaleInput) }, soldAt: at(-30), now: new Date(NOW), device, window: { openedAt: OPENED_AT, closedAt: null }, habits, withoutLicense: false, ...extra,
   });
@@ -34,6 +34,12 @@ describe('o que é fora do normal', () => {
     ['a 99ª venda do dia', { habits: { ...habits, receivedToday: 98 } }, []],
     ['a 100ª venda do dia', { habits: { ...habits, receivedToday: 99 } }, ['muitas_vendas']],
     ['depois do aviso do dia', { habits: { ...habits, receivedToday: 250, warnedToday: true } }, []],
+    ['a soma do dia logo abaixo de cem vendas do costume', { habits: { ...habits, receivedTodayCents: 594_999 } }, []],
+    ['a soma do dia igual a cem vendas do costume', { habits: { ...habits, receivedTodayCents: 595_000 } }, ['soma_do_dia']],
+    ['a soma do dia depois do aviso', { habits: { ...habits, receivedTodayCents: 9_000_000, warnedTotalToday: true } }, []],
+    ['loja de valores pequenos: soma abaixo do piso', { habits: { ...habits, averageCents: 500, receivedTodayCents: 494_999 } }, []],
+    ['loja de valores pequenos: soma no piso', { habits: { ...habits, averageCents: 500, receivedTodayCents: 495_000 } }, ['soma_do_dia']],
+    ['empresa sem costume: soma alta', { habits: { ...habits, recentSales: 0, averageCents: 0, receivedTodayCents: 1_995_000 } }, ['soma_do_dia']],
     ['pouco abaixo de dez vezes a média', { total: 59_999 }, []],
     ['dez vezes a média', { total: 60_000 }, ['valor_alto']],
     ['loja de valores pequenos: abaixo do piso', { total: 49_999, habits: { ...habits, averageCents: 500 } }, []],
@@ -67,12 +73,28 @@ describe('a venda fora do normal', () => {
     const notice = events.filter((event) => event.action === 'pos.offline_sale.unusual');
     expect(notice).toMatchObject([{ after: { motivos: ['valor_alto'], saleId: result.saleId, aparelho: env.deviceId } }]);
     expect(JSON.stringify(notice)).not.toContain('Item SINTETICO');
+    // A trilha diz o que o sistema fez (marcou a venda), não que alguém já leu.
+    expect(notice).toMatchObject([{ summary: 'Venda sem internet marcada como fora do normal, para o dono conferir; a venda não mudou' }]);
     const seen = await env.service.listOfflineSales(env.ctx(owner), { unusual: true });
     expect(seen.items.map((row) => row.conflicts.filter((item) => item.kind === 'fora_do_normal'))).toEqual([[{ kind: 'fora_do_normal', reasons: ['valor_alto'] }]]);
     const own = await env.service.listOfflineSales(env.ctx(), {});
     expect(own.items).toHaveLength(1);
     expect(JSON.stringify(own.items)).not.toContain('fora_do_normal');
     await expect(env.service.listOfflineSales(env.ctx(), { unusual: true })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
+  });
+
+  it('muitas vendas de valor médio, que somam muito acima do costume do aparelho, dão um aviso só, e todas entram', async () => {
+    const env = fakeOfflineSync();
+    Object.assign(env.usual, { recentSales: 200, averageCents: 6_000 });
+    await env.register();
+    const warnedAt: number[] = [];
+    for (let sale = 1; sale <= 79; sale += 1) {
+      const before = env.audits.filter((action) => action === 'pos.offline_sale.unusual').length;
+      await env.service.submit(env.ctx(), env.deviceId, env.sale(pay(49_999)));
+      if (env.audits.filter((action) => action === 'pos.offline_sale.unusual').length > before) warnedAt.push(sale);
+    }
+    expect(warnedAt).toEqual([13]);
+    expect(env.sales.size).toBe(79);
   });
 
   it('a venda comum não gera aviso nem linha na trilha', async () => {

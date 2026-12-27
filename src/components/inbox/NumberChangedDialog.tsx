@@ -6,7 +6,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ApiError } from "@/lib/api";
+import { formatInstant } from "@/lib/instante";
 import type { NumberChangeResult } from "@/services/inbox-api-client";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
 
@@ -15,6 +17,7 @@ interface Props { thread: InboxThread; open: boolean; onOpenChange: (open: boole
 /** SEG-13: a equipe diz que o número mudou de dono, e o histórico do dono anterior fica separado de quem usa o número hoje. */
 export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
   const numberChanged = useInboxStore((state) => state.numberChanged);
+  const companyZone = useCompanyZone();
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<NumberChangeResult | null>(null);
 
@@ -38,7 +41,8 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
             <AlertDialogHeader>
               <AlertDialogTitle>Pronto: o histórico foi separado</AlertDialogTitle>
               <AlertDialogDescription>
-                A próxima mensagem deste número abre uma conversa nova. A Sofia não usa mais o nome nem as mensagens do dono anterior.
+                A próxima mensagem deste número abre uma conversa nova. A Sofia deixa de usar o nome, as mensagens e as lembranças do dono anterior.
+                {result.undoUntil ? ` Se foi engano, abra a conversa antiga e desfaça até ${formatInstant(result.undoUntil, companyZone)}.` : ""}
                 {result.unsentMessages > 0 ? ` ${result.unsentMessages === 1 ? "Uma mensagem que ainda não tinha saído foi cancelada." : `${result.unsentMessages} mensagens que ainda não tinham saído foram canceladas.`}` : ""}
               </AlertDialogDescription>
             </AlertDialogHeader>
@@ -61,10 +65,19 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
             <AlertDialogHeader>
               <AlertDialogTitle>O número de {thread.customer} mudou de dono?</AlertDialogTitle>
               <AlertDialogDescription>
-                Use quando outra pessoa passou a usar este número. As conversas de antes ficam guardadas só como histórico, e a próxima mensagem abre uma
-                conversa nova, sem nada do dono anterior. Vale para todas as conversas deste número e não dá para desfazer. Faça isso antes de cadastrar a pessoa nova.
+                Use quando outra pessoa passou a usar este número. Faça isso antes de cadastrar a pessoa nova.
               </AlertDialogDescription>
             </AlertDialogHeader>
+            <div className="text-sm">
+              <p className="font-medium">O que muda</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+                <li>Todas as conversas deste número são encerradas e ficam só como histórico.</li>
+                <li>A próxima mensagem abre uma conversa nova, sem nada do dono anterior, também para a Sofia.</li>
+                <li>Mensagens que ainda não saíram são canceladas.</li>
+                <li>Se houver processo ou pedido de dados do dono anterior, as conversas antigas continuam sendo encontradas pelo número.</li>
+                <li>Quem aprova recebe um aviso. Dá para desfazer em 30 dias.</li>
+              </ul>
+            </div>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={saving}>Cancelar</AlertDialogCancel>
               <Button disabled={saving} onClick={() => void confirm()}>{saving ? "Separando..." : "Sim, mudou de dono"}</Button>
@@ -73,5 +86,48 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
         )}
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+/** A conversa que ficou só como histórico; quem edita conversas pode desfazer a troca em até 30 dias. */
+export function NumberChangedNotice({ threadId, canUndo }: { threadId: string; canUndo: boolean }) {
+  const undoNumberChange = useInboxStore((state) => state.undoNumberChange);
+  const [asking, setAsking] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const undo = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await undoNumberChange(threadId);
+      setAsking(false);
+      toast.success("Troca desfeita: as conversas voltaram para o número.");
+    } catch (error) {
+      toast.error(ApiError.from(error).message || "Não foi possível desfazer a troca.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="border-t border-border p-3 text-sm text-muted-foreground">
+      <p role="status">O número desta conversa mudou de dono. Ela fica só como histórico. Para falar com quem usa o número hoje, abra uma conversa nova.</p>
+      {canUndo && <Button size="sm" variant="outline" className="mt-2" onClick={() => setAsking(true)}>Foi engano: desfazer</Button>}
+      <AlertDialog open={asking} onOpenChange={(next) => { if (!saving) setAsking(next); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Desfazer a troca de dono?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Todas as conversas que foram separadas voltam para este número, e a Sofia volta a usar o que sabia. Mensagem nova que chegou por ele se junta ao mesmo contato.
+              Mensagem cancelada na troca não é enviada. Vale até 30 dias depois da troca.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Cancelar</AlertDialogCancel>
+            <Button disabled={saving} onClick={() => void undo()}>{saving ? "Desfazendo..." : "Sim, desfazer"}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
   );
 }

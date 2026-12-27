@@ -41,7 +41,7 @@ const POINTS: Record<string, Point> = {
   'fiscal/delivery/delivery.types.ts': { count: 1, reason: 'contrato do armazenamento' },
   'inbox/drizzle-inbox.repository.ts': { count: 1, reason: 'situação, fila e responsável da conversa; não tira conteúdo' },
   'omnichannel/drizzle-omnichannel.repository.ts': { count: 5, reason: 'não lidas e situação do envio; não tira conteúdo' },
-  'omnichannel/number-changed.ts': { count: 4, reason: 'separa o histórico de quem tinha o número; não tira conteúdo, e o processo continua a guardá-lo' },
+  'omnichannel/number-changed.ts': { count: 10, reason: 'separa e desfaz a separação do histórico de quem tinha o número; não tira conteúdo, e o processo continua a guardá-lo. Ao desfazer, sai só o contato repetido, já sem conversa' },
   'onboarding-missions/demo-data.repository.ts': { count: 1, reason: 'só o registro marcado como exemplo pelo próprio sistema' },
   'operational-onboarding/operational-onboarding.repository.ts': { count: 2, reason: 'configuração inicial da empresa; não é conversa' },
   'plugins/public-assets.ts': { count: 1, paths: ['api-excluir-arquivo'] },

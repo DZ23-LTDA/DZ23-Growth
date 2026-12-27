@@ -22,6 +22,7 @@ import { PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/
 import { validEnv } from './helpers/env.js';
 import { apiActor } from './helpers/finance-ledger-service-contract.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { confirmPrivacyPurge } from './helpers/purge-confirmation.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
@@ -200,6 +201,7 @@ describeWithDatabase('F3-GUARDA: matriz por classe e expurgo ao fim da guarda (P
 
   afterAll(async () => {
     try {
+      await confirmPrivacyPurge(admin, false);
       await cleanup();
     } finally {
       await database?.shutdown();
@@ -377,6 +379,9 @@ describeWithDatabase('F3-GUARDA: matriz por classe e expurgo ao fim da guarda (P
     const auditBefore = await auditFingerprint();
     const hashBefore = (await admin.query('SELECT file_sha256 FROM public.fin_statement_imports WHERE id = $1', [imports.i1])).rows[0];
     const recordsB = await records(scopeB);
+    // A confirmação guardada no banco é de quem administra; sem ela, nada sai.
+    expect(await pgError(purge(scopeA, 'real'))).toMatch(/PRIVACY_PURGE_NOT_CONFIRMED/u);
+    await confirmPrivacyPurge(admin, true);
     const runtime = postgresPrivacyPurgeRuntime(database, (scope, event, tx) => auditService.recordInTransaction(auditRequest, { ...event, scope, actorId: 'sistema:lgpd-expurgo' }, tx as DatabaseTransaction));
     const report = await runPrivacyPurge(runtime, scopeA, 'real', async () => undefined, { limit: 1 });
     expect(report).toMatchObject({ mode: 'real', eliminated: 3, remaining: 0 });

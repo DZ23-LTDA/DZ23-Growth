@@ -508,7 +508,7 @@ export class OfflineSyncService<Tx = unknown> {
     if (notice?.kind !== 'fora_do_normal') return;
     await this.audit(ctx, tx, {
       action: 'pos.offline_sale.unusual', resource: 'pos_offline_sales', recordId: row.id,
-      summary: 'Venda sem internet fora do normal: o dono foi avisado e a venda não mudou',
+      summary: 'Venda sem internet marcada como fora do normal, para o dono conferir; a venda não mudou',
       after: { motivos: notice.reasons, situacao: row.state, saleId: row.saleId, aparelho: envelope.deviceId, operadorDoTurno: row.shiftOwnerId, vendidaEm: envelope.soldAt },
     });
   }

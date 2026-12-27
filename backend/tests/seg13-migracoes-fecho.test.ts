@@ -6,12 +6,13 @@ import { DELETED_RECORD_RESOURCES } from '../api/src/privacy/retention/deleted-r
 import { ERASURE_KINDS } from '../api/src/privacy/retention/erasure-log.js';
 import { RETENTION_POLICIES } from '../api/src/privacy/retention/retention-policy.js';
 
-/* SEG-13, estático: as migrações 20261229000600 a 20261229000640 e as suas voltas. O comportamento está nos testes com banco. */
+/* SEG-13, estático: as migrações 20261229000600 a 20261229000680 e as suas voltas. O comportamento está nos testes com banco. */
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, scripts), 'utf8').replace(/\r\n/gu, '\n');
 const names = [
   '20261229000600_seg_hora_do_ultimo_codigo.sql', '20261229000610_seg_guarda_registro_excluido.sql', '20261229000620_seg_eliminacao_registro_excluido.sql',
-  '20261229000630_seg_registro_de_apagamentos.sql', '20261229000640_seg_processo_guarda_emails.sql',
+  '20261229000630_seg_registro_de_apagamentos.sql', '20261229000640_seg_processo_guarda_emails.sql', '20261229000650_seg_apagamento_sem_empresa.sql',
+  '20261229000660_seg_origem_do_registro.sql', '20261229000670_seg_confirmacao_da_eliminacao.sql', '20261229000680_seg_troca_de_numero_desfeita.sql',
 ] as const;
 
 describe('SEG-13: migrações do fecho', () => {
@@ -53,8 +54,21 @@ describe('SEG-13: migrações do fecho', () => {
     expect(sql).toContain('BEFORE DELETE OR UPDATE ON dz23_private.privacy_erasures');
   });
 
+  it('a volta do apagamento sem empresa devolve a função da migração do registro, igual', () => {
+    const body = (sql: string) => /AS \$note\$([\s\S]+?)\$note\$;/u.exec(sql)![1]!;
+    expect(body(read(`down/${names[5]}`))).toBe(body(read(names[3])));
+    expect(body(read(names[5]))).not.toBe(body(read(names[3])));
+  });
+
   it('a volta que perderia o que foi guardado recusa', () => {
     expect(read(`down/${names[3]}`)).toContain('DZ23_SEG_APAGAMENTOS_DOWN_DATA');
     expect(read(`down/${names[4]}`)).toContain('DZ23_SEG_EMAILS_DOWN_DATA');
+  });
+
+  it('a confirmação da eliminação nasce desligada, e nenhuma migração a liga', () => {
+    const sql = read(names[7]);
+    expect(sql).toContain('INSERT INTO dz23_private.privacy_purge_confirmation DEFAULT VALUES;');
+    for (const column of ['real_mode', 'matrix_ratified']) expect(sql).toContain(`${column} boolean DEFAULT false NOT NULL`);
+    expect(sql).not.toMatch(/UPDATE dz23_private\.privacy_purge_confirmation/u);
   });
 });

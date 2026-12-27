@@ -27,8 +27,17 @@ Título em aberto, cobrança viva, parcelamento, contrato vivo ou processo suspe
 O que foi excluído e está ligado a nota, financeiro, contrato, compra, estoque, venda, documento ou cadastro não entra nos 90 dias: segue o prazo
 da sua linha. Processo aberto na empresa suspende os 90 dias de tudo, porque o registro excluído não diz de quem é.
 
-Apagar de vez já está pronto e vem desligado: só funciona com `PRIVACY_PURGE_MODE=real` e `PRIVACY_RETENTION_MATRIX_RATIFIED=true`, as duas
-juntas. Ligado, sai só o que venceu, um lote por vez, e fica a prova de cada item: identificador, prazo e data, sem nome nem conteúdo.
+Apagar de vez já está pronto e vem desligado. Para funcionar, os prazos têm de estar confirmados em dois lugares: na configuração do servidor
+(`PRIVACY_PURGE_MODE=real` e `PRIVACY_RETENTION_MATRIX_RATIFIED=true`, as duas juntas) e dentro do banco, na tabela
+`dz23_private.privacy_purge_confirmation`, que só o papel da migração lê e grava. Faltando qualquer uma, nada sai. Depois do sim da dona e do
+contador, quem administra o banco grava as duas marcas, com o próprio nome e a hora:
+
+```sql
+UPDATE dz23_private.privacy_purge_confirmation
+   SET real_mode = true, matrix_ratified = true, confirmed_by = '<nome de quem confirmou>', confirmed_at = now();
+```
+
+Para desligar, o mesmo comando com `false` nas duas. Ligado, sai só o que venceu, um lote por vez, e fica a prova de cada item: identificador, prazo e data, sem nome nem conteúdo.
 
 ## O que acontece quando alguém exclui
 
@@ -79,9 +88,17 @@ e por quê, se o cadastro não tinha telefone ou e-mail e se a memória da Sofia
 
 A operadora pode passar o número de um cliente para outra pessoa. Quando a equipe souber disso, abra a conversa e escolha **Este número mudou de
 dono**. O histórico até ali fica separado, só para consulta, ligado ao cliente antigo. A próxima mensagem do número abre uma conversa nova, vazia, e
-a Sofia não usa nela nada do dono anterior: nem mensagens, nem cadastro, nem memória. O que ainda não tinha saído para o número é cancelado.
+a Sofia não usa nela nada do dono anterior: nem mensagens, nem cadastro, nem memória. No chat da equipe, a Sofia também deixa de trazer o que
+guardou das conversas separadas. O que ainda não tinha saído para o número é cancelado.
 
-Quem pode: quem edita conversas e vê todas elas. A troca fica na trilha, sem o número. Não dá para desfazer.
+Quem pode: quem edita conversas e vê todas elas. A troca fica na trilha, sem o número, e quem aprova atendimento recebe um aviso no sino por 7 dias.
+
+**Foi engano?** Dá para desfazer em até 30 dias, na própria conversa: ela volta para o número, como estava. Mensagem que tinha sido cancelada não
+volta para a fila. Não dá mais para desfazer quando parte do histórico foi apagada a pedido da pessoa ou quando o número já mudou de dono outra
+vez; neste caso, desfaça primeiro a troca mais nova. Desfazer também fica na trilha.
+
+**Para processo, nada muda.** A separação vale só para o atendimento e para a Sofia. O processo registrado pelo número, antes ou depois da troca,
+continua achando as conversas que ele teve. Se não der para saber de quem era cada uma, ficam guardadas as de todos.
 
 O que o sistema não faz sozinho:
 
@@ -146,22 +163,24 @@ O que foi excluído continua nas cópias antigas até elas vencerem. Não se apa
 anota cada apagamento num registro que fica fora do banco, e uma cópia restaurada só pode ser liberada depois de refazer todos.
 
 **O que é anotado.** Que tipo de coisa foi apagada, de que empresa, o identificador dela, um resumo que não volta ao original e a hora. Nenhum
-nome, telefone, e-mail ou texto. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
+nome, telefone, e-mail ou texto. Como o identificador ainda aponta para uma pessoa enquanto existir uma cópia com ela, o registro é **dado
+pseudonimizado**, não anônimo, e tem acesso e prazo próprios. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
 
 **Onde fica.** No banco e num arquivo à parte, que a rotina `dz23-registro-apagamentos` leva a cada 5 minutos para fora do servidor. As
 linhas são encadeadas: linha tirada, trocada ou cortada aparece na conferência.
+
+**Quem acessa.** No banco, só o papel da migração: o sistema em uso não lê nem grava a tabela. No servidor, só o root (pasta 0700, arquivos
+0600). A cópia de fora fica com quem cuida das cópias de segurança, na mesma conta restrita. Serve só para refazer apagamentos.
+
+**Por quanto tempo.** Enquanto existir alguma cópia de segurança que possa trazer o dado de volta. Vencida a última cópia anterior a um
+apagamento, a linha dele não serve mais. A eliminação das linhas vencidas entra quando o prazo das cópias for confirmado (item 3 de "A confirmar").
 
 **Ao restaurar.** Com o sistema fechado ao público, rode `npm run privacy:erasures -- reaplicar`. Ele refaz pelo mesmo caminho do apagamento
 original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não alcança a hora em que o sistema
 parou: o comando recusa e diz o que falta. O passo a passo está em `docs/disaster-recovery-runbook.md`.
 
-O que continua dependendo de alguém:
-
-- os minutos entre a última saída do registro e a parada. O comando não libera sozinho: alguém confere os pedidos desse intervalo e se identifica;
-- mensagem tirada de uma conversa sem excluir a conversa não entra no registro;
-- apagamento feito antes desta versão não está no registro;
-- se a memória da Sofia também veio de uma cópia, reconstrua o índice em vez de usar o antigo;
-- o encadeamento mostra perda e estrago, mas não impede quem consiga reescrever o arquivo inteiro. Guarde-o onde quem opera o banco não escreve.
+O registro diz de que sistema é. O comando só refaz a partir do registro deste sistema e com tudo o que o banco já conhece; se não for assim, recusa
+antes de gravar qualquer coisa.
 
 O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias). O valor 0 desliga a limpeza automática: defina
 o prazo antes de usar em produção.

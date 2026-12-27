@@ -87,6 +87,26 @@ describeWithDatabase('SEG-13: e-mail do titular no PostgreSQL', () => {
     expect(await held(first)).toBe(false);
   });
 
+  it('com cem mil cadastros na empresa, a procura por telefone e e-mail responde a tempo', async () => {
+    const [big] = (await createTenantWithCompanies(admin, 'seg13-email-muitos', 1)).scopes as [EstoqueScope];
+    const quick = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '2', DATABASE_STATEMENT_TIMEOUT: '5000' })));
+    try {
+      await adminCompanyScope(admin, big);
+      await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, email, phone, owner_id, created_by, updated_by)
+        SELECT gen_random_uuid(), $1, $2, 'pf', ARRAY['customer'], 'Pessoa SINTETICO', 'pessoa' || n || CASE WHEN n % 10 = 0 THEN '+loja' ELSE '' END || '@exemplo.test', '+55119' || lpad(n::text, 8, '7'), 'dona', 'dona', 'dona'
+          FROM generate_series(1, 100000) AS n`, [big.tenantId, big.companyId]);
+      const started = Date.now();
+      // Sem o limite de tempo, a consulta que lê tudo ainda passaria; com ele, cada consulta tem cinco segundos.
+      const { people } = await quick.withTenantScope(big, (tx) => holdReached(tx, big, [{ id: randomUUID(), contact: 'visita', email: 'Pessoa50000+x@exemplo.test', phone: '+5511970000001' }]));
+      expect(people).toHaveLength(1);
+      // Medida para quem lê o registro da bateria; o que reprova é o limite acima.
+      console.info(JSON.stringify({ event: 'seg13_100k_cadastros', ms: Date.now() - started }));
+    } finally {
+      await quick.shutdown();
+      await cleanupEstoqueTenant(admin, big.tenantId, [big.companyId]);
+    }
+  }, 180_000);
+
   it('no pedido do titular, a conversa com o apelido do e-mail ou com um de dois e-mails entra na lista do que falta decidir', async () => {
     const person = await party('davi@exemplo.test, trabalho@exemplo.test');
     await conversation('davi+site@exemplo.test');
