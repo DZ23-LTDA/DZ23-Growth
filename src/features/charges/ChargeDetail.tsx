@@ -125,8 +125,9 @@ export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailPro
               {pending ? <SendingBadge state={pending.state} /> : null}
               {charge.simulated ? <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs">De teste (simulador)</span> : null}
             </div>
-            {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
-            {pending ? <p className="text-sm">{sendingNote(charge)}</p> : null}
+            {/* Com hora marcada para conferir, a frase da espera já diz tudo. */}
+            {note && !pending?.nextCheckAt ? <p className="text-sm text-muted-foreground">{note}</p> : null}
+            {pending ? <p className="text-sm">{sendingNote(charge, companyZone)}</p> : null}
             {pending && needsAttention(charge) ? <ResponsibleLine id={pending.responsibleId} /> : null}
             {charge.leftovers?.map((item) => (
               <div key={item.providerChargeId} role="status" aria-label="Segunda cobrança no banco" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">

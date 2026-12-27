@@ -13,6 +13,8 @@ const listed = [...config.matchAll(/'(tests\/[\w.-]+\.integration\.test\.ts)'/gu
 const WRITES_GLOBAL_TABLE = /(DELETE FROM public\.fiscal_reference_|INSERT INTO public\.fiscal_reference_|TRUNCATE public\.fiscal_reference_|importFiscalReferenceDirectory\(|importFiscalReference\w*\()/u;
 /** Aplica um down/ de verdade (DDL global durante a rodada), fora de `errorOf`/`.then(...)` de recusa. */
 const APPLIES_DOWN = /^\s*await admin\.query\((down|downSql|DOWN)\);/mu;
+/** Suspende as empresas dos outros testes para isolar uma fila que cruza o banco inteiro. */
+const SUSPENDS_OTHER_COMPANIES = /UPDATE companies SET status = 'suspended' WHERE status = 'active' AND id <> ALL/u;
 
 describe('F4-FIX-O7: integrações das tabelas fiscais globais em grupo serial', () => {
   it('o grupo é serial e roda antes do resto', () => {
@@ -24,12 +26,12 @@ describe('F4-FIX-O7: integrações das tabelas fiscais globais em grupo serial',
     expect(config).toContain("const CLI_EXCLUDE = process.argv.flatMap(");
   });
 
-  it('toda integração que escreve nas tabelas globais ou aplica down (f4/fiscal) está na lista, e só elas', () => {
+  it('toda integração que escreve nas tabelas globais, aplica down (f4/fiscal) ou suspende as outras empresas está na lista, e só elas', () => {
     const writers = readdirSync(new URL('./', import.meta.url))
       .filter((name) => name.endsWith('.integration.test.ts'))
       .filter((name) => {
         const text = readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
-        return WRITES_GLOBAL_TABLE.test(text) || (/^(f4|fiscal)-/u.test(name) && APPLIES_DOWN.test(text));
+        return WRITES_GLOBAL_TABLE.test(text) || SUSPENDS_OTHER_COMPANIES.test(text) || (/^(f4|fiscal)-/u.test(name) && APPLIES_DOWN.test(text));
       })
       .map((name) => `tests/${name}`)
       .sort();

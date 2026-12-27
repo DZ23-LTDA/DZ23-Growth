@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import {
-  issuerKeyContext, issuerSlug, issuerVaultVersion, issuerWaitFiscalJob, postgresIssuerQueue, prepareIssuerFiscalJob, usePrepareIssuer, postgresIssuerAccountStore, postgresIssuerNoticeSecrets, postgresIssuerSetupReader, postgresPrepareIssuerDeps, prepareIssuerAccount, type IssuerScope, type PrepareIssuerDeps,
+  issuerKeyContext, issuerSlug, issuerVaultVersion, issuerWaitFiscalJob, postgresIssuerQueue, prepareIssuerFiscalJob, usePrepareIssuer, postgresIssuerAccountStore, postgresIssuerNoticeSecrets, postgresIssuerSetupReader, postgresPrepareIssuerDeps, prepareIssuerAccount, type IssuerQueue, type IssuerScope, type PrepareIssuerDeps,
 } from '../api/src/fiscal/issuer-account/index.js';
 import {
   DrizzleIntegrationAuditRecorder, DrizzleIntegrationConnectionRepository, IntegrationConnectionService, IntegrationCredentialCrypto, IntegrationProviderRegistry,
@@ -327,11 +329,32 @@ describeWithDatabase('F7-ON-AUTO: conta do emissor no PostgreSQL', () => {
   /* ------------------------------------------------------------------------------------------------ a fila */
 
   const queueOf = () => postgresIssuerQueue(() => database.getSchedulerClient());
+  /**
+   * A fila é uma só para o banco inteiro, e outros arquivos de teste usam o mesmo banco. Aqui ela roda numa transação desfeita no fim, em que só as
+   * empresas de `mine` estão ativas: o que os outros deixaram não conta, e nada deles muda. Se outro arquivo mexe na mesma empresa ao mesmo tempo,
+   * a transação recomeça antes de chamar `work`.
+   */
+  const alone = async <T>(mine: IssuerScope[], work: (queue: IssuerQueue) => Promise<T>): Promise<T> => {
+    for (let attempt = 1; ; attempt += 1) {
+      await admin.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      try {
+        await admin.query("UPDATE companies SET status = 'suspended' WHERE status = 'active' AND id <> ALL($1::uuid[])", [mine.map((scope) => scope.companyId)]);
+        break;
+      } catch (error) {
+        await admin.query('ROLLBACK');
+        if (attempt === 10 || !['40001', '40P01'].includes((error as { code?: string }).code ?? '')) throw error;
+      }
+    }
+    try {
+      return await work(postgresIssuerQueue(() => drizzle(admin)));
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  };
   const mineIn = (scopes: Array<{ companyId: string }>, mine: IssuerScope[]) => scopes.map((scope) => scope.companyId).filter((id) => mine.some((scope) => scope.companyId === id));
   const setAccount = (scope: IssuerScope, sets: string, values: unknown[] = []) => admin.query(`UPDATE fiscal_issuer_accounts SET ${sets} WHERE company_id = $1`, [scope.companyId, ...values]);
 
   it('a fila entra pelo agendador: quem não tem emissor primeiro, da espera mais antiga para a mais nova; quem falhou depois; prontas da mais atrasada para a mais recente', async () => {
-    const queue = queueOf();
     const now = new Date();
     const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
     const [old, recent, failed, notYet, suspended] = [await company(), await company(), await company(), await company(), await company()];
@@ -340,49 +363,56 @@ describeWithDatabase('F7-ON-AUTO: conta do emissor no PostgreSQL', () => {
     for (const scope of ready) await prepare(scope);
     await byHand(broken, 'error');
     const all = [old, recent, failed, notYet, suspended, ...ready, broken];
-    const next = async (input: Partial<Parameters<typeof queue.next>[0]> = {}) => {
-      const turns = await queue.next({ now, vault: null, checks: 1_000, force: false, ...input });
-      return [mineIn(turns.waiting, all), mineIn(turns.ready, all)];
-    };
-    await next();
-    const ids = (...scopes: IssuerScope[]) => scopes.map((scope) => scope.companyId);
-    for (const [scope, minutes, attempts] of [[old, -30, 0], [recent, -10, 0], [failed, -40, 2], [notYet, 5, 1], [suspended, -50, 0]] as const) {
-      await setAccount(scope, 'created_at = $2, next_attempt_at = $2, attempts = $3', [at(minutes), attempts]);
-    }
-    await admin.query("UPDATE companies SET status = 'suspended' WHERE id = $1", [suspended.companyId]);
-    await setAccount(broken, "status = 'pronto'");
-    for (const [scope, minutes] of [[late, -90], [later, -20], [released, 120], [fresh, 30], [office, 60], [touched, 60]] as const) await setAccount(scope, 'next_check_at = $2', [at(minutes)]);
-    await setAccount(office, 'production_tried_at = NULL');
-    await admin.query('UPDATE integration_connections SET updated_at = $2 WHERE company_id = $1', [touched.companyId, at(1)]);
-    const [waiting, checks] = await next();
-    expect(waiting).toEqual(ids(old, recent, failed));
-    expect(new Set(checks!.slice(0, 2))).toEqual(new Set(ids(office, touched)));
-    expect(checks!.slice(2)).toEqual(ids(late, later));
+    await alone(all, async (queue) => {
+      const next = async (input: Partial<Parameters<IssuerQueue['next']>[0]> = {}) => {
+        const turns = await queue.next({ now, vault: null, checks: 1_000, force: false, ...input });
+        return [mineIn(turns.waiting, all), mineIn(turns.ready, all)];
+      };
+      await next();
+      const ids = (...scopes: IssuerScope[]) => scopes.map((scope) => scope.companyId);
+      for (const [scope, minutes, attempts] of [[old, -30, 0], [recent, -10, 0], [failed, -40, 2], [notYet, 5, 1], [suspended, -50, 0]] as const) {
+        await setAccount(scope, 'created_at = $2, next_attempt_at = $2, attempts = $3', [at(minutes), attempts]);
+      }
+      await admin.query("UPDATE companies SET status = 'suspended' WHERE id = $1", [suspended.companyId]);
+      await setAccount(broken, "status = 'pronto'");
+      for (const [scope, minutes] of [[late, -90], [later, -20], [released, 120], [fresh, 30], [office, 60], [touched, 60]] as const) await setAccount(scope, 'next_check_at = $2', [at(minutes)]);
+      await setAccount(office, 'production_tried_at = NULL');
+      await admin.query('UPDATE integration_connections SET updated_at = $2 WHERE company_id = $1', [touched.companyId, at(1)]);
+      const [waiting, checks] = await next();
+      expect(waiting).toEqual(ids(old, recent, failed));
+      expect(new Set(checks!.slice(0, 2))).toEqual(new Set(ids(office, touched)));
+      expect(checks!.slice(2)).toEqual(ids(late, later));
 
-    // Conferida, a empresa sai da frente: quem reinicia continua dali.
-    await setAccount(late, 'next_check_at = $2', [at(60)]);
-    expect((await next())[1]!.slice(2)).toEqual(ids(later));
-    // Cofre novo: todas as prontas voltam, antes das conferências, uma vez só.
-    const vault = issuerVaultVersion('n'.repeat(48));
-    expect(new Set((await next({ vault }))[1])).toEqual(new Set(ids(...ready)));
-    for (const scope of ready) await setAccount(scope, 'vault_version = $2, next_check_at = $3, production_tried_at = now(), key_checked_at = $4', [vault, at(60), at(2)]);
-    expect((await next({ vault }))[1]).toEqual([]);
-    const forced = await next({ vault, force: true });
-    expect([new Set(forced[0]), new Set(forced[1])]).toEqual([new Set(ids(old, recent, failed, notYet)), new Set(ids(...ready))]);
+      // Conferida, a empresa sai da frente: quem reinicia continua dali.
+      await setAccount(late, 'next_check_at = $2', [at(60)]);
+      expect((await next())[1]!.slice(2)).toEqual(ids(later));
+      // Cofre novo: todas as prontas voltam, antes das conferências, uma vez só.
+      const vault = issuerVaultVersion('n'.repeat(48));
+      expect(new Set((await next({ vault }))[1])).toEqual(new Set(ids(...ready)));
+      for (const scope of ready) await setAccount(scope, 'vault_version = $2, next_check_at = $3, production_tried_at = now(), key_checked_at = $4', [vault, at(60), at(2)]);
+      expect((await next({ vault }))[1]).toEqual([]);
+      const forced = await next({ vault, force: true });
+      expect([new Set(forced[0]), new Set(forced[1])]).toEqual([new Set(ids(old, recent, failed, notYet)), new Set(ids(...ready))]);
+    });
   });
 
   it('espera de mais de 1 hora: só quem não tem emissor, uma vez por hora', async () => {
-    const queue = queueOf();
     const now = new Date();
     const [waiting, recent, ready] = [await company(), await company(), await company()];
     const all = [waiting, recent, ready];
     await prepare(ready);
-    await queue.next({ now, vault: null, checks: 1, force: false });
+    // As linhas que a fila cria para estas empresas, e só elas, ficam gravadas.
+    const { rows: [queued] } = await alone(all, async (queue) => {
+      await queue.next({ now, vault: null, checks: 1, force: false });
+      return admin.query('SELECT jsonb_agg(to_jsonb(a)) AS accounts FROM fiscal_issuer_accounts a WHERE company_id = ANY($1::uuid[])', [[waiting.companyId, recent.companyId]]);
+    });
+    expect(queued.accounts).toHaveLength(2);
+    await admin.query('INSERT INTO fiscal_issuer_accounts SELECT * FROM jsonb_populate_recordset(NULL::fiscal_issuer_accounts, $1::jsonb)', [JSON.stringify(queued.accounts)]);
     for (const scope of [waiting, ready]) await setAccount(scope, "created_at = now() - interval '61 minutes'");
-    const late = async (input: Partial<Parameters<typeof queue.late>[0]> = {}) => mineIn(await queue.late({ now, force: false, ...input }), all);
+    const late = (input: Partial<Parameters<IssuerQueue['late']>[0]> = {}) => alone(all, async (queue) => (await queue.late({ now, force: false, ...input })).map((scope) => scope.companyId));
     expect(await late()).toEqual([waiting.companyId]);
     expect(await setupOf(waiting)).toMatchObject({ status: 'demorando' });
-    usePrepareIssuer(() => ({ ...deps(), queue }));
+    usePrepareIssuer(() => ({ ...deps(), queue: queueOf() }));
     try {
       await expect(issuerWaitFiscalJob.run({ now, scope: waiting, database })).rejects.toMatchObject({ code: 'EMISSOR_EM_ESPERA' });
       expect(await issuerWaitFiscalJob.run({ now, scope: ready, database })).toEqual({ processed: 0, failed: 0 });
@@ -398,14 +428,13 @@ describeWithDatabase('F7-ON-AUTO: conta do emissor no PostgreSQL', () => {
     const ready: IssuerScope[] = [];
     for (let index = 0; index < 40; index += 1) ready.push(await company({ tenantId }));
     for (const scope of ready) await prepare(scope);
-    // As empresas dos outros testes não entram nesta volta.
-    await admin.query('UPDATE fiscal_issuer_accounts SET next_check_at = now() + interval \'1 day\', next_attempt_at = now() + interval \'1 day\', production_tried_at = now(), key_checked_at = now() + interval \'1 day\'');
-    await admin.query("UPDATE fiscal_issuer_accounts SET next_check_at = now() - interval '1 hour' WHERE tenant_id = $1", [tenantId]);
+    await admin.query(`UPDATE fiscal_issuer_accounts SET next_check_at = now() - interval '1 hour', production_tried_at = now(), key_checked_at = now() + interval '1 day'
+      WHERE tenant_id = $1`, [tenantId]);
     const last = await company();
     const round = async () => {
       const lease = new PostgresSchedulerLeaseStore(database);
       usePrepareIssuer(() => program);
-      const program = { ...deps(), queue: queueOf() };
+      const program = { ...deps(), queue: { ...queueOf(), next: (input: Parameters<IssuerQueue['next']>[0]) => alone([...ready, last], (queue) => queue.next(input)) } };
       const report = await new FiscalWorkerRuntime({ jobs: [prepareIssuerFiscalJob], lease: new SchedulerLeaseCoordinator(lease, 60_000), slots: lease, database,
         listCompanies: async () => { throw new Error('a rotina usa a fila'); }, logger: { info: () => undefined, warn: () => undefined, error: () => undefined } }).tick();
       return report.ran.map((item) => item.companyId);
@@ -426,27 +455,24 @@ describeWithDatabase('F7-ON-AUTO: conta do emissor no PostgreSQL', () => {
 
   it('mais de 10 esperando: uma linha só, com o motivo mais comum, e todas ficam avisadas; até 10, nenhuma linha', async () => {
     const now = new Date(Date.now() + 40 * 24 * 60 * 60_000);
-    const queue = postgresIssuerQueue(() => database.getSchedulerClient());
-    // As empresas dos outros testes também esperam: conta só o que este teste acrescenta.
-    const before = Number((await admin.query(`SELECT count(*) FROM fiscal_issuer_accounts a JOIN companies c ON c.id = a.company_id AND c.status = 'active'
-      WHERE NOT EXISTS (SELECT 1 FROM integration_connections i WHERE i.company_id = a.company_id AND i.provider_id = 'open_notas_br')`)).rows[0].count);
     const tenantId = randomUUID();
     const scopes: IssuerScope[] = [];
     for (let index = 0; index < 12; index += 1) scopes.push(await company({ tenantId }));
-    await queue.next({ now: new Date(now.getTime() - 2 * 60 * 60_000), vault: null, checks: 0, force: false });
-    await admin.query("UPDATE fiscal_issuer_accounts SET last_error_code = 'MOTOR_FORA_DO_AR' WHERE company_id = ANY($1::uuid[])", [scopes.map((scope) => scope.companyId)]);
-    const total = before + 12;
-    expect(await queue.lateSummary({ now, force: false, above: total })).toBeNull();
-    const line = await queue.lateSummary({ now, force: false, above: 10 });
-    expect(line).toMatchObject({ total, due: true, reason: 'MOTOR_FORA_DO_AR' });
-    expect(line!.reasonTotal).toBeGreaterThanOrEqual(12);
-    expect(line!.companyIds).toHaveLength(10);
-    const marked = await admin.query('SELECT DISTINCT waiting_alert_at FROM fiscal_issuer_accounts WHERE company_id = ANY($1::uuid[])', [scopes.map((scope) => scope.companyId)]);
-    expect(marked.rows).toEqual([{ waiting_alert_at: now }]);
-    const later = (minutes: number) => queue.lateSummary({ now: new Date(now.getTime() + minutes * 60_000), force: false, above: 10 });
-    expect((await later(59))!.due).toBe(false);
-    expect((await later(60))!.due).toBe(true);
-    await admin.query("UPDATE companies SET status = 'suspended' WHERE id = ANY($1::uuid[])", [scopes.map((scope) => scope.companyId)]);
+    const ids = scopes.map((scope) => scope.companyId).sort();
+    await alone(scopes, async (queue) => {
+      await queue.next({ now: new Date(now.getTime() - 2 * 60 * 60_000), vault: null, checks: 0, force: false });
+      const reasonFor = (companies: string[], code: string | null) => admin.query('UPDATE fiscal_issuer_accounts SET last_error_code = $2 WHERE company_id = ANY($1::uuid[])', [companies, code]);
+      await reasonFor(ids.slice(0, 7), 'MOTOR_FORA_DO_AR');
+      expect(await queue.lateSummary({ now, force: false, above: 12 })).toBeNull();
+      expect(await queue.lateSummary({ now, force: false, above: 10 })).toEqual({ total: 12, due: true, reason: 'MOTOR_FORA_DO_AR', reasonTotal: 7, companyIds: ids.slice(0, 10) });
+      const marked = await admin.query('SELECT DISTINCT waiting_alert_at FROM fiscal_issuer_accounts WHERE company_id = ANY($1::uuid[])', [ids]);
+      expect(marked.rows).toEqual([{ waiting_alert_at: now }]);
+      const later = (minutes: number) => queue.lateSummary({ now: new Date(now.getTime() + minutes * 60_000), force: false, above: 10 });
+      // A maioria nunca foi tentada: o motivo mais comum é vazio.
+      await reasonFor(ids.slice(0, 3), null);
+      expect(await later(59)).toMatchObject({ due: false, reason: null, reasonTotal: 8 });
+      expect((await later(60))!.due).toBe(true);
+    });
   });
 
   it('programa morto à força no meio de uma empresa: enquanto a reserva vale ninguém a pega; vencida, ela termina sozinha, com uma conta só', async () => {
@@ -477,12 +503,22 @@ describeWithDatabase('F7-ON-AUTO: conta do emissor no PostgreSQL', () => {
   });
 
   it('a fila é só do agendador, só com ids e fuso; a aplicação não a executa', async () => {
-    for (const call of ['fiscal_issuer_enqueue(now())', "fiscal_issuer_queue(now(), NULL, true, NULL, NULL, NULL)", 'fiscal_issuer_late(now(), true, 10)']) {
+    for (const call of ['fiscal_issuer_enqueue(now())', "fiscal_issuer_queue(now(), NULL, true, NULL, NULL, NULL)", 'fiscal_issuer_late(now(), true, 10)', 'fiscal_issuer_late_summary(now(), true, 10)']) {
       await expect(app.query(`SELECT * FROM dz23_private.${call}`)).rejects.toMatchObject({ code: '42501' });
     }
     await expect(database.getSchedulerClient().execute('SELECT 1 FROM public.fiscal_issuer_accounts')).rejects.toThrow();
-    const { rows } = await database.getSchedulerClient().execute('SELECT * FROM dz23_private.fiscal_issuer_queue(now(), NULL, true, 1, 1, 1)');
-    expect(Object.keys(rows[0] as object).sort()).toEqual(['company_id', 'tenant_id', 'timezone', 'waiting']);
+    // Pelo papel do agendador, numa transação desfeita: a empresa nova entra na fila e nada fica gravado.
+    const scope = await company();
+    const undo = new Error('desfazer');
+    await expect(database.getSchedulerClient().transaction(async (tx) => {
+      await tx.execute(sql`SELECT dz23_private.fiscal_issuer_enqueue(now())`);
+      const { rows } = await tx.execute(sql`SELECT * FROM dz23_private.fiscal_issuer_queue(now(), NULL, true, NULL, NULL, NULL)`);
+      expect(Object.keys(rows[0] as object).sort()).toEqual(['company_id', 'tenant_id', 'timezone', 'waiting']);
+      expect(rows.find((row) => (row as { company_id: string }).company_id === scope.companyId)).toMatchObject({ tenant_id: scope.tenantId, waiting: true });
+      expect((await tx.execute(sql`SELECT * FROM dz23_private.fiscal_issuer_late_summary(now(), false, 2147483647)`)).rows).toEqual([]);
+      throw undo;
+    })).rejects.toBe(undo);
+    expect((await admin.query('SELECT 1 FROM fiscal_issuer_accounts WHERE company_id = $1', [scope.companyId])).rowCount).toBe(0);
   });
 
   it('cifrar de novo: só se a chave ainda é a que foi lida, e o aviso antigo sai junto', async () => {

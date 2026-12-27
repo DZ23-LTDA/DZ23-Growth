@@ -24,13 +24,14 @@ function listNote(charge: ChargeListItem): string | null {
 
 /** Selo e frase do envio ao banco, só quando está a caminho ou ficou pendente. */
 function SendingLines({ charge }: { charge: ChargeListItem }) {
+  const companyZone = useCompanyZone();
   const sending = sendingToShow(charge);
   return (
     <>
       {sending ? (
         <>
           <span className="mt-1 block"><SendingBadge state={sending.state} /></span>
-          <span className="mt-1 block text-xs text-muted-foreground">{sendingNote(charge)}</span>
+          <span className="mt-1 block text-xs text-muted-foreground">{sendingNote(charge, companyZone)}</span>
           {needsAttention(charge) ? <ResponsibleLine id={sending.responsibleId} /> : null}
         </>
       ) : null}

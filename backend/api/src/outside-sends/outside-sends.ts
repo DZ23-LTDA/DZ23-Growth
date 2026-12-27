@@ -27,7 +27,7 @@ export type OutsideSendState = 'aguardando' | 'enviando' | 'enviado' | 'nao_saiu
 
 export interface OutsideSendScope { tenantId: string; companyId: string }
 export interface NewOutsideSend { id: string; kind: OutsideSendKind; recordId: string; /** Diz qual pedido é este: o mesmo de novo se junta ao que está aberto. */ sendKey: string; request?: EncryptedCredentialEnvelope; requestedBy: string }
-export interface OutsideSend { id: string; kind: OutsideSendKind; recordId: string; sendKey: string; state: OutsideSendState; code: string | null; requestedBy: string; createdAt: string; updatedAt: string }
+export interface OutsideSend { id: string; kind: OutsideSendKind; recordId: string; sendKey: string; state: OutsideSendState; code: string | null; requestedBy: string; createdAt: string; updatedAt: string; /** Quando a rotina volta a ele, se está esperando. */ nextAttemptAt: string | null }
 /** A vez: quem a tem é o único que pode mandar e concluir. */
 export interface OutsideTurn { id: string; kind: OutsideSendKind; recordId: string; sendKey: string; request: EncryptedCredentialEnvelope | null; requestedBy: string; attempts: number; createdAt: string; token: string }
 export type OutsideOutcome = { state: 'enviado' | 'nao_saiu' | 'incerto'; code?: string } | { state: 'de_novo'; code: string; retryInSeconds: number };
@@ -57,7 +57,8 @@ const OPEN: ReadonlySet<OutsideSendState> = new Set(['aguardando', 'enviando']);
 export const SENDS_LEASE_MS = 60_000;
 
 const toSend = (row: Record<string, unknown>): OutsideSend => ({ id: String(row.id), kind: row.kind as OutsideSendKind, recordId: String(row.record_id), sendKey: String(row.send_key),
-  state: row.state as OutsideSendState, code: (row.result_code as string | null) ?? null, requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at) });
+  state: row.state as OutsideSendState, code: (row.result_code as string | null) ?? null, requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
+  nextAttemptAt: row.next_attempt_at ? iso(row.next_attempt_at) : null });
 const codeOf = (code: string | undefined): string | null => (code === undefined ? null : /^[A-Z][A-Z0-9_]{0,99}$/u.test(code) ? code : 'OUTSIDE_SEND_FAILED');
 
 export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<DatabaseTransaction> {
@@ -93,7 +94,7 @@ export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<Dat
   async latest(tx: DatabaseTransaction, scope: OutsideSendScope, recordIds: readonly string[]): Promise<Map<string, OutsideSend>> {
     if (recordIds.length === 0) return new Map();
     const { rows } = await tx.execute(sql`
-      SELECT DISTINCT ON (record_id) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at FROM public.outside_sends
+      SELECT DISTINCT ON (record_id) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at, next_attempt_at FROM public.outside_sends
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND record_id = ANY (${`{${recordIds.join(',')}}`}::uuid[]) AND kind <> 'cobranca_consultar'
        ORDER BY record_id, created_at DESC, id`) as { rows: Array<Record<string, unknown>> };
     return new Map(rows.map((row) => [String(row.record_id), toSend(row)]));
@@ -102,7 +103,7 @@ export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<Dat
   async lastLooks(tx: DatabaseTransaction, scope: OutsideSendScope, recordIds: readonly string[], prefix: string): Promise<OutsideSend[]> {
     if (recordIds.length === 0) return [];
     const { rows } = await tx.execute(sql`
-      SELECT DISTINCT ON (record_id, send_key) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at FROM public.outside_sends
+      SELECT DISTINCT ON (record_id, send_key) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at, next_attempt_at FROM public.outside_sends
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND record_id = ANY (${`{${recordIds.join(',')}}`}::uuid[]) AND kind = 'cobranca_consultar'
          AND pg_catalog.starts_with(send_key, ${prefix})
        ORDER BY record_id, send_key, created_at DESC, id`) as { rows: Array<Record<string, unknown>> };
@@ -124,6 +125,8 @@ export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<Dat
 
 type Stored = OutsideSend & { scope: OutsideSendScope; request: EncryptedCredentialEnvelope | null; attempts: number; nextAt: number; leaseUntil: number; token: string | null };
 const LEASE_MS = 120_000;
+const shown = ({ id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt, nextAt }: Stored): OutsideSend => ({ id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt,
+  nextAttemptAt: state === 'aguardando' ? new Date(nextAt).toISOString() : null });
 
 /** As mesmas regras, sem banco (app de teste e testes de unidade). */
 export class InMemoryOutsideSendsRepository implements OutsideSendsRepository<unknown> {
@@ -145,7 +148,7 @@ export class InMemoryOutsideSendsRepository implements OutsideSendsRepository<un
     const open = this.in(scope).find((row) => row.recordId === send.recordId && OPEN.has(row.state) && (row.kind === 'cobranca_consultar') === (send.kind === 'cobranca_consultar'));
     if (open) return { id: open.id, kind: open.kind, sendKey: open.sendKey, created: false };
     const at = this.now();
-    this.rows.push({ ...structuredClone(send), request: send.request ?? null, scope: { ...scope }, state: 'aguardando', code: null, attempts: 0, nextAt: at.getTime(), leaseUntil: 0, token: null, createdAt: at.toISOString(), updatedAt: at.toISOString() });
+    this.rows.push({ ...structuredClone(send), request: send.request ?? null, scope: { ...scope }, state: 'aguardando', code: null, attempts: 0, nextAt: at.getTime(), leaseUntil: 0, token: null, createdAt: at.toISOString(), updatedAt: at.toISOString(), nextAttemptAt: null });
     return { id: send.id, kind: send.kind, sendKey: send.sendKey, created: true };
   }
 
@@ -172,16 +175,15 @@ export class InMemoryOutsideSendsRepository implements OutsideSendsRepository<un
     const found = new Map<string, OutsideSend>();
     for (const row of this.in(scope)) {
       if (row.kind === 'cobranca_consultar' || !recordIds.includes(row.recordId)) continue;
-      const { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt } = row;
-      found.set(recordId, { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt });
+      found.set(row.recordId, shown(row));
     }
     return found;
   }
 
   async lastLooks(_tx: unknown, scope: OutsideSendScope, recordIds: readonly string[], prefix: string): Promise<OutsideSend[]> {
     const found = new Map<string, OutsideSend>();
-    for (const { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt } of this.in(scope)) {
-      if (kind === 'cobranca_consultar' && recordIds.includes(recordId) && sendKey.startsWith(prefix)) found.set(`${recordId}|${sendKey}`, { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt });
+    for (const row of this.in(scope)) {
+      if (row.kind === 'cobranca_consultar' && recordIds.includes(row.recordId) && row.sendKey.startsWith(prefix)) found.set(`${row.recordId}|${row.sendKey}`, shown(row));
     }
     return [...found.values()];
   }

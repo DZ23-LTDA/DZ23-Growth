@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { SignJWT } from 'jose';
 import { Client } from 'pg';
@@ -268,6 +269,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       expect((await screen('GET', `/api/finance/charges/${charge.id}`)).json().data.charge).toMatchObject({ status: 'criando', sending: { action: 'gerar', state: 'enviando', code: null } });
 
       await dies(routine(processOf(cut)));
+      await longAgo(installmentId);
       expect(await routine(), cut).toEqual({ processed: 1, failed: 0, errors: [] });
       expect(count(), cut).toEqual({ criou: 1, cancelou: 0 });
       expect(await chargesOf(installmentId), cut).toEqual([expect.objectContaining({ id: charge.id, status: 'ativa' })]);
@@ -310,6 +312,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
 
       const name = `${method} ${cut}`;
       await dies(routine(processOf(cut, method)));
+      if (method === 'createCharge') await longAgo(installmentId);
       expect(await routine(), name).toEqual({ processed: 1, failed: 0, errors: [] });
       expect(count(), name).toEqual({ criou: 1, cancelou: 1 });
       const [old, fresh, ...rest] = await chargesOf(installmentId);
@@ -340,6 +343,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       const installmentId = await installment();
       const count = since();
       await dies(processOf(cut).create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+      await longAgo(installmentId);
       expect(await routine(), cut).toMatchObject({ processed: 1, failed: 0 });
       expect(count(), cut).toEqual({ criou: 1, cancelou: 0 });
       expect(await chargesOf(installmentId), cut).toEqual([expect.objectContaining({ status: 'ativa' })]);
@@ -361,6 +365,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
         headers: { authorization: `Bearer ${session}`, 'idempotency-key': panel.actions.charge.key } });
       await dies(Promise.resolve(answer));
       appDeath = undefined;
+      await longAgo(installmentId);
       expect(await routine(), cut).toMatchObject({ processed: 1, failed: 0 });
       comesBack?.();
       if (cut === 'depois') expect((await answer).statusCode).toBeGreaterThanOrEqual(500);
@@ -483,6 +488,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const old = (await database.withTenantScope(A, (tx) => sends.claim(tx, A, sendId, ['cobranca_gerar'])))!;
     await rows("UPDATE public.outside_sends SET lease_until = now() - interval '1 second' WHERE id::text = $1", sendId);
     expect(await database.withTenantScope(A, (tx) => sends.finish(tx, A, old, { state: 'nao_saiu', code: 'ATRASADO' })), 'vez vencida').toBe(false);
+    await longAgo(installmentId);
     expect(await routine()).toMatchObject({ processed: 1 });
     expect(await database.withTenantScope(A, (tx) => sends.finish(tx, A, old, { state: 'nao_saiu', code: 'ATRASADO' })), 'vez de outro').toBe(false);
     expect((await sendsOf((await chargesOf(installmentId))[0].id))[0]).toMatchObject({ state: 'enviado', result_code: null });
@@ -506,8 +512,12 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       throw error;
     }
   };
-  /** O último pedido desta parcela saiu há 10 minutos. */
-  const longAgo = (installmentId: string) => force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '10 minutes' WHERE installment_id::text = $1", installmentId);
+  /** O último pedido desta parcela saiu há mais de 10 minutos, e a hora de conferir chegou. */
+  const longAgo = async (installmentId: string) => {
+    await force('fin_charges', `UPDATE public.fin_charges SET attempted_at = now() - interval '11 minutes'
+      WHERE id = (SELECT id FROM public.fin_charges WHERE installment_id::text = $1 ORDER BY created_at DESC, id LIMIT 1)`, installmentId);
+    await rows("UPDATE public.outside_sends SET next_attempt_at = now() WHERE state = 'aguardando' AND company_id = $1", A.companyId);
+  };
   const settle = async (installmentId: string, principalCents?: number) => {
     const answer = await screen('POST', `/api/finance/installments/${installmentId}/settle`, { paidOn: businessToday(), bankAccountId: account, method: 'pix', ...(principalCents ? { principalCents } : {}), idempotencyKey: `baixa-${randomUUID()}` });
     expect(answer.statusCode, answer.body).toBeLessThan(300);
@@ -521,6 +531,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       const count = since();
       const answer = await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
       await dies(routine(processOf(cut)));
+      await longAgo(installmentId);
       failure = { error: refused(), asks: true, times: 99 };
       expect(await routine(), cut).toEqual({ processed: 0, failed: 1, errors: ['PAYMENT_PROVIDER_AUTH'] });
       const [charge] = await chargesOf(installmentId);
@@ -544,6 +555,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const count = since();
     const answer = await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
     await dies(routine(processOf('depois')));
+    await longAgo(installmentId);
     failure = { error: refused(), times: 1 };
     expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
     expect(await chargesOf(installmentId)).toEqual([expect.objectContaining({ status: 'ativa', provider_charge_id: expect.any(String) })]);
@@ -567,6 +579,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const installmentId = await installment();
     const count = since();
     await dies(processOf('durante').create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    await longAgo(installmentId);
     failure = { error: refused(), asks: true, times: 2 };
     await routine();
     const [charge] = await chargesOf(installmentId);
@@ -713,7 +726,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
 
   const lost = () => new PaymentProviderError('PAYMENT_PROVIDER_UNAVAILABLE', 503, 'Sem resposta SINTETICA.');
   const look = async (chargeId: string) => { const answer = await screen('POST', `/api/finance/charges/${chargeId}/refresh`); return { code: answer.statusCode, body: answer.json() as Json }; };
-  const UNRESOLVED = { code: 503, body: { error: { code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 2 minutos.' } } };
+  const unresolvedFor = (minutes: number) => ({ code: 503, body: { error: { code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', message: `Ainda não sabemos se a cobrança foi criada. Confira de novo em ${minutes} minutos.` } } });
+  const UNRESOLVED = unresolvedFor(10);
   /** Gerar pela tela, sem resposta. `arrived`: o parceiro criou. */
   const doubt = async (installmentId: string, arrived = false): Promise<string> => {
     failure = { error: lost(), times: 1, ...(arrived ? { done: true as const } : {}) };
@@ -766,7 +780,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect([count(), await alive(installmentId)]).toEqual([{ criou: 2, cancelou: 1 }, 1]);
   });
 
-  it('passados 2 minutos, "não existe" encerra a dúvida sem criar nada', async () => {
+  it('passados 10 minutos, "não existe" encerra a dúvida sem criar nada', async () => {
     const installmentId = await installment();
     const count = since();
     const chargeId = await doubt(installmentId);
@@ -788,24 +802,111 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       expect(await look(chargeId), change).toMatchObject(UNRESOLVED);
       await longAgo(installmentId);
       failure = { error: lost(), asks: true, times: 1 };
-      expect(await look(chargeId), change).toMatchObject(UNRESOLVED);
+      expect(await look(chargeId), change).toMatchObject(unresolvedFor(2));
       failure = undefined;
       expect((await look(chargeId)).code, change).toBe(200);
       expect([count(), await alive(installmentId)], change).toEqual([{ criou: 0, cancelou: 0 }, 0]);
     }
   });
 
-  it('gerar: caiu com a cobrança criada, a repetição é recusada e a busca ainda não a mostra: incerto, e uma só vale no fim', async () => {
+  it('gerar: caiu com a cobrança criada e a busca ainda não a mostra: nada sai de novo, e uma só vale no fim', async () => {
     const installmentId = await installment();
     const answer = await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
     await dies(routine(processOf('durante')));
-    failure = { error: refused(), times: 1 };
-    await unseen(routine);
-    failure = undefined;
-    expect((await listed(installmentId))[0]).toMatchObject({ status: 'falhou', outcomeUncertain: true, needsAction: true, sending: { state: 'incerto' } });
+    const count = since();
+    expect(await unseen(routine)).toEqual({ processed: 1, failed: 0, errors: [] });
+    expect((await listed(installmentId))[0]).toMatchObject({ status: 'criando', needsAction: false, sending: { state: 'enviando', code: 'CHARGE_AWAITING_CHECK' } });
+    await longAgo(installmentId);
+    expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
     expect(await spent(answer.pedido)).toBe('concluida');
-    await again(installmentId);
-    expect(await alive(installmentId)).toBe(1);
+    expect([count(), (await listed(installmentId))[0].status, await alive(installmentId)]).toEqual([{ criou: 0, cancelou: 0 }, 'ativa', 1]);
+  });
+
+  /* ------------------------------------------------------------------------------------ o pedido sem resposta espera 10 minutos, e só ele */
+
+  const waitingOf = async (chargeId: string) => (await rows(`SELECT state, result_code AS code, round(extract(epoch FROM next_attempt_at - now()))::int AS seconds, next_attempt_at AS at,
+    (SELECT round(extract(epoch FROM now() - attempted_at))::int FROM public.fin_charges WHERE id = record_id) AS left_ago FROM public.outside_sends WHERE record_id::text = $1 AND kind = 'cobranca_gerar'`, chargeId))[0];
+
+  it('caiu com o pedido a caminho, e ele chega ao parceiro 150 segundos depois: a volta confere, espera, e uma cobrança só nasce', async () => {
+    const installmentId = await installment();
+    const answer = await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
+    const count = since();
+    await dies(routine(processOf('antes')));
+    const [{ id: chargeId }] = await chargesOf(installmentId);
+    // Passados 130 segundos, a vez do pedido venceu, e ele ainda não chegou.
+    await force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '130 seconds' WHERE id::text = $1", chargeId);
+    expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
+    expect(await routine(), 'antes da hora, a rotina não volta a ele').toEqual({ processed: 0, failed: 0, errors: [] });
+    expect([count(), (await chargesOf(installmentId))[0].status]).toEqual([{ criou: 0, cancelou: 0 }, 'criando']);
+    await lands(chargeId);
+    await longAgo(installmentId);
+    expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
+    expect(count()).toEqual({ criou: 1, cancelou: 0 });
+    expect([await alive(installmentId), await chargesOf(installmentId)]).toEqual([1, [expect.objectContaining({ id: chargeId, status: 'ativa' })]]);
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect(await spent(answer.pedido)).toBe('concluida');
+  });
+
+  it('nunca chegou: passados os 10 minutos, contados da saída, confere de novo e manda uma vez', async () => {
+    const installmentId = await installment();
+    const count = since();
+    await dies(processOf('antes').create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    const [{ id: chargeId }] = await chargesOf(installmentId);
+    await force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '4 minutes' WHERE id::text = $1", chargeId);
+    await routine();
+    const waiting = await waitingOf(chargeId);
+    expect(waiting).toMatchObject({ state: 'aguardando', code: 'CHARGE_AWAITING_CHECK' });
+    // Faltam 6 minutos, e conferir não recomeça a contagem.
+    for (const left of [waiting.seconds, 600 - waiting.left_ago]) expect(Math.abs(left - 360), JSON.stringify(waiting)).toBeLessThan(20);
+    expect(count()).toEqual({ criou: 0, cancelou: 0 });
+    await longAgo(installmentId);
+    const asked = simulator.requests.length;
+    expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
+    const [before] = simulator.requests.slice(asked).filter((request) => request.path === '/v3/payments' && (request.method === 'POST' || JSON.stringify(request).includes('externalReference')));
+    expect(before?.method, 'pergunta antes de mandar').toBe('GET');
+    expect([count(), await alive(installmentId)]).toEqual([{ criou: 1, cancelou: 0 }, 1]);
+  });
+
+  it('a espera é só daquele pedido: os outros da empresa saem na mesma rodada', async () => {
+    const stuck = await installment();
+    await dies(processOf('antes').create(person(), A, { installmentId: stuck, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    const others = [await installment(), await installment()];
+    for (const installmentId of others) await action(COBRAR, { params: { id: installmentId }, body: { kind: 'boleto_pix' } });
+    expect(await routine()).toEqual({ processed: 3, failed: 0, errors: [] });
+    expect((await chargesOf(stuck))[0].status).toBe('criando');
+    for (const installmentId of others) expect((await chargesOf(installmentId))[0].status).toBe('ativa');
+  });
+
+  it('a tela diz a hora da próxima conferência; atualizar só confere, e gerar outra não passa', async () => {
+    const installmentId = await installment();
+    const count = since();
+    await dies(processOf('antes').create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    const [{ id: chargeId }] = await chargesOf(installmentId);
+    await force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '3 minutes' WHERE id::text = $1", chargeId);
+    await routine();
+    const next = new Date((await waitingOf(chargeId)).at).toISOString();
+    const sending = { action: 'gerar', state: 'enviando', code: 'CHARGE_AWAITING_CHECK', nextCheckAt: next };
+    expect((await listed(installmentId))[0]).toMatchObject({ status: 'criando', needsAction: false, sending });
+    expect((await screen('GET', `/api/finance/charges/${chargeId}`)).json().data.charge).toMatchObject({ status: 'criando', sending });
+    const looked = (await look(chargeId)).body.data.charge;
+    expect(looked).toMatchObject({ status: 'criando', sending: { ...sending, nextCheckAt: expect.any(String) } });
+    expect(Math.abs(Date.parse(looked.sending.nextCheckAt) - Date.parse(next)), 'a hora é a mesma').toBeLessThan(5_000);
+    expect((await again(installmentId)).json().error?.code).toBe('CHARGE_CREATION_IN_PROGRESS');
+    expect(count()).toEqual({ criou: 0, cancelou: 0 });
+    // O pedido chegou: quem atualiza a tela já a recebe pronta, sem esperar a hora.
+    await lands(chargeId);
+    expect((await look(chargeId)).body.data.charge).toMatchObject({ status: 'ativa' });
+    expect([await alive(installmentId), await routine()]).toEqual([1, { processed: 0, failed: 0, errors: [] }]);
+  });
+
+  it('o parceiro não responde à conferência: também espera, sem mandar outra vez', async () => {
+    const installmentId = await installment();
+    const count = since();
+    await dies(processOf('antes').create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    failure = { error: lost(), asks: true, times: 1 };
+    expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
+    const [{ id: chargeId, status }] = await chargesOf(installmentId);
+    expect([status, count(), (await waitingOf(chargeId)).code]).toEqual(['criando', { criou: 0, cancelou: 0 }, 'CHARGE_AWAITING_CHECK']);
   });
 
   it('a cobrança achada no parceiro tem outro valor: fica em dúvida com os dois valores, e conferir a cancela lá', async () => {
@@ -891,6 +992,180 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   const drop = (chargeId: string, leftoverId: string) => screen('POST', `/api/finance/charges/${chargeId}/cancel`, { reason: 'SINTETICO: sobrou', leftoverId });
   const at = async (providerChargeId: string) => (await partner()).getCharge(providerChargeId);
   const owes = async (installmentId: string) => (await rows('SELECT status FROM public.fin_installments WHERE id::text = $1', installmentId))[0].status;
+
+  /* ------------------------------------------------------------------------------------ todo pagamento avisado termina em exatamente um lugar */
+
+  /** Gerada pela tela, com outra igual no parceiro: as duas com a referência dela. `kept`: a que vale aqui. */
+  const twins = async () => {
+    const { installmentId, chargeId } = await charged();
+    const [body] = simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments').slice(-1);
+    const twin = await (await fetch(`${simulator.url}/v3/payments`, { method: 'POST', headers: { 'content-type': 'application/json', access_token: body!.headers.access_token as string }, body: typeof body!.body === 'string' ? body!.body : JSON.stringify(body!.body) })).json() as Json;
+    await rows("UPDATE public.outside_sends SET attempts = 2 WHERE record_id::text = $1 AND kind = 'cobranca_gerar'", chargeId);
+    return { installmentId, chargeId, kept: (await chargesOf(installmentId))[0].provider_charge_id as string, extra: twin.id as string };
+  };
+  /** O pagamento ainda não compensou: o parceiro avisa, e a consulta dele diz "pendente". */
+  const uncleared = () => {
+    const waiting = new Set<string>();
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const answer = await real(input, init);
+      if ((init?.method ?? 'GET') !== 'GET' || ![...waiting].some((paymentId) => String(input).endsWith(`/v3/payments/${paymentId}`))) return answer;
+      return Response.json({ ...await answer.json() as Json, status: 'PENDING', paymentDate: null, clientPaymentDate: null, confirmedDate: null });
+    });
+    return { waiting, end: () => { spy.mockRestore(); } };
+  };
+  const warn = async (paid: { body: unknown; headers: Json }) => {
+    const body = JSON.stringify({ ...JSON.parse(String(paid.body)) as Json, id: `evt_${randomUUID()}` });
+    return (await notices().handle('parceiro', Buffer.from(body), paid.headers as never)).status;
+  };
+  const recheck = async () => {
+    await rows("UPDATE public.fin_charge_payment_rechecks SET next_check_at = now() - interval '1 minute' WHERE company_id = $1 AND resolved_at IS NULL", A.companyId);
+    return notices().recheckPending(A);
+  };
+  /** Onde está cada pagamento: baixado na parcela, ou em "pagamentos sem título". */
+  const placesOf = async (installmentId: string, paymentIds: readonly string[]) => {
+    const settledHere = await rows("SELECT provider_charge_id AS pid FROM public.fin_charges WHERE installment_id::text = $1 AND status = 'paga'", installmentId);
+    const untitled = await rows('SELECT provider_charge_id AS pid, amount_cents::int AS cents FROM public.fin_unapplied_payments WHERE installment_id::text = $1', installmentId);
+    const [{ pago, baixas }] = await rows('SELECT i.paid_cents::int AS pago, (SELECT count(*)::int FROM public.fin_settlements s WHERE s.installment_id = i.id) AS baixas FROM public.fin_installments i WHERE i.id::text = $1', installmentId);
+    expect([pago, baixas], 'a baixa e a cobrança paga andam juntas').toEqual([settledHere.length * 40_000, settledHere.length]);
+    expect([...settledHere, ...untitled].filter(({ pid }) => !paymentIds.includes(pid)), 'dinheiro que ninguém pagou').toEqual([]);
+    expect(untitled.filter(({ cents }) => cents !== 40_000)).toEqual([]);
+    return paymentIds.map((paymentId) => [settledHere, untitled].flatMap((place, index) => place.filter(({ pid }) => pid === paymentId).map(() => (index === 0 ? 'parcela' : 'sem título'))));
+  };
+
+  it.each(['uma de cada vez', 'as duas juntas'])('as duas pagas, com os dois avisos antes da compensação (%s): uma dá baixa, a outra fica sem título', async (how) => {
+    const { installmentId, chargeId, kept, extra } = await twins();
+    const [other, own] = [await simulator.payBoleto(extra), await simulator.payBoleto(kept)];
+    const bank = uncleared();
+    try {
+      for (const paymentId of [kept, extra]) bank.waiting.add(paymentId);
+      expect(await warn(other as never)).toBe('ignorado');
+      if (how === 'uma de cada vez') {
+        bank.waiting.delete(extra);
+        await recheck();
+      }
+      expect(await warn(own as never)).toBe('ignorado');
+      expect(await rows('SELECT provider_charge_id FROM public.fin_charge_payment_rechecks WHERE charge_id::text = $1', chargeId), 'uma reconsulta por pagamento').toHaveLength(2);
+      bank.waiting.clear();
+      await recheck();
+    } finally { bank.end(); }
+    expect(await placesOf(installmentId, [kept, extra])).toEqual([['parcela'], ['sem título']]);
+    expect(await recheck()).toMatchObject({ checked: 0 });
+  });
+
+  it('a volta da migração recusa com dois pagamentos à espera na mesma cobrança; terminados, volta e sobe de novo', async () => {
+    const script = (path: string) => readFileSync(new URL(`../api/src/database/migration/scripts/${path}20270101001870_f7_reconsulta_por_pagamento.sql`, import.meta.url), 'utf8');
+    const { chargeId, kept, extra } = await twins();
+    const bank = uncleared();
+    const left = async () => (await admin.query('SELECT provider_charge_id AS pid, resolved_at IS NULL AS aberta FROM public.fin_charge_payment_rechecks WHERE charge_id::text = $1 ORDER BY created_at', [chargeId])).rows as Json[];
+    const undone = async (work: () => Promise<void>) => {
+      await admin.query('BEGIN');
+      try { await work(); } finally { await admin.query('ROLLBACK'); }
+    };
+    try {
+      const [other, own] = [await simulator.payBoleto(extra), await simulator.payBoleto(kept)];
+      for (const paymentId of [kept, extra]) bank.waiting.add(paymentId);
+      await warn(other as never);
+      await warn(own as never);
+      await undone(async () => { await expect(admin.query(script('down/'))).rejects.toThrow(/DZ23_F7_RECONSULTA_DOWN_COM_DADOS/u); });
+      expect(await left()).toHaveLength(2);
+      // Uma terminou: fica a que ainda espera.
+      bank.waiting.delete(extra);
+      await recheck();
+      await undone(async () => {
+        await admin.query(script('down/'));
+        expect(await left()).toEqual([{ pid: kept, aberta: true }]);
+        await admin.query(script(''));
+        expect(await left()).toEqual([{ pid: kept, aberta: true }]);
+      });
+      bank.waiting.clear();
+      await recheck();
+      await undone(async () => {
+        await admin.query(script('down/'));
+        expect(await left()).toHaveLength(1);
+        await admin.query(script(''));
+      });
+    } finally { bank.end(); }
+    expect(await left()).toHaveLength(2);
+    // O programa não troca o pagamento de uma reconsulta, nem a apaga.
+    for (const text of ["UPDATE public.fin_charge_payment_rechecks SET provider_charge_id = 'pay_outra'", 'DELETE FROM public.fin_charge_payment_rechecks']) {
+      await asApp.query('BEGIN');
+      try { await expect(asApp.query(text)).rejects.toMatchObject({ code: '42501' }); } finally { await asApp.query('ROLLBACK'); }
+    }
+  });
+
+  /** Sorteio que se repete com a mesma semente. */
+  const drawOf = (seed: number) => {
+    let state = seed;
+    return (below: number) => {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
+    };
+  };
+  const SITUATIONS = ['ativa', 'cancelada', 'expirada', 'em dúvida', 'gerando', 'duas cobranças'] as const;
+
+  it.each(SITUATIONS)('sorteio de ordem, repetição e compensação, com a cobrança %s aqui: cada pagamento avisado termina em exatamente um lugar', async (situation) => {
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const draw = drawOf(seed * 7919 + SITUATIONS.indexOf(situation));
+      const steps: string[] = [];
+      let installmentId: string;
+      let paymentIds: string[];
+      if (situation === 'duas cobranças') {
+        const two = await twoAlive();
+        installmentId = two.installmentId;
+        paymentIds = [(await chargesOf(installmentId)).find((charge) => charge.id === two.kept).provider_charge_id, two.extra];
+      } else if (situation === 'em dúvida' || situation === 'gerando') {
+        installmentId = await installment();
+        let chargeId: string;
+        if (situation === 'em dúvida') chargeId = await doubt(installmentId, true);
+        else {
+          await dies(processOf('durante').create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+          chargeId = (await chargesOf(installmentId))[0].id;
+        }
+        paymentIds = [(await (await partner()).findCharge!(chargeId))!.providerChargeId];
+      } else {
+        const pair = await twins();
+        installmentId = pair.installmentId;
+        paymentIds = [pair.kept, pair.extra];
+        if (situation === 'cancelada') await force('fin_charges', "UPDATE public.fin_charges SET status = 'cancelada', cancel_reason = 'SINTETICO', cancelled_at = now(), cancelled_by = 'SINTETICO' WHERE id::text = $1", pair.chargeId);
+        if (situation === 'expirada') await force('fin_charges', "UPDATE public.fin_charges SET status = 'expirada' WHERE id::text = $1", pair.chargeId);
+      }
+      const paid = await Promise.all(paymentIds.map((paymentId) => simulator.payBoleto(paymentId)));
+      const bank = uncleared();
+      /** O parceiro repete o aviso que não foi aceito. */
+      const refusedNotices: number[] = [];
+      const say = async (index: number) => { await warn(paid[index] as never).then((status) => { steps.push(`aviso ${index}: ${status}`); }, (error: { code?: string }) => { steps.push(`aviso ${index}: ${error.code}`); refusedNotices.push(index); }); };
+      try {
+        for (const paymentId of paymentIds) if (draw(4) > 0) bank.waiting.add(paymentId);
+        const work: Array<() => Promise<unknown>> = [];
+        for (const [index, paymentId] of paymentIds.entries()) {
+          for (let times = 1 + draw(3); times > 0; times -= 1) work.push(() => say(index));
+          work.push(async () => { bank.waiting.delete(paymentId); steps.push(`compensou ${index}`); });
+        }
+        for (let times = 1 + draw(3); times > 0; times -= 1) work.push(async () => { steps.push('reconsulta'); await recheck(); });
+        work.push(async () => { steps.push('procura'); await sweep(); }, async () => { steps.push('fila'); await routine(); });
+        while (work.length > 0) {
+          const [next] = work.splice(draw(work.length), 1);
+          // Às vezes dois ao mesmo tempo.
+          if (work.length > 0 && draw(4) === 0) await Promise.all([next!(), work.splice(draw(work.length), 1)[0]!()]);
+          else await next!();
+          for (const places of await placesOf(installmentId, paymentIds)) expect(places.length, `semente ${seed}: ${steps.join('; ')}`).toBeLessThan(2);
+        }
+        bank.waiting.clear();
+        await longAgo(installmentId);
+        await routine();
+        for (const index of refusedNotices.splice(0)) await say(index);
+        for (let round = 0; round < 2; round += 1) await recheck();
+      } finally { bank.end(); }
+      const places = await placesOf(installmentId, paymentIds);
+      expect(places.map((place) => place.length), `semente ${seed}: ${steps.join('; ')}`).toEqual(paymentIds.map(() => 1));
+      // Só a que vale aqui dá baixa sozinha.
+      expect(places[0], `semente ${seed}: ${steps.join('; ')}`).toEqual([['ativa', 'gerando', 'duas cobranças'].includes(situation) ? 'parcela' : 'sem título']);
+      for (const place of places.slice(1)) expect(place).toEqual(['sem título']);
+    }
+  }, 180_000);
 
   it.each(['a conferência da tela', 'a rotina'])('duas vivas: %s acha, avisa na lista e no detalhe, e nada é cancelado sozinho', async (who) => {
     const { installmentId, first, kept, extra } = await twoAlive();
@@ -1207,6 +1482,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       expect((await late).charge).toMatchObject({ status: 'criando' });
       await rows("UPDATE public.outside_sends SET lease_until = now() - interval '1 second' WHERE id::text = $1", sendId);
     }
+    await longAgo(installmentId);
     expect(await routine(slow)).toEqual({ processed: 1, failed: 0, errors: [] });
     comeBack();
     expect((await late).charge.status).toBe(when === 'enquanto outro envia' ? 'criando' : 'ativa');
@@ -1247,6 +1523,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(count()).toEqual({ criou: 0, cancelou: 0 });
     expect((await sendsOf((await chargesOf(installmentId))[0].id))[0]).toMatchObject({ state: 'enviando', attempts: 1 });
     await rows("UPDATE public.outside_sends SET lease_until = now() - interval '1 second' WHERE state = 'enviando' AND company_id = $1", A.companyId);
+    await longAgo(installmentId);
     expect(await routine()).toEqual({ processed: 1, failed: 0, errors: [] });
     expect(count()).toEqual({ criou: 1, cancelou: 0 });
   });

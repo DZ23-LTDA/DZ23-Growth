@@ -20,6 +20,8 @@ const GLOBAL_FISCAL_REFERENCE_SUITES = [
   'tests/f4-cenq.integration.test.ts',
   'tests/f4-exterior.integration.test.ts',
   'tests/f4-subtipos-de-ramo.integration.test.ts',
+  // Isola a fila do emissor suspendendo, em transação desfeita, as empresas dos outros testes: em paralelo travaria as linhas delas.
+  'tests/f7-emissor-automatico.integration.test.ts',
 ];
 
 /**

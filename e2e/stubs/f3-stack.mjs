@@ -65,6 +65,7 @@ export const F3_SPECS = {
   dre: ['dono'],
   conciliacao: ['dono'],
   cobranca: ['dono'],
+  conferencia: ['dono'],
   lote: ['dono', 'financeiro', 'aprovador'],
   acesso: ['dono', 'vendedor', 'vendedor2', 'contador', 'restrito'],
   legado: ['dono'],
@@ -383,6 +384,43 @@ function startControlServer({ env, run, simulators, openFinanceFaults }) {
     'POST /parceiro/dda': async (body) => ({ boletos: simulators.partner.createDdaBoletos({ cnpj: String(body.cnpj), quantity: Number(body.quantity ?? 2), ...(body.since ? { since: String(body.since) } : {}) }) }),
     'POST /parceiro/linha': async (body) => ({ linha: simulators.partner.sampleLinhaDigitavel({ amountCents: Number(body.amountCents), dueDate: String(body.dueDate) }) }),
     'POST /parceiro/conta-a-pagar': async (body) => ({ bill: simulators.partner.billByReference(String(body.reference)) }),
+    // O pedido de gerar que estava atrasado chega ao parceiro: nasce outra cobrança, com a mesma referência (o parceiro não reconhece pedido repetido).
+    // `segunda`: a que está gravada veio da segunda tentativa, e esta é a da primeira.
+    'POST /parceiro/pedido-atrasado': async (body) => {
+      const sent = simulators.partner.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments' && JSON.stringify(request.body).includes(String(body.reference))).at(-1);
+      if (!sent) throw Object.assign(new Error('nenhum pedido com esta referência'), { status: 409 });
+      const answer = await fetch(`http://127.0.0.1:${F3_PORTS.partner}/v3/payments`, { method: 'POST', headers: { 'content-type': 'application/json', access_token: sent.headers.access_token },
+        body: typeof sent.body === 'string' ? sent.body : JSON.stringify(sent.body) });
+      if (body.segunda) {
+        const { Client } = backendRequire('pg');
+        const client = new Client({ connectionString: env.DATABASE_MIGRATION_URL });
+        await client.connect();
+        try { await client.query("UPDATE public.outside_sends SET attempts = 2 WHERE record_id = $1 AND kind = 'cobranca_gerar'", [body.reference]); } finally { await client.end(); }
+      }
+      return { id: (await answer.json()).id };
+    },
+    // O servidor caiu com o pedido a caminho, há 3 minutos: a cobrança volta ao ponto em que a vez foi pega, e no parceiro ela ainda não existe.
+    'POST /cobranca/pedido-sem-resposta': async (body) => {
+      const { Client } = backendRequire('pg');
+      const company = companyOf(body.company);
+      const client = new Client({ connectionString: env.DATABASE_MIGRATION_URL });
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [company.tenantId, company.companyId]);
+        const { rows: [charge] } = await client.query('SELECT provider_charge_id FROM public.fin_charges WHERE id = $1 AND tenant_id = $2 AND company_id = $3', [body.id, company.tenantId, company.companyId]);
+        const sent = simulators.partner.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments').at(-1);
+        await fetch(`http://127.0.0.1:${F3_PORTS.partner}/v3/payments/${encodeURIComponent(charge.provider_charge_id)}`, { method: 'DELETE', headers: { access_token: sent.headers.access_token } });
+        await client.query('ALTER TABLE public.fin_charges DISABLE TRIGGER USER');
+        await client.query(`UPDATE public.fin_charges SET status = 'criando', provider_charge_id = NULL, txid = NULL, pix_copia_cola = NULL, linha_digitavel = NULL, barcode = NULL, checkout_url = NULL,
+          attempted_at = now() - interval '3 minutes' WHERE id = $1`, [body.id]);
+        await client.query('ALTER TABLE public.fin_charges ENABLE TRIGGER USER');
+        await client.query(`UPDATE public.outside_sends SET state = 'enviando', attempts = 1, lease_token = gen_random_uuid(), lease_until = now() - interval '1 minute', finished_at = NULL, result_code = NULL
+          WHERE record_id = $1 AND kind = 'cobranca_gerar'`, [body.id]);
+        await client.query('COMMIT');
+        return { ok: true };
+      } finally { await client.end(); }
+    },
     // Reenvia o ÚLTIMO aviso do parceiro como veio (repetido) ou com o token trocado (assinatura errada).
     'POST /parceiro/reenviar': async (body) => {
       const last = simulators.partner.deliveries.at(-1);

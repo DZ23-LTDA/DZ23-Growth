@@ -6,7 +6,7 @@ import { TenantContext } from "@/contexts/tenant-context";
 import { api } from "@/lib/api";
 import { renderWithClient } from "@/features/catalog/test-utils";
 import type { ChargeSending } from "@/features/charges/api";
-import { sendingRefetchMs } from "@/features/charges/format";
+import { sendingNote, sendingRefetchMs } from "@/features/charges/format";
 import { CHARGE_ATIVA, CHARGE_CRIANDO, CH_ATIVA, PARC_B, chargesRoutes, makeCharge, newFake, type FakeCharges } from "@/features/charges/test-fixtures";
 import { ChargesPage } from "@/pages/ChargesPage";
 import type { FakeAccessOptions } from "@/test/access";
@@ -76,6 +76,28 @@ describe("Cobranças: enviando, enviado, não saiu (F7-FILA-EXTERNA)", () => {
     expect(within(dialog).getByRole("button", { name: "Cancelar cobrança" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Mudar o vencimento" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Atualizar situação" })).toBeEnabled();
+  });
+
+  it("pedido sem resposta em conferência: a lista e o detalhe dizem a hora da próxima, e que não precisa gerar outra", async () => {
+    const at = new Date(Date.now() + 6 * 60_000);
+    const time = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(at);
+    setup([{ ...CHARGE_CRIANDO, sending: { ...sending("gerar", "enviando"), code: "CHARGE_AWAITING_CHECK", nextCheckAt: at.toISOString() } }]);
+    const note = new RegExp(`O banco não respondeu a este pedido\\. Vamos conferir de novo (?:às|em \\d{2}/\\d{2}/\\d{4}) ${time}.*Não precisa gerar outra`, "u");
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Não saíram/u })).not.toBeInTheDocument();
+    const dialog = await openDetail(/Ver cobrança de/u);
+    expect(within(dialog).getByText(note)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Atualize em alguns minutos/u)).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Atualizar situação" })).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: "Gerar de novo" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(dialog);
+  });
+
+  it("a hora já passou, ou o que espera é o cancelamento: a frase continua certa", () => {
+    const waiting = (action: ChargeSending["action"], nextCheckAt: string) => sendingNote({ status: "ativa", sending: { ...sending(action, "enviando"), code: "PAYMENT_PROVIDER_TIMEOUT", nextCheckAt } }, null);
+    expect(waiting("gerar", "2026-01-01T12:00:00.000Z")).toMatch(/^O banco não respondeu a este pedido\. Vamos conferir de novo em instantes: /u);
+    expect(waiting("cancelar", "2026-01-01T12:00:00.000Z")).toBe("O banco não respondeu ao cancelamento. Vamos tentar de novo em instantes. Até a confirmação, o cliente ainda consegue pagar.");
+    expect(waiting("reemitir", "2099-01-01T15:30:00.000Z")).toMatch(/Vamos tentar de novo em 01\/01\/2099.12:30.* A cobrança atual vale até a confirmação\.$/u);
   });
 
   it("o que não saiu vira pendência numa aba própria, com a conta e quem pediu", async () => {

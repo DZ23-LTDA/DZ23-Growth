@@ -116,6 +116,8 @@ export interface ChargeSending {
   code: string | null;
   since: string;
   responsibleId: string;
+  /** Ficou sem resposta e a rotina volta a ele: a hora da próxima conferência. */
+  nextCheckAt?: string;
 }
 
 /** Uma segunda cobrança da mesma parcela, viva ou paga no provedor. */
@@ -241,6 +243,12 @@ export class ChargeError extends Error {
 
 export const CHARGE_KINDS_ON_DEMAND = ['boleto_pix', 'pix', 'cartao_link'] as const;
 const STALE_MS = 2 * 60_000;
+/**
+ * Um pedido que pode ter saído e ficou sem resposta ainda pode chegar ao provedor. Antes disto, contado da saída, "não existe" não prova nada: quem só sabe
+ * procurar pela referência (o provedor não reconhece o pedido repetido) confere, e só manda outra vez depois. A espera é daquele pedido, e não da empresa.
+ */
+const UNANSWERED_MS = 10 * 60_000;
+const AWAITING_CHECK = 'CHARGE_AWAITING_CHECK';
 const CARD_LINK_TTL_MS = 23 * 3600_000;
 /** Janela que o Stripe aceita para o link (o adaptador confere de novo, antes da chamada). */
 const CARD_LINK_MIN_MS = 30 * 60_000;
@@ -291,7 +299,8 @@ const sendingOf = (send: OutsideSend | undefined, charge: ChargeRecord, review?:
   }
   // Reemitir "enviado" com código: a antiga foi cancelada, e a nova não saiu. Gerar "incerto" com a dúvida já desfeita: não há cobrança lá.
   const settled = (action === 'reemitir' && send.state === 'enviado' && send.code !== null) || (action === 'gerar' && send.state === 'incerto' && charge.status === 'falhou' && !charge.outcomeUncertain);
-  return { action, state: settled ? 'nao_saiu' : SEND_STATE[send.state], code: send.code, since: send.updatedAt, responsibleId: send.requestedBy };
+  return { action, state: settled ? 'nao_saiu' : SEND_STATE[send.state], code: send.code, since: send.updatedAt, responsibleId: send.requestedBy,
+    ...(send.state === 'aguardando' && send.code !== null && send.nextAttemptAt !== null ? { nextCheckAt: send.nextAttemptAt } : {}) };
 };
 
 const leftoverOf = (look: OutsideSend): ChargeLeftover | null => (look.state === 'enviado' ? null : { chargeId: look.recordId, providerChargeId: look.sendKey.slice(LEFTOVER_KEY.length),
@@ -306,7 +315,7 @@ const stillPending = (charge: ChargeRecord, sending: ChargeSending | null): bool
   && (sending.action === 'cancelar' ? charge.status === 'ativa' : sending.action === 'gerar' ? charge.status === 'falhou' || charge.status === 'criando' : true);
 
 /** O pedido saiu há pouco (ou ninguém sabe quando): "não existe" ainda não prova nada, ele pode estar chegando ao provedor. */
-const tooSoon = (leftAt: string | null, now: Date): boolean => leftAt === null || now.getTime() - Date.parse(leftAt) < STALE_MS;
+const tooSoon = (leftAt: string | null, now: Date): boolean => leftAt === null || now.getTime() - Date.parse(leftAt) < UNANSWERED_MS;
 
 const brl = (cents: number): string => `R$ ${(cents / 100).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/gu, '.')}`;
 
@@ -774,9 +783,14 @@ export class ChargesService<Tx = unknown> {
     let resolved = given;
     let providerCharge: ProviderCharge | null = null;
     let failure: Failure | null = null;
+    let checkAt: number | null = null;
     try {
       resolved ??= await this.resolveFor(scope, charge);
-      if (turn.stopped) failure = { code: turn.stopped, message: STOPPED[turn.stopped], uncertain: false };
+      // Só quem procura pela referência espera: nos outros, o pedido repetido leva a mesma chave e devolve a cobrança que já existe.
+      if (turn.mayHaveLeft && !turn.stopped && resolved.provider.findCharges && tooSoon(turn.leftAt, this.now())) {
+        providerCharge = await this.lookUp(resolved, charge) ?? null;
+        if (!providerCharge) checkAt = Date.parse(turn.leftAt ?? charge.attemptedAt!) + UNANSWERED_MS;
+      } else if (turn.stopped) failure = { code: turn.stopped, message: STOPPED[turn.stopped], uncertain: false };
       else providerCharge = await resolved.provider.createCharge(await this.inputFor(scope, charge));
     } catch (error) {
       failure = providerMessage(error);
@@ -795,6 +809,7 @@ export class ChargesService<Tx = unknown> {
     } finally {
       if (resolved && !given) await resolved.release().catch(() => undefined);
     }
+    if (checkAt !== null) return this.waitForCheck(context, scope, charge, turn, checkAt);
 
     // Achada com outro valor: não vale como a que foi pedida. Fica em dúvida, com os dois valores, até alguém conferir.
     const differs = providerCharge && otherAmount(charge, providerCharge);
@@ -822,6 +837,17 @@ export class ChargesService<Tx = unknown> {
       return withdraw ? this.deliverCancel(context, scope, withdraw, undefined, current).then((done) => done.charge, () => current) : current;
     }
     return this.tx(scope, (tx) => this.recordFailure(tx, context, scope, charge, turn, failure!));
+  }
+
+  /** Nada saiu nesta vez: a cobrança volta à fila, e a hora em que o pedido saiu continua a da vez anterior. */
+  private async waitForCheck(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, turn: CreateTurn, checkAt: number): Promise<ChargeRecord> {
+    const retryInSeconds = Math.max(1, Math.ceil((checkAt - this.now().getTime()) / 1000));
+    return this.tx(scope, async (tx) => {
+      const mine = await this.repo.sends.finish(tx, scope, turn, { state: 'de_novo', code: AWAITING_CHECK, retryInSeconds });
+      const kept = mine && turn.leftAt !== null
+        ? await this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt: turn.leftAt, updatedBy: context.actorId }, { attemptedAt: charge.attemptedAt }) : null;
+      return kept ?? (await this.repo.findById(tx, scope, charge.id)) ?? charge;
+    });
   }
 
   /**
@@ -874,7 +900,7 @@ export class ChargesService<Tx = unknown> {
         // Sem a hora gravada, vale a última vez em que alguém mexeu nela.
         const leftAt = attempt.attemptedAt ?? read.updatedAt;
         if (found === undefined) throw unresolved(attempt.id, now);
-        if (found === null && tooSoon(leftAt, now)) throw unresolved(attempt.id, now, attempt.attemptedAt === null ? undefined : new Date(Date.parse(leftAt) + STALE_MS));
+        if (found === null && tooSoon(leftAt, now)) throw unresolved(attempt.id, now, new Date((attempt.attemptedAt === null ? now.getTime() : Date.parse(leftAt)) + UNANSWERED_MS));
       } else found = await this.repeat(scope, attempt, resolved, now);
       if (found === null) {
         await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId,
@@ -1315,7 +1341,9 @@ export class ChargesService<Tx = unknown> {
   private async refreshOne(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
     const { charge, installment } = await this.loadAuthorized(context, scope, chargeId, 'view');
     if (charge.status === 'criando') {
-      return this.view(this.isStale(charge) ? await this.dispatch(context, scope, charge) : charge);
+      const current = this.isStale(charge) ? await this.dispatch(context, scope, charge) : charge;
+      // Ainda em conferência: a resposta diz a hora da próxima.
+      return current.status === 'criando' ? this.get(context, scope, chargeId) : this.view(current);
     }
     if (charge.status === 'falhou' && charge.outcomeUncertain && !currentRecordGuard()) {
       // "Conferir no banco": se a tentativa existe lá, é cancelada. Por isso pede a permissão de gerar.

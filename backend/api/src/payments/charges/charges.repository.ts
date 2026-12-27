@@ -535,7 +535,7 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     await tx.execute(sql`INSERT INTO public.fin_charge_payment_rechecks
         (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, last_provider_status, created_by)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${input.chargeId}::uuid, ${input.provider}, ${input.providerChargeId}, ${input.at}::timestamptz, ${input.at}::timestamptz, 'paga', ${input.actorId})
-      ON CONFLICT (tenant_id, company_id, charge_id) DO UPDATE SET first_notice_at = EXCLUDED.first_notice_at, next_check_at = EXCLUDED.next_check_at, attempts = 0,
+      ON CONFLICT (tenant_id, company_id, charge_id, provider_charge_id) DO UPDATE SET first_notice_at = EXCLUDED.first_notice_at, next_check_at = EXCLUDED.next_check_at, attempts = 0,
         last_provider_status = 'paga', resolved_at = NULL, resolution = NULL, updated_by = ${input.actorId}`);
   }
 

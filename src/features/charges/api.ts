@@ -47,6 +47,8 @@ export interface ChargeSending {
   code: string | null;
   since: string;
   responsibleId: string;
+  /** Ficou sem resposta do banco: quando o sistema confere de novo. */
+  nextCheckAt?: string;
 }
 
 /** Uma segunda cobrança da mesma parcela que ficou no banco. */

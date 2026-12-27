@@ -95,7 +95,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error_code, account_id, fi
 -- A fila do preparo. Cruza empresas, então são funções do dono, só para o agendador e só com ids e fuso: nunca nome, CNPJ, situação nem chave.
 -- `enqueue` põe na fila toda empresa ativa que ainda não está nela; a espera conta daí.
 CREATE FUNCTION dz23_private.fiscal_issuer_enqueue(p_now timestamp with time zone) RETURNS void
-  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog
 AS $onauto_enqueue$
   INSERT INTO public.fiscal_issuer_accounts (tenant_id, company_id, slug, connection_id, next_attempt_at, created_at, updated_at)
   SELECT company.tenant_id::uuid, company.id, 'dz23-' || pg_catalog.replace(company.id::text, '-', ''), pg_catalog.gen_random_uuid(), p_now, p_now, p_now

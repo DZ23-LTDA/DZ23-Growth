@@ -18,7 +18,7 @@ export const F3_SKIP_REASON = "Rode com: npm run e2e:f3 (playwright.f3.config.ts
 const RUN_FILE = join(tmpdir(), "dz23-f3-j2-execucao", "execucao.json");
 const EVIDENCE_DIR = process.env.E2E_F3_EVIDENCE;
 
-export type F3Spec = "dre" | "conciliacao" | "cobranca" | "lote" | "acesso" | "legado";
+export type F3Spec = "dre" | "conciliacao" | "cobranca" | "conferencia" | "lote" | "acesso" | "legado";
 export type F3UserKey = "dono" | "financeiro" | "aprovador" | "vendedor" | "vendedor2" | "contador" | "restrito";
 export type F3User = { email: string; name: string; password: string };
 export type F3Company = { name: string; tenantId: string; companyId: string; users: Record<F3UserKey, F3User> };

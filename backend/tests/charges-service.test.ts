@@ -222,18 +222,18 @@ describe('ChargesService (F3-E1)', () => {
     expect(repository.all()).toEqual([expect.objectContaining({ status: 'falhou', outcomeUncertain: true })]);
   });
 
-  it('o provedor que sabe procurar diz que não existe: logo depois não basta (o pedido pode estar chegando); passados 2 min, basta', async () => {
+  it('o provedor que sabe procurar diz que não existe: logo depois não basta (o pedido pode estar chegando); passados 10 min, basta', async () => {
     const { service, provider, repository, context } = setup();
     const asked: string[] = [];
     Object.assign(provider, { findCharge: async (chargeId: string) => { asked.push(chargeId); return null; } });
     provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
     const failed = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
     const early = await errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }));
-    expect(early).toMatchObject({ code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', statusCode: 503, message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 2 minutos.',
-      details: { chargeId: failed.charge.id, retryAt: new Date(NOW.getTime() + 120_000).toISOString() } });
+    expect(early).toMatchObject({ code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', statusCode: 503, message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 10 minutos.',
+      details: { chargeId: failed.charge.id, retryAt: new Date(NOW.getTime() + 600_000).toISOString() } });
     expect(provider.calls.map((call) => call.chargeId)).toEqual([failed.charge.id]);
     const row = repository.all()[0]!;
-    await repository.update(null as never, scope, row.id, 'falhou', { attemptedAt: new Date(NOW.getTime() - 121_000).toISOString(), updatedBy: 'teste' });
+    await repository.update(null as never, scope, row.id, 'falhou', { attemptedAt: new Date(NOW.getTime() - 601_000).toISOString(), updatedBy: 'teste' });
     const next = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0003' });
     expect(next.charge.status).toBe('ativa');
     expect(provider.calls.map((call) => call.chargeId)).toEqual([failed.charge.id, next.charge.id]);
@@ -371,6 +371,34 @@ describe('ChargesService (F3-E1)', () => {
   const staleRow = () => ({ id: STALE_ID, installmentId: PARCELA_2, kind: 'boleto_pix' as const, provider: 'parceiro_asaas', simulated: true, amountCents: 40_000,
     dueDate: '2026-12-10', expiresAt: null, description: 'Venda nº 123 — parcela 2/3', terms: { fineBp: 200, interestMonthlyBp: 100, discountCents: 0, discountUntil: null, graceDays: 0 },
     maxInstallments: null, payer, publicTokenHash: 'a'.repeat(64), replacesChargeId: null, idempotencyKey: 'cobranca-antiga', createdBy: 'user-financeiro' });
+  /** Saiu há 3 minutos, e ninguém recebeu a resposta. */
+  const unanswered = async () => {
+    const kit = setup();
+    await kit.repository.insert(undefined, scope, staleRow());
+    await kit.repository.update(undefined, scope, STALE_ID, 'criando', { attemptedAt: NOW.toISOString(), updatedBy: 'teste' });
+    kit.advance(3 * 60_000);
+    return kit;
+  };
+
+  it('quem só sabe procurar pela referência espera 10 minutos antes de mandar de novo, e a resposta diz a hora', async () => {
+    const { service, provider, context, advance } = await unanswered();
+    const asked: string[] = [];
+    const seen: Array<{ providerChargeId: string }> = [];
+    Object.assign(provider, { findCharge: async (chargeId: string) => { asked.push(chargeId); return null; }, findCharges: async () => seen });
+    const sending = { action: 'gerar', state: 'enviando', code: 'CHARGE_AWAITING_CHECK', nextCheckAt: expect.any(String) };
+    for (let round = 0; round < 2; round += 1) expect(await service.refresh(context(), scope, STALE_ID)).toMatchObject({ status: 'criando', sending });
+    expect([asked, provider.calls]).toEqual([[STALE_ID, STALE_ID], []]);
+    advance(7 * 60_000);
+    expect(await service.refresh(context(), scope, STALE_ID)).toMatchObject({ status: 'ativa' });
+    expect(provider.calls.map((call) => call.chargeId)).toEqual([STALE_ID]);
+  });
+
+  it('quem reconhece o pedido repetido não espera: o mesmo pedido, com a mesma chave, devolve a que já existe', async () => {
+    const { service, provider, context } = await unanswered();
+    expect(await service.refresh(context(), scope, STALE_ID)).toMatchObject({ status: 'ativa' });
+    expect(provider.calls.map((call) => call.chargeId)).toEqual([STALE_ID]);
+  });
+
   const codeOrOk = (result: PromiseSettledResult<unknown>) => (result.status === 'rejected' ? String((result.reason as { code?: string }).code) : 'ok');
 
   it('FIX2 corrida: duas requisições ao mesmo tempo sobre a mesma tentativa parada → o provedor recebe 1 criação só; a outra recebe 409', async () => {

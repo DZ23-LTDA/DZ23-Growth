@@ -244,6 +244,7 @@ const FORWARD_MIGRATIONS = [
   '20270101001840_f7_envios_para_fora.sql', // F7-FILA-EXTERNA: f7-envios-para-fora-migration.test.ts, f7-fila-cobranca.integration.test.ts
   '20270101001845_f7_envios_pendencias.sql', // F7-FILA-EXTERNA (pendência não some): os mesmos dois testes
   '20270101001850_f7_envios_de_nota.sql', // F7-FILA-EXTERNA: f7-envios-de-nota-migration.test.ts, f7-fila-eventos-nota.integration.test.ts
+  '20270101001870_f7_reconsulta_por_pagamento.sql', // F7-FILA-EXTERNA: f7-reconsulta-por-pagamento-migration.test.ts, f7-fila-cobranca.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

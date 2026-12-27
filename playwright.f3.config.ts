@@ -29,7 +29,7 @@ process.env.E2E_F3 = "1";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /f3-(dre-fluxo-saldo|conciliacao-estorno|cobranca-baixa|lote-alcada|acesso|migracao-legado)\.spec\.ts$/u,
+  testMatch: /f3-(dre-fluxo-saldo|conciliacao-estorno|cobranca-baixa|cobranca-em-conferencia|lote-alcada|acesso|migracao-legado)\.spec\.ts$/u,
   timeout: 420_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

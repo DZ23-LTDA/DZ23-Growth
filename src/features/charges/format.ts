@@ -74,13 +74,24 @@ export const SENDING_LABEL: Record<ChargeSending["state"], string> = {
   incerto: "Sem confirmação",
 };
 
+/** " às 14:35", com o dia quando não é hoje (no fuso da empresa); "" quando não há hora, ou ela já passou. */
+function nextCheckTime(sending: ChargeSending, zone: InstantZone): string {
+  if (!sending.nextCheckAt || Date.parse(sending.nextCheckAt) <= Date.now()) return "";
+  const at = dayTimeBr(sending.nextCheckAt, zone);
+  const today = dayBr(new Date().toISOString(), zone);
+  return at.startsWith(today) ? ` às ${at.slice(today.length).trim()}` : ` em ${at}`;
+}
+
 /** O que está acontecendo com o último envio e o que a pessoa faz; `null` = nada a explicar. */
-export function sendingNote(charge: Pick<ChargeView, "status" | "sending">): string | null {
+export function sendingNote(charge: Pick<ChargeView, "status" | "sending">, zone: InstantZone): string | null {
   const { sending } = charge;
   if (!sending || sending.state === "enviado") return null;
+  const waiting = sending.state === "enviando" && sending.nextCheckAt !== undefined;
+  const when = nextCheckTime(sending, zone);
   const live = charge.status === "ativa";
   switch (sending.action) {
     case "gerar":
+      if (waiting) return `O banco não respondeu a este pedido. Vamos conferir de novo${when || " em instantes"}: se a cobrança não estiver lá, ela é enviada outra vez. Não precisa gerar outra.`;
       if (sending.state === "enviando") return "A cobrança está sendo enviada ao banco. Não precisa gerar outra.";
       if (sending.code === "INSTALLMENT_NOT_CHARGEABLE") return "Nada foi cobrado: a parcela foi paga, cancelada ou renegociada antes do envio.";
       if (sending.code === "INSTALLMENT_CHANGED") return "Nada foi cobrado: o valor ou o vencimento da parcela mudou antes do envio. Confira e gere de novo.";
@@ -90,10 +101,12 @@ export function sendingNote(charge: Pick<ChargeView, "status" | "sending">): str
       if (charge.status === "criando") return "O pedido ficou dias sem sair. Atualize a situação: o sistema confere no banco e não cobra em dobro.";
       return "O banco não confirmou se a cobrança foi gerada. Confira no banco antes de gerar outra.";
     case "cancelar":
+      if (waiting) return `O banco não respondeu ao cancelamento. Vamos tentar de novo${when || " em instantes"}. Até a confirmação, o cliente ainda consegue pagar.`;
       if (sending.state === "enviando") return "O pedido de cancelamento está sendo enviado ao banco. Até a confirmação, o cliente ainda consegue pagar.";
       if (sending.state === "nao_saiu") return "O cancelamento não saiu: a cobrança continua valendo. Tente cancelar de novo.";
       return "O banco não confirmou o cancelamento. Atualize a situação e, se a cobrança continuar ativa, cancele de novo.";
     case "reemitir":
+      if (waiting) return `O banco não respondeu à mudança de vencimento. Vamos tentar de novo${when || " em instantes"}. A cobrança atual vale até a confirmação.`;
       if (sending.state === "enviando") return "A mudança de vencimento está sendo enviada ao banco. A cobrança atual vale até a confirmação.";
       if (!live && sending.code === "INSTALLMENT_NOT_CHARGEABLE") return "A cobrança antiga foi cancelada e a nova não foi gerada: a parcela já não está em aberto.";
       if (!live) return "A cobrança antiga já não vale e a nova não foi gerada. Gere de novo para esta parcela.";

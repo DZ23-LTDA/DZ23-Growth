@@ -38,7 +38,7 @@ describe('F7-ON-AUTO: migração 20270101001860 (emissor automático)', () => {
       expect(up).toContain(`CREATE FUNCTION dz23_private.${name}(`);
       expect(down).toContain(`DROP FUNCTION dz23_private.${name}(`);
     }
-    expect(up.match(/SECURITY DEFINER SET search_path = pg_catalog/gu)).toHaveLength(3);
+    expect(up.match(/SECURITY DEFINER.*$/gmu)).toEqual(Array(3).fill('SECURITY DEFINER SET search_path = pg_catalog'));
     expect(up).toContain("'REVOKE ALL ON FUNCTION %s FROM PUBLIC, dz23_app'");
     expect(up).toContain("'GRANT EXECUTE ON FUNCTION %s TO dz23_scheduler'");
     for (const [, columns] of up.matchAll(/RETURNS TABLE \(([^)]+)\)/gu)) expect(columns!.split(', ').map((column) => column.split(' ')[0]).filter((name) => !['tenant_id', 'company_id', 'timezone', 'waiting'].includes(name!))).toEqual([]);
@@ -46,7 +46,7 @@ describe('F7-ON-AUTO: migração 20270101001860 (emissor automático)', () => {
   it('o aviso resumido (20270101001861): do dono, só para o agendador, sem nome nem CNPJ, e com volta', () => {
     const summary = read('20270101001861_f7_emissor_espera_resumo.sql');
     expect(summary).toContain('RETURNS TABLE (total integer, due boolean, reason text, reason_total integer, companies text[])');
-    expect(summary).toMatch(/SECURITY DEFINER SET search_path = pg_catalog\n/u);
+    expect(summary.match(/SECURITY DEFINER.*$/gmu)).toEqual(['SECURITY DEFINER SET search_path = pg_catalog']);
     expect(summary).toContain("'REVOKE ALL ON FUNCTION %s FROM PUBLIC, dz23_app'");
     expect(summary).not.toMatch(/company\.name|cnpj|envelope/iu);
     expect(read('down/20270101001861_f7_emissor_espera_resumo.sql')).toContain('DROP FUNCTION dz23_private.fiscal_issuer_late_summary(timestamp with time zone, boolean, integer);');
