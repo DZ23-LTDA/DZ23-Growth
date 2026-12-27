@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { createLlmProvider } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
+import { forSummary } from '../ai/sofia/enterprise/sofia-reading.js';
 import { successResponse } from '../core/responses.js';
 import { DashboardInsightService, DashboardService } from '../dashboard/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -85,7 +86,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
   const businessTimeZone = dependencies.businessTimeZone ?? (app.hasDecorator('database')
     ? (scope: { tenantId: string; companyId: string }) => app.database.withTenantScope(scope, (transaction) => readCompanyTimeZone(transaction, scope))
     : undefined);
-  const dashboardFor = (request: FastifyRequest) => new DashboardService({
+  const dashboardFor = (request: FastifyRequest, reader: 'person' | 'sofia') => new DashboardService({
     listAll: async ({ resource, tenantId, companyId, from, to, timezone }) => {
       if (isDashboardLedgerResource(resource)) throw new Error('DASHBOARD_LEDGER_DATASET_NOT_A_RECORD_LIST');
       if (isDashboardCommercialResource(resource)) {
@@ -96,7 +97,8 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
       }
       const records = await app.workspaceRecords.listAll({ tenantId, companyId, resource });
       if (resource === 'modules' && (await workspaceListAccess(request, 'modules')).mode === 'denied') return projectModuleStates(records);
-      return filterByAccess(request, resource, records);
+      const visible = await filterByAccess(request, resource, records);
+      return reader === 'sofia' ? forSummary(visible) : visible;
     },
   }, () => new Date(), onDatasetError,
   // F3-C4: mesma visibilidade da API de títulos (B5): direção, "só os seus", escopo de centro e de conta.
@@ -117,7 +119,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     if (from > to || to.getTime() - from.getTime() > 366 * 86_400_000) {
       throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
     }
-    return successResponse(await dashboardFor(request).summary(
+    return successResponse(await dashboardFor(request, 'person').summary(
       { ...scope, from, to, timezone: query.timezone, page: query.page, pageSize: query.pageSize, requestId: request.id },
       await dashboardAccessForProfile(request),
     ), request.id);
@@ -147,7 +149,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
       throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
     }
     // The insight only rephrases what this actor was already allowed to read.
-    const summary = await dashboardFor(request).summary(
+    const summary = await dashboardFor(request, 'sofia').summary(
       { ...scope, from, to, timezone: query.timezone, page: 1, pageSize: 25, requestId: request.id },
       await dashboardAccessForProfile(request),
     );

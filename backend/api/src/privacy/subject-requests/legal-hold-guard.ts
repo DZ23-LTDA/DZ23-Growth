@@ -68,17 +68,18 @@ export function loosensConversation(before: Record<string, unknown>, after: Reco
 
 /**
  * Na transação que exclui a conversa guardada pela Sofia (a memória dela sai depois) ou muda o que a prende: vale o registro de antes da
- * escrita. O erro desfaz tudo. Sem transação (memória, fora de produção) não há processo a conferir.
+ * escrita. Devolve quem a conversa alcança, para a fila do apagamento continuar conferindo. O erro desfaz tudo. Sem transação (memória, fora de produção) não há processo a conferir.
  */
-export async function assertConversationRecordFree({ config }: Pick<Backends, 'config'>, tx: DatabaseTransaction | undefined, scope: SubjectScope, before: Record<string, unknown>): Promise<void> {
+export async function assertConversationRecordFree({ config }: Pick<Backends, 'config'>, tx: DatabaseTransaction | undefined, scope: SubjectScope, before: Record<string, unknown>): Promise<string[]> {
   if (tx === undefined) {
     if (config.get('NODE_ENV') === 'production') throw new Error('PRIVACY_LEGAL_HOLD_UNAVAILABLE: a conferência de processo precisa do banco.');
-    return;
+    return [];
   }
   const messages = Array.isArray(before.messages) ? (before.messages as Array<{ id?: unknown } | null>).map((message) => message?.id) : [];
   const messageIds = [before.messageId, ...messages].filter((id): id is string => typeof id === 'string' && id !== '');
-  const { held } = await holdReached(tx, scope, [{ id: 'registro', contact: before.contactWaId, customer: before.customerId, client: before.clientId, messageIds }]);
+  const { people, held } = await holdReached(tx, scope, [{ id: 'registro', contact: before.contactWaId, customer: before.customerId, client: before.clientId, messageIds }]);
   if (held) throw new LegalHoldError();
+  return people;
 }
 
 /** A conversa que não está mais na lista saiu por um pedido do titular? Sem banco (memória, fora de produção) não há pedido a conferir. */
@@ -94,7 +95,9 @@ export async function eraseAssetUnlessHeld<T>(app: Backends, scope: SubjectScope
   return eraseUnlessHeld(app, scope, async (tx) => {
     const conversationIds = (await tx.execute(sql`SELECT DISTINCT conversation_id::text AS id FROM public.inbox_messages
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND media_asset_id = ${assetId}::uuid`)).rows.map((row) => String(row.id));
-    if ((await holdReached(tx, scope, await reachItems(tx, scope, { conversationIds, recordIds: [] }))).held) throw new LegalHoldError();
+    const received = (await tx.execute(sql`SELECT id::text AS id, contact_wa_id AS contact, message_id FROM public.sofia_media_files
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${assetId}::uuid`)).rows.map((row) => ({ id: String(row.id), contact: row.contact, messageIds: [String(row.message_id)] }));
+    if ((await holdReached(tx, scope, [...await reachItems(tx, scope, { conversationIds, recordIds: [] }), ...received])).held) throw new LegalHoldError();
   }, erase);
 }
 

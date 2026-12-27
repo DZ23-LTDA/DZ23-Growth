@@ -139,7 +139,7 @@ function harness() {
   };
   const records = {
     list: vi.fn(async (input: { resource: string; page: number; pageSize: number }) => ({ items: rows[input.resource] ?? [], total: 0, page: input.page, pageSize: input.pageSize })),
-    get: vi.fn(async () => undefined),
+    get: vi.fn(async (input: { resource: string; id: string }) => rows[input.resource]?.find((row) => row.id === input.id)),
     create: vi.fn(async (input: { data: WorkspaceRecordData }) => ({ id: 'novo', ...input.data })),
     update: vi.fn(async (input: { data: WorkspaceRecordData }) => ({ id: 'x', ...input.data })),
     delete: vi.fn(async () => true),

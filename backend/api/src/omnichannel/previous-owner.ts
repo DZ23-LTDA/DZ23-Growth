@@ -23,6 +23,10 @@ export const changeIdOf = (address: unknown): string | undefined => (isArchivedA
 export const isArchivedAddress = (address: unknown): boolean => typeof address === 'string' && address.startsWith(ARCHIVED);
 export const archivedAddressSql = (address: SQL): SQL => sql`COALESCE(${address} LIKE ${`${ARCHIVED}%`}, false)`;
 
+/** Conversa ou tarefa que ficou com o dono anterior (`archiveNumber` troca o endereço e guarda o antigo ao lado; desfazer devolve). */
+export const isPreviousOwnerRecord = (record: Readonly<Record<string, unknown>>): boolean => isArchivedAddress(record.contactWaId) || typeof record.previousContactWaId === 'string';
+export const previousOwnerRecordSql = (data: SQL): SQL => sql`(${archivedAddressSql(sql`(${data} ->> 'contactWaId')`)} OR ${data} ->> 'previousContactWaId' IS NOT NULL)`;
+
 /** Os cadastros de quem era este endereço; vazio se ele ainda é de quem escreve por ele. */
 export const previousOwnersSql = (scope: InboxScope, address: SQL): SQL => sql`ARRAY(SELECT pg_catalog.lower(owner.value) FROM public.inbox_audit_events AS change
     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements_text(change.metadata -> 'partyIds') AS owner(value)

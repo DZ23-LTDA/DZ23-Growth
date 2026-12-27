@@ -1,77 +1,33 @@
-import { ObjectKeyBuilder } from '../../../../storage/index.js';
-
 import type { StorageService } from '../../../../storage/index.js';
-import type { SofiaFetchedMedia, SofiaMediaStore, SofiaStoredMedia } from './sofia-multimodal.types.js';
+import type { SofiaMediaRegistry } from './media-registry.js';
+import type { SofiaMediaStore, SofiaStoredMedia } from './sofia-multimodal.types.js';
 
+/** Sem linha no banco, sem arquivo: falhando qualquer passo, a mensagem segue e nada fica guardado sem dono. */
 export class SofiaStorageMediaStore implements SofiaMediaStore {
-  private readonly keys = new ObjectKeyBuilder();
+  constructor(
+    private readonly storage: StorageService | undefined,
+    private readonly registry: SofiaMediaRegistry | undefined,
+    private readonly onError: (event: string, error: unknown) => void = () => undefined,
+  ) {}
 
-  constructor(private readonly storage: StorageService | undefined) {}
-
-  async storeInbound(input: {
-    tenantId: string;
-    companyId?: string;
-    messageId: string;
-    media: SofiaFetchedMedia;
-  }): Promise<SofiaStoredMedia | undefined> {
-    if (!this.storage || !input.companyId) {
-      return undefined;
-    }
-
-    return this.store({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
-      module: 'sofia-media',
-      messageId: input.messageId,
-      filename: input.media.filename,
-      body: input.media.bytes,
-      mimeType: input.media.mimeType,
-    });
-  }
-
-  private async store(input: {
-    tenantId: string;
-    companyId: string;
-    module: string;
-    messageId: string;
-    filename: string;
-    body: Uint8Array;
-    mimeType: string;
-  }): Promise<SofiaStoredMedia | undefined> {
+  async storeInbound({ media, companyId, ...rest }: Parameters<SofiaMediaStore['storeInbound']>[0]): Promise<SofiaStoredMedia | undefined> {
+    if (!this.storage || !this.registry || !companyId) return undefined;
+    const origin = { ...rest, companyId };
     try {
-      const objectKey = this.keys.build({
-        tenantId: input.tenantId,
-        companyId: input.companyId,
-        module: input.module,
-        filename: input.filename,
-        uuid: stableKeySegment(input.messageId),
-      });
-
-      await this.storage!.putObject({
-        key: objectKey,
-        body: input.body,
-        contentType: input.mimeType,
-      });
-
-      let signedUrl: string | undefined;
-      try {
-        signedUrl = await this.storage!.createSignedDownloadUrl({ key: objectKey, ttlSeconds: 900 });
-      } catch {
-        signedUrl = undefined;
+      const file = await this.registry.open(origin, media);
+      if (!file.ready) {
+        await this.storage.putObject({ key: file.objectKey, body: media.bytes, contentType: media.mimeType });
+        if (!await this.registry.ready(origin, file.id)) {
+          // Apagado enquanto era gravado.
+          await this.storage.deleteObject(file.objectKey);
+          return undefined;
+        }
       }
-
-      return {
-        objectKey,
-        mimeType: input.mimeType,
-        filename: input.filename,
-        ...(signedUrl ? { signedUrl } : {}),
-      };
-    } catch {
+      const signedUrl = await this.storage.createSignedDownloadUrl({ key: file.objectKey, ttlSeconds: 900 }).catch(() => undefined);
+      return { objectKey: file.objectKey, mimeType: media.mimeType, filename: media.filename, ...(signedUrl ? { signedUrl } : {}) };
+    } catch (error) {
+      this.onError('sofia_media_not_stored', error);
       return undefined;
     }
   }
-}
-
-function stableKeySegment(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/gu, '_').slice(0, 64) || 'message';
 }

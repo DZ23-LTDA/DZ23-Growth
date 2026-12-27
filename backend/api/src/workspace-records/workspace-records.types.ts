@@ -66,6 +66,8 @@ export type WorkspaceRecordListInput = {
   recordTypes?: string[];
   /** SEG-13: igualdade exata em campo de texto do registro (o filtro vai na consulta, antes do limite). */
   fields?: Readonly<Record<string, string>>;
+  /** SEG-13: sem o histórico de quem tinha o número antes (é assim que a Sofia lê). */
+  currentOwnerOnly?: boolean;
   businessUnitIds?: string[];
 };
 

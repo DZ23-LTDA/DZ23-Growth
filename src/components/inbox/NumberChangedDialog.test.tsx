@@ -52,6 +52,7 @@ describe("Este número mudou de dono", () => {
     expect(await screen.findByText("Pronto: o histórico foi separado")).toBeVisible();
     expect(numberChanged).toHaveBeenCalledExactlyOnceWith("conversa-1");
     expect(screen.getByText(/2 mensagens que ainda não tinham saído foram canceladas/u)).toBeVisible();
+    expect(screen.getByText(/A Sofia deixa de usar as conversas, as tarefas e as lembranças do dono anterior/u)).toBeVisible(); // seg13-sofia-dono-atual prova cada uma
     expect(screen.getByText(/desfaça até 31\/12\/2026 00:30\./u)).toBeVisible(); // hora da empresa (Noronha), não a do computador
     expect(screen.getByRole("link", { name: "Marina Lima" })).toHaveAttribute("href", "/dashboard/contatos?registro=p-1");
     fireEvent.click(screen.getByRole("button", { name: "Entendi" }));

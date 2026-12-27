@@ -9,6 +9,8 @@ import { findCustomerByChannelPhone } from '../api/src/commercial-context/channe
 import { postgresCommercialContextReaders } from '../api/src/commercial-context/commercial-context.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
+import { SofiaReading } from '../api/src/ai/sofia/enterprise/sofia-reading.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository, OmnichannelService } from '../api/src/omnichannel/index.js';
 import { formerOwnersOf } from '../api/src/omnichannel/number-changed.js';
@@ -235,6 +237,24 @@ describeWithDatabase('SEG-13: número que mudou de dono no PostgreSQL', () => {
     // O que era preciso para desfazer não fica guardado depois.
     expect(await rows(A, 'SELECT undone_by, restore FROM public.inbox_number_changes WHERE tenant_id = $1', [tenantId])).toEqual([{ undone_by: 'bia', restore: null }]);
     await expect(channels.undoNumberChange(A, old.conversationId, 'bia')).rejects.toMatchObject({ code: 'INBOX_NUMBER_UNDO_UNAVAILABLE' });
+  });
+
+  it('a leitura da Sofia deixa de fora o que era do dono anterior e volta a ver depois de desfeita; a da equipe vê sempre', async () => {
+    const { old, thread, task } = await office();
+    const repository = new WorkspaceRecordsRepository(database);
+    const list = async (from: Pick<SofiaReading, 'list'>) => (await Promise.all((['whatsapp', 'tasks'] as const).map((resource) => from.list({ ...A, resource, page: 1, pageSize: 1 }))))
+      .flatMap((result) => [...result.items.map((item) => item.id), `total ${result.total}`]);
+    const [sofia, team] = [new SofiaReading(repository), repository];
+    const everything = await list(team);
+    await channels.numberChanged(A, old.conversationId, 'ana');
+    const seen = await list(sofia);
+    expect(seen).not.toContain(thread);
+    expect(seen).not.toContain(task);
+    // O corte vem antes do limite da página: a conversa que ficou no número continua aparecendo.
+    expect(seen.filter((entry) => entry === 'total 0')).toHaveLength(1);
+    expect((await list(team)).filter((entry) => entry.startsWith('total'))).toEqual(everything.filter((entry) => entry.startsWith('total')));
+    await channels.undoNumberChange(A, old.conversationId, 'ana');
+    expect((await list(sofia)).filter((entry) => entry.startsWith('total'))).toEqual(everything.filter((entry) => entry.startsWith('total')));
   });
 
   it('desfazer com conversa nova no número junta as duas pessoas num contato só, e a conversa nova continua recebendo', async () => {

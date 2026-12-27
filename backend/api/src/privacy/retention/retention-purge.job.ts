@@ -8,6 +8,7 @@
  *     SHA-256; o nome (pode identificar alguém) vira um rótulo e o hash fica;
  *   - aviso do provedor (classe 4, 180 dias técnico): o corpo bruto NUNCA é gravado (só `payload_sha256`): só contado;
  *   - registro excluído no dia a dia (classe 21, 90 dias a validar) → eliminado, em lotes, pela função própria (deleted-records.ts);
+ *   - arquivo recebido pela Sofia (prazo na linha dele, a validar) → só conta;
  *   - razão (classe 2) e trilha de auditoria: NUNCA apagados — o razão vencido é só contado (eliminação por período
  *     inteiro e por empresa fica para a decisão da dona + contador).
  * Trava (guarda estendida): título em aberto, cobrança viva, parcelamento em aberto, pagamento sem título pendente,
@@ -27,12 +28,14 @@ import { sql } from 'drizzle-orm';
 
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
+import { countExpiredSofiaMedia } from '../subject-requests/sofia-media.js';
 import { purgeDeletedRecords } from './deleted-records.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
+import type { ExpiredSofiaMedia } from '../subject-requests/sofia-media.js';
 import type { DeletedRecordCounts, DeletedRecordsBatch } from './deleted-records.js';
 
 export const PRIVACY_PURGE_JOB = 'lgpd-expurgo-guarda';
@@ -88,6 +91,8 @@ export interface PrivacyPurgeRuntime<Tx = unknown> {
   purgeBatch(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<PrivacyPurgeCounts>;
   /** Um lote dos excluídos no dia a dia que passaram do prazo: simular só conta. */
   purgeDeletedRecords(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<DeletedRecordsBatch>;
+  /** Arquivos recebidos pela Sofia que passaram do prazo. Só conta, em qualquer modo. */
+  countExpiredSofiaMedia?(tx: Tx, scope: PrivacyPurgeScope): Promise<ExpiredSofiaMedia>;
   /** Trilha como sistema, na transação do lote (falha desfaz o lote). */
   audit(scope: PrivacyPurgeScope, event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void>;
 }
@@ -103,6 +108,7 @@ export interface PrivacyPurgeReport {
   ledgerPendingDecision: number;
   /** Registros excluídos no dia a dia que passaram do prazo; `eliminated` só no modo real. */
   deletedRecords: DeletedRecordCounts;
+  sofiaMedia: ExpiredSofiaMedia;
 }
 
 function eliminatedOf(counts: PrivacyPurgeCounts): number {
@@ -121,7 +127,7 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
   const limit = options.limit ?? PRIVACY_PURGE_BATCH;
   const maxBatches = mode === 'simular' ? 1 : options.maxBatches ?? PRIVACY_PURGE_MAX_BATCHES;
   const report: PrivacyPurgeReport = { mode, batches: 0, eliminated: 0, wouldEliminate: 0, held: 0, remaining: 0, ledgerPendingDecision: 0,
-    deletedRecords: { expired: 0, held: 0, eliminated: 0 } };
+    deletedRecords: { expired: 0, held: 0, eliminated: 0 }, sofiaMedia: { expired: 0, held: 0 } };
   while (report.batches < maxBatches) {
     await checkpoint();
     const counts = await runtime.transaction(scope, async (tx) => {
@@ -148,6 +154,7 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
     if (mode === 'simular' || counts.remaining <= 0 || eliminatedOf(counts) === 0) break;
   }
   await purgeDeleted(runtime, scope, mode, checkpoint, { limit, maxBatches }, report);
+  if (runtime.countExpiredSofiaMedia) report.sofiaMedia = await runtime.transaction(scope, (tx) => runtime.countExpiredSofiaMedia!(tx, scope));
   return report;
 }
 
@@ -190,6 +197,7 @@ export function postgresPrivacyPurgeRuntime(database: DatabaseService,
       return countsOf((result.rows[0] as { counts: unknown }).counts);
     },
     purgeDeletedRecords,
+    countExpiredSofiaMedia,
     audit,
   };
 }
@@ -225,7 +233,7 @@ export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { r
       ctx.logger.info({
         job: PRIVACY_PURGE_JOB, mode: report.mode, batches: report.batches, eliminated: report.eliminated, wouldEliminate: report.wouldEliminate,
         held: report.held, remaining: report.remaining, ledgerPendingDecision: report.ledgerPendingDecision,
-        deletedRecords: report.deletedRecords,
+        deletedRecords: report.deletedRecords, sofiaMedia: report.sofiaMedia,
       }, mode === 'real' ? 'expurgo ao fim da guarda' : 'expurgo ao fim da guarda (simulação)');
       return { processed: report.eliminated + report.deletedRecords.eliminated, failed: 0 };
     },

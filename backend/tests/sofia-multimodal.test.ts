@@ -334,11 +334,12 @@ describe('Sofia multimodal providers', () => {
       putObject,
       createSignedDownloadUrl: vi.fn(async ({ key }: { key: string }) => `https://media.example/${key}`),
     } as unknown as StorageService;
-    const store = new SofiaStorageMediaStore(storage);
+    const store = new SofiaStorageMediaStore(storage, { open: async () => ({ id: 'a', objectKey: 'chave', ready: false }), ready: async () => true });
+    const origin = { provider: 'meta_whatsapp', contactWaId: '5511988776655' };
 
-    await expect(store.storeInbound({ tenantId: 'tenant_1', companyId: 'company_1', messageId: 'wamid.in', media }))
+    await expect(store.storeInbound({ tenantId: 'tenant_1', companyId: 'company_1', messageId: 'wamid.in', media, ...origin }))
       .resolves.toMatchObject({ signedUrl: expect.stringContaining('https://media.example/') });
-    await expect(store.storeInbound({ tenantId: 'tenant_1', messageId: 'wamid.sem-empresa', media }))
+    await expect(store.storeInbound({ tenantId: 'tenant_1', messageId: 'wamid.sem-empresa', media, ...origin }))
       .resolves.toBeUndefined();
     expect(putObject).toHaveBeenCalledTimes(1);
   });

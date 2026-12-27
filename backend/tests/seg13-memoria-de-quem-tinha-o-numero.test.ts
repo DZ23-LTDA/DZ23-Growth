@@ -23,7 +23,7 @@ describe('SEG-13: memória de quem tinha o número antes', () => {
     const actions = service(asked);
     for (const part of ['in', 'out', 'learning'] as const) {
       await expect(actions.currentMemoryItem(route, item(conversationMemoryId('evolution', 'antiga', part)))).resolves.toBeUndefined();
-      await expect(actions.currentMemoryItem(route, item(conversationMemoryId('evolution', 'nova', part)))).resolves.toEqual(item(undefined));
+      await expect(actions.currentMemoryItem(route, item(conversationMemoryId('evolution', 'nova', part)))).resolves.toMatchObject({ content: 'texto', metadata: { audience: 'customer', requires: 'inbox' } });
     }
     expect(asked).toHaveBeenCalledWith(scope, 'antiga');
     await expect(actions.currentMemoryItem(route, item('ponto-sem-chave'))).resolves.toBeUndefined();
@@ -31,10 +31,11 @@ describe('SEG-13: memória de quem tinha o número antes', () => {
     await expect(service(async () => { throw new Error('banco fora do ar'); }).currentMemoryItem(route, item(conversationMemoryId('evolution', 'nova', 'in')))).resolves.toBeUndefined();
   });
 
-  it('a conversa interna da própria pessoa com a Sofia não depende de número', async () => {
+  it('a conversa interna da própria pessoa com a Sofia não depende de número; a que usou conversa e não diz qual fica fora', async () => {
     const asked = vi.fn(async () => true);
-    const own = item(conversationMemoryId('web_chat', 'interna', 'in'), { audience: 'staff', ownerActorId: 'ana' });
+    const own = item(conversationMemoryId('web_chat', 'interna', 'in'), { audience: 'staff', ownerActorId: 'ana', requires: 'products' });
     await expect(service(asked).currentMemoryItem(route, own)).resolves.toMatchObject({ content: 'texto' });
+    await expect(service(asked).currentMemoryItem(route, { ...own, metadata: { ...own.metadata, requires: 'inbox' } })).resolves.toBeUndefined();
     expect(asked).not.toHaveBeenCalled();
   });
 });

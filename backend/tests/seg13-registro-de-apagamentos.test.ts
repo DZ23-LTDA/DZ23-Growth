@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { admitReplay, exportErasures, logRefusal, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
-import { coversStop, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
+import { admitReplay, exportErasures, futureDate, logRefusal, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
+import { runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 
-import type { Erasure, ErasureKind } from '../api/src/privacy/retention/erasure-log.js';
+import type { Erasure, ErasureKind, ErasureLogHead } from '../api/src/privacy/retention/erasure-log.js';
 
 /* SEG-13: o arquivo que guarda os apagamentos fora do banco. O que ele refaz numa cópia restaurada está em seg13-apagamentos-reaplicados.integration.test.ts. */
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', companyId: '22222222-2222-4222-8222-222222222222' };
@@ -25,12 +25,12 @@ describe('registro de apagamentos fora do banco', () => {
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(), 'dz23-apagamentos-'));
     path = join(folder, 'apagamentos.jsonl');
-    await appendErasureLog(path, await readErasureLog(path), [first, second], new Date('2026-12-22T12:05:00Z'));
+    await appendErasureLog(path, await readErasureLog(path), [first, second], { at: new Date('2026-12-22T12:05:00Z') });
   });
   afterEach(() => rm(folder, { recursive: true, force: true }));
 
   it('acrescenta, lê de volta e só guarda identificadores', async () => {
-    const head = await appendErasureLog(path, await readErasureLog(path), [third], new Date('2026-12-23T12:05:00Z'));
+    const head = await appendErasureLog(path, await readErasureLog(path), [third], { at: new Date('2026-12-23T12:05:00Z') });
     expect(head).toMatchObject({ count: 3, exportedAt: '2026-12-23T12:05:00.000Z' });
     const log = await readErasureLog(path);
     expect(log.entries).toEqual([first, second, third]);
@@ -38,7 +38,7 @@ describe('registro de apagamentos fora do banco', () => {
   });
 
   it('sem nada novo, a cabeça ainda diz até quando o registro vai', async () => {
-    const head = await appendErasureLog(path, await readErasureLog(path), [], new Date('2026-12-25T00:00:00Z'));
+    const head = await appendErasureLog(path, await readErasureLog(path), [], { at: new Date('2026-12-25T00:00:00Z') });
     expect(head).toMatchObject({ count: 2, exportedAt: '2026-12-25T00:00:00.000Z' });
   });
 
@@ -62,6 +62,10 @@ describe('registro de apagamentos fora do banco', () => {
       const head = JSON.parse(await readFile(erasureHeadPath(file), 'utf8')) as object;
       await writeFile(erasureHeadPath(file), JSON.stringify({ ...head, origin }));
     }] as const),
+    ...[-1, 1.5, '2', null].map((sequence) => [`a cabeça com o número ${JSON.stringify(sequence)}`, async (file: string) => {
+      const head = JSON.parse(await readFile(erasureHeadPath(file), 'utf8')) as object;
+      await writeFile(erasureHeadPath(file), JSON.stringify({ ...head, sequence }));
+    }] as const),
     ['a cabeça sem nada dentro', (file: string) => writeFile(erasureHeadPath(file), 'null')],
     ['a cabeça apagada', (file: string) => rm(erasureHeadPath(file))],
   ])('recusa %s', async (_name, damage) => {
@@ -71,30 +75,33 @@ describe('registro de apagamentos fora do banco', () => {
 
   it('gravação interrompida: linhas inteiras a mais valem, o pedaço no fim sai na próxima exportação', async () => {
     const before = await readFile(erasureHeadPath(path), 'utf8');
-    await appendErasureLog(path, await readErasureLog(path), [third], new Date('2026-12-23T12:05:00Z'));
+    await appendErasureLog(path, await readErasureLog(path), [third], { at: new Date('2026-12-23T12:05:00Z') });
     await writeFile(erasureHeadPath(path), before);
     await writeFile(path, `${await readFile(path, 'utf8')}{"kind":"reg`);
     const log = await readErasureLog(path);
     expect(log.entries).toEqual([first, second, third]);
-    await appendErasureLog(path, log, [erasure('arquivo', 4)], new Date('2026-12-24T12:05:00Z'));
+    await appendErasureLog(path, log, [erasure('arquivo', 4)], { at: new Date('2026-12-24T12:05:00Z') });
     expect((await readErasureLog(path)).entries.map((entry) => entry.kind)).toEqual(['registro', 'titular', 'conversa', 'arquivo']);
   });
 
   describe('de que sistema é o registro', () => {
     const [mine, other] = ['a'.repeat(64), 'b'.repeat(64)];
     /** Um banco que conhece estes apagamentos; guarda o que foi gravado. */
-    const bank = (known: Erasure[], replayHash: string | null = null) => {
+    const bank = (known: Erasure[], replayHash: string | null = null, now = new Date('2026-12-22T12:05:00Z'), last = known.length) => {
       const written: unknown[] = [];
       const query = vi.fn(async (text: string, values: unknown[] = []) => {
         if (text.startsWith('UPDATE')) { written.push(values[0] ?? null); return { rows: [] }; }
+        if (text.includes('setval')) return { rows: [] };
+        if (text.includes('clock_timestamp')) return { rows: [{ now }] };
+        if (text.includes('max(sequence)')) return { rows: [{ last: String(last) }] };
         if (text.includes('privacy_erasure_origin')) return { rows: [{ origin: mine, replayHash }] };
         return { rows: known.map((entry) => ({ ...entry, erasedAt: new Date(entry.erasedAt) })) };
       });
       return { admin: { query } as never, written };
     };
-    const exported = async (entries: Erasure[], origin?: string) => {
+    const exported = async (entries: Erasure[], origin?: string, sequence?: number) => {
       const file = join(folder, `de-${entries.length}-${origin?.[0] ?? 'x'}.jsonl`);
-      await appendErasureLog(file, await readErasureLog(file), entries, new Date('2026-12-22T12:05:00Z'), origin);
+      await appendErasureLog(file, await readErasureLog(file), entries, { at: new Date('2026-12-22T12:05:00Z'), origin, sequence });
       return { file, log: await readErasureLog(file) };
     };
 
@@ -126,11 +133,110 @@ describe('registro de apagamentos fora do banco', () => {
       await expect(exportErasures(bank([first, second]).admin, file)).rejects.toMatchObject({ code: 'ERASURE_LOG_OTHER_SYSTEM' });
       expect(await readFile(file, 'utf8')).toBe(before);
     });
+
+    it('a exportação grava a hora e o último número do banco, qualquer que seja a hora do servidor; só o encerramento segura os apagamentos novos', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      for (const wrong of ['2026-12-22T15:05:00Z', '2026-12-22T09:05:00Z']) {
+        vi.setSystemTime(new Date(wrong));
+        const { admin } = bank([first, second], null, new Date('2026-12-22T12:05:00Z'), 7);
+        const file = join(folder, `servidor-${wrong.slice(11, 13)}.jsonl`);
+        const { head } = await exportErasures(admin, file);
+        expect(head).toMatchObject({ exportedAt: '2026-12-22T12:05:00.000Z', sequence: 7 });
+        expect(head.closed).toBeUndefined();
+        expect((admin as { query: ReturnType<typeof vi.fn> }).query.mock.calls.join()).not.toContain('LOCK TABLE');
+        await expect(exportErasures(admin, file, { closing: true })).resolves.toMatchObject({ added: 0, head: { closed: true, sequence: 7 } });
+        expect((admin as { query: ReturnType<typeof vi.fn> }).query.mock.calls.join()).toMatch(/BEGIN[\s\S]*LOCK TABLE[\s\S]*COMMIT/u);
+        // A exportação de sempre, depois, tira o encerramento: o sistema pode ter voltado.
+        expect((await exportErasures(admin, file)).head.closed).toBeUndefined();
+      }
+    });
+
+    it('banco com apagamento de número maior que o do registro é mais novo que ele: recusado', async () => {
+      const { log } = await exported([first, second], mine, 2);
+      await expect(logRefusal(bank([first, second], null, undefined, 3).admin, log)).resolves.toContain('nº 2');
+      await expect(logRefusal(bank([first, second], null, undefined, 2).admin, log)).resolves.toBeNull();
+    });
   });
 
-  it('só está coberto o que o registro alcança: hora que não dá para ler não cobre nada', () => {
+  describe('até onde o registro vai', () => {
     const stopped = new Date('2026-12-25T10:00:00Z');
-    expect(['2026-12-25T10:00:00.000Z', '2026-12-25T10:00:01.000Z', '2026-12-25T09:59:59.999Z', 'ontem', ''].map((at) => coversStop(at, stopped))).toEqual([true, true, false, false, false]);
+    const now = new Date('2026-12-25T10:30:00Z');
+    const head = (more: Partial<ErasureLogHead>): ErasureLogHead => ({ count: 2, hash: 'c'.repeat(64), sequence: 2, closed: true, exportedAt: '2026-12-25T10:01:00.000Z', ...more });
+
+    it('cobre a parada só o registro encerrado com o sistema parado e com a sequência; a data confere se é o encerramento desta parada', () => {
+      expect(uncoveredReason(head({}), stopped, now)).toBeNull();
+      expect(uncoveredReason(head({ closed: undefined }), stopped, now)).toContain('não foi encerrado');
+      expect(uncoveredReason(head({ sequence: undefined }), stopped, now)).toContain('não foi encerrado');
+      expect(uncoveredReason(head({ exportedAt: '2026-12-25T09:59:59.999Z' }), stopped, now)).toContain('antes da parada');
+      expect(uncoveredReason(head({ exportedAt: 'ontem' }), stopped, now)).not.toBeNull();
+    });
+
+    it('relógio três horas adiantado não cobre nada, nem três horas depois; atrasado, também não', () => {
+      const ahead = { exportedAt: '2026-12-25T12:55:00.000Z' };
+      expect(uncoveredReason(head(ahead), stopped, now)).toMatch(/mais de 5 minutos no futuro/u);
+      // Passadas as três horas a data deixa de estar no futuro: sem o encerramento ela continua sem provar nada.
+      expect(uncoveredReason(head({ ...ahead, closed: undefined }), stopped, new Date('2026-12-25T14:00:00Z'))).toContain('não foi encerrado');
+      expect(uncoveredReason(head({ exportedAt: '2026-12-25T07:01:00.000Z' }), stopped, now)).toContain('antes da parada');
+    });
+
+    it('a tolerância é de cinco minutos', () => {
+      expect(futureDate({ exportedAt: '2026-12-25T10:35:00.000Z' }, now)).toBeNull();
+      expect(futureDate({ exportedAt: '2026-12-25T10:35:00.001Z' }, now)).toContain('2026-12-25T10:30:00.000Z');
+      expect(futureDate({ exportedAt: 'ontem' }, now)).not.toBeNull();
+    });
+  });
+
+  describe('assinatura', () => {
+    const key = 'chave-de-teste-com-mais-de-trinta-e-dois';
+    const headOf = async () => JSON.parse(await readFile(erasureHeadPath(path), 'utf8')) as ErasureLogHead;
+
+    beforeEach(async () => {
+      await rm(path);
+      await rm(erasureHeadPath(path));
+      await appendErasureLog(path, await readErasureLog(path, key), [first, second], { at: new Date('2026-12-22T12:05:00Z'), sequence: 2 }, key);
+    });
+
+    it('o registro assinado é lido com a chave; ela não está em nenhum dos arquivos', async () => {
+      expect((await readErasureLog(path, key)).entries).toEqual([first, second]);
+      expect(await readFile(path, 'utf8') + await readFile(erasureHeadPath(path), 'utf8')).not.toContain(key);
+    });
+
+    it('linha a menos com a cabeça refeita, cabeça mudada, sem assinatura, com outra chave ou sem a chave: recusado', async () => {
+      const [lines, signed] = [await readFile(path, 'utf8'), await headOf()];
+      const refused = async (name: string, head: object, with_: string | undefined = key) => {
+        await writeFile(erasureHeadPath(path), JSON.stringify(head));
+        await expect(readErasureLog(path, with_), name).rejects.toMatchObject({ code: 'ERASURE_LOG_SIGNATURE' });
+      };
+      await refused('hora', { ...signed, exportedAt: '2026-12-23T12:05:00.000Z' });
+      await refused('sequência', { ...signed, sequence: 3 });
+      await refused('encerramento', { ...signed, closed: true });
+      await refused('origem', { ...signed, origin: 'a'.repeat(64) });
+      await refused('sem assinatura', { ...signed, signature: undefined });
+      await refused('outra chave', signed, `${key}-outra`);
+      await writeFile(erasureHeadPath(path), JSON.stringify(signed));
+      await expect(readErasureLog(path)).rejects.toMatchObject({ code: 'ERASURE_LOG_SIGNATURE' });
+      const only = join(folder, 'uma-linha.jsonl');
+      await appendErasureLog(only, await readErasureLog(only), [first], { at: new Date('2026-12-22T12:05:00Z'), sequence: 2 });
+      await writeFile(path, await readFile(only, 'utf8'));
+      const rebuilt = JSON.parse(await readFile(erasureHeadPath(only), 'utf8')) as object;
+      await refused('linha a menos', rebuilt);
+      await refused('linha a menos com a assinatura antiga', { ...rebuilt, signature: signed.signature });
+      await writeFile(path, lines);
+    });
+
+    it('em produção o comando não roda sem a chave, com chave curta ou com a de exemplo', async () => {
+      const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      onTestFinished(() => said.mockRestore());
+      for (const PRIVACY_ERASURE_LOG_KEY of [undefined, '', 'curta', 'placeholder-chave-do-registro-de-apagamentos']) {
+        for (const action of [['exportar'], ['conferir'], ['reaplicar', '--parou-em', '2026-12-25T10:00:00Z']]) {
+          expect(await runPrivacyErasuresCommand({ NODE_ENV: 'production', PRIVACY_ERASURE_LOG_KEY }, [action[0]!, '--arquivo', path, ...action.slice(1)])).toBe(1);
+          expect(said.mock.lastCall?.[0]).toContain('PRIVACY_ERASURE_LOG_KEY_REQUIRED');
+        }
+      }
+      expect(await runPrivacyErasuresCommand({ NODE_ENV: 'production', PRIVACY_ERASURE_LOG_KEY: key }, ['exportar', '--arquivo', path])).toBe(1);
+      expect(said.mock.lastCall?.[0]).toContain('DATABASE_MIGRATION_URL_REQUIRED');
+    });
   });
 
   it('a conexão não fica com a empresa da última consulta, nem quando a consulta falha', async () => {
@@ -152,7 +258,7 @@ describe('registro de apagamentos fora do banco', () => {
     const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     onTestFinished(() => said.mockRestore());
     const run = (...argv: string[]) => runPrivacyErasuresCommand({}, argv);
-    for (const argv of [[], ['apagar'], ['exportar'], ['exportar', '--arquivo'], ['reaplicar', '--arquivo', path], ['reaplicar', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00'],
+    for (const argv of [[], ['apagar'], ['exportar'], ['exportar', '--arquivo'], ['conferir', '--arquivo', path, '--encerrar'], ['reaplicar', '--arquivo', path], ['reaplicar', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00'],
       ['reaplicar', '--arquivo', path, '--parou-em', 'ontem'], ['conferir', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00Z']]) {
       expect(await run(...argv), argv.join(' ')).toBe(1);
       expect(said.mock.lastCall?.[0], argv.join(' ')).toContain('PRIVACY_ERASURES_USAGE');

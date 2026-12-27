@@ -6,6 +6,7 @@ import { holdReached, inList, reachItems, reachOf } from './legal-hold-reach.js'
 import { holdsInForce } from './legal-holds.js';
 import { eraseConversations, eraseSofiaRows, messagesIn, sofiaRowsById, sofiaRowsOf } from './party-conversations.eraser.js';
 import { conversationsOfPhone, unreadablePhonesOf, withCopies } from './party-conversations.finder.js';
+import { sofiaMediaOfMessages } from './sofia-media.js';
 import { drizzlePrivacySubjectsStore } from './subject-requests.repository.js';
 import { privacyErrors } from './subject-requests.types.js';
 
@@ -95,7 +96,7 @@ export class PrivacyEraseDoubts {
       const rows = await sofiaRowsById(tx, scope, doubt.sofiaIds);
       const people = await this.free(tx, scope, request, rows.map((row) => ({ id: row.id, contact: row.contact, messageIds: [row.messageId] })));
       await eraseSofiaRows(tx, scope, rows.map((row) => row.id));
-      await this.jobs.create(tx, { scope, requestId: request.id, messageIds: rows.map((row) => row.messageId), partyIds: people, fileIds: [], hasDoubts: true, actorId });
+      await this.jobs.create(tx, { scope, requestId: request.id, messageIds: rows.map((row) => row.messageId), partyIds: people, fileIds: await sofiaMediaOfMessages(tx, scope, rows.map((row) => row.messageId)), hasDoubts: true, actorId });
       return 0;
     }
     const targets = await withCopies(tx, scope, [...doubt.conversationIds, ...doubt.recordIds]);

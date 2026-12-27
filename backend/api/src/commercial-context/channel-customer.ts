@@ -8,7 +8,7 @@ import type { CommercialContextReaders } from './commercial-context.js';
 const MAX_CANDIDATES = 50;
 
 /** Número internacional só com dígitos; celular do Brasil sempre com o nono dígito. */
-function internationalNumber(value: string | null | undefined): string | null {
+export function internationalNumber(value: string | null | undefined): string | null {
   const text = value?.trim() ?? '';
   let digits = text.replace(/\D/gu, '');
   if (text.startsWith('00')) digits = digits.slice(2);

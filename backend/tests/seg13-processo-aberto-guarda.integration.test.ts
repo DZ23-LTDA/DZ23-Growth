@@ -12,8 +12,8 @@ import { FinanceTitlesService, InMemoryFinanceAttachmentStore, postgresFinanceTi
 import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { drizzlePartiesStore } from '../api/src/parties/parties.service.js';
-import { PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
-import { sofiaForgetExecutor } from '../api/src/composition/index.js';
+import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
+import { conversationErasePorts, sofiaForgetExecutor } from '../api/src/composition/index.js';
 import { createJwtAuthConfig } from '../api/src/security/index.js';
 import { createServiceOrderModule, postgresServiceOrderBackend } from '../api/src/service-orders/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
@@ -87,7 +87,7 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
   afterAll(async () => {
     const holdsLeft = await deleteLegalHolds(admin, [B, A]).then(() => null, (error: unknown) => error);
     await deleteServiceOrdersOfTenant(admin, A.tenantId).catch(() => undefined);
-    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
+    for (const scope of [B, A]) for (const table of ['privacy_erase_jobs', 'privacy_erase_suspensions', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
       'inbox_queues', 'tenant_assets', 'fin_document_attachments', 'fin_bank_transactions', 'fin_statement_imports', 'workspace_activity_events', 'workspace_records']) {
       await adminCompanyScope(admin, scope);
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [scope.tenantId]).catch(() => undefined);
@@ -293,6 +293,45 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
       await endLawsuit(hold);
       const done = await send('DELETE', `/api/whatsapp/${thread}`);
       expect(done.statusCode, done.body).toBeLessThan(300);
+    } finally { await close(); }
+  }, 60_000);
+
+  it('tirar a mensagem ou excluir a conversa da Sofia, pela API, leva o arquivo que o cliente mandou; o processo o segura, e o que falhou fica na fila', async () => {
+    const received = async (messageId: string) => {
+      const id = randomUUID();
+      await adminCompanyScope(admin, A);
+      await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at)
+        VALUES ($1, $2, $3, 'attachment', $4, 'rg.png', 'image/png', 1, $5, 'ready', 'sistema:sofia', now())`, [id, A.tenantId, A.companyId, `chave/${id}`, 'a'.repeat(64)]);
+      await admin.query("INSERT INTO public.sofia_media_files (id, tenant_id, company_id, provider, message_id, contact_wa_id, created_at, keep_until) VALUES ($1, $2, $3, 'meta_whatsapp', $4, $5, now(), now() + interval '1 day')", [id, A.tenantId, A.companyId, messageId, PHONE]);
+      return id;
+    };
+    const messages = ['m-foto', 'm-audio', 'm-fica'].map((id) => ({ id, body: 'SINTETICO' }));
+    const [thread, photo, audio, other] = [await conversation({ contactWaId: PHONE, messages }), await received('m-foto'), await received('m-audio'), await received('m-de-outra')];
+    const left = async () => (await admin.query('SELECT id::text AS id FROM public.sofia_media_files WHERE id = ANY ($1::uuid[]) ORDER BY 1', [[photo, audio, other]])).rows.map((row) => row.id);
+    const { app, send, deleted, close } = await office();
+    const queue = new PrivacyEraseJobs(app.database, conversationErasePorts(app));
+    try {
+      let hold = await lawsuit(A, { partyId: marina });
+      expect((await send('DELETE', `/api/assets/${photo}`)).statusCode).toBe(409);
+      await endLawsuit(hold);
+      const edited = await send('PATCH', `/api/whatsapp/${thread}`, { messages: messages.slice(1) });
+      expect(edited.statusCode, edited.body).toBe(200);
+      // O processo que chega entre a edição e a fila também segura.
+      hold = await lawsuit(A, { partyId: marina });
+      await expect(queue.runWithoutRequest(A)).resolves.toMatchObject({ done: 0, held: 1 });
+      expect(deleted).toEqual([]);
+      await endLawsuit(hold);
+      const remove = vi.spyOn(app.assets, 'remove').mockRejectedValueOnce(new Error('armazenamento fora do ar'));
+      await expect(queue.runWithoutRequest(A)).resolves.toMatchObject({ done: 0, failed: 1 });
+      expect(await left()).toHaveLength(3);
+      remove.mockRestore();
+      await expect(queue.runWithoutRequest(A)).resolves.toMatchObject({ done: 1 });
+      expect(await left()).toEqual([audio, other].sort());
+      const gone = await send('DELETE', `/api/whatsapp/${thread}`);
+      expect(gone.statusCode, gone.body).toBeLessThan(300);
+      await queue.runWithoutRequest(A);
+      expect(await left()).toEqual([other]);
+      expect(deleted).toEqual([`chave/${photo}`, `chave/${audio}`]);
     } finally { await close(); }
   }, 60_000);
 

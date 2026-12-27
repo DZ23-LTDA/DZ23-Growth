@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 
+import { previousOwnerRecordSql } from '../omnichannel/previous-owner.js';
 import { COMPANY_LAYOUT_TYPE, PERSONAL_LAYOUT_TYPE, companyLayoutWithOnboarding, companyLayoutWithoutOwner, layoutForPerson, personalLayoutData, personalLayoutExport } from './personal-layout.js';
 import { workspaceRecords } from './workspace-records.schema.js';
 import type { StoredLayout, WorkspaceLayout } from './personal-layout.js';
@@ -387,6 +388,7 @@ export class WorkspaceRecordsRepository {
         recordTypeCondition,
         queryCondition,
         ...fieldConditions,
+        input.currentOwnerOnly ? sql<boolean>`NOT ${previousOwnerRecordSql(sql`${workspaceRecords.data}`)}` : undefined,
         unitCondition,
       );
   }

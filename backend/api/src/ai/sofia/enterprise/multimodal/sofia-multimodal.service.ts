@@ -44,7 +44,9 @@ export class SofiaMultimodalService {
     const inputMedia = await this.mediaStore?.storeInbound({
       tenantId: route.tenantId,
       ...(route.companyId ? { companyId: route.companyId } : {}),
+      provider: route.provider,
       messageId: input.message.messageId,
+      contactWaId: input.event.contactWaId ?? input.message.from,
       media,
     });
     const artifacts = { ...(inputMedia ? { inputMedia } : {}) };

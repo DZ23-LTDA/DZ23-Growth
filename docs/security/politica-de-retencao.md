@@ -88,8 +88,9 @@ e por quê, se o cadastro não tinha telefone ou e-mail e se a memória da Sofia
 
 A operadora pode passar o número de um cliente para outra pessoa. Quando a equipe souber disso, abra a conversa e escolha **Este número mudou de
 dono**. O histórico até ali fica separado, só para consulta, ligado ao cliente antigo. A próxima mensagem do número abre uma conversa nova, vazia, e
-a Sofia não usa nela nada do dono anterior: nem mensagens, nem cadastro, nem memória. No chat da equipe, a Sofia também deixa de trazer o que
-guardou das conversas separadas. O que ainda não tinha saído para o número é cancelado.
+a Sofia não usa nela nada do dono anterior: nem mensagens, nem cadastro, nem memória. No chat da equipe e no resumo do painel, ela também deixa de
+trazer as conversas, as tarefas e as lembranças separadas, e não acha mais ninguém por esse número. A ficha do dono anterior continua nos clientes, e a
+Sofia ainda a encontra pelo nome, sem o número. O que ainda não tinha saído para o número é cancelado.
 
 Quem pode: quem edita conversas e vê todas elas. A troca fica na trilha, sem o número, e quem aprova atendimento recebe um aviso no sino por 7 dias.
 
@@ -167,7 +168,8 @@ nome, telefone, e-mail ou texto. Como o identificador ainda aponta para uma pess
 pseudonimizado**, não anônimo, e tem acesso e prazo próprios. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
 
 **Onde fica.** No banco e num arquivo à parte, que a rotina `dz23-registro-apagamentos` leva a cada 5 minutos para fora do servidor. As
-linhas são encadeadas: linha tirada, trocada ou cortada aparece na conferência.
+linhas são encadeadas e o registro é assinado com uma chave que fica só no servidor: linha tirada, trocada ou cortada aparece na conferência,
+mesmo para quem refizer o resumo do arquivo. Quem tem acesso total ao servidor tem a chave; contra isso valem as cópias de fora.
 
 **Quem acessa.** No banco, só o papel da migração: o sistema em uso não lê nem grava a tabela. No servidor, só o root (pasta 0700, arquivos
 0600). A cópia de fora fica com quem cuida das cópias de segurança, na mesma conta restrita. Serve só para refazer apagamentos.
@@ -176,11 +178,23 @@ linhas são encadeadas: linha tirada, trocada ou cortada aparece na conferência
 apagamento, a linha dele não serve mais. A eliminação das linhas vencidas entra quando o prazo das cópias for confirmado (item 3 de "A confirmar").
 
 **Ao restaurar.** Com o sistema fechado ao público, rode `npm run privacy:erasures -- reaplicar`. Ele refaz pelo mesmo caminho do apagamento
-original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não alcança a hora em que o sistema
-parou: o comando recusa e diz o que falta. O passo a passo está em `docs/disaster-recovery-runbook.md`.
+original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não foi
+encerrado com o sistema parado: o comando recusa e diz o que falta. A data sozinha não prova nada, e data no futuro é recusada. O passo a passo está em `docs/disaster-recovery-runbook.md`.
 
 O registro diz de que sistema é. O comando só refaz a partir do registro deste sistema e com tudo o que o banco já conhece; se não for assim, recusa
 antes de gravar qualquer coisa.
+
+## Arquivos que o cliente manda à Sofia
+
+Cada arquivo tem uma linha no banco, criada antes de ele ser gravado: empresa, mensagem, contato, tamanho e prazo. Ele é apagado junto com a
+mensagem, com a conversa ou no pedido do titular. Processo aberto segura o arquivo; se o armazenamento falhar, o apagamento fica na fila e tenta de novo.
+Prazo proposto: 1 ano (a validar). A rotina diária conta quantos passaram dele, mas não apaga nenhum.
+
+O arquivo recebido antes dessa regra não tem linha. `npm run storage:orphans -- listar` acha os que nenhum registro do sistema conhece e só grava a
+lista; `apagar` pede a quantidade exata da lista, feita há pelo menos 24 horas, e confere cada um de novo. Se a empresa tem processo aberto, nenhum
+arquivo dela sai. A lista pode ter nome de cliente no nome do arquivo: apague-a no fim.
+
+## Prazo das cópias
 
 O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias). O valor 0 desliga a limpeza automática: defina
 o prazo antes de usar em produção.
@@ -195,3 +209,4 @@ o prazo antes de usar em produção.
 5. Se o processo segura todos os dados da pessoa ou só os ligados a ele, e por quanto tempo depois de encerrado (advogado e contador).
    Hoje segura todos, e solta no encerramento.
 6. Prazo para apagar o código dos avisos do provedor. Proposta: 180 dias, o mesmo do aviso de cobrança.
+7. Prazo do arquivo que o cliente manda à Sofia. Proposta: 1 ano, contado do recebimento.

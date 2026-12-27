@@ -83,6 +83,12 @@ release. A new migration requires a fresh backup or a documented launch risk.
 Uma cópia de segurança traz de volta o que foi apagado depois dela. Nenhum banco
 restaurado atende ninguém antes de os apagamentos serem refeitos e conferidos.
 
+Antes de uma parada planejada, com o sistema já fechado (público, API e rotinas) e
+o banco no ar: desligue o `dz23-registro-apagamentos.timer` e rode
+`dz23-registro-apagamentos --encerrar`, com o contêiner da API de pé e sem acesso
+de ninguém. É isso que prova que o registro vai até a parada. O timer ligado
+depois disso tira o encerramento.
+
 1. Deixe o sistema fechado: sem acesso do público e sem rotinas. Anote a hora em
    que o sistema antigo parou de gravar (ISO 8601, com o fuso).
 2. Pare o `dz23-registro-apagamentos.timer`. Traga a cópia mais nova, guardada
@@ -92,7 +98,8 @@ restaurado atende ninguém antes de os apagamentos serem refeitos e conferidos.
 3. Restaure o banco e aplique as migrações. Prefira reconstruir o índice da Sofia
    a partir dos dados em vez de restaurar o antigo.
 4. Com o ambiente da API (banco, armazenamento, memória da Sofia) e a
-   `DATABASE_MIGRATION_URL`, rode na imagem da API:
+   `DATABASE_MIGRATION_URL`, rode na imagem da API, com a mesma
+   `PRIVACY_ERASURE_LOG_KEY` do sistema que exportou (ela fica no cofre):
 
 ```bash
 npm run privacy:erasures -- conferir --arquivo <pasta>/apagamentos.jsonl
@@ -106,10 +113,20 @@ npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --paro
 6. O registro diz de que sistema é. Registro vazio, de outro sistema ou com menos
    apagamentos do que o próprio banco conhece é recusado antes de gravar qualquer
    coisa: procure o arquivo certo.
-7. Se o registro acaba antes da hora da parada, o comando recusa. Confira por
-   outro meio os pedidos desse intervalo, refaça cada um e repita com
-   `--janela-conferida "<nome de quem conferiu>"`.
+7. Sem o encerramento (o servidor caiu, por exemplo), com encerramento anterior à
+   parada ou com data mais de 5 minutos no futuro, o comando recusa. Confira por
+   outro meio os pedidos feitos depois da última exportação, refaça cada um e
+   repita com `--janela-conferida "<nome de quem conferiu>"`. A hora que vale é a do
+   banco; quem decide é o número do último apagamento, não a data.
 8. Rode `privacy:erasures -- exportar` uma vez à mão e só então ligue o timer.
+
+O registro é assinado com `PRIVACY_ERASURE_LOG_KEY`, que só existe no ambiente da
+API e no cofre. Linha a menos, número, data ou encerramento mudados à mão são
+recusados mesmo com a cabeça refeita. Limite: quem é root no servidor em uso tem o
+arquivo e a chave; contra ele valem as cópias de fora, uma pasta por dia. Para
+trocar a chave, guarde o arquivo atual e comece outro com `--primeira-vez`, a
+partir do banco em uso, nunca de uma cópia restaurada. Ao ligar a chave pela
+primeira vez, faça o mesmo: registro sem assinatura não é aceito com ela.
 
 O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
 Só o root no servidor (pasta 0700, arquivos 0600) e quem cuida das cópias podem

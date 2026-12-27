@@ -43,11 +43,18 @@ export type SofiaMediaFetcher = {
   fetch(input: SofiaMediaInput): Promise<SofiaFetchedMedia | undefined>;
 };
 
+/** De qual conversa (canal e contato) e de qual mensagem é o arquivo. */
+export type SofiaMediaOrigin = {
+  tenantId: string;
+  companyId: string;
+  provider: string;
+  messageId: string;
+  contactWaId: string;
+};
+
 export type SofiaMediaStore = {
-  storeInbound(input: {
-    tenantId: string;
+  storeInbound(input: Omit<SofiaMediaOrigin, 'companyId'> & {
     companyId?: string;
-    messageId: string;
     media: SofiaFetchedMedia;
   }): Promise<SofiaStoredMedia | undefined>;
 };

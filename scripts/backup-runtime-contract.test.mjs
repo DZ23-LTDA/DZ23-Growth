@@ -184,6 +184,10 @@ test('the erasure log leaves the server every five minutes and never restarts si
   assert.match(script, /flock -n 9/u);
   assert.match(script, /! -f "\$dir\/\$log" && "\$\{1:-\}" != --primeira-vez/u);
   assert.match(script, /privacy-erasures\.js exportar --arquivo/u);
+  // O encerramento só vale se esta execução exportou de verdade: com outra em curso, recusa em vez de sair calada.
+  assert.match(script, /--encerrar\) closing=\(--encerrar\)/u);
+  assert.match(script, /exportar --arquivo "\$work\/\$log" "\$\{closing\[@\]\}"/u);
+  assert.match(script, /if ! flock -n 9; then\n\s+\(\( \$\{#closing\[@\]\} == 0 \)\) \|\| fail/u);
   assert.match(script, /registro-de-apagamentos\/\$day\/\$file/u);
   assert.ok(script.indexOf('exportar --arquivo') < script.indexOf('mv -f --'));
   // Toda parada diz no registro do sistema qual conferência falhou.

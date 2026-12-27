@@ -41,7 +41,7 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
             <AlertDialogHeader>
               <AlertDialogTitle>Pronto: o histórico foi separado</AlertDialogTitle>
               <AlertDialogDescription>
-                A próxima mensagem deste número abre uma conversa nova. A Sofia deixa de usar o nome, as mensagens e as lembranças do dono anterior.
+                A próxima mensagem deste número abre uma conversa nova. A Sofia deixa de usar as conversas, as tarefas e as lembranças do dono anterior, e não liga mais este número ao nome dele. A ficha dele, se houver, continua nos clientes.
                 {result.undoUntil ? ` Se foi engano, abra a conversa antiga e desfaça até ${formatInstant(result.undoUntil, companyZone)}.` : ""}
                 {result.unsentMessages > 0 ? ` ${result.unsentMessages === 1 ? "Uma mensagem que ainda não tinha saído foi cancelada." : `${result.unsentMessages} mensagens que ainda não tinham saído foram canceladas.`}` : ""}
               </AlertDialogDescription>
@@ -72,7 +72,7 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
               <p className="font-medium">O que muda</p>
               <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
                 <li>Todas as conversas deste número são encerradas e ficam só como histórico.</li>
-                <li>A próxima mensagem abre uma conversa nova, sem nada do dono anterior, também para a Sofia.</li>
+                <li>A próxima mensagem abre uma conversa nova, sem as mensagens do dono anterior. A Sofia também deixa de usar o que foi separado.</li>
                 <li>Mensagens que ainda não saíram são canceladas.</li>
                 <li>Se houver processo ou pedido de dados do dono anterior, as conversas antigas continuam sendo encontradas pelo número.</li>
                 <li>Quem aprova recebe um aviso. Dá para desfazer em 30 dias.</li>
@@ -118,7 +118,7 @@ export function NumberChangedNotice({ threadId, canUndo }: { threadId: string; c
           <AlertDialogHeader>
             <AlertDialogTitle>Desfazer a troca de dono?</AlertDialogTitle>
             <AlertDialogDescription>
-              Todas as conversas que foram separadas voltam para este número, e a Sofia volta a usar o que sabia. Mensagem nova que chegou por ele se junta ao mesmo contato.
+              Todas as conversas que foram separadas voltam para este número, e a Sofia volta a usar o que foi separado. Mensagem nova que chegou por ele se junta ao mesmo contato.
               Mensagem cancelada na troca não é enviada. Vale até 30 dias depois da troca.
             </AlertDialogDescription>
           </AlertDialogHeader>

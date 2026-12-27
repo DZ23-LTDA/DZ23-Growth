@@ -28,6 +28,8 @@ const POINTS: Record<string, Point> = {
   'ai/memory/qdrant/qdrant-client.adapter.ts': { count: 2, reason: 'contrato do índice da memória; quem chama está nesta lista' },
   'ai/memory/qdrant/qdrant-http-client.adapter.ts': { count: 4, reason: 'cliente do índice da memória; quem chama está nesta lista' },
   'ai/memory/qdrant/qdrant-memory.service.ts': { count: 7, reason: 'serviço da memória; quem chama está nesta lista' },
+  'ai/sofia/enterprise/multimodal/media-registry.ts': { count: 1, reason: 'marca como guardado o arquivo que acabou de chegar; não tira nada' },
+  'ai/sofia/enterprise/multimodal/storage-media.store.ts': { count: 1, reason: 'desfaz a gravação do arquivo cuja linha foi apagada enquanto ele chegava' },
   'ai/sofia/enterprise/sofia-enterprise.actions.ts': { count: 1, reason: 'acrescenta a mensagem nova à conversa do mesmo número; não tira nada' },
   'ai/sofia/memory/forget-record-memory.ts': { count: 5, paths: ['api-excluir-conversa', 'api-editar-conversa', 'conversa-caixa', 'conversa-registro'] },
   'assets/asset.service.ts': { count: 2, paths: ['api-excluir-arquivo', 'conversa-caixa', 'rotina-esquecer'] },
@@ -63,6 +65,7 @@ const POINTS: Record<string, Point> = {
   'service-orders/service-order.types.ts': { count: 1, reason: 'contrato do armazenamento' },
   'storage/connection/s3-storage.adapter.ts': { count: 1, reason: 'cliente do armazenamento; quem chama está nesta lista' },
   'storage/objects/object-storage-client.ts': { count: 2, reason: 'contrato do armazenamento' },
+  'storage/orphans/storage-orphans.ts': { count: 1, reason: 'arquivo sem dono, por comando de quem opera e com confirmação; empresa com processo aberto fica de fora' },
   'storage/storage.service.ts': { count: 2, reason: 'serviço do armazenamento; quem chama está nesta lista' },
   'workspace-records/workspace-records.repository.ts': { count: 9, paths: ['api-excluir-conversa', 'api-editar-conversa'] },
 };

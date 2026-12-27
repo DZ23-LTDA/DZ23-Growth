@@ -16,11 +16,12 @@ type Row = Record<string, unknown>;
 const rowsOf = (result: unknown): Row[] => (result as { rows?: Row[] }).rows ?? [];
 const uuids = (ids: readonly string[]): SQL => sql`${`{${ids.join(',')}}`}::uuid[]`;
 
-type SofiaTable = 'log' | 'fila' | 'avaliacao';
+type SofiaTable = 'log' | 'fila' | 'avaliacao' | 'midia';
 const SOFIA_TABLES: ReadonlyArray<readonly [SofiaTable, { table: SQL; column: SQL; status: boolean }]> = [
   ['log', { table: sql`public.sofia_conversation_log`, column: sql`contact_wa_id`, status: false }],
   ['fila', { table: sql`public.sofia_human_queue`, column: sql`contact_wa_id`, status: true }],
   ['avaliacao', { table: sql`public.sofia_response_evaluations`, column: sql`contact_id`, status: false }],
+  ['midia', { table: sql`public.sofia_media_files`, column: sql`contact_wa_id`, status: false }],
 ];
 
 const isComplete = (key: string): boolean => !isUnreadablePhone(key) && key.length > 9;

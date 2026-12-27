@@ -15,6 +15,8 @@ export type ListObjectsInput = {
   bucket: string;
   prefix?: string;
   limit?: number;
+  /** Só os que vêm depois desta chave, em ordem. */
+  startAfter?: string;
 };
 
 export interface ObjectStorageClient {

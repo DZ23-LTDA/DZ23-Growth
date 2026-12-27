@@ -6,13 +6,14 @@ import { DELETED_RECORD_RESOURCES } from '../api/src/privacy/retention/deleted-r
 import { ERASURE_KINDS } from '../api/src/privacy/retention/erasure-log.js';
 import { RETENTION_POLICIES } from '../api/src/privacy/retention/retention-policy.js';
 
-/* SEG-13, estático: as migrações 20261229000600 a 20261229000680 e as suas voltas. O comportamento está nos testes com banco. */
+/* SEG-13, estático: as migrações 20261229000600 a 20261229000700 e as suas voltas. O comportamento está nos testes com banco. */
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, scripts), 'utf8').replace(/\r\n/gu, '\n');
 const names = [
   '20261229000600_seg_hora_do_ultimo_codigo.sql', '20261229000610_seg_guarda_registro_excluido.sql', '20261229000620_seg_eliminacao_registro_excluido.sql',
   '20261229000630_seg_registro_de_apagamentos.sql', '20261229000640_seg_processo_guarda_emails.sql', '20261229000650_seg_apagamento_sem_empresa.sql',
   '20261229000660_seg_origem_do_registro.sql', '20261229000670_seg_confirmacao_da_eliminacao.sql', '20261229000680_seg_troca_de_numero_desfeita.sql',
+  '20261229000690_seg_registro_de_apagamentos_sequencia.sql', '20261229000700_seg_midia_da_sofia.sql',
 ] as const;
 
 describe('SEG-13: migrações do fecho', () => {

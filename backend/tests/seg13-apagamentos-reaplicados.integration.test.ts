@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { appendErasureLog, erasureDigest, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
+import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
 import { ERASURE_REPLAY_ACTOR, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
 import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
 import { eraseConversations } from '../api/src/privacy/subject-requests/party-conversations.eraser.js';
@@ -32,7 +32,7 @@ const A = { tenantId, companyId: randomUUID() };
 const TRACES = /marina|98877-?6655|988776655|segredo|tarefa excluida|rg-da-pessoa/iu;
 /** De quem depende para quem é dependido: a ordem de apagar; ao contrário, a de gravar. */
 const TABLES = ['public.privacy_erase_suspensions', 'public.privacy_erase_doubts', 'public.privacy_erase_jobs', 'public.privacy_retention_records', 'public.privacy_subject_requests', 'public.inbox_channel_outbox', 'public.inbox_messages',
-  'public.inbox_conversations', 'public.inbox_contacts', 'public.inbox_queues', 'public.sofia_conversation_log', 'public.workspace_activity_events', 'public.workspace_records', 'public.tenant_assets',
+  'public.inbox_conversations', 'public.inbox_contacts', 'public.inbox_queues', 'public.sofia_conversation_log', 'public.workspace_activity_events', 'public.workspace_records', 'public.sofia_media_files', 'public.tenant_assets',
   'public.party_contacts', 'public.parties', 'dz23_private.privacy_erasures'];
 
 describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópia', () => {
@@ -64,6 +64,8 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     };
   };
   /** O comando como quem opera o roda: o código de saída e a resposta. */
+  /** A última exportação antes da parada, com o sistema fechado. */
+  const close = () => run('exportar', '--encerrar');
   const run = async (...argv: string[]): Promise<{ code: number; answer: Record<string, unknown> }> => {
     const lines: string[] = [];
     const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((spy) => spy.mockImplementation((line: unknown) => { lines.push(String(line)); }));
@@ -89,7 +91,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
       for (const table of TABLES) await admin.query(`DELETE FROM ${table} WHERE tenant_id::text = $1`, [tenantId]);
       for (const table of [...TABLES].reverse()) {
         const { rows } = await admin.query("SELECT pg_catalog.string_agg(pg_catalog.quote_ident(attname), ', ' ORDER BY attnum) AS list FROM pg_catalog.pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''", [table]);
-        await admin.query(`INSERT INTO ${table} (${rows[0].list}) SELECT ${rows[0].list} FROM pg_catalog.jsonb_populate_recordset(NULL::${table}, $1::jsonb)`, [JSON.stringify(copy.get(table) ?? [])]);
+        await admin.query(`INSERT INTO ${table} (${rows[0].list}) OVERRIDING SYSTEM VALUE SELECT ${rows[0].list} FROM pg_catalog.jsonb_populate_recordset(NULL::${table}, $1::jsonb)`, [JSON.stringify(copy.get(table) ?? [])]);
       }
       await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       for (const table of TABLES) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
@@ -203,7 +205,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await eraseDayToDay();
     expect(await traces()).toEqual([]);
     const after = await counts();
-    expect(await run('exportar')).toMatchObject({ code: 0, answer: { total: expect.any(Number) } });
+    expect(await close()).toMatchObject({ code: 0, answer: { total: expect.any(Number), encerrado: true } });
     const text = await readFile(log, 'utf8');
     expect(text).not.toMatch(TRACES);
     const kinds = text.trim().split('\n').map((line) => (JSON.parse(line) as { kind: string }).kind);
@@ -250,13 +252,13 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     } as const;
     for (const [name, [entries, from, says]] of Object.entries(files)) {
       log = join(folder, `${name}.jsonl`);
-      await appendErasureLog(log, await readErasureLog(log), entries, new Date(), from);
+      await appendErasureLog(log, await readErasureLog(log), entries, { at: new Date(), origin: from });
       for (const command of [['reaplicar', '--parou-em', past], ['conferir']]) expect([name, await run(...command)]).toEqual([name, { code: 2, answer: expect.objectContaining({ motivo: expect.stringContaining(says) }) }]);
       expect(await internal()).toEqual(before);
     }
     // Com o registro em dia, o mesmo comando libera; duas vezes ao mesmo tempo, também, sem nada pela metade.
     log = join(folder, 'apagamentos.jsonl');
-    await run('exportar');
+    await close();
     const quiet = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((spy) => spy.mockImplementation(() => undefined));
     const together = [1, 2].map(() => runPrivacyErasuresCommand(env, ['reaplicar', '--arquivo', log, '--parou-em', past], tools));
     await expect(Promise.all(together).finally(() => { for (const spy of quiet) spy.mockRestore(); })).resolves.toEqual([0, 0]);
@@ -272,7 +274,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await actAs();
     const after = await erased();
     expect(after).not.toEqual(['recado da Rosa']);
-    await run('exportar');
+    await close();
     await restore(copy);
     await actAs();
     expect(await erased()).toEqual(['recado da Rosa']);
@@ -286,7 +288,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     const copy = await snapshot();
     await eraseMarina();
     await eraseDayToDay();
-    await run('exportar');
+    await close();
     await restore(copy);
     // A cópia trouxe um processo aberto da pessoa, e o armazenamento está fora do ar para um arquivo.
     await actAs();
@@ -307,7 +309,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
   it('não libera com o registro atrasado, incompleto ou ausente', async () => {
     const copy = await snapshot();
     await eraseDayToDay();
-    await run('exportar');
+    await close();
     await restore(copy);
     const late = await run('reaplicar', '--parou-em', soon());
     expect(late).toMatchObject({ code: 2, answer: { liberado: false, pendentes: [], janela: expect.stringContaining('--janela-conferida') } });
@@ -319,13 +321,81 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_MISSING' } });
   }, 60_000);
 
+  it('relógio de quem exporta três horas adiantado ou atrasado não muda nada; registro com data no futuro é recusado sem gravar', async () => {
+    const copy = await snapshot();
+    await eraseDayToDay();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const real = Date.now();
+    try {
+      for (const hours of [3, -3]) {
+        vi.setSystemTime(real + hours * 3_600_000);
+        const { answer } = await run('exportar');
+        expect(Math.abs(Date.parse(String(answer.em)) - real), `${hours} h`).toBeLessThan(120_000);
+      }
+    } finally { vi.useRealTimers(); }
+    await close();
+    await restore(copy);
+    // A mesma cabeça, escrita por quem tivesse o relógio errado.
+    const head = JSON.parse(await readFile(erasureHeadPath(log), 'utf8')) as { exportedAt: string };
+    const at = (hours: number) => writeFile(erasureHeadPath(log), JSON.stringify({ ...head, exportedAt: new Date(real + hours * 3_600_000).toISOString() }));
+    const stopped = new Date(real - 60_000).toISOString();
+    await at(3);
+    for (const command of [['reaplicar', '--parou-em', stopped], ['conferir']]) expect(await run(...command)).toMatchObject({ code: 2, answer: { motivo: expect.stringContaining('mais de 5 minutos no futuro') } });
+    expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = $1', [ids.task])).rows).toEqual([{ deleted_at: null }]);
+    await at(-3);
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 2, answer: { liberado: false, janela: expect.stringContaining('antes da parada') } });
+    await at(0);
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 0, answer: { liberado: true } });
+  }, 60_000);
+
+  it('sem o encerramento o registro não cobre a parada, qualquer que seja a data; exportar depois dele também o desfaz', async () => {
+    const copy = await snapshot();
+    await eraseDayToDay();
+    await close();
+    await run('exportar');
+    await restore(copy);
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 2, answer: { liberado: false, pendentes: [], janela: expect.stringContaining('não foi encerrado') } });
+  }, 60_000);
+
+  it('o encerramento espera o apagamento em curso, e ele entra no registro', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let erased!: () => void;
+    const started = new Promise<void>((resolve) => { erased = resolve; });
+    const { sql } = await import('drizzle-orm');
+    const erasing = database.withTenantScope(A, async (tx) => {
+      await tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now(), updated_by = 'dona' WHERE id = ${ids.task}::uuid`);
+      erased();
+      await gate;
+    });
+    await started;
+    const closing = close();
+    await expect(Promise.race([closing.then(() => 'terminou'), new Promise((resolve) => { setTimeout(() => resolve('esperando'), 700); })])).resolves.toBe('esperando');
+    finish();
+    await erasing;
+    expect(await closing).toMatchObject({ code: 0, answer: { encerrado: true } });
+    expect((await readErasureLog(log)).entries.map((entry) => entry.subjectId)).toContain(ids.task);
+  }, 60_000);
+
+  it('a cópia restaurada volta com a numeração atrás; o que for apagado depois de refazer recebe número novo', async () => {
+    const copy = await snapshot();
+    await eraseDayToDay();
+    const { answer: { ultimo } } = await close();
+    await restore(copy);
+    await admin.query("SELECT pg_catalog.setval('dz23_private.privacy_erasures_sequence_seq', 1, false)");
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0 });
+    const { rows } = await admin.query('SELECT min(sequence)::int AS first FROM dz23_private.privacy_erasures');
+    expect(rows[0].first).toBeGreaterThan(Number(ultimo));
+    expect(await run('conferir')).toMatchObject({ code: 0 });
+  }, 60_000);
+
   it('linha da Sofia sem empresa, apagada fora de uma empresa: entra no registro e é refeita', async () => {
     const [{ id }] = (await admin.query("INSERT INTO public.sofia_conversation_log (tenant_id, company_id, project, contact_wa_id, direction, message_id) VALUES ($1, NULL, 'p', '5511988776655', 'in', $2) RETURNING id::text AS id", [tenantId, `sem-empresa.${tenantId}`])).rows as [{ id: string }];
     const copy = await snapshot();
     await admin.query("SELECT set_config('dz23.tenant_id', '', false), set_config('dz23.company_id', '', false)");
     await admin.query("UPDATE public.sofia_conversation_log SET message_id = 'anonimizado:' || id::text, contact_wa_id = 'anonimizado' WHERE id = $1", [id]);
     expect((await admin.query('SELECT kind, tenant_id, company_id FROM dz23_private.privacy_erasures WHERE subject_id = $1', [id])).rows).toEqual([{ kind: 'registro_sofia', tenant_id: tenantId, company_id: A.companyId }]);
-    await run('exportar');
+    await close();
     await restore(copy);
     expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0, answer: { liberado: true, vieramDeVolta: 1, refeitos: 1 } });
     expect((await admin.query('SELECT message_id FROM public.sofia_conversation_log WHERE id = $1', [id])).rows).toEqual([{ message_id: `anonimizado:${id}` }]);
@@ -334,7 +404,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
   it('refazer grava a hora de agora e não deixa a conexão presa a uma empresa', async () => {
     const copy = await snapshot();
     await eraseMarina();
-    await run('exportar');
+    await close();
     await restore(copy);
     expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0 });
     await actAs();
