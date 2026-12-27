@@ -52,7 +52,7 @@ describe('F3-FIX7b item 10: rótulo da cobrança depois de reprogramar a parcela
       const w = await world({ id: 'c-3', status });
       const result = await w.titles.reschedule(w.ctx, w.installmentId, { dueDate: '2026-12-28', reason: 'pedido do cliente' });
       expect(result.installment.dueDate).toBe('2026-12-28');
-      expect(result.charges).toEqual([expect.objectContaining({ installmentId: w.installmentId, status: 'falhou', chargeId: 'c-3', code: 'CHARGE_NOT_CANCELLED' })]);
+      expect(result.charges).toEqual([expect.objectContaining({ installmentId: w.installmentId, status: 'falhou', chargeId: 'c-3', code: status === 'criando' ? 'CHARGE_BEING_SENT' : 'CHARGE_NOT_CANCELLED' })]);
     }
   });
 

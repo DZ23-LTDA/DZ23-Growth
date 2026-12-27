@@ -30,6 +30,7 @@ import { DrizzleUserPersistenceClient } from '../users/repositories/user.databas
 import { DrizzleAccountFlowPersistenceClient } from '../auth/account-flows/account-flow.database-client.js';
 import { OutboxPasswordResetTokenIssuer } from '../auth/account-flows/password-reset-outbox.token-issuer.js';
 import { PasswordResetOutboxWorker } from '../auth/account-flows/password-reset-outbox.worker.js';
+import { createInFlight } from './worker-stop.js';
 
 import type { OutboxLogger } from '../auth/account-flows/password-reset-outbox.worker.js';
 
@@ -87,6 +88,7 @@ const worker = new PasswordResetOutboxWorker(schedulerClient, dispatcher, issuer
   maxAttempts: config.get('OUTBOX_WORKER_MAX_ATTEMPTS'),
 });
 
+const inFlight = createInFlight();
 let stopping = false;
 let timer: NodeJS.Timeout | undefined;
 
@@ -156,6 +158,8 @@ async function shutdown(signal: string): Promise<void> {
   }
 
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  // PEND-306: o envio em curso termina e grava o resultado antes de o banco fechar.
+  if (!(await inFlight.drain())) logger.warn({ event: 'worker.stop_timeout' }, 'tick did not finish in time');
   await database.shutdown();
   logger.info({ event: 'worker.stopped' }, 'worker stopped');
   process.exit(0);
@@ -177,8 +181,8 @@ async function main(): Promise<void> {
   });
 
   // Primeira rodada imediata: não espera o intervalo para drenar fila parada.
-  await tick();
-  timer = setInterval(() => void tick(), intervalMs);
+  await inFlight.track(tick());
+  timer = setInterval(() => void inFlight.track(tick()), intervalMs);
 
   logger.info({ event: 'worker.started', intervalMs }, 'worker started');
 }

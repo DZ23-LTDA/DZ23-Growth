@@ -235,6 +235,41 @@ describe("FiscalDocumentDetail — ações por estado e permissão (F4-I2)", () 
     expect(button("Baixar XML")).toBeInTheDocument();
   });
 
+  it("F7-FILA-EXTERNA: o cancelamento na fila aparece como Enviando; o que não saiu ou ficou sem resposta diz o que fazer e com quem está", async () => {
+    const sending = { action: "cancelar", code: null, since: NOW, responsibleId: "pessoa-sintetica" } as const;
+    const first = renderDetail({ doc: makeDetail({ status: "cancelamento_pendente", sending: { ...sending, state: "enviando" } }) });
+    const box = await screen.findByRole("status", { name: "Situação do cancelamento" });
+    expect(box).toHaveTextContent("Enviando");
+    expect(box).toHaveTextContent("Não precisa pedir de novo");
+    expect(within(box).queryByText(/Responsável/u)).toBeNull();
+    first.unmount();
+    const second = renderDetail({ doc: makeDetail({ sending: { ...sending, state: "nao_saiu" } }) });
+    const missed = await screen.findByRole("status", { name: "Situação do cancelamento" });
+    expect(missed).toHaveTextContent("Não saiu");
+    expect(missed).toHaveTextContent("a nota continua valendo");
+    expect(missed).toHaveTextContent("Responsável: quem fez o pedido");
+    second.unmount();
+    const third = renderDetail({ doc: makeDetail({ status: "cancelamento_pendente", sending: { ...sending, state: "incerto" } }) });
+    expect(await screen.findByRole("status", { name: "Situação do cancelamento" })).toHaveTextContent(/Sem confirmação.*Reconsultar.*Responsável/u);
+    third.unmount();
+    // Confirmado, ou nota que nunca teve pedido: nada a explicar.
+    renderDetail({ doc: makeDetail({ status: "cancelada", cancelledAt: NOW, sending: { ...sending, state: "enviado" } }) });
+    await heading();
+    expect(screen.queryByRole("status", { name: "Situação do cancelamento" })).toBeNull();
+  });
+
+  it("F7-FILA-EXTERNA: a nota denegada diz que o número não volta e o que fazer antes de emitir outra", async () => {
+    renderDetail({ doc: makeDetail({
+      status: "denegada", accessKey: null, protocol: null, authorizedAt: null, origin: { kind: "venda", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      rejection: { code: "302", message: "Uso Denegado: Irregularidade fiscal do destinatário" },
+    }) });
+    const reason = await screen.findByRole("alert");
+    expect(reason).toHaveTextContent("Uso Denegado: Irregularidade fiscal do destinatário");
+    expect(reason).toHaveTextContent(/número desta nota não volta.*Resolva a pendência.*emita outra/u);
+    expect(button("Emitir outra nota")).toBeInTheDocument();
+    expect(button("Corrigir e reenviar")).toBeNull();
+  });
+
   it("cancelada mostra quando foi cancelada e não oferece mais ações de emissão", async () => {
     renderDetail({ doc: makeDetail({ status: "cancelada", cancelledAt: "2026-12-10T12:00:00.000Z" }) });
     const data = await screen.findByRole("region", { name: "Dados da nota" });

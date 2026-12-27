@@ -1,3 +1,4 @@
+import { NOT_CONNECTED } from "@/lib/integration-texts";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 
@@ -167,9 +168,9 @@ export function CreditCheckCard({ party, creditStatus, anonymized }: CreditCheck
           <div role="status" className="flex gap-3 rounded-md border border-border bg-muted p-3 text-sm">
             <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div className="space-y-1">
-              <p className="font-medium text-foreground">Pronto, aguardando credencial</p>
+              <p className="font-medium text-foreground">{NOT_CONNECTED}</p>
               <p className="text-muted-foreground">
-                A consulta de crédito está pronta e aguarda a credencial do provedor. Quem administra a empresa conecta em
+                Falta a credencial do provedor para consultar o crédito. Quem administra a empresa conecta em
                 Configurações › Integrações. Nada foi cobrado.
               </p>
             </div>

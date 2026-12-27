@@ -1,4 +1,4 @@
-import { CalendarClock, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { CalendarClock, Loader2, Plus, RefreshCw, XCircle } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -22,13 +22,16 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { financeErrorInfo, type ChargeListItem } from "./api";
 import { ChargeShare } from "./ChargeShare";
 import { DunningTimeline } from "./DunningTimeline";
-import { brl, dayBr, dayTimeBr, KIND_LABEL, STATUS_LABEL, statusNote } from "./format";
+import { brl, changeOnTheWay, creationInDoubt, dayBr, dayTimeBr, KIND_LABEL, needsAttention, paidInReview, SENDING_LABEL, sendingNote, sendingToShow, STATUS_LABEL, statusNote } from "./format";
 import { useCancelCharge, useInstallmentDunning, useReissueCharge, useRefreshCharge } from "./hooks";
+import { ResponsibleLine, SendingBadge } from "./SendingInfo";
 import { StatusBadge } from "./StatusBadge";
 
 export interface ChargeDetailProps {
   charge: ChargeListItem | null;
   onClose: () => void;
+  /** Abre "Cobrar" já com a parcela, quando a cobrança não chegou a ser gerada. */
+  onCreateAgain?: (installmentId: string) => void;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -46,7 +49,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * tempo (gerada, vista, enviada, paga, baixada) e os lembretes da parcela. Ações por perfil: "Atualizar
  * situação" (ver), "Mudar o vencimento" (editar) e "Cancelar cobrança" (excluir, pede o motivo).
  */
-export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
+export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailProps) {
   const companyZone = useCompanyZone();
   const { can } = useAccess();
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -59,11 +62,19 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
   const watching = live || charge.status === "criando";
   const canEdit = can("charges", "edit");
   const note = statusNote(charge);
+  const pending = sendingToShow(charge);
+  const onTheWay = changeOnTheWay(charge);
+  const doubt = creationInDoubt(charge);
+  const canCreate = can("charges", "create");
+  const createAgain = charge.needsAction && !watching && !doubt && canCreate ? onCreateAgain : undefined;
 
   const updateStatus = async () => {
     try {
       const next = await refresh.mutateAsync(charge.id);
       if (next.status === "paga") toast.success("Pagamento confirmado pelo banco.");
+      else if (paidInReview(next)) toast.info("O cliente já pagou esta cobrança. Resolva o pagamento em Pagamentos sem título.");
+      else if (doubt && next.sending?.state === "enviado") toast.info("O pagamento desta cobrança já foi resolvido.");
+      else if (doubt) toast.success("Conferido no banco: nenhuma cobrança ficou valendo. Já pode gerar de novo.");
       else toast.success(`Situação atualizada: ${STATUS_LABEL[next.status]}.`);
     } catch (error) {
       toast.error(financeErrorInfo(error).message);
@@ -72,20 +83,26 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
 
   const footer = (
     <div className="flex flex-wrap gap-2">
-      {watching ? (
+      {createAgain ? (
+        <Button type="button" onClick={() => createAgain(charge.installmentId)}>
+          <Plus aria-hidden="true" />
+          Gerar de novo
+        </Button>
+      ) : null}
+      {watching || (doubt && canCreate) ? (
         <Button type="button" variant="outline" disabled={refresh.isPending} onClick={() => void updateStatus()}>
           {refresh.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
-          Atualizar situação
+          {doubt ? "Conferir no banco" : "Atualizar situação"}
         </Button>
       ) : null}
       {(live || charge.status === "expirada") && canEdit ? (
-        <Button type="button" variant="outline" onClick={() => setReissueOpen(true)}>
+        <Button type="button" variant="outline" disabled={onTheWay} onClick={() => setReissueOpen(true)}>
           <CalendarClock aria-hidden="true" />
           Mudar o vencimento
         </Button>
       ) : null}
       {live && can("charges", "delete") ? (
-        <Button type="button" variant="outline" className="text-danger" onClick={() => setCancelOpen(true)}>
+        <Button type="button" variant="outline" className="text-danger" disabled={onTheWay} onClick={() => setCancelOpen(true)}>
           <XCircle aria-hidden="true" />
           Cancelar cobrança
         </Button>
@@ -104,9 +121,12 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
           <section className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={charge.status} />
+              {pending ? <SendingBadge state={pending.state} /> : null}
               {charge.simulated ? <span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs">De teste (simulador)</span> : null}
             </div>
             {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
+            {pending ? <p className="text-sm">{sendingNote(charge)}</p> : null}
+            {pending && needsAttention(charge) ? <ResponsibleLine id={pending.responsibleId} /> : null}
             {charge.status === "cancelada" && charge.cancelledAt ? <p className="text-sm">Cancelada em {dayBr(charge.cancelledAt, companyZone)}</p> : null}
             {charge.status === "paga" ? <p className="text-sm">Pagamento recebido em {dayBr(charge.paidAt, companyZone)}</p> : null}
             <dl className="space-y-2">
@@ -115,6 +135,7 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
               <Row label="Parcela">{charge.installmentNumber} de {charge.installmentsCount}</Row>
               <Row label="Valor">{brl(charge.amountCents)}</Row>
               <Row label="Vencimento">{dayBr(charge.dueDate, companyZone)}</Row>
+              {charge.sending ? <Row label="Envio ao banco">{SENDING_LABEL[charge.sending.state]} em {dayTimeBr(charge.sending.since, companyZone)}</Row> : null}
               {charge.maxInstallments ? <Row label="Cartão">até {charge.maxInstallments}x</Row> : null}
             </dl>
           </section>
@@ -199,8 +220,9 @@ function CancelDialog({ open, onOpenChange, chargeId, onDone }: { open: boolean;
     busyRef.current = true;
     setProblem(null);
     try {
-      await cancel.mutateAsync({ id: chargeId, reason: reason.trim() });
-      toast.success("Cobrança cancelada.");
+      const result = await cancel.mutateAsync({ id: chargeId, reason: reason.trim() });
+      if (result.sending?.state === "enviando") toast.info("O cancelamento está sendo enviado ao banco. Acompanhe pela lista.");
+      else toast.success("Cobrança cancelada.");
       setReason("");
       onOpenChange(false);
       onDone();
@@ -249,9 +271,10 @@ function ReissueDialog({ open, onOpenChange, chargeId, currentDue, onDone }: { o
     busyRef.current = true;
     setProblem(null);
     try {
-      await reissue.mutateAsync({ id: chargeId, dueDate, idempotencyKey: keeper.current.keyFor(`${chargeId}|${dueDate}`) });
+      const result = await reissue.mutateAsync({ id: chargeId, dueDate, idempotencyKey: keeper.current.keyFor(`${chargeId}|${dueDate}`) });
       keeper.current.reset();
-      toast.success("Nova cobrança gerada com o novo vencimento. A anterior foi cancelada.");
+      if (result.sending?.state === "enviando") toast.info("O novo vencimento está sendo enviado ao banco. Acompanhe pela lista.");
+      else toast.success("Nova cobrança gerada com o novo vencimento. A anterior foi cancelada.");
       onOpenChange(false);
       onDone();
     } catch (error) {

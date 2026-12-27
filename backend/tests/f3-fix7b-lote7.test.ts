@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MandateChargesScheduler, mandateChargeId } from '../api/src/payments/mandates/index.js';
+import { PaymentProviderError } from '../api/src/payments/payment-provider.port.js';
 import { buildSchedulerStores, FakePixAutomatico, fakeMandateRouter, MANDATE_NOW, MANDATE_SCOPE, MANDATE_SECRET } from './helpers/pix-mandates-fixtures.js';
 
 /*
@@ -12,6 +13,7 @@ import { buildSchedulerStores, FakePixAutomatico, fakeMandateRouter, MANDATE_NOW
  * TODAS pararam na conexão.
  */
 const PARCELA = '09090909-0909-4909-8909-090909090909';
+const semResposta = async (): Promise<never> => { throw new PaymentProviderError('PAYMENT_PROVIDER_TIMEOUT', 504, 'sem resposta'); };
 
 async function world(automatico: FakePixAutomatico) {
   let now = MANDATE_NOW;
@@ -48,6 +50,7 @@ describe('F3-FIX7b achado A: conexão falhou e depois a tentativa ficou SEM RESP
     w.advance(8 * 24 * 3600_000); // vence amanhã: fora da janela
     // A mesma falha da última tentativa enfileirada, como no caso "todas AUTH": a diferença de desfecho vem da marca.
     automatico.failNextSchedule('PAYMENT_PROVIDER_TIMEOUT', 504, 'sem resposta');
+    automatico.getCharge = semResposta; // F7: a rodada agora pergunta pela referência; aqui o PSP não responde
     await w.scheduler.run(MANDATE_SCOPE);
     // Fora da janela não há nova tentativa (a falha enfileirada fica sem uso): o desfecho vem só da marca.
     expect(automatico.scheduled).toHaveLength(2);
@@ -82,6 +85,7 @@ describe('F3-FIX7b achado A: conexão falhou e depois a tentativa ficou SEM RESP
     expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null, outcomeUncertain: false });
     w.advance(8 * 24 * 3600_000);
     automatico.failNextSchedule('PAYMENT_PROVIDER_AUTH', 502, 'chave recusada');
+    automatico.getCharge = semResposta;
     await w.scheduler.run(MANDATE_SCOPE);
     // Fora da janela não há nova tentativa (a falha enfileirada fica sem uso): o desfecho vem só da marca.
     expect(automatico.scheduled).toHaveLength(2);

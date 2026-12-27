@@ -44,6 +44,8 @@ export interface CreateChargeInput {
 export interface ProviderCharge {
   providerChargeId: string;
   status: 'ativa' | 'paga' | 'cancelada' | 'expirada';
+  /** Valor da cobrança no provedor, quando ele informa. Quem chama confere com o que pediu. */
+  amountCents?: number;
   txid?: string;
   pixCopiaECola?: string;
   linhaDigitavel?: string;
@@ -82,6 +84,9 @@ export interface PaymentProvider {
   /** `chargeId` é a chave de idempotência no provedor. */
   createCharge(input: CreateChargeInput): Promise<ProviderCharge>;
   getCharge(providerChargeId: string): Promise<ProviderCharge>;
+  /** Procura pela nossa referência (`chargeId`), sem criar. `null`: o provedor respondeu que não existe. Sem o método: ele não sabe procurar, e então
+   * `createCharge` tem de garantir pela chave de idempotência que repetir o pedido devolve a mesma cobrança (é o caso do Stripe). */
+  findCharge?(chargeId: string): Promise<ProviderCharge | null>;
   cancelCharge(providerChargeId: string): Promise<void>;
   /** Inválido → `PaymentProviderError('PAYMENT_WEBHOOK_SIGNATURE_INVALID', 400)`. */
   verifyWebhook(rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentWebhookEvent[];

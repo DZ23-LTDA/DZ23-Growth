@@ -148,6 +148,7 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
       await admin.query('ROLLBACK');
     }
     await admin.query('DELETE FROM fin_charge_payment_rechecks WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
+    await admin.query('DELETE FROM outside_sends WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     const tables = ['fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items', 'fin_document_attachments', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations'];
     await admin.query('BEGIN');

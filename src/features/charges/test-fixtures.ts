@@ -65,6 +65,8 @@ export function makeCharge(overrides: Partial<ChargeListItem> = {}): ChargeListI
     documentId: "e1000000-0000-4000-8000-000000000001",
     partyId: PESSOA,
     ownerId: "usuario-1",
+    sending: null,
+    needsAction: false,
     ...overrides,
   };
 }

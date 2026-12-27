@@ -86479,7 +86479,9 @@
                             "CHARGE_CREATION_IN_PROGRESS",
                             "CHARGE_ALREADY_PAID",
                             "CHARGE_NOT_CANCELLABLE",
-                            "CHARGE_NOT_REISSUABLE"
+                            "CHARGE_NOT_REISSUABLE",
+                            "CHARGE_SEND_IN_PROGRESS",
+                            "CHARGE_PAID_IN_REVIEW"
                           ]
                         },
                         "message": {
@@ -87858,7 +87860,9 @@
                             "CHARGE_CREATION_IN_PROGRESS",
                             "CHARGE_ALREADY_PAID",
                             "CHARGE_NOT_CANCELLABLE",
-                            "CHARGE_NOT_REISSUABLE"
+                            "CHARGE_NOT_REISSUABLE",
+                            "CHARGE_SEND_IN_PROGRESS",
+                            "CHARGE_PAID_IN_REVIEW"
                           ]
                         },
                         "message": {
@@ -88328,7 +88332,9 @@
                             "CHARGE_CREATION_IN_PROGRESS",
                             "CHARGE_ALREADY_PAID",
                             "CHARGE_NOT_CANCELLABLE",
-                            "CHARGE_NOT_REISSUABLE"
+                            "CHARGE_NOT_REISSUABLE",
+                            "CHARGE_SEND_IN_PROGRESS",
+                            "CHARGE_PAID_IN_REVIEW"
                           ]
                         },
                         "message": {
@@ -88491,7 +88497,7 @@
         "tags": [
           "finance"
         ],
-        "description": "Paga no provedor NÃO dá baixa aqui (a baixa vem do webhook, E5): a resposta traz providerStatus. Exige charges: ver.",
+        "description": "Paga no provedor NÃO dá baixa aqui (a baixa vem do webhook, E5): a resposta traz providerStatus. Exige charges: ver. Tentativa sem confirmação: procura no provedor, sem criar cobrança (exige também charges: criar); cancela lá a que achar, ou leva o pagamento à conferência; sem resposta, ou cedo demais para o provedor mostrar → 503, com a mensagem dizendo quando conferir de novo.",
         "parameters": [
           {
             "schema": {
@@ -88798,7 +88804,9 @@
                             "CHARGE_CREATION_IN_PROGRESS",
                             "CHARGE_ALREADY_PAID",
                             "CHARGE_NOT_CANCELLABLE",
-                            "CHARGE_NOT_REISSUABLE"
+                            "CHARGE_NOT_REISSUABLE",
+                            "CHARGE_SEND_IN_PROGRESS",
+                            "CHARGE_PAID_IN_REVIEW"
                           ]
                         },
                         "message": {
@@ -125696,6 +125704,489 @@
           "Fiscal"
         ],
         "description": "Corpo manual { idempotencyKey (16–128), previewHash (da prévia), type (nfe, nfce, nfse, nfse_nacional, cte, cteos, cte_simplificado, mdfe, dce, nfcom, nfgas), establishmentId, manualOperationId, manual { factDate, recipientPartyId, referencedDocumentId?, items[{ itemId, description, quantity, unitPriceCents, productId }], notes?, payments?[{ method, amountCents, dueDate }] } } ou por origem { idempotencyKey, previewHash, type, establishmentId, origin { kind (prestacao_transporte → cte/cteos/cte_simplificado; declaracao_conteudo → dce; manifesto → mdfe; contrato_ciclo → nfcom/nfgas, id <contrato>:<ciclo>), id } } — os dados vêm da origem guardada. Uma nota viva por operação; \"autorizada\" só com a prova do modelo vinda do emissor. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "idempotencyKey": {
+                        "type": "string",
+                        "minLength": 16,
+                        "maxLength": 128
+                      },
+                      "previewHash": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "type": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 30
+                      },
+                      "establishmentId": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                      },
+                      "manualOperationId": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                      },
+                      "manual": {
+                        "type": "object",
+                        "properties": {
+                          "factDate": {
+                            "type": "string",
+                            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                          },
+                          "recipientPartyId": {
+                            "nullable": true,
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "referencedDocumentId": {
+                            "nullable": true,
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "items": {
+                            "minItems": 1,
+                            "maxItems": 990,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "itemId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 60
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "quantity": {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                                },
+                                "unitPriceCents": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "productId": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                                }
+                              },
+                              "required": [
+                                "itemId",
+                                "description",
+                                "quantity",
+                                "unitPriceCents",
+                                "productId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "notes": {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 2000
+                          },
+                          "payments": {
+                            "maxItems": 60,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "method": {
+                                  "type": "string",
+                                  "enum": [
+                                    "boleto",
+                                    "pix",
+                                    "cartao_credito",
+                                    "cartao_debito",
+                                    "dinheiro",
+                                    "transferencia",
+                                    "a_combinar",
+                                    "outro",
+                                    "pix_automatico"
+                                  ]
+                                },
+                                "amountCents": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "dueDate": {
+                                  "type": "string",
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                                }
+                              },
+                              "required": [
+                                "method",
+                                "amountCents",
+                                "dueDate"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "fiscal": {
+                            "type": "object",
+                            "properties": {
+                              "operationRuleId": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                              },
+                              "recipient": {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "pj",
+                                      "pf",
+                                      "exterior"
+                                    ]
+                                  },
+                                  "uf": {
+                                    "type": "string",
+                                    "pattern": "^[A-Z]{2}$"
+                                  },
+                                  "cityIbge": {
+                                    "nullable": true,
+                                    "type": "string",
+                                    "pattern": "^\\d{7}$"
+                                  },
+                                  "icmsTaxpayer": {
+                                    "type": "string",
+                                    "enum": [
+                                      "1",
+                                      "2",
+                                      "9"
+                                    ]
+                                  },
+                                  "finalConsumer": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "uf",
+                                  "cityIbge",
+                                  "icmsTaxpayer",
+                                  "finalConsumer"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "header": {
+                                "default": {
+                                  "freightCents": 0,
+                                  "insuranceCents": 0,
+                                  "otherCents": 0,
+                                  "discountCents": 0
+                                },
+                                "type": "object",
+                                "properties": {
+                                  "freightCents": {
+                                    "default": 0,
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "insuranceCents": {
+                                    "default": 0,
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "otherCents": {
+                                    "default": 0,
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "discountCents": {
+                                    "default": 0,
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "serviceCityIbge": {
+                                    "nullable": true,
+                                    "type": "string",
+                                    "pattern": "^\\d{7}$"
+                                  },
+                                  "withholding": {
+                                    "type": "object",
+                                    "properties": {
+                                      "federal": {
+                                        "type": "string",
+                                        "enum": [
+                                          "nenhuma",
+                                          "pj_privada",
+                                          "orgao_federal"
+                                        ]
+                                      },
+                                      "irrf": {
+                                        "type": "boolean"
+                                      },
+                                      "inss": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "federal",
+                                      "irrf",
+                                      "inss"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "originalFactDate": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                              },
+                              "items": {
+                                "minItems": 1,
+                                "maxItems": 990,
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "itemId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 60
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 120
+                                    },
+                                    "ncm": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{8}$"
+                                    },
+                                    "cest": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{7}$"
+                                    },
+                                    "origin": {
+                                      "nullable": true,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 8
+                                    },
+                                    "nbs": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{9}$"
+                                    },
+                                    "lc116": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{4}$"
+                                    },
+                                    "cclasstrib": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{6}$"
+                                    },
+                                    "indOp": {
+                                      "nullable": true,
+                                      "type": "string",
+                                      "pattern": "^\\d{6}$"
+                                    },
+                                    "quantity": {
+                                      "type": "string",
+                                      "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                                    },
+                                    "unitCents": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "discountCents": {
+                                      "default": 0,
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "selectiveTaxTrigger": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "itemId",
+                                    "description",
+                                    "ncm",
+                                    "cest",
+                                    "origin",
+                                    "nbs",
+                                    "lc116",
+                                    "cclasstrib",
+                                    "indOp",
+                                    "quantity",
+                                    "unitCents",
+                                    "selectiveTaxTrigger"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": [
+                              "operationRuleId",
+                              "recipient",
+                              "items"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "factDate",
+                          "recipientPartyId",
+                          "items"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "idempotencyKey",
+                      "previewHash",
+                      "type",
+                      "establishmentId",
+                      "manualOperationId",
+                      "manual"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "idempotencyKey": {
+                            "type": "string",
+                            "minLength": 16,
+                            "maxLength": 128
+                          },
+                          "previewHash": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "type": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 30
+                          },
+                          "establishmentId": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "origin": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "prestacao_transporte",
+                                  "declaracao_conteudo",
+                                  "manifesto"
+                                ]
+                              },
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "idempotencyKey",
+                          "previewHash",
+                          "type",
+                          "establishmentId",
+                          "origin"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "idempotencyKey": {
+                            "type": "string",
+                            "minLength": 16,
+                            "maxLength": 128
+                          },
+                          "previewHash": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "nfcom",
+                              "nfgas"
+                            ]
+                          },
+                          "establishmentId": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "origin": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "contrato_ciclo"
+                                ]
+                              },
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "idempotencyKey",
+                          "previewHash",
+                          "type",
+                          "establishmentId",
+                          "origin"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -127641,6 +128132,358 @@
           "Fiscal"
         ],
         "description": "Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com substitui_referencia. Com erro de envio, o DZ23 antes pergunta ao emissor: se ele não a recebeu, ELA MESMA é reenviada, com a mesma referência e os dados atuais da operação; se ele a tem, nada é enviado (409 FISCAL_DOCUMENT_ALREADY_ISSUED); se ele não responde, 409 FISCAL_LAST_ATTEMPT_UNCONFIRMED. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "manual": {
+                    "type": "object",
+                    "properties": {
+                      "factDate": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      },
+                      "recipientPartyId": {
+                        "nullable": true,
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                      },
+                      "referencedDocumentId": {
+                        "nullable": true,
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                      },
+                      "items": {
+                        "minItems": 1,
+                        "maxItems": 990,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "itemId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 60
+                            },
+                            "description": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "quantity": {
+                              "type": "string",
+                              "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                            },
+                            "unitPriceCents": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "productId": {
+                              "nullable": true,
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                            }
+                          },
+                          "required": [
+                            "itemId",
+                            "description",
+                            "quantity",
+                            "unitPriceCents",
+                            "productId"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "notes": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 2000
+                      },
+                      "payments": {
+                        "maxItems": 60,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "method": {
+                              "type": "string",
+                              "enum": [
+                                "boleto",
+                                "pix",
+                                "cartao_credito",
+                                "cartao_debito",
+                                "dinheiro",
+                                "transferencia",
+                                "a_combinar",
+                                "outro",
+                                "pix_automatico"
+                              ]
+                            },
+                            "amountCents": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "dueDate": {
+                              "type": "string",
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                            }
+                          },
+                          "required": [
+                            "method",
+                            "amountCents",
+                            "dueDate"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "fiscal": {
+                        "type": "object",
+                        "properties": {
+                          "operationRuleId": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "recipient": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "pj",
+                                  "pf",
+                                  "exterior"
+                                ]
+                              },
+                              "uf": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{2}$"
+                              },
+                              "cityIbge": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^\\d{7}$"
+                              },
+                              "icmsTaxpayer": {
+                                "type": "string",
+                                "enum": [
+                                  "1",
+                                  "2",
+                                  "9"
+                                ]
+                              },
+                              "finalConsumer": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "uf",
+                              "cityIbge",
+                              "icmsTaxpayer",
+                              "finalConsumer"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "header": {
+                            "default": {
+                              "freightCents": 0,
+                              "insuranceCents": 0,
+                              "otherCents": 0,
+                              "discountCents": 0
+                            },
+                            "type": "object",
+                            "properties": {
+                              "freightCents": {
+                                "default": 0,
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "insuranceCents": {
+                                "default": 0,
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "otherCents": {
+                                "default": 0,
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "discountCents": {
+                                "default": 0,
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "serviceCityIbge": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^\\d{7}$"
+                              },
+                              "withholding": {
+                                "type": "object",
+                                "properties": {
+                                  "federal": {
+                                    "type": "string",
+                                    "enum": [
+                                      "nenhuma",
+                                      "pj_privada",
+                                      "orgao_federal"
+                                    ]
+                                  },
+                                  "irrf": {
+                                    "type": "boolean"
+                                  },
+                                  "inss": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "federal",
+                                  "irrf",
+                                  "inss"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "originalFactDate": {
+                            "nullable": true,
+                            "type": "string",
+                            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                          },
+                          "items": {
+                            "minItems": 1,
+                            "maxItems": 990,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "itemId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 60
+                                },
+                                "description": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "ncm": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{8}$"
+                                },
+                                "cest": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{7}$"
+                                },
+                                "origin": {
+                                  "nullable": true,
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 8
+                                },
+                                "nbs": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{9}$"
+                                },
+                                "lc116": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{4}$"
+                                },
+                                "cclasstrib": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{6}$"
+                                },
+                                "indOp": {
+                                  "nullable": true,
+                                  "type": "string",
+                                  "pattern": "^\\d{6}$"
+                                },
+                                "quantity": {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                                },
+                                "unitCents": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "discountCents": {
+                                  "default": 0,
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "selectiveTaxTrigger": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "itemId",
+                                "description",
+                                "ncm",
+                                "cest",
+                                "origin",
+                                "nbs",
+                                "lc116",
+                                "cclasstrib",
+                                "indOp",
+                                "quantity",
+                                "unitCents",
+                                "selectiveTaxTrigger"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "operationRuleId",
+                          "recipient",
+                          "items"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "factDate",
+                      "recipientPartyId",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "idempotencyKey",
+                  "previewHash"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -128538,6 +129381,46 @@
           "Fiscal"
         ],
         "description": "Corpo { type, previewHash (da prévia), idempotencyKey (16–128), establishmentId? }. Uma nota viva por operação e modelo; prévia velha → 409 FISCAL_PREVIEW_STALE; \"autorizada\" só com a prova do emissor. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "nfe",
+                      "nfce",
+                      "nfse",
+                      "nfse_nacional"
+                    ]
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  },
+                  "establishmentId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "type",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -129665,6 +130548,46 @@
           "Fiscal"
         ],
         "description": "Corpo { type, previewHash (da prévia), idempotencyKey (16–128), establishmentId? }. Uma nota viva por operação e modelo; prévia velha → 409 FISCAL_PREVIEW_STALE; \"autorizada\" só com a prova do emissor. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "nfe",
+                      "nfce",
+                      "nfse",
+                      "nfse_nacional"
+                    ]
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  },
+                  "establishmentId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "type",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -130800,6 +131723,46 @@
           "Fiscal"
         ],
         "description": "Corpo { type, previewHash (da prévia), idempotencyKey (16–128), establishmentId? }. Uma nota viva por operação e modelo; prévia velha → 409 FISCAL_PREVIEW_STALE; \"autorizada\" só com a prova do emissor. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "nfe",
+                      "nfce",
+                      "nfse",
+                      "nfse_nacional"
+                    ]
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  },
+                  "establishmentId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  }
+                },
+                "required": [
+                  "type",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -150473,6 +151436,62 @@
           "Fiscal"
         ],
         "description": "Mesmo corpo da prévia + previewHash e idempotencyKey (16–128). Mesma chave + mesmo pedido = a mesma nota. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "minItems": 1,
+                    "maxItems": 990,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "itemId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 60
+                        },
+                        "quantity": {
+                          "type": "string",
+                          "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "operationRuleId": {
+                    "nullable": true,
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "lines",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -151898,6 +152917,65 @@
           "Fiscal"
         ],
         "description": "Mesmo corpo da prévia + previewHash e idempotencyKey. Exige notas fiscais: criar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "valor",
+                      "imposto",
+                      "frete"
+                    ]
+                  },
+                  "itemId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "amountCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true,
+                    "maximum": 9007199254740991
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 5,
+                    "maxLength": 500
+                  },
+                  "operationRuleId": {
+                    "nullable": true,
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "kind",
+                  "itemId",
+                  "amountCents",
+                  "reason",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -152848,6 +153926,62 @@
           "Fiscal"
         ],
         "description": "Mesmo corpo da prévia + previewHash e idempotencyKey. Exige notas fiscais: criar e notas recebidas: ver.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "minItems": 1,
+                    "maxItems": 990,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "itemId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 60
+                        },
+                        "quantity": {
+                          "type": "string",
+                          "pattern": "^\\d{1,9}(\\.\\d{1,4})?$"
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "operationRuleId": {
+                    "nullable": true,
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "lines",
+                  "previewHash",
+                  "idempotencyKey"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {

@@ -53,6 +53,7 @@ describeWithDatabase('F3-FIX3: pendências das ondas 4 e 5 no PostgreSQL', () =>
   let database: DatabaseService;
   let simulator: PartnerSimulator;
   let charges: ChargesService<DatabaseTransaction>;
+  let router: ReturnType<typeof createPaymentProviderRouter>;
   let fx: LedgerFixture;
   const writer = transactionalFinanceAuditWriter();
 
@@ -105,9 +106,10 @@ describeWithDatabase('F3-FIX3: pendências das ondas 4 e 5 no PostgreSQL', () =>
     const env: PaymentRouterEnv = { NODE_ENV: 'test', APP_PUBLIC_URL: 'https://app.dz23.test', PAYMENT_PIX_PROVIDER: 'none', PIX_SIMULATOR_URL: 'http://127.0.0.1:4630',
       PAYMENT_BOLETO_PROVIDER: 'simulador', PARTNER_SIMULATOR_URL: simulator.url, PAYMENT_CARD_PROVIDER: 'none' };
     const repository = new DrizzleChargesRepository(database);
+    router = createPaymentProviderRouter({ env, connections: NO_PAYMENT_CONNECTIONS });
     charges = new ChargesService<DatabaseTransaction>({
       backend: { repository, publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
-      router: createPaymentProviderRouter({ env, connections: NO_PAYMENT_CONNECTIONS }), publicBaseUrl: 'https://app.dz23.test',
+      router, publicBaseUrl: 'https://app.dz23.test',
       tokenSecret: 'segredo-de-teste-da-fix3-com-32-bytes!!', now: () => NOW,
     });
   }, 90_000);
@@ -116,6 +118,7 @@ describeWithDatabase('F3-FIX3: pendências das ondas 4 e 5 no PostgreSQL', () =>
     await simulator?.close().catch(() => undefined);
     // O simulador numera as cobranças a partir do zero em cada execução: sem limpar, a próxima execução no mesmo banco
     // bateria no único (provider, provider_charge_id). O resto fica (banco descartável; trilha e razão são só inserção).
+    await admin.query('DELETE FROM outside_sends WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await database?.shutdown().catch(() => undefined);
     await admin.end();
@@ -142,8 +145,18 @@ describeWithDatabase('F3-FIX3: pendências das ondas 4 e 5 no PostgreSQL', () =>
     expect(pending.map((item) => item.installmentId)).not.toContain(intacta);
     expect(await database.withTenantScope(scopes.c, (tx) => repository.listCancelPending(tx, scopes.c, 50))).toEqual([]);
 
-    // A incerta é resolvida de verdade: o mesmo pedido acha (ou cria) no parceiro e cancela lá.
-    const resolved = await charges.cancelForInstallment(chargeContext, scopes.a, { installmentId: cancelada!, reason: 'Parcela cancelada (teste FIX3)' });
+    // Enquanto o parceiro não mostra a cobrança, a dúvida fica e nada é criado lá.
+    const cancel = () => charges.cancelForInstallment(chargeContext, scopes.a, { installmentId: cancelada!, reason: 'Parcela cancelada (teste FIX3)' });
+    await expect(cancel()).rejects.toMatchObject({ code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED' });
+    expect(simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments')).toEqual([]);
+
+    // O pedido chegou ao parceiro: a incerta é achada e cancelada lá.
+    const { provider } = await router.resolveByKey(scopes.a, 'parceiro_asaas', { chargePublicUrl: 'https://app.dz23.test/x' });
+    await provider.createCharge({ chargeId: incerta, kind: 'boleto_pix', amountCents: 40_000, dueDate: '2026-12-18', description: 'Venda nº 4501 — parcela',
+      payer: { name: 'Cliente Sintético', document: { kind: 'cnpj', value: '11222333000181' }, email: null, phone: null,
+        address: { street: 'Rua A', number: '10', district: 'Centro', city: 'São Paulo', uf: 'SP', cep: '01001000' } },
+      terms: { fineBp: 200, interestMonthlyBp: 100, discountCents: 0, discountUntil: null, graceDays: 0 } });
+    const resolved = await cancel();
     expect(resolved).toMatchObject({ id: incerta, status: 'falhou', outcomeUncertain: false, providerChargeId: expect.any(String) });
     expect(simulator.requests.some((request) => request.method === 'DELETE' && request.path === `/v3/payments/${resolved!.providerChargeId}`)).toBe(true);
     expect((await admin.query('SELECT outcome_uncertain, sending_at FROM fin_charges WHERE id = $1', [incerta])).rows[0]).toEqual({ outcome_uncertain: false, sending_at: null });

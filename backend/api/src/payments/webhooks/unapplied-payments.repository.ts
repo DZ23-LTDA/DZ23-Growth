@@ -75,6 +75,8 @@ export interface WebhookCharge {
   providerPaymentRef: string | null;
   paidAt: string | null;
   paidCents: number | null;
+  /** 'falhou' sem ninguém saber se a cobrança existe no provedor. */
+  outcomeUncertain?: boolean;
 }
 
 export type ChargeLookup = { chargeId: string } | { provider: string; providerRef: string };
@@ -84,12 +86,14 @@ export type ChargeLookup = { chargeId: string } | { provider: string; providerRe
  * F3-FIX3, a tentativa INCERTA ('falhou' + dúvida: pode existir viva lá). Reprogramação: vencimento novo depois
  * do da cobrança OU qualquer reprogramação registrada (trilha `finance.installment.reschedule`) depois de a
  * cobrança nascer — inclusive para data ANTERIOR, que a comparação de datas não pega (o vencimento da cobrança
- * pode ser legitimamente posterior ao da parcela: próximo dia útil, cobrança de vencida, reemissão).
+ * pode ser legitimamente posterior ao da parcela: próximo dia útil, cobrança de vencida, reemissão). O débito do Pix
+ * Automático nasce no vencimento exato da parcela e com o valor em aberto: data diferente é parcela reprogramada, e valor diferente
+ * debitaria do cliente o que ele não deve.
  */
 export interface CancelPendingCharge {
   chargeId: string;
   installmentId: string;
-  reason: 'parcela_cancelada' | 'parcela_renegociada' | 'parcela_paga' | 'parcela_reprogramada';
+  reason: 'parcela_cancelada' | 'parcela_renegociada' | 'parcela_paga' | 'parcela_reprogramada' | 'parcela_valor_mudou';
 }
 
 /**
@@ -138,6 +142,10 @@ export interface PaymentWebhookRepository<Tx = DatabaseTransaction> {
     input: { paidAt: string; paidCents: number; paymentRef: string | null; actorId: string }): Promise<boolean>;
   markChargeEnded(tx: Tx, scope: FinanceScope, chargeId: string, expected: 'criando' | 'ativa', status: 'cancelada' | 'expirada', actorId: string): Promise<boolean>;
   listCancelPending(tx: Tx, scope: FinanceScope, limit: number): Promise<CancelPendingCharge[]>;
+  /** O dinheiro desta cobrança já está em "pagamentos sem título" (o estorno não conta)? */
+  hasReceivedUnapplied(tx: Tx, scope: FinanceScope, chargeId: string): Promise<boolean>;
+  /** O pagamento da tentativa em dúvida teve destino: a dúvida acaba. */
+  settlePaidDoubt(tx: Tx, scope: FinanceScope, chargeId: string, actorId: string): Promise<void>;
 
   /** F3-FIX4 (5.1): agenda (ou reabre) a reconsulta da cobrança; mantém o horário mais cedo e a 1ª data do aviso. */
   scheduleRecheck(tx: Tx, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void>;
@@ -188,19 +196,19 @@ function toUnapplied(row: UnappliedDbRow): UnappliedPayment {
 
 type ChargeDbRow = {
   id: string; installment_id: string; kind: ChargeKind; provider: string; status: WebhookChargeStatus; amount_cents: string; provider_charge_id: string | null;
-  provider_payment_ref: string | null; paid_at: Date | string | null; paid_cents: string | null;
+  provider_payment_ref: string | null; paid_at: Date | string | null; paid_cents: string | null; outcome_uncertain: boolean;
 };
 
 function toCharge(row: ChargeDbRow): WebhookCharge {
   return {
     id: row.id, installmentId: row.installment_id, kind: row.kind, provider: row.provider, status: row.status, amountCents: Number(row.amount_cents),
     providerChargeId: row.provider_charge_id, providerPaymentRef: row.provider_payment_ref, paidAt: isoOrNull(row.paid_at),
-    paidCents: row.paid_cents === null ? null : Number(row.paid_cents),
+    paidCents: row.paid_cents === null ? null : Number(row.paid_cents), outcomeUncertain: row.outcome_uncertain,
   };
 }
 
 const CHARGE_COLUMNS = sql.raw(`c.id, c.installment_id, c.kind, c.provider, c.status, c.amount_cents::text AS amount_cents, c.provider_charge_id,
-  c.provider_payment_ref, c.paid_at, c.paid_cents::text AS paid_cents`);
+  c.provider_payment_ref, c.paid_at, c.paid_cents::text AS paid_cents, c.outcome_uncertain`);
 
 export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository<DatabaseTransaction> {
   async insertUnapplied(tx: DatabaseTransaction, scope: FinanceScope, row: NewUnappliedPayment): Promise<boolean> {
@@ -292,6 +300,7 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
           CASE WHEN i.status = 'cancelada' OR d.status = 'cancelado' THEN 'parcela_cancelada'
                WHEN i.status = 'renegociada' OR d.status = 'renegociado' THEN 'parcela_renegociada'
                WHEN i.status = 'paga' THEN 'parcela_paga'
+               WHEN c.kind = 'pix_automatico' AND i.due_date = c.due_date THEN 'parcela_valor_mudou'
                ELSE 'parcela_reprogramada' END AS reason
         FROM public.fin_charges AS c
         JOIN public.fin_installments AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
@@ -300,6 +309,7 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
          AND ((c.status = 'ativa' AND c.provider_charge_id IS NOT NULL) OR (c.status = 'falhou' AND c.outcome_uncertain))
          AND (i.status IN ('cancelada', 'renegociada', 'paga') OR d.status <> 'ativo'
               OR (c.due_date IS NOT NULL AND c.kind IN ('boleto_pix', 'pix') AND i.due_date > c.due_date)
+              OR (c.kind = 'pix_automatico' AND (i.due_date <> c.due_date OR i.amount_cents - i.paid_cents <> c.amount_cents))
               OR (c.due_date IS NOT NULL AND c.kind IN ('boleto_pix', 'pix') AND EXISTS (
                     SELECT 1 FROM public.audit_trail AS a
                      WHERE a.tenant_id = c.tenant_id AND a.company_id = c.company_id AND a.resource = 'fin_installments'
@@ -309,6 +319,18 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
        LIMIT ${limit}`);
     return (rows.rows as Array<{ charge_id: string; installment_id: string; reason: CancelPendingCharge['reason'] }>)
       .map((row) => ({ chargeId: row.charge_id, installmentId: row.installment_id, reason: row.reason }));
+  }
+
+  async hasReceivedUnapplied(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string): Promise<boolean> {
+    const rows = await tx.execute(sql`SELECT 1 FROM public.fin_unapplied_payments AS u
+       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND u.charge_id = ${chargeId}::uuid AND u.reason <> 'estorno_no_provedor' LIMIT 1`);
+    return rows.rows.length > 0;
+  }
+
+  async settlePaidDoubt(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string, actorId: string): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_charges AS c SET outcome_uncertain = false, sending_at = NULL, updated_by = ${actorId},
+         failure_message = 'O cliente pagou esta cobrança, e o pagamento já foi resolvido em Pagamentos sem título.'
+       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id = ${chargeId}::uuid AND c.status = 'falhou' AND c.outcome_uncertain`);
   }
 
   async scheduleRecheck(tx: DatabaseTransaction, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void> {
@@ -404,10 +426,10 @@ const CHARGE_TRANSITIONS: Record<WebhookChargeStatus, readonly WebhookChargeStat
 
 /**
  * Estado da parcela para a rotina de cancelamento pendente (em memória, quem semeia informa). `rescheduledAt`:
- * última reprogramação (no banco, a trilha `finance.installment.reschedule`).
+ * última reprogramação (no banco, a trilha `finance.installment.reschedule`). `openCents`: o que falta pagar.
  */
 export type MemoryInstallmentState = { status: 'aberta' | 'parcial' | 'paga' | 'cancelada' | 'renegociada'; dueDate: string; documentStatus: 'ativo' | 'cancelado' | 'renegociado';
-  rescheduledAt?: string };
+  rescheduledAt?: string; openCents?: number };
 
 export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepository<unknown>, PaymentWebhookOwners {
   private readonly unapplied = new Map<string, Scoped<UnappliedPayment>>();
@@ -536,13 +558,24 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
       if (!state) continue;
       const dated = charge.dueDate !== null && (charge.kind === 'boleto_pix' || charge.kind === 'pix');
       const rescheduled = dated && ((state.dueDate > charge.dueDate!) || (state.rescheduledAt !== undefined && state.rescheduledAt >= charge.createdAt));
+      const debitMoved = charge.kind === 'pix_automatico' && charge.dueDate !== null && state.dueDate !== charge.dueDate;
+      const debitAmount = charge.kind === 'pix_automatico' && state.openCents !== undefined && state.openCents !== charge.amountCents;
       const reason: CancelPendingCharge['reason'] | null = state.status === 'cancelada' || state.documentStatus === 'cancelado' ? 'parcela_cancelada'
         : state.status === 'renegociada' || state.documentStatus === 'renegociado' ? 'parcela_renegociada'
           : state.status === 'paga' ? 'parcela_paga'
-            : rescheduled ? 'parcela_reprogramada' : null;
+            : rescheduled || debitMoved ? 'parcela_reprogramada' : debitAmount ? 'parcela_valor_mudou' : null;
       if (reason) result.push({ chargeId: charge.id, installmentId: charge.installmentId, reason });
     }
     return result.slice(0, limit);
+  }
+
+  async hasReceivedUnapplied(_tx: unknown, scope: FinanceScope, chargeId: string): Promise<boolean> {
+    return [...this.unapplied.values()].some((row) => this.same(row.scope, scope) && row.chargeId === chargeId && row.reason !== 'estorno_no_provedor');
+  }
+
+  async settlePaidDoubt(_tx: unknown, scope: FinanceScope, chargeId: string, actorId: string): Promise<void> {
+    const found = this.charges.get(chargeId.toLowerCase());
+    if (found && this.same(found.scope, scope) && found.status === 'falhou' && found.outcomeUncertain) Object.assign(found, { outcomeUncertain: false, updatedBy: actorId });
   }
 
   async scheduleRecheck(_tx: unknown, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void> {

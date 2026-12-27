@@ -685,7 +685,7 @@ export class FiscalIssuanceService<Tx = unknown> {
       }
       if (!endedAtIssuer(route.providerId, said)) await this.refuseFound(ctx, read.latest, said, route);
       await this.deps.quota?.assertAvailable(scope);
-      return { ...base, resend: null, route, replaces: read.latest.reference };
+      return { ...base, resend: null, route, replaces: said.status === 'denegada' ? null : read.latest.reference };
     }
     const replaces = await this.replacedBy(ctx, read.latest?.id ?? null, route, plan.establishmentId);
     await this.deps.quota?.assertAvailable(scope);
@@ -719,11 +719,13 @@ export class FiscalIssuanceService<Tx = unknown> {
       // Cancelada não se substitui: a nota seguinte é outra.
       if (!row || !isRetryableFiscalStatus(row.status)) return null;
       if (route.providerId !== 'open_notas_br') return row.reference;
+      // Uso denegado consumiu o número (MOC 7.0, 5.1.6): o emissor não o substitui, e a próxima é outro documento.
+      if (row.status === 'denegada') return null;
       if (sameIssuer(row, route, establishmentId)) {
         const refusedHere = row.status !== 'erro_envio' && row.providerConnectionRef != null && row.providerConnectionRef === route.context.credential.connectionRef;
         if (refusedHere) return row.reference;
         const said = await this.askIssuer(route, row);
-        if (endedAtIssuer(route.providerId, said)) return row.reference;
+        if (endedAtIssuer(route.providerId, said)) return said.status === 'denegada' ? null : row.reference;
         if (!isProviderNotFound(said)) await this.refuseFound(ctx, row, said, route);
       }
       next = row.replacesDocumentId;

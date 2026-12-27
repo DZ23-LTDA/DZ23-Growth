@@ -1,7 +1,7 @@
 import { formatDayOrInstant, formatInstant, type InstantZone } from "@/lib/instante";
 import { brl, dateBr, parseMoneyCents } from "@/features/finance/format";
 
-import type { ChargeKind, ChargeStatus, ChargeView, DunningMessage, MandateFrequency, MandateStatus, UnappliedResolution } from "./api";
+import type { ChargeKind, ChargeListItem, ChargeSending, ChargeStatus, ChargeView, DunningMessage, MandateFrequency, MandateStatus, UnappliedResolution } from "./api";
 
 export { brl, dateBr, parseMoneyCents };
 
@@ -41,11 +41,16 @@ export const STATUS_LABEL: Record<ChargeStatus, string> = {
 };
 
 /** Frase curta de apoio por situação (a que explica o que aconteceu); `null` = nada a explicar. */
-export function statusNote(charge: Pick<ChargeView, "status" | "failureMessage" | "cancelReason">): string | null {
+export function statusNote(charge: Pick<ChargeView, "status" | "failureMessage" | "cancelReason"> & Partial<Pick<ChargeView, "failureCode" | "outcomeUncertain" | "sending">>): string | null {
   switch (charge.status) {
     case "criando": return "O banco ainda não confirmou. Atualize em alguns minutos: nada é cobrado em dobro.";
     case "encerrada": return "Era uma tentativa sem resposta do banco, já resolvida. Não há cobrança viva.";
-    case "falhou": return charge.failureMessage ? `O banco não gerou a cobrança: ${charge.failureMessage}` : "O banco não gerou a cobrança.";
+    case "falhou":
+      if (paidInReview(charge)) return "O cliente já pagou esta cobrança.";
+      // Criada com outro valor, ou paga e já resolvida: o banco gerou a cobrança, e a mensagem conta o que houve.
+      if (charge.failureMessage && (charge.failureCode === "CHARGE_AMOUNT_MISMATCH" || charge.sending?.state === "enviado")) return charge.failureMessage;
+      if (charge.outcomeUncertain) return charge.failureMessage ? `O banco não confirmou a cobrança: ${charge.failureMessage}` : "O banco não confirmou a cobrança.";
+      return charge.failureMessage ? `O banco não gerou a cobrança: ${charge.failureMessage}` : "O banco não gerou a cobrança.";
     case "cancelada": return charge.cancelReason ? `Motivo: ${charge.cancelReason}` : null;
     case "expirada": return "O prazo de pagamento acabou. Gere de novo com outro vencimento.";
     default: return null;
@@ -61,6 +66,69 @@ export const TAB_STATUSES = {
   pagas: ["paga"],
   encerradas: ["cancelada", "expirada", "falhou", "encerrada"],
 } as const satisfies Record<string, readonly ChargeStatus[]>;
+
+export const SENDING_LABEL: Record<ChargeSending["state"], string> = {
+  enviando: "Enviando",
+  enviado: "Enviado",
+  nao_saiu: "Não saiu",
+  incerto: "Sem confirmação",
+};
+
+/** O que está acontecendo com o último envio e o que a pessoa faz; `null` = nada a explicar. */
+export function sendingNote(charge: Pick<ChargeView, "status" | "sending">): string | null {
+  const { sending } = charge;
+  if (!sending || sending.state === "enviado") return null;
+  const live = charge.status === "ativa";
+  switch (sending.action) {
+    case "gerar":
+      if (sending.state === "enviando") return "A cobrança está sendo enviada ao banco. Não precisa gerar outra.";
+      if (sending.code === "INSTALLMENT_NOT_CHARGEABLE") return "Nada foi cobrado: a parcela foi paga, cancelada ou renegociada antes do envio.";
+      if (sending.code === "INSTALLMENT_CHANGED") return "Nada foi cobrado: o valor ou o vencimento da parcela mudou antes do envio. Confira e gere de novo.";
+      if (sending.state === "nao_saiu") return "Nada foi cobrado do cliente. Confira o motivo e gere de novo.";
+      if (paidInReview(charge)) return "O cliente já pagou. Não gere outra: resolva o pagamento em Pagamentos sem título (pode levar até 15 minutos para aparecer lá).";
+      if (sending.code === "CHARGE_AMOUNT_MISMATCH") return "A cobrança está no banco com outro valor. Confira no banco para cancelar a de lá antes de gerar outra.";
+      if (charge.status === "criando") return "O pedido ficou dias sem sair. Atualize a situação: o sistema confere no banco e não cobra em dobro.";
+      return "O banco não confirmou se a cobrança foi gerada. Confira no banco antes de gerar outra.";
+    case "cancelar":
+      if (sending.state === "enviando") return "O pedido de cancelamento está sendo enviado ao banco. Até a confirmação, o cliente ainda consegue pagar.";
+      if (sending.state === "nao_saiu") return "O cancelamento não saiu: a cobrança continua valendo. Tente cancelar de novo.";
+      return "O banco não confirmou o cancelamento. Atualize a situação e, se a cobrança continuar ativa, cancele de novo.";
+    case "reemitir":
+      if (sending.state === "enviando") return "A mudança de vencimento está sendo enviada ao banco. A cobrança atual vale até a confirmação.";
+      if (!live && sending.code === "INSTALLMENT_NOT_CHARGEABLE") return "A cobrança antiga foi cancelada e a nova não foi gerada: a parcela já não está em aberto.";
+      if (!live) return "A cobrança antiga já não vale e a nova não foi gerada. Gere de novo para esta parcela.";
+      if (sending.state === "nao_saiu") return "A mudança de vencimento não saiu: a cobrança continua com a data antiga. Tente de novo.";
+      return "O banco não confirmou a mudança de vencimento. Atualize a situação e, se a cobrança continuar ativa, tente de novo.";
+  }
+}
+
+/** Selo a mostrar ao lado da situação: o que está a caminho e o que ficou pendente. O que já foi enviado não precisa de selo na lista. */
+export function sendingToShow(charge: Pick<ChargeListItem, "sending" | "needsAction">): ChargeSending | null {
+  const { sending } = charge;
+  return sending && (sending.state === "enviando" || needsAttention(charge)) ? sending : null;
+}
+
+const NOTICE_DAYS = 7;
+
+/** Pendência, ou o aviso de que a cobrança não saiu porque a parcela deixou de estar em aberto: nada a refazer, mas quem pediu precisa saber. */
+export function needsAttention(charge: Pick<ChargeListItem, "sending" | "needsAction">): boolean {
+  const { sending } = charge;
+  return charge.needsAction || (sending?.state === "nao_saiu" && sending.code === "INSTALLMENT_NOT_CHARGEABLE" && Date.now() - Date.parse(sending.since) < NOTICE_DAYS * 86_400_000);
+}
+
+/** O banco diz que a cobrança em dúvida foi paga: falta dar destino ao dinheiro. */
+export const paidInReview = (charge: Partial<Pick<ChargeView, "sending">>): boolean => charge.sending?.code === "CHARGE_PAID_IN_REVIEW";
+
+/** Gerar sem confirmação: outra cobrança só depois de conferir no banco. */
+export const creationInDoubt = (charge: Pick<ChargeView, "status" | "sending">): boolean =>
+  charge.status === "falhou" && charge.sending?.action === "gerar" && charge.sending.state === "incerto";
+
+/** Cancelamento ou mudança de vencimento a caminho do banco: pedir outra vez não ajuda. */
+export const changeOnTheWay = (charge: Pick<ChargeView, "sending">): boolean => charge.sending?.state === "enviando" && charge.sending.action !== "gerar";
+
+/** De quanto em quanto tempo a lista se atualiza sozinha: só enquanto há algo a caminho do banco. */
+export const sendingRefetchMs = (items: readonly Pick<ChargeListItem, "sending">[] | undefined): number | false =>
+  (items?.some((item) => item.sending?.state === "enviando") ? 30_000 : false);
 
 /** Texto padrão que acompanha o link (WhatsApp e e-mail). Só primeiro nome, valor, vencimento e o link. */
 export function shareText(charge: Pick<ChargeView, "payer" | "description" | "amountCents" | "dueDate" | "publicUrl">): string {

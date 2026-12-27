@@ -96,8 +96,8 @@ export function StructuredData() {
           inLanguage: "pt-BR",
           publisher: { "@id": `${ORIGEM}/#organizacao` },
           description:
-            "Plataforma de CRM, atendimento por WhatsApp, PDV, financeiro, "
-            + "automações e IA para pequenas e médias empresas.",
+            "Plataforma de CRM, atendimento, PDV, financeiro e automações "
+            + "para pequenas e médias empresas. WhatsApp oficial e assistente Sofia em breve.",
         },
       ],
     };

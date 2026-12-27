@@ -16,11 +16,11 @@ import { CHARGES_PAGE_SIZE, financeErrorInfo, type ChargeKind, type ChargeListIt
 import { ChargeDetail } from "./ChargeDetail";
 import { ChargesList } from "./ChargesList";
 import { CreateChargeDialog } from "./CreateChargeDialog";
-import { KIND_LABEL, TAB_STATUSES } from "./format";
+import { KIND_LABEL, needsAttention, TAB_STATUSES } from "./format";
 import { useCharges, usePaidChargesSync, useRefreshAll, useUnappliedPayments } from "./hooks";
 import { UnappliedPayments } from "./UnappliedPayments";
 
-type TabId = "ativas" | "pagas" | "encerradas" | "sem-titulo";
+type TabId = "ativas" | "pagas" | "encerradas" | "nao-sairam" | "sem-titulo";
 
 /** Parâmetros do endereço: `?novo=1` (atalho N B) abre "Nova cobrança"; `?parcela=<id>` já escolhe a parcela. */
 const NEW_PARAM = "novo";
@@ -81,7 +81,7 @@ export function ChargesView() {
   }, [items, term]);
   const byTab = useMemo(() => {
     const pick = (statuses: readonly string[]) => searched.filter((charge) => statuses.includes(charge.status));
-    return { ativas: pick(TAB_STATUSES.ativas), pagas: pick(TAB_STATUSES.pagas), encerradas: pick(TAB_STATUSES.encerradas) };
+    return { ativas: pick(TAB_STATUSES.ativas), pagas: pick(TAB_STATUSES.pagas), encerradas: pick(TAB_STATUSES.encerradas), "nao-sairam": searched.filter(needsAttention) };
   }, [searched]);
   const selected = selectedId ? items.find((charge) => charge.id === selectedId) ?? null : null;
 
@@ -172,6 +172,7 @@ export function ChargesView() {
             <TabsTrigger value="ativas">{`Ativas (${byTab.ativas.length})`}</TabsTrigger>
             <TabsTrigger value="pagas">{`Pagas (${byTab.pagas.length})`}</TabsTrigger>
             <TabsTrigger value="encerradas">{`Encerradas (${byTab.encerradas.length})`}</TabsTrigger>
+            {byTab["nao-sairam"].length > 0 || tab === "nao-sairam" ? <TabsTrigger value="nao-sairam">{`Não saíram (${byTab["nao-sairam"].length})`}</TabsTrigger> : null}
             {canApprove ? <TabsTrigger value="sem-titulo">{unapplied.data ? `Pagamentos sem título (${unapplied.data.length})` : "Pagamentos sem título"}</TabsTrigger> : null}
           </TabsList>
           <TabsContent value={tab} className="mt-4">
@@ -179,7 +180,7 @@ export function ChargesView() {
               <UnappliedPayments />
             ) : tabItems.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                {term || filtered ? "Nenhuma cobrança com esses filtros." : tab === "ativas" ? "Nenhuma cobrança ativa agora." : tab === "pagas" ? "Nenhuma cobrança paga ainda." : "Nenhuma cobrança encerrada."}
+                {term || filtered ? "Nenhuma cobrança com esses filtros." : tab === "ativas" ? "Nenhuma cobrança ativa agora." : tab === "pagas" ? "Nenhuma cobrança paga ainda." : tab === "nao-sairam" ? "Nada pendente: tudo saiu." : "Nenhuma cobrança encerrada."}
               </p>
             ) : (
               <ChargesList items={tabItems} label={`Cobranças: ${tab}`} onOpen={(charge) => setSelectedId(charge.id)} />
@@ -194,7 +195,14 @@ export function ChargesView() {
     <div className="space-y-4">
       <PageHeader title="Cobranças" description="Boletos com Pix, Pix e links de cartão enviados aos clientes, e o que já foi pago." actions={actions} />
       {content}
-      <ChargeDetail charge={selected} onClose={() => setSelectedId(null)} />
+      <ChargeDetail
+        charge={selected}
+        onClose={() => setSelectedId(null)}
+        onCreateAgain={(installmentId) => {
+          setSelectedId(null);
+          setCreating({ open: true, installmentId });
+        }}
+      />
       <CreateChargeDialog
         open={creating.open}
         onOpenChange={(open) => setCreating((current) => ({ ...current, open }))}

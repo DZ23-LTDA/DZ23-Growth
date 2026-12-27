@@ -15,6 +15,7 @@ import { notConnectedFiscalProviders } from '../fiscal/issuance/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
+import type { FiscalEventQueue } from '../fiscal/events/event-sends.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -48,6 +49,8 @@ export type FiscalCorrectionLetterPluginDependencies = {
   archive?: CorrectionLetterArchivePort<unknown>;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
+  /** F7-FILA-EXTERNA: a fila do que sai. Com o Postgres, o `app.ts` sempre passa. */
+  queue?: FiscalEventQueue<unknown>;
 };
 
 type Session = { scope: FiscalScope; actorId: string };
@@ -155,6 +158,7 @@ export async function registerFiscalCorrectionLetterRoutes(app: FastifyInstance,
   const service = new FiscalCorrectionLetterService({
     backend: dependencies.backend ?? (postgresCorrectionLetterBackend(app.database) as CorrectionLetterBackend<unknown>),
     providers: dependencies.providers ?? notConnectedFiscalProviders,
+    ...(dependencies.queue ? { queue: dependencies.queue } : {}),
     clock: dependencies.clock ?? { now: () => new Date() },
     ...(dependencies.archive ? { archive: dependencies.archive } : {}),
     logger: { error: (payload, message) => app.log.error(payload, message) },

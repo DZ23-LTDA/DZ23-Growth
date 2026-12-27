@@ -1,3 +1,114 @@
+# Exemplo de produção: a API e os oito programas de fundo, todos com a MESMA imagem.
+# Ordem, saúde, parada e volta: docs/programas-de-fundo.md
+# Uso (a partir de backend/): docker compose -f docker-compose.production.example.yml --env-file <arquivo> build dz23-api
+#
+# Cada serviço recebe só as variáveis dele (tests/pend-306-compose-workers.test.ts confere a lista). Os valores
+# "nao-usado" existem porque a validação única do ambiente exige a chave; não são segredo e o programa não os usa.
+
+# Chaves que a validação exige de todo programa que carrega o ambiente completo. Quem usa de verdade sobrescreve.
+x-ambiente-obrigatorio: &obrigatorio
+  NODE_ENV: production
+  PORT: 3333
+  LOG_LEVEL: info
+  APP_PUBLIC_URL: http://nao-usado.invalid
+  API_PUBLIC_URL: http://nao-usado.invalid
+  API_INTERNAL_URL: http://nao-usado.invalid
+  AUTH_PUBLIC_URL: http://nao-usado.invalid
+  STORAGE_PROVIDER: minio
+  STORAGE_INTERNAL_URL: http://nao-usado.invalid
+  MINIO_INTERNAL_ENDPOINT: http://nao-usado.invalid
+  MINIO_ENDPOINT: http://nao-usado.invalid
+  MINIO_BUCKET_DZ23_STORAGE: nao-usado
+  MINIO_ACCESS_KEY: nao-usado
+  MINIO_SECRET_KEY: nao-usado
+  MINIO_REGION: us-east-1
+  QDRANT_URL: http://nao-usado.invalid
+  QDRANT_INTERNAL_URL: http://nao-usado.invalid
+  EVOLUTION_URL: http://nao-usado.invalid
+  EVOLUTION_INTERNAL_URL: http://nao-usado.invalid
+  REDIS_URL: redis://nao-usado.invalid:6379
+  REDIS_KEY_PREFIX: nao-usado
+  JWT_SECRET: nao-usado-por-este-programa-nao-e-segredo
+  JWT_ISSUER: nao-usado
+  JWT_AUDIENCE: nao-usado
+  JWT_ALLOWED_ALGORITHMS: HS256
+
+x-banco: &banco
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  DATABASE_SSL: ${DATABASE_SSL:-false}
+  DATABASE_POOL_MAX: ${DATABASE_WORKER_POOL_MAX:-5}
+
+x-agendador: &agendador
+  DATABASE_SCHEDULER_URL: ${DATABASE_SCHEDULER_URL:?DATABASE_SCHEDULER_URL is required}
+
+x-armazenamento: &armazenamento
+  STORAGE_PROVIDER: ${STORAGE_PROVIDER:-minio}
+  STORAGE_INTERNAL_URL: ${STORAGE_INTERNAL_URL:?STORAGE_INTERNAL_URL is required}
+  MINIO_ENDPOINT: ${MINIO_ENDPOINT:?MINIO_ENDPOINT is required}
+  MINIO_INTERNAL_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:?MINIO_INTERNAL_ENDPOINT is required}
+  MINIO_BUCKET_DZ23_STORAGE: ${MINIO_BUCKET_DZ23_STORAGE:-dz23-storage}
+  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+  MINIO_REGION: ${MINIO_REGION:-us-east-1}
+  MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
+
+# Canais de aviso (régua de cobrança e envio de nota): a API e os programas precisam combinar.
+x-canais: &canais
+  DUNNING_EMAIL_PROVIDER: ${DUNNING_EMAIL_PROVIDER:-conexao}
+  WHATSAPP_DUNNING_PROVIDER: ${WHATSAPP_DUNNING_PROVIDER:-conexao}
+
+x-sms: &sms
+  SMS_PROVIDER: ${SMS_PROVIDER:-none}
+  ZENVIA_API_TOKEN: ${ZENVIA_API_TOKEN:-}
+  ZENVIA_SMS_FROM: ${ZENVIA_SMS_FROM:-}
+  ZENVIA_WEBHOOK_TOKEN: ${ZENVIA_WEBHOOK_TOKEN:-}
+
+x-fiscal: &fiscal
+  OPEN_NOTAS_BR_MODE: ${OPEN_NOTAS_BR_MODE:-none}
+  # Sem valor vale um endereço que não existe: com MODE=real e sem a URL, a subida falha em vez de chamar outro lugar.
+  OPEN_NOTAS_BR_BASE_URL: ${OPEN_NOTAS_BR_BASE_URL:-http://nao-usado.invalid}
+  OPEN_NOTAS_BR_CONTRACT: ${OPEN_NOTAS_BR_CONTRACT:-2}
+
+x-pagamentos: &pagamentos
+  OPEN_FINANCE_PROVIDER: ${OPEN_FINANCE_PROVIDER:-none}
+  OPEN_FINANCE_API_BASE_URL: ${OPEN_FINANCE_API_BASE_URL:-}
+  OPEN_FINANCE_CLIENT_ID: ${OPEN_FINANCE_CLIENT_ID:-}
+  OPEN_FINANCE_CLIENT_SECRET: ${OPEN_FINANCE_CLIENT_SECRET:-}
+  PAYMENT_PIX_PROVIDER: ${PAYMENT_PIX_PROVIDER:-none}
+  PAYMENT_BOLETO_PROVIDER: ${PAYMENT_BOLETO_PROVIDER:-none}
+  PAYMENT_BATCH_PROVIDER: ${PAYMENT_BATCH_PROVIDER:-none}
+  PAYMENT_CARD_PROVIDER: ${PAYMENT_CARD_PROVIDER:-none}
+  PARTNER_API_BASE_URL: ${PARTNER_API_BASE_URL:-https://api.asaas.com}
+  PARTNER_WEBHOOK_SECRET: ${PARTNER_WEBHOOK_SECRET:-}
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_CONNECT_WEBHOOK_SECRET: ${STRIPE_CONNECT_WEBHOOK_SECRET:-}
+
+# Proteções comuns dos programas de fundo (as mesmas da API).
+x-programa: &programa
+  image: dz23-api:production-example
+  # A imagem é a que o serviço dz23-api constrói: nunca se baixa de fora.
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  pids_limit: 128
+  mem_limit: 512m
+  networks:
+    - dz23-internal
+  stop_grace_period: 60s
+
+x-saude: &saude
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 120s
+
 services:
   dz23-api:
     build:
@@ -6,29 +117,45 @@ services:
     image: dz23-api:production-example
     restart: unless-stopped
     environment:
+      <<: [*canais, *sms, *fiscal, *pagamentos]
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 3333
+      LOG_LEVEL: info
       API_PUBLIC_URL: https://api.dz23.com.br
+      API_INTERNAL_URL: http://dz23-api:3333
       APP_PUBLIC_URL: https://app.dz23.com.br
       AUTH_PUBLIC_URL: https://auth.dz23.com.br
       CORS_ORIGIN: https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br
       INTERNAL_ROUTES_ENABLED: "false"
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      # Só a API: a subida dela aplica as migrações e tira esta chave antes de atender.
+      DATABASE_MIGRATION_URL: ${DATABASE_MIGRATION_URL:?DATABASE_MIGRATION_URL is required}
+      DATABASE_SCHEDULER_URL: ${DATABASE_SCHEDULER_URL:?DATABASE_SCHEDULER_URL is required}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
       REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-dz23:production:}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_ISSUER: ${JWT_ISSUER:?JWT_ISSUER is required}
       JWT_AUDIENCE: ${JWT_AUDIENCE:?JWT_AUDIENCE is required}
       JWT_ALLOWED_ALGORITHMS: HS256
       JWT_CLOCK_TOLERANCE_SECONDS: 30
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-minio}
+      STORAGE_INTERNAL_URL: ${STORAGE_INTERNAL_URL:?STORAGE_INTERNAL_URL is required}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:?MINIO_ENDPOINT is required}
       MINIO_INTERNAL_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:?MINIO_INTERNAL_ENDPOINT is required}
       MINIO_BUCKET_DZ23_STORAGE: dz23-storage
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
       QDRANT_URL: ${QDRANT_URL:?QDRANT_URL is required}
       QDRANT_INTERNAL_URL: ${QDRANT_INTERNAL_URL:?QDRANT_INTERNAL_URL is required}
+      EVOLUTION_URL: ${EVOLUTION_URL:-http://evolution:8080}
+      EVOLUTION_INTERNAL_URL: ${EVOLUTION_INTERNAL_URL:-http://evolution:8080}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      OMNICHANNEL_OUTBOX_DISPATCH_MODE: dedicated
+      OMNICHANNEL_WORKER_SERVICE_TOKEN: ${OMNICHANNEL_WORKER_SERVICE_TOKEN:?OMNICHANNEL_WORKER_SERVICE_TOKEN is required}
     init: true
     read_only: true
     cap_drop:
@@ -38,6 +165,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
     pids_limit: 256
+    mem_limit: 1g
     ports:
       - "127.0.0.1:3333:3333"
     networks:
@@ -52,7 +180,119 @@ services:
       start_period: 30s
     stop_grace_period: 30s
 
+  dz23-worker-email:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/password-reset-outbox.main.js"]
+    environment:
+      <<: [*banco, *agendador, *obrigatorio]
+      APP_PUBLIC_URL: https://app.dz23.com.br
+      RESEND_API_KEY: ${RESEND_API_KEY:?RESEND_API_KEY is required}
+      SMTP_FROM: ${SMTP_FROM:?SMTP_FROM is required}
+      OUTBOX_WORKER_INTERVAL_MS: ${OUTBOX_WORKER_INTERVAL_MS:-15000}
+      OUTBOX_WORKER_BATCH_SIZE: ${OUTBOX_WORKER_BATCH_SIZE:-10}
+      OUTBOX_WORKER_LEASE_MS: ${OUTBOX_WORKER_LEASE_MS:-60000}
+      OUTBOX_WORKER_MAX_ATTEMPTS: ${OUTBOX_WORKER_MAX_ATTEMPTS:-5}
+      OUTBOX_WORKER_HEALTH_PORT: 3334
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3334/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  dz23-worker-omnichannel:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/omnichannel-outbox.main.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_OMNICHANNEL_WORKER_URL: ${DATABASE_OMNICHANNEL_WORKER_URL:?DATABASE_OMNICHANNEL_WORKER_URL is required}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
+      OMNICHANNEL_OUTBOX_DISPATCH_MODE: dedicated
+      OMNICHANNEL_API_INTERNAL_URL: http://dz23-api:3333
+      OMNICHANNEL_WORKER_SERVICE_TOKEN: ${OMNICHANNEL_WORKER_SERVICE_TOKEN:?OMNICHANNEL_WORKER_SERVICE_TOKEN is required}
+      OMNICHANNEL_WORKER_HEALTH_HOST: 127.0.0.1
+      OMNICHANNEL_WORKER_HEALTH_PORT: 3341
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3341/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  dz23-worker-contratos:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/recurring-contracts.main.js"]
+    environment:
+      <<: [*banco, *agendador, *obrigatorio]
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      INDEX_RATES_PROVIDER: ${INDEX_RATES_PROVIDER:-bcb}
+      BCB_SGS_BASE_URL: ${BCB_SGS_BASE_URL:-https://api.bcb.gov.br}
+    healthcheck:
+      <<: *saude
+      # Rodada de hora em hora: três horas sem terminar nenhuma é rotina parada.
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "contratos:10800"]
+
+  dz23-worker-financeiro:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/finance.main.js"]
+    environment:
+      <<: [*banco, *agendador, *canais, *sms, *pagamentos, *obrigatorio]
+      APP_PUBLIC_URL: https://app.dz23.com.br
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      PRIVACY_PURGE_MODE: ${PRIVACY_PURGE_MODE:-simular}
+      PRIVACY_RETENTION_MATRIX_RATIFIED: ${PRIVACY_RETENTION_MATRIX_RATIFIED:-false}
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "financeiro:900"]
+
+  dz23-worker-fiscal:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/fiscal.main.js"]
+    mem_limit: 768m
+    environment:
+      <<: [*banco, *agendador, *armazenamento, *canais, *fiscal, *obrigatorio]
+      API_PUBLIC_URL: https://api.dz23.com.br
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "fiscal:900"]
+
+  dz23-worker-operacoes:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/operations.main.js"]
+    environment:
+      <<: [*banco, *agendador, *armazenamento, *obrigatorio]
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      TEF_PROVIDER: ${TEF_PROVIDER:-nenhum}
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "operacoes:900"]
+
+  dz23-worker-relatorios:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/reports.main.js"]
+    mem_limit: 768m
+    environment:
+      <<: [*banco, *agendador, *armazenamento, *obrigatorio]
+      APP_PUBLIC_URL: https://app.dz23.com.br
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      REPORTS_EMAIL_PROVIDER: ${REPORTS_EMAIL_PROVIDER:-none}
+    healthcheck:
+      <<: *saude
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "relatorios:900"]
+
+  dz23-worker-integracoes:
+    <<: *programa
+    command: ["node", "dist/api/src/scheduler/integrations.main.js"]
+    environment:
+      <<: [*banco, *agendador, *obrigatorio]
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
+      MARKETPLACE_PROVIDER: ${MARKETPLACE_PROVIDER:-none}
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
+    healthcheck:
+      <<: *saude
+      # Dois laços no mesmo processo (rotinas e envio de webhooks): os dois precisam andar.
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "integracoes-rotinas:900", "integracoes-webhooks:300"]
+
 networks:
   dz23-internal:
     external: true
-    name: kpt4c1io67qkd3d3oaf6jdh5
+    name: ${DZ23_DOCKER_NETWORK:-kpt4c1io67qkd3d3oaf6jdh5}

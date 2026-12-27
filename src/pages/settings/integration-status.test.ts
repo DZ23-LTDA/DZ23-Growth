@@ -200,8 +200,8 @@ describe("cartões de integração de provedor", () => {
     expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "bcb", mode: "real" })).toBe("real");
     expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "simulador", mode: "simulador" })).toBe("simulador");
     expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "none", mode: "desligado" })).toBe("desligado");
-    expect(PROVIDER_INTEGRATION_MODE_LABELS.real).toBe("Pronto");
-    expect(PROVIDER_INTEGRATION_MODE_LABELS.sem_credencial).toBe("Pronto, aguardando credencial");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.real).toBe("Conectado, ainda não testado");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.sem_credencial).toBe("Ainda não conectado");
     expect(PROVIDER_INTEGRATION_MODE_LABELS.simulador).toBe("Simulador local (só teste)");
     expect(PROVIDER_INTEGRATION_MODE_LABELS.desligado).toBe("Desligado");
   });
@@ -231,10 +231,10 @@ describe("cartão Consulta de crédito (Serasa)", () => {
     expect(PROVIDER_INTEGRATION_CARDS.map((item) => item.id)).toEqual(PROVIDER_STATUS_CARD_ORDER);
   });
 
-  it("sem informação do servidor: \"Pronto, aguardando credencial\"; o servidor decide real e simulador", () => {
+  it("sem informação do servidor: \"Ainda não conectado\"; o servidor decide real e simulador", () => {
     const card = providerIntegrationCard("consulta-credito")!;
     expect(providerIntegrationMode(card, undefined)).toBe("sem_credencial");
-    expect(PROVIDER_INTEGRATION_MODE_LABELS[providerIntegrationMode(card, undefined)]).toBe("Pronto, aguardando credencial");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS[providerIntegrationMode(card, undefined)]).toBe("Ainda não conectado");
     expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "none", mode: "sem_credencial" })).toBe("sem_credencial");
     expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "simulador", mode: "simulador" })).toBe("simulador");
     expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "serasa", mode: "real" })).toBe("real");

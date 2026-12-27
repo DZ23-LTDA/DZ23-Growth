@@ -1,3 +1,4 @@
+import { NOT_CONNECTED } from "@/lib/integration-texts";
 import { formatInstant, type InstantZone } from "@/lib/instante";
 import type { IntegrationScope, IntegrationStatus } from "@/types/integrations";
 
@@ -177,7 +178,7 @@ export interface ProviderIntegrationCard {
   name: string;
   provider: string;
   description: string;
-  /** Provedor pago/privado: sem a credencial plugada, fica "Pronto, aguardando credencial". */
+  /** Provedor pago/privado: sem a credencial plugada, fica "Ainda não conectado". */
   requiresCredential: boolean;
   /** F3-F1: grupo do cartão de saúde. */
   group: ProviderIntegrationGroup;
@@ -261,7 +262,7 @@ export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
     requiresCredential: false,
     group: "cadastros",
   },
-  // F2-B5: provedor pago; sem a credencial plugada pela dona fica "Pronto, aguardando credencial".
+  // F2-B5: provedor pago; sem a credencial plugada pela dona fica "Ainda não conectado".
   {
     id: "consulta-credito",
     name: "Consulta de crédito (Serasa)",
@@ -284,11 +285,16 @@ export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
 export const PROVIDER_STATUS_CARD_ORDER: readonly string[] = PROVIDER_INTEGRATION_CARDS.map((card) => card.id);
 
 export const PROVIDER_INTEGRATION_MODE_LABELS: Record<ProviderIntegrationMode, string> = {
-  real: "Pronto",
+  real: "Conectado, ainda não testado",
   simulador: "Simulador local (só teste)",
-  sem_credencial: "Pronto, aguardando credencial",
+  sem_credencial: NOT_CONNECTED,
   desligado: "Desligado",
 };
+
+/** "Conectado" sem ressalva só depois do primeiro uso certo registrado pelo servidor. */
+export function providerModeLabel(mode: ProviderIntegrationMode, lastSuccessAt: string | null | undefined): string {
+  return mode === "real" && lastSuccessAt ? "Conectado" : PROVIDER_INTEGRATION_MODE_LABELS[mode];
+}
 
 export function providerIntegrationCard(id: string): ProviderIntegrationCard | undefined {
   return PROVIDER_INTEGRATION_CARDS.find((card) => card.id === id);
@@ -362,7 +368,7 @@ export function formatProviderDateTime(iso: string | null | undefined, zone: Ins
 
 /**
  * Lista do servidor (confirmada); sem ela, a reserva fixa marcada "não confirmado": modo que não
- * promete nada (aguardando credencial ou desligado) e saúde não verificada.
+ * promete nada (não conectado ou desligado) e saúde não verificada.
  */
 export function resolveProviderStatusCards(server: readonly ProviderStatusCard[] | null | undefined): ResolvedProviderStatusCard[] {
   if (server) return server.map((card) => ({ ...card, confirmed: true }));

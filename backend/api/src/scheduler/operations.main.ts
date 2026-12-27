@@ -28,6 +28,8 @@ import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../sched
 import { postgresFinanceCompanies } from './finance-worker.runtime.js';
 import { OPERATIONS_JOBS } from './operations-jobs.js';
 import { OperationsWorkerRuntime, nonOverlappingTick, parseOperationsWorkerArgs } from './operations-worker.runtime.js';
+import { createWorkerHeartbeat } from './worker-heartbeat.js';
+import { createInFlight } from './worker-stop.js';
 
 import type { FinanceWorkerLogger } from './finance-worker.runtime.js';
 import type { OperationsWorkerArgs } from './operations-worker.runtime.js';
@@ -88,12 +90,15 @@ try {
   bootFailed(error);
 }
 
+const heartbeat = createWorkerHeartbeat('operacoes');
+const inFlight = createInFlight();
 let stopping = false;
 const loop: { timer?: NodeJS.Timeout } = {};
 
 async function tick(): Promise<boolean> {
   try {
     const report = await runtime.tick();
+    heartbeat.round(report.ran);
     const failures = report.ran.filter((item) => item.error !== undefined);
     log(failures.length > 0 ? 'warn' : 'info', {
       event: 'operacoes.tick',
@@ -120,6 +125,9 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   if (loop.timer) clearInterval(loop.timer);
   log('info', { event: 'worker.stopping', signal }, 'worker parando');
+  // PEND-306: termina a rotina da empresa em curso (sem começar outra) antes de fechar o banco.
+  runtime.requestStop();
+  if (!(await inFlight.drain())) log('warn', { event: 'worker.stop_timeout' }, 'rodada não terminou no prazo');
   await database.shutdown();
   process.exit(0);
 }
@@ -128,7 +136,7 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 if (args.once) {
-  const ok = await tick();
+  const ok = await inFlight.track(tick());
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
@@ -138,9 +146,9 @@ if (args.once) {
 const guardedTick = nonOverlappingTick(tick, {
   onFirstSkip: () => log('warn', { event: 'operacoes.tick_skipped', reason: 'em_andamento' }, 'rodada anterior ainda em andamento; as próximas são puladas até ela terminar'),
 });
-await guardedTick();
+await inFlight.track(guardedTick());
 loop.timer = setInterval(() => {
   if (stopping) return;
-  void guardedTick();
+  void inFlight.track(guardedTick());
 }, args.intervalMs);
 log('info', { event: 'worker.started', intervalMs: args.intervalMs, jobs: OPERATIONS_JOBS.map((job) => job.name) }, 'worker de operações iniciado');

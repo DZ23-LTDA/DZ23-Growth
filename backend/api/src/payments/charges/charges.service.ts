@@ -1,9 +1,14 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { MAX_CONSUMER_FINE_BP, businessToday, computeAmountDue } from '../../../../shared/src/finance.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
+import { currentRecordGuard } from '../../audit-trail/audit-origin.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { applyChargesCredit, chargesCredit } from '../../finance/ledger/settlement-imputation.js';
+import { IntegrationCredentialCrypto } from '../../integration-connections/integration-credential.crypto.js';
+import { CHARGE_SEND_KINDS } from '../../outside-sends/outside-sends.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { chargePublicToken, chargePublicUrl, chargeTokenHash, CHARGE_PUBLIC_TOKEN_PATTERN, toPublicChargeView } from './public-charge.js';
 import { leavingRouter } from '../payment-router.js';
@@ -11,6 +16,7 @@ import { leavingRouter } from '../payment-router.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { ChargeTerms } from '../../../../shared/src/finance.js';
+import type { OutsideOutcome, OutsideSend, OutsideSendKind, OutsideSendState, OutsideTurn } from '../../outside-sends/outside-sends.js';
 import type { ChargeKind, ChargePayer, CreateChargeInput, ProviderCharge } from '../payment-provider.port.js';
 import type { PaymentProviderRouter, ResolvedPaymentProvider } from '../payment-router.js';
 import type {
@@ -23,7 +29,9 @@ import type {
   ChargeStatus,
   ChargesRepository,
   ChargeVisibility,
+  InsertOutcome,
   NewCharge,
+  PaidReview,
 } from './charges.repository.js';
 import type { PublicChargeView } from './public-charge.js';
 
@@ -45,9 +53,18 @@ import type { PublicChargeView } from './public-charge.js';
  * cancelada lá e o id fica gravado nela; se o provedor continuar sem responder, nada novo é criado (503).
  * Cobrança 'criando' há mais de 2 min (processo caiu no meio) é reconsultada antes de outra tentativa.
  *
+ * A FILA DE ENVIO (F7-FILA-EXTERNA, R-F7-88): gerar, cancelar e reemitir gravam o pedido em `outside_sends` na mesma
+ * transação da cobrança, e só quem tem a VEZ dele (2 min) chama o provedor. A tela pega a vez ao gravar e espera a
+ * resposta; a ação de uma IA só grava, e a rotina `envios-para-fora` manda. Quem caiu no meio perde a vez e a rotina
+ * repete o MESMO pedido: gerar usa o mesmo id; cancelar pergunta antes ao provedor se já está cancelada. O resultado e
+ * o fim do envio entram juntos; com a vez vencida, nada é gravado (quem a tomou grava).
+ * R-F7-89: o que PODE ter saído uma vez só vira "não saiu" quando o provedor, perguntado pela referência, diz que não
+ * existe. A parcela é relida, travada, com a vez na mão, e de novo ao gravar o resultado: paga, cancelada ou com outro
+ * valor, a cobrança não sai; se já tinha saído, é cancelada pela mesma fila.
+ *
  * SÓ UM PROCESSO CHAMA O PROVEDOR (F3-FIX2, ALTO da auditoria Codex da onda 3: dois POST no Asaas, que não
- * tem chave de idempotência): a reserva é atômica no banco ANTES da chamada. Tentativa 'criando' →
- * compare-and-set do `attempted_at` lido; tentativa incerta → marca "em envio" (`sending_at`, vence em
+ * tem chave de idempotência): a reserva é atômica no banco ANTES da chamada. Tentativa 'criando' → a vez da
+ * fila (e `attempted_at`); tentativa incerta → marca "em envio" (`sending_at`, vence em
  * 2 min se o processo cair). Quem não reserva não chama o provedor: recebe 409
  * `CHARGE_CREATION_IN_PROGRESS` ou o estado atual. O banco ainda recusa outra tentativa viva enquanto
  * houver uma incerta na parcela.
@@ -86,6 +103,15 @@ export interface ChargesBackend<Tx = unknown> {
 
 /** F3-FIX11: tipos de cobrança sob demanda que o provedor da empresa atende agora (sem nome de provedor nem credencial). */
 export type ChargeAvailability = Record<'boleto_pix' | 'pix' | 'cartao_link', boolean>;
+
+/** F7-FILA-EXTERNA: o que foi pedido ao provedor por último. `nao_saiu` e `incerto` são pendência de `responsibleId`. */
+export interface ChargeSending {
+  action: 'gerar' | 'cancelar' | 'reemitir';
+  state: 'enviando' | 'enviado' | 'nao_saiu' | 'incerto';
+  code: string | null;
+  since: string;
+  responsibleId: string;
+}
 
 export interface ChargeView {
   id: string;
@@ -127,13 +153,17 @@ export interface ChargeView {
    */
   providerFeeCents: number | null;
   netCents: number | null;
+  /** null: cobrança de antes da fila, ou agendada pelo Pix Automático. */
+  sending: ChargeSending | null;
   /** Só no "Atualizar": o que o provedor disse agora (a baixa de 'paga' é da E5). */
   providerStatus?: ProviderCharge['status'];
   providerPaidCents?: number;
   providerPaidAt?: string;
 }
 
-export type ChargeListItem = ChargeView & Pick<ChargeListRow, 'installmentNumber' | 'installmentsCount' | 'documentId' | 'partyId' | 'ownerId'>;
+export type ChargeListItem = ChargeView & Pick<ChargeListRow, 'installmentNumber' | 'installmentsCount' | 'documentId' | 'partyId' | 'ownerId'>
+  /** O último envio não saiu (ou ninguém sabe), e ninguém resolveu ainda: a parcela segue em aberto e sem cobrança mais nova. */
+  & { needsAction: boolean };
 
 export type ChargeErrorCode =
   | 'CHARGE_NOT_FOUND'
@@ -142,6 +172,7 @@ export type ChargeErrorCode =
   | 'CHARGE_ALREADY_ACTIVE'
   | 'CHARGE_CREATION_IN_PROGRESS'
   | 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED'
+  | 'CHARGE_PAID_IN_REVIEW'
   | 'CHARGE_KIND_NOT_SUPPORTED'
   | 'CHARGE_MAX_INSTALLMENTS_INVALID'
   | 'CHARGE_PAYER_DATA_REQUIRED'
@@ -150,6 +181,7 @@ export type ChargeErrorCode =
   | 'CHARGE_NOT_CANCELLABLE'
   | 'CHARGE_NOT_REISSUABLE'
   | 'CHARGE_REISSUE_DATE_INVALID'
+  | 'CHARGE_SEND_IN_PROGRESS'
   | 'CHARGE_PROVIDER_ERROR';
 
 const ERRORS: Record<Exclude<ChargeErrorCode, 'CHARGE_PROVIDER_ERROR'>, { status: number; message: string }> = {
@@ -158,7 +190,8 @@ const ERRORS: Record<Exclude<ChargeErrorCode, 'CHARGE_PROVIDER_ERROR'>, { status
   INSTALLMENT_NOT_CHARGEABLE: { status: 409, message: 'Esta parcela não pode ser cobrada: só parcela a receber em aberto (ou paga em parte) de título ativo. Confira se ela já foi paga, cancelada ou renegociada.' },
   CHARGE_ALREADY_ACTIVE: { status: 409, message: 'Esta parcela já tem uma cobrança ativa. Use a cobrança existente ou cancele-a antes de gerar outra.' },
   CHARGE_CREATION_IN_PROGRESS: { status: 409, message: 'A cobrança desta parcela está sendo gerada agora. Aguarde alguns segundos e atualize.' },
-  CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED: { status: 503, message: 'O provedor ainda não confirmou a tentativa anterior desta parcela, então nada novo foi gerado (para não cobrar em dobro). Tente de novo em alguns minutos.' },
+  CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED: { status: 503, message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 2 minutos.' },
+  CHARGE_PAID_IN_REVIEW: { status: 409, message: 'O cliente já pagou a cobrança anterior desta parcela. Não gere outra: resolva o pagamento em Cobranças > Pagamentos sem título (pode levar até 15 minutos para aparecer lá).' },
   CHARGE_KIND_NOT_SUPPORTED: { status: 422, message: 'Tipo de cobrança inválido: use boleto_pix, pix ou cartao_link. O Pix Automático é ligado pelo contrato recorrente.' },
   CHARGE_MAX_INSTALLMENTS_INVALID: { status: 422, message: 'Parcelas no cartão: de 1 a 12, só no link de cartão.' },
   CHARGE_PAYER_DATA_REQUIRED: { status: 422, message: 'Faltam dados do pagador para esta cobrança. Complete o cadastro da pessoa e gere de novo.' },
@@ -167,6 +200,7 @@ const ERRORS: Record<Exclude<ChargeErrorCode, 'CHARGE_PROVIDER_ERROR'>, { status
   CHARGE_NOT_CANCELLABLE: { status: 409, message: 'Esta cobrança não está ativa (já foi cancelada, expirou ou falhou).' },
   CHARGE_NOT_REISSUABLE: { status: 409, message: 'Esta cobrança não pode ser reemitida: link de cartão gera-se de novo; cobrança paga ou em geração não se reemite.' },
   CHARGE_REISSUE_DATE_INVALID: { status: 422, message: 'O novo vencimento precisa ser hoje ou depois (AAAA-MM-DD).' },
+  CHARGE_SEND_IN_PROGRESS: { status: 409, message: 'Já há um pedido desta cobrança a caminho do provedor. Aguarde alguns instantes e atualize.' },
 };
 
 export class ChargeError extends Error {
@@ -195,9 +229,74 @@ const DEFINITIVE_CODES = new Set(['PAYMENT_PROVIDER_REJECTED', 'PAYMENT_PROVIDER
 
 type Draft = { amountCents: number; dueDate: string | null; expiresAt: string | null; terms: ChargeTerms; payer: ChargePayer; description: string };
 
+type AttemptInput = { installmentId: string; kind: ChargeKind; maxInstallments: number | null; idempotencyKey: string; replacesChargeId: string | null;
+  dueDateOverride: string | null; auditAction: 'charge.create' | 'charge.reissue' };
+/** O pedido guardado cifrado na fila. `reissue`: depois de cancelar, gerar a nova. */
+type CancelRequest = { reason: string; reissue?: { dueDate: string; idempotencyKey: string } };
+type Turn = OutsideTurn & { /** Relógio do processo quando a vez foi pedida. */ askedAt: number };
+/** Por que a cobrança pedida não pode mais sair: a parcela mudou desde então. */
+type StopCode = 'INSTALLMENT_NOT_CHARGEABLE' | 'INSTALLMENT_CHANGED';
+type CreateTurn = Turn & { /** Este pedido pode ter chegado ao provedor antes. */ mayHaveLeft: boolean; /** Hora dessa vez anterior; `null`: ninguém sabe. */ leftAt: string | null; stopped: StopCode | null };
+type Failure = { code: string; message: string; uncertain: boolean; /** Existe no provedor, mas não é a que foi pedida. */ providerChargeId?: string };
+
+const STOPPED: Record<StopCode, string> = {
+  INSTALLMENT_NOT_CHARGEABLE: 'A parcela foi paga, cancelada ou renegociada antes do envio.',
+  INSTALLMENT_CHANGED: 'O valor ou o vencimento da parcela mudou antes do envio. Confira e gere de novo.',
+};
+
+/** A vez dura 2 minutos no banco. Passado isto sem ter chamado o provedor, este processo ficou parado: desiste, e a rotina repete. */
+const SEND_WITHIN_MS = 60_000;
+/** Espera antes de cada nova tentativa de cancelar ou consultar sem resposta; acabou, vira pendência. */
+const RETRY_SECONDS = [60, 300, 900, 3600, 10_800] as const;
+const SEND_ACTION: Partial<Record<OutsideSendKind, ChargeSending['action']>> = { cobranca_gerar: 'gerar', cobranca_cancelar: 'cancelar', cobranca_reemitir: 'reemitir' };
+const SEND_STATE: Record<OutsideSendState, ChargeSending['state']> = { aguardando: 'enviando', enviando: 'enviando', enviado: 'enviado', nao_saiu: 'nao_saiu', incerto: 'incerto' };
+
+const sendingOf = (send: OutsideSend | undefined, charge: ChargeRecord, review?: PaidReview): ChargeSending | null => {
+  const action = send && SEND_ACTION[send.kind];
+  if (!send || !action) return null;
+  // Paga no provedor durante a dúvida: a cobrança saiu. Falta dar destino ao dinheiro, ou já foi dado.
+  if (review && action === 'gerar' && charge.status === 'falhou') {
+    return { action, state: review === 'pendente' ? 'incerto' : 'enviado', code: review === 'pendente' ? 'CHARGE_PAID_IN_REVIEW' : null, since: send.updatedAt, responsibleId: send.requestedBy };
+  }
+  // Reemitir "enviado" com código: a antiga foi cancelada, e a nova não saiu. Gerar "incerto" com a dúvida já desfeita: não há cobrança lá.
+  const settled = (action === 'reemitir' && send.state === 'enviado' && send.code !== null) || (action === 'gerar' && send.state === 'incerto' && charge.status === 'falhou' && !charge.outcomeUncertain);
+  return { action, state: settled ? 'nao_saiu' : SEND_STATE[send.state], code: send.code, since: send.updatedAt, responsibleId: send.requestedBy };
+};
+
+/** Como terminou o envio de quem gera, pelo que ficou gravado na cobrança. */
+const outcomeOf = (charge: ChargeRecord): Extract<OutsideOutcome, { state: 'enviado' | 'nao_saiu' | 'incerto' }> => (charge.status !== 'falhou' ? { state: 'enviado' }
+  : { state: charge.outcomeUncertain ? 'incerto' : 'nao_saiu', ...(charge.failureCode ? { code: charge.failureCode } : {}) });
+
+const stillPending = (charge: ChargeRecord, sending: ChargeSending | null): boolean => sending !== null && (sending.state === 'nao_saiu' || sending.state === 'incerto')
+  && (sending.action === 'cancelar' ? charge.status === 'ativa' : sending.action === 'gerar' ? charge.status === 'falhou' || charge.status === 'criando' : true);
+
+/** O pedido saiu há pouco (ou ninguém sabe quando): "não existe" ainda não prova nada, ele pode estar chegando ao provedor. */
+const tooSoon = (leftAt: string | null, now: Date): boolean => leftAt === null || now.getTime() - Date.parse(leftAt) < STALE_MS;
+
+const brl = (cents: number): string => `R$ ${(cents / 100).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/gu, '.')}`;
+
+/** Os dois valores, quando a cobrança em aberto no provedor não tem o valor pedido. */
+const otherAmount = (charge: ChargeRecord, found: ProviderCharge): string | null => (found.status !== 'ativa' || found.amountCents === undefined || found.amountCents === charge.amountCents
+  ? null : `no banco ela está com ${brl(found.amountCents)}, e aqui com ${brl(charge.amountCents)}`);
+
+/** Continua a dúvida, com a hora em que vale conferir de novo. */
+function unresolved(chargeId: string, now: Date, retryAt: Date = new Date(now.getTime() + STALE_MS)): ChargeError {
+  const minutes = Math.max(1, Math.ceil((retryAt.getTime() - now.getTime()) / 60_000));
+  const wait = minutes >= 120 ? `${Math.ceil(minutes / 60)} horas` : minutes === 1 ? '1 minuto' : `${minutes} minutos`;
+  return new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId, retryAt: retryAt.toISOString() },
+    { status: 503, message: `Ainda não sabemos se a cobrança foi criada. Confira de novo em ${wait}.` });
+}
+
 const NO_TERMS: ChargeTerms = Object.freeze({ fineBp: 0, interestMonthlyBp: 0, discountCents: 0, discountUntil: null, graceDays: 0 });
 
-function providerMessage(error: unknown): { code: string; message: string; uncertain: boolean } {
+/** O código que a rotina mostra: o do provedor, quando há. */
+function reportedCode(error: unknown): string {
+  const { code, details } = error as { code?: unknown; details?: { providerCode?: unknown } };
+  const shown = details?.providerCode ?? code;
+  return typeof shown === 'string' && /^[A-Z0-9_]{2,80}$/u.test(shown) ? shown : 'OUTSIDE_SEND_FAILED';
+}
+
+function providerMessage(error: unknown): Failure {
   if (error instanceof PaymentProviderError) {
     return { code: error.code, message: (error.message || 'O provedor recusou a cobrança.').slice(0, 500), uncertain: !DEFINITIVE_CODES.has(error.code) };
   }
@@ -214,6 +313,7 @@ function wrapProviderError(error: unknown): unknown {
 
 export class ChargesService<Tx = unknown> {
   private readonly now: () => Date;
+  private readonly seal: IntegrationCredentialCrypto;
 
   constructor(private readonly options: {
     backend: ChargesBackend<Tx>;
@@ -227,6 +327,7 @@ export class ChargesService<Tx = unknown> {
     if (Buffer.byteLength(options.tokenSecret, 'utf8') < 32) throw new Error('CHARGE_PUBLIC_TOKEN_SECRET_WEAK');
     this.options = { ...options, router: leavingRouter(options.router) };
     this.now = options.now ?? (() => new Date());
+    this.seal = new IntegrationCredentialCrypto({ secret: options.tokenSecret, keyId: 'outside-sends-v1' });
   }
 
   private get repo(): ChargesRepository<Tx> {
@@ -245,7 +346,10 @@ export class ChargesService<Tx = unknown> {
     return chargePublicUrl(this.options.publicBaseUrl, this.tokenOf(chargeId));
   }
 
-  view(charge: ChargeRecord): ChargeView {
+  /** Sem `sending`, vale o que a própria cobrança diz: é a resposta de quem acabou de gerar. */
+  view(charge: ChargeRecord, sending: ChargeSending | null = charge.kind === 'pix_automatico' ? null : {
+    action: 'gerar', state: charge.status === 'criando' ? 'enviando' : outcomeOf(charge).state, code: charge.failureCode, since: charge.updatedAt, responsibleId: charge.createdBy,
+  }): ChargeView {
     return {
       id: charge.id, installmentId: charge.installmentId, kind: charge.kind, provider: charge.provider, simulated: charge.simulated, status: charge.status,
       amountCents: charge.amountCents, dueDate: charge.dueDate, expiresAt: charge.expiresAt, description: charge.description, terms: charge.terms,
@@ -254,7 +358,7 @@ export class ChargesService<Tx = unknown> {
       barcode: charge.barcode, checkoutUrl: charge.checkoutUrl, publicUrl: this.publicUrlOf(charge.id), paidAt: charge.paidAt, paidCents: charge.paidCents,
       failureCode: charge.failureCode, failureMessage: charge.failureMessage, outcomeUncertain: charge.outcomeUncertain, cancelReason: charge.cancelReason,
       cancelledAt: charge.cancelledAt, replacesChargeId: charge.replacesChargeId, createdAt: charge.createdAt, updatedAt: charge.updatedAt,
-      createdBy: charge.createdBy, viewedAt: charge.viewedAt, providerFeeCents: null, netCents: null,
+      createdBy: charge.createdBy, viewedAt: charge.viewedAt, providerFeeCents: null, netCents: null, sending,
     };
   }
 
@@ -273,18 +377,27 @@ export class ChargesService<Tx = unknown> {
   async list(scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListItem[]; total: number; page: number; pageSize: number }> {
     return this.tx(scope, async (tx) => {
       const result = await this.repo.list(tx, scope, filter, visibility);
+      const sends = await this.repo.sends.latest(tx, scope, result.items.map((row) => row.id));
+      const reviews = await this.repo.paidReviews(tx, scope, result.items.filter((row) => row.status === 'falhou').map((row) => row.id));
+      const unsettled = result.items.filter((row) => stillPending(row, sendingOf(sends.get(row.id), row, reviews.get(row.id))));
+      // Pode haver cobrança viva no provedor: é pendência mesmo com a parcela já paga. Sem nada lá, só enquanto a parcela pede outra.
+      const pending = new Set(unsettled.filter((row) => row.status === 'ativa' || row.status === 'criando' || row.outcomeUncertain).map((row) => row.id));
+      const gone = unsettled.filter((row) => !pending.has(row.id)).map((row) => row.id);
+      for (const id of gone.length > 0 ? await this.repo.currentOf(tx, scope, gone) : []) pending.add(id);
       const items: ChargeListItem[] = [];
       for (const row of result.items) {
-        items.push(await this.withFee(tx, scope, { ...this.view(row), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
-          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId }));
+        const sending = sendingOf(sends.get(row.id), row, reviews.get(row.id));
+        items.push(await this.withFee(tx, scope, { ...this.view(row, sending), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
+          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId, needsAction: pending.has(row.id) }));
       }
       return { items, total: result.total, page: filter.page, pageSize: filter.pageSize };
     });
   }
 
   async get(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
-    const { charge } = await this.loadAuthorized(context, scope, chargeId, 'view');
-    return this.tx(scope, (tx) => this.withFee(tx, scope, this.view(charge)));
+    return (await this.loadAuthorized(context, scope, chargeId, 'view', async (tx, charge) =>
+      this.withFee(tx, scope, this.view(charge, sendingOf((await this.repo.sends.latest(tx, scope, [charge.id])).get(charge.id), charge,
+        charge.status === 'falhou' ? (await this.repo.paidReviews(tx, scope, [charge.id])).get(charge.id) : undefined))))).done;
   }
 
   /**
@@ -305,16 +418,17 @@ export class ChargesService<Tx = unknown> {
     return result;
   }
 
-  private async loadAuthorized(context: ChargeContext, scope: FinanceScope, chargeId: string, action: ChargeAction): Promise<{ charge: ChargeRecord; installment: ChargeInstallmentContext }> {
-    const found = await this.tx(scope, async (tx) => {
+  /** `then`: o que ainda cabe na mesma transação, já com o acesso conferido (uma ida a menos ao banco). */
+  private loadAuthorized(context: ChargeContext, scope: FinanceScope, chargeId: string, action: ChargeAction): Promise<{ charge: ChargeRecord; installment: ChargeInstallmentContext }>;
+  private loadAuthorized<T>(context: ChargeContext, scope: FinanceScope, chargeId: string, action: ChargeAction, then: (tx: Tx, charge: ChargeRecord) => Promise<T>): Promise<{ charge: ChargeRecord; installment: ChargeInstallmentContext; done: T }>;
+  private loadAuthorized<T>(context: ChargeContext, scope: FinanceScope, chargeId: string, action: ChargeAction, then?: (tx: Tx, charge: ChargeRecord) => Promise<T>): Promise<{ charge: ChargeRecord; installment: ChargeInstallmentContext; done?: T }> {
+    return this.tx(scope, async (tx) => {
       const charge = await this.repo.findById(tx, scope, chargeId);
-      if (!charge) return null;
-      const installment = await this.repo.installmentContext(tx, scope, charge.installmentId);
-      return installment ? { charge, installment } : null;
+      const installment = charge && await this.repo.installmentContext(tx, scope, charge.installmentId);
+      if (!installment) throw new ChargeError('CHARGE_NOT_FOUND');
+      context.authorize(installment, action);
+      return { charge, installment, ...(then ? { done: await then(tx, charge) } : {}) };
     });
-    if (!found) throw new ChargeError('CHARGE_NOT_FOUND');
-    context.authorize(found.installment, action);
-    return found;
   }
 
   /* ---------------------------------------------------------------------------------- criar */
@@ -328,8 +442,7 @@ export class ChargesService<Tx = unknown> {
       replacesChargeId: null, dueDateOverride: null, auditAction: 'charge.create' });
   }
 
-  private async createAttempt(context: ChargeContext, scope: FinanceScope, input: { installmentId: string; kind: ChargeKind; maxInstallments: number | null;
-    idempotencyKey: string; replacesChargeId: string | null; dueDateOverride: string | null; auditAction: 'charge.create' | 'charge.reissue' }): Promise<{ charge: ChargeView; replayed: boolean }> {
+  private async createAttempt(context: ChargeContext, scope: FinanceScope, input: AttemptInput): Promise<{ charge: ChargeView; replayed: boolean }> {
     const replay = await this.replay(context, scope, input);
     if (replay) return replay;
 
@@ -341,30 +454,13 @@ export class ChargesService<Tx = unknown> {
     await this.clearInstallment(context, scope, installment.installmentId);
 
     this.draft(installment, input.kind, input.dueDateOverride); // recusa o que falta no cadastro antes de falar com o provedor
-    const chargeId = deterministicUuid('dz23:fin-charge:v1', [scope.tenantId, scope.companyId, context.actorId, input.idempotencyKey]);
+    const chargeId = this.attemptId(context, scope, input.idempotencyKey);
     const resolved = await this.options.router.resolve(scope, input.kind, { chargePublicUrl: this.publicUrlOf(chargeId) });
     try {
-      const outcome = await this.tx(scope, async (tx) => {
-        // FIX-F6-RISCO: o valor cobrado sai da parcela TRAVADA. Uma baixa entre a primeira leitura e esta gravação fazia o
-        // cliente ser cobrado de novo pelo que já tinha pago.
-        const current = await this.repo.installmentContext(tx, scope, installment.installmentId, { lock: true });
-        if (!current) throw new ChargeError('FINANCE_INSTALLMENT_NOT_FOUND');
-        assertChargeable(current);
-        const draft = this.draft(current, input.kind, input.dueDateOverride);
-        const row: NewCharge = {
-          id: chargeId, installmentId: installment.installmentId, kind: input.kind, provider: resolved.key, simulated: resolved.simulated,
-          amountCents: draft.amountCents, dueDate: draft.dueDate, expiresAt: draft.expiresAt, description: draft.description, terms: draft.terms,
-          maxInstallments: input.maxInstallments, payer: draft.payer, publicTokenHash: chargeTokenHash(this.tokenOf(chargeId)),
-          replacesChargeId: input.replacesChargeId, idempotencyKey: input.idempotencyKey, createdBy: context.actorId,
-        };
-        const inserted = await this.repo.insert(tx, scope, row);
-        if (inserted === 'inserted') {
-          await context.audit({ action: input.auditAction, resource: 'charges', recordId: chargeId,
-            summary: `Cobrança ${input.kind} gerada para a parcela ${installment.number}/${installment.installmentsCount}`,
-            after: { installmentId: installment.installmentId, kind: input.kind, provider: resolved.key, amountCents: draft.amountCents, dueDate: draft.dueDate,
-              ...(input.replacesChargeId ? { replacesChargeId: input.replacesChargeId } : {}) } }, tx);
-        }
-        return inserted;
+      const askedAt = Date.now();
+      const { outcome, begun } = await this.tx(scope, async (tx) => {
+        const inserted = await this.insertAttempt(tx, context, scope, input, chargeId, resolved);
+        return { outcome: inserted, begun: inserted === 'inserted' ? await this.queueCreate(tx, context, scope, chargeId, askedAt, { fresh: true }) : null };
       });
       if (outcome === 'duplicate') {
         const again = await this.replay(context, scope, input);
@@ -373,11 +469,178 @@ export class ChargesService<Tx = unknown> {
       }
       if (outcome === 'live_conflict') throw new ChargeError('CHARGE_CREATION_IN_PROGRESS');
       if (outcome === 'uncertain_conflict') throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
-      const created = await this.tx(scope, (tx) => this.repo.findById(tx, scope, chargeId));
-      return { charge: this.view(await this.dispatch(context, scope, created!, resolved)), replayed: false };
+      return { charge: this.view(begun!.turn ? await this.deliver(context, scope, begun!.charge, begun!.turn, resolved) : begun!.charge), replayed: false };
     } finally {
       await resolved.release().catch(() => undefined);
     }
+  }
+
+  private attemptId(context: ChargeContext, scope: FinanceScope, idempotencyKey: string): string {
+    return deterministicUuid('dz23:fin-charge:v1', [scope.tenantId, scope.companyId, context.actorId, idempotencyKey]);
+  }
+
+  /** Grava a tentativa e a trilha dela, na transação de quem chama. */
+  private async insertAttempt(tx: Tx, context: ChargeContext, scope: FinanceScope, input: AttemptInput, chargeId: string, provider: Pick<ResolvedPaymentProvider, 'key' | 'simulated'>): Promise<InsertOutcome> {
+    // FIX-F6-RISCO: o valor cobrado sai da parcela TRAVADA. Uma baixa entre a primeira leitura e esta gravação fazia o
+    // cliente ser cobrado de novo pelo que já tinha pago.
+    const current = await this.repo.installmentContext(tx, scope, input.installmentId, { lock: true });
+    if (!current) throw new ChargeError('FINANCE_INSTALLMENT_NOT_FOUND');
+    assertChargeable(current);
+    const draft = this.draft(current, input.kind, input.dueDateOverride);
+    const row: NewCharge = {
+      id: chargeId, installmentId: current.installmentId, kind: input.kind, provider: provider.key, simulated: provider.simulated,
+      amountCents: draft.amountCents, dueDate: draft.dueDate, expiresAt: draft.expiresAt, description: draft.description, terms: draft.terms,
+      maxInstallments: input.maxInstallments, payer: draft.payer, publicTokenHash: chargeTokenHash(this.tokenOf(chargeId)),
+      replacesChargeId: input.replacesChargeId, idempotencyKey: input.idempotencyKey, createdBy: context.actorId,
+    };
+    const inserted = await this.repo.insert(tx, scope, row);
+    if (inserted === 'inserted') {
+      await context.audit({ action: input.auditAction, resource: 'charges', recordId: chargeId,
+        summary: `Cobrança ${input.kind} gerada para a parcela ${current.number}/${current.installmentsCount}`,
+        after: { installmentId: current.installmentId, kind: input.kind, provider: provider.key, amountCents: draft.amountCents, dueDate: draft.dueDate,
+          ...(input.replacesChargeId ? { replacesChargeId: input.replacesChargeId } : {}) } }, tx);
+    }
+    return inserted;
+  }
+
+  /* ---------------------------------------------------------------------------------- a fila de envio */
+
+  /** Põe o pedido na fila e, na tela, já pega a vez na mesma transação. A ação de uma IA só grava: quem manda é a rotina. */
+  private async queue(tx: Tx, context: ChargeContext, scope: FinanceScope, send: { kind: OutsideSendKind; recordId: string; sendKey: string; request?: CancelRequest }, askedAt: number): Promise<Turn | null> {
+    const id = randomUUID();
+    const entry = await this.repo.sends.enqueue(tx, scope, { id, kind: send.kind, recordId: send.recordId, sendKey: send.sendKey, requestedBy: context.actorId,
+      ...(send.request ? { request: this.seal.encrypt(JSON.stringify(send.request), this.sealOf(scope, send.kind, id)) } : {}) });
+    if (entry.kind !== send.kind || entry.sendKey !== send.sendKey) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: send.recordId });
+    if (currentRecordGuard()) return null;
+    const turn = await this.repo.sends.claim(tx, scope, entry.id, [entry.kind]);
+    return turn && { ...turn, askedAt };
+  }
+
+  private sealOf(scope: FinanceScope, kind: OutsideSendKind, id: string) {
+    return { tenantId: scope.tenantId, companyId: scope.companyId, providerId: `envio:${kind}`, connectionId: id };
+  }
+
+  /** `fresh`: a parcela acabou de ser lida, travada, nesta transação. `withdraw`: é para não sair, mesmo que a parcela ainda aceite. */
+  private async queueCreate(tx: Tx, context: ChargeContext, scope: FinanceScope, chargeId: string, askedAt: number, how: { fresh?: true; withdraw?: true } = {}): Promise<{ charge: ChargeRecord; turn: CreateTurn | null }> {
+    const turn = await this.queue(tx, context, scope, { kind: 'cobranca_gerar', recordId: chargeId, sendKey: chargeId }, askedAt);
+    return turn ? this.beginCreate(tx, context, scope, turn, how) : { charge: (await this.repo.findById(tx, scope, chargeId))!, turn: null };
+  }
+
+  /**
+   * Com a vez, a cobrança e a parcela lidas de novo. Já não está 'criando': alguém terminou, e o envio só fecha. A parcela foi paga, cancelada ou mudou de
+   * valor: não sai nada. Se um envio anterior pode ter chegado, quem tem a vez pergunta ao provedor antes de dizer isso (`stopped`).
+   */
+  private async beginCreate(tx: Tx, context: ChargeContext, scope: FinanceScope, turn: Turn, how: { fresh?: true; withdraw?: true } = {}): Promise<{ charge: ChargeRecord; turn: CreateTurn | null }> {
+    const charge = await this.repo.findById(tx, scope, turn.recordId);
+    if (!charge) throw new ChargeError('CHARGE_NOT_FOUND');
+    if (charge.status === 'criando') {
+      const mayHaveLeft = turn.attempts > 1 || charge.attemptedAt !== null;
+      const marked = await this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt: this.now().toISOString(), updatedBy: context.actorId }, { attemptedAt: charge.attemptedAt });
+      if (marked) {
+        // Primeiro a cobrança, depois a parcela: a mesma ordem de quem recebe o aviso de pagamento.
+        const stopped = how.fresh ? null : (await this.stopFor(tx, scope, charge)) ?? (how.withdraw ? 'INSTALLMENT_CHANGED' : null);
+        if (!stopped || mayHaveLeft) return { charge: marked, turn: { ...turn, mayHaveLeft, leftAt: charge.attemptedAt, stopped } };
+        return { charge: await this.recordFailure(tx, context, scope, marked, turn, { code: stopped, message: STOPPED[stopped], uncertain: false }), turn: null };
+      }
+    }
+    await this.repo.sends.finish(tx, scope, turn, outcomeOf(charge));
+    return { charge, turn: null };
+  }
+
+  /** A parcela, travada: ainda aceita esta cobrança, com este valor e este vencimento? `null` = aceita. */
+  private async stopFor(tx: Tx, scope: FinanceScope, charge: ChargeRecord): Promise<StopCode | null> {
+    const installment = await this.repo.installmentContext(tx, scope, charge.installmentId, { lock: true });
+    if (!installment || !isChargeable(installment)) return 'INSTALLMENT_NOT_CHARGEABLE';
+    // Os juros correm sozinhos: vale o retrato do dia do pedido, ou o de hoje.
+    const same = [new Date(charge.createdAt), this.now()].some((at) => {
+      try {
+        const draft = this.draft(installment, charge.kind, charge.replacesChargeId === null ? null : charge.dueDate, at);
+        return draft.amountCents === charge.amountCents && draft.dueDate === charge.dueDate;
+      } catch (error) {
+        if (error instanceof ChargeError) return false; // o cadastro do pagador já não serve
+        throw error;
+      }
+    });
+    return same ? null : 'INSTALLMENT_CHANGED';
+  }
+
+  /** A cobrança que não foi gerada, com o fim do envio e a trilha. Com a vez perdida, nada muda. */
+  private async recordFailure(tx: Tx, context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, turn: Turn, fail: Failure): Promise<ChargeRecord> {
+    const mine = await this.repo.sends.finish(tx, scope, turn, { state: fail.uncertain ? 'incerto' : 'nao_saiu', code: fail.code });
+    const updated = !mine ? null : await this.repo.update(tx, scope, charge.id, 'criando', { status: 'falhou', failureCode: fail.code, failureMessage: fail.message,
+      outcomeUncertain: fail.uncertain, updatedBy: context.actorId, ...(fail.providerChargeId ? { providerChargeId: fail.providerChargeId } : {}) });
+    if (updated) {
+      await context.audit({ action: 'charge.fail', resource: 'charges', recordId: charge.id, summary: 'A cobrança não foi gerada pelo provedor',
+        after: { failureCode: fail.code, outcomeUncertain: fail.uncertain } }, tx);
+    }
+    return updated ?? (await this.repo.findById(tx, scope, charge.id)) ?? charge;
+  }
+
+  /** Pergunta ao provedor pela nossa referência. `null`: ele diz que não existe. `undefined`: não deu para saber. */
+  private async lookUp(resolved: ResolvedPaymentProvider, charge: ChargeRecord): Promise<ProviderCharge | null | undefined> {
+    return resolved.provider.findCharge?.(charge.id).catch(() => undefined);
+  }
+
+  /**
+   * F7-FILA-EXTERNA: a rotina manda o que ficou na fila (as ações das IAs, o que caiu no meio e o cancelamento sem resposta). Falha de um não para os
+   * outros: ele volta para a fila, ou vira pendência de quem pediu.
+   */
+  async sendDue(scope: FinanceScope, worker: { audit: ChargeContext['audit']; checkpoint: () => Promise<void>; limit: number }): Promise<{ processed: number; failed: number; errors: string[] }> {
+    const report = { processed: 0, failed: 0, errors: [] as string[] };
+    for (let count = 0; count < worker.limit; count += 1) {
+      await worker.checkpoint();
+      const askedAt = Date.now();
+      // Quem mandou foi a rotina; quem pediu continua na trilha e na cobrança. O acesso foi conferido no pedido.
+      const contextOf = (turn: OutsideTurn): ChargeContext => ({ actorId: turn.requestedBy, authorize: () => undefined,
+        audit: (event, tx) => worker.audit({ ...event, after: { ...event.after, requestedBy: turn.requestedBy } }, tx) });
+      const taken: Turn[] = [];
+      try {
+        const next = await this.tx(scope, async (tx) => {
+          const claimed = await this.repo.sends.claim(tx, scope, null, CHARGE_SEND_KINDS);
+          if (!claimed) return null;
+          const turn: Turn = { ...claimed, askedAt };
+          taken.push(turn);
+          return turn.kind === 'cobranca_gerar' ? { begun: await this.beginCreate(tx, contextOf(turn), scope, turn) } : { begun: null };
+        }).catch(async (error: unknown) => {
+          // Falhou ao começar, e a vez se desfez junto: sem adiar, este pedido voltaria sempre em primeiro e pararia os outros.
+          if (taken[0]) await this.putOff(scope, taken[0], reportedCode(error));
+          throw error;
+        });
+        if (!next) break;
+        const claimed = taken[0]!;
+        const context = contextOf(claimed);
+        if (next.begun) {
+          const sent = next.begun.turn ? await this.deliver(context, scope, next.begun.charge, next.begun.turn) : next.begun.charge;
+          if (sent.status === 'falhou') throw new ChargeError('CHARGE_PROVIDER_ERROR', { providerCode: sent.failureCode });
+        } else if (claimed.kind === 'cobranca_consultar') await this.deliverLook(context, scope, claimed);
+        else await this.deliverCancel(context, scope, claimed);
+        report.processed += 1;
+      } catch (error) {
+        // Nem a vez deu para pegar: é o banco, e a rodada para.
+        if (taken.length === 0) throw error;
+        report.failed += 1;
+        report.errors.push(reportedCode(error));
+      }
+    }
+    return report;
+  }
+
+  private async putOff(scope: FinanceScope, { id, kind, askedAt }: Turn, code: string): Promise<void> {
+    await this.tx(scope, async (tx) => {
+      const turn = await this.repo.sends.claim(tx, scope, id, [kind]);
+      if (turn) await this.repo.sends.finish(tx, scope, turn, this.again({ ...turn, askedAt }, code));
+    });
+  }
+
+  /** O processo ficou parado entre pegar a vez e mandar: não manda. A vez vence e a rotina repete. */
+  private late(turn: Turn): boolean {
+    return Date.now() - turn.askedAt > SEND_WITHIN_MS;
+  }
+
+  /** Sem resposta: tenta de novo mais tarde, e depois da última vira pendência. */
+  private again(turn: Turn, code: string): OutsideOutcome {
+    const retryInSeconds = RETRY_SECONDS[turn.attempts - 1];
+    return retryInSeconds === undefined ? { state: 'incerto', code } : { state: 'de_novo', code, retryInSeconds };
   }
 
   private async replay(context: ChargeContext, scope: FinanceScope, input: { installmentId: string; kind: ChargeKind; maxInstallments: number | null;
@@ -406,7 +669,8 @@ export class ChargesService<Tx = unknown> {
     const live = await this.tx(scope, (tx) => this.repo.liveForInstallment(tx, scope, installmentId));
     if (live) {
       if (live.status === 'ativa') throw new ChargeError('CHARGE_ALREADY_ACTIVE', { chargeId: live.id });
-      if (!this.isStale(live)) throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: live.id });
+      // A ação de uma IA grava uma vez só: retomar a parada é da rotina, ou de quem está na tela.
+      if (!this.isStale(live) || currentRecordGuard()) throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: live.id });
       const resumed = await this.dispatch(context, scope, live);
       if (resumed.status === 'ativa') throw new ChargeError('CHARGE_ALREADY_ACTIVE', { chargeId: resumed.id });
       if (resumed.status === 'criando') throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: resumed.id });
@@ -441,62 +705,96 @@ export class ChargesService<Tx = unknown> {
     return this.options.router.resolveByKey(scope, charge.provider, { chargePublicUrl: this.publicUrlOf(charge.id) });
   }
 
-  /**
-   * Chama o provedor para uma tentativa 'criando' e grava o resultado (o id do provedor primeiro). A
-   * reserva é compare-and-set do `attempted_at` LIDO em `charge`: duas requisições com a mesma leitura →
-   * só uma grava e chama o provedor; a outra devolve o estado atual sem chamar.
-   */
-  private async dispatch(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, given?: ResolvedPaymentProvider): Promise<ChargeRecord> {
+  /** Retoma uma tentativa 'criando' parada, pela mesma fila (a de antes dela ganha a linha agora). Quem não pega a vez devolve o estado atual sem chamar. */
+  private async dispatch(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord): Promise<ChargeRecord> {
     // F3-FIX3 (E6): o Pix Automático é agendado só pela rotina do mandato (`scheduleMandateCharge`, mesmo txid). O
     // `createCharge` genérico recusa esse tipo (definitivo): retomar aqui viraria 'falhou' e liberaria um boleto/Pix
     // manual com o agendamento possivelmente vivo no PSP — cobrança em dobro. Fica 'criando' (quem chamou devolve 409).
     if (charge.kind === 'pix_automatico') return charge;
-    const attemptedAt = this.now().toISOString();
-    const marked = await this.tx(scope, (tx) => this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt, updatedBy: context.actorId },
-      { attemptedAt: charge.attemptedAt }));
-    if (!marked) return (await this.tx(scope, (tx) => this.repo.findById(tx, scope, charge.id))) ?? charge;
+    const askedAt = Date.now();
+    const begun = await this.tx(scope, async (tx) => {
+      const current = await this.repo.findById(tx, scope, charge.id);
+      return current?.status === 'criando' ? this.queueCreate(tx, context, scope, charge.id, askedAt) : { charge: current ?? charge, turn: null };
+    });
+    return begun.turn ? this.deliver(context, scope, begun.charge, begun.turn) : begun.charge;
+  }
+
+  /** Com a vez: chama o provedor e grava o resultado (o id do provedor primeiro) junto com o fim do envio. */
+  private async deliver(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, turn: CreateTurn, given?: ResolvedPaymentProvider): Promise<ChargeRecord> {
+    if (this.late(turn)) return charge;
     let resolved = given;
     let providerCharge: ProviderCharge | null = null;
-    let failure: { code: string; message: string; uncertain: boolean } | null = null;
+    let failure: Failure | null = null;
     try {
       resolved ??= await this.resolveFor(scope, charge);
-      providerCharge = await resolved.provider.createCharge(await this.inputFor(scope, charge));
+      if (turn.stopped) failure = { code: turn.stopped, message: STOPPED[turn.stopped], uncertain: false };
+      else providerCharge = await resolved.provider.createCharge(await this.inputFor(scope, charge));
     } catch (error) {
       failure = providerMessage(error);
-      // Sem provedor ao reconsultar uma tentativa já enviada: a dúvida continua.
-      if (!resolved && failure.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED') failure.uncertain = true;
+      // Sem provedor, este processo não mandou nada; a dúvida, se há, é da tentativa anterior.
+      if (!resolved) failure.uncertain = turn.mayHaveLeft;
+    }
+    try {
+      // R-F7-89: se este pedido pode ter saído antes, a recusa de agora não prova nada. Só o provedor, perguntado pela referência, diz que não existe.
+      if (failure && !failure.uncertain && turn.mayHaveLeft) {
+        const found = resolved && await this.lookUp(resolved, charge);
+        if (found) [providerCharge, failure] = [found, null];
+        else if (found === undefined || tooSoon(turn.leftAt, this.now())) {
+          failure = turn.stopped ? { code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', message: 'O provedor não confirmou se a cobrança foi gerada.', uncertain: true } : { ...failure, uncertain: true };
+        }
+      }
     } finally {
       if (resolved && !given) await resolved.release().catch(() => undefined);
+    }
+
+    // Achada com outro valor: não vale como a que foi pedida. Fica em dúvida, com os dois valores, até alguém conferir.
+    const differs = providerCharge && otherAmount(charge, providerCharge);
+    if (providerCharge && differs) {
+      failure = { code: 'CHARGE_AMOUNT_MISMATCH', message: `Achamos esta cobrança com outro valor: ${differs}. Ao conferir no banco, ela é cancelada lá e você pode gerar outra.`,
+        uncertain: true, providerChargeId: providerCharge.providerChargeId };
+      providerCharge = null;
     }
 
     if (providerCharge) {
       const patch = providerPatch(providerCharge, context.actorId);
       const target: ChargeStatus = providerCharge.status === 'cancelada' ? 'cancelada' : providerCharge.status === 'expirada' ? 'expirada' : 'ativa';
-      const done = await this.tx(scope, (tx) => this.repo.update(tx, scope, charge.id, 'criando', { ...patch, status: target,
-        ...(target === 'cancelada' ? { cancelReason: 'Cancelada no provedor.', cancelledAt: this.now().toISOString(), cancelledBy: SYSTEM_ACTOR } : {}) }));
-      return done ?? (await this.tx(scope, (tx) => this.repo.findById(tx, scope, charge.id))) ?? charge;
+      const askedAt = Date.now();
+      const { current, withdraw } = await this.tx(scope, async (tx) => {
+        const mine = await this.repo.sends.finish(tx, scope, turn, { state: 'enviado' });
+        const done = !mine ? null : await this.repo.update(tx, scope, charge.id, 'criando', { ...patch, status: target,
+          ...(target === 'cancelada' ? { cancelReason: 'Cancelada no provedor.', cancelledAt: this.now().toISOString(), cancelledBy: SYSTEM_ACTOR } : {}) });
+        if (!done) return { current: (await this.repo.findById(tx, scope, charge.id)) ?? charge, withdraw: null };
+        // A baixa, ou o cancelamento da parcela, entrou enquanto o provedor respondia: a que acabou de sair é cancelada, pela mesma fila.
+        const stopped = done.status !== 'ativa' ? null : turn.stopped ?? await this.stopFor(tx, scope, done);
+        const reason = stopped === 'INSTALLMENT_CHANGED' ? 'O valor ou o vencimento da parcela mudou durante o envio. Confira e gere de novo.' : 'A parcela foi paga, cancelada ou renegociada durante o envio.';
+        return { current: done, withdraw: stopped && await this.queueCancel(tx, context, scope, done, { reason }, askedAt) };
+      });
+      // Se o cancelamento falhar, ele já está na fila, ou é pendência de quem pediu.
+      return withdraw ? this.deliverCancel(context, scope, withdraw, undefined, current).then((done) => done.charge, () => current) : current;
     }
-    const fail = failure!;
-    const done = await this.tx(scope, async (tx) => {
-      const updated = await this.repo.update(tx, scope, charge.id, 'criando', { status: 'falhou', failureCode: fail.code, failureMessage: fail.message,
-        outcomeUncertain: fail.uncertain, updatedBy: context.actorId });
-      if (updated) {
-        await context.audit({ action: 'charge.fail', resource: 'charges', recordId: charge.id, summary: 'A cobrança não foi gerada pelo provedor',
-          after: { failureCode: fail.code, outcomeUncertain: fail.uncertain } }, tx);
-      }
-      return updated;
-    });
-    return done ?? (await this.tx(scope, (tx) => this.repo.findById(tx, scope, charge.id))) ?? charge;
+    return this.tx(scope, (tx) => this.recordFailure(tx, context, scope, charge, turn, failure!));
   }
 
   /**
-   * Tentativa que falhou sem certeza: repete o MESMO pedido (o provedor devolve a que já existe, ou cria
-   * agora) e cancela no provedor; grava o id achado. Sem resposta de novo → 503 e nada novo é criado.
+   * Tentativa que falhou sem certeza: procura no provedor pela referência, cancela lá e grava o id achado. Conferir não cria
+   * cobrança: sem resposta, ou "não existe" cedo demais → 503 com a hora de conferir de novo. Só quem não sabe procurar recebe
+   * o MESMO pedido outra vez (a chave de idempotência devolve a que já existe), e só com a parcela ainda pedindo esta cobrança.
+   * Paga lá → o pagamento vai para a conferência; a dúvida só some quando alguém der destino a ele.
    * Antes de chamar o provedor, reserva a tentativa (marca "em envio"): outro processo na mesma hora
    * recebe 409 e não chama; a marca sai com o resultado (ou no `finally`) e vence em 2 min.
    */
   private async settleUncertain(context: ChargeContext, scope: FinanceScope, read: ChargeRecord): Promise<void> {
+    // São vários passos com o provedor, um dependendo do outro: a ação de uma IA não os faz. Quem está na tela, sim.
+    if (currentRecordGuard()) throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: read.id });
     const now = this.now();
+    // O pagamento já está na conferência, ou já teve destino: não há o que perguntar ao provedor.
+    const review = await this.tx(scope, async (tx) => {
+      const state = (await this.repo.paidReviews(tx, scope, [read.id])).get(read.id);
+      if (state === 'resolvido') await this.repo.update(tx, scope, read.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId });
+      return state;
+    });
+    if (review === 'resolvido') return;
+    if (review === 'pendente') throw new ChargeError('CHARGE_PAID_IN_REVIEW', { chargeId: read.id });
     const attempt = await this.tx(scope, (tx) => this.repo.claimUncertain(tx, scope, read.id,
       { at: now.toISOString(), staleBefore: new Date(now.getTime() - STALE_MS).toISOString(), updatedBy: context.actorId }));
     if (!attempt) {
@@ -518,41 +816,51 @@ export class ChargesService<Tx = unknown> {
       resolved = await this.resolveFor(scope, attempt);
     } catch {
       await release();
-      throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });
+      throw unresolved(attempt.id, now);
     }
     try {
-      let found: ProviderCharge;
-      try {
-        found = await resolved.provider.createCharge(await this.inputFor(scope, attempt));
-      } catch (error) {
-        const outcome = providerMessage(error);
-        if (outcome.uncertain) throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });
-        // Recusa definitiva: a tentativa não existe (ou não vale) no provedor; a dúvida acabou.
+      let found: ProviderCharge | null | undefined;
+      if (resolved.provider.findCharge) {
+        found = await this.lookUp(resolved, attempt);
+        // Sem a hora gravada, vale a última vez em que alguém mexeu nela.
+        const leftAt = attempt.attemptedAt ?? read.updatedAt;
+        if (found === undefined) throw unresolved(attempt.id, now);
+        if (found === null && tooSoon(leftAt, now)) throw unresolved(attempt.id, now, attempt.attemptedAt === null ? undefined : new Date(Date.parse(leftAt) + STALE_MS));
+      } else found = await this.repeat(scope, attempt, resolved, now);
+      if (found === null) {
         await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId,
           failureMessage: `${attempt.failureMessage ?? ''} Reconsultado: o provedor não tem esta cobrança.`.trim().slice(0, 500) }));
         released = true;
         return;
       }
+      const existing = found;
       if (attempt.providerChargeId === null) {
-        // O id do provedor fica gravado ANTES do cancelamento: uma nova tentativa já sabe qual é.
-        await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { providerChargeId: found.providerChargeId, updatedBy: context.actorId }));
+        // O id do provedor fica gravado ANTES do cancelamento: uma nova tentativa já sabe qual é, e o aviso de pagamento acha a cobrança.
+        await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { providerChargeId: existing.providerChargeId, updatedBy: context.actorId }));
       }
-      if (found.status === 'paga') {
-        // Pago durante a dúvida: a E5 dá a baixa; não se gera outra cobrança.
-        throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id, providerStatus: 'paga' });
+      if (existing.status === 'paga') {
+        await this.tx(scope, async (tx) => {
+          await this.repo.update(tx, scope, attempt.id, 'falhou', { updatedBy: context.actorId,
+            failureMessage: `O cliente já pagou esta cobrança${existing.paidCents === undefined ? '' : ` (${brl(existing.paidCents)})`}. Resolva o pagamento em Cobranças > Pagamentos sem título.` });
+          await this.repo.reviewPaid(tx, scope, { chargeId: attempt.id, provider: attempt.provider, providerChargeId: existing.providerChargeId, at: now.toISOString(), actorId: context.actorId });
+          await context.audit({ action: 'charge.paid_in_review', resource: 'charges', recordId: attempt.id, summary: 'Tentativa sem resposta já paga no provedor: pagamento levado à conferência',
+            after: { providerChargeId: existing.providerChargeId, ...(existing.paidCents === undefined ? {} : { paidCents: existing.paidCents }) } }, tx);
+        });
+        throw new ChargeError('CHARGE_PAID_IN_REVIEW', { chargeId: attempt.id });
       }
-      if (found.status === 'ativa') {
+      if (existing.status === 'ativa') {
         try {
-          await resolved.provider.cancelCharge(found.providerChargeId);
+          await resolved.provider.cancelCharge(existing.providerChargeId);
         } catch {
-          throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });
+          throw unresolved(attempt.id, now);
         }
       }
+      const differs = otherAmount(attempt, existing);
       await this.tx(scope, async (tx) => {
         await this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId,
-          failureMessage: `${attempt.failureMessage ?? ''} A tentativa existia no provedor e foi cancelada lá.`.trim().slice(0, 500) });
+          failureMessage: `${attempt.failureMessage ?? ''} A tentativa existia no provedor${differs ? ` com outro valor (${differs})` : ''} e foi cancelada lá.`.trim().slice(0, 500) });
         await context.audit({ action: 'charge.cancel', resource: 'charges', recordId: attempt.id,
-          summary: 'Tentativa sem resposta do provedor cancelada antes de gerar outra cobrança', after: { providerChargeId: found.providerChargeId } }, tx);
+          summary: 'Tentativa sem resposta do provedor cancelada antes de gerar outra cobrança', after: { providerChargeId: existing.providerChargeId } }, tx);
       });
       released = true;
     } finally {
@@ -561,9 +869,28 @@ export class ChargesService<Tx = unknown> {
     }
   }
 
+  /**
+   * Quem não sabe procurar: o mesmo pedido, com a mesma chave, devolve a que já existe. Se a primeira vez não tiver chegado, ele cria: por isso a
+   * parcela é relida, travada, e paga, cancelada ou de outro valor não repete. O link de cartão vencido pode repetir: o provedor não o cria mais.
+   */
+  private async repeat(scope: FinanceScope, attempt: ChargeRecord, resolved: ResolvedPaymentProvider, now: Date): Promise<ProviderCharge | null> {
+    const expiresAt = attempt.kind === 'cartao_link' && attempt.expiresAt !== null ? new Date(attempt.expiresAt) : null;
+    const expired = expiresAt !== null && expiresAt <= now;
+    if (!expired && await this.tx(scope, (tx) => this.stopFor(tx, scope, attempt))) throw unresolved(attempt.id, now, expiresAt ?? undefined);
+    let same: ProviderCharge;
+    try {
+      same = await resolved.provider.createCharge(await this.inputFor(scope, attempt));
+    } catch (error) {
+      // A recusa não prova que a tentativa não existe (R-F7-89). O link já vencido não pode mais ser pago.
+      if (expired && !providerMessage(error).uncertain) return null;
+      throw unresolved(attempt.id, now);
+    }
+    // A repetição devolve a resposta da primeira vez: a situação de agora (paga, vencida) é outra pergunta.
+    return resolved.provider.getCharge(same.providerChargeId).catch(() => { throw unresolved(attempt.id, now); });
+  }
+
   /** Valor, vencimento, validade, condições, pagador e descrição do pedido (o retrato gravado). */
-  private draft(installment: ChargeInstallmentContext, kind: ChargeKind, dueDateOverride: string | null): Draft {
-    const now = this.now();
+  private draft(installment: ChargeInstallmentContext, kind: ChargeKind, dueDateOverride: string | null, now: Date = this.now()): Draft {
     // F3-FUSO: "hoje" (atraso, multa e juros a partir do dia seguinte ao vencimento) no fuso da empresa.
     const today = businessToday(now, installment.timeZone ?? DEFAULT_BUSINESS_TIME_ZONE);
     const openCents = installment.amountCents - installment.paidCents;
@@ -616,35 +943,134 @@ export class ChargesService<Tx = unknown> {
   /* ---------------------------------------------------------------------------------- cancelar */
 
   async cancel(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; reason: string }): Promise<ChargeView> {
-    const { charge } = await this.loadAuthorized(context, scope, input.chargeId, 'delete');
-    return this.view(await this.cancelLoaded(context, scope, charge, input.reason));
+    const askedAt = Date.now();
+    const { charge, done: turn } = await this.loadAuthorized(context, scope, input.chargeId, 'delete', (tx, found) => this.queueCancel(tx, context, scope, found, { reason: input.reason }, askedAt));
+    return this.cancelView(context, await this.cancelQueued(context, scope, charge, turn), 'cancelar');
   }
 
-  private async cancelLoaded(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, reason: string): Promise<ChargeRecord> {
-    if (charge.status === 'paga') throw new ChargeError('CHARGE_ALREADY_PAID');
-    if (charge.status === 'criando') throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: charge.id });
-    if (charge.status !== 'ativa' || charge.providerChargeId === null) throw new ChargeError('CHARGE_NOT_CANCELLABLE');
-    const resolved = await this.resolveFor(scope, charge).catch((error: unknown) => Promise.reject(wrapProviderError(error)));
-    try {
-      await resolved.provider.cancelCharge(charge.providerChargeId);
-    } catch (error) {
-      throw wrapProviderError(error);
-    } finally {
-      await resolved.release().catch(() => undefined);
-    }
-    const done = await this.tx(scope, async (tx) => {
-      const updated = await this.repo.update(tx, scope, charge.id, 'ativa', { status: 'cancelada', cancelReason: reason.slice(0, 500),
-        cancelledAt: this.now().toISOString(), cancelledBy: context.actorId, updatedBy: context.actorId });
-      if (updated) {
-        await context.audit({ action: 'charge.cancel', resource: 'charges', recordId: charge.id, summary: 'Cobrança cancelada',
-          before: { status: 'ativa' }, after: { status: 'cancelada', reason: reason.slice(0, 500) } }, tx);
-      }
-      return updated;
+  private cancelView(context: ChargeContext, { charge, queued }: { charge: ChargeRecord; queued?: true }, action: 'cancelar' | 'reemitir'): ChargeView {
+    return this.view(charge, { action, state: queued ? 'enviando' : 'enviado', code: null, since: charge.updatedAt, responsibleId: context.actorId });
+  }
+
+  /** `queued`: ficou na fila (ação de uma IA). `created`: a nova cobrança, quando era para reemitir. */
+  private async cancelLoaded(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, request: CancelRequest, given?: ResolvedPaymentProvider): Promise<{ charge: ChargeRecord; created?: ChargeRecord; queued?: true }> {
+    const askedAt = Date.now();
+    const { current, turn } = await this.tx(scope, async (tx) => {
+      const found = (await this.repo.findById(tx, scope, charge.id)) ?? charge;
+      return { current: found, turn: await this.queueCancel(tx, context, scope, found, request, askedAt) };
     });
-    if (done) return done;
-    const current = await this.tx(scope, (tx) => this.repo.findById(tx, scope, charge.id));
-    if (current?.status === 'paga') throw new ChargeError('CHARGE_ALREADY_PAID');
-    return current ?? charge;
+    return this.cancelQueued(context, scope, current, turn, given);
+  }
+
+  /** `found`: a cobrança lida nesta transação. */
+  private async queueCancel(tx: Tx, context: ChargeContext, scope: FinanceScope, found: ChargeRecord, request: CancelRequest, askedAt: number): Promise<Turn | null> {
+    if (found.status === 'paga') throw new ChargeError('CHARGE_ALREADY_PAID');
+    if (found.status === 'criando') throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: found.id });
+    if (found.status !== 'ativa' || found.providerChargeId === null) throw new ChargeError('CHARGE_NOT_CANCELLABLE');
+    const { reissue } = request;
+    const sendKey = reissue ? createHash('sha256').update(JSON.stringify([context.actorId, reissue.idempotencyKey])).digest('hex') : 'cancelar';
+    return this.queue(tx, context, scope, { kind: reissue ? 'cobranca_reemitir' : 'cobranca_cancelar', recordId: found.id, sendKey,
+      request: { ...request, reason: request.reason.slice(0, 500) } }, askedAt);
+  }
+
+  private async cancelQueued(context: ChargeContext, scope: FinanceScope, current: ChargeRecord, turn: Turn | null, given?: ResolvedPaymentProvider): Promise<{ charge: ChargeRecord; created?: ChargeRecord; queued?: true }> {
+    if (turn) return this.deliverCancel(context, scope, turn, given, current);
+    if (currentRecordGuard()) return { charge: current, queued: true };
+    throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: current.id });
+  }
+
+  /**
+   * Com a vez: cancela no provedor e, se era para reemitir, põe a nova na fila, tudo numa transação. Da segunda vez em diante pergunta antes: quem caiu
+   * pode ter cancelado.
+   */
+  private async deliverCancel(context: ChargeContext, scope: FinanceScope, turn: Turn, given?: ResolvedPaymentProvider, known?: ChargeRecord): Promise<{ charge: ChargeRecord; created?: ChargeRecord }> {
+    // `known`: lida na mesma transação que pegou a vez.
+    const charge = known ?? await this.tx(scope, (tx) => this.repo.findById(tx, scope, turn.recordId));
+    if (!charge) throw new ChargeError('CHARGE_NOT_FOUND');
+    if (this.late(turn)) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: charge.id });
+    const fail = async (outcome: OutsideOutcome, error: unknown): Promise<never> => {
+      await this.tx(scope, (tx) => this.repo.sends.finish(tx, scope, turn, outcome));
+      throw error;
+    };
+    let request: CancelRequest;
+    try {
+      request = JSON.parse(this.seal.decrypt(turn.request!, this.sealOf(scope, turn.kind, turn.id))) as CancelRequest;
+    } catch (error) {
+      // O segredo do servidor mudou com o pedido na fila: ninguém mais o lê.
+      return fail({ state: turn.attempts === 1 ? 'nao_saiu' : 'incerto', code: 'OUTSIDE_SEND_UNREADABLE' }, error);
+    }
+    let left = turn.attempts > 1;
+    if (charge.status === 'ativa' && charge.providerChargeId !== null) {
+      const providerChargeId = charge.providerChargeId;
+      let found: ProviderCharge['status'] | undefined;
+      try {
+        const resolved = await this.resolveFor(scope, charge);
+        const ask = async () => (await resolved.provider.getCharge(providerChargeId)).status;
+        try {
+          if (left) found = await ask();
+          if (found === undefined || found === 'ativa') {
+            await resolved.provider.cancelCharge(providerChargeId).catch(async (error: unknown) => {
+              // Recusa na primeira vez: pode já estar cancelada, ou paga. Quem sabe é o provedor.
+              if (!providerMessage(error).uncertain && found === undefined) found = await ask().catch(() => undefined);
+              if (found === undefined || found === 'ativa') throw error;
+            });
+            left = true;
+          }
+        } finally {
+          await resolved.release().catch(() => undefined);
+        }
+      } catch (error) {
+        const { code, uncertain } = providerMessage(error);
+        // Recusa clara só vale como "não saiu" se o provedor acabou de dizer que ela segue viva, ou se nenhum pedido de antes ficou sem resposta.
+        const clear = !uncertain && (found === 'ativa' || (!left && !await this.tx(scope, (tx) => this.repo.sends.doubted(tx, scope, charge.id, turn.id))));
+        return fail(clear ? { state: 'nao_saiu', code } : uncertain ? this.again(turn, code) : { state: 'incerto', code }, wrapProviderError(error));
+      }
+      if (found === 'paga') return fail({ state: 'nao_saiu', code: 'CHARGE_ALREADY_PAID' }, new ChargeError('CHARGE_ALREADY_PAID'));
+    }
+    return this.recordCancel(context, scope, turn, charge, request, left, given);
+  }
+
+  /** `left`: o cancelamento chegou ao provedor. */
+  private async recordCancel(context: ChargeContext, scope: FinanceScope, turn: Turn, charge: ChargeRecord, { reason, reissue }: CancelRequest, left: boolean, given?: ResolvedPaymentProvider): Promise<{ charge: ChargeRecord; created?: ChargeRecord }> {
+    const attempt: AttemptInput | null = reissue ? { installmentId: charge.installmentId, kind: charge.kind, maxInstallments: null, idempotencyKey: reissue.idempotencyKey,
+      replacesChargeId: charge.id, dueDateOverride: reissue.dueDate, auditAction: 'charge.reissue' } : null;
+    const newId = attempt && this.attemptId(context, scope, attempt.idempotencyKey);
+    let resolved = given;
+    let refused: unknown;
+    if (attempt && !resolved) resolved = await this.options.router.resolve(scope, attempt.kind, { chargePublicUrl: this.publicUrlOf(newId!) }).catch((error: unknown) => { refused = wrapProviderError(error); return undefined; });
+    try {
+      const askedAt = Date.now();
+      const done = await this.tx(scope, async (tx) => {
+        const updated = await this.repo.update(tx, scope, charge.id, 'ativa', { status: 'cancelada', cancelReason: reason, cancelledAt: this.now().toISOString(), cancelledBy: context.actorId, updatedBy: context.actorId });
+        if (updated) {
+          await context.audit({ action: 'charge.cancel', resource: 'charges', recordId: charge.id, summary: 'Cobrança cancelada',
+            before: { status: 'ativa' }, after: { status: 'cancelada', reason } }, tx);
+        }
+        const current = updated ?? (await this.repo.findById(tx, scope, charge.id)) ?? charge;
+        if (current.status === 'paga') refused = new ChargeError('CHARGE_ALREADY_PAID');
+        let begun: { charge: ChargeRecord; turn: CreateTurn | null } | undefined;
+        if (attempt && resolved && refused === undefined) {
+          try {
+            const inserted = await this.insertAttempt(tx, context, scope, attempt, newId!, resolved);
+            if (inserted === 'inserted') begun = await this.queueCreate(tx, context, scope, newId!, askedAt, { fresh: true });
+            else if (inserted !== 'duplicate') refused = new ChargeError(inserted === 'live_conflict' ? 'CHARGE_CREATION_IN_PROGRESS' : 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
+          } catch (error) {
+            // A antiga já não vale no provedor, e isso fica gravado; a nova é que não pode mais (a parcela foi paga, por exemplo).
+            if (!(error instanceof ChargeError)) throw error;
+            refused = error;
+          }
+        }
+        const code = refused instanceof ChargeError ? String(refused.details.providerCode ?? refused.code) : 'OUTSIDE_SEND_FAILED';
+        // A vez venceu no meio: desfaz, e quem a tomou grava. A nova não saiu, mas o cancelamento saiu: "enviado" com o motivo, e o limite não volta.
+        if (!await this.repo.sends.finish(tx, scope, turn, refused === undefined ? { state: 'enviado' } : { state: left ? 'enviado' : 'nao_saiu', code })) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: charge.id });
+        return { current, begun };
+      });
+      if (refused !== undefined) throw refused;
+      const { current, begun } = done;
+      return { charge: current, ...(begun ? { created: begun.turn ? await this.deliver(context, scope, begun.charge, begun.turn, resolved) : begun.charge } : {}) };
+    } finally {
+      if (resolved && !given) await resolved.release().catch(() => undefined);
+    }
   }
 
   /**
@@ -657,8 +1083,15 @@ export class ChargesService<Tx = unknown> {
    * uma tentativa aberta por parcela (ativa OU incerta: índice da FIX2).
    */
   async cancelForInstallment(context: ChargeContext, scope: FinanceScope, input: { installmentId: string; reason: string }): Promise<ChargeView | null> {
-    const live = await this.tx(scope, (tx) => this.repo.liveForInstallment(tx, scope, input.installmentId));
-    if (live && live.status === 'ativa') return this.view(await this.cancelLoaded(context, scope, live, input.reason));
+    const askedAt = Date.now();
+    const { active, begun } = await this.tx(scope, async (tx) => {
+      const live = await this.repo.liveForInstallment(tx, scope, input.installmentId);
+      if (live?.status === 'ativa') return { active: { live, turn: await this.queueCancel(tx, context, scope, live, { reason: input.reason }, askedAt) }, begun: null };
+      // Ainda na fila de envio: não sai mais. Se alguém está mandando agora, quem manda vê que a parcela mudou e cancela a que saiu.
+      return { active: null, begun: live?.status === 'criando' && live.kind !== 'pix_automatico' ? await this.queueCreate(tx, context, scope, live.id, askedAt, { withdraw: true }) : null };
+    });
+    if (active) return this.cancelView(context, await this.cancelQueued(context, scope, active.live, active.turn), 'cancelar');
+    if (begun) return this.view(begun.turn ? await this.deliver(context, scope, begun.charge, begun.turn) : begun.charge);
     const uncertain = await this.tx(scope, (tx) => this.repo.uncertainForInstallment(tx, scope, input.installmentId));
     let last: ChargeRecord | null = null;
     for (const attempt of uncertain) {
@@ -680,26 +1113,76 @@ export class ChargesService<Tx = unknown> {
       throw new ChargeError('CHARGE_NOT_REISSUABLE');
     }
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(input.dueDate) || input.dueDate < businessToday(this.now(), installment.timeZone ?? DEFAULT_BUSINESS_TIME_ZONE)) throw new ChargeError('CHARGE_REISSUE_DATE_INVALID');
-    if (charge.status === 'ativa') await this.cancelLoaded(context, scope, charge, `Reemitida com vencimento em ${input.dueDate}.`);
-    return this.createAttempt(context, scope, attempt);
+    if (charge.status !== 'ativa') return this.createAttempt(context, scope, attempt);
+    // O que impediria a nova é conferido antes de cancelar a antiga.
+    assertChargeable(installment);
+    this.draft(installment, charge.kind, input.dueDate);
+    const resolved = await this.options.router.resolve(scope, charge.kind, { chargePublicUrl: this.publicUrlOf(this.attemptId(context, scope, input.idempotencyKey)) });
+    try {
+      const done = await this.cancelLoaded(context, scope, charge, { reason: `Reemitida com vencimento em ${input.dueDate}.`, reissue: { dueDate: input.dueDate, idempotencyKey: input.idempotencyKey } }, resolved);
+      if (done.created) return { charge: this.view(done.created), replayed: false };
+      if (done.queued) return { charge: this.cancelView(context, done, 'reemitir'), replayed: false };
+      const again = await this.replay(context, scope, attempt);
+      if (again) return again;
+      throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: charge.id });
+    } finally {
+      await resolved.release().catch(() => undefined);
+    }
   }
 
   /* ---------------------------------------------------------------------------------- atualizar */
 
   /**
    * Consulta o provedor. Expirada/cancelada lá → grava; 'paga' NÃO é gravada aqui (a baixa e a
-   * cobrança paga vão juntas na E5): a resposta traz `providerStatus` para quem chamou decidir.
+   * cobrança paga vão juntas na E5): a resposta traz `providerStatus` para quem chamou decidir. A tela pergunta na hora
+   * (perguntar de novo não muda nada no provedor); a ação de uma IA põe a pergunta na fila.
    */
   async refresh(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
-    const { charge } = await this.loadAuthorized(context, scope, chargeId, 'view');
+    const { charge, installment } = await this.loadAuthorized(context, scope, chargeId, 'view');
     if (charge.status === 'criando') {
       return this.view(this.isStale(charge) ? await this.dispatch(context, scope, charge) : charge);
     }
+    if (charge.status === 'falhou' && charge.outcomeUncertain && !currentRecordGuard()) {
+      // "Conferir no banco": se a tentativa existe lá, é cancelada. Por isso pede a permissão de gerar.
+      context.authorize(installment, 'create');
+      const paid = await this.settleUncertain(context, scope, charge).then(() => false, (error: unknown) => {
+        if (error instanceof ChargeError && error.code === 'CHARGE_PAID_IN_REVIEW') return true;
+        throw error;
+      });
+      return { ...await this.get(context, scope, chargeId), ...(paid ? { providerStatus: 'paga' as const } : {}) };
+    }
+    if (charge.status === 'falhou') return this.get(context, scope, chargeId);
     if (charge.providerChargeId === null || charge.status !== 'ativa') return this.view(charge);
+    if (currentRecordGuard()) {
+      await this.tx(scope, (tx) => this.queue(tx, context, scope, { kind: 'cobranca_consultar', recordId: charge.id, sendKey: 'consultar' }, Date.now()));
+      return this.view(charge);
+    }
+    return this.look(context, scope, charge);
+  }
+
+  /** Com a vez: pergunta e grava o que mudou. */
+  private async deliverLook(context: ChargeContext, scope: FinanceScope, turn: Turn): Promise<ChargeRecord | null> {
+    const charge = await this.tx(scope, (tx) => this.repo.findById(tx, scope, turn.recordId));
+    let outcome: OutsideOutcome = { state: 'enviado' };
+    let failure: unknown;
+    if (charge?.status === 'ativa' && charge.providerChargeId !== null) {
+      await this.look(context, scope, charge).catch((error: unknown) => {
+        failure = error;
+        const code = error instanceof ChargeError ? String(error.details.providerCode ?? error.code) : 'OUTSIDE_SEND_FAILED';
+        outcome = DEFINITIVE_CODES.has(code) ? { state: 'nao_saiu', code } : this.again(turn, code);
+      });
+    }
+    await this.tx(scope, (tx) => this.repo.sends.finish(tx, scope, turn, outcome));
+    if (failure !== undefined) throw failure;
+    return charge;
+  }
+
+  private async look(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord): Promise<ChargeView> {
+    const chargeId = charge.providerChargeId!;
     const resolved = await this.resolveFor(scope, charge).catch((error: unknown) => Promise.reject(wrapProviderError(error)));
     let found: ProviderCharge;
     try {
-      found = await resolved.provider.getCharge(charge.providerChargeId);
+      found = await resolved.provider.getCharge(chargeId);
     } catch (error) {
       throw wrapProviderError(error);
     } finally {
@@ -749,9 +1232,11 @@ export class ChargesService<Tx = unknown> {
   }
 }
 
+const isChargeable = (installment: ChargeInstallmentContext): boolean => installment.direction === 'receber' && installment.documentStatus === 'ativo'
+  && (installment.status === 'aberta' || installment.status === 'parcial') && installment.amountCents - installment.paidCents > 0;
+
 function assertChargeable(installment: ChargeInstallmentContext): void {
-  const open = installment.amountCents - installment.paidCents;
-  if (installment.direction !== 'receber' || installment.documentStatus !== 'ativo' || (installment.status !== 'aberta' && installment.status !== 'parcial') || open <= 0) {
+  if (!isChargeable(installment)) {
     throw new ChargeError('INSTALLMENT_NOT_CHARGEABLE', { status: installment.status, direction: installment.direction });
   }
 }

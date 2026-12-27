@@ -9,7 +9,7 @@
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
-import { unwrap, type FiscalEnvironment } from "../api";
+import { unwrap, type FiscalEnvironment, type FiscalEventSending } from "../api";
 import { detailErrorInfo, type DetailErrorInfo } from "../detail/api";
 
 export type ReceivedModel = "nfe" | "cte" | "nfse_nacional";
@@ -51,6 +51,8 @@ export interface ReceivedNote {
   productImportId: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
+  /** O último pedido de manifestação; `null` = nunca houve. */
+  sending?: FiscalEventSending | null;
 }
 
 export interface ReceivedCountersView {

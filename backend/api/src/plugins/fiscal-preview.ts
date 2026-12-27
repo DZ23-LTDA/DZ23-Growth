@@ -61,6 +61,7 @@ const common = {
   draft: fiscalCalculationDraftSchema,
 };
 const previewBody = z.object(common).strict();
+export { previewBody as fiscalPreviewBody };
 const simulationBody = z.object({
   ...common,
   knownAt: z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), 'knownAt: instante ISO 8601.').optional(),

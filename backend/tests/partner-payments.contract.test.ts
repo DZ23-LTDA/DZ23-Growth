@@ -61,6 +61,20 @@ async function errorOf(promise: Promise<unknown> | (() => unknown)): Promise<Pay
   throw new Error('esperava PaymentProviderError');
 }
 
+it('o simulador, como o parceiro, não repete o id de cobrança de outra execução', async () => {
+  const ids = new Set<string>();
+  for (let run = 0; run < 3; run += 1) {
+    const other = await startPartnerSimulator();
+    try {
+      const provider = createPartnerPaymentProvider({ PAYMENT_BOLETO_PROVIDER: 'simulador', PARTNER_SIMULATOR_URL: other.url }, undefined, 'boleto')!;
+      ids.add((await provider.createCharge(charge())).providerChargeId);
+    } finally {
+      await other.close();
+    }
+  }
+  expect(ids.size).toBe(3);
+});
+
 describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
   let simulator: PartnerSimulator;
 
@@ -232,6 +246,15 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
       await adapter().cancelCharge(created.providerChargeId);
       expect(simulator.requests.slice(before).map((request) => `${request.method} ${request.path}`)).toEqual([`DELETE /v3/payments/${created.providerChargeId}`]);
       expect((await adapter().getCharge(created.providerChargeId)).status).toBe('cancelada');
+    });
+
+    it('procura pela nossa referência, sem criar: acha, diz que não existe, e a recusa nunca vira "não existe"', async () => {
+      const created = await adapter().createCharge(charge({ chargeId: uuid(116) }));
+      const before = simulator.requests.length;
+      expect(await adapter().findCharge(uuid(116))).toMatchObject({ providerChargeId: created.providerChargeId, status: 'ativa', amountCents: 40_027 });
+      expect(await adapter().findCharge(uuid(117))).toBeNull();
+      expect(simulator.requests.slice(before).every((request) => request.method === 'GET')).toBe(true);
+      expect((await errorOf(adapter({ apiKey: 'outra-chave' }).findCharge(uuid(116)))).code).toBe('PAYMENT_PROVIDER_AUTH');
     });
   });
 

@@ -117,6 +117,7 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
   afterAll(async () => {
     await simulator?.close().catch(() => undefined);
     const ids = Object.values(tenants);
+    await admin.query('DELETE FROM outside_sends WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     const tables = ['fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items', 'fin_document_attachments', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations'];
     await admin.query('BEGIN');
@@ -307,6 +308,7 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
   it('FIX2: duas conexões ao mesmo tempo sobre a mesma tentativa INCERTA → 1 reconsulta só no parceiro; a outra não chama o provedor', async () => {
     const [target] = await freshInstallments();
     const uncertainId = await attemptFor(target!, `fix2-incerta-${randomUUID()}`);
+    await database.withTenantScope(scopes.a, (tx) => repository.update(tx, scopes.a, uncertainId, 'criando', { attemptedAt: new Date().toISOString(), updatedBy: 'user-financeiro' }));
     await database.withTenantScope(scopes.a, (tx) => repository.update(tx, scopes.a, uncertainId, 'criando', { status: 'falhou', failureCode: 'PAYMENT_PROVIDER_TIMEOUT',
       failureMessage: 'O parceiro não respondeu no prazo.', outcomeUncertain: true, updatedBy: 'user-financeiro' }));
     const service2 = later('uncertainForInstallment');
@@ -314,8 +316,9 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
       service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-i1-${randomUUID()}` }),
       service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-i2-${randomUUID()}` }),
     ]);
-    expect(creations(uncertainId)).toBe(1);
-    expect(results.map(codeOrOk)).toContain('CHARGE_CREATION_IN_PROGRESS');
+    // Reconsultar é procurar pela referência: nada é criado para tirar a dúvida.
+    expect(creations(uncertainId)).toBe(0);
+    expect(results.map(codeOrOk).sort()).toEqual(['CHARGE_CREATION_IN_PROGRESS', 'ok']);
     const row = (await admin.query('SELECT status, outcome_uncertain, sending_at FROM fin_charges WHERE id = $1', [uncertainId])).rows[0];
     expect(row).toEqual({ status: 'falhou', outcome_uncertain: false, sending_at: null });
   });

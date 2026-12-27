@@ -165,7 +165,7 @@ describe("LandingPage", () => {
       screen.getByRole("heading", { name: /atenda, venda e cobre sem esforço/i }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/uma plataforma para CRM, WhatsApp, PDV e financeiro/i),
+      screen.getByText(/uma plataforma para CRM, vendas, PDV e financeiro/i),
     ).toBeInTheDocument();
 
     const sofiaMedia = document.querySelectorAll(
@@ -245,7 +245,7 @@ describe("LandingPage", () => {
 
     expect(screen.getByRole("dialog", { name: "Atendimento comercial da Sofia" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Serve para meu negócio?" }));
-    expect(screen.getByText(/ERP para empresas de serviços e comércio. Todos os módulos já vêm ativos/i)).toBeInTheDocument();
+    expect(screen.getByText(/ERP para empresas de serviços e comércio. Você liga os módulos de que precisa/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /continuar no WhatsApp/i })).toHaveAttribute("href", expect.stringContaining("wa.me/5561981003000"));
   });
 

@@ -101,6 +101,7 @@ export interface NumberVoidListQuery {
 export interface NumberVoidRepository<Tx = unknown> {
   establishmentExists(tx: Tx, scope: FiscalScope, establishmentId: string): Promise<boolean>;
   list(tx: Tx, scope: FiscalScope, query: NumberVoidListQuery): Promise<{ rows: NumberVoidRow[]; total: number }>;
+  findById(tx: Tx, scope: FiscalScope, id: string): Promise<NumberVoidRow | null>;
   findByKey(tx: Tx, scope: FiscalScope, keyHash: string): Promise<NumberVoidRow | null>;
   /** FIX-DS-B: `pendente` pedidas antes de `createdBefore` (as mais antigas primeiro), para a rotina de reconsulta. */
   listPending(tx: Tx, scope: FiscalScope, query: { createdBefore: string; limit: number }): Promise<NumberVoidRow[]>;
@@ -171,6 +172,11 @@ export class InMemoryNumberVoidRepository implements NumberVoidRepository<unknow
         && (!query.series || row.series === query.series))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
     return { rows: rows.slice(query.offset, query.offset + query.limit).map(clone), total: rows.length };
+  }
+
+  async findById(_tx: unknown, scope: FiscalScope, id: string): Promise<NumberVoidRow | null> {
+    const row = this.visible(scope).find((item) => item.id === id);
+    return row ? clone(row) : null;
   }
 
   async findByKey(_tx: unknown, scope: FiscalScope, keyHash: string): Promise<NumberVoidRow | null> {
@@ -345,6 +351,10 @@ export class PostgresNumberVoidRepository implements NumberVoidRepository<Databa
     const total = await (tx as unknown as Executor).execute(sql`SELECT pg_catalog.count(*)::int AS total FROM public.fiscal_number_voids AS v
       WHERE ${scopeWhere(scope)} ${establishment} ${model} ${series}`);
     return { rows, total: Number((total.rows[0] as { total: number }).total) };
+  }
+
+  async findById(tx: DatabaseTransaction, scope: FiscalScope, id: string): Promise<NumberVoidRow | null> {
+    return (await this.rows(tx, sql`${SELECT} WHERE ${scopeWhere(scope)} AND v.id = ${id}::uuid`))[0] ?? null;
   }
 
   async findByKey(tx: DatabaseTransaction, scope: FiscalScope, keyHash: string): Promise<NumberVoidRow | null> {

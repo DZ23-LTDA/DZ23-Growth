@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 
+import { EventSendingInfo } from "../EventSendingInfo";
 import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
 import { brl, dateBr } from "../format";
 import { useFiscalEstablishments } from "../hooks";
@@ -175,6 +176,7 @@ export function ReceivedList() {
       <p>{MANIFESTATION_STATUS_LABELS[note.manifestationStatus]}</p>
       {note.providerStatus !== "autorizada" ? <p className="text-xs text-muted-foreground">{PROVIDER_STATUS_LABELS[note.providerStatus]}</p> : null}
       <FiscalEnvironmentSeal environment={note.environment} />
+      <EventSendingInfo sending={note.sending} />
     </div>
   );
 

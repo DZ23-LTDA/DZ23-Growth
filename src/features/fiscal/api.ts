@@ -25,6 +25,15 @@ export const FISCAL_STATUSES = [
   "situacao_incerta",
   "em_contingencia",
 ] as const;
+/** O último pedido ao emissor sobre a nota (cancelar, corrigir, inutilizar, manifestar). `nao_saiu` e `incerto` são pendência de quem pediu. */
+export interface FiscalEventSending {
+  action: "cancelar" | "corrigir" | "inutilizar" | "manifestar";
+  state: "enviando" | "enviado" | "nao_saiu" | "incerto";
+  code: string | null;
+  since: string;
+  responsibleId: string;
+}
+
 export type FiscalStatus = (typeof FISCAL_STATUSES)[number];
 
 export type FiscalEnvironment = "simulacao" | "homologacao" | "producao";

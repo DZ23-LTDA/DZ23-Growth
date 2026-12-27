@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { toast } from "sonner";
 import { Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,11 +36,15 @@ export function Stat({ title, value }: { title: string; value: number | string }
   );
 }
 
-export function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
+/** O campo recebe o `id` do rótulo (e o da ajuda, quando há) para o leitor de tela anunciar os dois. */
+export function Labeled({ label, hint, children }: { label: string; hint?: React.ReactNode; children: (field: { id: string; "aria-describedby"?: string }) => React.ReactNode }) {
+  const id = useId();
+  const hintId = `${id}-ajuda`;
   return (
     <div className="space-y-1.5">
-      <Label>{label}</Label>
-      {children}
+      <Label htmlFor={id}>{label}</Label>
+      {children({ id, "aria-describedby": hint ? hintId : undefined })}
+      {hint ? <div id={hintId} className="text-xs text-muted-foreground">{hint}</div> : null}
     </div>
   );
 }

@@ -14,6 +14,8 @@
  *      sem fonte → não bloqueia) → `previewHash` (senão 409 FISCAL_CANCEL_PREVIEW_STALE).
  *   Provedor e ambiente QUE EMITIRAM (`forDocument`, D5) e capacidade de cancelar o modelo.
  *   T2: `autorizada` → `cancelamento_pendente` com os hashes do pedido e a reconsulta agendada; trilha `fiscal.cancel.request`.
+ *       F7-FILA-EXTERNA: na mesma transação o pedido entra na fila (`event-sends.ts`). Quem tem a vez manda: a tela, ou a rotina `eventos-de-nota` quando
+ *       quem pediu foi uma IA, quando o processo caiu ou quando o emissor não respondeu. Da segunda vez em diante consulta a nota antes.
  *   Fora de transação: `cancel` no provedor (nunca segura conexão durante a rede).
  *   T3: pelo resultado —
  *     - evento registrado + nota cancelada + PROVA DO EVENTO do modelo (`cancellation-proof.ts`) → `cancelada`, com
@@ -33,8 +35,9 @@ import { PREVIEW_HASH_PATTERN, UUID_PATTERN, idempotencyKeyHash, sha256Hex } fro
 import { RECHECK_STUCK_RESERVATION_MS, canTransition, nextRecheckDelayMs } from '../issuance/state-machine.js';
 import { cancellationEventKey, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
-import { cancellationProofFromEvent } from './cancellation-proof.js';
+import { cancellationProofFromEvent, cancellationProofFromOutcome } from './cancellation-proof.js';
 import { CANCELAMENTO_PRAZOS, MDFE_CLOSED_SOURCE, evaluateCancellationDeadline } from './event-deadlines.js';
+import { askLater, assertEventRepeatable, lateFor, refusedAgain } from './event-sends.js';
 
 import type { FiscalIssuanceBackend } from '../issuance/fiscal-document.repository.js';
 import type {
@@ -53,6 +56,8 @@ import type {
 import type { ProviderEventOutcome } from '../providers/index.js';
 import type { CancellationEventProof } from './cancellation-proof.js';
 import type { CancellationRule, DeadlineRules } from './event-deadlines.js';
+import type { FiscalEventQueue, FiscalEventTurn } from './event-sends.js';
+import type { OutsideOutcome } from '../../outside-sends/outside-sends.js';
 import type { FiscalAccountingPort } from '../../accounting-events/fiscal-accounting.recorder.js';
 
 /* ------------------------------------------------------------------------------------------------
@@ -158,6 +163,8 @@ export interface FiscalCancellationServiceDeps<Tx = unknown> {
   /** F4-H3: estorno do AccountingEvent da nota cancelada, na MESMA transação. */
   accounting?: FiscalAccountingPort;
   logger?: FiscalCancellationLogger;
+  /** A fila do que sai (com Postgres, sempre). Sem ela, o pedido é mandado direto, sem rotina que retome. */
+  queue?: FiscalEventQueue<Tx>;
 }
 
 /** Interface do plano (F4-E1). */
@@ -250,6 +257,7 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
     // Provedor e ambiente que emitiram (D5); sem conexão → o erro do roteador (nada gravado).
     const resolved = await this.deps.providers.forDocument(scope, checked.row);
     if (!canCancel(resolved, checked.row.type)) throw new FiscalCancellationError('FISCAL_CANCEL_CAPABILITY_UNAVAILABLE');
+    assertEventRepeatable(resolved.providerId);
 
     // T2: autorizada → cancelamento_pendente com o pedido gravado.
     const pending = await this.deps.backend.transaction(scope, async (tx) => {
@@ -270,16 +278,54 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
         summary: `Pedido de cancelamento da ${FISCAL_MODEL_INFO[current.type].label} enviado ao emissor que a autorizou.`,
         before: { status: current.status }, after: { status: updated.status, providerId: current.providerId, environment: current.environment },
       }, tx);
-      return { row: updated } as const;
+      const queued = await this.deps.queue?.put(tx, scope, { kind: 'nota_cancelar', recordId: updated.id, sendKey: sendKeyOf(updated), requestedBy: ctx.actorId, replaces: true, request: { justification } });
+      if (queued?.busy) throw new FiscalCancellationError('FISCAL_CANCEL_CONCURRENT_UPDATE');
+      return { row: updated, ...(queued ? { queued } : {}) } as const;
     });
     if ('replay' in pending) return toFiscalDocumentView(pending.replay);
+    const turn = pending.queued?.turn ?? null;
+    if (pending.queued && !turn) return toFiscalDocumentView(pending.row);
 
     // FIX-O21 (V1): a chave do evento DESTE pedido (o hash do pedido + o instante gravado em que ele entrou em pendente).
-    const sent = await this.send(resolved, pending.row, justification, cancellationEventKey(requestHash, pending.row.recheck.pendingSince));
-    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, pending.row, sent));
+    const sent = await this.send(resolved, pending.row, justification, cancellationEventKey(requestHash, pending.row.recheck.pendingSince), turn);
+    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, pending.row, sent, turn));
     if (outcome.row.status === 'cancelada') await this.archiveAfter(ctx, outcome.row.id);
     if (outcome.error) throw outcome.error;
     return toFiscalDocumentView(outcome.row);
+  }
+
+  /** A rotina `eventos-de-nota`: o que ficou na fila. Lança quando a autoridade recusou ou o pedido não saiu (já gravado). */
+  async sendQueued(ctx: FiscalActorContext, turn: FiscalEventTurn): Promise<void> {
+    const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const row = await this.deps.backend.transaction(scope, async (tx) => {
+      const found = await this.repository.findById(tx, scope, turn.recordId);
+      if (found?.status === 'cancelamento_pendente' && sendKeyOf(found) === turn.sendKey) return found;
+      // A reconsulta da nota resolveu antes.
+      await this.deps.queue!.finish(tx, scope, turn, settledBy(found));
+      return null;
+    });
+    if (!row) return;
+    const { justification } = this.deps.queue!.read<{ justification: string }>(scope, turn);
+    const resolved = await this.deps.providers.forDocument(scope, row);
+    const known = turn.attempts > 1 ? await this.ask(resolved, row) : null;
+    const sent = known ?? await this.send(resolved, row, justification, cancellationEventKey(row.cancelRequestHash!, row.recheck.pendingSince), turn);
+    if (turn.attempts > 1 && sent.event) sent.event = refusedAgain(sent.event, resolved.providerId, true);
+    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, row, sent, turn));
+    if (outcome.row.status === 'cancelada') await this.archiveAfter(ctx, outcome.row.id);
+    if (outcome.error) throw outcome.error;
+  }
+
+  /** A nota no emissor, antes de repetir. `null`: ela segue autorizada, e o mesmo pedido pode ir de novo. Nunca lança. */
+  private async ask(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow): Promise<CancelSendResult | null> {
+    try {
+      const outcome = await resolved.client.consult(resolved.context, { type: row.type, reference: row.reference });
+      if (outcome.status === 'autorizada') return null;
+      const proof = cancellationProofFromOutcome(row.type, outcome);
+      return { notReached: false, event: { documentStatus: outcome.status, raw: outcome.raw, ...(proof
+        ? { status: 'registrado', ...(proof.protocol === null ? {} : { protocol: proof.protocol }), ...(proof.registeredAt === null ? {} : { registeredAt: proof.registeredAt }) } : { status: 'situacao_incerta' }) } };
+    } catch (error) {
+      return { error: Object.assign(new Error('A consulta da nota no emissor falhou.'), { code: isProviderError(error) ? error.code : 'FISCAL_PROVIDER_UNEXPECTED_ERROR' }), notReached: false };
+    }
   }
 
   /* ---------------------------------------------- auxiliares ---------------------------------------------- */
@@ -342,7 +388,9 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
    * Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. FIX-O21 (V1): com a chave do evento deste
    * pedido (a reconsulta só aceita a recusa que trouxer essa chave).
    */
-  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, justification: string, eventKey: string | undefined): Promise<CancelSendResult> {
+  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, justification: string, eventKey: string | undefined, turn: FiscalEventTurn | null = null): Promise<CancelSendResult> {
+    const late = lateFor(turn);
+    if (late) return late;
     try {
       return {
         event: await resolved.client.cancel(resolved.context, { type: row.type, reference: row.reference, justification, ...(eventKey === undefined ? {} : { eventKey }) }),
@@ -354,17 +402,22 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
     }
   }
 
-  private async applyResult(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, sent: CancelSendResult): Promise<{ row: FiscalDocumentRow; error?: Error }> {
+  private async applyResult(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, sent: CancelSendResult, turn: FiscalEventTurn | null = null): Promise<{ row: FiscalDocumentRow; error?: Error }> {
     const at = this.now();
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const current = await this.repository.findById(tx, scope, row.id);
     if (!current) throw new FiscalCancellationError('FISCAL_DOCUMENT_NOT_FOUND');
-    // A reconsulta do worker gravou antes (por exemplo, já `cancelada` com a prova): vale a dela.
-    if (current.rowVersion !== row.rowVersion) return { row: current };
+    // A reconsulta do worker resolveu antes (por exemplo, já `cancelada` com a prova): vale a dela. Se ela só perguntou, o pedido ainda é este.
+    if (current.status !== 'cancelamento_pendente' || sendKeyOf(current) !== sendKeyOf(row)) {
+      if (turn) await this.deps.queue!.finish(tx, scope, turn, settledBy(current));
+      return { row: current };
+    }
 
     const event = sent.event;
     const proof: CancellationEventProof | null = event ? cancellationProofFromEvent(row.type, event) : null;
     const providerStatus = event ? `evento_${event.status}`.slice(0, 100) : row.providerStatus;
+    // Quem repete não sabe se o primeiro chegou: "não saiu" só vale para o primeiro.
+    const asked = turn !== null && turn.attempts > 1;
     let next: { status: CanonicalFiscalStatus; result: FiscalDocumentEventResult; message: string | null; errorCode: string | null; error?: Error };
     let patch: Partial<FiscalDocumentOutcomePatch>;
 
@@ -382,7 +435,7 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
       // FIX-DS-B (B-04): recusado, o pedido é apagado (como no "não saiu"): repetir a mesma chave pede de novo ao emissor,
       // em vez de devolver a nota autorizada como se fosse o resultado do pedido.
       patch = { cancelRequest: null, pendingSince: null, nextCheckAt: null, alertAt: null };
-    } else if (sent.error && sent.notReached) {
+    } else if (sent.error && sent.notReached && !asked) {
       next = {
         status: 'autorizada', result: 'falha', message: sent.error.message.slice(0, MAX_MESSAGE), errorCode: sent.error.code,
         error: new FiscalCancellationError('FISCAL_CANCEL_NOT_SENT', undefined, { providerCode: sent.error.code }),
@@ -395,7 +448,15 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
         status: 'cancelamento_pendente', result: uncertain ? 'situacao_incerta' : 'processando', errorCode: sent.error?.code ?? null,
         message: 'O emissor ainda não devolveu o protocolo do evento de cancelamento. O DZ23 consulta de novo sozinho.',
       };
-      patch = { pendingSince: current.recheck.pendingSince ?? at.toISOString(), nextCheckAt: new Date(at.getTime() + nextRecheckDelayMs(0)).toISOString(), checkCount: 0, alertAt: null };
+      // Repetir sem resposta não zera a contagem da reconsulta: o aviso de nota parada continua chegando na hora.
+      patch = asked ? {} : { pendingSince: current.recheck.pendingSince ?? at.toISOString(), nextCheckAt: new Date(at.getTime() + nextRecheckDelayMs(0)).toISOString(), checkCount: 0, alertAt: null };
+    }
+
+    if (turn) {
+      const outcome: OutsideOutcome = next.status === 'cancelada' ? { state: 'enviado' }
+        : next.status === 'autorizada' ? { state: 'nao_saiu', code: next.result === 'rejeitado' ? 'FISCAL_CANCEL_REJECTED' : sent.error?.code ?? 'FISCAL_CANCEL_NOT_SENT' } : askLater(turn, sent.error?.code);
+      // A vez venceu no meio: quem a tomou grava.
+      if (!await this.deps.queue!.finish(tx, scope, turn, outcome)) return { row: current };
     }
 
     const updated = next.status === current.status
@@ -468,6 +529,10 @@ type CancelSendResult = {
   error?: Error & { code: string };
   notReached: boolean;
 };
+
+/** O pedido de cancelamento que está na nota: o hash dele e o instante em que ela entrou em pendente. */
+const sendKeyOf = (row: FiscalDocumentRow): string => `${row.cancelRequestHash ?? ''}:${Date.parse(row.recheck.pendingSince ?? '') || 0}`;
+const settledBy = (row: FiscalDocumentRow | null): OutsideOutcome => (row?.status === 'cancelada' ? { state: 'enviado' } : { state: 'nao_saiu', code: 'FISCAL_CANCEL_REJECTED' });
 
 function assertJustification(value: unknown): string {
   if (typeof value !== 'string') throw new FiscalCancellationError('FISCAL_CANCEL_JUSTIFICATION_INVALID');

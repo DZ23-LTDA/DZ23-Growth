@@ -11,12 +11,16 @@ import type { ChargeCancellation } from "./api";
 export function notifyChargeOutcomes(charges: readonly ChargeCancellation[], done: string): void {
   const cancelled = charges.filter((charge) => charge.status === "cancelada").length;
   const closed = charges.filter((charge) => charge.status === "encerrada");
-  const alive = charges.filter((charge) => charge.status === "falhou");
+  const sending = charges.filter((charge) => charge.code === "CHARGE_BEING_SENT");
+  const alive = charges.filter((charge) => charge.status === "falhou" && charge.code !== "CHARGE_BEING_SENT");
   toast.success(cancelled > 0 ? `${done} ${cancelled === 1 ? "A cobrança da parcela foi cancelada." : `${cancelled} cobranças foram canceladas.`}` : done);
   if (closed.length > 0) {
     toast.info(closed.length === 1
       ? "Havia uma tentativa de cobrança sem resposta do banco; ela foi encerrada. Como não havia cobrança viva, não havia o que cancelar."
       : `${closed.length} tentativas de cobrança sem resposta do banco foram encerradas. Como não havia cobrança viva, não havia o que cancelar.`);
+  }
+  if (sending.length > 0) {
+    toast.warning("A parcela foi alterada enquanto a cobrança dela era enviada ao banco. O sistema cancela a cobrança assim que o banco responder. Confira em Cobranças.", { duration: 12_000 });
   }
   if (alive.length > 0) {
     toast.warning(

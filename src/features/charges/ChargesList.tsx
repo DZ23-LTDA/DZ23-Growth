@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 import type { ChargeListItem } from "./api";
-import { brl, dayBr, KIND_LABEL, statusNote } from "./format";
+import { brl, dayBr, KIND_LABEL, needsAttention, sendingNote, sendingToShow, statusNote } from "./format";
+import { ResponsibleLine, SendingBadge } from "./SendingInfo";
 import { StatusBadge } from "./StatusBadge";
 
 export interface ChargesListProps {
@@ -19,6 +20,19 @@ export interface ChargesListProps {
 /** Só as situações que pedem uma frase: o resto o selo já diz. */
 function listNote(charge: ChargeListItem): string | null {
   return charge.status === "encerrada" || charge.status === "falhou" || charge.status === "cancelada" ? statusNote(charge) : null;
+}
+
+/** Selo e frase do envio ao banco, só quando está a caminho ou ficou pendente. */
+function SendingLines({ charge }: { charge: ChargeListItem }) {
+  const sending = sendingToShow(charge);
+  if (!sending) return null;
+  return (
+    <>
+      <span className="mt-1 block"><SendingBadge state={sending.state} /></span>
+      <span className="mt-1 block text-xs text-muted-foreground">{sendingNote(charge)}</span>
+      {needsAttention(charge) ? <ResponsibleLine id={sending.responsibleId} /> : null}
+    </>
+  );
 }
 
 /** Tarifa e líquido de uma cobrança paga, quando o servidor informa (`null` = não paga ou sem tarifa informada). */
@@ -59,6 +73,7 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
               <span className="block"><StatusBadge status={charge.status} /></span>
               {feeNote(charge) ? <span className="block text-xs text-muted-foreground">{feeNote(charge)}</span> : null}
               {listNote(charge) ? <span className="block text-xs text-muted-foreground">{listNote(charge)}</span> : null}
+              <SendingLines charge={charge} />
             </button>
           </li>
         ))}
@@ -94,6 +109,7 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
             <TableCell className="max-w-64">
               <StatusBadge status={charge.status} />
               {listNote(charge) ? <span className="mt-1 block text-xs text-muted-foreground">{listNote(charge)}</span> : null}
+              <SendingLines charge={charge} />
             </TableCell>
             <TableCell>
               <Button type="button" variant="ghost" size="icon" aria-label={`Ver cobrança de ${charge.payer.name}`} onClick={() => onOpen(charge)}>

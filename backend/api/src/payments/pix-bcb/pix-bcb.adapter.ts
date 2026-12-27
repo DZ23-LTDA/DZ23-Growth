@@ -457,6 +457,13 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     throw rejected('Cobrança não encontrada no PSP do Pix.', undefined, 404);
   }
 
+  async findCharge(chargeId: string): Promise<ProviderCharge | null> {
+    return this.getCharge(this.txidOf(chargeId)).catch((error: unknown) => {
+      if (error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_REJECTED' && error.statusCode === 404) return null;
+      throw error;
+    });
+  }
+
   async cancelCharge(providerChargeId: string): Promise<void> {
     const txid = this.checkTxid(providerChargeId);
     const attempts = [
@@ -712,8 +719,9 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     const status = record.status;
     const calendario = asRecord(record.calendario);
     const valor = asRecord(record.valor);
-    if (valorToCents(valor.original) === null) throw invalidResponseError();
-    const charge: ProviderCharge = { providerChargeId: txid, txid, status: 'ativa' };
+    const amountCents = valorToCents(valor.original);
+    if (amountCents === null) throw invalidResponseError();
+    const charge: ProviderCharge = { providerChargeId: txid, txid, status: 'ativa', amountCents };
     const copiaECola = optionalString(record, 'pixCopiaECola');
     if (copiaECola) charge.pixCopiaECola = copiaECola;
 
@@ -747,8 +755,9 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     if (record.txid !== txid || typeof record.idRec !== 'string') throw invalidResponseError();
     const calendario = asRecord(record.calendario);
     if (typeof calendario.dataDeVencimento !== 'string' || !isIsoDate(calendario.dataDeVencimento)) throw invalidResponseError();
-    if (valorToCents(asRecord(record.valor).original) === null) throw invalidResponseError();
-    const charge: ProviderCharge = { providerChargeId: txid, txid, status: 'ativa', expiresAt: endOfDaySaoPaulo(calendario.dataDeVencimento) };
+    const amountCents = valorToCents(asRecord(record.valor).original);
+    if (amountCents === null) throw invalidResponseError();
+    const charge: ProviderCharge = { providerChargeId: txid, txid, status: 'ativa', amountCents, expiresAt: endOfDaySaoPaulo(calendario.dataDeVencimento) };
     switch (record.status) {
       case 'CRIADA':
       case 'ATIVA':

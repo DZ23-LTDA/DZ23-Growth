@@ -198,7 +198,7 @@ describeWithDatabase('F7-B2: da conversa ao negócio no Postgres real', () => {
     await admin.query('ROLLBACK').catch(() => undefined);
     // Do filho para o pai, com os gatilhos de usuário desligados só nesta transação, pelo dono das tabelas.
     const tables = ['inbox_conversation_links', 'inbox_audit_events', 'inbox_messages', 'inbox_conversations', 'inbox_contact_identities', 'inbox_contacts', 'inbox_business_hours', 'inbox_holidays', 'inbox_queues',
-      'fiscal_document_origins', 'fiscal_document_events', 'fiscal_audit_events', 'fiscal_documents', 'fiscal_tax_calculations', 'sales_receivable_links', 'fin_charges', 'fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents',
+      'fiscal_document_origins', 'fiscal_document_events', 'fiscal_audit_events', 'fiscal_documents', 'fiscal_tax_calculations', 'sales_receivable_links', 'outside_sends', 'fin_charges', 'fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents',
       'crm_stage_history', 'crm_opportunities', 'crm_stages', 'crm_pipelines', 'sales_document_installments', 'sales_document_items', 'sales_document_events', 'sales_documents', 'document_sequences', 'catalog_items',
       'party_addresses', 'parties', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories', 'audit_trail', 'company_establishments', 'companies'];
     try {

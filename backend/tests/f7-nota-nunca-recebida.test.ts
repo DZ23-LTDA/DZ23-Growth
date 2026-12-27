@@ -197,6 +197,28 @@ describe('F7-K4I: a nota que não saiu é emitida de novo', () => {
     expect(env.emitter.replaced, document.reference).toEqual([null, null]);
   });
 
+  // MOC 7.0, §5.1.6: a denegada consumiu o número. O emissor não a substitui (`TENTATIVA_ANTERIOR_NAO_FINAL`); a nota seguinte é outro documento.
+  it('uso denegado: a venda não fica presa; a próxima é outra nota, e não diz substituir a denegada', async () => {
+    const env = setup();
+    env.emitter.answer = () => outcome('denegada', { rejection: { code: '302', message: 'Uso Denegado (SINTETICO)' } });
+    const { document: denied } = await env.issue();
+    expect(denied.status).toBe('denegada');
+    env.emitter.answer = authorize;
+    const { document } = await env.issue();
+    expect(document).toMatchObject({ attempt: 2, status: 'autorizada', replacesReference: denied.reference });
+    expect(document.reference).not.toBe(denied.reference);
+    expect(env.emitter.replaced).toEqual([null, null]);
+    expect(env.documents().map(({ status }) => status)).toEqual(['denegada', 'autorizada']);
+  });
+
+  it('uso denegado que só se soube ao perguntar: a próxima também é outra nota', async () => {
+    const env = setup();
+    const first = await env.lost();
+    env.book.set(first.reference, { body: 'o primeiro envio', said: outcome('denegada', { rejection: { code: '302', message: 'Uso Denegado (SINTETICO)' } }) });
+    expect((await env.issue()).document).toMatchObject({ attempt: 2, status: 'autorizada' });
+    expect(env.emitter.replaced).toEqual([null]);
+  });
+
   it('a conta do emissor mudou depois da recusa: a tentativa nova não diz substituir o que a conta nova nunca viu', async () => {
     const env = setup();
     env.emitter.answer = () => rejectedOutcome();

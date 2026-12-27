@@ -53,10 +53,10 @@ describe("Retorno do banco (F3-I2, consome D3)", () => {
     expect(screen.getByRole("link", { name: "Voltar para as contas" })).toBeInTheDocument();
   });
 
-  it("provedor sem credencial no retorno: 'Pronto, aguardando credencial'", async () => {
+  it("provedor sem credencial no retorno: 'Ainda não conectado'", async () => {
     routeApi(mocked, { post: () => { throw apiError(503, "BANKING_NOT_CONFIGURED", "texto"); } });
     renderReturn("/dashboard/bancos/retorno?state=abcdefgh12345&code=xyz");
-    expect(await screen.findByText("Pronto, aguardando credencial")).toBeInTheDocument();
+    expect(await screen.findByText("Ainda não conectado")).toBeInTheDocument();
   });
 
   it("não repete a chamada quando a tela remonta (retorno é de uso único)", async () => {

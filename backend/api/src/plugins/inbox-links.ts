@@ -96,6 +96,8 @@ const opportunityBody = createOpportunityBodySchema.omit({ idempotencyKey: true,
 const chargeBody = z.object({ installmentId: uuid, kind: z.enum(['boleto_pix', 'pix', 'cartao_link', 'pix_automatico']), maxInstallments: z.number().int().optional() }).strict();
 const previewBody = z.object({ saleId: uuid, type: z.enum(['nfe', 'nfce', 'nfse', 'nfse_nacional']), establishmentId: uuid.optional() }).strict();
 const invoiceBody = previewBody.extend({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.') }).strict();
+/** Os corpos que as rotas conferem, para as fichas (`function-catalog/entries/fiscal-issue.ts`). */
+export { invoiceBody as conversationInvoiceBody, previewBody as conversationInvoicePreviewBody };
 const responseTimeBody = z.object({ minutes: z.number().int().min(1).max(10_080).nullable() }).strict();
 
 const docs = (summary: string, description: string, body?: z.ZodType) => ({ tags: ['Atendimento'], security: [{ bearerAuth: [] }], summary, description, ...(body ? documentBody(body) : {}) });

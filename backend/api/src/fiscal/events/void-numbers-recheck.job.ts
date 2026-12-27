@@ -12,6 +12,7 @@
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
+import { postgresFiscalEventQueue } from './event-sends.js';
 import { postgresNumberVoidBackend } from './void-numbers.repository.js';
 import { FiscalNumberVoidService } from './void-numbers.service.js';
 
@@ -19,6 +20,7 @@ import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { FiscalProviderResolver } from '../issuance/fiscal-document.types.js';
+import type { FiscalEventQueue } from './event-sends.js';
 import type { NumberVoidArchivePort, NumberVoidBackend, NumberVoidSystemAudit } from './void-numbers.index.js';
 
 export const NUMBER_VOID_RECHECK_JOB = 'inutilizacao-pendente';
@@ -69,6 +71,7 @@ export async function defaultNumberVoidRecheckRuntime(ctx: FinanceJobContext): P
   const service = new FiscalNumberVoidService({
     backend: postgresNumberVoidBackend(ctx.database) as NumberVoidBackend<unknown>,
     providers,
+    queue: postgresFiscalEventQueue(config.get('JWT_SECRET')) as FiscalEventQueue<unknown>,
     clock: { now: () => new Date(ctx.now.getTime()) },
     logger: { error: (payload, message) => ctx.logger.error(payload, message) },
     ...(archive ? { archive } : {}),

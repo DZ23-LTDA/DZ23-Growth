@@ -36,7 +36,7 @@ export const PAGINAS_PUBLICAS = [
     rota: '/',
     arquivo: 'index.html',
     titulo: 'DZ23 — CRM, atendimento e automação com IA',
-    descricao: 'DZ23 — CRM, atendimento, WhatsApp, PDV, financeiro, automações e IA Sofia em uma plataforma empresarial completa.',
+    descricao: 'DZ23 — CRM, atendimento, PDV, financeiro e automações em uma plataforma empresarial. WhatsApp oficial e assistente Sofia em breve.',
   },
   {
     rota: '/precos',

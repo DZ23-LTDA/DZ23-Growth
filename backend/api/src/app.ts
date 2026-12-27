@@ -245,6 +245,7 @@ import { transportEmitterChoice } from './fiscal/transport/carrier-settings.js';
 import { createDceFiscalDocumentComposer, environmentFromResolver } from './fiscal/dce/index.js';
 import { registerFiscalTransportRoutes, type FiscalTransportPluginDependencies } from './plugins/fiscal-transport.js';
 import { createDceWiring, registerFiscalDceRoutes, type FiscalDcePluginDependencies } from './plugins/fiscal-dce.js';
+import { postgresFiscalEventQueue, type FiscalEventQueue } from './fiscal/events/event-sends.js';
 import { registerFiscalCancellationRoutes, type FiscalCancellationPluginDependencies } from './plugins/fiscal-cancellation.js';
 import { registerFiscalReceivedRoutes, type FiscalReceivedPluginDependencies } from './plugins/fiscal-received.js';
 import { createTransportTaxPort } from './fiscal/tax-engine/transport/index.js';
@@ -800,6 +801,8 @@ export async function buildApp(
   // Junção O4 (M1 + M4 + E1): as MESMAS peças nas rotas de origem, na emissão da D4 e no cancelamento — documentos,
   // provedores, prestações e declarações compartilhados, para a prévia, a emissão e o cancelamento enxergarem o mesmo estado.
   const fiscalDocumentsBackend = fiscalDocuments.backend ?? (postgresFiscalIssuanceBackend(app.database) as FiscalIssuanceBackend<unknown>);
+  // F7-FILA-EXTERNA: cancelar, corrigir, inutilizar e manifestar saem pela fila. Só fica de fora o que um teste monta sem banco.
+  const eventQueue = { queue: postgresFiscalEventQueue(config.get('JWT_SECRET')) as FiscalEventQueue<unknown> };
   const issuingProviders = fiscalDocuments.providers ?? withCertificateRemovalGuard(app.fiscalProviders.router, fiscalCertificateStore);
   const transportBackend = fiscalTransport.backend ?? (postgresTransportServiceBackend(app.database) as unknown as TransportServiceBackend<unknown>);
   // F4-M2: ICMS da prestação e IBS/CBS do CT-e — a prévia da prestação e a emissão usam o MESMO cálculo (mesmo previewHash).
@@ -881,6 +884,7 @@ export async function buildApp(
     composer: fiscalRouting.composer,
     archive: fiscalArchive,
     ...(fiscalCancellation.effects ? { cancellation: fiscalCancellation.effects } : {}),
+    ...(fiscalDocuments.backend ? {} : eventQueue),
     ...fiscalDocuments,
     backend: fiscalDocumentsBackend,
   });
@@ -921,10 +925,11 @@ export async function buildApp(
   await registerFiscalGasRoutes(app, { preview: utilityPreview(composeNfgas), ...fiscalGas });
   // F4-E1: cancelamento só com o protocolo do evento, sobre os MESMOS documentos e provedores da emissão.
   await registerFiscalCancellationRoutes(app, {
-    backend: fiscalDocumentsBackend, providers: issuingProviders, archive: fiscalArchive, accounting: fiscalAccounting, ...fiscalCancellation,
+    backend: fiscalDocumentsBackend, providers: issuingProviders, archive: fiscalArchive, accounting: fiscalAccounting,
+    ...(fiscalDocuments.backend || fiscalCancellation.backend ? {} : eventQueue), ...fiscalCancellation,
   });
   // F4-E2: carta de correção (NF-e, CT-e, CT-e OS) sobre os MESMOS provedores da emissão; o XML do evento vai ao arquivo fiscal (G1).
-  await registerFiscalCorrectionLetterRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...fiscalCorrectionLetter });
+  await registerFiscalCorrectionLetterRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...(fiscalCorrectionLetter.backend ? {} : eventQueue), ...fiscalCorrectionLetter });
   // F4-E4: devolução e complementar pela MESMA emissão da D4 (documentos, origens, compositor, prévia da C5, rascunhos da H1,
   // provedores, arquivo, efeitos do cancelamento e o gravador contábil da H3); o plugin liga a devolução sobre as peças da O4.
   await registerFiscalReturnRoutes(app, {
@@ -947,7 +952,7 @@ export async function buildApp(
     ...fiscalReturns,
   });
   // F4-E3: inutilização de numeração sobre os MESMOS provedores da emissão.
-  await registerFiscalVoidNumbersRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...fiscalVoidNumbers });
+  await registerFiscalVoidNumbersRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...(fiscalVoidNumbers.backend ? {} : eventQueue), ...fiscalVoidNumbers });
   // F4-G1: arquivos da nota (lista e download com link curto).
   await registerFiscalFileRoutes(app, fiscalFiles);
   // F4-G2: envio ao cliente e ao contador, exportação por competência e o link público dos arquivos.
@@ -956,6 +961,7 @@ export async function buildApp(
   await registerFiscalReceivedRoutes(app, {
     source: routerReceivedSource(app.fiscalProviders.router, createOpenNotasReceivedClient(env)),
     accounting: fiscalAccounting,
+    ...(fiscalReceived.backend || fiscalReceived.manifestationBackend ? {} : eventQueue),
     ...fiscalReceived,
   });
   // F4-M7: catálogo de modelos por ramo e subtipo (usa app.access e o registro de provedores da D5).

@@ -20,6 +20,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { documentQuery } from './openapi-request-body.js';
 
+import type { FiscalEventQueue } from '../fiscal/events/event-sends.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -56,6 +57,8 @@ export type FiscalVoidNumbersPluginDependencies = {
   audit?: AuditSink;
   /** Arquivo fiscal: guarda o XML da inutilização logo após homologar. Sem ele, a rotina do arquivo guarda depois. */
   archive?: NumberVoidArchivePort;
+  /** F7-FILA-EXTERNA: a fila do que sai. Com o Postgres, o `app.ts` sempre passa. */
+  queue?: FiscalEventQueue<unknown>;
 };
 
 type Session = { scope: FiscalScope; actorId: string };
@@ -192,6 +195,7 @@ export async function registerFiscalVoidNumbersRoutes(app: FastifyInstance, depe
     providers: dependencies.providers ?? notConnectedFiscalProviders,
     clock: dependencies.clock ?? { now: () => new Date() },
     gaps: dependencies.gaps ?? seriesGapsFromProvider,
+    ...(dependencies.queue ? { queue: dependencies.queue } : {}),
     ...(dependencies.archive ? { archive: dependencies.archive } : {}),
     logger: { error: (payload, message) => app.log.error(payload, message) },
   });

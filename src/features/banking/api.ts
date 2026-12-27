@@ -12,6 +12,7 @@
  * Só leitura e escrita HTTP: quem decide o acesso é o servidor. Dinheiro sempre em centavos
  * inteiros (`*Cents`) e datas `AAAA-MM-DD`, como a API devolve.
  */
+import { NOT_CONNECTED } from "@/lib/integration-texts";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
@@ -344,7 +345,7 @@ export async function getAccountLedger(bankAccountId: string, params: LedgerPara
 export interface BankingErrorInfo {
   message: string;
   serverCode?: string;
-  /** Provedor do Open Finance sem credencial: "Pronto, aguardando credencial". */
+  /** Provedor do Open Finance sem credencial: "Ainda não conectado". */
   waitingCredential: boolean;
   /** Autorização do banco vencida: reconectar. */
   consentExpired: boolean;
@@ -352,7 +353,7 @@ export interface BankingErrorInfo {
   field?: "openingDate";
 }
 
-export const WAITING_CREDENTIAL = "Pronto, aguardando credencial";
+export const WAITING_CREDENTIAL = NOT_CONNECTED;
 
 const GENERIC = "Não foi possível concluir. Tente de novo.";
 const OFFLINE = "Sem conexão com o servidor. Confira a internet e tente de novo.";
@@ -372,7 +373,7 @@ export function bankingErrorInfo(error: unknown): BankingErrorInfo {
       return {
         ...base,
         waitingCredential: true,
-        message: `${WAITING_CREDENTIAL}. A conexão automática com o banco está pronta e espera a credencial do provedor; quem administra a empresa configura em Configurações › Integrações.`,
+        message: `${WAITING_CREDENTIAL}. Falta a credencial do provedor para a conexão automática com o banco; quem administra a empresa configura em Configurações › Integrações.`,
       };
     case "BANK_ACCOUNT_OPENING_AFTER_ENTRIES": {
       const first = error.details?.firstEntryDate;

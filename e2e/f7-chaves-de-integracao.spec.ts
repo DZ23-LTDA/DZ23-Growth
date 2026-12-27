@@ -45,9 +45,9 @@ test("Chaves: criar, ser recusado sem o segredo, gerar o novo e concluir a mudan
   const first = await test.step("a dona cria a chave e recebe o segredo", async () => {
     const { page } = dona;
     await page.goto(KEYS);
-    await expect(page.getByText("Nenhuma API Key criada ainda.")).toBeVisible();
-    await page.getByRole("button", { name: "Nova API Key" }).click();
-    const dialog = page.getByRole("dialog", { name: "Nova API Key" });
+    await expect(page.getByText("Nenhuma chave de integração criada ainda.")).toBeVisible();
+    await page.getByRole("button", { name: "Nova chave de integração" }).click();
+    const dialog = page.getByRole("dialog", { name: "Nova chave de integração" });
     await dialog.getByRole("textbox").first().fill(NAME);
     await dialog.getByRole("radio", { name: /Um sistema/u }).check();
     // Empresa de verdade: chave de teste não vale nela.

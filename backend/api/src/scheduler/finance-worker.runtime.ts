@@ -198,6 +198,7 @@ export class FinanceWorkerRuntime {
   private readonly jobs: readonly FinanceJob[];
   private readonly clock: () => Date;
   private readonly holderId: string;
+  private stopRequested = false;
 
   constructor(private readonly deps: FinanceWorkerDeps) {
     validateJobs(deps.jobs);
@@ -210,6 +211,11 @@ export class FinanceWorkerRuntime {
     this.holderId = deps.holderId ?? `finance-worker:${process.pid}:${Math.random().toString(36).slice(2, 10)}`;
   }
 
+  /** PEND-306: parada do processo. A rotina da empresa em curso termina; nenhuma outra começa. */
+  requestStop(): void {
+    this.stopRequested = true;
+  }
+
   async tick(): Promise<FinanceTickReport> {
     const report: FinanceTickReport = { ran: [], skipped: [] };
     if (this.jobs.length === 0) return report;
@@ -219,6 +225,7 @@ export class FinanceWorkerRuntime {
       && (filter.companyId === undefined || scope.companyId === filter.companyId));
     for (const job of this.jobs) {
       for (const scope of companies) {
+        if (this.stopRequested) return report;
         await this.runOne(job, scope, report);
       }
     }

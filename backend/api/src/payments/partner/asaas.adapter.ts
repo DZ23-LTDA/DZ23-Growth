@@ -327,6 +327,13 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     });
   }
 
+  async findCharge(chargeId: string): Promise<ProviderCharge | null> {
+    return this.withDeadline(async (deadline) => {
+      const payment = await this.findChargeByReference(chargeId, deadline);
+      return payment && this.describeCharge(payment, payment.billingType === 'PIX' ? 'PIX' : 'BOLETO', deadline);
+    });
+  }
+
   async cancelCharge(providerChargeId: string): Promise<void> {
     const id = this.resourceId(providerChargeId);
     await this.withDeadline(async (deadline) => {
@@ -643,6 +650,9 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     const status = typeof payment.status === 'string' ? PAYMENT_STATUS[payment.status] : undefined;
     if (!status) throw invalidResponse();
     const charge: ProviderCharge = { providerChargeId: payment.id, status };
+    const amountCents = decimalToCents(payment.value);
+    // Depois de paga, `value` pode ser o recebido: só a que está em aberto diz o valor cobrado.
+    if (status === 'ativa' && amountCents !== null) charge.amountCents = amountCents;
     if (status === 'paga') {
       const paidCents = decimalToCents(payment.value);
       if (paidCents === null) throw invalidResponse();

@@ -138,7 +138,7 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
    * Tabelas que este teste grava (API e SQL). Só elas têm os gatilhos desligados, numa transação só (as só-inserção
    * recusam DELETE até do dono), para não travar as outras suítes que rodam junto no CI.
    */
-  const WRITTEN_TABLES = ['fin_dunning_messages', 'fin_charges', 'fin_payment_approvals', 'fin_payment_batch_items', 'fin_payment_batches', 'fin_reconciliation_items',
+  const WRITTEN_TABLES = ['fin_dunning_messages', 'outside_sends', 'fin_charges', 'fin_payment_approvals', 'fin_payment_batch_items', 'fin_payment_batches', 'fin_reconciliation_items',
     'fin_reconciliations', 'fin_bank_transactions', 'fin_statement_imports', 'accounting_events', 'fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_installments',
     'fin_allocations', 'fin_documents', 'party_addresses', 'parties', 'fin_dunning_steps', 'fin_dunning_policies', 'fin_dre_lines', 'fin_dre_layouts', 'fin_settings',
     'fin_bank_accounts', 'fin_cost_centers', 'fin_categories', 'access_profile_scopes', 'access_profile_grants', 'company_memberships', 'access_profiles',

@@ -29,8 +29,9 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
-import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
+import { documentBody, documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
+import type { FiscalEventQueue } from '../fiscal/events/event-sends.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { FiscalAccountingPort } from '../accounting-events/index.js';
@@ -107,6 +108,8 @@ export type FiscalDocumentPluginDependencies = {
    * acima. A junção (`app.ts`) passa UM gravador para todas as rotas fiscais (o log em memória do app de teste é um só).
    */
   accounting?: FiscalAccountingPort;
+  /** F7-FILA-EXTERNA: a fila do que sai. Com o Postgres, o `app.ts` sempre passa. */
+  queue?: FiscalEventQueue<unknown>;
 };
 
 type Permission = 'workspace:data:read' | 'workspace:data:write';
@@ -191,6 +194,9 @@ function assertCycleOriginId(raw: object): void {
   });
 }
 const retryBody = z.object({ idempotencyKey: KEY, previewHash: PREVIEW, manual: manualDraft.optional() }).strict();
+/** Os corpos que as rotas de emitir conferem, para o contrato e para as fichas (function-catalog/entries/fiscal-issue.ts). */
+export const createFiscalDocumentBody = z.union([createBody, originBody]);
+export { retryBody as retryFiscalDocumentBody };
 const refreshBody = z.object({}).strict();
 const listQuery = z.object({
   from: DATE.optional(),
@@ -267,7 +273,7 @@ const params = { type: 'object', properties: { id: { type: 'string', format: 'uu
 
 const schemas = {
   create: {
-    tags, security, summary: 'Emite nota fiscal (manual ou a partir de uma operação de origem; idempotente, com prévia)',
+    ...documentBody(createFiscalDocumentBody), tags, security, summary: 'Emite nota fiscal (manual ou a partir de uma operação de origem; idempotente, com prévia)',
     description: 'Corpo manual { idempotencyKey (16–128), previewHash (da prévia), type (nfe, nfce, nfse, nfse_nacional, cte, cteos, cte_simplificado, mdfe, '
       + 'dce, nfcom, nfgas), establishmentId, manualOperationId, manual { factDate, recipientPartyId, referencedDocumentId?, items[{ itemId, description, '
       + 'quantity, unitPriceCents, productId }], notes?, payments?[{ method, amountCents, dueDate }] } } ou por origem { idempotencyKey, previewHash, type, establishmentId, origin { kind '
@@ -291,7 +297,7 @@ const schemas = {
     + 'emissão (nada é recalculado): itens (com a descrição, quando o cálculo a guarda) com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a '
     + 'fonte de cada alíquota (ato, artigo, URL, SHA-256, quem validou); totais e regras. Exige notas fiscais: ver ("só os seus").', response: read },
   refresh: { tags, security, params, summary: 'Reconsulta a nota no emissor', description: 'Só consulta; nunca reenvia. Exige notas fiscais: editar.', response: write },
-  retry: { tags, security, params, summary: 'Nova tentativa depois de rejeição',
+  retry: { ...documentBody(retryBody), tags, security, params, summary: 'Nova tentativa depois de rejeição',
     description: 'Corpo { idempotencyKey, previewHash, manual? }. Só da última tentativa rejeitada, denegada ou com erro de envio; referência nova com '
       + 'substitui_referencia. Com erro de envio, o DZ23 antes pergunta ao emissor: se ele não a recebeu, ELA MESMA é reenviada, com a mesma referência e os '
       + 'dados atuais da operação; se ele a tem, nada é enviado (409 FISCAL_DOCUMENT_ALREADY_ISSUED); se ele não responde, 409 FISCAL_LAST_ATTEMPT_UNCONFIRMED. Exige notas fiscais: criar.', response: write },
@@ -415,10 +421,14 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
   const get = async (request: FastifyRequest) => {
     const session = sessionOf(request, 'workspace:data:read');
     const document = await service.get(await contextOf(request, session, 'view'), idOf(request));
+    const queue = dependencies.queue;
+    // O último pedido de cancelamento, na fila: enviando, enviado ou não saiu.
+    const sending = queue && await issuanceBackend.transaction(session.scope, async (tx) => (await queue.sending(tx, session.scope, [document.id])).get(document.id) ?? null);
     const nameOf = await fiscalActorNames(actorNames, document.timeline);
     return successResponse({
       document: {
         ...document,
+        ...(sending === undefined ? {} : { sending }),
         timeline: document.timeline.map((event) => ({ ...event, actorName: nameOf(event) })),
         cancellationProtocol: cancellationProtocolOf(document.status, document.timeline),
       },

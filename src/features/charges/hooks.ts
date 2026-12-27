@@ -28,6 +28,7 @@ import {
   type CreateChargeInput,
   type ResolveUnappliedBody,
 } from "./api";
+import { sendingRefetchMs } from "./format";
 import { chargeKeys } from "./keys";
 
 /** Empresa ativa (chave do cache). Fora do provedor (testes isolados) vale "". */
@@ -41,6 +42,7 @@ export function useCharges(params: ChargeListParams, enabled = true) {
     queryKey: chargeKeys.list(companyId, params),
     queryFn: () => listCharges(params),
     placeholderData: keepWithinCompany(companyId),
+    refetchInterval: (query) => sendingRefetchMs(query.state.data?.items),
     enabled,
   });
 }
@@ -134,7 +136,8 @@ export function useCreateCharge() {
   const invalidateFinance = useInvalidateFinance();
   return useMutation({
     mutationFn: (input: CreateChargeInput & { installmentId: string }) => createCharge(input.installmentId, input),
-    onSuccess: () => {
+    // Também quando dá erro: o pedido pode ter ficado gravado, e a lista mostra em que pé está.
+    onSettled: () => {
       void invalidateCharges();
       void invalidateFinance();
     },
@@ -146,7 +149,7 @@ export function useCancelCharge() {
   const invalidateFinance = useInvalidateFinance();
   return useMutation({
     mutationFn: (input: { id: string; reason: string }) => cancelCharge(input.id, input.reason),
-    onSuccess: () => {
+    onSettled: () => {
       void invalidateCharges();
       void invalidateFinance();
     },
@@ -158,7 +161,7 @@ export function useReissueCharge() {
   const invalidateFinance = useInvalidateFinance();
   return useMutation({
     mutationFn: (input: { id: string; dueDate: string; idempotencyKey: string }) => reissueCharge(input.id, input),
-    onSuccess: () => {
+    onSettled: () => {
       void invalidateCharges();
       void invalidateFinance();
     },

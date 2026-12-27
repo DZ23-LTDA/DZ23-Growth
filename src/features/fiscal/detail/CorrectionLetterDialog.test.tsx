@@ -159,6 +159,20 @@ describe("CorrectionLetterDialog — carta de correção (F4-I2)", () => {
     expect((letterCalls()[0]![1] as { changes: unknown[] }).changes).toHaveLength(2);
   });
 
+  it("F7-FILA-EXTERNA: a carta anterior que está saindo, não saiu ou ficou sem resposta aparece com a situação", async () => {
+    const sending = { action: "corrigir", code: null, since: "2026-12-26T12:00:00.000Z", responsibleId: "pessoa-sintetica" } as const;
+    fake.correction = makeCorrection({ nextSequence: 4, previousLetters: [
+      makeLetter({ id: "carta-1", sequence: 1, text: "Primeira SINTETICA." }), makeLetter({ id: "carta-2", sequence: 2, text: "Segunda SINTETICA.", sending: { ...sending, state: "enviando" } }),
+      makeLetter({ id: "carta-3", sequence: 3, text: "Terceira SINTETICA.", sending: { ...sending, state: "nao_saiu" } }),
+    ] });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Carta de correção" });
+    const item = async (text: string) => (await within(dialog).findByText(new RegExp(text, "u"))).closest("li")!;
+    expect(await item("Primeira")).not.toHaveTextContent(/Enviando|Não saiu|Responsável/u);
+    expect(await item("Segunda")).toHaveTextContent(/Enviando.*Não precisa enviar outra/u);
+    expect(await item("Terceira")).toHaveTextContent(/Não saiu.*não vale.*Responsável: quem fez o pedido/u);
+  });
+
   it("prévia vencida (FISCAL_CCE_PREVIEW_STALE): refaz a prévia, avisa e exige a confirmação de novo", async () => {
     const user = userEvent.setup();
     renderDialog();

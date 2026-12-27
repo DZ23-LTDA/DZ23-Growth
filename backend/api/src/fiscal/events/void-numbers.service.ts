@@ -36,6 +36,7 @@ import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models
 import { PREVIEW_HASH_PATTERN, UUID_PATTERN, idempotencyKeyHash, sha256Hex } from '../issuance/reference.js';
 import { isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
+import { askLater, assertEventRepeatable, asksFirst, lateFor, refusedAgain } from './event-sends.js';
 import {
   VOID_MODEL_RULES,
   VOID_NT_NOTICE,
@@ -54,6 +55,8 @@ import {
 import type { FiscalArchiveAuditEvent } from '../archive/archive.types.js';
 import type { FiscalProviderResolver, FiscalScope, ResolvedFiscalProvider } from '../issuance/fiscal-document.types.js';
 import type { DocumentKind, ProviderContext, ProviderEventOutcome } from '../providers/index.js';
+import type { FiscalEventQueue, FiscalEventQueued, FiscalEventSending, FiscalEventTurn } from './event-sends.js';
+import type { OutsideOutcome } from '../../outside-sends/outside-sends.js';
 import type { LiveDocumentHit, NumberVoidBackend, NumberVoidRow, VoidSlot } from './void-numbers.repository.js';
 import type { VoidAvailability, VoidModel, VoidOrigin, VoidState } from './void-numbers-rules.js';
 
@@ -183,6 +186,8 @@ export interface NumberVoidView {
   requestedBy: string;
   createdAt: string;
   concludedAt: string | null;
+  /** O último envio deste pedido, na fila. */
+  sending?: FiscalEventSending | null;
 }
 
 export interface NumberVoidPreview {
@@ -238,6 +243,8 @@ export interface NumberVoidServiceDeps<Tx = unknown> {
   clock: { now(): Date };
   gaps?: NumberVoidGapsReader;
   logger?: NumberVoidLogger;
+  /** A fila do que sai (com Postgres, sempre). O registro de cada envio é a inutilização. */
+  queue?: FiscalEventQueue<Tx>;
   /** FIX-DS-B (item 3): arquivo fiscal (G1) — guarda o XML da inutilização logo depois de homologada. Sem ele, a rotina do arquivo guarda. */
   archive?: NumberVoidArchivePort;
 }
@@ -362,11 +369,14 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     const model = query.type ? voidModelOf(this.assertType(query.type)) : null;
     const series = query.series !== undefined ? parseVoidRange({ series: query.series, from: 1, to: 1 })?.series : undefined;
     if (query.series !== undefined && series === undefined) throw new FiscalNumberVoidError('FISCAL_VOID_RANGE_INVALID');
-    const result = await this.deps.backend.transaction(scope, (tx) => this.repository.list(tx, scope, {
-      ...(query.establishmentId ? { establishmentId: query.establishmentId } : {}), ...(model ? { model } : {}), ...(series ? { series } : {}),
-      limit: query.limit ?? 50, offset: query.offset ?? 0,
-    }));
-    return { items: result.rows.map(viewOf), total: result.total };
+    return this.deps.backend.transaction(scope, async (tx) => {
+      const result = await this.repository.list(tx, scope, {
+        ...(query.establishmentId ? { establishmentId: query.establishmentId } : {}), ...(model ? { model } : {}), ...(series ? { series } : {}),
+        limit: query.limit ?? 50, offset: query.offset ?? 0,
+      });
+      const sending = await this.deps.queue?.sending(tx, scope, result.rows.map((row) => row.id));
+      return { items: result.rows.map((row) => viewOf(row, sending ? sending.get(row.id) ?? null : undefined)), total: result.total };
+    });
   }
 
   /* ---------------------------------------------- prévia ---------------------------------------------- */
@@ -445,6 +455,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     // Provedor e ambiente da conexão do estabelecimento (D5) e capacidade do modelo.
     const resolved = await this.deps.providers.forIssue(scope, { type, establishmentId: input.establishmentId, cityIbge: null });
     const availability = this.availabilityOf(type, resolved);
+    assertEventRepeatable(resolved.providerId);
     if (!availability.available) {
       throw new FiscalNumberVoidError('FISCAL_VOID_NOT_AVAILABLE', availability.reason ?? undefined, { source: availability.source, until: availability.until });
     }
@@ -458,7 +469,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
       if (row?.state === 'homologada') return { done: row } as const;
       if (row?.state === 'rejeitada') throw rejectionError(row.rejection);
       // FIX-DS-B (B-02): pedido que JÁ SAIU — reconsulta antes de qualquer reenvio.
-      if (row?.state === 'pendente') return { row, sentBefore: true } as const;
+      if (row?.state === 'pendente') return { row, sentBefore: true, queued: await this.put(tx, ctx, row, true) } as const;
       const live = await this.repository.findLiveDocuments(tx, scope, slot, checked.range);
       if (live.length > 0) throw this.hasDocumentError(live);
       const overlaps = (await this.repository.findOverlaps(tx, scope, slot, checked.range)).filter((item) => item.id !== row?.id);
@@ -475,7 +486,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
           if (again && again.requestHash === requestHash) {
             if (again.state === 'homologada') return { done: again } as const;
             if (again.state === 'rejeitada') throw rejectionError(again.rejection);
-            if (again.state === 'pendente') return { row: again, sentBefore: true } as const;
+            if (again.state === 'pendente') return { row: again, sentBefore: true, queued: await this.put(tx, ctx, again, true) } as const;
           }
           throw new FiscalNumberVoidError('FISCAL_VOID_RANGE_OVERLAP');
         }
@@ -492,7 +503,8 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
           if (again && again.requestHash === requestHash) {
             if (again.state === 'homologada') return { done: again } as const;
             if (again.state === 'rejeitada') throw rejectionError(again.rejection);
-            return { row: again, sentBefore: again.state === 'pendente' } as const;
+            if (again.state !== 'pendente') throw new FiscalNumberVoidError('FISCAL_VOID_CONCURRENT_UPDATE');
+            return { row: again, sentBefore: true, queued: await this.put(tx, ctx, again, true) } as const;
           }
           if (again) throw new FiscalNumberVoidError('FISCAL_VOID_IDEMPOTENCY_CONFLICT');
           throw new FiscalNumberVoidError('FISCAL_VOID_RANGE_OVERLAP');
@@ -503,15 +515,42 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
         summary: `Pedido de inutilização da ${FISCAL_MODEL_INFO[type].label}, série ${row.series}, números ${row.from} a ${row.to}, enviado ao emissor.`,
         after: { state: row.state, series: row.series, from: row.from, to: row.to, model: row.model, origin: row.origin, providerId: row.providerId, environment: row.environment },
       }, tx);
-      return { row, sentBefore: false } as const;
+      return { row, sentBefore: false, queued: await this.put(tx, ctx, row, false) } as const;
     });
     if ('done' in pending) return viewOf(pending.done);
+    const turn = pending.queued?.turn ?? null;
+    if (pending.queued && !turn) return viewOf(pending.row);
 
-    const sent = pending.sentBefore ? await this.recheckThenSend(resolved, pending.row) : await this.send(resolved, pending.row, justification);
-    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, pending.row, sent));
+    const sent = pending.sentBefore || asksFirst(turn) ? await this.recheckThenSend(resolved, pending.row, turn) : await this.send(resolved, pending.row, justification, turn);
+    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, pending.row, sent, turn));
     if (outcome.row.state === 'homologada') await this.archiveVoid(ctx, outcome.row.id);
     if (outcome.error) throw outcome.error;
     return viewOf(outcome.row);
+  }
+
+  private async put(tx: Tx, ctx: NumberVoidActorContext, row: NumberVoidRow, repeat: boolean): Promise<FiscalEventQueued | undefined> {
+    const queued = await this.deps.queue?.put(tx, this.scopeOf(ctx), { kind: 'nota_inutilizar', recordId: row.id, sendKey: row.requestHash, requestedBy: ctx.actorId, ...(repeat ? { request: { repeat } } : {}) });
+    if (queued?.busy) throw new FiscalNumberVoidError('FISCAL_VOID_CONCURRENT_UPDATE');
+    return queued;
+  }
+
+  /** A rotina `eventos-de-nota`: a inutilização que ficou na fila. Lança quando a autoridade recusou, quando não saiu (já gravado) ou quando a conexão mudou. */
+  async sendQueued(ctx: NumberVoidActorContext, turn: FiscalEventTurn): Promise<void> {
+    const scope = this.scopeOf(ctx);
+    const row = await this.deps.backend.transaction(scope, async (tx) => {
+      const found = await this.repository.findById(tx, scope, turn.recordId);
+      if (found?.state === 'pendente') return found;
+      await this.deps.queue!.finish(tx, scope, turn, settledBy(found));
+      return null;
+    });
+    if (!row) return;
+    const resolved = await this.deps.providers.forIssue(scope, { type: row.model === '65' ? 'nfce' : 'nfe', establishmentId: row.establishmentId, cityIbge: null });
+    // A resposta está no emissor que recebeu o pedido: com outra conexão, fica esperando e, passado o prazo, vira pendência.
+    if (resolved.providerId !== row.providerId || resolved.environment !== row.environment) throw new FiscalNumberVoidError('FISCAL_VOID_CAPABILITY_UNAVAILABLE');
+    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, row, turn) : await this.send(resolved, row, row.justification, turn);
+    const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, row, sent, turn));
+    if (outcome.row.state === 'homologada') await this.archiveVoid(ctx, outcome.row.id);
+    if (outcome.error) throw outcome.error;
   }
 
   /* ---------------------------------------------- rotina ---------------------------------------------- */
@@ -526,7 +565,12 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
   async reconcilePending(scope: FiscalScope, options: { audit: NumberVoidSystemAudit; limit?: number }): Promise<NumberVoidReconcileReport> {
     const report: NumberVoidReconcileReport = { processed: 0, concluded: 0, failed: 0, skipped: 0 };
     const before = new Date(this.now().getTime() - RECHECK_MIN_AGE_MS).toISOString();
-    const rows = await this.deps.backend.transaction(scope, (tx) => this.repository.listPending(tx, scope, { createdBefore: before, limit: options.limit ?? 25 }));
+    // As que têm envio na fila são da rotina `eventos-de-nota`: aqui ficam só as de antes dela.
+    const rows = await this.deps.backend.transaction(scope, async (tx) => {
+      const pending = await this.repository.listPending(tx, scope, { createdBefore: before, limit: options.limit ?? 25 });
+      const queued = await this.deps.queue?.latest(tx, scope, pending.map((row) => row.id));
+      return pending.filter((row) => !queued?.has(row.id));
+    });
     const ctx: NumberVoidActorContext = {
       ...scope, actorId: SYSTEM_ACTOR, actorKind: 'sistema', ownOnly: false, audit: (event, tx) => options.audit(scope, event, tx),
     };
@@ -605,7 +649,9 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
   }
 
   /** Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
-  private async send(resolved: ResolvedFiscalProvider, row: NumberVoidRow, justification: string): Promise<SendResult> {
+  private async send(resolved: ResolvedFiscalProvider, row: NumberVoidRow, justification: string, turn: FiscalEventTurn | null = null): Promise<SendResult> {
+    const late = lateFor(turn);
+    if (late) return late;
     try {
       return { event: await resolved.client.voidNumbers(resolved.context, { model: row.model, series: row.series, from: row.from, to: row.to, justification }), notReached: false };
     } catch (error) {
@@ -620,9 +666,13 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
    * continua pendente (nunca reenvia na dúvida). Emissor sem consulta (o `open_notas_br`, idempotente pela faixa): o reenvio
    * do mesmo pedido É a consulta. Nunca lança.
    */
-  private async recheckThenSend(resolved: ResolvedFiscalProvider, row: NumberVoidRow): Promise<SendResult> {
+  private async recheckThenSend(resolved: ResolvedFiscalProvider, row: NumberVoidRow, turn: FiscalEventTurn | null = null): Promise<SendResult> {
     const client = resolved.client as unknown as NumberVoidConsultClient;
-    if (typeof client.consultVoidNumbers !== 'function') return this.send(resolved, row, row.justification);
+    const again = async (absent: boolean): Promise<SendResult> => {
+      const sent = await this.send(resolved, row, row.justification, turn);
+      return sent.event ? { ...sent, event: refusedAgain(sent.event, resolved.providerId, absent) } : sent;
+    };
+    if (typeof client.consultVoidNumbers !== 'function') return again(false);
     let found: ProviderEventOutcome | null;
     try {
       found = await client.consultVoidNumbers(resolved.context, { model: row.model, series: row.series, from: row.from, to: row.to });
@@ -631,7 +681,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
       return { error: Object.assign(new Error('A consulta da inutilização no emissor falhou.'), { code }), notReached: false };
     }
     if (found && voidProofFromEvent(found)) return { event: found, notReached: false };
-    return this.send(resolved, row, row.justification);
+    return again(found === null);
   }
 
   /** Item 3 (FIX-DS-B): guarda o XML da inutilização homologada no arquivo fiscal. Nunca lança (a rotina do arquivo repesca). */
@@ -645,17 +695,25 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     }
   }
 
-  private async applyResult(tx: Tx, ctx: NumberVoidActorContext, row: NumberVoidRow, sent: SendResult): Promise<{ row: NumberVoidRow; error?: Error }> {
+  private async applyResult(tx: Tx, ctx: NumberVoidActorContext, row: NumberVoidRow, sent: SendResult, turn: FiscalEventTurn | null = null): Promise<{ row: NumberVoidRow; error?: Error }> {
     const at = this.now();
     const scope = this.scopeOf(ctx);
     const current = await this.repository.lockPending(tx, scope, row.id);
     // Outra chamada com a mesma chave concluiu antes: vale o resultado dela.
     if (!current) {
       const stored = (await this.repository.findByKey(tx, scope, row.keyHash)) ?? row;
+      if (turn) await this.deps.queue!.finish(tx, scope, turn, settledBy(stored));
       return stored.state === 'rejeitada' ? { row: stored, error: rejectionError(stored.rejection) } : { row: stored };
     }
     const event = sent.event;
     const proof = event ? voidProofFromEvent(event) : null;
+    const notSent = sent.error !== undefined && sent.notReached && !asksFirst(turn);
+    if (turn) {
+      const outcome: OutsideOutcome = proof ? { state: 'enviado' } : event?.status === 'rejeitado' ? { state: 'nao_saiu', code: 'FISCAL_VOID_REJECTED' }
+        : notSent ? { state: 'nao_saiu', code: sent.error!.code } : askLater(turn, sent.error?.code);
+      // A vez venceu no meio: quem a tomou grava.
+      if (!await this.deps.queue!.finish(tx, scope, turn, outcome)) return { row: current };
+    }
     let next: { state: Exclude<VoidState, 'pendente'> | 'pendente'; message: string; code: string | null; error?: Error };
     let row2: NumberVoidRow | null;
 
@@ -669,7 +727,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
       const message = (event.rejection?.message ?? ERRORS.FISCAL_VOID_REJECTED.message).slice(0, MAX_MESSAGE);
       next = { state: 'rejeitada', message, code, error: rejectionError({ code, message }) };
       row2 = await this.repository.conclude(tx, scope, current.id, { state: 'rejeitada', rejection: { code, message }, concludedAt: at.toISOString() });
-    } else if (sent.error && sent.notReached) {
+    } else if (sent.error && notSent) {
       next = {
         state: 'nao_enviada', message: sent.error.message.slice(0, MAX_MESSAGE), code: sent.error.code,
         error: new FiscalNumberVoidError('FISCAL_VOID_NOT_SENT', undefined, { providerCode: sent.error.code }),
@@ -721,12 +779,16 @@ function rejectionError(rejection: { code: string; message: string } | null): Fi
   return new FiscalNumberVoidError('FISCAL_VOID_REJECTED', message, { authorityCode: code });
 }
 
-export function viewOf(row: NumberVoidRow): NumberVoidView {
+const settledBy = (row: NumberVoidRow | null): OutsideOutcome => (row?.state === 'homologada' ? { state: 'enviado' }
+  : { state: 'nao_saiu', code: row?.state === 'rejeitada' ? 'FISCAL_VOID_REJECTED' : 'FISCAL_VOID_NOT_SENT' });
+
+export function viewOf(row: NumberVoidRow, sending?: FiscalEventSending | null): NumberVoidView {
   const type: DocumentKind = row.model === '65' ? 'nfce' : 'nfe';
   return {
     id: row.id, establishmentId: row.establishmentId, model: row.model, type, series: row.series, from: row.from, to: row.to, count: row.to - row.from + 1,
     justification: row.justification, origin: row.origin, providerId: row.providerId, environment: row.environment, state: row.state, protocol: row.protocol,
     registeredAt: row.registeredAt, rejection: row.rejection ? { ...row.rejection } : null, requestedBy: row.requestedBy, createdAt: row.createdAt, concludedAt: row.concludedAt,
+    ...(sending === undefined ? {} : { sending }),
   };
 }
 

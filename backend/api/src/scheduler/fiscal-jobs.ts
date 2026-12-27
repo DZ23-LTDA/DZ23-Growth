@@ -13,6 +13,7 @@ import { fiscalArchivePendingJob } from '../fiscal/archive/archive-pending.job.j
 import { certificateExpiryFiscalJob } from '../fiscal/certificates/certificate-expiry.job.js';
 import { fiscalBatchExportJob, fiscalDeliveryJob } from '../fiscal/delivery/delivery.job.js';
 import { correctionLetterRecheckFiscalJob } from '../fiscal/events/correction-letter-recheck.job.js';
+import { eventSendsFiscalJob } from '../fiscal/events/event-sends.job.js';
 import { numberVoidRecheckFiscalJob } from '../fiscal/events/void-numbers-recheck.job.js';
 import { providerRequestRetentionFiscalJob } from '../fiscal/issuance/provider-request-retention.job.js';
 import { fiscalRecheckJob } from '../fiscal/issuance/recheck.job.js';
@@ -33,8 +34,9 @@ import type { FiscalJob } from './fiscal-worker.runtime.js';
 // F4-H2: `emissao-automatica` (a cada 2 min): emite SÓ onde o dono ligou, com a autorização permanente gravada em cada nota.
 // F4-H5: `corpo-envio-vencido` (uma vez por dia, de madrugada): apaga o corpo cifrado da 1ª transmissão guardado há mais de 30 dias (LGPD).
 // F4-H4: `conferencia-liquidacao` (a cada 10 min): recalcula o vínculo nota × liquidação pelo cursor `fiscal-liquidacao` (nunca grava no financeiro).
+// F7-FILA-EXTERNA: `eventos-de-nota` (a cada minuto): cancelamento, carta, inutilização e manifestação que alguém confirmou e ficaram na fila.
 export const FISCAL_JOBS: readonly FiscalJob[] = [
   fiscalRecheckJob, certificateExpiryFiscalJob, fiscalArchivePendingJob, receivedDistributionFiscalJob, manifestationDeadlinesFiscalJob,
   openManifestsFiscalJob, fiscalDeliveryJob, fiscalBatchExportJob, numberVoidRecheckFiscalJob, correctionLetterRecheckFiscalJob,
-  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob,
+  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob, eventSendsFiscalJob,
 ];

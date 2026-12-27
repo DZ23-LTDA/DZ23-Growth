@@ -49,8 +49,8 @@ export function useFiscalDocumentDetail(id: string, enabled = true) {
     enabled,
     retry: false,
     refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status && isSettling(status) ? DETAIL_POLL_MS : false;
+      const note = query.state.data;
+      return note && (isSettling(note.status) || note.sending?.state === "enviando") ? DETAIL_POLL_MS : false;
     },
   });
 }

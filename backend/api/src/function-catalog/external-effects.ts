@@ -17,9 +17,11 @@ export interface ExternalEffect { /** Quem recebe, e o quê. */ to: string; guar
 const NOTE = 'o emissor da nota e a SEFAZ ou a prefeitura';
 const ISSUE: ExternalEffect = { to: `${NOTE}: a emissão`, guarantee: 'chave', why: 'a nota é gravada como "enviando" antes do envio (issuance.service.ts, insertReservation), e a referência fixa vai em todos os emissores; DC-e, NFCom e NFGás pela Focus são recusadas para as IAs até haver prova (UNPROVEN_REPEAT)' };
 const FOCUS: ExternalEffect = { to: `${NOTE}: um evento da nota`, guarantee: 'nenhuma', why: 'um dos emissores não recebe a chave do evento, e poderia registrar outro' };
+const EVENT_QUEUE = (what: string): ExternalEffect => ({ to: `${NOTE}: ${what}`, guarantee: 'fila', why: 'a ação só grava o pedido em outside_sends, na transação da nota (fiscal/events/event-sends.ts); a rotina eventos-de-nota manda, um por vez, e pergunta antes de repetir (f7-fila-eventos-nota.integration.test.ts); pela Focus é recusada para as IAs (assertEventRepeatable)' });
 const PROVIDER = 'o provedor da cobrança';
 const NOT_ALL: ExternalEffect = { to: `${PROVIDER}: criar ou trocar a cobrança`, guarantee: 'nenhuma', why: 'Pix e cartão recebem a chave; o parceiro de cobrança não' };
 const CANCEL: ExternalEffect = { to: `${PROVIDER}: o cancelamento`, guarantee: 'nenhuma', why: 'chama antes de registrar, sem chave de repetição' };
+const CHARGE_QUEUE = (what: string): ExternalEffect => ({ to: `${PROVIDER}: ${what}`, guarantee: 'fila', why: 'a ação só grava o pedido em outside_sends, na transação da cobrança (charges.service.ts, queue); a rotina envios-para-fora manda, um por vez (f7-fila-cobranca.integration.test.ts)' });
 const LOOK = (to: string): ExternalEffect => ({ to, guarantee: 'nenhuma', why: 'só consulta, mas sem registro anterior nem prova de que repetir não tem custo' });
 const DIRECT = (to: string): ExternalEffect => ({ to, guarantee: 'nenhuma', why: 'chama direto e registra depois, sem uma chave que todos os provedores reconheçam' });
 
@@ -34,24 +36,24 @@ export const EXTERNAL_EFFECTS: Readonly<Record<string, ExternalEffect>> = {
   'POST /api/pos/sales/:id/fiscal-documents': ISSUE,
   'POST /api/recurring-contracts/:id/cycles/:cycleId/fiscal-documents': ISSUE,
   'POST /api/inbox/v2/conversations/:id/actions/invoice': ISSUE,
-  'POST /api/fiscal/v2/documents/:id/cancel': FOCUS,
-  'POST /api/fiscal/v2/documents/:id/correction-letters': FOCUS,
+  'POST /api/fiscal/v2/documents/:id/cancel': EVENT_QUEUE('o cancelamento'),
+  'POST /api/fiscal/v2/documents/:id/correction-letters': EVENT_QUEUE('a carta de correção'),
   'POST /api/fiscal/v2/documents/:id/mdfe/close': FOCUS,
   'POST /api/fiscal/v2/documents/:id/mdfe/drivers': FOCUS,
   'POST /api/fiscal/v2/documents/:id/mdfe/documents': FOCUS,
   'POST /api/fiscal/v2/documents/:id/delivery-proof': FOCUS,
   'POST /api/fiscal/v2/documents/:id/delivery-proof/cancel': FOCUS,
-  'POST /api/fiscal/v2/number-voids': FOCUS,
-  'POST /api/fiscal/v2/received/:id/manifestation': FOCUS,
+  'POST /api/fiscal/v2/number-voids': EVENT_QUEUE('a inutilização de números'),
+  'POST /api/fiscal/v2/received/:id/manifestation': EVENT_QUEUE('a manifestação da nota recebida'),
   'POST /api/fiscal/v2/documents/:id/deliveries': DIRECT('o cliente ou o contador: um e-mail com a nota'),
   'POST /api/fiscal/v2/documents/:id/refresh': LOOK('o emissor da nota'),
   'POST /api/fiscal/v2/received/capture': LOOK('o emissor da nota e a SEFAZ'),
   // Cobrança, pagamento e banco
-  'POST /api/finance/installments/:id/charges': NOT_ALL,
-  'POST /api/finance/charges/:id/reissue': NOT_ALL,
-  'POST /api/finance/charges/:id/refresh': NOT_ALL,
-  'POST /api/inbox/v2/conversations/:id/actions/charge': NOT_ALL,
-  'POST /api/finance/charges/:id/cancel': CANCEL,
+  'POST /api/finance/installments/:id/charges': CHARGE_QUEUE('uma cobrança nova'),
+  'POST /api/finance/charges/:id/reissue': CHARGE_QUEUE('trocar a cobrança por outra'),
+  'POST /api/finance/charges/:id/refresh': CHARGE_QUEUE('a pergunta sobre a situação'),
+  'POST /api/inbox/v2/conversations/:id/actions/charge': CHARGE_QUEUE('uma cobrança nova'),
+  'POST /api/finance/charges/:id/cancel': CHARGE_QUEUE('o cancelamento'),
   'POST /api/finance/installments/cancel': CANCEL,
   'POST /api/sales/contracts/:id/pix-mandate': DIRECT('o banco: uma autorização de Pix automático'),
   'POST /api/finance/pix-mandates/:id/cancel': DIRECT('o banco: o cancelamento da autorização'),

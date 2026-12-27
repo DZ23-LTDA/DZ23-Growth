@@ -189,6 +189,20 @@ describe("ReceivedList — notas recebidas (F4-I4)", () => {
     expect(screen.getByRole("button", { name: `Ciência — ${MOINHO}` })).toBeInTheDocument();
   });
 
+  it("F7-FILA-EXTERNA: a manifestação que está saindo, não saiu ou ficou sem resposta aparece na nota", async () => {
+    const sending = { action: "manifestar", code: null, since: "2026-12-26T12:00:00.000Z", responsibleId: "pessoa-sintetica" } as const;
+    fake.notes = [
+      makeReceived({ id: NOTE_1, issuerName: MOINHO, sending: { ...sending, state: "enviando" } }), makeReceived({ id: NOTE_2, issuerName: ATACADO, sending: { ...sending, state: "incerto" } }),
+      makeReceived({ id: NOTE_3, issuerName: "Transportes Beta", sending: { ...sending, state: "enviado" } }),
+    ];
+    renderList();
+    const row = (name: string) => screen.getByText(name).closest("tr")!;
+    await screen.findByRole("table", { name: "Notas recebidas" });
+    expect(row(MOINHO)).toHaveTextContent(/Enviando.*Não precisa manifestar de novo/u);
+    expect(row(ATACADO)).toHaveTextContent(/Sem confirmação.*Responsável: quem fez o pedido/u);
+    expect(row("Transportes Beta")).not.toHaveTextContent(/Enviado|Responsável/u);
+  });
+
   it("cada nota mostra só as manifestações que cabem nela", async () => {
     fake.notes = [
       makeReceived({ id: NOTE_1, issuerName: MOINHO, manifestationStatus: "ciencia" }),

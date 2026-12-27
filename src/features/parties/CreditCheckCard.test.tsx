@@ -83,13 +83,13 @@ describe("CreditCheckCard (F2-G1, consome F2-B5)", () => {
     expect(await screen.findByText(/Consulta feita/u)).toBeInTheDocument();
   });
 
-  it("sem provedor configurado mostra \"Pronto, aguardando credencial\"", async () => {
+  it("sem provedor configurado mostra \"Ainda não conectado\"", async () => {
     const user = userEvent.setup();
     mockedApi.post.mockRejectedValue(apiError(503, "CREDIT_PROVIDER_NOT_CONFIGURED", "A consulta de crédito está pronta e aguarda a credencial do provedor."));
     renderCard();
     await user.click(screen.getByRole("button", { name: "Consultar crédito" }));
     await user.click(await screen.findByRole("button", { name: "Confirmar e consultar" }));
-    expect(await screen.findByText("Pronto, aguardando credencial")).toBeInTheDocument();
+    expect(await screen.findByText("Ainda não conectado")).toBeInTheDocument();
   });
 
   it("consulta de menos de 30 dias é reaproveitada e avisa que nada foi cobrado", async () => {

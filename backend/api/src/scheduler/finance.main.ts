@@ -27,6 +27,8 @@ import { postgresFinanceWorkerHealthSink } from '../integrations/health/provider
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/index.js';
 import { FINANCE_JOBS } from './finance-jobs.js';
 import { FinanceWorkerRuntime, parseFinanceWorkerArgs, postgresFinanceCompanies } from './finance-worker.runtime.js';
+import { createWorkerHeartbeat } from './worker-heartbeat.js';
+import { createInFlight } from './worker-stop.js';
 
 import type { FinanceWorkerArgs, FinanceWorkerLogger } from './finance-worker.runtime.js';
 
@@ -88,6 +90,8 @@ try {
   bootFailed(error);
 }
 
+const heartbeat = createWorkerHeartbeat('financeiro');
+const inFlight = createInFlight();
 let stopping = false;
 const loop: { timer?: NodeJS.Timeout } = {};
 
@@ -98,6 +102,7 @@ async function tick(): Promise<boolean> {
   }
   try {
     const report = await runtime.tick();
+    heartbeat.round(report.ran);
     const failures = report.ran.filter((item) => item.error !== undefined);
     log(failures.length > 0 ? 'warn' : 'info', {
       event: 'financeiro.tick',
@@ -124,6 +129,9 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   if (loop.timer) clearInterval(loop.timer);
   log('info', { event: 'worker.stopping', signal }, 'worker parando');
+  // PEND-306: termina a rotina da empresa em curso (sem começar outra) antes de fechar o banco.
+  runtime.requestStop();
+  if (!(await inFlight.drain())) log('warn', { event: 'worker.stop_timeout' }, 'rodada não terminou no prazo');
   await database.shutdown();
   process.exit(0);
 }
@@ -132,11 +140,11 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 if (args.once) {
-  const ok = await tick();
+  const ok = await inFlight.track(tick());
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
 
-await tick();
-loop.timer = setInterval(() => { if (!stopping) void tick(); }, args.intervalMs);
+await inFlight.track(tick());
+loop.timer = setInterval(() => { if (!stopping) void inFlight.track(tick()); }, args.intervalMs);
 log('info', { event: 'worker.started', intervalMs: args.intervalMs, jobs: FINANCE_JOBS.map((job) => job.name) }, 'worker do financeiro iniciado');

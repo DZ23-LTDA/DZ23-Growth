@@ -159,7 +159,7 @@ describeWithDatabase('FIX-F6-RISCO: ordem das travas e contas relidas (PostgreSQ
     if (scope?.tenantId) {
       await cleanupTenant(admin, scope.tenantId, [scope.companyId], ['fin_reconciliation_undos', 'fin_reconciliation_items', 'fin_reconciliations', 'fin_reconciliation_rules', 'fin_bank_transactions',
         'fin_statement_imports', 'fin_payment_approvals', 'fin_payment_batch_items', 'fin_payment_batches', 'fin_approval_policies', 'fin_dda_boletos', 'fin_unapplied_payments', 'fin_charge_payment_rechecks',
-        'fin_charges', 'fin_pix_mandates', 'fin_recurrence_runs', 'fin_recurrences', 'data_import_rows', 'data_import_batches', 'commission_payout_lines', 'commission_payouts', 'commission_entries',
+        'outside_sends', 'fin_charges', 'fin_pix_mandates', 'fin_recurrence_runs', 'fin_recurrences', 'data_import_rows', 'data_import_batches', 'commission_payout_lines', 'commission_payouts', 'commission_entries',
         'commission_rules', 'sales_contracts', 'accounting_events', 'fin_ledger_entries', 'fin_settlements', 'fin_renegotiation_items', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations']);
     }
     await database?.shutdown().catch(() => undefined);

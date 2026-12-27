@@ -317,7 +317,7 @@ export function deliveryStatusText(delivery: Pick<ScheduleDelivery, "status" | "
   return (delivery.reason !== null && SKIPPED_TEXT[delivery.reason]) || "Pulada";
 }
 
-export const NO_PROVIDER_NOTICE = "E-mail ainda não configurado — pronto, aguardando credencial.";
+export const NO_PROVIDER_NOTICE = "E-mail ainda não conectado.";
 
 /** Falha do envio do e-mail (os códigos dos canais e da conexão), não da geração do arquivo. */
 const EMAIL_FAILURE = /^(?:EMAIL|SMTP|RESEND|INTEGRATION|CHANNEL)_/u;

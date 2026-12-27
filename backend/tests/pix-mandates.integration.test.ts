@@ -13,6 +13,7 @@ import { DrizzleFinanceLedgerRepository } from '../api/src/finance/ledger/index.
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { DrizzleChargesRepository } from '../api/src/payments/charges/index.js';
 import { chargePublicToken, chargeTokenHash } from '../api/src/payments/charges/public-charge.js';
+import { DrizzlePaymentWebhookRepository } from '../api/src/payments/webhooks/unapplied-payments.repository.js';
 import { addDays, DrizzlePixMandatesRepository, MandateChargesScheduler, mandateChargeId, PixMandatesService } from '../api/src/payments/mandates/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
 import { createPaymentProviderRouter } from '../api/src/payments/payment-router.js';
@@ -160,7 +161,7 @@ describeWithDatabase('F3-E6: Pix Automático no PostgreSQL', () => {
     const ids = Object.values(tenants);
     await admin.query('BEGIN');
     try {
-      const tables = ['fin_pix_mandate_notices', 'fin_pix_mandates', 'fin_charges', 'fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items',
+      const tables = ['fin_pix_mandate_notices', 'fin_pix_mandates', 'outside_sends', 'fin_charges', 'fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items',
         'fin_document_attachments', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations',
         'sales_document_installments', 'sales_document_items', 'sales_documents', 'sales_contracts'];
       for (const table of tables) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
@@ -325,5 +326,46 @@ describeWithDatabase('F3-E6: Pix Automático no PostgreSQL', () => {
     expect(cancelled.status).toBe('cancelada');
     expect(simulator.requests.some((request) => request.method === 'PATCH' && request.path.startsWith('/v2/rec/'))).toBe(true);
     expect(await scheduler.run(scopes.a)).toEqual({ processed: 0, failed: 0, scheduled: 0, notices: 0 });
+  });
+
+  it('tentativa parada, já sem mandato: a rotina pergunta ao PSP; o que ele tem é gravado, o que não tem é encerrado; nada é mandado de novo', async () => {
+    const [nine, fifteen] = installments as [string, string, string];
+    const charges = new DrizzleChargesRepository(database);
+    const live = await asApp(scopes.a, (tx) => charges.liveForInstallment(tx, scopes.a, fifteen));
+    expect(live).toMatchObject({ status: 'criando', kind: 'pix_automatico' });
+    const old = new Date(Date.now() - 10 * 60_000).toISOString();
+    const staleBefore = new Date(Date.now() - 2 * 60_000).toISOString();
+    const stalled = (scope: FinanceScope, kind: NewCharge['kind'] = 'pix_automatico') => asApp(scope, (tx) => charges.stalledCreations(tx, scope, kind, staleBefore, 10));
+    expect(await stalled(scopes.a)).toEqual([]);
+    await asApp(scopes.a, (tx) => charges.update(tx, scopes.a, live!.id, 'criando', { attemptedAt: old, updatedBy: 'teste-e6' }));
+    expect((await stalled(scopes.a)).map((item) => item.id)).toEqual([live!.id]);
+    expect(await stalled(scopes.a, 'pix')).toEqual([]);
+    for (const other of [scopes.b, scopes.c]) expect(await stalled(other)).toEqual([]);
+
+    const puts = () => simulator.requests.filter((request) => request.method === 'PUT').length;
+    const before = puts();
+    expect(await scheduler.run(scopes.a)).toMatchObject({ failed: 0, scheduled: 0 });
+    expect(puts()).toBe(before);
+    expect((await admin.query('SELECT status, provider_charge_id FROM fin_charges WHERE id = $1', [live!.id])).rows[0]).toEqual({ status: 'cancelada', provider_charge_id: null });
+
+    // O débito agendado para uma data que a parcela não tem mais entra na lista de cancelamentos pendentes.
+    const repository = new DrizzlePaymentWebhookRepository();
+    const pending = () => asApp(scopes.a, (tx) => repository.listCancelPending(tx, scopes.a, 50));
+    expect(await pending()).toEqual([]);
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE fin_installments DISABLE TRIGGER USER');
+    await admin.query('UPDATE fin_installments SET due_date = due_date - 1 WHERE id = $1', [nine]);
+    await admin.query('ALTER TABLE fin_installments ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+    expect(await pending()).toEqual([{ chargeId: mandateChargeId(nine), installmentId: nine, reason: 'parcela_reprogramada' }]);
+
+    // Data certa e uma parte já paga: o débito do valor cheio também precisa sair.
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE fin_installments DISABLE TRIGGER USER');
+    await admin.query("UPDATE fin_installments SET due_date = due_date + 1, paid_cents = 10000, status = 'parcial' WHERE id = $1", [nine]);
+    await admin.query('ALTER TABLE fin_installments ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+    expect(await pending()).toEqual([{ chargeId: mandateChargeId(nine), installmentId: nine, reason: 'parcela_valor_mudou' }]);
+    for (const other of [scopes.b, scopes.c]) expect(await asApp(other, (tx) => repository.listCancelPending(tx, other, 50))).toEqual([]);
   });
 });

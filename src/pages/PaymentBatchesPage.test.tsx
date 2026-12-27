@@ -614,7 +614,7 @@ describe("Pagamentos em lote — DDA (F3-I6)", () => {
     setup({ noPartner: true });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
-    expect(await screen.findByText("Pronto, aguardando credencial")).toBeInTheDocument();
+    expect(await screen.findByText("Ainda não conectado")).toBeInTheDocument();
     expect(screen.getByText(PARTNER_OFF_TEXT)).toBeInTheDocument();
     expect(await screen.findByRole("row", { name: /Distribuidora Aurora/u })).toBeInTheDocument();
   });
@@ -632,7 +632,7 @@ describe("Pagamentos em lote — DDA (F3-I6)", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
     await screen.findByRole("row", { name: /Distribuidora Aurora/u });
-    expect(screen.queryByText("Pronto, aguardando credencial")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ainda não conectado")).not.toBeInTheDocument();
   });
 
   it("FIX7b: DDA truncado mostra a mesma faixa", async () => {

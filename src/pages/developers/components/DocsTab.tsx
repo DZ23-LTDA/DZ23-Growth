@@ -11,7 +11,7 @@ export function DocsTab() {
         <CardContent className="space-y-2 text-sm text-muted-foreground">
           <p><b>Base URL:</b> <code>{API_BASE_URL}</code></p>
           <p><b>Autenticação:</b> <code>Authorization: Bearer dz23_live_...</code></p>
-          <p><b>Ambientes:</b> Sandbox (<code>dz23_test_*</code>) e Produção (<code>dz23_live_*</code>).</p>
+          <p><b>Tipos de chave:</b> Teste (<code>dz23_test_*</code>) e Dados reais (<code>dz23_live_*</code>).</p>
           <p><b>Rate limit:</b> até 120 requisições por janela configurada pela plataforma.</p>
           <p><b>Escopo:</b> a chave só acessa o canal público vinculado à mesma empresa. Tentativas entre empresas são negadas e auditadas.</p>
         </CardContent>

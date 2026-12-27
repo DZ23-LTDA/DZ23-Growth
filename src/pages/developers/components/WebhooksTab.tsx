@@ -3,7 +3,6 @@ import { toast } from "sonner";
 import { AlertTriangle, Plus, Trash2, Webhook as WebhookIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -17,6 +16,7 @@ import {
 } from "@/services/hooks/useDeveloper";
 import type { DeveloperEnvironment, WebhookEventName } from "@/types/developer";
 import { CopyButton, Labeled } from "../_shared";
+import { ENVIRONMENT_NAME } from "../_shared-constants";
 import { friendlyMessage, toastFromApiError } from "@/lib/http/errorMapper";
 
 export function WebhooksTab() {
@@ -30,7 +30,7 @@ export function WebhooksTab() {
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
   const { data: events = [] } = useApiEvents();
   const [form, setForm] = useState<{ name: string; url: string; environment: DeveloperEnvironment; events: WebhookEventName[] }>({
-    name: "", url: "", environment: "sandbox", events: ["contact.created"],
+    name: "", url: "", environment: "production", events: ["contact.created"],
   });
 
   async function submit() {
@@ -52,7 +52,7 @@ export function WebhooksTab() {
       });
       if (result?.oneTimeSecret) setOneTimeSecret(result.oneTimeSecret);
       toast.success("Webhook criado");
-      setForm({ name: "", url: "", environment: "sandbox", events: ["contact.created"] });
+      setForm({ name: "", url: "", environment: "production", events: ["contact.created"] });
       setOpen(false);
     } catch (error) {
       toastFromApiError(error);
@@ -72,12 +72,12 @@ export function WebhooksTab() {
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>Webhooks indisponíveis</AlertTitle>
               <AlertDescription>
-                {friendlyMessage(webhooksQuery.error)}. A criação de webhooks fica bloqueada até o contrato /api/developer/webhooks responder.
+                {friendlyMessage(webhooksQuery.error)}. Não dá para criar webhook enquanto a lista não carregar. Atualize a página e tente de novo.
               </AlertDescription>
             </Alert>
           ) : webhooksQuery.isLoading ? (
             <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
-              Carregando webhooks reais do backend...
+              Carregando os webhooks...
             </div>
           ) : webhooks.length === 0 ? (
             <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
@@ -98,7 +98,7 @@ export function WebhooksTab() {
                     <TableCell><Badge variant={w.active ? "default" : "outline"}>{w.active ? "Ativo" : "Inativo"}</Badge></TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" disabled={test.isPending} onClick={async () => {
+                        <Button size="sm" variant="outline" aria-label={`Testar ${w.name}`} disabled={test.isPending} onClick={async () => {
                           try {
                             const r = await test.mutateAsync({ id: w.id, event: w.events[0] });
                             if (r?.ok) toast.success(`Teste OK em ${r.durationMs}ms`);
@@ -106,16 +106,16 @@ export function WebhooksTab() {
                           } catch (error) {
                             toastFromApiError(error);
                           }
-                        }}><WebhookIcon className="h-3.5 w-3.5" /></Button>
+                        }}><WebhookIcon className="h-3.5 w-3.5" aria-hidden="true" /></Button>
                         <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate(w.id, { onError: (error) => toastFromApiError(error) })}>{w.active ? "Pausar" : "Ativar"}</Button>
-                        <Button size="sm" variant="outline" disabled={del.isPending} onClick={() => {
+                        <Button size="sm" variant="outline" aria-label={`Excluir ${w.name}`} disabled={del.isPending} onClick={() => {
                           if (confirm("Excluir webhook?")) {
                             del.mutate(w.id, {
                               onSuccess: () => toast.success("Removido"),
                               onError: (error) => toastFromApiError(error),
                             });
                           }
-                        }}><Trash2 className="h-3.5 w-3.5" /></Button>
+                        }}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" /></Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -130,20 +130,27 @@ export function WebhooksTab() {
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>Novo webhook</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <Labeled label="Nome"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Labeled>
-            <Labeled label="URL do endpoint"><Input value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://meu-app.com/webhook" /></Labeled>
-            <Labeled label="Ambiente">
-              <Select value={form.environment} onValueChange={(v: DeveloperEnvironment) => setForm({ ...form, environment: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="sandbox">Sandbox</SelectItem>
-                  <SelectItem value="production">Produção</SelectItem>
-                </SelectContent>
-              </Select>
+            <Labeled label="Nome">{(field) => <Input {...field} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />}</Labeled>
+            <Labeled label="URL do endpoint">{(field) => <Input {...field} value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://meu-app.com/webhook" />}</Labeled>
+            <Labeled
+              label="Tipo"
+              hint={form.environment === "sandbox"
+                ? <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-2 text-foreground">Atenção: em Teste, este endereço só recebe o que você enviar à mão por esta tela. Para receber sozinho o que acontece na empresa, escolha Dados reais.</p>
+                : <p>Recebe sozinho, assim que acontece na empresa, cada evento marcado abaixo.</p>}
+            >
+              {(field) => (
+                <Select value={form.environment} onValueChange={(v: DeveloperEnvironment) => setForm({ ...form, environment: v })}>
+                  <SelectTrigger {...field}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="sandbox">{ENVIRONMENT_NAME.sandbox}</SelectItem>
+                    <SelectItem value="production">{ENVIRONMENT_NAME.production}</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
             </Labeled>
-            <div>
-              <Label className="mb-2 block">Eventos assinados</Label>
-              <div className="grid max-h-48 grid-cols-2 gap-1 overflow-auto rounded-md border p-2">
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">Eventos assinados</legend>
+              <div className="grid max-h-48 grid-cols-1 gap-1 overflow-auto rounded-md border p-2 sm:grid-cols-2">
                 {events.map((ev) => (
                   <label key={ev.name} className="flex items-center gap-2 text-xs">
                     <Checkbox
@@ -159,7 +166,7 @@ export function WebhooksTab() {
                   </label>
                 ))}
               </div>
-            </div>
+            </fieldset>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
@@ -196,5 +203,5 @@ function validateWebhookUrl(value: string, environment: DeveloperEnvironment): s
   const localhost = ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
   if (parsed.protocol === "https:") return null;
   if (environment === "sandbox" && localhost && parsed.protocol === "http:") return null;
-  return "Webhooks de produção exigem HTTPS. Sandbox aceita HTTP apenas para localhost.";
+  return "Com dados reais, o endereço precisa começar com https. Em teste, http só vale para localhost.";
 }

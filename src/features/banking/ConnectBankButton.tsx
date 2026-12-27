@@ -41,7 +41,7 @@ function isWebUrl(url: string): boolean {
 /**
  * F3-I2 — "Conectar banco" / "Reconectar": explica o que vai acontecer, começa a conexão no servidor
  * (D3) e leva a pessoa ao site do banco. A volta cai em `/dashboard/bancos/retorno`, que conclui e
- * abre o passo de ligar as contas. Sem credencial do provedor: "Pronto, aguardando credencial".
+ * abre o passo de ligar as contas. Sem credencial do provedor: "Ainda não conectado".
  */
 export function ConnectBankButton({ label = "Conectar banco", variant = "default", size, replacing, canDisconnect = true, goTo = openBank }: ConnectBankButtonProps) {
   const baseId = useId().replace(/:/gu, "");

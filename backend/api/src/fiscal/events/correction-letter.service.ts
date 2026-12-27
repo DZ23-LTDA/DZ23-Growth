@@ -50,6 +50,7 @@ import {
 } from './correction-letter-rules.js';
 
 import { inspectFiscalXml } from '../archive/xml-inspector.js';
+import { askLater, assertEventRepeatable, asksFirst, lateFor, refusedAgain } from './event-sends.js';
 
 import type { FiscalArchiveContext, FiscalFileStoreInput, FiscalFileStoreResult } from '../archive/archive.types.js';
 import type {
@@ -64,6 +65,8 @@ import type {
 import type { ProviderEventOutcome } from '../providers/index.js';
 import type { CceModel, CorrectionWarning, CteCorrectionChange } from './correction-letter-rules.js';
 import type { CorrectionLetterBackend, CorrectionLetterRow, CorrectionLetterState } from './correction-letter.repository.js';
+import type { FiscalEventQueue, FiscalEventQueued, FiscalEventSending, FiscalEventTurn } from './event-sends.js';
+import type { OutsideOutcome } from '../../outside-sends/outside-sends.js';
 
 /* ------------------------------------------------------------------------------------------------
  * Erros (código estável + mensagem com a próxima ação)
@@ -152,6 +155,8 @@ export interface CorrectionLetterView {
   requestedBy: string;
   createdAt: string;
   concludedAt: string | null;
+  /** O último envio desta carta, na fila. */
+  sending?: FiscalEventSending | null;
 }
 
 export interface CorrectionLetterPreview {
@@ -216,6 +221,8 @@ export interface FiscalCorrectionLetterServiceDeps<Tx = unknown> {
   /** G1: guarda o XML do evento depois de `registrada` (fora da transação do pedido; nunca lança). */
   archive?: CorrectionLetterArchivePort<Tx>;
   logger?: FiscalCorrectionLetterLogger;
+  /** A fila do que sai (com Postgres, sempre). O registro de cada envio é a carta. */
+  queue?: FiscalEventQueue<Tx>;
 }
 
 /** Interface do plano (F4-E2). */
@@ -273,11 +280,12 @@ export function correctionPreviewHash(input: {
   }));
 }
 
-export function toCorrectionLetterView(row: CorrectionLetterRow): CorrectionLetterView {
+export function toCorrectionLetterView(row: CorrectionLetterRow, sending?: FiscalEventSending | null): CorrectionLetterView {
   return {
     id: row.id, documentId: row.documentId, sequence: row.sequence, state: row.state, text: row.text, changes: row.changes, protocol: row.protocol,
     registeredAt: row.registeredAt, providerSequence: row.providerSequence !== null && row.providerSequence !== row.sequence ? row.providerSequence : null,
     rejection: row.rejection, requestedBy: row.requestedBy, createdAt: row.createdAt, concludedAt: row.concludedAt,
+    ...(sending === undefined ? {} : { sending }),
   };
 }
 
@@ -339,6 +347,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       const evaluation = await this.evaluate(tx, ctx, row, text, changes, null);
       const model = evaluation.model;
       const forbidden = model === null ? [] : CCE_FORBIDDEN[model === 'nfe' ? 'nfe' : 'cte'];
+      const sending = await this.deps.queue?.sending(tx, ctx, evaluation.letters.map((letter) => letter.id));
       const condition = model === null ? null : conditionOfUseFor(model);
       return {
         allowed: evaluation.allowed,
@@ -351,7 +360,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
         conditionOfUse: condition,
         forbidden,
         consolidationNotice: CCE_CONSOLIDATION_NOTICE,
-        previousLetters: evaluation.letters.map(toCorrectionLetterView),
+        previousLetters: evaluation.letters.map((letter) => toCorrectionLetterView(letter, sending ? sending.get(letter.id) ?? null : undefined)),
         textProblem: textCheck && !textCheck.ok ? textCheck.reason : null,
         changesProblem,
         warnings: text === null ? [] : correctionTextWarnings(text),
@@ -380,19 +389,27 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     // Provedor e ambiente que emitiram (D5); sem conexão → o erro do roteador (nada gravado).
     const resolved = await this.deps.providers.forDocument(scope, checked.row);
     if (!canSend(resolved, checked.row.type)) throw new FiscalCorrectionLetterError('FISCAL_CCE_CAPABILITY_UNAVAILABLE');
+    assertEventRepeatable(resolved.providerId);
 
     // T2: reserva a carta (sequência única por nota) ou retoma a pendente da mesma chave.
     const reserved = await this.deps.backend.transaction(scope, (tx) => this.reserve(tx, ctx, checked, keyHash));
     if (reserved.kind === 'done') return this.finish(ctx, reserved.row, reserved.letter, false, null);
 
-    const sent = await this.send(resolved, reserved.row, reserved.model, reserved.letter);
+    const turn = reserved.queued?.turn ?? null;
+    if (reserved.queued && !turn) return this.finish(ctx, reserved.row, reserved.letter, false, null);
+
+    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, reserved.row, reserved.model, reserved.letter, turn) : await this.send(resolved, reserved.row, reserved.model, reserved.letter, turn);
     let outcome: { row: FiscalDocumentRow; letter: CorrectionLetterRow; error?: Error; divergence: CorrectLetterResult['sequenceDivergence']; message: string | null };
     try {
-      outcome = await this.deps.backend.transaction(scope, (tx) => this.apply(tx, ctx, reserved.row, reserved.letter, sent));
+      outcome = await this.deps.backend.transaction(scope, (tx) => this.apply(tx, ctx, reserved.row, reserved.letter, sent, turn));
     } catch (error) {
       if (!(error instanceof LostRace)) throw error;
       // Outra chamada com a mesma chave concluiu antes: devolve o que ficou gravado.
-      const winner = await this.deps.backend.transaction(scope, (tx) => this.letters.findByKey(tx, scope, keyHash));
+      const winner = await this.deps.backend.transaction(scope, async (tx) => {
+        const letter = await this.letters.findById(tx, scope, reserved.letter.id);
+        if (turn && letter && letter.state !== 'pendente') await this.deps.queue!.finish(tx, scope, turn, settledBy(letter));
+        return letter;
+      });
       if (!winner) throw new FiscalCorrectionLetterError('FISCAL_CCE_CONCURRENT_UPDATE');
       return this.finish(ctx, reserved.row, winner, false, null);
     }
@@ -401,6 +418,30 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       : false;
     if (outcome.error) throw outcome.error;
     return this.finish(ctx, outcome.row, outcome.letter, archived, outcome.divergence, outcome.message);
+  }
+
+  /** A rotina `eventos-de-nota`: a carta que ficou na fila. Lança quando a autoridade recusou ou o pedido não saiu (já gravado). */
+  async sendQueued(ctx: FiscalActorContext, turn: FiscalEventTurn): Promise<void> {
+    const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const found = await this.deps.backend.transaction(scope, async (tx) => {
+      const letter = await this.letters.findById(tx, scope, turn.recordId);
+      const row = letter ? await this.documents.findById(tx, scope, letter.documentId) : null;
+      const availability = row ? cceAvailability(row.type) : null;
+      if (letter?.state === 'pendente' && row && availability?.available) return { letter, row, model: availability.model };
+      await this.deps.queue!.finish(tx, scope, turn, settledBy(letter));
+      return null;
+    });
+    if (!found) return;
+    const { letter, row, model } = found;
+    const resolved = await this.deps.providers.forDocument(scope, row);
+    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, row, model, letter, turn) : await this.send(resolved, row, model, letter, turn);
+    // `LostRace`: outra chamada concluiu, ou a vez venceu. A próxima volta confere e encerra o envio.
+    const outcome = await this.deps.backend.transaction(scope, (tx) => this.apply(tx, ctx, row, letter, sent, turn)).catch((error: unknown) => {
+      if (error instanceof LostRace) return null;
+      throw error;
+    });
+    if (outcome?.letter.state === 'registrada') await this.archiveEvent(ctx, scope, resolved, outcome.row, outcome.letter, sent.event?.xml);
+    if (outcome?.error) throw outcome.error;
   }
 
   /* ---------------------------------------------- rotina ---------------------------------------------- */
@@ -416,7 +457,12 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
   async reconcilePending(scope: FiscalScope, options: { audit: CorrectionLetterSystemAudit; limit?: number }): Promise<CorrectionLetterReconcileReport> {
     const report: CorrectionLetterReconcileReport = { processed: 0, concluded: 0, failed: 0 };
     const before = new Date(this.now().getTime() - CCE_RECHECK_MIN_AGE_MS).toISOString();
-    const pending = await this.deps.backend.transaction(scope, (tx) => this.letters.listPending(tx, scope, { createdBefore: before, limit: options.limit ?? 25 }));
+    // As que têm envio na fila são da rotina `eventos-de-nota`: aqui ficam só as de antes dela.
+    const pending = await this.deps.backend.transaction(scope, async (tx) => {
+      const letters = await this.letters.listPending(tx, scope, { createdBefore: before, limit: options.limit ?? 25 });
+      const queued = await this.deps.queue?.latest(tx, scope, letters.map((letter) => letter.id));
+      return letters.filter((letter) => !queued?.has(letter.id));
+    });
     const ctx: FiscalActorContext = { ...scope, actorId: CCE_SYSTEM_ACTOR, actorKind: 'sistema', ownOnly: false, audit: (event, tx) => options.audit(scope, event, tx) };
     for (const letter of pending) {
       try {
@@ -446,14 +492,15 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
   }
 
   /** Consulta o XML do evento antes de reenviar (ver `reconcilePending`). Nunca lança. */
-  private async recheckThenSend(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, model: CceModel, letter: CorrectionLetterRow): Promise<SendResult> {
+  private async recheckThenSend(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, model: CceModel, letter: CorrectionLetterRow, turn: FiscalEventTurn | null = null): Promise<SendResult> {
     let body: Uint8Array;
     try {
       body = await resolved.client.downloadXml(resolved.context, { type: row.type, reference: row.reference, event: { kind: 'carta_correcao', sequence: letter.sequence } });
     } catch (error) {
       // "Não tenho o XML" (recusa ou capacidade): a autoridade não tem a carta → reenvia o mesmo pedido. Rede: fica pendente.
       if (isProviderError(error) && (error.code === 'FISCAL_PROVIDER_REJECTED' || error.code === 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE')) {
-        return this.send(resolved, row, model, letter);
+        const sent = await this.send(resolved, row, model, letter, turn);
+        return sent.event ? { ...sent, event: refusedAgain(sent.event, resolved.providerId, false) } : sent;
       }
       const code = isProviderError(error) ? error.code : 'FISCAL_PROVIDER_UNEXPECTED_ERROR';
       return { error: Object.assign(new Error('A consulta da carta de correção no emissor falhou.'), { code }), notReached: false };
@@ -523,12 +570,13 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
 
   /** T2. `kind: 'done'` quando outra chamada com a mesma chave já concluiu a carta. */
   private async reserve(tx: Tx, ctx: FiscalActorContext, checked: Exclude<CheckedRequest, { kind: 'done' }>, keyHash: string):
-    Promise<{ kind: 'send'; row: FiscalDocumentRow; letter: CorrectionLetterRow; model: CceModel } | { kind: 'done'; row: FiscalDocumentRow; letter: CorrectionLetterRow }> {
+    Promise<{ kind: 'send'; row: FiscalDocumentRow; letter: CorrectionLetterRow; model: CceModel; queued?: FiscalEventQueued | undefined } | { kind: 'done'; row: FiscalDocumentRow; letter: CorrectionLetterRow }> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const current = await this.documents.findById(tx, scope, checked.row.id);
     if (!current) throw new FiscalCorrectionLetterError('FISCAL_DOCUMENT_NOT_FOUND');
     if (current.status !== 'autorizada') throw new FiscalCorrectionLetterError('FISCAL_CCE_NOT_ALLOWED', undefined, { status: current.status });
-    if (checked.kind === 'send') return { kind: 'send', row: current, letter: checked.letter, model: checked.model };
+    // Carta que já tinha saído: quem manda pergunta antes.
+    if (checked.kind === 'send') return { kind: 'send', row: current, letter: checked.letter, model: checked.model, queued: await this.put(tx, ctx, checked.letter, true) };
 
     let letter: CorrectionLetterRow | null;
     if (checked.reopen) letter = await this.letters.reopen(tx, scope, checked.reopen.id, checked.nextSequence);
@@ -543,7 +591,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       const same = await this.letters.findByKey(tx, scope, keyHash);
       if (same && same.documentId === current.id && same.requestHash === checked.requestHash) {
         if (same.state === 'registrada') return { kind: 'done', row: current, letter: same };
-        if (same.state === 'pendente') return { kind: 'send', row: current, letter: same, model: checked.model };
+        if (same.state === 'pendente') return { kind: 'send', row: current, letter: same, model: checked.model, queued: await this.put(tx, ctx, same, true) };
       }
       throw new FiscalCorrectionLetterError('FISCAL_CCE_CONCURRENT_UPDATE');
     }
@@ -552,11 +600,20 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       summary: `Pedido da carta de correção nº ${letter.sequence} da ${FISCAL_MODEL_INFO[current.type].label} enviado ao emissor que a autorizou.`,
       after: { sequence: letter.sequence, state: letter.state, textLength: letter.text.length, changes: letter.changes?.length ?? 0, providerId: current.providerId, environment: current.environment },
     }, tx);
-    return { kind: 'send', row: current, letter, model: checked.model };
+    return { kind: 'send', row: current, letter, model: checked.model, queued: await this.put(tx, ctx, letter, false) };
+  }
+
+  private async put(tx: Tx, ctx: FiscalActorContext, letter: CorrectionLetterRow, repeat: boolean): Promise<FiscalEventQueued | undefined> {
+    const queued = await this.deps.queue?.put(tx, ctx, { kind: 'nota_corrigir', recordId: letter.id, sendKey: `${letter.requestHash}:${letter.sequence}`, requestedBy: ctx.actorId, replaces: true,
+      ...(repeat ? { request: { repeat } } : {}) });
+    if (queued?.busy) throw new FiscalCorrectionLetterError('FISCAL_CCE_CONCURRENT_UPDATE');
+    return queued;
   }
 
   /** Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
-  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, model: CceModel, letter: CorrectionLetterRow): Promise<SendResult> {
+  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, model: CceModel, letter: CorrectionLetterRow, turn: FiscalEventTurn | null = null): Promise<SendResult> {
+    const late = lateFor(turn);
+    if (late) return late;
     try {
       if (model === 'nfe') {
         return { event: await resolved.client.correctionLetter(resolved.context, { reference: row.reference, text: letter.text }), notReached: false };
@@ -577,7 +634,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     }
   }
 
-  private async apply(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, letter: CorrectionLetterRow, sent: SendResult):
+  private async apply(tx: Tx, ctx: FiscalActorContext, row: FiscalDocumentRow, letter: CorrectionLetterRow, sent: SendResult, turn: FiscalEventTurn | null = null):
     Promise<{ row: FiscalDocumentRow; letter: CorrectionLetterRow; error?: Error; divergence: CorrectLetterResult['sequenceDivergence']; message: string | null }> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     // Quem concluir primeiro (mesma chave em duas chamadas) fica com a carta; a outra devolve o que ficou gravado.
@@ -619,7 +676,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       concluded = await this.letters.conclude(tx, scope, letter.id, { state: 'rejeitada', rejection: { code, message: reason }, concludedAt: at });
       if (!concluded) throw new LostRace();
       error = new FiscalCorrectionLetterError('FISCAL_CCE_REJECTED', `A autoridade recusou a carta de correção: ${reason} A nota continua autorizada e a carta não conta.`, { authorityCode: code });
-    } else if (sent.error && sent.notReached) {
+    } else if (sent.error && sent.notReached && !asksFirst(turn)) {
       concluded = await this.letters.conclude(tx, scope, letter.id, { state: 'nao_enviada', concludedAt: at });
       if (!concluded) throw new LostRace();
       error = new FiscalCorrectionLetterError('FISCAL_CCE_NOT_SENT', undefined, { providerCode: sent.error.code });
@@ -628,6 +685,9 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       concluded = letter;
       message = 'O emissor ainda não devolveu o protocolo do evento da carta de correção. A carta só conta como registrada com esse protocolo; repita o envio com a mesma chave para o DZ23 perguntar de novo.';
     }
+
+    // A vez venceu no meio: desfaz, e quem a tomou grava.
+    if (turn && !await this.deps.queue!.finish(tx, scope, turn, concluded.state === 'pendente' ? askLater(turn, sent.error?.code) : settledBy(concluded, sent.error?.code))) throw new LostRace();
 
     await ctx.audit({
       action: 'fiscal.cce.result', resource: 'fiscal_document', recordId: row.id,
@@ -705,9 +765,11 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     ctx: FiscalActorContext, row: FiscalDocumentRow, letter: CorrectionLetterRow, archived: boolean, divergence: CorrectLetterResult['sequenceDivergence'], message: string | null = null,
   ): Promise<CorrectLetterResult> {
     const text = letter.text;
-    const fresh = await this.deps.backend.transaction(ctx, async (tx) => this.documents.findById(tx, ctx, row.id));
+    const { fresh, sending } = await this.deps.backend.transaction(ctx, async (tx) => ({
+      fresh: await this.documents.findById(tx, ctx, row.id), sending: this.deps.queue ? (await this.deps.queue.sending(tx, ctx, [letter.id])).get(letter.id) ?? null : undefined,
+    }));
     return {
-      letter: toCorrectionLetterView(letter), document: toFiscalDocumentView(fresh ?? row), warnings: correctionTextWarnings(text), archived,
+      letter: toCorrectionLetterView(letter, sending), document: toFiscalDocumentView(fresh ?? row), warnings: correctionTextWarnings(text), archived,
       message: message ?? (letter.state === 'pendente' ? 'Carta ainda sem o protocolo do evento.' : null), sequenceDivergence: divergence,
     };
   }
@@ -732,6 +794,9 @@ export function cceProofFromXml(type: FiscalDocumentRow['type'], sequence: numbe
   const at = registeredAt && Number.isFinite(Date.parse(registeredAt)) ? new Date(Date.parse(registeredAt)).toISOString() : null;
   return { protocol: inspection.protocol as string, registeredAt: at };
 }
+
+const settledBy = (letter: CorrectionLetterRow | null, code?: string): OutsideOutcome => (letter?.state === 'registrada' ? { state: 'enviado' }
+  : { state: 'nao_saiu', code: letter?.state === 'rejeitada' ? 'FISCAL_CCE_REJECTED' : code ?? 'FISCAL_CCE_NOT_SENT' });
 
 function rejectedError(letter: CorrectionLetterRow): FiscalCorrectionLetterError {
   const reason = letter.rejection?.message ?? ERRORS.FISCAL_CCE_REJECTED.message;

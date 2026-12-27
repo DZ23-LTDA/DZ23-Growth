@@ -15,6 +15,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
 import { useSubscription } from "@/features/billing/useSubscription";
 import { hasUsableCurrentLicense } from "@/features/billing/licenseUiState";
+import { formatLimitValue } from "@/features/billing/limit-text";
 import {
   PLANS_CATALOG,
   ALL_PLANS_INCLUDE,
@@ -59,10 +60,6 @@ const LICENSE_LABELS: Record<string, string> = {
 
 function hasLimits(value: PlanLimitMap | null | undefined): value is PlanLimitMap {
   return Boolean(value && Object.keys(value).length > 0);
-}
-
-function formatLimitValue(value: number | null): string {
-  return value === null ? "Ilimitado" : value.toLocaleString("pt-BR");
 }
 
 export function PlansPage() {

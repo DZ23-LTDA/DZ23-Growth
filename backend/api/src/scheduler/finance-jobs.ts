@@ -11,6 +11,7 @@
  */
 import { openFinanceSyncFinanceJob } from '../banking/connections/open-finance-sync.job.js';
 import { recurrencesFinanceJob } from '../finance/recurrences/recurrences.job.js';
+import { outsideSendsCleanupFinanceJob, outsideSendsFinanceJob } from '../payments/charges/charge-sends.job.js';
 import { chargeCancelRetryFinanceJob } from '../payments/webhooks/charge-cancel-retry.job.js';
 import { paymentRecheckFinanceJob } from '../payments/webhooks/payment-recheck.job.js';
 import { pixAutomaticoFinanceJob } from '../payments/mandates/mandate-charges.job.js';
@@ -23,5 +24,5 @@ import type { FinanceJob } from './finance-worker.runtime.js';
 import { PRIVACY_JOBS } from './privacy-jobs.js';
 import { statementPdfExpiryFinanceJob } from '../banking/statements/statement-pdf-expiry.job.js';
 
-export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
+export const FINANCE_JOBS: readonly FinanceJob[] = [outsideSendsFinanceJob, outsideSendsCleanupFinanceJob, openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
   batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, dunningQueueFinanceJob, dunningConsentDeadlineFinanceJob, paymentRecheckFinanceJob, statementPdfExpiryFinanceJob, ...PRIVACY_JOBS];

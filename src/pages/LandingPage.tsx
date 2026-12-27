@@ -349,7 +349,7 @@ const DEMO_MENU: DemoMenuGroup[] = [
       { label: "PDV / Caixa", icon: ScanLine },
       { label: "Compras", icon: ShoppingCart },
       { label: "Financeiro", icon: CreditCard, demoKey: "financeiro" },
-      { label: "Notas Fiscais", icon: Receipt },
+      { label: "Notas Fiscais", icon: Receipt, badge: "em breve" },
       { label: "Documentos", icon: FileSignature },
       { label: "Contratos", icon: FileSignature },
     ],
@@ -638,8 +638,7 @@ export function LandingPage() {
             </h1>
 
             <p className="mt-7 max-w-xl text-lg leading-8 text-bolten-ink/65 sm:text-xl">
-              Uma plataforma para CRM, WhatsApp, PDV e financeiro — com a Sofia
-              coordenando sua operação.
+              Uma plataforma para CRM, vendas, PDV e financeiro. WhatsApp oficial e a assistente Sofia: em breve.
             </p>
 
             <div className="mt-9 flex flex-wrap items-center gap-3">
@@ -729,7 +728,7 @@ export function LandingPage() {
             {
               icon: MessageSquare,
               title: "WhatsApp",
-              desc: "Conexão por QR, fila de atendimento e respostas rápidas.",
+              desc: "Atendimento pelo WhatsApp oficial, em breve.",
             },
             {
               icon: Calendar,

@@ -16,9 +16,10 @@ import { GUARDED_TABLES, RecordGuard, guardedStatus, readRecords } from '../api/
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { ConnectionOperations } from '../api/src/function-catalog/confirm.service.js';
 import { DAY_ROWS } from '../api/src/function-catalog/external-text-guard.js';
-import { PaymentProviderError } from '../api/src/payments/payment-provider.port.js';
+import { DrizzleChargesRepository } from '../api/src/payments/charges/index.js';
 import { cancelInstallmentsBody } from '../api/src/routes/finance/titles.schemas.js';
 import { cancelSalesDocumentBodySchema } from '../api/src/routes/sales/sales.schemas.js';
+import { leavingPort } from '../api/src/security/leaving-port.js';
 import { validEnv } from './helpers/env.js';
 import { createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
@@ -550,23 +551,14 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   };
   const cancelCharge = (id: string) => ({ params: { id }, body: { reason: 'SINTETICO' } });
 
-  it('A1: a cobrança foi cancelada no provedor e a resposta se perdeu: "incerto", nunca "nada foi feito"', async () => {
+  it('A1: cancelar a cobrança só entra na fila: a ação não fala com o provedor, e a cobrança segue ativa até a rotina mandar', async () => {
     const id = await charge();
-    outside.after = () => { throw new PaymentProviderError('PAYMENT_PROVIDER_TIMEOUT', 504); };
-    const done = await doOnScreen(CANCELAR_COBRANCA, cancelCharge(id));
-    expect(outside.canceled).toHaveLength(1);
-    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'incerto' });
-    expect(done.mensagem).not.toContain('Nada foi feito');
-  });
-
-  it('A1: o registro mudou enquanto o provedor cancelava: a rota ainda grava o que aconteceu lá fora', async () => {
-    const id = await charge();
-    outside.after = () => rows('UPDATE public.fin_charges SET updated_at = now() WHERE id::text = $1', id);
     const done = await doOnScreen(CANCELAR_COBRANCA, cancelCharge(id));
     expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
-    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('cancelada');
+    expect(outside.canceled).toEqual([]);
+    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('ativa');
+    expect(await rows("SELECT state FROM public.outside_sends WHERE record_id::text = $1 AND kind = 'cobranca_cancelar'", id)).toEqual([{ state: 'aguardando' }]);
   });
-
   it('A1: a ficha que não diz que fala com o provedor não chega a ele, e a cobrança continua ativa', async () => {
     const id = await charge();
     const { sendsOut: _out, ...silent } = CANCELAR_COBRANCA as Json;
@@ -574,7 +566,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(outside.canceled, JSON.stringify(done)).toEqual([]);
     expect(done).toMatchObject({ situacao: 'falhou' });
     expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('ativa');
-    expect(await incidents(silent)).toMatchObject([{ problem: 'terceiro', detail: 'cobrança' }]);
+    expect(await incidents(silent)).toMatchObject([{ problem: 'terceiro', detail: 'fila de envio' }]);
   });
 
   /** A rota real de cancelar a cobrança, com a trava na parcela dela, como o revisor mediu. */
@@ -587,15 +579,25 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     return { owner, answer: guardedStatus(guard, answer.statusCode) ?? { status: answer.statusCode, body: answer.json() } };
   };
 
-  it('A1: rota real, a parcela mudou depois de o provedor cancelar: nunca "nada foi feito", e o cancelamento fica registrado', async () => {
+  // A cobrança passou para a fila (F7-FILA-EXTERNA). O caso medido pelo revisor continua valendo para toda porta que ainda fala direto.
+  it.each([['a cobrança', 'fin_charges', 'UPDATE public.fin_charges SET updated_at = now() WHERE id::text = $1'],
+    ['a parcela', 'fin_installments', 'UPDATE public.fin_installments SET dunning_paused = true WHERE id = (SELECT installment_id FROM public.fin_charges WHERE id::text = $1)']])('A1: porta direta, e %s mudou depois de o provedor cancelar: o que aconteceu lá fora fica gravado, e nunca é "nada foi feito"', async (_name, table, change) => {
     const id = await charge();
-    outside.after = () => rows("UPDATE public.fin_installments SET dunning_paused = true WHERE id = (SELECT installment_id FROM public.fin_charges WHERE id::text = $1)", id);
-    const { answer } = await cancelUnderGuard(id, true);
+    const [{ installment_id: owner }] = await rows('SELECT installment_id::text AS installment_id FROM public.fin_charges WHERE id::text = $1', id);
+    const seen = await database.withTenantScope(A, (tx) => readRecords(tx, A, [{ table, id: table === 'fin_charges' ? id : owner }]));
+    const guard = new RecordGuard(A, seen, { sendsOut: true, waitMs: 500 } as never);
+    const operationId = await operationIn('running');
+    outside.after = () => rows(change, id);
+    const saved = await runWithAuditOrigin(async (mark) => {
+      mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId }, guard);
+      await leavingPort('cobrança', cobrador).cancelCharge(`sim-${id}`);
+      return database.withTenantScope(A, (tx) => new DrizzleChargesRepository(database).update(tx, A, id, 'ativa', { status: 'cancelada', cancelReason: 'SINTETICO', cancelledAt: new Date().toISOString(), cancelledBy: ana, updatedBy: ana }));
+    });
     expect(outside.canceled).toHaveLength(1);
-    expect(JSON.stringify(answer)).not.toContain('Nada foi feito');
-    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('cancelada');
+    expect(saved).toMatchObject({ status: 'cancelada' });
+    expect(guard.out).toBe('cobrança');
+    expect(JSON.stringify(guardedStatus(guard, 409))).not.toContain('Nada foi feito');
   });
-
   it('A1: rota real, sem ninguém ter avisado que ela fala com o provedor: a porta não deixa sair', async () => {
     const id = await charge();
     const { answer } = await cancelUnderGuard(id, false);

@@ -27,6 +27,7 @@ import { inspectFiscalXml } from '../archive/xml-inspector.js';
 import { PREVIEW_HASH_PATTERN, idempotencyKeyHash, sha256Hex } from '../issuance/reference.js';
 import { MANIFEST_KINDS, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
+import { askLater, assertEventRepeatable, lateFor, refusedAgain } from '../events/event-sends.js';
 import {
   CONCLUSIVE_MANIFEST_KINDS,
   MANIFESTACAO_PRAZOS,
@@ -46,6 +47,8 @@ import { FiscalReceivedError } from './received.types.js';
 
 import type { FiscalArchiveStorage, FiscalFileRow } from '../archive/archive.types.js';
 import type { ManifestKind, ProviderEventOutcome } from '../providers/index.js';
+import type { FiscalEventQueue, FiscalEventSending, FiscalEventTurn } from '../events/event-sends.js';
+import type { OutsideOutcome } from '../../outside-sends/outside-sends.js';
 import type { FiscalManifestationBackend } from './manifestation.repository.js';
 import type { ManifestationDeadlineRule } from './manifestation-rules.js';
 import type {
@@ -78,6 +81,8 @@ export interface FiscalManifestationServiceDeps<Tx = unknown> {
   storage?: Pick<FiscalArchiveStorage, 'putObject'>;
   rules?: readonly ManifestationDeadlineRule[];
   logger?: FiscalManifestationLogger;
+  /** A fila do que sai (com Postgres, sempre). O registro de cada envio é a nota recebida. */
+  queue?: FiscalEventQueue<Tx>;
 }
 
 export type ManifestationSystemAudit = (scope: ReceivedScope, event: ReceivedAuditEvent, tx: unknown) => Promise<void>;
@@ -139,6 +144,9 @@ type RunInput = {
   requestHash: string;
   automatic: boolean;
 };
+
+/** O pedido como foi confirmado. Vai cifrado na fila, com quem pediu. */
+type Order = Omit<RunInput, 'previewHash'> & Pick<ReceivedActorContext, 'actorId' | 'actorKind'> & Pick<Evaluation, 'eventType' | 'sequence' | 'dueDate' | 'source'>;
 
 type SendResult = { outcome?: ProviderEventOutcome; error?: Error & { code?: string }; notReached: boolean };
 
@@ -284,7 +292,7 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
   private async run(ctx: ReceivedActorContext, receivedId: string, input: RunInput): Promise<ManifestResult> {
     const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
 
-    // T1: idempotência, regras com fonte e prévia (sem gravar nada).
+    // T1: idempotência, regras com fonte e prévia; o pedido entra na fila.
     const checked = await this.deps.backend.transaction(scope, async (tx) => {
       const received = await this.findReceived(tx, scope, receivedId, true);
       const replay = await this.replayOrConflict(tx, scope, received, input);
@@ -295,49 +303,98 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
       if (input.previewHash !== null && this.previewHashOf(received, input.kind, evaluation) !== input.previewHash) {
         throw new FiscalManifestationError('FISCAL_MANIFEST_PREVIEW_STALE');
       }
-      return { received, evaluation } as const;
+      assertEventRepeatable(received.providerId);
+      const { eventType, sequence, dueDate, source } = evaluation;
+      const order: Order = {
+        kind: input.kind, justification: input.justification, keyHash: input.keyHash, requestHash: input.requestHash, automatic: input.automatic,
+        actorId: ctx.actorId.slice(0, 200), actorKind: ctx.actorKind, eventType, sequence, dueDate, source,
+      };
+      const queued = await this.deps.queue?.put(tx, scope, {
+        kind: 'nota_manifestar', recordId: received.id, sendKey: `${input.requestHash}:${sequence}`, requestedBy: ctx.actorId, request: { ...order }, ...(input.automatic ? {} : { replaces: true }),
+      });
+      if (queued?.busy) throw new FiscalManifestationError('FISCAL_MANIFEST_CONCURRENT');
+      return { received, order, queued } as const;
     });
     if ('replay' in checked) return checked.replay;
+    const { received, order, queued } = checked;
+    if (queued && !queued.turn) return this.waiting(scope, received, order, queued.id);
+    const done = await this.sendAndRecord(ctx, received, order, queued?.turn ?? null);
+    return done ?? this.waiting(scope, received, order, queued!.id);
+  }
 
-    const target = targetOf(checked.received);
-    const sent = await this.send(scope, target, input);
+  /** A rotina `eventos-de-nota`: a manifestação que ficou na fila. Lança quando a autoridade recusou ou o pedido não saiu (já gravado). */
+  async sendQueued(ctx: ReceivedActorContext, turn: FiscalEventTurn): Promise<void> {
+    const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const order = this.deps.queue!.read<Order>(scope, turn);
+    const received = await this.deps.backend.transaction(scope, async (tx) => {
+      const found = await this.findReceived(tx, scope, turn.recordId, true);
+      const history = await this.repository.listManifestations(tx, scope, found.id);
+      const same = history.find((record) => record.eventType === order.eventType && record.sequence === order.sequence && record.result === 'registrado');
+      const evaluation = this.evaluate(found, history, order.kind);
+      // O que já saiu continua sendo perguntado, mesmo que hoje não coubesse mais: só o emissor sabe se valeu.
+      if (!same && (evaluation.allowed || turn.attempts > 1)) return found;
+      await this.deps.queue!.finish(tx, scope, turn, same ? { state: 'enviado' } : { state: 'nao_saiu', code: evaluation.code ?? 'FISCAL_MANIFEST_NOT_ALLOWED' });
+      return null;
+    });
+    // Quem pediu assina o registro, também quando é a rotina que manda.
+    if (received) await this.sendAndRecord(ctx, received, order, turn);
+  }
+
+  /** Manda e grava. `null`: a vez venceu no meio, e quem a tomou grava. */
+  private async sendAndRecord(ctx: ReceivedActorContext, target: ReceivedWithZone, order: Order, turn: FiscalEventTurn | null): Promise<ManifestResult | null> {
+    const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const sent = lateFor(turn) ?? await this.send(scope, targetOf(target), order);
+    const again = turn !== null && turn.attempts > 1;
+    if (again && 'outcome' in sent && sent.outcome) sent.outcome = refusedAgain(sent.outcome, target.providerId, false);
 
     // T2: grava a tentativa com o resultado; só "registrado" muda a nota.
     const written = await this.deps.backend.transaction(scope, async (tx) => {
-      const received = await this.findReceived(tx, scope, receivedId, true);
+      const received = await this.findReceived(tx, scope, target.id, true);
       const at = this.now().toISOString();
-      const proof = sent.outcome ? manifestationProof(input.kind, checked.evaluation.sequence, sent.outcome) : null;
-      const rejected = !proof && sent.outcome?.status === 'rejeitado';
-      const result: ManifestationRecord['result'] = proof ? 'registrado' : rejected ? 'rejeitado' : sent.error && sent.notReached ? 'nao_enviado' : 'situacao_incerta';
+      const outcome = 'outcome' in sent ? sent.outcome : undefined;
+      const proof = outcome ? manifestationProof(order.kind, order.sequence, outcome) : null;
+      const rejected = !proof && outcome?.status === 'rejeitado';
+      const errorCode = sent.error?.code ?? null;
+      const result: ManifestationRecord['result'] = proof ? 'registrado' : rejected ? 'rejeitado' : sent.error && sent.notReached && !again ? 'nao_enviado' : 'situacao_incerta';
+      if (turn) {
+        // A Focus não reconhece o pedido repetido: sem resposta, quem decide é a pessoa.
+        const done: OutsideOutcome = result === 'registrado' ? { state: 'enviado' } : result === 'rejeitado' ? { state: 'nao_saiu', code: 'FISCAL_MANIFEST_REJECTED' }
+          : result === 'nao_enviado' ? { state: 'nao_saiu', code: errorCode ?? 'FISCAL_MANIFEST_NOT_SENT' }
+            : received.providerId === 'focus_nfe' ? { state: 'incerto', code: errorCode ?? 'FISCAL_EVENT_WITHOUT_PROOF' } : askLater(turn, errorCode ?? undefined);
+        if (!await this.deps.queue!.finish(tx, scope, turn, done)) return null;
+        // A primeira dúvida já está no histórico: repetir sem resposta não acrescenta nada.
+        if (again && result === 'situacao_incerta') return { waiting: turn.id } as const;
+      }
       const record: ManifestationRecord = {
-        id: randomUUID(), tenantId: scope.tenantId, companyId: scope.companyId, receivedId: received.id, kind: input.kind,
-        eventType: checked.evaluation.eventType, sequence: checked.evaluation.sequence, result,
-        protocol: proof?.protocol ?? null, registeredAt: proof ? (proof.registeredAt ?? at) : null, justification: input.justification,
-        rejectionCode: rejected ? (sent.outcome?.rejection?.code ?? 'rejeitado').slice(0, 60) : null,
-        rejectionMessage: rejected ? (sent.outcome?.rejection?.message ?? fiscalManifestationErrorMessage('FISCAL_MANIFEST_REJECTED')).slice(0, MAX_MESSAGE) : null,
-        providerId: received.providerId, environment: received.environment, dueDate: checked.evaluation.dueDate,
-        deadlineSource: checked.evaluation.source.slice(0, 500), idempotencyKeyHash: input.keyHash, requestHash: input.requestHash,
-        actorId: ctx.actorId.slice(0, 200), actorKind: ctx.actorKind, automatic: input.automatic, createdAt: at,
+        id: randomUUID(), tenantId: scope.tenantId, companyId: scope.companyId, receivedId: received.id, kind: order.kind,
+        eventType: order.eventType, sequence: order.sequence, result,
+        protocol: proof?.protocol ?? null, registeredAt: proof ? (proof.registeredAt ?? at) : null, justification: order.justification,
+        rejectionCode: rejected ? (outcome?.rejection?.code ?? 'rejeitado').slice(0, 60) : null,
+        rejectionMessage: rejected ? (outcome?.rejection?.message ?? fiscalManifestationErrorMessage('FISCAL_MANIFEST_REJECTED')).slice(0, MAX_MESSAGE) : null,
+        providerId: received.providerId, environment: received.environment, dueDate: order.dueDate,
+        deadlineSource: order.source.slice(0, 500), idempotencyKeyHash: order.keyHash, requestHash: order.requestHash,
+        actorId: order.actorId, actorKind: order.actorKind, automatic: order.automatic, createdAt: at,
       };
       if (!(await this.repository.insertManifestation(tx, record))) {
-        const replay = await this.replayOrConflict(tx, scope, received, input);
+        const replay = await this.replayOrConflict(tx, scope, received, order);
         if (replay) return { replay } as const;
         this.deps.logger?.error({ event: 'fiscal.received.manifestation_conflict', receivedId: received.id, eventType: record.eventType, sequence: record.sequence },
           'manifestação registrada no emissor colidiu com outra da mesma sequência; confira a nota');
         throw new FiscalManifestationError('FISCAL_MANIFEST_CONCURRENT', { protocol: record.protocol });
       }
-      if (result === 'registrado') await this.repository.setManifestationStatus(tx, scope, received.id, input.kind, at, ctx.actorId);
+      if (result === 'registrado') await this.repository.setManifestationStatus(tx, scope, received.id, order.kind, at, order.actorId);
       await ctx.audit({
         action: AUDIT_ACTION[result], resource: 'fiscal_received', recordId: received.id,
-        summary: `Manifestação ${input.kind} (${record.eventType}, sequência ${record.sequence}): ${result}.`,
+        summary: `Manifestação ${order.kind} (${record.eventType}, sequência ${record.sequence}): ${result}.`,
         after: {
-          manifestationId: record.id, kind: input.kind, eventType: record.eventType, sequence: record.sequence, result, protocol: record.protocol,
-          automatic: input.automatic, errorCode: record.rejectionCode ?? sent.error?.code ?? null,
+          manifestationId: record.id, kind: order.kind, eventType: record.eventType, sequence: record.sequence, result, protocol: record.protocol,
+          automatic: order.automatic, errorCode: record.rejectionCode ?? errorCode,
         },
       }, tx);
       const after = await this.findReceived(tx, scope, received.id, false);
       return { record, received: after } as const;
     });
+    if (!written || 'waiting' in written) return null;
     if ('replay' in written) return written.replay;
 
     const { record } = written;
@@ -350,6 +407,28 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
     return { received: toReceivedView(written.received), manifestation: toManifestationView(record), replay: false };
   }
 
+  /** O pedido está na fila e ainda não tem resposta: a nota não mudou. */
+  private async waiting(scope: ReceivedScope, received: ReceivedWithZone, order: Order, sendId: string): Promise<ManifestResult> {
+    const { now, history } = await this.deps.backend.transaction(scope, async (tx) => ({
+      now: await this.findReceived(tx, scope, received.id, false), history: await this.repository.listManifestations(tx, scope, received.id),
+    }));
+    const known = history.filter((record) => record.requestHash === order.requestHash && record.sequence === order.sequence);
+    const record = known.find((item) => item.result === 'registrado') ?? known.find((item) => item.result === 'situacao_incerta') ?? {
+      id: sendId, tenantId: scope.tenantId, companyId: scope.companyId, receivedId: received.id, kind: order.kind, eventType: order.eventType, sequence: order.sequence,
+      result: 'situacao_incerta' as const, protocol: null, registeredAt: null, justification: order.justification, rejectionCode: null, rejectionMessage: null,
+      providerId: received.providerId, environment: received.environment, dueDate: order.dueDate, deadlineSource: order.source.slice(0, 500), idempotencyKeyHash: order.keyHash,
+      requestHash: order.requestHash, actorId: order.actorId, actorKind: order.actorKind, automatic: order.automatic, createdAt: this.now().toISOString(),
+    };
+    return { received: toReceivedView(now), manifestation: toManifestationView(record), replay: false };
+  }
+
+  /** Cada nota com o último envio da manifestação dela, numa leitura só. Sem a fila, as notas como vieram. */
+  async withSending<Received extends { id: string }>(scope: ReceivedScope, notes: readonly Received[]): Promise<(Received & { sending?: FiscalEventSending | null })[]> {
+    const queue = this.deps.queue;
+    if (!queue || notes.length === 0) return [...notes];
+    const sending = await this.deps.backend.transaction(scope, (tx) => queue.sending(tx, scope, notes.map(({ id }) => id)));
+    return notes.map((note) => ({ ...note, sending: sending.get(note.id) ?? null }));
+  }
   /* ---------------------------------------------- consultas ---------------------------------------------- */
 
   async history(ctx: ReceivedActorContext, receivedId: string): Promise<ManifestationView[]> {
@@ -463,15 +542,17 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
 
   /** Rotina: CIÊNCIA (só ela) das NF-e novas dos estabelecimentos com a ciência automática ligada. Nunca conclusiva. */
   async autoAcknowledgeDue(scope: ReceivedScope, options: { audit: ManifestationSystemAudit }): Promise<{ processed: number; failed: number; sent: number }> {
-    const { enabled, rows } = await this.deps.backend.transaction(scope, async (tx) => ({
-      enabled: new Set((await this.repository.enabledSettings(tx, scope)).map((item) => item.establishmentId)),
-      rows: await this.repository.toManifest(tx, scope),
-    }));
+    const { enabled, rows, sends } = await this.deps.backend.transaction(scope, async (tx) => {
+      const due = await this.repository.toManifest(tx, scope);
+      return { enabled: new Set((await this.repository.enabledSettings(tx, scope)).map((item) => item.establishmentId)), rows: due, sends: await this.deps.queue?.latest(tx, scope, due.map((row) => row.id)) };
+    });
     const report = { processed: 0, failed: 0, sent: 0 };
     if (enabled.size === 0) return report;
     const ctx: ReceivedActorContext = { ...scope, actorId: MANIFESTATION_SYSTEM_ACTOR, actorKind: 'sistema', audit: (event, tx) => options.audit(scope, event, tx) };
     for (const row of rows) {
       if (!enabled.has(row.establishmentId) || row.manifestationStatus !== 'sem_manifestacao') continue;
+      // Já há pedido na fila, ou o último ficou sem resposta: a rotina não pede de novo por cima.
+      if (['aguardando', 'enviando', 'incerto'].includes(sends?.get(row.id)?.state ?? '')) continue;
       report.processed += 1;
       try {
         const result = await this.run(ctx, row.id, {
@@ -544,7 +625,7 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
   }
 
   /** Replay (mesmo pedido com a mesma chave e resultado final) ou 409; `null` = pedido novo (ou tentativa de novo). */
-  private async replayOrConflict(tx: Tx, scope: ReceivedScope, received: ReceivedWithZone, input: RunInput): Promise<ManifestResult | null> {
+  private async replayOrConflict(tx: Tx, scope: ReceivedScope, received: ReceivedWithZone, input: Pick<RunInput, 'keyHash' | 'requestHash'>): Promise<ManifestResult | null> {
     const final = await this.repository.findFinalByKey(tx, scope, input.keyHash);
     if (!final) return null;
     if (final.requestHash !== input.requestHash || final.receivedId !== received.id) throw new FiscalManifestationError('FISCAL_MANIFEST_IDEMPOTENCY_CONFLICT');
@@ -625,7 +706,7 @@ export class FiscalManifestationService<Tx = unknown> implements ManifestationSe
   }
 
   /** Chama o emissor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
-  private async send(scope: ReceivedScope, target: ReceivedManifestTarget, input: RunInput): Promise<SendResult> {
+  private async send(scope: ReceivedScope, target: ReceivedManifestTarget, input: Pick<RunInput, 'kind' | 'justification'>): Promise<SendResult> {
     try {
       const outcome = await this.deps.sender.send(scope, target, { kind: input.kind, ...(input.justification === null ? {} : { justification: input.justification }) });
       return { outcome, notReached: false };

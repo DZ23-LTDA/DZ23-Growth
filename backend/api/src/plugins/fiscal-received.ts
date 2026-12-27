@@ -30,6 +30,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { documentQuery, documentParams } from './openapi-request-body.js';
 
+import type { FiscalEventQueue } from '../fiscal/events/event-sends.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { FiscalAccountingPort } from '../accounting-events/index.js';
@@ -87,6 +88,8 @@ export type FiscalReceivedPluginDependencies = {
   manifestSender?: ReceivedManifestSender;
   /** F4-H3: AccountingEvent da recebida registrada (XML completo). Padrão: o gravador do Postgres; a junção passa o MESMO da emissão. */
   accounting?: Pick<FiscalAccountingPort, 'onReceivedRegistered'>;
+  /** F7-FILA-EXTERNA: a fila do que sai. Com o Postgres, o `app.ts` sempre passa. */
+  queue?: FiscalEventQueue<unknown>;
 };
 
 type Permission = 'workspace:data:read' | 'workspace:data:write';
@@ -296,7 +299,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     ?? (app.hasDecorator('fiscalProviders') ? routerManifestSender(app.fiscalProviders.router as unknown as FiscalProviderResolver) : notConnectedManifestSender);
   const manifestation = new FiscalManifestationService({
     backend: dependencies.manifestationBackend ?? (postgresFiscalManifestationBackend(app.database) as FiscalManifestationBackend<unknown>),
-    sender: manifestSender, clock, logger, ...(storage ? { storage } : {}),
+    sender: manifestSender, clock, logger, ...(storage ? { storage } : {}), ...(dependencies.queue ? { queue: dependencies.queue } : {}),
   });
   const sink = dependencies.audit ?? auditSinkOf(app);
 
@@ -332,7 +335,8 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
       ...(query.limit !== undefined ? { limit: query.limit } : {}),
       ...(query.offset !== undefined ? { offset: query.offset } : {}),
     };
-    return successResponse(await service.list(contextOf(request, session), filters), request.id);
+    const page = await service.list(contextOf(request, session), filters);
+    return successResponse({ ...page, items: await manifestation.withSending(session.scope, page.items) }, request.id);
   });
 
   app.get('/api/fiscal/v2/received/suppliers', { schema: { ...schemas.suppliers, ...documentQuery(supplierQuery) }, preValidation: accessFirst('view') }, async (request) => {
@@ -350,7 +354,8 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
-    return successResponse({ received: await service.get(contextOf(request, session), id.toLowerCase()) }, request.id);
+    const [received] = await manifestation.withSending(session.scope, [await service.get(contextOf(request, session), id.toLowerCase())]);
+    return successResponse({ received }, request.id);
   });
 
   app.get('/api/fiscal/v2/received/capture-targets', { schema: { ...schemas.captureTargets, ...documentQuery(emptyQuery) }, preValidation: accessFirst('edit') }, async (request) => {

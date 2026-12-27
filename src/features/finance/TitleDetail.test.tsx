@@ -211,6 +211,12 @@ describe("Reprogramar e cancelar com cobrança viva: o aviso certo para cada sit
     expect(mocks.toast.warning).toHaveBeenCalledWith(expect.stringMatching(/cancele.*em Cobranças/iu), expect.anything());
   });
 
+  it("cobrança que estava sendo enviada: diz que o sistema cancela, não manda a pessoa cancelar", async () => {
+    await reschedule([{ installmentId: PARC_1, status: "falhou", chargeId: "c1", code: "CHARGE_BEING_SENT" }]);
+    expect(mocks.toast.warning).toHaveBeenCalledTimes(1);
+    expect(mocks.toast.warning).toHaveBeenCalledWith(expect.stringMatching(/sistema cancela/iu), expect.anything());
+  });
+
   it("renegociar: mostra o que muda (parcelas antigas viram 'renegociada') e envia ajuste em centavos", async () => {
     const user = userEvent.setup();
     server.overrides.set("POST /api/finance/renegotiations", () => ({ success: true, data: { document: server.detail, charges: [{ installmentId: PARC_1, status: "falhou", chargeId: "c1" }] } }));

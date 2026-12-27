@@ -22,6 +22,7 @@ import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
 import { DatabaseService } from '../database/index.js';
 import { useFiscalArchiveProviders } from '../fiscal/archive/archive-pending.job.js';
 import { useCorrectionLetterRecheckProviders } from '../fiscal/events/correction-letter-recheck.job.js';
+import { useEventSendsProviders } from '../fiscal/events/event-sends.job.js';
 import { useNumberVoidRecheckProviders } from '../fiscal/events/void-numbers-recheck.job.js';
 import { useFiscalRecheckProviders } from '../fiscal/issuance/recheck.job.js';
 import { useFiscalAutoIssueRuntime } from '../fiscal/origins/auto-issue.job.js';
@@ -46,6 +47,8 @@ import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../sched
 import { postgresFinanceCompanies } from './finance-worker.runtime.js';
 import { FISCAL_JOBS } from './fiscal-jobs.js';
 import { FiscalWorkerRuntime, parseFiscalWorkerArgs } from './fiscal-worker.runtime.js';
+import { createWorkerHeartbeat } from './worker-heartbeat.js';
+import { createInFlight } from './worker-stop.js';
 
 import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
 import type { FinanceWorkerLogger } from './finance-worker.runtime.js';
@@ -98,6 +101,8 @@ useManifestationSender(() => routerManifestSender(fiscalProviders.router));
 useOpenManifestsProviders(() => fiscalProviders.router);
 useNumberVoidRecheckProviders(() => fiscalProviders.router);
 useCorrectionLetterRecheckProviders(() => fiscalProviders.router);
+// F7-FILA-EXTERNA: o cancelamento, a carta, a inutilização e a manifestação que ficaram na fila saem pelo provedor que emitiu ou entregou a nota.
+useEventSendsProviders(() => ({ providers: fiscalProviders.router, sender: routerManifestSender(fiscalProviders.router) }));
 // F4-H2: a emissão automática emite pelo MESMO roteador (só onde o dono ligou; cada nota grava a autorização permanente).
 useFiscalAutoIssueRuntime(async (ctx) => postgresFiscalAutoIssueRuntime(ctx, { config, providers: fiscalProviders.router }));
 const explicitScope = args.filter.tenantId !== undefined && args.filter.companyId !== undefined
@@ -123,12 +128,15 @@ try {
   bootFailed(error);
 }
 
+const heartbeat = createWorkerHeartbeat('fiscal');
+const inFlight = createInFlight();
 let stopping = false;
 const loop: { timer?: NodeJS.Timeout } = {};
 
 async function tick(): Promise<boolean> {
   try {
     const report = await runtime.tick();
+    heartbeat.round(report.ran);
     const failures = report.ran.filter((item) => item.error !== undefined);
     log(failures.length > 0 ? 'warn' : 'info', {
       event: 'fiscal.tick',
@@ -155,6 +163,9 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   if (loop.timer) clearInterval(loop.timer);
   log('info', { event: 'worker.stopping', signal }, 'worker parando');
+  // PEND-306: termina a rotina da empresa em curso (sem começar outra) antes de fechar o banco.
+  runtime.requestStop();
+  if (!(await inFlight.drain())) log('warn', { event: 'worker.stop_timeout' }, 'rodada não terminou no prazo');
   await database.shutdown();
   process.exit(0);
 }
@@ -163,11 +174,11 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 if (args.once) {
-  const ok = await tick();
+  const ok = await inFlight.track(tick());
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
 
-await tick();
-loop.timer = setInterval(() => { if (!stopping) void tick(); }, args.intervalMs);
+await inFlight.track(tick());
+loop.timer = setInterval(() => { if (!stopping) void inFlight.track(tick()); }, args.intervalMs);
 log('info', { event: 'worker.started', intervalMs: args.intervalMs, jobs: FISCAL_JOBS.map((job) => job.name) }, 'worker fiscal iniciado');

@@ -20,6 +20,7 @@ import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../sched
 import { postgresFinanceCompanies } from './finance-worker.runtime.js';
 import { INTEGRATIONS_JOBS, webhookRetentionDays } from './integrations-jobs.js';
 import { OperationsWorkerRuntime, createOperationsWorkerHealthEntry, nonOverlappingTick, parseOperationsWorkerArgs, workerAuditRequest } from './operations-worker.runtime.js';
+import { createWorkerHeartbeat } from './worker-heartbeat.js';
 
 import type { WebhookScope, WebhookSender } from '../integration-events/index.js';
 import type { FinanceWorkerLogger } from './finance-worker.runtime.js';
@@ -128,15 +129,22 @@ export async function runIntegrationsWorker(argv: readonly string[], options: { 
       return false;
     }
   };
+  const jobsHeartbeat = createWorkerHeartbeat('integracoes-rotinas');
+  const webhooksHeartbeat = createWorkerHeartbeat('integracoes-webhooks');
   const jobsTick = guarded('integracoes.tick_failed', async () => {
     const report = await jobs.tick();
+    jobsHeartbeat.round(report.ran);
     const failures = report.ran.filter((item) => item.error !== undefined);
     write(failures.length > 0 ? 'warn' : 'info', { event: 'integracoes.tick', ran: report.ran.length, failures: failures.length, skipped: report.skipped.length,
       errors: failures.map((item) => ({ job: item.job, companyId: item.companyId, code: item.error })) }, 'rodada das rotinas de integração concluída');
     return failures.length;
   });
   // Só as falhas entram no log: a passada é a cada 5 segundos.
-  const webhooksTick = guarded('webhook.tick_failed', async () => (await webhooks.tick()).failures);
+  const webhooksTick = guarded('webhook.tick_failed', async () => {
+    const { companies, failures } = await webhooks.tick();
+    webhooksHeartbeat.round([{ job: 'webhooks', ...(failures > 0 && failures >= companies ? { error: true } : {}) }]);
+    return failures;
+  });
 
   if (args.once) {
     const results = [args.filter.job === undefined ? await webhooksTick() : true, await jobsTick()];

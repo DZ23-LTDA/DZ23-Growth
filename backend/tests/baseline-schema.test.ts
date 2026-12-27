@@ -239,6 +239,9 @@ const FORWARD_MIGRATIONS = [
   '20270101001820_f7_origem_trilhas.sql', // F7-FIX-SEG-2: f7-origem-trilhas-migration.test.ts, f7-origem-trilhas.integration.test.ts
   '20270101001830_f7_origem_trilhas_rotas.sql', // F7-FIX-SEG-3: f7-origem-trilhas-rotas-migration.test.ts, f7-origem-trilhas-rotas.integration.test.ts
   '20270101001835_f7_nota_reenvio.sql', // F7-K4I: f7-nota-reenvio-migration.test.ts, f4-contingencia.integration.test.ts
+  '20270101001840_f7_envios_para_fora.sql', // F7-FILA-EXTERNA: f7-envios-para-fora-migration.test.ts, f7-fila-cobranca.integration.test.ts
+  '20270101001845_f7_envios_pendencias.sql', // F7-FILA-EXTERNA (pendência não some): os mesmos dois testes
+  '20270101001850_f7_envios_de_nota.sql', // F7-FILA-EXTERNA: f7-envios-de-nota-migration.test.ts, f7-fila-eventos-nota.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

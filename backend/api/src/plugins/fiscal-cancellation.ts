@@ -17,6 +17,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { documentQuery, documentParams } from './openapi-request-body.js';
 
+import type { FiscalEventQueue } from '../fiscal/events/event-sends.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { FiscalAccountingPort, FiscalCalculationReader } from '../accounting-events/index.js';
@@ -64,6 +65,8 @@ export type FiscalCancellationPluginDependencies = {
   accounting?: FiscalAccountingPort;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
+  /** F7-FILA-EXTERNA: a fila do que sai. Com o Postgres, o `app.ts` sempre passa. */
+  queue?: FiscalEventQueue<unknown>;
 };
 
 type Session = { scope: FiscalScope; actorId: string };
@@ -163,6 +166,7 @@ export async function registerFiscalCancellationRoutes(app: FastifyInstance, dep
   const service = new FiscalCancellationService({
     backend: dependencies.backend ?? (postgresFiscalIssuanceBackend(app.database) as FiscalIssuanceBackend<unknown>),
     providers: dependencies.providers ?? notConnectedFiscalProviders,
+    ...(dependencies.queue ? { queue: dependencies.queue } : {}),
     clock: dependencies.clock ?? { now: () => new Date() },
     ...(dependencies.rules ? { rules: dependencies.rules } : {}),
     ...(dependencies.archive ? { archive: dependencies.archive } : {}),

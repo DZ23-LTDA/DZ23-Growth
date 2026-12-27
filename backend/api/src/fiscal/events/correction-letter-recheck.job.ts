@@ -15,12 +15,14 @@ import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForei
 import { ConfigService } from '../../config/config.service.js';
 import { postgresCorrectionLetterBackend } from './correction-letter.repository.js';
 import { FiscalCorrectionLetterService } from './correction-letter.service.js';
+import { postgresFiscalEventQueue } from './event-sends.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { FiscalProviderResolver } from '../issuance/fiscal-document.types.js';
 import type { CorrectionLetterBackend } from './correction-letter.repository.js';
+import type { FiscalEventQueue } from './event-sends.js';
 import type { CorrectionLetterSystemAudit } from './correction-letter.service.js';
 
 export const CORRECTION_LETTER_RECHECK_JOB = 'carta-correcao-pendente';
@@ -65,6 +67,7 @@ export async function defaultCorrectionLetterRecheckRuntime(ctx: FinanceJobConte
   const service = new FiscalCorrectionLetterService({
     backend: postgresCorrectionLetterBackend(ctx.database) as CorrectionLetterBackend<unknown>,
     providers,
+    queue: postgresFiscalEventQueue(config.get('JWT_SECRET')) as FiscalEventQueue<unknown>,
     clock: { now: () => new Date(ctx.now.getTime()) },
     logger: { error: (payload, message) => ctx.logger.error(payload, message) },
   });

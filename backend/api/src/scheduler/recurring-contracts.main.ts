@@ -29,6 +29,8 @@ import { IndexRatesService, SchedulerIndexRatesStore, createIndexRateProvider } 
 import { postgresRecurringBillingJob } from '../recurring-contracts/billing.job.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { createWorkerHeartbeat } from './worker-heartbeat.js';
+import { createInFlight } from './worker-stop.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -87,6 +89,8 @@ const job = postgresRecurringBillingJob({
   indexRates: () => indexRates,
 });
 
+const heartbeat = createWorkerHeartbeat('contratos');
+const inFlight = createInFlight();
 let stopping = false;
 const loop: { timer?: NodeJS.Timeout } = {};
 
@@ -103,6 +107,8 @@ async function tick(): Promise<boolean> {
       ended: sum.ended + company.ended,
       failures: sum.failures + company.failures,
     }), { companies: 0, skipped: 0, generated: 0, proposed: 0, applied: 0, deferred: 0, ended: 0, failures: 0 });
+    // Falha só conta contra a saúde quando nenhuma empresa processada passou.
+    heartbeat.round([{ job: 'contratos', ...(totals.failures > 0 && totals.failures >= totals.companies - totals.skipped ? { error: true } : {}) }]);
     log(totals.failures > 0 ? 'warn' : 'info', { event: 'contratos.tick', runDates: [...new Set(result.companies.flatMap((company) => company.runDate ?? []))].sort(), ...totals }, 'rodada do gerador de cobranças concluída');
     return totals.failures === 0;
   } catch (error) {
@@ -120,6 +126,8 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   if (loop.timer) clearInterval(loop.timer);
   log('info', { event: 'worker.stopping', signal }, 'worker parando');
+  // PEND-306: espera a rodada em curso antes de fechar o banco.
+  if (!(await inFlight.drain())) log('warn', { event: 'worker.stop_timeout' }, 'rodada não terminou no prazo');
   await database.shutdown();
   process.exit(0);
 }
@@ -128,11 +136,11 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 if (once) {
-  const ok = await tick();
+  const ok = await inFlight.track(tick());
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
 
-await tick();
-loop.timer = setInterval(() => { if (!stopping) void tick(); }, intervalMs);
+await inFlight.track(tick());
+loop.timer = setInterval(() => { if (!stopping) void inFlight.track(tick()); }, intervalMs);
 log('info', { event: 'worker.started', intervalMs }, 'worker de contratos iniciado');

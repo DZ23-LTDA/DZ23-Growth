@@ -71,6 +71,10 @@ export class ReportsWorkerRuntime {
     }));
   }
 
+  requestStop(): void {
+    for (const runtime of this.runtimes) runtime.requestStop();
+  }
+
   async tick(): Promise<FinanceTickReport> {
     const report: FinanceTickReport = { ran: [], skipped: [] };
     for (const runtime of this.runtimes) {

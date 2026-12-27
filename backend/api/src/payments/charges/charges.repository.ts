@@ -1,11 +1,13 @@
 import { sql } from 'drizzle-orm';
 import { checkedTimeZone, companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { DrizzleOutsideSendsRepository, InMemoryOutsideSendsRepository } from '../../outside-sends/outside-sends.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { ImputationSettlement } from '../../finance/ledger/settlement-imputation.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { ChargeTerms, FinanceDirection, InstallmentStatus } from '../../../../shared/src/finance.js';
+import type { OutsideSendsRepository } from '../../outside-sends/outside-sends.js';
 import type { ChargeKind, ChargePayer } from '../payment-provider.port.js';
 
 /**
@@ -138,7 +140,11 @@ export type InsertOutcome = 'inserted' | 'live_conflict' | 'uncertain_conflict' 
  */
 export type ChargeUpdateGuard = { attemptedAt: string | null } | { sendingAt: string };
 
+export type PaidReview = 'pendente' | 'resolvido';
+
 export interface ChargesRepository<Tx = DatabaseTransaction> {
+  /** F7-FILA-EXTERNA: a fila do que vai ao provedor, gravada na transação da cobrança. */
+  readonly sends: OutsideSendsRepository<Tx>;
   /** F4-H5 (F3 B1): fuso de negócio da empresa (sem isto: America/Sao_Paulo). */
   businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   /** `lock: true` (F3-FIX4) trava a linha da parcela (`FOR UPDATE`) até o fim da transação. */
@@ -148,6 +154,8 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
   findByIdempotency(tx: Tx, scope: FinanceScope, createdBy: string, key: string): Promise<ChargeRecord | null>;
   /** A cobrança viva ('criando' ou 'ativa') da parcela. */
   liveForInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeRecord | null>;
+  /** As 'criando' deste tipo paradas desde antes de `staleBefore` (hora da tentativa ou, sem ela, da criação). */
+  stalledCreations(tx: Tx, scope: FinanceScope, kind: ChargeKind, staleBefore: string, limit: number): Promise<ChargeRecord[]>;
   /** Tentativas que falharam sem certeza (reconsultar antes de outra). */
   uncertainForInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeRecord[]>;
   /** `expectedStatus` (e o `guard`, se vier): só muda se ainda for isso (senão `null`, sem gravar). */
@@ -158,6 +166,12 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
    */
   claimUncertain(tx: Tx, scope: FinanceScope, id: string, input: { at: string; staleBefore: string; updatedBy: string }): Promise<ChargeRecord | null>;
   list(tx: Tx, scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListRow[]; total: number }>;
+  /** Destas, as que são a última cobrança de uma parcela que ainda pode ser cobrada. */
+  currentOf(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Set<string>>;
+  /** Destas, as pagas no provedor sem baixa aqui: o pagamento está na conferência ('pendente') ou já teve destino ('resolvido'). */
+  paidReviews(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, PaidReview>>;
+  /** Leva à conferência o pagamento que o provedor acabou de confirmar: a rotina de reconsulta confere de novo e o registra em "pagamentos sem título". */
+  reviewPaid(tx: Tx, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; actorId: string }): Promise<void>;
   companyName(tx: Tx, scope: FinanceScope): Promise<string>;
   findByTokenHash(tx: Tx, scope: FinanceScope, tokenHash: string): Promise<ChargeRecord | null>;
   /** F3-FIX11: grava a primeira abertura da página pública (uma vez; depois não muda). Nada da pessoa. */
@@ -243,6 +257,8 @@ function visibilityConditions(visibility: ChargeVisibility): SQL[] {
 }
 
 export class DrizzleChargesRepository implements ChargesRepository<DatabaseTransaction>, ChargePublicScopeResolver {
+  readonly sends = new DrizzleOutsideSendsRepository();
+
   constructor(private readonly database?: DatabaseService) {}
 
   businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
@@ -376,6 +392,13 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     return this.one(tx, sql`${this.scoped(scope)} AND c.installment_id = ${installmentId.toLowerCase()}::uuid AND c.status IN ('criando', 'ativa')`);
   }
 
+  async stalledCreations(tx: DatabaseTransaction, scope: FinanceScope, kind: ChargeKind, staleBefore: string, limit: number): Promise<ChargeRecord[]> {
+    const rows = (await tx.execute(sql`SELECT ${CHARGE_COLUMNS} FROM public.fin_charges AS c
+      WHERE ${this.scoped(scope)} AND c.status = 'criando' AND c.kind = ${kind} AND COALESCE(c.attempted_at, c.created_at) < ${staleBefore}::timestamptz
+      ORDER BY COALESCE(c.attempted_at, c.created_at), c.id LIMIT ${limit}`)).rows as ChargeDbRow[];
+    return rows.map(toCharge);
+  }
+
   async uncertainForInstallment(tx: DatabaseTransaction, scope: FinanceScope, installmentId: string): Promise<ChargeRecord[]> {
     if (!isChargeUuid(installmentId)) return [];
     const rows = (await tx.execute(sql`SELECT ${CHARGE_COLUMNS} FROM public.fin_charges AS c
@@ -429,18 +452,49 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     const from = sql`public.fin_charges AS c
       JOIN public.fin_installments AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
       JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id`;
-    const total = (await tx.execute(sql`SELECT pg_catalog.count(*)::text AS total FROM ${from} WHERE ${where}`)).rows[0] as { total: string };
+    const count = sql`SELECT pg_catalog.count(*)::text AS total FROM ${from} WHERE ${where}`;
     const rows = (await tx.execute(sql`
-      SELECT ${CHARGE_COLUMNS}, i.number AS installment_number, d.installments_count, i.document_id, d.party_id, i.owner_id
+      SELECT ${CHARGE_COLUMNS}, i.number AS installment_number, d.installments_count, i.document_id, d.party_id, i.owner_id, (${count}) AS total
         FROM ${from} WHERE ${where}
        ORDER BY c.created_at DESC, c.id
        LIMIT ${filter.pageSize} OFFSET ${(filter.page - 1) * filter.pageSize}
-    `)).rows as Array<ChargeDbRow & { installment_number: number; installments_count: number; document_id: string; party_id: string | null; owner_id: string }>;
+    `)).rows as Array<ChargeDbRow & { installment_number: number; installments_count: number; document_id: string; party_id: string | null; owner_id: string; total: string }>;
+    // O total vem junto; só a página vazia precisa perguntar.
+    const total = rows[0]?.total ?? ((await tx.execute(count)).rows[0] as { total: string }).total;
     return {
-      total: Number(total.total),
+      total: Number(total),
       items: rows.map((row) => ({ ...toCharge(row), installmentNumber: row.installment_number, installmentsCount: row.installments_count,
         documentId: row.document_id, partyId: row.party_id, ownerId: row.owner_id })),
     };
+  }
+
+  async currentOf(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[]): Promise<Set<string>> {
+    const { rows } = await tx.execute(sql`
+      SELECT c.id FROM public.fin_charges AS c JOIN public.fin_installments AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
+       WHERE ${this.scoped(scope)} AND c.id = ANY (${`{${ids.join(',')}}`}::uuid[]) AND i.status IN ('aberta', 'parcial')
+         AND NOT EXISTS (SELECT 1 FROM public.fin_charges AS n WHERE n.tenant_id = c.tenant_id AND n.company_id = c.company_id AND n.installment_id = c.installment_id AND n.created_at > c.created_at)`);
+    return new Set(rows.map((row) => String(row.id)));
+  }
+
+  async paidReviews(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, PaidReview>> {
+    if (ids.length === 0) return new Map();
+    const { rows } = await tx.execute(sql`
+      SELECT f.charge_id::text AS id, pg_catalog.bool_or(f.pending) AS pending FROM (
+        SELECT u.charge_id, u.status = 'pendente' AS pending FROM public.fin_unapplied_payments AS u
+         WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND u.charge_id = ANY (${uuidArray(ids)}::uuid[]) AND u.reason <> 'estorno_no_provedor'
+        UNION ALL
+        SELECT r.charge_id, true FROM public.fin_charge_payment_rechecks AS r
+         WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.charge_id = ANY (${uuidArray(ids)}::uuid[]) AND r.resolved_at IS NULL AND r.last_provider_status = 'paga'
+      ) AS f GROUP BY f.charge_id`);
+    return new Map(rows.map((row) => [String(row.id), row.pending ? 'pendente' : 'resolvido']));
+  }
+
+  async reviewPaid(tx: DatabaseTransaction, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; actorId: string }): Promise<void> {
+    await tx.execute(sql`INSERT INTO public.fin_charge_payment_rechecks
+        (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, last_provider_status, created_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.chargeId}::uuid, ${input.provider}, ${input.providerChargeId}, ${input.at}::timestamptz, ${input.at}::timestamptz, 'paga', ${input.actorId})
+      ON CONFLICT (tenant_id, company_id, charge_id) DO UPDATE SET first_notice_at = EXCLUDED.first_notice_at, next_check_at = EXCLUDED.next_check_at, attempts = 0,
+        last_provider_status = 'paga', resolved_at = NULL, resolution = NULL, updated_by = ${input.actorId}`);
   }
 
   async companyName(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
@@ -476,6 +530,7 @@ const TRANSITIONS: Record<ChargeStatus, readonly ChargeStatus[]> = {
 const WRITE_ONCE = ['providerChargeId', 'txid', 'pixCopiaECola', 'linhaDigitavel', 'barcode', 'checkoutUrl', 'paidAt', 'paidCents', 'cancelledAt'] as const;
 
 export class InMemoryChargesRepository implements ChargesRepository<unknown>, ChargePublicScopeResolver {
+  readonly sends: InMemoryOutsideSendsRepository;
   private readonly charges = new Map<string, ChargeRecord & { scope: FinanceScope }>();
   private readonly installments = new Map<string, ScopedContext>();
   private readonly companies = new Map<string, string>();
@@ -483,6 +538,7 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
 
   constructor(options: { now?: () => Date } = {}) {
     this.clock = options.now ?? (() => new Date());
+    this.sends = new InMemoryOutsideSendsRepository(this.clock);
   }
 
   private key(scope: FinanceScope, id: string): string {
@@ -506,11 +562,13 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
   /** Transação em memória: o que a obra gravou volta atrás se ela lançar (como o ROLLBACK do banco). */
   async atomically<T>(work: () => Promise<T>): Promise<T> {
     const snapshot = new Map([...this.charges].map(([key, value]) => [key, structuredClone(value)]));
+    const undoSends = this.sends.snapshot();
     try {
       return await work();
     } catch (error) {
       this.charges.clear();
       for (const [key, value] of snapshot) this.charges.set(key, value);
+      undoSends();
       throw error;
     }
   }
@@ -573,6 +631,12 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
     return found ? this.get(scope, found.id) : null;
   }
 
+  async stalledCreations(_tx: unknown, scope: FinanceScope, kind: ChargeKind, staleBefore: string, limit: number): Promise<ChargeRecord[]> {
+    const since = (item: ChargeRecord) => item.attemptedAt ?? item.createdAt;
+    return this.inScope(scope).filter((item) => item.status === 'criando' && item.kind === kind && since(item) < staleBefore)
+      .sort((a, b) => since(a).localeCompare(since(b))).slice(0, limit).map((item) => this.get(scope, item.id)!);
+  }
+
   async uncertainForInstallment(_tx: unknown, scope: FinanceScope, installmentId: string): Promise<ChargeRecord[]> {
     return this.inScope(scope).filter((item) => item.installmentId === installmentId && item.status === 'falhou' && item.outcomeUncertain)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((item) => this.get(scope, item.id)!);
@@ -624,6 +688,23 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
         documentId: installment.documentId, partyId: installment.partyId ?? null, ownerId: installment.ownerId }];
     }).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     return { total: rows.length, items: rows.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize) };
+  }
+
+  async currentOf(_tx: unknown, scope: FinanceScope, ids: readonly string[]): Promise<Set<string>> {
+    const all = this.inScope(scope);
+    return new Set(all.filter((charge) => ids.includes(charge.id) && ['aberta', 'parcial'].includes(this.installments.get(this.key(scope, charge.installmentId))?.status ?? '')
+      && !all.some((other) => other.installmentId === charge.installmentId && other.createdAt > charge.createdAt)).map((charge) => charge.id));
+  }
+
+  /** Testes: o destino do pagamento que o webhook ou a pessoa deu. */
+  readonly reviews = new Map<string, PaidReview>();
+
+  async paidReviews(_tx: unknown, _scope: FinanceScope, ids: readonly string[]): Promise<Map<string, PaidReview>> {
+    return new Map([...this.reviews].filter(([id]) => ids.includes(id)));
+  }
+
+  async reviewPaid(_tx: unknown, _scope: FinanceScope, input: { chargeId: string }): Promise<void> {
+    this.reviews.set(input.chargeId, 'pendente');
   }
 
   async companyName(_tx: unknown, scope: FinanceScope): Promise<string> {

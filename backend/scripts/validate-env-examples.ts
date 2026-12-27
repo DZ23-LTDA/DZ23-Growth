@@ -62,6 +62,16 @@ export async function validateEnvExampleFile(file: string): Promise<string[]> {
   return errors;
 }
 
+export const composeExample = { compose: 'docker-compose.production.example.yml', env: '.env.production.example' } as const;
+
+/** Toda `${VAR}` que o compose de produção de exemplo pede precisa constar no exemplo de ambiente de produção. */
+export async function validateComposeExample(compose: string = composeExample.compose, env: string = composeExample.env): Promise<string[]> {
+  const text = (await readFile(resolve(compose), 'utf8')).split(/\r?\n/u).filter((line) => !line.trim().startsWith('#')).join('\n');
+  const declared = parseEnvFile(await readFile(resolve(env), 'utf8'));
+  const wanted = new Set([...text.matchAll(/\$\{([A-Z0-9_]+)/gu)].map((match) => match[1]!));
+  return [...wanted].filter((key) => !(key in declared)).map((key) => `${env}: missing ${key} (usada em ${compose})`);
+}
+
 export async function validateEnvExamples(files: readonly string[] = exampleFiles): Promise<string[]> {
   const results = await Promise.all(files.map(validateEnvExampleFile));
   return results.flat();
@@ -72,7 +82,7 @@ const isDirectExecution = process.argv[1]
   : false;
 
 if (isDirectExecution) {
-  const errors = await validateEnvExamples();
+  const errors = [...await validateEnvExamples(), ...await validateComposeExample()];
 
   if (errors.length > 0) {
     console.error(errors.join('\n'));

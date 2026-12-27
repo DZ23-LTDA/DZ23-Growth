@@ -45,7 +45,7 @@ import type { FiscalOriginLinkRepository, OriginFiscalServiceDependencies, Origi
 import type { TaxCalculationRepository } from '../fiscal/tax-engine/calculation.repository.js';
 import type { FiscalPreviewService } from '../fiscal/tax-engine/preview.service.js';
 import type { TaxClock } from '../fiscal/tax-rules/tax-rule.types.js';
-import { semFiltros } from './openapi-request-body.js';
+import { documentBody, semFiltros } from './openapi-request-body.js';
 
 /**
  * F4-H1: emitir nota a partir da venda, do ciclo do contrato e da venda do PDV — um clique, com prévia.
@@ -152,6 +152,8 @@ const issueBody = z.object({
   idempotencyKey: z.string().trim().min(16).max(128),
   establishmentId: UUID.optional(),
 }).strict();
+/** Os corpos que as rotas conferem, para as fichas (`function-catalog/entries/fiscal-issue.ts`). */
+export { issueBody as saleInvoiceBody, previewBody as saleInvoicePreviewBody };
 const saleParams = z.object({ saleId: UUID }).strict();
 const cycleParams = z.object({ id: UUID, cycleId: UUID }).strict();
 const posParams = z.object({ id: UUID }).strict();
@@ -205,7 +207,7 @@ const schemasFor = (what: string, model: string) => ({
     + 'Lê a operação no servidor; devolve impostos por item (com a descrição da linha) com a regra e a fonte, avisos, o estabelecimento (nome e CNPJ), '
     + 'o emissor e o ambiente que vão atender (escolha por estabelecimento e modelo) e o previewHash que a emissão exige. Faltando dado: 422 com '
     + 'details.gaps. Nada é gravado. Exige notas fiscais: criar.', response: previewResponse },
-  issue: { tags, security, summary: `Emite a nota ${what} (com a prévia)`, description: 'Corpo { type, previewHash (da prévia), idempotencyKey (16–128), '
+  issue: { ...documentBody(issueBody), tags, security, summary: `Emite a nota ${what} (com a prévia)`, description: 'Corpo { type, previewHash (da prévia), idempotencyKey (16–128), '
     + 'establishmentId? }. Uma nota viva por operação e modelo; prévia velha → 409 FISCAL_PREVIEW_STALE; "autorizada" só com a prova do emissor. '
     + 'Exige notas fiscais: criar.', response: issueResponse },
   list: { tags, security, summary: `Notas ${what}`, description: 'Todas as tentativas (mais nova primeiro), as vivas e os grupos de itens (produto → '

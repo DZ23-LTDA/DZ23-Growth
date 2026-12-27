@@ -125,9 +125,9 @@ describe("DevelopersPage backend contract status", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Backend conectado para API Keys e Webhooks")).toBeInTheDocument();
-    expect(screen.getByText(/Chaves, webhooks, eventos e o testador da API pública da Sofia usam contratos reais/i)).toBeInTheDocument();
-    expect(screen.getByText(/CORS da plataforma, assinatura obrigatória e retenção são administrados com segurança pelo DZ23/i)).toBeInTheDocument();
+    expect(screen.getByText("Suas chaves e avisos ficam guardados no servidor")).toBeInTheDocument();
+    expect(screen.getByText(/Cada empresa vê só o que é dela e o que se faz aqui fica no histórico de ações/i)).toBeInTheDocument();
+    expect(screen.getByText(/A proteção do acesso, a assinatura dos avisos e o tempo de guarda são cuidados pelo DZ23/i)).toBeInTheDocument();
     expect(screen.queryByText("Conectores backend pendentes")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Configuracoes" })).not.toBeInTheDocument();
     expect(screen.queryByText("Ambiente padrao")).not.toBeInTheDocument();
@@ -152,14 +152,14 @@ describe("DevelopersPage backend contract status", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("tab", { name: "API Keys" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Chaves de integração" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("a chave nova abre sem nada marcado, pergunta quem vai usar e só então cria", async () => {
     createKey.mockReset().mockResolvedValue({ oneTimeToken: "SINTETICO" });
     render(<MemoryRouter initialEntries={["/developers?tab=keys"]}><DevelopersPage /></MemoryRouter>);
     expect(screen.getByRole("cell", { name: "Ver clientes e contatos" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Nova API Key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nova chave de integração" }));
     const dialog = within(await screen.findByRole("dialog"));
     for (const box of [...dialog.getAllByRole("checkbox"), ...dialog.getAllByRole("radio")]) expect(box).not.toBeChecked();
     fireEvent.change(dialog.getAllByRole("textbox")[0]!, { target: { value: "Loja SINTETICA" } });
@@ -259,7 +259,7 @@ describe("DevelopersPage backend contract status", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("tab", { name: "Visao geral" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Visão geral" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText("Contrato backend pendente")).not.toBeInTheDocument();
   });
 
@@ -277,8 +277,8 @@ describe("DevelopersPage backend contract status", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("API Keys indisponíveis")).toBeInTheDocument();
-    expect(screen.queryByText("Nenhuma API Key criada ainda.")).not.toBeInTheDocument();
+    expect(screen.getByText("Chaves de integração indisponíveis")).toBeInTheDocument();
+    expect(screen.queryByText("Nenhuma chave de integração criada ainda.")).not.toBeInTheDocument();
   });
 
   it("does not present Webhooks as an empty real state when the backend contract fails", () => {

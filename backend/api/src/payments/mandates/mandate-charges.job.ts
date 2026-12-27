@@ -15,8 +15,11 @@
  *   - parcela que já tem outra cobrança viva (boleto, Pix) → não agenda (sem cobrar em dobro);
  *   - mandato cancelado, recusado ou expirado → não entra (a rotina só lê os ativos);
  *   - PSP recusou (definitivo) → cobrança 'falhou' + aviso; PSP sem resposta → a cobrança fica 'criando'
- *     e a próxima rodada repete o MESMO pedido (mesmo txid). Avisos: um por parcela e motivo
- *     (`fin_pix_mandate_notices`), com trilha.
+ *     e a próxima rodada PERGUNTA pela referência (R-F7-89): existe lá → grava; não existe → repete o MESMO
+ *     pedido (mesmo txid); sem resposta → continua em dúvida, e nenhuma recusa vira 'falhou'. Se a parcela
+ *     mudou, a antiga é cancelada (lá também, se existir) e a nova sai com o valor de agora. A dúvida de
+ *     parcela encerrada, fora da janela ou sem mandato também é conferida (`settleStalled`).
+ *     Avisos: um por parcela e motivo (`fin_pix_mandate_notices`), com trilha.
  *
  * Provedor pelo atalho emprestado do roteador (`router.pixAutomatico`, FIX2: cada chamada libera o agente
  * mTLS no `finally`). Dados pelo papel dz23_app (DATABASE_URL, RLS da empresa da rodada); nenhum
@@ -64,6 +67,8 @@ export const PIX_AUTOMATICO_NOT_BEFORE_HOUR = 9;
 export const PIX_AUTOMATICO_WINDOW_MIN_DAYS = 2;
 export const PIX_AUTOMATICO_WINDOW_MAX_DAYS = 10;
 const STALE_MS = 2 * 60_000;
+/** Tentativas paradas conferidas por empresa e rodada (o resto fica para a próxima). */
+const STALLED_BATCH = 200;
 const DEFINITIVE_CODES = new Set(['PAYMENT_PROVIDER_REJECTED', 'PIX_AUTOMATICO_WINDOW']);
 /**
  * F3-FIX6: credencial recusada ou conexão sem configuração NÃO é recusa do PSP — o pedido nem foi analisado. A
@@ -139,7 +144,7 @@ export class MandateChargesScheduler<Tx = unknown> {
   async run(scope: FinanceScope, checkpoint: () => Promise<void> = async () => undefined): Promise<MandateChargesReport> {
     const report: MandateChargesReport = { processed: 0, failed: 0, scheduled: 0, notices: 0 };
     const mandates = await this.tx(scope, (tx) => this.deps.mandates.listActive(tx, scope));
-    if (mandates.length === 0) return report;
+    if (mandates.length === 0 && (await this.stalled(scope)).length === 0) return report;
     let automatico: PixAutomaticoProvider | null;
     try {
       automatico = await this.deps.router.pixAutomatico(scope);
@@ -152,13 +157,15 @@ export class MandateChargesScheduler<Tx = unknown> {
       automatico = null;
     }
     const today = businessToday(this.deps.now(), this.deps.timeZone);
-    for (const mandate of mandates) {
-      await checkpoint();
-      if (automatico !== null) {
-        const provider = automatico;
+    const seen = new Set<string>();
+    if (automatico !== null) {
+      const provider = automatico;
+      for (const mandate of mandates) {
+        await checkpoint();
         const due = await this.tx(scope, (tx) => this.deps.mandates.contractInstallments(tx, scope, mandate.contractId,
           addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS), addDays(today, PIX_AUTOMATICO_WINDOW_MAX_DAYS)));
         for (const installment of due) {
+          seen.add(installment.installmentId.toLowerCase());
           try {
             await this.schedule(scope, mandate, installment, provider, report);
             report.processed += 1;
@@ -167,6 +174,11 @@ export class MandateChargesScheduler<Tx = unknown> {
           }
         }
       }
+    }
+    // Antes dos avisos: a parcela que saiu da janela com a tentativa sem resposta só ganha o aviso se o PSP não a tiver.
+    await this.settleStalled(scope, seen, addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS), automatico !== null, report, checkpoint);
+    for (const mandate of mandates) {
+      await checkpoint();
       const missed = await this.tx(scope, (tx) => this.deps.mandates.contractInstallments(tx, scope, mandate.contractId, today,
         addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS - 1)));
       for (const installment of missed) {
@@ -206,8 +218,9 @@ export class MandateChargesScheduler<Tx = unknown> {
     const chargeId = mandateChargeId(installment.installmentId, current.generation);
     if (existing) {
       // Já agendada (ou recusada de vez): nada. Parada no meio (sem resposta do PSP): repete o MESMO pedido.
-      if (existing.status === 'criando' && (existing.attemptedAt === null || this.isStale(existing))) {
-        await this.dispatch(scope, mandate, existing, automatico, report);
+      if (existing.status === 'criando' && (existing.attemptedAt === null || this.isStale(existing))
+        && await this.dispatch(scope, mandate, existing, automatico, report) === 'replaced') {
+        await this.schedule(scope, mandate, installment, automatico, report);
       }
       return;
     }
@@ -223,6 +236,7 @@ export class MandateChargesScheduler<Tx = unknown> {
       // uma baixa parcial no meio do caminho não vira cobrança do valor antigo.
       const context = await this.deps.charges.installmentContext(tx, scope, installment.installmentId, { lock: true });
       if (!context || context.direction !== 'receber' || context.documentStatus !== 'ativo' || (context.status !== 'aberta' && context.status !== 'parcial')) return null;
+      if (context.dueDate !== installment.dueDate) return null; // reprogramada no meio da rodada: a próxima vê a data nova
       const openCents = context.amountCents - context.paidCents;
       if (openCents < 1) return null;
       if (maxAmountCents !== null && openCents > maxAmountCents) {
@@ -270,17 +284,124 @@ export class MandateChargesScheduler<Tx = unknown> {
     return this.deps.now().getTime() - Date.parse(charge.attemptedAt ?? charge.createdAt) >= STALE_MS;
   }
 
-  /** Agenda no PSP (compare-and-set do `attempted_at`: só um processo chama) e grava o resultado. */
+  /** As tentativas paradas (sem resposta, ou de quem caiu antes de mandar). */
+  private stalled(scope: FinanceScope): Promise<ChargeRecord[]> {
+    const staleBefore = new Date(this.deps.now().getTime() - STALE_MS).toISOString();
+    return this.tx(scope, (tx) => this.deps.charges.stalledCreations(tx, scope, 'pix_automatico', staleBefore, STALLED_BATCH));
+  }
+
+  /** Alguma tentativa pode ter chegado ao PSP (a marca PSP_INDISPONIVEL diz que nenhuma passou da conexão). */
+  private mayHaveLeft(charge: ChargeRecord): boolean {
+    return charge.attemptedAt !== null && neverReachedPsp(charge) !== null;
+  }
+
+  /** Procura no PSP pela referência: `null` = ele respondeu que não existe; `undefined` = não deu para saber. */
+  private async lookUp(scope: FinanceScope, charge: ChargeRecord): Promise<ProviderCharge | null | undefined> {
+    try {
+      const provider = await this.deps.router.byId(scope, PIX_MANDATE_PROVIDER);
+      return await provider.getCharge(buildTxid(charge.id));
+    } catch (error) {
+      return error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_REJECTED' && error.statusCode === 404 ? null : undefined;
+    }
+  }
+
+  /** A parcela, travada, ainda pede exatamente esta cobrança? */
+  private async stillAsked(tx: Tx, scope: FinanceScope, charge: ChargeRecord): Promise<boolean> {
+    const now = await this.deps.charges.installmentContext(tx, scope, charge.installmentId, { lock: true });
+    return now !== null && now.documentStatus === 'ativo' && (now.status === 'aberta' || now.status === 'parcial')
+      && now.amountCents - now.paidCents === charge.amountCents && now.dueDate === charge.dueDate;
+  }
+
+  /** Grava a que existe no PSP. Se a parcela mudou, cancela lá também; `replaced` = não há mais cobrança viva dela. */
+  private async record(scope: FinanceScope, charge: ChargeRecord, found: ProviderCharge, report: MandateChargesReport): Promise<'replaced' | null> {
+    const target: ChargeStatus = found.status === 'cancelada' ? 'cancelada' : found.status === 'expirada' ? 'expirada' : 'ativa';
+    const { done, asked } = await this.tx(scope, async (tx) => {
+      const updated = await this.deps.charges.update(tx, scope, charge.id, 'criando', {
+        ...providerPatch(found), status: target, failureCode: null, failureMessage: null,
+        ...(target === 'cancelada' ? this.cancelled('Cancelada no PSP.') : {}),
+      });
+      return { done: updated, asked: updated !== null && await this.stillAsked(tx, scope, charge) };
+    });
+    if (!done || target !== 'ativa') return null;
+    // Paga lá: quem dá a baixa é o aviso do PSP.
+    if (asked || found.status === 'paga') {
+      report.scheduled += 1;
+      return null;
+    }
+    // Se o cancelamento falhar, ela segue 'ativa', com o id do PSP, e a rotina `cobranca-cancelamento-pendente` tenta de novo.
+    const provider = await this.deps.router.byId(scope, PIX_MANDATE_PROVIDER);
+    await provider.cancelCharge(done.providerChargeId!);
+    await this.tx(scope, (tx) => this.close(tx, scope, done, 'ativa'));
+    return 'replaced';
+  }
+
+  private cancelled(reason: string): ChargePatch {
+    return { status: 'cancelada', cancelReason: reason, cancelledAt: this.deps.now().toISOString(), cancelledBy: PIX_MANDATE_SYSTEM_ACTOR, updatedBy: PIX_MANDATE_SYSTEM_ACTOR };
+  }
+
+  /** Encerra a que não vale mais, com trilha. */
+  private async close(tx: Tx, scope: FinanceScope, charge: ChargeRecord, from: 'criando' | 'ativa'): Promise<void> {
+    const reason = from === 'ativa' ? 'A parcela mudou: agendamento cancelado no PSP.' : 'O agendamento não chegou ao PSP e não vale mais para a parcela.';
+    if (!await this.deps.charges.update(tx, scope, charge.id, from, this.cancelled(reason))) return;
+    await this.deps.audit(scope, { action: 'charge.cancel', resource: 'charges', recordId: charge.id, actorKind: 'system', actorId: PIX_MANDATE_SYSTEM_ACTOR,
+      summary: reason, after: { installmentId: charge.installmentId } }, tx);
+  }
+
+  /**
+   * As tentativas paradas que a rodada não retomou: parcela encerrada, fora da janela ou sem mandato. Nunca manda nada
+   * de novo; só pergunta, grava o que existe e encerra o que o PSP disse que não tem.
+   */
+  private async settleStalled(scope: FinanceScope, seen: ReadonlySet<string>, windowStart: string, connected: boolean, report: MandateChargesReport,
+    checkpoint: () => Promise<void>): Promise<void> {
+    for (const charge of await this.stalled(scope)) {
+      if (seen.has(charge.installmentId.toLowerCase())) continue;
+      await checkpoint();
+      try {
+        const found = this.mayHaveLeft(charge) ? await this.lookUp(scope, charge) : null;
+        if (found) await this.record(scope, charge, found, report);
+        else if (found === null) {
+          await this.tx(scope, async (tx) => {
+            if (await this.stillAsked(tx, scope, charge)) {
+              // PSP desligado: a da janela espera ele voltar. A que nunca passou da conexão é encerrada logo abaixo, com a mensagem dela.
+              if (!connected && charge.dueDate! >= windowStart) return;
+              if (charge.dueDate! < windowStart && neverReachedPsp(charge) === null) return;
+            }
+            await this.close(tx, scope, charge, 'criando');
+          });
+        } else report.failed += 1;
+      } catch {
+        report.failed += 1;
+      }
+    }
+  }
+
+  /**
+   * Agenda no PSP (compare-and-set do `attempted_at`: só um processo chama) e grava o resultado. `replaced`: a cobrança
+   * não vale mais para a parcela e foi encerrada; quem chamou pode agendar a nova.
+   */
   private async dispatch(scope: FinanceScope, mandate: PixMandateRecord, charge: ChargeRecord, automatico: PixAutomaticoProvider,
-    report: MandateChargesReport): Promise<void> {
+    report: MandateChargesReport): Promise<'replaced' | null> {
+    // R-F7-89: o que pode ter saído é consultado antes de repetir.
+    const known = this.mayHaveLeft(charge) ? await this.lookUp(scope, charge) : null;
+    if (known) return this.record(scope, charge, known, report);
     const attemptedAt = this.deps.now().toISOString();
     // F3-FIX7b (achado A, lote 7): a tentativa nova LIMPA a marca PSP_INDISPONIVEL da anterior. Esta pode chegar ao
     // PSP; se ficar sem resposta, a cobrança segue 'criando' sem a marca (dúvida: nunca encerrada como 'falhou' sem
     // prova de que não chegou lá). A marca só volta se TODAS as tentativas pararam na conexão (ver abaixo: a
     // condição usa o registro de ANTES desta tentativa).
-    const reserved = await this.tx(scope, (tx) => this.deps.charges.update(tx, scope, charge.id, 'criando',
-      { attemptedAt, failureCode: null, failureMessage: null, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }, { attemptedAt: charge.attemptedAt }));
-    if (!reserved) return;
+    const turn = await this.tx(scope, async (tx) => {
+      const reserved = await this.deps.charges.update(tx, scope, charge.id, 'criando',
+        { attemptedAt, failureCode: null, failureMessage: null, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }, { attemptedAt: charge.attemptedAt });
+      if (!reserved) return 'taken' as const;
+      if (await this.stillAsked(tx, scope, charge)) return 'send' as const;
+      // A parcela mudou: o valor antigo não sai. Sem saber se ele já saiu, a dúvida continua com a hora da tentativa de verdade.
+      if (known === null) await this.close(tx, scope, reserved, 'criando');
+      else await this.deps.charges.update(tx, scope, charge.id, 'criando', { attemptedAt: charge.attemptedAt, updatedBy: PIX_MANDATE_SYSTEM_ACTOR });
+      return known === null ? 'replaced' as const : 'unknown' as const;
+    });
+    if (turn === 'taken') return null;
+    if (turn === 'replaced') return turn;
+    if (turn === 'unknown') throw new PaymentProviderError('PAYMENT_PROVIDER_UNAVAILABLE', 503);
     let result: ProviderCharge | null = null;
     let failure: PaymentProviderError | null = null;
     try {
@@ -289,22 +410,7 @@ export class MandateChargesScheduler<Tx = unknown> {
     } catch (error) {
       failure = error instanceof PaymentProviderError ? error : new PaymentProviderError('PAYMENT_PROVIDER_UNAVAILABLE', 503);
     }
-    if (failure && charge.attemptedAt !== null && failure.code === 'PIX_AUTOMATICO_WINDOW') {
-      // Uma tentativa anterior pode ter chegado ao PSP antes da janela fechar: consulta antes de desistir.
-      result = await this.deps.router.byId(scope, 'pix_bcb').then((provider) => provider.getCharge(buildTxid(charge.id)))
-        .catch(() => null);
-      if (result) failure = null;
-    }
-    if (result) {
-      const found = result;
-      const target: ChargeStatus = found.status === 'cancelada' ? 'cancelada' : found.status === 'expirada' ? 'expirada' : 'ativa';
-      await this.tx(scope, (tx) => this.deps.charges.update(tx, scope, charge.id, 'criando', {
-        ...providerPatch(found), status: target, failureCode: null, failureMessage: null,
-        ...(target === 'cancelada' ? { cancelReason: 'Cancelada no PSP.', cancelledAt: this.deps.now().toISOString(), cancelledBy: PIX_MANDATE_SYSTEM_ACTOR } : {}),
-      }));
-      if (target === 'ativa') report.scheduled += 1;
-      return;
-    }
+    if (result) return this.record(scope, charge, result, report);
     const fail = failure!;
     if (UNAVAILABLE_CODES.has(fail.code) && (charge.attemptedAt === null || charge.failureCode === PIX_AUTOMATICO_UNAVAILABLE_CODE)) {
       // Nenhuma tentativa desta cobrança chegou ao PSP (todas pararam na conexão): marca "nunca agendada", com a
@@ -314,8 +420,9 @@ export class MandateChargesScheduler<Tx = unknown> {
         failureMessage: PIX_AUTOMATICO_MESSAGES.unavailable, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }));
       throw fail;
     }
-    if (!DEFINITIVE_CODES.has(fail.code)) {
-      // Sem resposta: fica 'criando' e a próxima rodada repete o mesmo pedido (mesmo txid).
+    if (!DEFINITIVE_CODES.has(fail.code) || known === undefined) {
+      // Sem resposta, ou recusa de agora com uma tentativa anterior que o PSP não confirmou nem negou: fica 'criando' e a
+      // próxima rodada pergunta de novo.
       throw fail;
     }
     const message = PIX_AUTOMATICO_MESSAGES.rejected(fail.message || fail.code);
@@ -329,6 +436,7 @@ export class MandateChargesScheduler<Tx = unknown> {
     });
     await this.notice(scope, mandate, { installmentId: charge.installmentId, dueDate: charge.dueDate!, amountCents: charge.amountCents, paidCents: 0, status: 'aberta' },
       'recusado_pelo_psp', message, report);
+    return null;
   }
 
   private async notice(scope: FinanceScope, mandate: PixMandateRecord, installment: MandateInstallment, code: PixMandateNoticeCode, message: string,

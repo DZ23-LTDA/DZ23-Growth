@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
+import { InMemoryOutsideSendsRepository } from '../api/src/outside-sends/outside-sends.js';
 
 import { InMemoryChargesRepository, ChargesService } from '../api/src/payments/charges/index.js';
 import { chargePublicToken } from '../api/src/payments/charges/public-charge.js';
@@ -208,6 +211,67 @@ describe('ChargesService (F3-E1)', () => {
     expect(error.code).toBe('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
     expect(error.statusCode).toBe(503);
     expect(repository.all()).toHaveLength(1);
+  });
+
+  it('a tentativa duvidosa é recusada na reconsulta: a recusa não prova que ela não existe → 503, e a dúvida fica', async () => {
+    const { service, provider, repository, context } = setup();
+    provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
+    await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    provider.failNext('PAYMENT_PROVIDER_REJECTED', 422);
+    expect((await errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }))).code).toBe('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
+    expect(repository.all()).toEqual([expect.objectContaining({ status: 'falhou', outcomeUncertain: true })]);
+  });
+
+  it('o provedor que sabe procurar diz que não existe: logo depois não basta (o pedido pode estar chegando); passados 2 min, basta', async () => {
+    const { service, provider, repository, context } = setup();
+    const asked: string[] = [];
+    Object.assign(provider, { findCharge: async (chargeId: string) => { asked.push(chargeId); return null; } });
+    provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
+    const failed = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    const early = await errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }));
+    expect(early).toMatchObject({ code: 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', statusCode: 503, message: 'Ainda não sabemos se a cobrança foi criada. Confira de novo em 2 minutos.',
+      details: { chargeId: failed.charge.id, retryAt: new Date(NOW.getTime() + 120_000).toISOString() } });
+    expect(provider.calls.map((call) => call.chargeId)).toEqual([failed.charge.id]);
+    const row = repository.all()[0]!;
+    await repository.update(null as never, scope, row.id, 'falhou', { attemptedAt: new Date(NOW.getTime() - 121_000).toISOString(), updatedBy: 'teste' });
+    const next = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0003' });
+    expect(next.charge.status).toBe('ativa');
+    expect(provider.calls.map((call) => call.chargeId)).toEqual([failed.charge.id, next.charge.id]);
+    expect([asked, provider.cancelled]).toEqual([[failed.charge.id, failed.charge.id], []]);
+  });
+
+  it('quem não sabe procurar repete o mesmo pedido só enquanto a parcela pede esta cobrança: paga, cancelada ou de outro valor, nada sai e a dúvida fica', async () => {
+    for (const change of [{ status: 'paga', paidCents: 40_000 }, { status: 'cancelada' }, { status: 'parcial', paidCents: 10_000 }] as const) {
+      const { service, provider, repository, context } = setup();
+      provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
+      const { charge } = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+      repository.seedInstallment(scope, installment({ ...(await repository.installmentContext(undefined, scope, PARCELA_2))!, ...change }));
+      expect((await errorOf(service.refresh(context(), scope, charge.id))).code, change.status).toBe('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
+      expect((await errorOf(service.cancelForInstallment(context(), scope, { installmentId: PARCELA_2, reason: 'teste' }))).code, change.status).toBe('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
+      expect(provider.calls, change.status).toHaveLength(1);
+      expect(repository.all()[0], change.status).toMatchObject({ status: 'falhou', outcomeUncertain: true, sendingAt: null });
+    }
+  });
+
+  it('a limpeza da fila em memória segue a regra do banco: o último pedido sem desfecho de cada cobrança fica', async () => {
+    const memory = new InMemoryOutsideSendsRepository(() => clock);
+    let clock = new Date(NOW);
+    const send = async (recordId: string, state: 'enviado' | 'nao_saiu' | 'incerto') => {
+      const id = randomUUID();
+      await memory.enqueue(null, scope, { id, kind: 'cobranca_cancelar', recordId, sendKey: id, requestedBy: 'teste' });
+      await memory.finish(null, scope, (await memory.claim(null, scope, id, ['cobranca_cancelar']))!, { state, code: null });
+      clock = new Date(clock.getTime() + 1_000);
+      return id;
+    };
+    const [done, pending, solved] = [randomUUID(), randomUUID(), randomUUID()];
+    await send(done, 'enviado');
+    await send(pending, 'incerto');
+    const last = await send(pending, 'nao_saiu');
+    await send(solved, 'nao_saiu');
+    await send(solved, 'enviado');
+    clock = new Date(clock.getTime() + 91 * 86_400_000);
+    expect(await memory.purge(null, scope, 90)).toBe(4);
+    expect([...(await memory.latest(null, scope, [done, pending, solved])).values()].map((row) => row.id)).toEqual([last]);
   });
 
   it('recusa definitiva → falhou sem dúvida; a nova tentativa não reconsulta', async () => {

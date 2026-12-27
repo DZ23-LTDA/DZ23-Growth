@@ -165,6 +165,7 @@ describeWithDatabase('F3-B5: API de títulos no PostgreSQL', () => {
   }, 60_000);
 
   afterAll(async () => {
+    await admin.query('DELETE FROM outside_sends WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('BEGIN');
     try {

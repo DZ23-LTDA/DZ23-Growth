@@ -10,6 +10,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { usePartyClients } from "@/features/parties/lookups";
 
 import { fiscalErrorInfo, type FiscalFileKind, type FiscalFileMeta } from "../api";
+import { EventSendingInfo } from "../EventSendingInfo";
 import { FiscalEnvironmentSeal, FiscalStatusBadge } from "../FiscalStatusBadge";
 import { brl, dateBr } from "../format";
 import { useFiscalEstablishments } from "../hooks";
@@ -182,6 +183,9 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
     });
   };
 
+  // Enviado: o emissor já respondeu ao pedido, e quem diz o resto é a situação da nota.
+  const sending = note.sending?.state === "enviado" ? null : note.sending;
+  const showCancellation = note.status === "cancelamento_pendente" || Boolean(sending);
   const hasFilesNow = HAS_FILES.includes(note.status);
   const filesMissing = hasFilesNow && files.isSuccess && !kindFile("xml_autorizado") && !kindFile("pdf");
   const showCancel = canDelete && authorized && deadline.data?.allowed !== false;
@@ -205,12 +209,16 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
             <p className="font-medium text-danger">Motivo informado pelo emissor</p>
             <p className="break-words">{note.rejection.message}</p>
             <p className="text-xs text-muted-foreground">Código {note.rejection.code}</p>
+            {note.status === "denegada" ? (
+              <p>O fisco negou o uso desta nota, e o número desta nota não volta. Resolva a pendência que a mensagem aponta e depois emita outra, que sai com outro número.</p>
+            ) : null}
           </div>
         ) : null}
         <EmissionSituation note={note} contingency={contingency.data ?? null} />
-        {note.status === "cancelamento_pendente" ? (
+        {showCancellation ? (
           <div role="status" aria-label="Situação do cancelamento" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
-            O cancelamento foi pedido e o DZ23 confirma com a autoridade. A nota segue como está até a confirmação; a tela se atualiza sozinha.
+            {sending ? <EventSendingInfo sending={sending} />
+              : "O cancelamento foi pedido e o DZ23 confirma com a autoridade. A nota segue como está até a confirmação; a tela se atualiza sozinha."}
           </div>
         ) : null}
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
@@ -290,7 +298,7 @@ function Loaded({ note }: { note: FiscalDocumentDetailData }) {
           ) : null}
           {showReissue && target ? (
             <Button type="button" onClick={() => setDialog("reemitir")}>
-              <Send aria-hidden="true" />{note.sameReferenceResend ? "Reenviar a mesma nota" : "Corrigir e reenviar"}
+              <Send aria-hidden="true" />{note.sameReferenceResend ? "Reenviar a mesma nota" : note.status === "denegada" ? "Emitir outra nota" : "Corrigir e reenviar"}
             </Button>
           ) : null}
         </div>

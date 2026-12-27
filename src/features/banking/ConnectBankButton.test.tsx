@@ -68,7 +68,7 @@ describe("Conectar banco (F3-I2, consome D3)", () => {
     expect(goTo).not.toHaveBeenCalled();
   });
 
-  it("provedor sem credencial: mostra 'Pronto, aguardando credencial' e não sai da tela", async () => {
+  it("provedor sem credencial: mostra 'Ainda não conectado' e não sai da tela", async () => {
     mocked.post.mockImplementation(async () => {
       throw apiError(503, "BANKING_NOT_CONFIGURED", "O Open Finance está pronto, aguardando credencial.");
     });
@@ -76,7 +76,7 @@ describe("Conectar banco (F3-I2, consome D3)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Conectar banco" }));
     const dialog = await screen.findByRole("dialog", { name: "Conectar banco" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
-    expect(await within(dialog).findByText("Pronto, aguardando credencial")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Ainda não conectado")).toBeInTheDocument();
     expect(within(dialog).getByText(/Enquanto isso, importe o extrato em OFX ou CSV/u)).toBeInTheDocument();
     expect(goTo).not.toHaveBeenCalled();
   });

@@ -8,7 +8,7 @@
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
-import { unwrap, type FiscalDocument, type FiscalStatus } from "../api";
+import { unwrap, type FiscalDocument, type FiscalEventSending, type FiscalStatus } from "../api";
 import { CERTIFICATE_REMOVAL_PENDING_CODE } from "../issue/api";
 
 /** Tipos de evento da linha do tempo (`fiscal_document_events.kind`), incluindo os do adendo DEC-69. */
@@ -56,6 +56,8 @@ export interface FiscalDocumentDetailData extends FiscalDocument {
   recheck: { pendingSince: string | null; nextCheckAt: string | null; checkCount: number; alertAt: string | null; lastCheckedAt: string | null };
   /** F4-E5: não enviada que o emissor disse não ter recebido — emitir de novo reenvia ESTA nota (mesma referência e conteúdo). */
   sameReferenceResend?: boolean;
+  /** O último pedido de cancelamento; `null` = nunca houve. */
+  sending?: FiscalEventSending | null;
   timeline: FiscalTimelineEvent[];
 }
 
@@ -149,6 +151,7 @@ export interface CorrectionLetterView {
   providerSequence: number | null;
   rejection: { code: string; message: string } | null;
   createdAt: string;
+  sending?: FiscalEventSending | null;
 }
 
 export interface CorrectionWarning {

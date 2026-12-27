@@ -55,6 +55,8 @@ COPY --from=build /app/api/src/database/migration/scripts ./api/src/database/mig
 COPY --from=build /app/data/tabelas-fiscais ./data/tabelas-fiscais
 COPY --from=build /app/api/src/plugins/internal-routes.ts ./api/src/plugins/internal-routes.ts
 COPY --from=build /app/api/src/routes/system.ts ./api/src/routes/system.ts
+# PEND-306: certificado público da CA do banco; os programas de fundo usam esta mesma imagem.
+COPY --from=build /app/supabase-ca.crt ./supabase-ca.crt
 EXPOSE 3333
 USER node
 # Liveness only, deliberately: /api/health answers without touching a dependency.

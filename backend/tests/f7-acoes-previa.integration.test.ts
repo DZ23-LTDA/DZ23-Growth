@@ -98,7 +98,7 @@ describeWithDatabase('F7-C5: ações com prévia no Postgres real', () => {
   afterAll(async () => {
     await admin.query('ROLLBACK').catch(() => undefined);
     const tables = ['agent_tool_audit_events', 'agent_tool_operations', 'agent_tool_grants', 'agent_tool_limits', 'inbox_conversation_links', 'inbox_channel_outbox', 'inbox_channel_throttles', 'inbox_audit_events', 'messaging_consents', 'messaging_consent_events', 'messaging_templates', 'inbox_messages', 'inbox_conversations', 'inbox_contact_identities', 'inbox_contacts', 'inbox_queues',
-      'fin_charges', 'fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents', 'crm_stage_history', 'crm_opportunities', 'crm_stages', 'crm_pipelines',
+      'outside_sends', 'fin_charges', 'fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents', 'crm_stage_history', 'crm_opportunities', 'crm_stages', 'crm_pipelines',
       'sales_document_installments', 'sales_document_items', 'sales_document_events', 'sales_documents', 'document_sequences', 'catalog_items', 'party_addresses', 'parties', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories',
       'workspace_records', 'audit_trail', 'company_establishments', 'companies'];
     try {

@@ -8,11 +8,11 @@ import { useCompanyZone } from "@/contexts/company-zone";
 import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 import {
-  PROVIDER_INTEGRATION_MODE_LABELS,
   PROVIDER_UNCONFIRMED_LABEL,
   describeCheckedAgo,
   formatProviderDateTime,
   providerHealthLabel,
+  providerModeLabel,
   type ProviderHealthStatus,
   type ResolvedProviderStatusCard,
 } from "@/pages/settings/integration-status";
@@ -34,8 +34,8 @@ function checkErrorMessage(error: unknown): string {
 }
 
 /**
- * F3-F1 — um cartão por provedor: modo ("Pronto", "Simulador local (só teste)", "Pronto, aguardando
- * credencial", "Desligado"), saúde em palavras, "última verificação há X", quando funcionou pela última
+ * F3-F1 — um cartão por provedor: modo ("Conectado", "Conectado, ainda não testado", "Simulador local
+ * (só teste)", "Ainda não conectado", "Desligado"), saúde em palavras, "última verificação há X", quando funcionou pela última
  * vez, a próxima ação e "Verificar agora" (só com `settings.edit` e lista confirmada pelo servidor).
  */
 export function ProviderHealthCard({ card, canCheck, now = new Date() }: { card: ResolvedProviderStatusCard; canCheck: boolean; now?: Date }) {
@@ -52,7 +52,7 @@ export function ProviderHealthCard({ card, canCheck, now = new Date() }: { card:
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
             <h3 id={titleId} className="min-w-0 break-words text-base font-bold leading-tight tracking-tight">{card.name}</h3>
             {card.confirmed ? (
-              <Badge variant="outline" className="shrink-0 rounded-full px-2.5 font-medium">{PROVIDER_INTEGRATION_MODE_LABELS[card.mode]}</Badge>
+              <Badge variant="outline" className="shrink-0 rounded-full px-2.5 font-medium">{providerModeLabel(card.mode, card.lastSuccessAt)}</Badge>
             ) : (
               <Badge variant="outline" className="shrink-0 rounded-full border-amber-300 bg-amber-50 px-2.5 font-medium text-amber-900">{PROVIDER_UNCONFIRMED_LABEL}</Badge>
             )}

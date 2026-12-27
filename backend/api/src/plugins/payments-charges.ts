@@ -8,8 +8,10 @@ import { ChargeError, ChargesService, DrizzleChargesRepository, CHARGE_STATUSES 
 import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../payments/payment-connections.js';
 import { createPaymentProviderRouter } from '../payments/payment-router.js';
 import { ledgerProviderFeeReader } from '../payments/webhooks/provider-fee.js';
+import { fiscalActorNames } from '../fiscal/actor-names.js';
 import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
+import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 
@@ -17,7 +19,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { FinanceScope } from '../finance/setup/setup.repository.js';
-import type { ChargeAction, ChargeContext, ChargesBackend, ChargeVisibility } from '../payments/charges/index.js';
+import type { FiscalActorNameResolver } from '../fiscal/actor-names.js';
+import type { ChargeAction, ChargeContext, ChargesBackend, ChargeView, ChargeVisibility } from '../payments/charges/index.js';
 import type { PaymentConnections } from '../payments/payment-connections.js';
 import type { PaymentProviderRouter, PaymentRouterEnv } from '../payments/payment-router.js';
 
@@ -40,6 +43,9 @@ import type { PaymentProviderRouter, PaymentRouterEnv } from '../payments/paymen
  * (403 ACCESS_*) — no `preValidation`, antes de ler o corpo — → zod (400) → serviço. Depois, sobre a
  * PARCELA: escopo de centro de custo (todo o rateio) e de conta esperada do perfil (fora → 404, como
  * inexistente) e "só os seus" pelo dono da parcela (403 ACCESS_OWN_ONLY). A lista filtra igual.
+ * F7-FILA-EXTERNA: a cobrança traz `sending` (o último pedido ao provedor: enviando, enviado, não saiu ou incerto, e de quem é a
+ * pendência) e, na lista, `needsAction`. Dois pedidos ao mesmo tempo sobre a mesma cobrança: 409 CHARGE_SEND_IN_PROGRESS.
+ *
  * Sem provedor: 503 PAYMENT_PROVIDER_NOT_CONFIGURED "Pronto, aguardando credencial" e nada é gravado.
  * Trilha `charge.create|cancel|reissue|fail|expire` na transação da mudança.
  *
@@ -60,6 +66,8 @@ export type PaymentsChargesPluginDependencies = {
   tokenSecret?: string;
   /** Raiz pública do app. Padrão: APP_PUBLIC_URL. */
   publicBaseUrl?: string;
+  /** Nome de quem pediu o envio. Padrão: `app.users` (só o nome de exibição). */
+  actorNames?: FiscalActorNameResolver;
   now?: () => Date;
 };
 
@@ -116,7 +124,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo f
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não permite a ação, ou a parcela é de outro dono ("só os seus")');
 const E404 = errorEnvelope(404, ['CHARGE_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND'], 'Cobrança ou parcela inexistente, de outra empresa ou fora do escopo de centro de custo/conta do perfil');
-const E409 = errorEnvelope(409, ['INSTALLMENT_NOT_CHARGEABLE', 'CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS', 'CHARGE_ALREADY_PAID', 'CHARGE_NOT_CANCELLABLE', 'CHARGE_NOT_REISSUABLE'], 'Situação da parcela ou da cobrança não permite');
+const E409 = errorEnvelope(409, ['INSTALLMENT_NOT_CHARGEABLE', 'CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS', 'CHARGE_ALREADY_PAID', 'CHARGE_NOT_CANCELLABLE', 'CHARGE_NOT_REISSUABLE', 'CHARGE_SEND_IN_PROGRESS', 'CHARGE_PAID_IN_REVIEW'], 'Situação da parcela ou da cobrança não permite');
 const E422 = errorEnvelope(422, ['CHARGE_KIND_NOT_SUPPORTED', 'CHARGE_MAX_INSTALLMENTS_INVALID', 'CHARGE_PAYER_DATA_REQUIRED', 'IDEMPOTENCY_KEY_REUSED', 'CHARGE_REISSUE_DATE_INVALID', 'CHARGE_PROVIDER_ERROR'], 'Regra da cobrança (details.missing traz os dados do pagador que faltam)');
 const E503 = errorEnvelope(503, ['PAYMENT_PROVIDER_NOT_CONFIGURED', 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', 'CHARGE_PROVIDER_ERROR', 'AUDIT_WRITE_FAILED'], 'Pronto, aguardando credencial; provedor sem resposta; ou a trilha não gravou (nada gravado)');
 const security = [{ bearerAuth: [] }];
@@ -155,7 +163,7 @@ const schemas = {
   },
   refresh: {
     tags, security, params, summary: 'Consulta o provedor e atualiza (expirada/cancelada lá)',
-    description: 'Paga no provedor NÃO dá baixa aqui (a baixa vem do webhook, E5): a resposta traz providerStatus. Exige charges: ver.', response: { ...write, 200: ok('{ charge }') },
+    description: 'Paga no provedor NÃO dá baixa aqui (a baixa vem do webhook, E5): a resposta traz providerStatus. Exige charges: ver. Tentativa sem confirmação: procura no provedor, sem criar cobrança (exige também charges: criar); cancela lá a que achar, ou leva o pagamento à conferência; sem resposta, ou cedo demais para o provedor mostrar → 503, com a mensagem dizendo quando conferir de novo.', response: { ...write, 200: ok('{ charge }') },
   },
 } as const;
 
@@ -286,6 +294,13 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
       },
     };
   };
+  const actorNames: FiscalActorNameResolver = dependencies.actorNames ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
+  /** O nome de quem ficou com a pendência, para a tela. */
+  const withResponsible = async <T extends ChargeView>(charges: T[]) => {
+    const pending = (charge: T) => (charge.sending?.state === 'nao_saiu' || charge.sending?.state === 'incerto' ? charge.sending : null);
+    const nameOf = await fiscalActorNames(actorNames, charges.flatMap((charge) => { const sending = pending(charge); return sending ? [{ actorId: sending.responsibleId }] : []; }));
+    return charges.map((charge) => { const sending = pending(charge); return sending ? { ...charge, sending: { ...sending, responsibleName: nameOf({ actorId: sending.responsibleId }) } } : charge; });
+  };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
   const config = { rateLimit: { max: 60, timeWindow: '1 minute' } };
 
@@ -306,7 +321,7 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
     const visibility = chargeVisibility(session.actorId, await effectiveAccess(request));
     const { page, pageSize, ...filters } = query;
     const result = await service.list(session.scope, { page, pageSize, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined)) }, visibility);
-    return successResponse(result, request.id);
+    return successResponse({ ...result, items: await withResponsible(result.items) }, request.id);
   });
 
   // F3-FIX11: caminho fixo (vence o `/:id` no roteador).
@@ -317,7 +332,8 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
 
   app.get('/api/finance/charges/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
-    return successResponse({ charge: await service.get(await contextOf(request, session), session.scope, idOf(request)) }, request.id);
+    const [charge] = await withResponsible([await service.get(await contextOf(request, session), session.scope, idOf(request))]);
+    return successResponse({ charge }, request.id);
   });
 
   app.post('/api/finance/charges/:id/cancel', { schema: schemas.cancel, config, preValidation: accessFirst('delete') }, async (request) => {

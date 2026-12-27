@@ -5,6 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useApiEvents, useRecordLocalApiEvent } from "@/services/hooks/useDeveloper";
 import type { DeveloperEnvironment } from "@/types/developer";
 import { CopyButton, JsonViewer } from "../_shared";
+import { ENVIRONMENT_NAME } from "../_shared-constants";
 
 export function EventsTab() {
   const { data: events = [] } = useApiEvents();
@@ -12,7 +13,7 @@ export function EventsTab() {
   const [environment, setEnvironment] = useState<DeveloperEnvironment>("sandbox");
   return (
     <div className="space-y-3">
-      <div className="w-48"><Select value={environment} onValueChange={(value: DeveloperEnvironment) => setEnvironment(value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="sandbox">Sandbox</SelectItem><SelectItem value="production">Produção</SelectItem></SelectContent></Select></div>
+      <div className="w-48"><Select value={environment} onValueChange={(value: DeveloperEnvironment) => setEnvironment(value)}><SelectTrigger aria-label="Tipo de evento de teste"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="sandbox">{ENVIRONMENT_NAME.sandbox}</SelectItem><SelectItem value="production">{ENVIRONMENT_NAME.production}</SelectItem></SelectContent></Select></div>
       <div className="grid gap-3 md:grid-cols-2">
       {events.map((ev) => {
         const sample = { id: "ev_demo", event: ev.name, createdAt: new Date().toISOString(), data: {} };

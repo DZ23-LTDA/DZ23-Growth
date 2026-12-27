@@ -146,7 +146,7 @@ test.describe("F2-G1 — clientes e fornecedores", () => {
     await expect(confirm).toContainText("consulta paga");
     expect(state.creditBodies).toEqual([]);
     await confirm.getByRole("button", { name: "Confirmar e consultar" }).click();
-    await expect(panel.getByText("Pronto, aguardando credencial")).toBeVisible();
+    await expect(panel.getByText("Ainda não conectado")).toBeVisible();
     expect(state.creditBodies).toHaveLength(1);
     expect(state.creditBodies[0]).toMatchObject({ confirmCost: true });
     await attach(page, testInfo, "g1-credito-aguardando");

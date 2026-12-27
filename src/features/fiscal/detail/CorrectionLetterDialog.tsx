@@ -2,6 +2,7 @@ import { Loader2, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useEstablishmentZone } from "../establishment-zone";
+import { EventSendingInfo } from "../EventSendingInfo";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -230,6 +231,7 @@ function CorrectionBody({ document, recipientName, establishmentName, onClose }:
                   {data.previousLetters.map((letter) => (
                     <li key={letter.id} className="break-words rounded-md border border-border p-2">
                       <span className="font-medium">Carta nº {letter.sequence}</span> — {letter.text}
+                      <EventSendingInfo sending={letter.sending} />
                     </li>
                   ))}
                 </ul>

@@ -108,6 +108,10 @@ export function cancellationOf(installmentId: string, chargeId: string, status: 
     return { installmentId, status: 'encerrada', chargeId,
       message: 'A tentativa de cobrança anterior não estava viva no provedor (ficou encerrada): não havia cobrança para cancelar.' };
   }
+  if (status === 'criando') {
+    return { installmentId, status: 'falhou', chargeId, code: 'CHARGE_BEING_SENT',
+      message: 'A parcela foi alterada enquanto a cobrança dela era enviada ao banco. O sistema cancela a cobrança assim que o banco responder. Confira em Cobranças.' };
+  }
   return { installmentId, status: 'falhou', chargeId, code: 'CHARGE_NOT_CANCELLED',
     message: 'A parcela foi alterada, mas a cobrança continua ativa no provedor. Cancele a cobrança em Cobranças.' };
 }
@@ -687,7 +691,8 @@ export class FinanceTitlesService<Tx = unknown> {
         const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'CHARGE_CANCEL_FAILED';
         const detail = error instanceof Error && (error as { expose?: boolean }).expose ? ` ${error.message}` : '';
         results.push({ installmentId, status: 'falhou', code,
-          message: `A parcela foi alterada, mas a cobrança continua ativa no provedor.${detail} Cancele a cobrança em Cobranças.`.slice(0, 500) });
+          message: (code === 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED' || code === 'CHARGE_PAID_IN_REVIEW' ? `A parcela foi alterada.${detail}`
+            : `A parcela foi alterada, mas a cobrança continua ativa no provedor.${detail} Cancele a cobrança em Cobranças.`).slice(0, 500) });
         context.warn?.('cobrança não cancelada junto da parcela', { installmentId, code });
       }
     }

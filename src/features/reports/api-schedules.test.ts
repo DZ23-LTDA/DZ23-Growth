@@ -159,7 +159,7 @@ describe("api-schedules — textos", () => {
   });
 
   it("'sem provedor' diz que o e-mail ainda não está configurado e que está pronto, aguardando a credencial", () => {
-    expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "sem_provedor" }))).toBe("E-mail ainda não configurado — pronto, aguardando credencial.");
+    expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "sem_provedor" }))).toBe("E-mail ainda não conectado.");
     expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "ocorrencia_perdida" }))).toMatch(/não é enviada depois/u);
     expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "sem_acesso" }))).toMatch(/não tem acesso/u);
     expect(deliveryHelp(makeDelivery())).toBeNull();

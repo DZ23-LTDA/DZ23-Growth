@@ -533,7 +533,8 @@ export class PaymentWebhookService<Tx = unknown> {
     const resolve = (resolution: PaymentRecheckResolution, lastProviderStatus: string | null) => this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope,
       item.chargeId, { resolvedAt: now.toISOString(), resolution, lastProviderStatus, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR }));
     const charge = await this.deps.transaction(scope, (tx) => this.deps.repository.findCharge(tx, scope, { chargeId: item.chargeId }));
-    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa')) {
+    // A tentativa em dúvida também espera a confirmação: o dinheiro dela vira pagamento sem título.
+    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa' && !(charge.status === 'falhou' && charge.outcomeUncertain))) {
       await resolve('encerrada', null);
       return false;
     }
@@ -601,7 +602,12 @@ export class PaymentWebhookService<Tx = unknown> {
         return 'duplicado';
       }
       if (charge.status !== 'criando' && charge.status !== 'ativa') {
-        // falhou/cancelada/expirada: o gatilho recusa 'paga'; o dinheiro vira pendência.
+        // falhou/cancelada/expirada: o gatilho recusa 'paga'; o dinheiro vira pendência. A dúvida segue até a pessoa dar destino a ele.
+        // O aviso e a conferência podem trazer o mesmo pagamento: a tentativa que falhou entra uma vez só.
+        if (charge.status === 'falhou' && await this.deps.repository.hasReceivedUnapplied(tx, scope, charge.id)) {
+          await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_ALREADY_PAID', scope);
+          return 'duplicado';
+        }
         const reason = (installment ? blockedReason(installment) : null) ?? 'cobranca_encerrada';
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason }, charge);
         await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
@@ -867,6 +873,7 @@ export class PaymentWebhookService<Tx = unknown> {
         resolutionNote: input.note?.trim() ? input.note.trim().slice(0, 500) : null, resolvedBy: actor.actorId, resolvedAt: this.now().toISOString(),
       });
       if (!resolved) throw new PaymentWebhookError('UNAPPLIED_PAYMENT_ALREADY_RESOLVED');
+      if (row.reason !== 'estorno_no_provedor') await this.deps.repository.settlePaidDoubt(tx, scope, row.chargeId, actor.actorId);
       // F3-AE: a pendência sai do "recebido sem título" (aplicada numa parcela — a baixa tem o evento dela —,
       // devolvida ao cliente ou virou crédito do cliente). Resolve uma vez só (o banco barra a segunda).
       const refund = row.reason === 'estorno_no_provedor';

@@ -1,3 +1,4 @@
+import { NOT_CONNECTED } from "@/lib/integration-texts";
 import { Loader2, RefreshCw } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -176,7 +177,7 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
  * F3-I6 — caixa do DDA: os boletos emitidos contra a empresa chegam pelo parceiro e viram contas a pagar sugeridas.
  * Nada é pago aqui: "Lançar" cria a conta a pagar (o pagamento sai pelo lote, com aprovação), "Ligar a uma conta" usa uma
  * conta que já existe e "Ignorar" pede o motivo. Boleto com linha inválida mostra o aviso do servidor e não deixa lançar
- * nem ligar. Sem parceiro conectado: "Pronto, aguardando credencial".
+ * nem ligar. Sem parceiro conectado: "Ainda não conectado".
  */
 export function DdaInbox() {
   const companyZone = useCompanyZone();
@@ -334,7 +335,7 @@ export function DdaInbox() {
 
       {partnerOff ? (
         <section role="status" aria-label="Parceiro do DDA" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
-          <h2 className="font-semibold">Pronto, aguardando credencial</h2>
+          <h2 className="font-semibold">{NOT_CONNECTED}</h2>
           {query.data?.partner.message ? <p className="mt-1 break-words text-muted-foreground">{query.data.partner.message}</p> : null}
         </section>
       ) : null}

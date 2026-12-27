@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useApiTester } from "@/services/hooks/useDeveloper";
 import type { DeveloperEnvironment, HttpMethod } from "@/types/developer";
 import { CopyButton, JsonViewer, Labeled } from "../_shared";
+import { ENVIRONMENT_NAME } from "../_shared-constants";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 export function TesterTab() {
@@ -21,9 +22,9 @@ export function TesterTab() {
   const [result, setResult] = useState<Awaited<ReturnType<typeof tester.mutateAsync>> | null>(null);
 
   async function send() {
-    if (!apiKey.trim()) return toast.error("Informe uma API Key");
+    if (!apiKey.trim()) return toast.error("Informe a chave de integração");
     try { JSON.parse(body || "{}"); }
-    catch { return toast.error("Body inválido (JSON)"); }
+    catch { return toast.error("O corpo do pedido não é um JSON válido"); }
     const parsedHeaders = { Authorization: `Bearer ${apiKey.trim()}`, "Content-Type": "application/json" };
     try {
       const r = await tester.mutateAsync({ method, endpoint, headers: parsedHeaders, body, environment });
@@ -42,19 +43,19 @@ export function TesterTab() {
         <Alert><AlertTitle>Chave protegida</AlertTitle><AlertDescription>A chave fica apenas na memória desta aba, não é salva e é substituída por <code>$DZ23_API_KEY</code> no cURL exibido.</AlertDescription></Alert>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-[120px_120px_1fr_auto]">
           <Select value={environment} onValueChange={(v: DeveloperEnvironment) => setEnvironment(v)}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label="Tipo de chave"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="sandbox">Sandbox</SelectItem>
-              <SelectItem value="production">Produção</SelectItem>
+              <SelectItem value="sandbox">{ENVIRONMENT_NAME.sandbox}</SelectItem>
+              <SelectItem value="production">{ENVIRONMENT_NAME.production}</SelectItem>
             </SelectContent>
           </Select>
           <Input value={method} readOnly aria-label="Método HTTP" />
           <Input value={endpoint} readOnly aria-label="Endpoint permitido" />
           <Button disabled={tester.isPending} onClick={send}>{tester.isPending ? "Enviando..." : "Enviar"}</Button>
         </div>
-        <Labeled label="API Key"><Input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="dz23_test_... ou dz23_live_..." /></Labeled>
+        <Labeled label="Chave de integração">{(field) => <Input {...field} type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="dz23_test_... ou dz23_live_..." />}</Labeled>
         {method !== "GET" && method !== "DELETE" && (
-          <Labeled label="Body (JSON)"><Textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} /></Labeled>
+          <Labeled label="Corpo do pedido (JSON)">{(field) => <Textarea {...field} rows={8} value={body} onChange={(e) => setBody(e.target.value)} />}</Labeled>
         )}
         {result && (
           <div className="space-y-2">

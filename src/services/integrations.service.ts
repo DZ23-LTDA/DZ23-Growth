@@ -126,7 +126,7 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
     category: "payments",
     authKinds: ["oauth", "api_key"],
     primaryAuth: "oauth",
-    shortDescription: "Assinaturas, cobranças e checkout global.",
+    shortDescription: "Assinatura do DZ23. Ainda sem pagamento real testado.",
     permissions: [
       { id: "read", label: "Ler cobranças e clientes", description: "Consulta objetos da conta Stripe." },
       { id: "write", label: "Criar cobranças e assinaturas", description: "Gera checkouts em seu nome.", sensitive: true },
@@ -157,7 +157,7 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
   },
   {
     id: "api_keys",
-    name: "API Keys",
+    name: "Chaves de integração",
     vendor: "DZ23",
     category: "developer",
     authKinds: ["api_key"],
@@ -204,6 +204,7 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
     permissions: [{ id: "fiscal_issue", label: "Emitir e consultar", description: "Emite, consulta e cancela documentos fiscais.", sensitive: true }],
     advancedApiKey: { label: "Token", placeholder: "focus_••••", helpUrl: "https://focusnfe.com.br/doc/" },
     logoInitials: "FN",
+    availabilityNote: "Ainda sem nota emitida de verdade.",
   },
   {
     // F4-J2 (DEC-69): o emissor fiscal principal. Só a chave da empresa entra aqui; o endereço do serviço é do servidor.
@@ -217,6 +218,7 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
     permissions: [{ id: "fiscal_issue", label: "Emitir e consultar", description: "Emite, consulta e cancela documentos fiscais.", sensitive: true }],
     advancedApiKey: { label: "Chave de API", placeholder: "Cole a chave do emissor" },
     logoInitials: "ON",
+    availabilityNote: "Ainda sem nota emitida de verdade.",
   },
 ];
 

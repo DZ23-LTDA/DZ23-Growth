@@ -49,13 +49,13 @@ describe("F3-F1 — seção Financeiro e cobrança (cartão de saúde dos proved
     expect(within(pix).getByText(/há 5 minutos/u)).toBeInTheDocument();
 
     const openFinance = screen.getByRole("article", { name: "Open Finance (extratos dos bancos)" });
-    expect(within(openFinance).getByText("Pronto, aguardando credencial")).toBeInTheDocument();
+    expect(within(openFinance).getByText("Ainda não conectado")).toBeInTheDocument();
     expect(within(openFinance).getByText("Ainda não verificado")).toBeInTheDocument();
     expect(within(openFinance).getByText("Pronto, aguardando credencial do agregador.")).toBeInTheDocument();
 
     expect(within(screen.getByRole("article", { name: "Cartão em até 12x (Stripe)" })).getByText("Desligado")).toBeInTheDocument();
     const bcb = screen.getByRole("article", { name: "Índices de reajuste (Banco Central)" });
-    expect(within(bcb).getByText("Pronto")).toBeInTheDocument();
+    expect(within(bcb).getByText("Conectado, ainda não testado")).toBeInTheDocument();
     expect(within(bcb).getByText("Fora do ar")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Verificar agora/u })).toHaveLength(4);
     expect(mockedApi.get).toHaveBeenCalledWith("/api/integrations/providers", expect.objectContaining({ skipGlobalErrorHandler: true }));

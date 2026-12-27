@@ -379,6 +379,17 @@ describe('contrato API Pix do BCB — erros mapeados e saúde', () => {
     expect(missing.statusCode).toBe(404);
   });
 
+  it('procura pela nossa referência, sem criar: acha, diz que não existe, e a dúvida nunca vira "não existe"', async () => {
+    const created = await adapter().createCharge(chargeInput({ chargeId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a91' }));
+    const before = simulator.chargeCount();
+    expect(await adapter().findCharge('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a91')).toMatchObject({ providerChargeId: created.providerChargeId, status: 'ativa', amountCents: expect.any(Number) });
+    expect(await adapter().findCharge('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a92')).toBeNull();
+    expect((await errorOf(adapter({ clientSecret: 'errada' }).findCharge(CHARGE_ID))).code).toBe('PAYMENT_PROVIDER_AUTH');
+    simulator.failNext(500);
+    expect((await errorOf(adapter().findCharge(CHARGE_ID))).code).toBe('PAYMENT_PROVIDER_UNAVAILABLE');
+    expect(simulator.chargeCount()).toBe(before);
+  });
+
   it('PSP fora do ar e resposta fora do contrato', async () => {
     simulator.failNext(500);
     expect((await errorOf(adapter().getCharge(buildTxid(CHARGE_ID)))).code).toBe('PAYMENT_PROVIDER_UNAVAILABLE');

@@ -122,10 +122,10 @@ describe("api de contas bancárias (F3-I2, consome B4/B5/B6/D3)", () => {
 });
 
 describe("mensagens de erro (F3-I2)", () => {
-  it("provedor do Open Finance sem credencial vira 'Pronto, aguardando credencial'", () => {
+  it("provedor do Open Finance sem credencial vira 'Ainda não conectado'", () => {
     const info = bankingErrorInfo(apiError(503, "BANKING_NOT_CONFIGURED", "texto do servidor"));
     expect(info.waitingCredential).toBe(true);
-    expect(info.message).toMatch(/aguardando credencial/u);
+    expect(info.message).toMatch(/^Ainda não conectado\./u);
   });
 
   it("abertura depois do primeiro lançamento mostra a data do primeiro lançamento", () => {

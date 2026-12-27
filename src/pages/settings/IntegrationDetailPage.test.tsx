@@ -42,7 +42,7 @@ describe("IntegrationDetailPage backend-mode actions", () => {
   it("routes API Keys provider to the real Developers surface", () => {
     renderIntegration("/settings/integrations/api_keys");
 
-    expect(screen.getByText("API Keys")).toBeInTheDocument();
+    expect(screen.getByText("Chaves de integração")).toBeInTheDocument();
     expect(screen.getByText(/operação real no painel API & Desenvolvedores/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Abrir API & Desenvolvedores" })).toHaveAttribute("href", "/developers");
     const manualSave = screen.queryByRole("button", { name: /salvar chave manual/i });

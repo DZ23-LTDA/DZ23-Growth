@@ -69,37 +69,37 @@ export function DevelopersPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">API & Desenvolvedores</h1>
         <p className="text-sm text-muted-foreground">
-          Gerencie chaves de API, webhooks, eventos e teste endpoints do DZ23.
+          Gerencie chaves de integração, webhooks, eventos e teste a ligação de outros programas com o DZ23.
         </p>
         {isAvailable("F7") ? <Link to={AI_REQUESTS_PATH} className="inline-flex min-h-11 items-center text-sm font-medium text-primary underline">Pedidos de IA para conferir</Link> : null}
       </div>
 
       <Alert>
         <AlertCircle className="h-4 w-4" />
-        <AlertTitle>{runtime.USE_REST_API ? "Backend conectado para API Keys e Webhooks" : "Modo local"}</AlertTitle>
+        <AlertTitle>{runtime.USE_REST_API ? "Suas chaves e avisos ficam guardados no servidor" : "Modo de demonstração"}</AlertTitle>
         <AlertDescription>
           {runtime.USE_REST_API
-            ? "Chaves, webhooks, eventos e o testador da API pública da Sofia usam contratos reais, isolados por empresa e auditados no backend. CORS da plataforma, assinatura obrigatória e retenção são administrados com segurança pelo DZ23."
-            : "Modo local. Em producao, API keys e webhook secrets sao gerados e armazenados apenas no servidor."}
+            ? "Cada empresa vê só o que é dela e o que se faz aqui fica no histórico de ações. A proteção do acesso, a assinatura dos avisos e o tempo de guarda são cuidados pelo DZ23."
+            : "Nada aqui vale de verdade. No sistema publicado, chaves e segredos são criados e guardados só no servidor."}
         </AlertDescription>
       </Alert>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Stat title="API Keys ativas" value={(apiKeys.data ?? []).filter((k) => k.active).length} />
+        <Stat title="Chaves ativas" value={(apiKeys.data ?? []).filter((k) => k.active).length} />
         <Stat title="Webhooks ativos" value={(webhooks.data ?? []).filter((w) => w.active).length} />
-        <Stat title="Requisicoes hoje" value={reqsToday} />
-        <Stat title="Erros 24h" value={errors24} />
-        <Stat title="Ultimo evento" value={lastEvent ? formatInstant(lastEvent.createdAt, companyZone, "hora-segundos") : "-"} />
+        <Stat title="Pedidos hoje" value={reqsToday} />
+        <Stat title="Pedidos com erro" value={errors24} />
+        <Stat title="Último aviso enviado" value={lastEvent ? formatInstant(lastEvent.createdAt, companyZone, "hora-segundos") : "-"} />
       </div>
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList className="flex flex-wrap">
-          <TabsTrigger value="overview">Visao geral</TabsTrigger>
-          <TabsTrigger value="keys">API Keys</TabsTrigger>
+          <TabsTrigger value="overview">Visão geral</TabsTrigger>
+          <TabsTrigger value="keys">Chaves de integração</TabsTrigger>
           <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
           <TabsTrigger value="events">Eventos</TabsTrigger>
-          <TabsTrigger value="logs">Logs</TabsTrigger>
-          <TabsTrigger value="docs">Documentacao</TabsTrigger>
+          <TabsTrigger value="logs">Registros</TabsTrigger>
+          <TabsTrigger value="docs">Documentação</TabsTrigger>
           <TabsTrigger value="tester">Testador</TabsTrigger>
           <TabsTrigger value="sdks">SDKs</TabsTrigger>
         </TabsList>

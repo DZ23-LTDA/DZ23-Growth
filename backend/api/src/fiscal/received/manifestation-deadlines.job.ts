@@ -15,6 +15,7 @@
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { StorageService } from '../../storage/index.js';
+import { postgresFiscalEventQueue } from '../events/event-sends.js';
 import { MANIFESTATION_SYSTEM_ACTOR, FiscalManifestationService } from './manifestation.service.js';
 import { postgresFiscalManifestationBackend } from './manifestation.repository.js';
 import { notConnectedManifestSender } from './manifestation-sender.js';
@@ -68,6 +69,7 @@ export async function defaultManifestationDeadlinesRuntime(ctx: FinanceJobContex
   const service = new FiscalManifestationService({
     backend: postgresFiscalManifestationBackend(ctx.database),
     sender: senderFactory.current(ctx) ?? notConnectedManifestSender,
+    queue: postgresFiscalEventQueue(config.get('JWT_SECRET')),
     clock: { now: () => new Date(ctx.now.getTime()) },
     storage: new StorageService(config),
     logger,

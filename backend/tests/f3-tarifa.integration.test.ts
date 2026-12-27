@@ -118,6 +118,7 @@ describeWithDatabase('F3-TARIFA: tarifa do provedor no PostgreSQL', () => {
     await simulator?.close().catch(() => undefined);
     const ids = [tenantId];
     await admin.query('DELETE FROM fin_charge_payment_rechecks WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
+    await admin.query('DELETE FROM outside_sends WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     const tables = ['accounting_events', 'fin_reconciliation_items', 'fin_reconciliations', 'fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items',
       'fin_document_attachments', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations', 'fin_unapplied_payments'];

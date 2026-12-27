@@ -238,7 +238,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
       if (dunning) await admin.query('DELETE FROM public.fin_dunning_messages WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM public.fin_dda_boletos WHERE tenant_id = $1', [tenantId]);
       for (const table of [...LEDGER_TABLES, 'fin_charges', 'fin_pix_mandates', 'fin_bank_transactions']) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-      for (const table of ['fin_charges', 'fin_pix_mandates', 'fin_bank_transactions', 'fin_statement_imports', ...LEDGER_TABLES]) {
+      for (const table of ['outside_sends', 'fin_charges', 'fin_pix_mandates', 'fin_bank_transactions', 'fin_statement_imports', ...LEDGER_TABLES]) {
         await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
       }
       for (const table of [...LEDGER_TABLES, 'fin_charges', 'fin_pix_mandates', 'fin_bank_transactions']) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);

@@ -40,6 +40,15 @@ const enc = (value: string) => encodeURIComponent(value);
  */
 export type ChargeStatus = "criando" | "ativa" | "paga" | "cancelada" | "expirada" | "falhou" | "encerrada";
 
+/** O último pedido ao banco sobre a cobrança. "nao_saiu" e "incerto" ficam como pendência de quem pediu. */
+export interface ChargeSending {
+  action: "gerar" | "cancelar" | "reemitir";
+  state: "enviando" | "enviado" | "nao_saiu" | "incerto";
+  code: string | null;
+  since: string;
+  responsibleId: string;
+}
+
 export interface ChargeView {
   id: string;
   installmentId: string;
@@ -78,6 +87,8 @@ export interface ChargeView {
   netCents?: number | null;
   /** Quando o cliente abriu a página pública, se o servidor registrar. */
   viewedAt?: string | null;
+  /** O último envio ao banco (`null` = nada a mostrar, como no Pix Automático). */
+  sending?: ChargeSending | null;
   /** Só no "Atualizar situação": o que o provedor disse agora. */
   providerStatus?: string;
 }
@@ -88,6 +99,8 @@ export interface ChargeListItem extends ChargeView {
   documentId: string;
   partyId: string | null;
   ownerId: string | null;
+  /** O último envio não saiu, ou ninguém confirmou: alguém precisa resolver. */
+  needsAction?: boolean;
 }
 
 export interface ChargesPage {

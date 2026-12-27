@@ -29,7 +29,7 @@
  * Uso: npm --prefix backend run simulador:parceiro  (porta PARTNER_SIMULATOR_PORT ou --port, padrão 4640),
  * depois PAYMENT_BOLETO_PROVIDER=simulador PARTNER_SIMULATOR_URL=http://127.0.0.1:4640 no backend.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
@@ -247,6 +247,8 @@ export async function startPartnerSimulator(options: {
   const transfers: Json[] = [];
   const dda: Array<Json & { firstSeen: string }> = [];
   let sequence = 0;
+  // Como no parceiro real, o id da cobrança não se repete entre execuções: o banco guarda (provedor, id) como único.
+  const run = String(randomInt(1_000_000)).padStart(6, '0');
   let nextForced: { status: number; body: unknown } | null = null;
   let corruptNextField = false;
   let qrFailure: 'erro' | 'vazio' | null = null;
@@ -388,7 +390,7 @@ export async function startPartnerSimulator(options: {
       }
       if (typeof input.value !== 'number' || !(input.value > 0)) return send(response, 400, errors('invalid_value', 'O valor da cobrança é inválido.'));
       if (!isDate(input.dueDate)) return send(response, 400, errors('invalid_dueDate', 'Data de vencimento inválida.'));
-      const id = `pay_${String(next()).padStart(12, '0')}`;
+      const id = `pay_${run}${String(next()).padStart(6, '0')}`;
       const amountCents = toCents(input.value);
       const boleto = buildBoleto({ amountCents, dueDate: input.dueDate, seed: id });
       const payment: Json = {

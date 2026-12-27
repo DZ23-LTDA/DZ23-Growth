@@ -8,9 +8,9 @@ type Topic = "planos" | "recursos" | "implantacao" | "negocio";
 
 const TOPICS: Array<{ id: Topic; label: string; answer: string }> = [
   { id: "planos", label: "Planos e preços", answer: "Você pode testar por 14 dias grátis sem cartão; depois vale o preço do plano e do ciclo escolhidos, que está na tabela de preços. Todos os planos têm todas as funções; muda a quantidade de usuários, empresas, números de WhatsApp, notas fiscais e mensagens da Sofia. Posso levar você aos preços." },
-  { id: "recursos", label: "O que o DZ23 faz?", answer: "O DZ23 reúne CRM, atendimento, WhatsApp, vendas, PDV, financeiro, agenda, documentos e automações em uma única operação." },
-  { id: "implantacao", label: "É fácil começar?", answer: "Sim. A configuração é guiada dentro do painel. Todos os módulos já vêm ativos; você conecta as integrações conforme a necessidade da empresa." },
-  { id: "negocio", label: "Serve para meu negócio?", answer: "O DZ23 é um ERP para empresas de serviços e comércio. Todos os módulos já vêm ativos; o plano define os limites de usuários, empresas e uso da Sofia." },
+  { id: "recursos", label: "O que o DZ23 faz?", answer: "O DZ23 reúne CRM, atendimento, vendas, PDV, financeiro, agenda, documentos e automações em uma única operação. O WhatsApp oficial vem em breve." },
+  { id: "implantacao", label: "É fácil começar?", answer: "Sim. A configuração é guiada dentro do painel. Você liga os módulos de que precisa e conecta as integrações conforme a necessidade da empresa." },
+  { id: "negocio", label: "Serve para meu negócio?", answer: "O DZ23 é um ERP para empresas de serviços e comércio. Você liga os módulos de que precisa; o plano define os limites de usuários, empresas e uso da Sofia." },
 ];
 
 export function SofiaSalesAssistant() {

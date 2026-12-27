@@ -76,6 +76,7 @@ export interface CorrectionLetterConclusion {
 export interface CorrectionLetterRepository<Tx = unknown> {
   /** Cartas da nota, da primeira à última (sequência, depois criação). */
   list(tx: Tx, scope: FiscalScope, documentId: string): Promise<CorrectionLetterRow[]>;
+  findById(tx: Tx, scope: FiscalScope, id: string): Promise<CorrectionLetterRow | null>;
   findByKey(tx: Tx, scope: FiscalScope, keyHash: string): Promise<CorrectionLetterRow | null>;
   /** FIX-DS-B (item 4, PEND-75): cartas `pendente` pedidas antes de `createdBefore` (as mais antigas primeiro), para a rotina de reconsulta. */
   listPending(tx: Tx, scope: FiscalScope, query: { createdBefore: string; limit: number }): Promise<CorrectionLetterRow[]>;
@@ -115,6 +116,11 @@ export class InMemoryCorrectionLetterRepository implements CorrectionLetterRepos
   async list(_tx: unknown, scope: FiscalScope, documentId: string): Promise<CorrectionLetterRow[]> {
     return this.visible(scope).filter((row) => row.documentId === documentId)
       .sort((a, b) => a.sequence - b.sequence || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).map(clone);
+  }
+
+  async findById(_tx: unknown, scope: FiscalScope, id: string): Promise<CorrectionLetterRow | null> {
+    const row = this.visible(scope).find((item) => item.id === id);
+    return row ? clone(row) : null;
   }
 
   async findByKey(_tx: unknown, scope: FiscalScope, keyHash: string): Promise<CorrectionLetterRow | null> {
@@ -241,6 +247,10 @@ export class PostgresCorrectionLetterRepository implements CorrectionLetterRepos
   async list(tx: DatabaseTransaction, scope: FiscalScope, documentId: string): Promise<CorrectionLetterRow[]> {
     if (!UUID.test(documentId)) return [];
     return this.rows(tx, sql`${SELECT} WHERE ${scopeWhere(scope)} AND l.document_id = ${documentId}::uuid ORDER BY l.sequence, l.created_at, l.id`);
+  }
+
+  async findById(tx: DatabaseTransaction, scope: FiscalScope, id: string): Promise<CorrectionLetterRow | null> {
+    return (await this.rows(tx, sql`${SELECT} WHERE ${scopeWhere(scope)} AND l.id = ${id}::uuid`))[0] ?? null;
   }
 
   async findByKey(tx: DatabaseTransaction, scope: FiscalScope, keyHash: string): Promise<CorrectionLetterRow | null> {

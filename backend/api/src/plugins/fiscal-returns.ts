@@ -32,7 +32,7 @@ import { PostgresTaxCalculationRepository } from '../fiscal/tax-engine/calculati
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
-import { documentQuery, documentParams } from './openapi-request-body.js';
+import { documentBody, documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -110,13 +110,13 @@ const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 const idParams = z.object({ id: UUID }).strict();
 const QUANTITY = z.string().regex(/^\d{1,9}(\.\d{1,4})?$/u, 'Quantidade em texto decimal com ponto e até 4 casas (ex.: "2" ou "1.5").');
 const line = z.object({ itemId: z.string().trim().min(1).max(60), quantity: QUANTITY }).strict();
-const returnPreviewBody = z.object({ lines: z.array(line).min(1).max(990), operationRuleId: UUID.nullable().optional() }).strict();
+export const returnPreviewBody = z.object({ lines: z.array(line).min(1).max(990), operationRuleId: UUID.nullable().optional() }).strict();
 const confirm = {
   previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.'),
   idempotencyKey: z.string().trim().min(16).max(128),
 };
-const returnIssueBody = returnPreviewBody.extend(confirm).strict();
-const complementaryPreviewBody = z.object({
+export const returnIssueBody = returnPreviewBody.extend(confirm).strict();
+export const complementaryPreviewBody = z.object({
   kind: z.enum(['valor', 'imposto', 'frete']),
   itemId: z.string().trim().min(1).max(60),
   // Só aumenta: zero ou negativo nem chega ao serviço.
@@ -124,7 +124,7 @@ const complementaryPreviewBody = z.object({
   reason: z.string().trim().min(5).max(500),
   operationRuleId: UUID.nullable().optional(),
 }).strict();
-const complementaryIssueBody = complementaryPreviewBody.extend(confirm).strict();
+export const complementaryIssueBody = complementaryPreviewBody.extend(confirm).strict();
 const emptyQuery = z.object({}).strict();
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
@@ -170,18 +170,18 @@ const schemas = {
   returnPreview: { tags, security, params, summary: 'Prévia da devolução (total ou parcial, por item e quantidade)',
     description: 'Impostos da C5 na data da devolução (IBS/CBS com as regras da data da original), saldo por item, regra de operação "Devolução", se o emissor oferece a devolução (com o motivo quando não), consequências e o previewHash. Exige notas fiscais: criar.',
     response: { 200: ok('Prévia'), ...write } },
-  returnIssue: { tags, security, params, summary: 'Emite a NF-e de devolução referenciando a original',
+  returnIssue: { ...documentBody(returnIssueBody), tags, security, params, summary: 'Emite a NF-e de devolução referenciando a original',
     description: 'Mesmo corpo da prévia + previewHash e idempotencyKey (16–128). Mesma chave + mesmo pedido = a mesma nota. Exige notas fiscais: criar.',
     response: { 200: ok('Nota de devolução (estado canônico da D4)'), ...write } },
   complementaryPreview: { tags, security, params, summary: 'Prévia da nota complementar (só aumenta valor)',
     description: 'Complemento de preço de um item da original (amountCents > 0). Imposto ou frete sozinhos: 422 FISCAL_COMPLEMENTARY_KIND_NOT_SUPPORTED. Exige notas fiscais: criar.',
     response: { 200: ok('Prévia'), ...write } },
-  complementaryIssue: { tags, security, params, summary: 'Emite a NF-e complementar referenciando a original',
+  complementaryIssue: { ...documentBody(complementaryIssueBody), tags, security, params, summary: 'Emite a NF-e complementar referenciando a original',
     description: 'Mesmo corpo da prévia + previewHash e idempotencyKey. Exige notas fiscais: criar.', response: { 200: ok('Nota complementar'), ...write } },
   receivedPreview: { tags, security, params, summary: 'Prévia da devolução de uma nota recebida (devolução de compra)',
     description: 'Itens lidos do XML completo guardado; CFOP de saída da regra "Devolução". Exige notas fiscais: criar e notas recebidas: ver.',
     response: { 200: ok('Prévia'), ...write } },
-  receivedIssue: { tags, security, params, summary: 'Emite a NF-e de devolução de uma nota recebida',
+  receivedIssue: { ...documentBody(returnIssueBody), tags, security, params, summary: 'Emite a NF-e de devolução de uma nota recebida',
     description: 'Mesmo corpo da prévia + previewHash e idempotencyKey. Exige notas fiscais: criar e notas recebidas: ver.',
     response: { 200: ok('Nota de devolução'), ...write } },
 } as const;

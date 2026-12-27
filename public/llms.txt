@@ -1,7 +1,7 @@
 # DZ23
 
-> Plataforma empresarial brasileira para CRM, atendimento por WhatsApp, PDV,
-> financeiro, automações e IA Sofia. Operada por LEANDRO MARCOS PRADO LTDA,
+> Plataforma empresarial brasileira para CRM, atendimento, PDV, financeiro e
+> automações. WhatsApp oficial e assistente Sofia em breve. Operada por LEANDRO MARCOS PRADO LTDA,
 > CNPJ 64.339.333/0001-22, Águas Lindas de Goiás — GO.
 
 ## Páginas públicas

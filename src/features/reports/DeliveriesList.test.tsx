@@ -60,11 +60,11 @@ describe("DeliveriesList — o que aconteceu com cada envio (REQ-F6-020)", () =>
     expect(within(table).getByText(/Pergunte à pessoa/u)).toBeInTheDocument();
   });
 
-  it("'sem_provedor': aviso 'E-mail ainda não configurado — pronto, aguardando credencial' no alto e na linha", async () => {
+  it("'sem_provedor': aviso 'E-mail ainda não conectado' no alto e na linha", async () => {
     listDeliveries.mockResolvedValue(page([makeDelivery({ status: "pulada", reason: "sem_provedor", provider: null })]));
     mount();
     const notice = await screen.findByRole("status", { name: "Aviso do e-mail" });
-    expect(notice).toHaveTextContent("E-mail ainda não configurado — pronto, aguardando credencial.");
+    expect(notice).toHaveTextContent("E-mail ainda não conectado.");
     expect(within(screen.getByRole("table", { name: "Entregas" })).getByText("Pulada — e-mail ainda não configurado")).toBeInTheDocument();
   });
 
