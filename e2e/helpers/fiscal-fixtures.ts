@@ -49,7 +49,7 @@ function models(branch: BusinessBranch): FiscalModelsInfo {
       engine: hasEngine(model) ? "open_notas_br" : "sem_motor",
       availability: hasEngine(model) ? "disponivel" : "ainda_nao_disponivel",
       placement: primary.includes(model as never) ? "principal" : more.includes(model as never) ? "mais" : hasEngine(model) ? "outros" : null,
-      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", simulated: true } : null,
+      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor do DZ23", simulated: true } : null,
       actions: hasEngine(model)
         ? { cancel: true, correctionLetter: model === "nfe", voidNumbers: model === "nfe", pdf: true, eventXml: true, deliveryProof: false, cancelDeliveryProof: false, close: false, includeDriver: false, includeDfe: false }
         : null,

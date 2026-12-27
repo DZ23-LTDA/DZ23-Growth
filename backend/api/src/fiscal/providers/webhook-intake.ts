@@ -21,6 +21,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 import { isOpenNotasV2Error } from './open-notas/v2/errors-v2.js';
+import { verifyOpenNotasV2Webhook } from './open-notas/v2/webhook-v2.js';
 
 import type { FiscalProviderId } from './fiscal-provider.port.js';
 import type { FiscalProviderSource, FiscalRoutingScope } from './router.js';
@@ -111,6 +112,11 @@ export interface FiscalWebhookIntakeDeps {
   providers: FiscalProviderSource;
   tokens: Pick<FiscalWebhookTokens, 'resolve'>;
   rechecks: FiscalRecheckRequests;
+  /**
+   * F7-ON-AUTO: segredo do aviso SÓ desta empresa, quando a conta dela foi ligada pelo DZ23. Com ele, a assinatura do ambiente (ou de outra empresa)
+   * não vale. `null` = segredo do ambiente.
+   */
+  companySecret?: (scope: FiscalRoutingScope) => Promise<string | null>;
   now?: () => number;
 }
 
@@ -133,7 +139,8 @@ export class FiscalWebhookIntake {
 
     let notice: { reference: string; noticeId: string | null; sequence?: number | null };
     try {
-      notice = client.verifyWebhook(rawBody, headers);
+      const own = provider === 'open_notas_br' ? await this.deps.companySecret?.(scope) ?? null : null;
+      notice = own === null ? client.verifyWebhook(rawBody, headers) : verifyOpenNotasV2Webhook({ secrets: [own] }, rawBody, headers, new Date(this.now()));
     } catch (error) {
       // Assinatura válida, mas aviso da conta (certificado, serviço): nada a reconsultar.
       if (isOpenNotasV2Error(error) && error.providerCode === 'AVISO_SEM_DOCUMENTO') return { status: 'ignorado', reason: 'aviso_sem_documento' };

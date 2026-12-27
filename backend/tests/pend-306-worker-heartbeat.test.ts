@@ -1,5 +1,5 @@
 /** PEND-306: a saúde dos programas de fundo acusa rotina parada, não só processo vivo. */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -39,6 +39,16 @@ describe('PEND-306: sinal de vida das rotinas', () => {
     expect(health()).toEqual({ ok: false, reason: 'ROTINA_FALHANDO', jobs: ['dda-sync'] });
     heartbeat.round([{ job: 'dda-sync', error: 'X' }, { job: 'dda-sync' }]);
     expect(health()).toEqual({ ok: true });
+  });
+
+  it('nunca escreve por cima de arquivo já posto na pasta temporária e não deixa rascunho', () => {
+    const other = join(directory, 'de-outro-programa.txt');
+    writeFileSync(other, 'intacto');
+    linkSync(other, join(directory, 'dz23-heartbeat-financeiro.json.tmp'));
+    createWorkerHeartbeat('financeiro', { directory, now }).round([]);
+    expect(readFileSync(other, 'utf8')).toBe('intacto');
+    expect(health()).toEqual({ ok: true });
+    expect(readdirSync(directory).sort()).toEqual(['de-outro-programa.txt', 'dz23-heartbeat-financeiro.json', 'dz23-heartbeat-financeiro.json.tmp']);
   });
 
   it('o healthcheck reprova se qualquer laço do processo parou ou se o argumento é inválido', () => {

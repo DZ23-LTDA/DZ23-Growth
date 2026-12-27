@@ -44,6 +44,8 @@ export interface CreateChargeInput {
 export interface ProviderCharge {
   providerChargeId: string;
   status: 'ativa' | 'paga' | 'cancelada' | 'expirada';
+  /** A nossa referência (`chargeId`), quando o provedor a devolve. Vem de fora: quem usa confere. */
+  reference?: string;
   /** Valor da cobrança no provedor, quando ele informa. Quem chama confere com o que pediu. */
   amountCents?: number;
   txid?: string;
@@ -63,8 +65,12 @@ export interface ProviderCharge {
 }
 
 export type PaymentWebhookEvent =
-  /** `netCents` (F3-TARIFA): líquido informado no próprio aviso; com reconsulta vale o da reconsulta (`ProviderCharge.netCents`). */
-  | { eventId: string; type: 'charge.paid'; providerChargeId: string; paidCents: number; paidAt: string; endToEndId?: string; netCents?: number }
+  /**
+   * `netCents` (F3-TARIFA): líquido informado no próprio aviso; com reconsulta vale o da reconsulta (`ProviderCharge.netCents`).
+   * `reference` (nos avisos de cobrança): a nossa referência, só em formato de uuid. Serve para achar a cobrança que ninguém conhece pelo id do provedor;
+   * o que é achado assim nunca dá baixa sozinho.
+   */
+  | { eventId: string; type: 'charge.paid'; providerChargeId: string; reference?: string; paidCents: number; paidAt: string; endToEndId?: string; netCents?: number }
   /**
    * `chargeId`: id do DZ23 quando o provedor o devolve (metadata); a E5 casa por ele antes do `providerChargeId`.
    * `providerFeeRefundedCents` (F3-TARIFA, só em `charge.refunded`): tarifa que o provedor DEVOLVEU junto com o estorno, quando
@@ -73,7 +79,7 @@ export type PaymentWebhookEvent =
    * simulador também não). O ramo da devolução existe e é testado com o evento montado à mão (tests/f3-tarifa.test.ts,
    * "estorno do pagamento"); quando um provedor passar a informar, basta o adaptador preencher — nada muda no serviço.
    */
-  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string;
+  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; reference?: string; chargeId?: string; occurredAt: string;
     providerFeeRefundedCents?: number }
   | { eventId: string; type: 'mandate.authorized' | 'mandate.rejected' | 'mandate.cancelled'; providerMandateId: string; occurredAt: string }
   | { eventId: string; type: 'payment.executed' | 'payment.failed'; providerPaymentId: string; occurredAt: string; failureReason?: string };
@@ -87,6 +93,8 @@ export interface PaymentProvider {
   /** Procura pela nossa referência (`chargeId`), sem criar. `null`: o provedor respondeu que não existe. Sem o método: ele não sabe procurar, e então
    * `createCharge` tem de garantir pela chave de idempotência que repetir o pedido devolve a mesma cobrança (é o caso do Stripe). */
   findCharge?(chargeId: string): Promise<ProviderCharge | null>;
+  /** Todas as que têm a nossa referência, menos as apagadas. Só existe em quem aceita duas cobranças com a mesma referência. */
+  findCharges?(chargeId: string): Promise<ProviderCharge[]>;
   cancelCharge(providerChargeId: string): Promise<void>;
   /** Inválido → `PaymentProviderError('PAYMENT_WEBHOOK_SIGNATURE_INVALID', 400)`. */
   verifyWebhook(rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentWebhookEvent[];

@@ -86,7 +86,7 @@ const ERRORS: Readonly<Record<CertificateErrorCode, { status: number; message: s
   },
   FISCAL_PROVIDER_NOT_CONNECTED: {
     status: 409,
-    message: 'O envio do certificado está pronto, aguardando a credencial do emissor fiscal. Conecte o emissor em Configurações > Configurações fiscais e envie de novo; nada foi guardado.',
+    message: 'O emissor de notas desta empresa não está pronto agora. Nada foi guardado. Veja a situação em Configurações fiscais, em Emissor e ambiente, e envie o certificado de novo depois.',
   },
   FISCAL_PROVIDER_CERTIFICATE_MISMATCH: {
     status: 502,

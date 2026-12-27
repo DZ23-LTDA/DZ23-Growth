@@ -384,6 +384,17 @@ describe("SelfServiceIntegrationPanel Ollama Cloud", () => {
 });
 
 describe("SelfServiceIntegrationPanel emissor fiscal (F4-J2)", () => {
+  it("F7-ON-AUTO: emissor ligado pelo DZ23 é dito como tal, sem campo de chave nem botão de trocar, testar ou remover", () => {
+    const provider = getProvider("open_notas_br");
+    if (!provider) throw new Error("emissor fora do catálogo");
+    state.connection = { id: "c-1", providerId: "open_notas_br", status: "connected", managed: true, lastTestedAt: "2026-12-26T12:00:00.000Z" };
+    render(<SelfServiceIntegrationPanel provider={{ ...provider, id: "open_notas_br" }} />);
+    expect(screen.getByText("Emissor ligado pelo DZ23")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByLabelText("Chave de API")).toBeNull();
+  });
+
   it("conecta o open_notas_br só com a chave da empresa, com os passos do emissor e sem campo de endereço", async () => {
     const provider = getProvider("open_notas_br");
     if (!provider || provider.id !== "open_notas_br") throw new Error("open_notas_br não está no catálogo.");

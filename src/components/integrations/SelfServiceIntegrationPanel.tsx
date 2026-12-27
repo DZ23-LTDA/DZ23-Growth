@@ -31,8 +31,9 @@ const PROVIDER_STEPS: Partial<Record<SelfServiceProviderId, string[]>> = {
   deepseek: ["Abra API Keys na plataforma DeepSeek.", "Crie uma chave dedicada ao DZ23.", "Cole a chave e valide o acesso real aos modelos."],
   // F4-J2 (DEC-69): emissor fiscal principal. O endereço do serviço é do servidor; aqui entra só a chave da empresa.
   open_notas_br: [
+    "Você não precisa fazer nada: o DZ23 liga o emissor desta empresa sozinho. Use esta tela só se a sua empresa já tem uma chave própria.",
     "Cadastre antes a matriz (CNPJ) em Configurações fiscais: a chave é conferida contra o CNPJ dela.",
-    "Peça ao emissor fiscal (open_notas_br) a chave de API da sua empresa.",
+    "Tenha em mãos a chave própria da sua empresa no emissor.",
     "Cole a chave abaixo e clique em Validar e conectar. Depois, envie o certificado A1 em Configurações fiscais.",
   ],
   ollama_cloud: [
@@ -110,6 +111,18 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
           <Button type="button" size="sm" variant="outline" onClick={() => { void connectionQuery.refetch(); }}>
             <RefreshCw className="h-3.5 w-3.5" /> Consultar novamente
           </Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (connection?.managed) {
+    return (
+      <Alert>
+        <CheckCircle2 className="h-4 w-4" />
+        <AlertTitle>Emissor ligado pelo DZ23</AlertTitle>
+        <AlertDescription>
+          O DZ23 cuida do emissor de notas desta empresa. Não há chave para informar, trocar ou remover aqui. A situação do emissor, o certificado digital e os dados fiscais ficam em Configurações fiscais.
         </AlertDescription>
       </Alert>
     );

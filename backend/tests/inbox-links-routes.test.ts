@@ -52,6 +52,7 @@ afterEach(async () => {
 });
 
 async function montar(access?: EffectiveAccess, status: PartyLinkStatus = 'confirmado') {
+  let current = access;
   const h = await salesFiscalHarness(COMPANY);
   const store = new InMemoryLinksStore();
   store.parties.push({ ...COMPANY, id: h.cliente.id, name: 'Cliente SINTETICO', roles: ['customer'], ownerId: 'dono-1', active: true, anonymized: false, deleted: false, phones: [PHONE], document: { kind: 'cpf', value: '52998224725' } });
@@ -96,7 +97,7 @@ async function montar(access?: EffectiveAccess, status: PartyLinkStatus = 'confi
   // Funciona antes e depois da junção (app.ts e helpers/app.ts).
   if (!context.app.hasRoute({ method: 'GET', url: BASE })) await registerInboxLinksRoutes(context.app, deps);
   await context.app.ready();
-  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => access ?? preset(request.actor?.id as AccessTestMember));
+  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => current ?? preset(request.actor?.id as AccessTestMember));
   // O app de teste não tem assinatura; a recusa (402) tem teste próprio.
   vi.spyOn(context.app.billing.licenses, 'validateLicense').mockResolvedValue({ allowed: true } as Awaited<ReturnType<typeof context.app.billing.licenses.validateLicense>>);
   fixtures.push(() => context.close());
@@ -105,7 +106,7 @@ async function montar(access?: EffectiveAccess, status: PartyLinkStatus = 'confi
   });
   const panel = async (actor: AccessTestMember = 'dono-1') => data(await send(actor, 'GET', `${BASE}/${CONVERSATION}/panel`));
   const act = async (name: string, payload: unknown, actor: AccessTestMember = 'dono-1') => send(actor, 'POST', `${BASE}/${CONVERSATION}/actions/${name}`, payload, (await panel(actor)).actions[name]?.key ?? KEY);
-  return { h, app: context.app, store, charges, pages, times, send, panel, act, items: [{ itemId: h.mesa.id, quantity: '2', unitPriceCents: 4990 }], context };
+  return { useAccess: (next: EffectiveAccess) => { current = next; }, h, app: context.app, store, charges, pages, times, send, panel, act, items: [{ itemId: h.mesa.id, quantity: '2', unitPriceCents: 4990 }], context };
 }
 const target = (path: string, id = CONVERSATION) => path.replace(':id', path.includes('/queues/') ? QUEUE : id);
 
@@ -131,20 +132,22 @@ describe('F7-B2: rotas da conversa ao negócio', () => {
   });
 
   it('cada ação exige a fonte E o atendimento: tirar um dos dois → 403, com corpo inválido', async () => {
+    // Um app para as 16 rotas: as leituras não gravam e o corpo inválido barra as escritas, então nada sobra de um pedido para o outro. Só o acesso muda.
+    const t = await montar(EMPTY_ACCESS);
     for (const [route, decision] of Object.entries(inboxLinksRouteAccess.routes)) {
       if (decision.kind !== 'profile') throw new Error(route);
       const [method, path] = route.split(' ') as [HttpMethod, string];
       const parties: Parameters<typeof only> = path.includes('/contact/') ? [['customers', ['view']]] : [];
       const full = decision.checks.map(([resource, action]): Parameters<typeof only>[number] => [resource, [action]]);
       for (let index = 0; index < full.length + parties.length; index += 1) {
-        const t = await montar(only(...[...full, ...parties].filter((_grant, at) => at !== index)));
+        t.useAccess(only(...[...full, ...parties].filter((_grant, at) => at !== index)));
         const response = await t.send('vendedor-1', method, target(path), method === 'GET' ? undefined : { lixo: true }, null);
         expect([response.statusCode, errorCode(response.body)], `${route} sem ${index}`).toEqual([403, 'ACCESS_ACTION_DENIED']);
       }
-      const allowed = await montar(only(...full, ...parties));
-      expect((await allowed.send('vendedor-1', method, target(path), method === 'GET' ? undefined : { lixo: true }, null)).statusCode, route).not.toBe(403);
+      t.useAccess(only(...full, ...parties));
+      expect((await t.send('vendedor-1', method, target(path), method === 'GET' ? undefined : { lixo: true }, null)).statusCode, route).not.toBe(403);
     }
-  }, 120_000);
+  });
 
   it('perfis prontos: atendente não vende nem cobra; financeiro não tem atendimento; leitura não age', async () => {
     const t = await montar();

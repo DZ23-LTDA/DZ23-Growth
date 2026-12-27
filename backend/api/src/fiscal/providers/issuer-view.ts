@@ -22,7 +22,7 @@ export interface FiscalIssuerView {
 }
 
 export const FISCAL_ISSUER_LABEL: Readonly<Record<FiscalProviderId, string>> = Object.freeze({
-  open_notas_br: 'Emissor fiscal (open_notas_br)',
+  open_notas_br: 'Emissor do DZ23',
   focus_nfe: 'Focus NFe (ponte)',
 });
 

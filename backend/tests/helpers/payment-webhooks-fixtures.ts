@@ -120,7 +120,7 @@ export async function buildWebhookHarness(options: { mandates?: MandateEventsPor
 
   /** Cobrança 'ativa' da parcela, como a E1 teria gravado. */
   function charge(scope: FinanceScope, installmentId: string, over: { provider?: string; providerChargeId?: string; amountCents?: number; kind?: ChargeKind;
-    status?: 'ativa' | 'cancelada' | 'expirada' | 'falhou' | 'paga'; dueDate?: string } = {}): { id: string; providerChargeId: string; provider: string } {
+    status?: 'criando' | 'ativa' | 'cancelada' | 'expirada' | 'falhou' | 'paga'; dueDate?: string } = {}): { id: string; providerChargeId: string; provider: string } {
     const id = randomUUID();
     const provider = over.provider ?? 'parceiro_asaas';
     const providerChargeId = over.providerChargeId ?? `pay_${id.slice(0, 12)}`;

@@ -37,7 +37,7 @@ import { cancellationEventKey, isProviderError, mayHaveReachedProvider } from '.
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { cancellationProofFromEvent, cancellationProofFromOutcome } from './cancellation-proof.js';
 import { CANCELAMENTO_PRAZOS, MDFE_CLOSED_SOURCE, evaluateCancellationDeadline } from './event-deadlines.js';
-import { askLater, assertEventRepeatable, lateFor, refusedAgain } from './event-sends.js';
+import { askLater, assertEventRepeatable, lateFor } from './event-sends.js';
 
 import type { FiscalIssuanceBackend } from '../issuance/fiscal-document.repository.js';
 import type {
@@ -170,8 +170,11 @@ export interface FiscalCancellationServiceDeps<Tx = unknown> {
 /** Interface do plano (F4-E1). */
 export interface FiscalCancellationServicePort {
   preview(ctx: FiscalActorContext, documentId: string): Promise<FiscalCancellationPreview>;
-  cancel(ctx: FiscalActorContext, documentId: string, input: FiscalCancelInput): Promise<FiscalDocumentV2>;
+  cancel(ctx: FiscalActorContext, documentId: string, input: FiscalCancelInput): Promise<FiscalCancelResult>;
 }
+
+/** `cancellationAlreadyRequested`: já havia um pedido de cancelamento em conferência. Esta chamada não mandou nada. */
+export type FiscalCancelResult = FiscalDocumentV2 & { cancellationAlreadyRequested?: true };
 
 const JUSTIFICATION_MIN = 15;
 const JUSTIFICATION_MAX = 255;
@@ -230,7 +233,7 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
 
   /* ---------------------------------------------- cancelamento ---------------------------------------------- */
 
-  async cancel(ctx: FiscalActorContext, documentId: string, input: FiscalCancelInput): Promise<FiscalDocumentV2> {
+  async cancel(ctx: FiscalActorContext, documentId: string, input: FiscalCancelInput): Promise<FiscalCancelResult> {
     const justification = assertJustification(input.justification);
     if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.trim().length < 16 || input.idempotencyKey.length > 128) {
       throw new FiscalCancellationError('FISCAL_CANCEL_KEY_INVALID');
@@ -252,7 +255,7 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
       if (previewHashOf(row, evaluation.deadline) !== input.previewHash) throw new FiscalCancellationError('FISCAL_CANCEL_PREVIEW_STALE');
       return { row } as const;
     });
-    if ('replay' in checked) return toFiscalDocumentView(checked.replay);
+    if ('replay' in checked) return replayed(checked.replay);
 
     // Provedor e ambiente que emitiram (D5); sem conexão → o erro do roteador (nada gravado).
     const resolved = await this.deps.providers.forDocument(scope, checked.row);
@@ -282,7 +285,7 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
       if (queued?.busy) throw new FiscalCancellationError('FISCAL_CANCEL_CONCURRENT_UPDATE');
       return { row: updated, ...(queued ? { queued } : {}) } as const;
     });
-    if ('replay' in pending) return toFiscalDocumentView(pending.replay);
+    if ('replay' in pending) return replayed(pending.replay);
     const turn = pending.queued?.turn ?? null;
     if (pending.queued && !turn) return toFiscalDocumentView(pending.row);
 
@@ -309,7 +312,9 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
     const resolved = await this.deps.providers.forDocument(scope, row);
     const known = turn.attempts > 1 ? await this.ask(resolved, row) : null;
     const sent = known ?? await this.send(resolved, row, justification, cancellationEventKey(row.cancelRequestHash!, row.recheck.pendingSince), turn);
-    if (turn.attempts > 1 && sent.event) sent.event = refusedAgain(sent.event, resolved.providerId, true);
+    // R-F7-89: a repetição recusada (o prazo, por exemplo, venceu nesse meio tempo) não diz nada do primeiro pedido, que pode ter valido. Pergunta de novo: com a
+    // prova, cancelada; sem ela, segue em conferência, e só a recusa do próprio pedido (`cancellationEvent`, na reconsulta) devolve a nota a autorizada.
+    if (turn.attempts > 1 && sent.event?.status === 'rejeitado') sent.event = (await this.ask(resolved, row))?.event ?? { ...sent.event, status: 'situacao_incerta' };
     const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, row, sent, turn));
     if (outcome.row.status === 'cancelada') await this.archiveAfter(ctx, outcome.row.id);
     if (outcome.error) throw outcome.error;
@@ -533,6 +538,8 @@ type CancelSendResult = {
 /** O pedido de cancelamento que está na nota: o hash dele e o instante em que ela entrou em pendente. */
 const sendKeyOf = (row: FiscalDocumentRow): string => `${row.cancelRequestHash ?? ''}:${Date.parse(row.recheck.pendingSince ?? '') || 0}`;
 const settledBy = (row: FiscalDocumentRow | null): OutsideOutcome => (row?.status === 'cancelada' ? { state: 'enviado' } : { state: 'nao_saiu', code: 'FISCAL_CANCEL_REJECTED' });
+
+const replayed = (row: FiscalDocumentRow): FiscalCancelResult => ({ ...toFiscalDocumentView(row), ...(row.status === 'cancelamento_pendente' ? { cancellationAlreadyRequested: true as const } : {}) });
 
 function assertJustification(value: unknown): string {
   if (typeof value !== 'string') throw new FiscalCancellationError('FISCAL_CANCEL_JUSTIFICATION_INVALID');

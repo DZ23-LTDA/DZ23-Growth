@@ -12,6 +12,7 @@ import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FiscalBranchReader, FiscalModelAvailability } from '../fiscal/catalog/index.js';
+import type { IssuerSetupReader } from '../fiscal/issuer-account/index.js';
 import type { FiscalProviderId } from '../fiscal/providers/fiscal-provider.port.js';
 import type { FiscalProviderSource, FiscalRoutingProfiles } from '../fiscal/providers/router.js';
 
@@ -43,6 +44,8 @@ export type FiscalModelsPluginDependencies = {
    * `app.fiscalProviders` (D5). Sem ele, todo modelo é do `open_notas_br`.
    */
   profiles?: FiscalRoutingProfiles;
+  /** F7-ON-AUTO: situação do emissor próprio nesta empresa. Sem leitor (ou com falha de leitura), `setup: null`: a tela diz que não deu para conferir. */
+  issuerSetup?: IssuerSetupReader | undefined;
 };
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
@@ -86,6 +89,8 @@ const schemas = {
       + 'pdf, eventXml, returnNote, complementary, deliveryProof, cancelDeliveryProof, close, includeDriver, includeDfe } (sem motor: null; devolução e '
       + 'complementar pela capacidade da NF-e no emissor; comprovante de entrega e o cancelamento dele no CT-e; encerrar, incluir condutor e incluir '
       + 'DF-e no MDF-e — cada um só quando o emissor oferece). '
+      + 'provider.setup { status: pronto | preparando | demorando | falhou | atencao | desligado, attention: propria | dz23 | null, production { status: liberada | falta | aguardando_liberacao | nao_conferida, checkedAt, released, '
+      + 'missing } } diz se o emissor da empresa está pronto e se a emissão valendo já foi liberada (nao_conferida: a última resposta do emissor passou de 24 h ou não existe, e checkedAt diz quando foi; null: não deu para conferir agora). '
       + 'Devolve os 15 modelos do catálogo. Os com motor trazem as capacidades do emissor e o lugar no ramo (principal, mais, outros); '
       + `a disponibilidade é uma de ${MODEL_AVAILABILITIES.join(', ')}. NF3e, NFAg, BP-e e GTV-e vêm com engine sem_motor, `
       + 'ainda_nao_disponivel e nunca emitíveis. A empresa e o ramo são os da sessão. Exige notas fiscais: ver.',
@@ -154,13 +159,18 @@ export async function registerFiscalModelRoutes(app: FastifyInstance, dependenci
       };
     });
 
+    const setup = await dependencies.issuerSetup?.({ tenantId: scope.tenantId, companyId: scope.companyId }).catch((error: unknown) => {
+      request.log.warn({ event: 'fiscal_issuer_setup_unread', code: (error as { code?: string }).code }, 'situação do emissor não lida');
+      return null;
+    }) ?? null;
+
     return successResponse({
       branch: company.branch,
       subtype: company.subtype,
       primary,
       more,
       items,
-      provider: { id: 'open_notas_br', mode, simulated },
+      provider: { id: 'open_notas_br', mode, simulated, setup },
       notice: simulated ? SIMULATION_NOTICE : null,
     }, request.id);
   });

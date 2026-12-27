@@ -32,7 +32,7 @@ const DEFINITIONS: Readonly<Record<FiscalProviderErrorCode, ErrorDefinition>> = 
   FISCAL_PROVIDER_NOT_CONNECTED: {
     statusCode: 409,
     mayHaveReachedProvider: false,
-    message: 'A emissão de notas está pronta, aguardando credencial do provedor fiscal. Conecte o provedor em Configurações > Configurações fiscais.',
+    message: 'O emissor de notas desta empresa não está pronto agora. Veja a situação em Configurações fiscais, em Emissor e ambiente.',
   },
   FISCAL_PROVIDER_CREDENTIAL_REJECTED: {
     statusCode: 502,

@@ -16,8 +16,9 @@ import { useBusinessDay, useSeedDays, type BusinessDay } from "@/hooks/useBusine
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { FISCAL_MODEL_INFO } from "../../../../backend/shared/src/fiscal-document-models";
-import { fiscalErrorInfo, type FiscalDocumentModel, type FiscalModelsInfo } from "../api";
+import { fiscalErrorInfo, type FiscalDocumentModel } from "../api";
 import { useFiscalModels } from "../hooks";
+import { ISSUER_STATE_TEXT, issuerState, productionView, usesOnlyReserve, type ProductionView } from "../issuer-setup";
 import { dayForSave } from "../day";
 import { dateBr } from "../format";
 
@@ -27,19 +28,13 @@ import { useActivate, useActivationPreview, useFiscalProfile } from "./hooks";
 import { ProblemNote, ReadOnlyNote, SectionLoading, SectionProblem, SettingsSection, SuccessNote, type SectionEstablishment } from "./shared";
 import { FIELD_ERROR } from "./text";
 
-/** Onde a pessoa liga e confere as credenciais do emissor (a tela de Integrações). */
+/** Onde a empresa cuida das chaves dela: a da reserva (Focus NFe) e a própria do emissor, se um dia informou uma. O DZ23 liga o emissor sozinho. */
 const INTEGRATIONS_PATH = "/dashboard/configuracoes/integracoes";
 
 const ENVIRONMENT_TEXT: Record<EmissionEnvironment, { name: string; line: string }> = {
   homologacao: { name: "Homologação", line: "Ambiente: Homologação — as notas não têm valor fiscal." },
-  producao: { name: "Produção", line: "Ambiente: Produção — as notas têm valor fiscal." },
+  producao: { name: "Produção", line: "Ambiente: Produção, confirmada por esta empresa." },
 };
-
-function providerLine(provider: FiscalModelsInfo["provider"]): string {
-  if (provider.mode === "desligado") return "O emissor de notas está desligado. Conecte-o para emitir.";
-  if (provider.mode === "simulador" || provider.simulated) return "Emissor em simulação: as notas não têm valor fiscal.";
-  return `Emissor fiscal conectado (${provider.id}).`;
-}
 
 function reserveLine(profile: FiscalProfileVersion | null): string {
   if (profile?.fiscalProviderOverride !== "focus_nfe") return "Reserva Focus NFe desligada.";
@@ -51,7 +46,7 @@ function reserveLine(profile: FiscalProfileVersion | null): string {
 /**
  * F4-I5 — emissor e ambiente. Trocar o ambiente para PRODUÇÃO (ou voltar) é ação sensível: só `fiscal_setup.approve`, com a
  * prévia do servidor (o texto do que muda vem dele), motivo, concordância marcada e o `previewHash` na confirmação. Quem só
- * edita (o contador) vê o estado, mas nunca o botão. As credenciais do emissor ficam em Integrações.
+ * edita (o contador) vê o estado, mas nunca o botão. O emissor é ligado pelo DZ23, sem chave: aqui só aparece a situação dele.
  */
 export function ProviderSection({ establishment }: { establishment: SectionEstablishment }) {
   const { can } = useAccess();
@@ -66,6 +61,9 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
 
   const environment: EmissionEnvironment = profile.data?.profile?.emissionEnvironment ?? "homologacao";
   const target: EmissionEnvironment = environment === "producao" ? "homologacao" : "producao";
+  const usesReserve = profile.data?.profile?.fiscalProviderOverride === "focus_nfe";
+  const issuer = models.data ? issuerState(models.data.provider) : null;
+  const reserveOnly = models.data ? usesOnlyReserve(models.data, profile.data?.profile ?? null) : false;
   const switchLabel = target === "producao" ? "Trocar para produção" : "Voltar para homologação";
 
   return (
@@ -77,10 +75,12 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
       {profile.data ? (
         <div className="space-y-3 text-sm">
           <p className="font-medium">{ENVIRONMENT_TEXT[environment].line}</p>
-          {models.data ? <p>{providerLine(models.data.provider)}</p> : null}
+          {issuer && !reserveOnly ? <p>{ISSUER_STATE_TEXT[issuer]}</p> : null}
+          {issuer === "atencao_propria" && !reserveOnly ? <Button asChild size="sm" variant="outline"><Link to={INTEGRATIONS_PATH}>Abrir Integrações</Link></Button> : null}
+          {models.data && issuer === "pronto" && environment === "producao" && !reserveOnly ? <ProductionStatus view={productionView(models.data, establishment, profile.data.profile, establishment.timeZone ?? null)} /> : null}
           {canFiscal ? null : <RestrictedNote what="você não vê as notas fiscais, então o emissor não aparece e o ambiente não pode ser trocado" />}
           <p>{reserveLine(profile.data.profile)}</p>
-          <Button asChild size="sm" variant="outline"><Link to={INTEGRATIONS_PATH}>Abrir as conexões do emissor</Link></Button>
+          {usesReserve ? <Button asChild size="sm" variant="outline"><Link to={INTEGRATIONS_PATH}>Abrir a conexão da Focus NFe</Link></Button> : null}
           {profile.data.profile === null ? <p className="rounded-md border border-warning/40 bg-warning/10 p-3">Informe o regime tributário antes de trocar o ambiente: o ambiente faz parte do perfil fiscal.</p> : null}
           {canApprove ? (
             // Sem saber qual é o emissor (carregando ou com erro) não se oferece a troca: a prévia depende dele.
@@ -102,6 +102,15 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
         />
       ) : null}
     </SettingsSection>
+  );
+}
+
+function ProductionStatus({ view: { released, notice } }: { view: ProductionView }) {
+  return (
+    <>
+      {released ? <p>Emissão valendo liberada para: {released}.</p> : null}
+      {notice ? <p className="rounded-md border border-warning/40 bg-warning/10 p-3">{notice} Notas que já existem continuam podendo ser consultadas e canceladas.</p> : null}
+    </>
   );
 }
 

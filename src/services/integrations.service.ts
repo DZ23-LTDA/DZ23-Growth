@@ -209,8 +209,8 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
   {
     // F4-J2 (DEC-69): o emissor fiscal principal. Só a chave da empresa entra aqui; o endereço do serviço é do servidor.
     id: "open_notas_br",
-    name: "Emissor fiscal (open_notas_br)",
-    vendor: "open_notas_br",
+    name: "Emissor do DZ23",
+    vendor: "DZ23",
     category: "fiscal",
     authKinds: ["api_key"],
     primaryAuth: "api_key",

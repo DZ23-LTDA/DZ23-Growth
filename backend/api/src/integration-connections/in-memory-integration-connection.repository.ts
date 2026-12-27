@@ -2,6 +2,8 @@ import { InMemoryWhatsAppNumbers } from "../whatsapp/whatsapp-number-claims.js";
 
 import type { IntegrationConnectionRepository } from "./integration-connection.repository.js";
 import type {
+  IntegrationAuditEvent,
+  IntegrationAuditRecorder,
   IntegrationConnectionRecord,
   IntegrationProviderId,
   IntegrationScope,
@@ -26,7 +28,10 @@ export class InMemoryIntegrationConnectionRepository
 {
   private readonly records = new Map<string, IntegrationConnectionRecord>();
 
-  constructor(private readonly numbers = new InMemoryWhatsAppNumbers()) {}
+  constructor(
+    private readonly numbers = new InMemoryWhatsAppNumbers(),
+    private readonly audit?: IntegrationAuditRecorder,
+  ) {}
 
   async findById(id: string): Promise<IntegrationConnectionRecord | null> {
     const record = [...this.records.values()].find((candidate) => candidate.id === id);
@@ -66,7 +71,11 @@ export class InMemoryIntegrationConnectionRepository
   async delete(
     scope: IntegrationScope,
     providerId: IntegrationProviderId,
+    event?: IntegrationAuditEvent,
   ): Promise<boolean> {
+    const record = this.records.get(key(scope, providerId));
+    if (!record || record.managedAccountId) return false;
+    if (event) await this.audit?.record({ ...event, connectionId: record.id });
     if (providerId === "meta_whatsapp") this.numbers.release(scope, "meta_whatsapp");
     return this.records.delete(key(scope, providerId));
   }

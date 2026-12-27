@@ -119,6 +119,27 @@ describe('distributed scheduler lease', () => {
     });
   });
 
+  it('a lease da rotina vale no lugar da lease do programa, e se renova na proporção dela', async () => {
+    const store = new MemorySchedulerLeaseStore();
+    const replicaA = new SchedulerLeaseCoordinator(store, 600_000, 'replica-a', () => store.now.getTime());
+    const replicaB = new SchedulerLeaseCoordinator(store, 600_000, 'replica-b', () => store.now.getTime());
+    const [renewed, never] = [deferred(), deferred()];
+    void replicaA.run('envios', async (lease) => {
+      store.advance(21_000);
+      await lease.checkpoint();
+      renewed.resolve();
+      await never.promise;
+    }, 60_000);
+    await renewed.promise;
+    expect(store.renewCalls).toBe(1);
+    store.advance(59_000);
+    await expect(replicaB.run('envios', async () => 'cedo')).resolves.toEqual({ acquired: false });
+    // A instância caiu: passado o minuto dela, a outra assume, e não depois de 10.
+    store.advance(1_001);
+    await expect(replicaB.run('envios', async () => 'assumiu')).resolves.toEqual({ acquired: true, value: 'assumiu' });
+    never.resolve();
+  });
+
   it('keeps the lease table in the single database baseline', async () => {
     const baseline = await readFile(new URL('../api/src/database/migration/scripts/20261128100000_baseline_dz23_v1.sql', import.meta.url), 'utf8');
     expect(baseline).toMatch(/^CREATE TABLE public\.scheduler_leases \(/mu);

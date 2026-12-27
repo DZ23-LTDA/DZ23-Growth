@@ -4,7 +4,8 @@
  * mais tempo que o limite (laço parado, banco fora, rodada presa) ou quando uma rotina falha em TODAS as empresas por
  * rodadas seguidas. Rodada sem nada a fazer conta: o laço está andando. Não guarda dado de cliente.
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,10 +35,13 @@ export function createWorkerHeartbeat(name: string, options: HeartbeatOptions = 
         streaks.set(job, allFailed ? (streaks.get(job) ?? 0) + 1 : 0);
       }
       const content: HeartbeatFile = { at: (options.now?.() ?? new Date()).toISOString(), failing: Object.fromEntries([...streaks].filter(([, rounds]) => rounds > 0)) };
+      // A pasta temporária pode ser dividida: nome sorteado, só de quem grava, e nunca por cima de arquivo ou atalho que já exista.
+      const draft = `${path}.${randomUUID()}.tmp`;
       try {
-        writeFileSync(`${path}.tmp`, JSON.stringify(content));
-        renameSync(`${path}.tmp`, path);
+        writeFileSync(draft, JSON.stringify(content), { mode: 0o600, flag: 'wx' });
+        renameSync(draft, path);
       } catch (error) {
+        rmSync(draft, { force: true });
         // Sem o arquivo o healthcheck acusa; a rotina não para por causa disso.
         process.stderr.write(`${JSON.stringify({ level: 'warn', event: 'worker.heartbeat_write_failed', code: (error as { code?: string }).code })}\n`);
       }

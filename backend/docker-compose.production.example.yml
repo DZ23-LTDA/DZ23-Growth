@@ -247,11 +247,15 @@ services:
     environment:
       <<: [*banco, *agendador, *armazenamento, *canais, *fiscal, *obrigatorio]
       API_PUBLIC_URL: https://api.dz23.com.br
+      # Só este programa cria a conta de cada empresa no emissor do DZ23. Sem a credencial, nenhuma empresa nova fica pronta para emitir.
+      OPEN_NOTAS_BR_CONSUMER_KEY: ${OPEN_NOTAS_BR_CONSUMER_KEY:-}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      # Só durante a troca do JWT_SECRET (docs/secret-rotation-go-live.md).
+      JWT_SECRET_PREVIOUS: ${JWT_SECRET_PREVIOUS:-}
       AUDIT_IP_SALT: ${AUDIT_IP_SALT:?AUDIT_IP_SALT is required}
     healthcheck:
       <<: *saude
-      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "fiscal:900"]
+      test: ["CMD", "node", "dist/api/src/scheduler/worker-heartbeat-check.js", "fiscal:900", "emissor:900"]
 
   dz23-worker-operacoes:
     <<: *programa

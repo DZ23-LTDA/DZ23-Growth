@@ -55,6 +55,8 @@ export interface FinanceJobContext {
 export interface FinanceJob {
   readonly name: string;
   readonly everyMs: number;
+  /** Por quanto tempo a reserva desta rotina segura a empresa se o programa cair no meio (30 s a 20 min; ela se renova enquanto a rotina roda). Sem isso, a do programa. */
+  readonly leaseMs?: number;
   /** Hora LOCAL da empresa (fuso dela) mínima para rodar (a régua usa 8); sem isso roda a qualquer hora. */
   readonly notBeforeHour?: number;
   /**
@@ -62,6 +64,11 @@ export interface FinanceJob {
    * meia-noite local dela, em vez de `everyMs`). Com `notBeforeHour`, a partir dessa hora local.
    */
   readonly oncePerBusinessDay?: boolean;
+  /**
+   * F7-ON-AUTO: a rotina escolhe as empresas da rodada e a ordem delas (fila no banco), uma por vez. `null` ou ausente: todas, na ordem da
+   * lista. Com `--company` ou `--tenant` vale sempre a lista.
+   */
+  companies?(ctx: { now: Date; force: boolean; logger: FinanceWorkerLogger }): AsyncIterable<FinanceWorkerScope> | Iterable<FinanceWorkerScope> | null;
   run(ctx: FinanceJobContext): Promise<{ processed: number; failed: number }>;
 }
 
@@ -178,8 +185,9 @@ function validateJobs(jobs: readonly FinanceJob[]): void {
     const validEvery = Number.isSafeInteger(job.everyMs) && job.everyMs >= FINANCE_JOB_MIN_EVERY_MS && job.everyMs <= FINANCE_JOB_MAX_EVERY_MS;
     const validHour = job.notBeforeHour === undefined || (Number.isInteger(job.notBeforeHour) && job.notBeforeHour >= 0 && job.notBeforeHour <= 23);
     const validDaily = job.oncePerBusinessDay === undefined || typeof job.oncePerBusinessDay === 'boolean';
-    if (!validName || !validEvery || !validHour || !validDaily) {
-      throw workerError('FINANCE_WORKER_JOB_INVALID', `rotina "${String(job.name)}": nome em kebab-case (até ${MAX_JOB_NAME}), everyMs entre ${FINANCE_JOB_MIN_EVERY_MS} e ${FINANCE_JOB_MAX_EVERY_MS}, notBeforeHour entre 0 e 23`);
+    const validLease = job.leaseMs === undefined || (Number.isSafeInteger(job.leaseMs) && job.leaseMs >= 30_000 && job.leaseMs <= 20 * 60_000);
+    if (!validName || !validEvery || !validHour || !validDaily || !validLease) {
+      throw workerError('FINANCE_WORKER_JOB_INVALID', `rotina "${String(job.name)}": nome em kebab-case (até ${MAX_JOB_NAME}), everyMs entre ${FINANCE_JOB_MIN_EVERY_MS} e ${FINANCE_JOB_MAX_EVERY_MS}, notBeforeHour entre 0 e 23, leaseMs entre 30000 e 1200000`);
     }
     if (seen.has(job.name)) throw workerError('FINANCE_WORKER_JOB_DUPLICATED', `rotina "${job.name}" registrada duas vezes`);
     seen.add(job.name);
@@ -220,11 +228,15 @@ export class FinanceWorkerRuntime {
     const report: FinanceTickReport = { ran: [], skipped: [] };
     if (this.jobs.length === 0) return report;
     const filter = this.deps.filter ?? {};
-    const companies = (await this.deps.listCompanies()).filter((scope) =>
+    const chosen = filter.tenantId !== undefined || filter.companyId !== undefined;
+    let listed: FinanceWorkerScope[] | undefined;
+    const companies = async () => (listed ??= (await this.deps.listCompanies()).filter((scope) =>
       (filter.tenantId === undefined || scope.tenantId === filter.tenantId)
-      && (filter.companyId === undefined || scope.companyId === filter.companyId));
+      && (filter.companyId === undefined || scope.companyId === filter.companyId)));
     for (const job of this.jobs) {
-      for (const scope of companies) {
+      if (this.stopRequested) return report;
+      const own = chosen ? null : job.companies?.({ now: this.clock(), force: this.deps.force === true, logger: this.deps.logger }) ?? null;
+      for await (const scope of own ?? await companies()) {
         if (this.stopRequested) return report;
         await this.runOne(job, scope, report);
       }
@@ -271,7 +283,7 @@ export class FinanceWorkerRuntime {
           if (slot && !isFinanceJobDegraded(error)) await this.deps.slots.release(slot).catch(() => false);
           return { kind: 'error' as const, code: errorCode(error), error };
         }
-      });
+      }, job.leaseMs);
       if (!leased.acquired) {
         report.skipped.push({ job: job.name, companyId: scope.companyId, reason: 'leased' });
         return;

@@ -1,6 +1,8 @@
 import { AlertCircle, CheckCircle2, CircleDashed } from "lucide-react";
 
 import { useFiscalModels } from "../hooks";
+import { ISSUER_BLOCKED, ISSUER_STATE_TEXT, issuerState, productionView, usesOnlyReserve } from "../issuer-setup";
+import type { FiscalModelsInfo, ReserveChoice } from "../api";
 import { useAccess } from "@/features/access/useAccess";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 
@@ -16,6 +18,8 @@ interface Step {
   anchor: string;
   state: StepState;
   text: string;
+  /** Frase do aviso do topo quando tudo o que se confere está pronto; sem ela vale a frase do ambiente. */
+  ready?: string;
 }
 
 const ICON: Record<StepState, { icon: typeof CheckCircle2; className: string }> = {
@@ -40,6 +44,28 @@ function unsure(query: QueryLike): StepState | null {
 }
 
 const UNSURE_TEXT: Partial<Record<StepState, string>> = { checking: "Conferindo…", unknown: "Não deu para conferir agora. Veja a seção abaixo." };
+
+/** O emissor é ligado pelo DZ23 (F7-ON-AUTO): "preparando" é espera, não tarefa da pessoa; produção só é "pronto" quando liberada. */
+function issuerStep(info: FiscalModelsInfo | undefined, environment: string | null, reserve: ReserveChoice | null, establishment: { isHeadOffice?: boolean; timeZone?: string | null }): Step {
+  const base = { id: "emissor", title: "Emissor e ambiente", anchor: "emissor" };
+  if (info && usesOnlyReserve(info, reserve)) {
+    const text = "As notas deste estabelecimento saem pela Focus NFe. Confira a conexão dela em Integrações.";
+    return { ...base, state: "done", text, ready: `O cadastro está completo. ${text}` };
+  }
+  const state = info ? issuerState(info.provider) : "desconhecido";
+  const text = ISSUER_STATE_TEXT[state];
+  if (!info || state === "desconhecido") return { ...base, state: "unknown", text };
+  if (ISSUER_BLOCKED.has(state)) return { ...base, state: "missing", text };
+  if (state === "preparando" || state === "demorando") return { ...base, state: "waiting", text };
+  if (state === "simulacao") return { ...base, state: "simulated", text };
+  if (environment === "producao") {
+    const { released, notice } = productionView(info, establishment, reserve, establishment.timeZone ?? null);
+    const rest = notice ? ` ${notice}` : "";
+    if (!released) return { ...base, state: "waiting", text: `Emissor pronto.${rest}` };
+    return { ...base, state: "done", text: `Emissor pronto. Emissão valendo liberada para: ${released}.${rest}`, ready: `Tudo pronto para emitir em produção: ${released}.${rest}` };
+  }
+  return { ...base, state: "done", text: environment ? `Emissor pronto (ambiente de homologação)` : "Emissor pronto" };
+}
 
 /**
  * F4-I5 — passo a passo da configuração fiscal ("dados da empresa e IE → regime → certificado → emissor e ambiente → regras"),
@@ -94,14 +120,11 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
   }
 
   const environment = profile.data?.profile?.emissionEnvironment ?? null;
-  const providerUnsure = canFiscal ? unsure(models) : "unknown";
+  // Sem o perfil não se sabe por onde o estabelecimento emite: não dá para cobrar nem afirmar nada sobre o emissor.
+  const providerUnsure = canFiscal ? unsure(models) ?? (establishment ? unsure(profile) : null) : "unknown";
   steps.push(providerUnsure
     ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: providerUnsure, text: canFiscal ? UNSURE_TEXT[providerUnsure] ?? "" : "Restrito ao seu perfil: o emissor só aparece para quem vê as notas fiscais." }
-    : models.data?.provider.mode === "desligado"
-      ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "missing", text: "Falta: conecte o emissor de notas." }
-      : models.data?.provider.mode === "simulador" || models.data?.provider.simulated
-        ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "simulated", text: "Emissor em simulação: as notas não têm valor fiscal. Conecte o emissor real para emitir." }
-        : { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "done", text: environment ? `Pronto (ambiente de ${environment === "producao" ? "produção" : "homologação"})` : "Pronto" });
+    : issuerStep(models.data, environment, profile.data?.profile ?? null, establishment ?? {}));
 
   const rulesUnsure = companyDay.state === "error" ? "unknown" : unsure(rules);
   steps.push(rulesUnsure
@@ -112,15 +135,18 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
 
   const missing = steps.filter((step) => step.state === "missing");
   const checking = steps.some((step) => step.state === "checking");
+  const issuerWaiting = steps.find((step) => step.id === "emissor" && step.state === "waiting");
   const banner = missing.length > 0
     ? `Falta configurar: ${missing.map((step) => step.title).join(", ")}.`
     : checking
       ? "Conferindo a configuração…"
+      : issuerWaiting && steps.every((step) => step === issuerWaiting || step.state === "done")
+        ? issuerWaiting.text
       : !steps.every((step) => step.state === "done" || step.state === "simulated")
         ? "Alguma parte não pôde ser conferida agora. Veja as seções abaixo."
         : steps.some((step) => step.state === "simulated")
-          ? "O cadastro está completo, mas o emissor está em simulação: as notas não têm valor fiscal. Conecte o emissor real para emitir de verdade."
-          : `Tudo pronto para emitir em ${environment === "producao" ? "produção." : "homologação (sem valor fiscal)."}`;
+          ? "O cadastro está completo, mas o emissor está em simulação: as notas não têm valor fiscal."
+          : steps.find((step) => step.id === "emissor")?.ready ?? "Tudo pronto para emitir em homologação (sem valor fiscal).";
   const bannerClass = missing.length > 0 || steps.some((step) => step.state === "simulated") ? "border-warning/40 bg-warning/10" : "border-border bg-muted/40";
 
   return (

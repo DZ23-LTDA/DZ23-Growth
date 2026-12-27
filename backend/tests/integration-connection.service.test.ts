@@ -29,8 +29,8 @@ function setup(
     async () => Response.json({ ok: true }, { status: 200 }),
   ),
 ) {
-  const repository = new InMemoryIntegrationConnectionRepository();
   const audit = new AuditSpy();
+  const repository = new InMemoryIntegrationConnectionRepository(undefined, audit);
   const crypto = new IntegrationCredentialCrypto({
     secret: "0123456789abcdef0123456789abcdef",
     keyId: "integration-key-2026-01",
@@ -53,6 +53,30 @@ function setup(
 }
 
 describe("IntegrationConnectionService", () => {
+  it("F7-ON-AUTO: conexão ligada pelo DZ23 não é trocada, testada nem removida, e a resposta não traz a conta", async () => {
+    const { service, repository, audit } = setup();
+    const crypto = new IntegrationCredentialCrypto({ secret: "0123456789abcdef0123456789abcdef", keyId: "integration-key-2026-01" });
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    const at = new Date("2026-07-25T12:00:00.000Z");
+    const context = { tenantId: scope.tenantId, companyId: scope.companyId, providerId: "open_notas_br" as const, connectionId: id };
+    await repository.upsert({ id, tenantId: scope.tenantId, companyId: scope.companyId, providerId: "open_notas_br", status: "connected", managedAccountId: "conta-SINTETICA-1",
+      credential: crypto.encrypt("nb_SINTETICO-chave-da-empresa", context), lastTestedAt: at, createdAt: at, updatedAt: at });
+    const refused = { code: "INTEGRATION_CONNECTION_MANAGED", statusCode: 409 };
+    await expect(service.save(scope, "open_notas_br", { apiKey: "nb_SINTETICO-outra-chave-000" })).rejects.toMatchObject(refused);
+    await expect(service.test(scope, "open_notas_br")).rejects.toMatchObject(refused);
+    await expect(service.disconnect(scope, "open_notas_br")).rejects.toMatchObject(refused);
+    const listed = await service.list(scope);
+    expect(listed).toEqual([expect.objectContaining({ id, managed: true })]);
+    expect(JSON.stringify([listed, audit.events])).not.toMatch(/nb_SINTETICO|conta-SINTETICA/u);
+    // A identidade que a nota guarda é a da conta: trocar a chave dela não solta as notas em aberto.
+    const before = (await service.resolveRuntimeCredential(scope, "open_notas_br"))!;
+    await repository.upsert({ id, tenantId: scope.tenantId, companyId: scope.companyId, providerId: "open_notas_br", status: "connected", managedAccountId: "conta-SINTETICA-1",
+      credential: crypto.encrypt("nb_SINTETICO-chave-trocada-02", context), lastTestedAt: at, createdAt: at, updatedAt: at });
+    const after = (await service.resolveRuntimeCredential(scope, "open_notas_br"))!;
+    expect(after.apiKey).not.toBe(before.apiKey);
+    expect(after.connectionRef).toBe(before.connectionRef);
+  });
+
   it("validates, encrypts and returns no credential material", async () => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
     const { service, repository, audit } = setup(fetcher);

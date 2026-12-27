@@ -63,7 +63,7 @@ describe("Configurações › Fiscal (F4-I5)", () => {
     await waitFor(() => expect(items[2]).toHaveTextContent("Falta: envie o certificado digital A1."));
     expect(items[0]).toHaveTextContent("Pronto");
     expect(items[1]).toHaveTextContent("Pronto");
-    expect(items[3]).toHaveTextContent("Pronto");
+    expect(items[3]).toHaveTextContent("Emissor pronto");
     expect(items[4]).toHaveTextContent("Pronto");
     expect(await screen.findByRole("status", { name: "Situação da configuração" })).toHaveTextContent("Falta configurar: Certificado digital A1.");
     expect(within(items[2]!).getByRole("link")).toHaveAttribute("href", "#certificado");
@@ -90,7 +90,7 @@ describe("Configurações › Fiscal (F4-I5)", () => {
     await waitFor(() => expect(items[2]).toHaveTextContent("Falta: o certificado está vencido; envie um novo."));
     expect(items[0]).toHaveTextContent("Falta: complete o cadastro de Matriz.");
     expect(items[1]).toHaveTextContent("Falta: informe o regime e a data de início.");
-    expect(items[3]).toHaveTextContent("Falta: conecte o emissor de notas.");
+    expect(items[3]).toHaveTextContent("O emissor de notas está desligado neste sistema. Fale com o suporte do DZ23.");
     expect(items[4]).toHaveTextContent("Falta: crie as regras por operação.");
     expect(await screen.findByRole("status", { name: "Situação da configuração" })).toHaveTextContent("Falta configurar: Dados da empresa e inscrição estadual, Regime tributário, Certificado digital A1, Emissor e ambiente, Regras por operação.");
   });

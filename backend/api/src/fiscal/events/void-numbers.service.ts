@@ -547,7 +547,8 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     const resolved = await this.deps.providers.forIssue(scope, { type: row.model === '65' ? 'nfce' : 'nfe', establishmentId: row.establishmentId, cityIbge: null });
     // A resposta está no emissor que recebeu o pedido: com outra conexão, fica esperando e, passado o prazo, vira pendência.
     if (resolved.providerId !== row.providerId || resolved.environment !== row.environment) throw new FiscalNumberVoidError('FISCAL_VOID_CAPABILITY_UNAVAILABLE');
-    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, row, turn) : await this.send(resolved, row, row.justification, turn);
+    const taken = asksFirst(turn) ? null : await this.takenBy(row);
+    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, row, turn) : taken ? { error: taken.error, notReached: true } : await this.send(resolved, row, row.justification, turn);
     const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, row, sent, turn));
     if (outcome.row.state === 'homologada') await this.archiveVoid(ctx, outcome.row.id);
     if (outcome.error) throw outcome.error;
@@ -648,6 +649,14 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     if (!inside) throw new FiscalNumberVoidError('FISCAL_VOID_RANGE_NOT_GAP');
   }
 
+  /** Um número da faixa virou nota depois do pedido: ele não é mandado. `issued`: a autoridade usou o número, e por isso a faixa não foi nem será inutilizada. */
+  private async takenBy(row: NumberVoidRow): Promise<{ error: FiscalNumberVoidError; issued: boolean } | null> {
+    const scope: FiscalScope = { tenantId: row.tenantId, companyId: row.companyId };
+    const slot: VoidSlot = { establishmentId: row.establishmentId, type: row.model === '65' ? 'nfce' : 'nfe', model: row.model, series: row.series, environment: row.environment };
+    const live = await this.deps.backend.transaction(scope, (tx) => this.repository.findLiveDocuments(tx, scope, slot, { from: row.from, to: row.to }));
+    return live.length > 0 ? { error: this.hasDocumentError(live), issued: live.some((hit) => ISSUED.has(hit.status)) } : null;
+  }
+
   /** Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
   private async send(resolved: ResolvedFiscalProvider, row: NumberVoidRow, justification: string, turn: FiscalEventTurn | null = null): Promise<SendResult> {
     const late = lateFor(turn);
@@ -669,6 +678,8 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
   private async recheckThenSend(resolved: ResolvedFiscalProvider, row: NumberVoidRow, turn: FiscalEventTurn | null = null): Promise<SendResult> {
     const client = resolved.client as unknown as NumberVoidConsultClient;
     const again = async (absent: boolean): Promise<SendResult> => {
+      const taken = await this.takenBy(row);
+      if (taken) return { error: taken.error, notReached: taken.issued, ...(taken.issued ? { certain: true } : {}) };
       const sent = await this.send(resolved, row, row.justification, turn);
       return sent.event ? { ...sent, event: refusedAgain(sent.event, resolved.providerId, absent) } : sent;
     };
@@ -707,7 +718,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     }
     const event = sent.event;
     const proof = event ? voidProofFromEvent(event) : null;
-    const notSent = sent.error !== undefined && sent.notReached && !asksFirst(turn);
+    const notSent = sent.error !== undefined && sent.notReached && (sent.certain === true || !asksFirst(turn));
     if (turn) {
       const outcome: OutsideOutcome = proof ? { state: 'enviado' } : event?.status === 'rejeitado' ? { state: 'nao_saiu', code: 'FISCAL_VOID_REJECTED' }
         : notSent ? { state: 'nao_saiu', code: sent.error!.code } : askLater(turn, sent.error?.code);
@@ -730,7 +741,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     } else if (sent.error && notSent) {
       next = {
         state: 'nao_enviada', message: sent.error.message.slice(0, MAX_MESSAGE), code: sent.error.code,
-        error: new FiscalNumberVoidError('FISCAL_VOID_NOT_SENT', undefined, { providerCode: sent.error.code }),
+        error: sent.error instanceof FiscalNumberVoidError ? sent.error : new FiscalNumberVoidError('FISCAL_VOID_NOT_SENT', undefined, { providerCode: sent.error.code }),
       };
       row2 = await this.repository.conclude(tx, scope, current.id, { state: 'nao_enviada', concludedAt: at.toISOString() });
     } else {
@@ -756,7 +767,12 @@ type SendResult = {
   event?: ProviderEventOutcome;
   error?: Error & { code: string };
   notReached: boolean;
+  /** Vale também para quem já tinha tentado: a faixa não foi inutilizada. */
+  certain?: boolean;
 };
+
+/** Situações em que a autoridade já usou o número. */
+const ISSUED: ReadonlySet<string> = new Set(['autorizada', 'cancelamento_pendente', 'cancelada', 'denegada']);
 
 /**
  * Lacunas da série pelo cliente do `open_notas_br` v2 (`GET /v2/{modelo}/series/{serie}` → `lacunas`: números soltos).

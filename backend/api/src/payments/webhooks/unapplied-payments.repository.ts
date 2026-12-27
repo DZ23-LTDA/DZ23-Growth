@@ -142,8 +142,8 @@ export interface PaymentWebhookRepository<Tx = DatabaseTransaction> {
     input: { paidAt: string; paidCents: number; paymentRef: string | null; actorId: string }): Promise<boolean>;
   markChargeEnded(tx: Tx, scope: FinanceScope, chargeId: string, expected: 'criando' | 'ativa', status: 'cancelada' | 'expirada', actorId: string): Promise<boolean>;
   listCancelPending(tx: Tx, scope: FinanceScope, limit: number): Promise<CancelPendingCharge[]>;
-  /** O dinheiro desta cobrança já está em "pagamentos sem título" (o estorno não conta)? */
-  hasReceivedUnapplied(tx: Tx, scope: FinanceScope, chargeId: string): Promise<boolean>;
+  /** Quanto deste pagamento do provedor já está em "pagamentos sem título" (o estorno não conta). `null`: nada. */
+  receivedUnapplied(tx: Tx, scope: FinanceScope, provider: string, providerChargeId: string): Promise<number | null>;
   /** O pagamento da tentativa em dúvida teve destino: a dúvida acaba. */
   settlePaidDoubt(tx: Tx, scope: FinanceScope, chargeId: string, actorId: string): Promise<void>;
 
@@ -321,10 +321,11 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
       .map((row) => ({ chargeId: row.charge_id, installmentId: row.installment_id, reason: row.reason }));
   }
 
-  async hasReceivedUnapplied(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string): Promise<boolean> {
-    const rows = await tx.execute(sql`SELECT 1 FROM public.fin_unapplied_payments AS u
-       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND u.charge_id = ${chargeId}::uuid AND u.reason <> 'estorno_no_provedor' LIMIT 1`);
-    return rows.rows.length > 0;
+  async receivedUnapplied(tx: DatabaseTransaction, scope: FinanceScope, provider: string, providerChargeId: string): Promise<number | null> {
+    const { rows: [row] } = await tx.execute(sql`SELECT u.amount_cents::text AS cents FROM public.fin_unapplied_payments AS u
+       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND u.provider = ${provider} AND u.provider_charge_id = ${providerChargeId}
+         AND u.reason <> 'estorno_no_provedor' ORDER BY u.created_at, u.id LIMIT 1`);
+    return row ? Number(row.cents) : null;
   }
 
   async settlePaidDoubt(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string, actorId: string): Promise<void> {
@@ -569,8 +570,9 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
     return result.slice(0, limit);
   }
 
-  async hasReceivedUnapplied(_tx: unknown, scope: FinanceScope, chargeId: string): Promise<boolean> {
-    return [...this.unapplied.values()].some((row) => this.same(row.scope, scope) && row.chargeId === chargeId && row.reason !== 'estorno_no_provedor');
+  async receivedUnapplied(_tx: unknown, scope: FinanceScope, provider: string, providerChargeId: string): Promise<number | null> {
+    return [...this.unapplied.values()].find((row) => this.same(row.scope, scope) && row.provider === provider && row.providerChargeId === providerChargeId
+      && row.reason !== 'estorno_no_provedor')?.amountCents ?? null;
   }
 
   async settlePaidDoubt(_tx: unknown, scope: FinanceScope, chargeId: string, actorId: string): Promise<void> {

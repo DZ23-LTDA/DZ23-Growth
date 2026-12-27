@@ -447,7 +447,7 @@ function assertLength(value: string, min: number, max: number, what: string): vo
 
 function assertKind(type: DocumentKind): void {
   if (!Object.hasOwn(FOCUS_EMIT_PATH, type)) {
-    throw unavailable('A Focus NFe não emite este modelo de documento; ele só sai pelo emissor fiscal (open_notas_br). Nada foi enviado.');
+    throw unavailable('A Focus NFe não emite este modelo de documento; ele só sai pelo emissor do DZ23. Nada foi enviado.');
   }
 }
 

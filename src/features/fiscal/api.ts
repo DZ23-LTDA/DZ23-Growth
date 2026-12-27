@@ -163,8 +163,25 @@ export interface FiscalModelsInfo {
   primary: FiscalDocumentModel[];
   more: FiscalDocumentModel[];
   items: FiscalModelItem[];
-  provider: { id: string; mode: "desligado" | "simulador" | "real"; simulated: boolean };
+  provider: {
+    id: string;
+    mode: "desligado" | "simulador" | "real";
+    simulated: boolean;
+    /** F7-ON-AUTO: o emissor da empresa, ligado sozinho pelo DZ23. `null` ou ausente: o servidor não conseguiu conferir. */
+    setup?: {
+      status: "pronto" | "preparando" | "demorando" | "falhou" | "atencao" | "desligado";
+      /** Só em `atencao`: a conexão que parou é da própria empresa ou foi ligada pelo DZ23. */
+      attention?: "propria" | "dz23" | null;
+      production: { status: "liberada" | "falta" | "aguardando_liberacao" | "nao_conferida"; checkedAt?: string | null; released: string[]; missing: string[] };
+    } | null;
+  };
   notice: string | null;
+}
+
+/** Por onde o estabelecimento emite: reserva (Focus NFe) desligada, para todos os modelos (`null`) ou só para alguns. */
+export interface ReserveChoice {
+  fiscalProviderOverride: "focus_nfe" | null;
+  fiscalProviderModels: string[] | null;
 }
 
 export interface FiscalEstablishment {
@@ -349,10 +366,10 @@ export async function getSalesWithoutDocument(): Promise<SalesWithoutDocument> {
     items: Array.isArray(data?.items) ? data.items : [],
   };
 }
-/** Versões do regime tributário do estabelecimento (vazio = ainda sem regime informado). */
-export async function countRegimeVersions(establishmentId: string): Promise<number> {
-  const data = unwrap<{ versions?: unknown[] }>(await api.get(`/api/fiscal/profile/${enc(establishmentId)}/regime`, { skipGlobalErrorHandler: true }));
-  return Array.isArray(data?.versions) ? data.versions.length : 0;
+/** Regime do estabelecimento: quantas versões existem (0 = ainda não informado) e por onde ele emite no dia `on` (`null` = sem perfil ou sem saber o dia dele). */
+export async function getRegimeSummary(establishmentId: string, on: string | null): Promise<{ versions: number; reserve: ReserveChoice | null }> {
+  const data = unwrap<{ versions?: unknown[]; profile?: ReserveChoice | null }>(await api.get(`/api/fiscal/profile/${enc(establishmentId)}/regime`, { ...(on ? { query: { on } } : {}), skipGlobalErrorHandler: true }));
+  return { versions: Array.isArray(data?.versions) ? data.versions.length : 0, reserve: data?.profile ?? null };
 }
 
 export async function listDocumentFiles(documentId: string): Promise<FiscalFileMeta[]> {

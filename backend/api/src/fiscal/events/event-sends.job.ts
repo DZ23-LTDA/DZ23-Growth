@@ -5,7 +5,7 @@
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
-import { FISCAL_SEND_KINDS } from '../../outside-sends/outside-sends.js';
+import { FISCAL_SEND_KINDS, SENDS_LEASE_MS } from '../../outside-sends/outside-sends.js';
 import { StorageService } from '../../storage/index.js';
 import { FiscalAccountingRecorder } from '../../accounting-events/index.js';
 import { postgresFiscalIssuanceBackend } from '../issuance/index.js';
@@ -46,6 +46,7 @@ export function createEventSendsJob(runtime: (ctx: FinanceJobContext) => EventSe
   return {
     name: EVENT_SENDS_JOB,
     everyMs: 60_000,
+    leaseMs: SENDS_LEASE_MS,
     async run(ctx) {
       const built = runtime(ctx);
       const report = { processed: 0, failed: 0 };

@@ -15,6 +15,7 @@ import { fiscalBatchExportJob, fiscalDeliveryJob } from '../fiscal/delivery/deli
 import { correctionLetterRecheckFiscalJob } from '../fiscal/events/correction-letter-recheck.job.js';
 import { eventSendsFiscalJob } from '../fiscal/events/event-sends.job.js';
 import { numberVoidRecheckFiscalJob } from '../fiscal/events/void-numbers-recheck.job.js';
+import { issuerWaitFiscalJob, prepareIssuerFiscalJob } from '../fiscal/issuer-account/prepare-issuer.job.js';
 import { providerRequestRetentionFiscalJob } from '../fiscal/issuance/provider-request-retention.job.js';
 import { fiscalRecheckJob } from '../fiscal/issuance/recheck.job.js';
 import { openManifestsFiscalJob } from '../fiscal/manifest/open-manifests.job.js';
@@ -24,6 +25,7 @@ import { receivedDistributionFiscalJob } from '../fiscal/received/received-distr
 import { settlementLinkFiscalJob } from '../fiscal/settlement/settlement-wiring.js';
 
 import type { FiscalJob } from './fiscal-worker.runtime.js';
+import type { WorkerLoop } from './worker-loop.js';
 
 // F4-D6 (junção feita na D5): `certificados-vencendo`, uma vez por dia de negócio a partir das 8h.
 // F4-G1: `arquivo-fiscal-pendente` baixa o XML/PDF que faltou. F4-F1 (junção O4): `captura-recebidas` a cada 15 min.
@@ -35,8 +37,16 @@ import type { FiscalJob } from './fiscal-worker.runtime.js';
 // F4-H5: `corpo-envio-vencido` (uma vez por dia, de madrugada): apaga o corpo cifrado da 1ª transmissão guardado há mais de 30 dias (LGPD).
 // F4-H4: `conferencia-liquidacao` (a cada 10 min): recalcula o vínculo nota × liquidação pelo cursor `fiscal-liquidacao` (nunca grava no financeiro).
 // F7-FILA-EXTERNA: `eventos-de-nota` (a cada minuto): cancelamento, carta, inutilização e manifestação que alguém confirmou e ficaram na fila.
+// F7-ON-AUTO: `preparar-emissor` e `emissor-em-espera` (a cada minuto): criam a conta da empresa no emissor próprio, guardam a chave cifrada e avisam
+// quem espera há mais de 1 hora. Não emitem nada. No programa contínuo rodam em laço próprio (`fiscal.main.ts`).
+export const ISSUER_JOBS: readonly FiscalJob[] = [prepareIssuerFiscalJob, issuerWaitFiscalJob];
 export const FISCAL_JOBS: readonly FiscalJob[] = [
   fiscalRecheckJob, certificateExpiryFiscalJob, fiscalArchivePendingJob, receivedDistributionFiscalJob, manifestationDeadlinesFiscalJob,
   openManifestsFiscalJob, fiscalDeliveryJob, fiscalBatchExportJob, numberVoidRecheckFiscalJob, correctionLetterRecheckFiscalJob,
-  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob, eventSendsFiscalJob,
+  fiscalAutoIssueJob, settlementLinkFiscalJob, providerRequestRetentionFiscalJob, eventSendsFiscalJob, ...ISSUER_JOBS,
+];
+/** Os laços do programa contínuo. */
+export const FISCAL_LOOPS: ReadonlyArray<WorkerLoop<FiscalJob>> = [
+  { name: 'fiscal', jobs: FISCAL_JOBS.filter((job) => !ISSUER_JOBS.includes(job)), overlap: true },
+  { name: 'emissor', jobs: ISSUER_JOBS, overlap: false },
 ];

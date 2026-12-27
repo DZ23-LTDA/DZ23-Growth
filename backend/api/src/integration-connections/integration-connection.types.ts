@@ -75,6 +75,8 @@ export interface IntegrationConnectionRecord extends IntegrationScope {
   providerId: IntegrationProviderId;
   credential: EncryptedCredentialEnvelope;
   baseUrl?: string;
+  /** F7-ON-AUTO: conta no emissor ligada pelo DZ23. Presente = a pessoa não troca, testa nem remove a conexão. */
+  managedAccountId?: string;
   status: IntegrationConnectionStatus;
   lastTestedAt: Date;
   lastErrorCode?: string;
@@ -86,6 +88,8 @@ export interface IntegrationConnectionView extends IntegrationScope {
   id: string;
   providerId: IntegrationProviderId;
   status: IntegrationConnectionStatus;
+  /** Ligada pelo DZ23: aparece na lista, sem botão de trocar nem de remover. */
+  managed: boolean;
   baseUrl?: string;
   lastTestedAt: string;
   lastErrorCode?: string;

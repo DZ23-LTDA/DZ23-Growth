@@ -89,7 +89,7 @@ function itemOf(item: NfeItemView): FocusNfeItemInput {
   if (item.ibsCbs) {
     if (!item.ibsCbs.values) {
       unsupported(`itens[${item.number - 1}].reforma`, 'IBS/CBS sem destaque (só CST e cClassTrib): a documentação da Focus não mostra o grupo sem valores. '
-        + 'Emita pelo open_notas_br.');
+        + 'Emita pelo emissor do DZ23.');
     }
     const values = item.ibsCbs.values;
     out.ibsCbs = {
@@ -149,7 +149,7 @@ export async function focusNfeInputOf(view: NfeView, ctx: FocusTranslationContex
   if (recipient) {
     if (recipient.documentKind === 'estrangeiro' && recipient.document === '') {
       unsupported('identificacao.destinatario.nif', 'Destinatário no exterior sem NIF: a Focus pede o id_estrangeiro_destinatario (5 a 20 caracteres). Emita pelo '
-        + 'open_notas_br ou informe o NIF no cadastro do cliente.');
+        + 'emissor do DZ23 ou informe o NIF no cadastro do cliente.');
     }
     input.recipient = {
       document: { type: recipient.documentKind, value: recipient.document }, name: recipient.name, stateRegistrationIndicator: Number(recipient.indIEDest) as 1 | 2 | 9,

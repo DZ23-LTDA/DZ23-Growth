@@ -104,7 +104,7 @@ function assertCoherent(content: FiscalProfileContent): void {
   if (!(IBS_CBS_REGIMES as readonly string[]).includes(content.ibsCbsRegime)) throw bad('regime de IBS/CBS fora da lista.');
   if (typeof content.issRetentionDefault !== 'boolean') throw bad('retenção de ISS padrão: use verdadeiro ou falso.');
   if (content.fiscalProviderOverride !== null && !(FISCAL_PROVIDER_OVERRIDES as readonly string[]).includes(content.fiscalProviderOverride)) {
-    throw bad('provedor reserva: só focus_nfe (ou vazio = open_notas_br).');
+    throw bad('provedor reserva: só focus_nfe (ou vazio = emissor do DZ23).');
   }
   if (content.fiscalProviderModels !== null && content.fiscalProviderOverride === null) {
     throw bad('a lista de modelos da Focus NFe só vale com a Focus NFe ligada.');
@@ -222,15 +222,15 @@ function periodEffects(from: string, to: string | null, before: ActivationView, 
       : `${when}, as notas deste estabelecimento voltam para homologação, sem valor fiscal.`);
   }
   if (after.fiscalProviderOverride !== before.fiscalProviderOverride || modelsKey(after.fiscalProviderModels) !== modelsKey(before.fiscalProviderModels)) {
-    const was = before.fiscalProviderOverride === null ? 'todas pelo emissor padrão (open_notas_br)'
+    const was = before.fiscalProviderOverride === null ? 'todas pelo emissor do DZ23'
       : before.fiscalProviderModels === null ? 'todos os modelos pela Focus NFe' : `${before.fiscalProviderModels.map(modelLabel).join(', ')} pela Focus NFe`;
     if (after.fiscalProviderOverride === 'focus_nfe') {
       const models = after.fiscalProviderModels;
       effects.push(models === null
-        ? `${when}, todos os modelos deste estabelecimento saem pela Focus NFe (ponte); modelo que a Focus não emitir é recusado (sai só pelo open_notas_br). Sem troca automática em falha. Antes: ${was}.`
-        : `${when}, ${models.map(modelLabel).join(', ')} saem pela Focus NFe (ponte); os outros modelos continuam no emissor padrão (open_notas_br). Sem troca automática em falha. Antes: ${was}.`);
+        ? `${when}, todos os modelos deste estabelecimento saem pela Focus NFe (ponte); modelo que a Focus não emitir é recusado (sai só pelo emissor do DZ23). Sem troca automática em falha. Antes: ${was}.`
+        : `${when}, ${models.map(modelLabel).join(', ')} saem pela Focus NFe (ponte); os outros modelos continuam no emissor do DZ23. Sem troca automática em falha. Antes: ${was}.`);
     } else {
-      effects.push(`${when}, todas as notas voltam para o emissor padrão (open_notas_br). Antes: ${was}.`);
+      effects.push(`${when}, todas as notas voltam para o emissor do DZ23. Antes: ${was}.`);
     }
   }
   return effects;
@@ -372,7 +372,7 @@ export class FiscalProfileService<Tx = unknown> {
     }
     if (input.fiscalProviderOverride !== undefined) {
       if (input.fiscalProviderOverride !== null && !(FISCAL_PROVIDER_OVERRIDES as readonly string[]).includes(input.fiscalProviderOverride)) {
-        throw new FiscalProfileError('FISCAL_PROFILE_INVALID', 'Perfil fiscal: a reserva só pode ser focus_nfe (vazio = open_notas_br).');
+        throw new FiscalProfileError('FISCAL_PROFILE_INVALID', 'Perfil fiscal: a reserva só pode ser focus_nfe (vazio = emissor do DZ23).');
       }
       patch.fiscalProviderOverride = input.fiscalProviderOverride;
       // Desligar a reserva leva junto a lista de modelos (sem reserva, nenhum modelo vai para ela).

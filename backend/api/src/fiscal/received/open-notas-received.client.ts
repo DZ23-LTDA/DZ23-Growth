@@ -95,10 +95,10 @@ export class OpenNotasReceivedClient implements ReceivedDistributionClient {
     try {
       json = JSON.parse(response.bytes.toString('utf8'));
     } catch {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu a lista de recebidos ilegível. Nada foi gravado.' });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor do DZ23 devolveu a lista de recebidos ilegível. Nada foi gravado.' });
     }
     if (!isRecord(json) || !Array.isArray(json.itens)) {
-      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu a lista de recebidos fora do contrato. Nada foi gravado.' });
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O emissor do DZ23 devolveu a lista de recebidos fora do contrato. Nada foi gravado.' });
     }
     const items = json.itens.filter(isRecord).map(receivedItemFromV2).filter((item): item is ReceivedDistributionItem => item !== null);
     const next = typeof json.proximo_cursor === 'string' && CURSOR.test(json.proximo_cursor) ? json.proximo_cursor : null;
@@ -122,10 +122,10 @@ export class OpenNotasReceivedClient implements ReceivedDistributionClient {
     if (status >= 200 && status < 300) return;
     if (status === 401 || status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
     if (status === 429 || status === 503) {
-      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O open_notas_br está ocupado (${what}). Nada foi gravado; o DZ23 tenta de novo depois.` });
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O emissor do DZ23 está ocupado (${what}). Nada foi gravado; o DZ23 tenta de novo depois.` });
     }
-    if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O open_notas_br respondeu com erro (${what}). Nada foi gravado.` });
-    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br recusou o pedido de ${what}. Nada foi gravado.` });
+    if (status >= 500) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O emissor do DZ23 respondeu com erro (${what}). Nada foi gravado.` });
+    throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O emissor do DZ23 recusou o pedido de ${what}. Nada foi gravado.` });
   }
 
   private async request(ctx: ProviderContext, path: string, accept: string, maxBytes: number): Promise<{ status: number; bytes: Buffer; headers: Headers }> {

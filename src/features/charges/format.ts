@@ -1,7 +1,7 @@
 import { formatDayOrInstant, formatInstant, type InstantZone } from "@/lib/instante";
 import { brl, dateBr, parseMoneyCents } from "@/features/finance/format";
 
-import type { ChargeKind, ChargeListItem, ChargeSending, ChargeStatus, ChargeView, DunningMessage, MandateFrequency, MandateStatus, UnappliedResolution } from "./api";
+import type { ChargeKind, ChargeLeftover, ChargeListItem, ChargeSending, ChargeStatus, ChargeView, DunningMessage, MandateFrequency, MandateStatus, UnappliedResolution } from "./api";
 
 export { brl, dateBr, parseMoneyCents };
 
@@ -103,9 +103,17 @@ export function sendingNote(charge: Pick<ChargeView, "status" | "sending">): str
 }
 
 /** Selo a mostrar ao lado da situação: o que está a caminho e o que ficou pendente. O que já foi enviado não precisa de selo na lista. */
-export function sendingToShow(charge: Pick<ChargeListItem, "sending" | "needsAction">): ChargeSending | null {
+export function sendingToShow(charge: Pick<ChargeListItem, "sending" | "needsAction" | "leftovers">): ChargeSending | null {
   const { sending } = charge;
-  return sending && (sending.state === "enviando" || needsAttention(charge)) ? sending : null;
+  // Com uma segunda cobrança no banco, a pendência é ela: o aviso dela diz o que fazer.
+  return sending && (sending.state === "enviando" || (needsAttention(charge) && !charge.leftovers?.length)) ? sending : null;
+}
+
+/** Uma segunda cobrança da mesma parcela ficou no banco: o que houve e o que a pessoa faz. */
+export function leftoverNote(leftover: Pick<ChargeLeftover, "state" | "code">): string {
+  if (leftover.state === "paga") return "O cliente pagou uma segunda cobrança desta parcela. Resolva o pagamento em Pagamentos sem título (pode levar até 15 minutos para aparecer lá).";
+  if (leftover.state === "cancelando") return "O cancelamento da segunda cobrança desta parcela está sendo enviado ao banco. Até a confirmação, o cliente ainda consegue pagar por ela.";
+  return `${leftover.code ? "O último cancelamento não deu certo. " : ""}Ficou no banco uma segunda cobrança desta parcela, e o cliente ainda consegue pagar por ela. Cancele a que sobrou.`;
 }
 
 const NOTICE_DAYS = 7;
@@ -127,8 +135,8 @@ export const creationInDoubt = (charge: Pick<ChargeView, "status" | "sending">):
 export const changeOnTheWay = (charge: Pick<ChargeView, "sending">): boolean => charge.sending?.state === "enviando" && charge.sending.action !== "gerar";
 
 /** De quanto em quanto tempo a lista se atualiza sozinha: só enquanto há algo a caminho do banco. */
-export const sendingRefetchMs = (items: readonly Pick<ChargeListItem, "sending">[] | undefined): number | false =>
-  (items?.some((item) => item.sending?.state === "enviando") ? 30_000 : false);
+export const sendingRefetchMs = (items: readonly Pick<ChargeListItem, "sending" | "leftovers">[] | undefined): number | false =>
+  (items?.some((item) => item.sending?.state === "enviando" || item.leftovers?.some((leftover) => leftover.state === "cancelando")) ? 30_000 : false);
 
 /** Texto padrão que acompanha o link (WhatsApp e e-mail). Só primeiro nome, valor, vencimento e o link. */
 export function shareText(charge: Pick<ChargeView, "payer" | "description" | "amountCents" | "dueDate" | "publicUrl">): string {
@@ -180,7 +188,7 @@ export const UNAPPLIED_REASON_LABEL: Record<string, string> = {
   titulo_cancelado: "A parcela foi cancelada",
   titulo_renegociado: "A parcela foi renegociada",
   valor_maior: "O valor pago passou do que era devido",
-  cobranca_encerrada: "A cobrança já estava encerrada",
+  cobranca_encerrada: "A cobrança já estava encerrada, ou era uma segunda cobrança da mesma parcela",
   estorno_no_provedor: "O pagamento foi estornado no banco",
 };
 

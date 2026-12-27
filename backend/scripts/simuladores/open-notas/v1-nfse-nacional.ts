@@ -48,6 +48,8 @@ export interface TenantSimulado {
    * `/v2/capacidades` declara `transportador.rntrcConfigurado[<CNPJ>] = true` só para eles (sim/não; o número nunca sai).
    */
   rntrcConfigurado: Set<string>;
+  /** F7-ON-AUTO: escopos da chave. `null` = sem escopos (conta recém-criada pelo consumidor): não transmite. Ausente = tenant fixo do teste. */
+  escopos?: string[] | null;
 }
 
 type Status = 'pending' | 'processing' | 'authorized' | 'rejected' | 'error' | 'cancelled';

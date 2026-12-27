@@ -73,7 +73,7 @@ describe('F4-FOCUS-PONTE: Focus por estabelecimento e por modelo (roteador)', ()
     const profile: FiscalRoutingProfile = { fiscalProviderOverride: 'focus_nfe', fiscalProviderModels: ['nfgas'], emissionEnvironment: 'homologacao' };
     const error = await errorOf(router(profile, ['nfe', 'cte']).forIssue(SCOPE, { type: 'nfgas', establishmentId: EST, cityIbge: null }));
     expect(error?.code).toBe('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE');
-    expect(error?.message).toContain('só sai pelo emissor fiscal (open_notas_br)');
+    expect(error?.message).toContain('só sai pelo emissor do DZ23');
     expect(error?.message).toContain('Nada foi enviado');
   });
 });
@@ -100,7 +100,7 @@ describe('F4-FOCUS-PONTE: Focus por modelo no perfil fiscal (prévia, confirmaç
     const preview = await service.previewActivation(SCOPE, EST, input);
     expect(preview.proposed).toMatchObject({ fiscalProviderOverride: 'focus_nfe', fiscalProviderModels: ['cte', 'mdfe'] });
     expect(preview.effects.join(' ')).toContain('CT-e, MDF-e');
-    expect(preview.effects.join(' ')).toContain('open_notas_br');
+    expect(preview.effects.join(' ')).toContain('emissor do DZ23');
     const on = await service.activate(ctx, EST, { ...input, previewHash: preview.previewHash }, key());
     expect(on).toMatchObject({ fiscalProviderOverride: 'focus_nfe', fiscalProviderModels: ['cte', 'mdfe'] });
     expect(events.at(-1)?.after).toMatchObject({ fiscalProviderModels: ['cte', 'mdfe'] });
@@ -111,7 +111,7 @@ describe('F4-FOCUS-PONTE: Focus por modelo no perfil fiscal (prévia, confirmaç
     advance();
     const offInput = { fiscalProviderOverride: null, validFrom: '2026-12-02', reason: 'Volta ao open_notas_br SINTETICO' };
     const offPreview = await service.previewActivation(SCOPE, EST, offInput);
-    expect(offPreview.effects.join(' ')).toContain('emissor padrão (open_notas_br)');
+    expect(offPreview.effects.join(' ')).toContain('emissor do DZ23');
     const off = await service.activate(ctx, EST, { ...offInput, previewHash: offPreview.previewHash }, key());
     expect(off).toMatchObject({ fiscalProviderOverride: null, fiscalProviderModels: null });
   });

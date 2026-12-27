@@ -108,12 +108,12 @@ export async function registerPublicIntegrationConnectionRoutes(
   config: ConfigService,
 ): Promise<void> {
   const isTest = config.get('NODE_ENV') === 'test';
-  const repository = isTest
-    ? new InMemoryIntegrationConnectionRepository(inMemoryWhatsAppNumbers(app.database))
-    : new DrizzleIntegrationConnectionRepository(app.database);
   const audit = isTest
     ? new LogIntegrationAuditRecorder(app)
     : new DrizzleIntegrationAuditRecorder(app.database);
+  const repository = isTest
+    ? new InMemoryIntegrationConnectionRepository(inMemoryWhatsAppNumbers(app.database), audit)
+    : new DrizzleIntegrationConnectionRepository(app.database);
   app.decorate('integrationConnections', new IntegrationConnectionService({
     repository,
     audit,
@@ -356,6 +356,7 @@ const connectionProperties = {
   companyId: { type: 'string' },
   providerId: { type: 'string', enum: integrationProviderIds },
   status: { type: 'string', enum: ['connected', 'error'] },
+  managed: { type: 'boolean', description: 'Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)' },
   baseUrl: { type: 'string' },
   lastTestedAt: { type: 'string', format: 'date-time' },
   lastErrorCode: { type: 'string' },

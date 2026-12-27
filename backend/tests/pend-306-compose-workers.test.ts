@@ -44,7 +44,8 @@ const WORKERS: Worker[] = [
   { service: 'dz23-worker-contratos', main: 'recurring-contracts', full: true, uses: [...DB, ...words('AUDIT_IP_SALT INDEX_RATES_PROVIDER BCB_SGS_BASE_URL')] },
   { service: 'dz23-worker-financeiro', main: 'finance', full: true, uses: [...DB, ...CHANNELS, ...SMS, ...PAYMENTS,
     ...words('APP_PUBLIC_URL JWT_SECRET AUDIT_IP_SALT PRIVACY_PURGE_MODE PRIVACY_RETENTION_MATRIX_RATIFIED')] },
-  { service: 'dz23-worker-fiscal', main: 'fiscal', full: true, uses: [...DB, ...STORAGE, ...CHANNELS, ...FISCAL, ...words('API_PUBLIC_URL JWT_SECRET AUDIT_IP_SALT')] },
+  { service: 'dz23-worker-fiscal', main: 'fiscal', full: true, uses: [...DB, ...STORAGE, ...CHANNELS, ...FISCAL,
+    ...words('API_PUBLIC_URL JWT_SECRET JWT_SECRET_PREVIOUS OPEN_NOTAS_BR_CONSUMER_KEY AUDIT_IP_SALT')] },
   { service: 'dz23-worker-operacoes', main: 'operations', full: true, uses: [...DB, ...STORAGE, ...words('AUDIT_IP_SALT TEF_PROVIDER')] },
   { service: 'dz23-worker-relatorios', main: 'reports', full: true, uses: [...DB, ...STORAGE, ...words('APP_PUBLIC_URL JWT_SECRET AUDIT_IP_SALT REPORTS_EMAIL_PROVIDER')] },
   { service: 'dz23-worker-integracoes', main: 'integrations', full: true, uses: [...DB, ...words('JWT_SECRET AUDIT_IP_SALT MARKETPLACE_PROVIDER WEBHOOK_RETENTION_DAYS')] },
@@ -94,6 +95,10 @@ describe('PEND-306: compose de produção de exemplo', () => {
     expect(definition.mem_limit).toMatch(/^\d+[mg]$/u);
     expect(definition.healthcheck?.test[0]).toBe('CMD');
     expect(definition.ports).toBeUndefined();
+  });
+
+  it('o fiscal acusa a parada de qualquer um dos dois laços dele', () => {
+    expect(compose.services['dz23-worker-fiscal']!.healthcheck!.test.slice(3)).toEqual(['fiscal:900', 'emissor:900']);
   });
 
   it('a API também tem limite de memória e de processos', () => {

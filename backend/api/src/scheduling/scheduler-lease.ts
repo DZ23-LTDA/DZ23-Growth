@@ -83,12 +83,12 @@ export class SchedulerLeaseCoordinator {
     this.holderId = holderId;
   }
 
-  async run<T>(key: string, task: (lease: SchedulerLeaseExecution) => Promise<T>): Promise<{ acquired: false } | { acquired: true; value: T }> {
-    const handle = await this.store.claim(key, this.holderId, this.leaseMs);
+  async run<T>(key: string, task: (lease: SchedulerLeaseExecution) => Promise<T>, leaseMs = this.leaseMs): Promise<{ acquired: false } | { acquired: true; value: T }> {
+    const handle = await this.store.claim(key, this.holderId, leaseMs);
     if (!handle) return { acquired: false };
     let lost = false;
     let renewal: Promise<void> | undefined;
-    const renewEveryMs = Math.max(10, Math.floor(this.leaseMs / 3));
+    const renewEveryMs = Math.max(10, Math.floor(leaseMs / 3));
     let nextRenewAt = this.clock() + renewEveryMs;
     const renew = async (force = false): Promise<void> => {
       if (lost) return;
@@ -96,7 +96,7 @@ export class SchedulerLeaseCoordinator {
       if (renewal) return renewal;
       renewal = (async () => {
         try {
-          lost = !(await this.store.renew(handle, this.leaseMs));
+          lost = !(await this.store.renew(handle, leaseMs));
           if (!lost) nextRenewAt = this.clock() + renewEveryMs;
         } catch {
           lost = true;

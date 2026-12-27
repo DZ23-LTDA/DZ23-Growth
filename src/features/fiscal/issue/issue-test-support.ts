@@ -21,7 +21,7 @@ export function makePreview(overrides: Partial<OriginPreview> = {}): OriginPrevi
     // Ambiente, emissor e estabelecimento vêm NA prévia (o servidor já aplicou a escolha por estabelecimento e por modelo).
     establishment: { id: ESTABLISHMENT_ID, name: "Matriz", cnpj: "11222333000181" },
     environment: "homologacao",
-    issuer: { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", environment: "homologacao", simulated: false, available: true, message: null },
+    issuer: { id: "open_notas_br", label: "Emissor do DZ23", environment: "homologacao", simulated: false, available: true, message: null },
     factDate: "2026-12-02",
     previewHash: "a".repeat(64),
     recipient: { partyId: "party-1", name: "Maria Silva Comércio", identified: true },

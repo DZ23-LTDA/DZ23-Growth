@@ -34,7 +34,7 @@ Record only logical names, locations and validation evidence.
 | MinIO access key | MinIO console | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | API | `/api/ready` storage connected, put/get/delete internal object smoke | pending |
 | Qdrant API key | Qdrant dashboard, if auth enabled | `QDRANT_API_KEY` | API | `/api/ready` aiMemory connected, Sofia memory smoke | pending |
 | Internal service token | Operator-generated runtime value | `INTERNAL_SERVICE_TOKEN` | API and any internal clients | internal route smoke from allowed network; public route blocked | pending |
-| JWT signing secret | Operator-generated runtime value | `JWT_SECRET` | API; forces old sessions invalid if changed | login, refresh, logout smoke; old tokens rejected | pending |
+| JWT signing secret | Operator-generated runtime value | `JWT_SECRET`, `JWT_SECRET_PREVIOUS` (fiscal worker only, during the change) | API and workers; forces old sessions invalid if changed; **also encrypts every key saved in Integrações** | login, refresh, logout smoke; old tokens rejected; issuer keys reopened (see "Changing JWT_SECRET") | pending |
 | VAPID keys | Web Push key generation | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | API/frontend if push enabled | push subscription smoke if module is enabled | pending |
 | Grafana API token | Grafana Cloud | `GRAFANA_API_TOKEN` | API/observability jobs if used | observability status read succeeds; dashboards do not expose secrets | pending |
 | PostHog token | PostHog project settings | `POSTHOG_KEY`, server-side key if used | Frontend/API depending on key type | event ingestion smoke; public key only in frontend | pending |
@@ -181,3 +181,19 @@ Do not declare DZ23 public go-live ready until:
 - public smoke is green for API, app, `www` and apex domains;
 - authenticated smoke validates login, `/me`, `/sessions`, checkout, Sofia,
   refresh and logout.
+
+## Changing JWT_SECRET
+
+`JWT_SECRET` also encrypts the credentials saved in Integrações. After a change, a key saved with the old value no longer opens.
+
+1. Set the new `JWT_SECRET` in the API and in every worker. In the fiscal worker (`worker:fiscal`) also set `JWT_SECRET_PREVIOUS` to the old value.
+2. Run `npm run worker:fiscal -- --once --force --job=preparar-emissor` (production compose:
+   `run --rm dz23-worker-fiscal node dist/api/src/scheduler/fiscal.main.js --once --force --job=preparar-emissor`). The key of each issuer account created by DZ23 is encrypted again with the
+   new secret (same key, nothing is replaced in the issuer) and its notice address is configured again.
+3. The run must end without `EMISSOR_CHAVE_ILEGIVEL`. A company that still shows it connected the issuer with its own key: it informs the key again.
+4. Remove `JWT_SECRET_PREVIOUS` from the environment.
+5. Every other key saved in Integrações (Focus NFe, Meta, Asaas and so on) must be informed again by the company: only the issuer accounts are
+   encrypted again here.
+
+The running fiscal worker does the same by itself within minutes of step 1 (500 companies a minute); step 2 only makes it immediate and configures every
+notice address at once. Until the key is encrypted again, the screen says that the issuer needs attention and nothing is replaced. Setting the old secret back also restores everything.

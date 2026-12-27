@@ -17,11 +17,13 @@ import { ChargesService, DrizzleChargesRepository } from '../api/src/payments/ch
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
 import { PaymentProviderError } from '../api/src/payments/payment-provider.port.js';
 import { createPaymentProviderRouter } from '../api/src/payments/payment-router.js';
+import { runLeftoverSweep } from '../api/src/payments/webhooks/payment-recheck.job.js';
 import { runChargeCancelRetry } from '../api/src/payments/webhooks/charge-cancel-retry.job.js';
 import { DrizzlePaymentWebhookOwners, DrizzlePaymentWebhookRepository, ledgerSettlementPort, PaymentWebhookService } from '../api/src/payments/webhooks/index.js';
 import { routerWebhookProviders } from '../api/src/plugins/payment-webhooks.js';
 import { chargesServiceOptions } from '../api/src/plugins/payments-charges.js';
 import { startPartnerSimulator } from '../scripts/simuladores/parceiro-simulador.js';
+import { businessToday } from '../shared/src/finance.js';
 import { validEnv } from './helpers/env.js';
 import { createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
@@ -507,7 +509,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   /** O último pedido desta parcela saiu há 10 minutos. */
   const longAgo = (installmentId: string) => force('fin_charges', "UPDATE public.fin_charges SET attempted_at = now() - interval '10 minutes' WHERE installment_id::text = $1", installmentId);
   const settle = async (installmentId: string, principalCents?: number) => {
-    const answer = await screen('POST', `/api/finance/installments/${installmentId}/settle`, { paidOn: new Date().toISOString().slice(0, 10), bankAccountId: account, method: 'pix', ...(principalCents ? { principalCents } : {}), idempotencyKey: `baixa-${randomUUID()}` });
+    const answer = await screen('POST', `/api/finance/installments/${installmentId}/settle`, { paidOn: businessToday(), bankAccountId: account, method: 'pix', ...(principalCents ? { principalCents } : {}), idempotencyKey: `baixa-${randomUUID()}` });
     expect(answer.statusCode, answer.body).toBeLessThan(300);
   };
   const giveUp = (installmentId: string) => screen('POST', '/api/finance/installments/cancel', { installmentIds: [installmentId], reason: 'SINTETICO: desistiu' });
@@ -870,6 +872,204 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect((await again(installmentId)).json().data.charge.status).toBe('ativa');
   });
 
+  /* ------------------------------------------------------------------------------------ a segunda cobrança da mesma parcela, que chegou atrasada */
+
+  /** O pedido em dúvida chega ao parceiro depois de encerrada a dúvida e gerada outra: `extra` é a que sobra, com a referência de `first`. */
+  const twoAlive = async () => {
+    const installmentId = await installment();
+    const first = await doubt(installmentId);
+    await longAgo(installmentId);
+    expect((await look(first)).code).toBe(200);
+    const kept = (await again(installmentId)).json().data.charge;
+    expect(kept.status).toBe('ativa');
+    const extra = (await lands(first)).providerChargeId;
+    expect(await alive(installmentId)).toBe(2);
+    return { installmentId, first, kept: kept.id as string, extra };
+  };
+  /** A parte da rotina de reconsulta que procura a segunda cobrança. */
+  const sweep = () => runLeftoverSweep({ service: notices(), leftovers: { charges: processOf(), audit: async (_scope, event) => { trail.push(event); } } }, A, async () => undefined);
+  const drop = (chargeId: string, leftoverId: string) => screen('POST', `/api/finance/charges/${chargeId}/cancel`, { reason: 'SINTETICO: sobrou', leftoverId });
+  const at = async (providerChargeId: string) => (await partner()).getCharge(providerChargeId);
+  const owes = async (installmentId: string) => (await rows('SELECT status FROM public.fin_installments WHERE id::text = $1', installmentId))[0].status;
+
+  it.each(['a conferência da tela', 'a rotina'])('duas vivas: %s acha, avisa na lista e no detalhe, e nada é cancelado sozinho', async (who) => {
+    const { installmentId, first, kept, extra } = await twoAlive();
+    const count = since();
+    expect((await listed(installmentId)).some((item) => item.needsAction)).toBe(false);
+    for (let round = 0; round < 2; round += 1) {
+      if (who === 'a rotina') expect(await sweep()).toEqual({ received: 0, errors: [] });
+      else expect((await look(kept)).body.data.charge.leftovers).toEqual([expect.objectContaining({ chargeId: first, providerChargeId: extra, state: 'viva', code: null })]);
+    }
+    const items = await listed(installmentId);
+    expect(items.find((item) => item.id === first)).toMatchObject({ status: 'falhou', needsAction: true, leftovers: [expect.objectContaining({ chargeId: first, providerChargeId: extra, state: 'viva', code: null })] });
+    expect(items.find((item) => item.id === kept)).toMatchObject({ status: 'ativa', needsAction: false, leftovers: [] });
+    // No detalhe das duas, para a pessoa ver por onde entrar.
+    for (const id of [first, kept]) expect((await screen('GET', `/api/finance/charges/${id}`)).json().data.charge.leftovers).toHaveLength(1);
+    expect(trail.filter((event) => event.action === 'charge.leftover_found' && event.recordId === first)).toHaveLength(who === 'a rotina' ? 1 : 0);
+    expect([count(), await alive(installmentId)]).toEqual([{ criou: 0, cancelou: 0 }, 2]);
+  });
+
+  it('o botão cancela só a que sobra; a que vale continua, e a lista fica em dia', async () => {
+    const { installmentId, first, kept, extra } = await twoAlive();
+    await look(first);
+    const count = since();
+    const answer = await drop(first, extra);
+    expect([answer.statusCode, answer.json().data?.charge?.leftovers], answer.body).toEqual([200, []]);
+    expect(count()).toEqual({ criou: 0, cancelou: 1 });
+    expect((await listed(installmentId)).map((item) => [item.id, item.status, item.needsAction, item.leftovers])).toEqual(expect.arrayContaining([[first, 'falhou', false, []], [kept, 'ativa', false, []]]));
+    expect(await alive(installmentId)).toBe(1);
+    expect([(await drop(first, extra)).statusCode, (await drop(first, extra)).json().error.code, count().cancelou]).toEqual([409, 'CHARGE_LEFTOVER_NOT_FOUND', 1]);
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect((await listed(installmentId)).some((item) => item.needsAction)).toBe(false);
+  });
+
+  it('o botão não cancela a que vale, a de outra parcela, nem uma que ninguém achou', async () => {
+    const { first, kept, extra } = await twoAlive();
+    const [{ pid }] = await rows('SELECT provider_charge_id AS pid FROM public.fin_charges WHERE id::text = $1', kept);
+    const outra = await twoAlive();
+    const count = since();
+    expect((await drop(first, extra)).json().error.code, 'ainda não achada').toBe('CHARGE_LEFTOVER_NOT_FOUND');
+    await look(first);
+    await look(outra.first);
+    for (const [chargeId, leftoverId] of [[first, pid], [kept, pid], [kept, extra], [first, outra.extra], [first, 'pay_inventada']] as const) {
+      expect((await drop(chargeId, leftoverId)).json().error?.code, leftoverId).toBe('CHARGE_LEFTOVER_NOT_FOUND');
+    }
+    expect((await drop(first, '../customers')).statusCode).toBe(400);
+    expect(count()).toEqual({ criou: 0, cancelou: 0 });
+  });
+
+  it('a que sobra foi paga: o botão não a cancela, e o dinheiro aparece sem título, ligado à parcela, sem baixa', async () => {
+    const { installmentId, first, kept, extra } = await twoAlive();
+    await look(first);
+    const count = since();
+    const paid = await simulator.payBoleto(extra);
+    const refusedDrop = await drop(first, extra);
+    expect([refusedDrop.statusCode, refusedDrop.json().error.code]).toEqual([409, 'CHARGE_LEFTOVER_PAID']);
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: true, leftovers: [expect.objectContaining({ state: 'paga' })] });
+    expect((await drop(first, extra)).json().error.code).toBe('CHARGE_LEFTOVER_PAID');
+    expect([count(), (await at(extra)).status]).toEqual([{ criou: 0, cancelou: 0 }, 'paga']);
+    expect((await notices().handle('parceiro', Buffer.from(paid.body), paid.headers)).status).toBe('processado');
+    expect((await notices().handle('parceiro', Buffer.from(paid.body), paid.headers)).status).toBe('duplicado');
+    // O dinheiro já é tratado em "pagamentos sem título": a lista deixa de pedir ação, antes mesmo da rotina.
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ leftovers: [] });
+    expect(await sweep()).toMatchObject({ errors: [] });
+    const [money, ...more] = await rows('SELECT id::text AS id, status, reason, provider_charge_id, installment_id::text AS installment_id, amount_cents::int AS cents FROM public.fin_unapplied_payments WHERE charge_id::text = $1', first);
+    expect([money, more]).toEqual([expect.objectContaining({ status: 'pendente', reason: 'cobranca_encerrada', provider_charge_id: extra, installment_id: installmentId, cents: 40_000 }), []]);
+    expect([await owes(installmentId), (await chargesOf(installmentId)).find((charge) => charge.id === kept).status]).toEqual(['aberta', 'ativa']);
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ leftovers: [] });
+    // A pessoa aplica na parcela sugerida: aí sim há a baixa.
+    expect((await screen('POST', `/api/finance/unapplied-payments/${money.id}/resolve`, { resolution: 'aplicar_em_outra_parcela', installmentId })).statusCode).toBe(200);
+    expect(await owes(installmentId)).toBe('paga');
+  });
+
+  it('a que sobra foi paga e o aviso não veio: a rotina leva o dinheiro à conferência, uma vez', async () => {
+    const { installmentId, first, extra } = await twoAlive();
+    const paid = await simulator.payBoleto(extra);
+    expect(await sweep()).toEqual({ received: 1, errors: [] });
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect((await notices().handle('parceiro', Buffer.from(paid.body), paid.headers)).status).toBe('duplicado');
+    expect(await unapplied(first)).toEqual([expect.objectContaining({ status: 'pendente', cents: 40_000 })]);
+    expect(await owes(installmentId)).toBe('aberta');
+  });
+
+  it.each(['a rotina', 'quem pede de novo'])('cancelar a que sobra sem resposta: a tela diz que está a caminho; %s pergunta antes e termina, sem cancelar outra vez', async (who) => {
+    const { installmentId, first, extra } = await twoAlive();
+    await look(first);
+    const count = since();
+    failure = { error: lost(), done: true, times: 1 };
+    expect((await drop(first, extra)).statusCode).toBe(503);
+    failure = undefined;
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: true, leftovers: [expect.objectContaining({ state: 'cancelando' })] });
+    // Procurar de novo com o cancelamento a caminho não o desfaz.
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect(await rows("SELECT state FROM public.outside_sends WHERE state = 'aguardando' AND company_id = $1", A.companyId)).toHaveLength(1);
+    if (who === 'a rotina') {
+      await rows("UPDATE public.outside_sends SET next_attempt_at = now() WHERE state = 'aguardando' AND company_id = $1", A.companyId);
+      await routine();
+    } else expect((await drop(first, extra)).statusCode).toBe(200);
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: false, leftovers: [] });
+    expect([count(), await alive(installmentId)]).toEqual([{ criou: 0, cancelou: 1 }, 1]);
+  });
+
+  it('cancelar a que sobra é recusado: ela continua na lista, com o motivo, e dá para tentar de novo', async () => {
+    const { installmentId, first, extra } = await twoAlive();
+    await look(first);
+    failure = { error: refused(), times: 1 };
+    expect((await drop(first, extra)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: true, leftovers: [expect.objectContaining({ state: 'viva', code: 'PAYMENT_PROVIDER_AUTH' })] });
+    expect((await drop(first, extra)).statusCode).toBe(200);
+    expect(await alive(installmentId)).toBe(1);
+  });
+
+  it('dois pedidos em dúvida que chegaram: antes de gerar outra, os dois são cancelados', async () => {
+    const installmentId = await installment();
+    const first = await doubt(installmentId, true);
+    // O parceiro não reconhece pedido repetido: a segunda vai direto a ele.
+    const [body] = simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments').slice(-1);
+    const twin = await (await fetch(`${simulator.url}/v3/payments`, { method: 'POST', headers: { 'content-type': 'application/json', access_token: body!.headers.access_token as string }, body: typeof body!.body === 'string' ? body!.body : JSON.stringify(body!.body) })).json() as Json;
+    const count = since();
+    expect((await again(installmentId)).json().data.charge.status).toBe('ativa');
+    expect(count()).toEqual({ criou: 1, cancelou: 2 });
+    expect([(await chargesOf(installmentId)).find((charge) => charge.id === first).status, await at(twin.id).then((found) => found.status)]).toEqual(['falhou', 'cancelada']);
+  });
+
+  it('a que sobra foi cancelada direto no banco: o aviso acaba sozinho', async () => {
+    const { installmentId, first, extra } = await twoAlive();
+    await sweep();
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: true });
+    await (await partner()).cancelCharge(extra);
+    await sweep();
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: false, leftovers: [] });
+  });
+
+  it('gerada só na segunda tentativa: a própria, que ficou valendo, não é a que sobra', async () => {
+    const installmentId = await installment();
+    await dies(processOf(CUTS.at(-1)).create(person(), A, { installmentId, kind: 'boleto_pix', idempotencyKey: `tela-${randomUUID()}` }));
+    expect(await routine()).toMatchObject({ processed: 1, failed: 0 });
+    const [{ id: first }] = await chargesOf(installmentId);
+    const asked = simulator.requests.length;
+    expect((await look(first)).body.data.charge).toMatchObject({ status: 'ativa', leftovers: [] });
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect(simulator.requests.slice(asked).filter((request) => JSON.stringify(request).includes('externalReference')), 'as duas procuraram').not.toHaveLength(0);
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: false, leftovers: [] });
+  });
+
+  it('a rotina só procura a que sobra de quem teve dúvida ao gerar, por 3 dias; a pessoa procura quando quiser', async () => {
+    expect((await again(await installment())).json().data.charge.status).toBe('ativa');
+    let asked = simulator.requests.length;
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect(simulator.requests).toHaveLength(asked);
+    const { kept, extra } = await twoAlive();
+    await rows("UPDATE public.outside_sends SET created_at = now() - interval '73 hours' WHERE company_id = $1", A.companyId);
+    asked = simulator.requests.length;
+    expect(await sweep()).toEqual({ received: 0, errors: [] });
+    expect(simulator.requests).toHaveLength(asked);
+    expect((await look(kept)).body.data.charge.leftovers).toEqual([expect.objectContaining({ providerChargeId: extra, state: 'viva' })]);
+  });
+
+  it('o parceiro não responde à procura: nada muda, e a rotina diz o erro', async () => {
+    const { installmentId, first, extra } = await twoAlive();
+    await look(first);
+    const real = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => (String(input).includes('externalReference=') ? new Response('{}', { status: 503 }) : real(input, init)));
+    try {
+      expect((await sweep()).errors).toContain('PAYMENT_PROVIDER_UNAVAILABLE');
+    } finally { spy.mockRestore(); }
+    expect((await listed(installmentId)).find((item) => item.id === first)).toMatchObject({ needsAction: true, leftovers: [expect.objectContaining({ providerChargeId: extra, state: 'viva' })] });
+  });
+
+  it('a empresa B não vê a sobra da A, não a cancela, e a rotina dela não a procura', async () => {
+    const { first, extra } = await twoAlive();
+    await look(first);
+    const count = since();
+    const asked = simulator.requests.length;
+    expect(await processOf().sweepLeftovers(person(), B)).toEqual({ paid: [], errors: [] });
+    expect(simulator.requests).toHaveLength(asked);
+    await expect(processOf().cancel(person(), B, { chargeId: first, reason: 'SINTETICO', leftoverId: extra })).rejects.toMatchObject({ code: 'CHARGE_NOT_FOUND' });
+    expect(await database.withTenantScope(B, (tx) => sends.lastLooks(tx, B, [first], 'sobra:'))).toEqual([]);
+    expect(count()).toEqual({ criou: 0, cancelou: 0 });
+  });
+
   it('débito automático de outro valor: a rotina tenta cancelar de novo até sair, e enquanto isso a pendência aparece', async () => {
     const { installmentId, chargeId } = await charged();
     await force('fin_charges', "UPDATE public.fin_charges SET kind = 'pix_automatico' WHERE id::text = $1", chargeId);
@@ -895,7 +1095,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const holding = new Promise<void>((resolve) => { written = resolve; });
     const free = new Promise<void>((resolve) => { commit = resolve; });
     const settling = database.withTenantScope(A, async (tx) => {
-      await ledger().settle(tx, A, { actorId: ana, access: 'system', via: 'cobranca' }, { installmentId, paidOn: new Date().toISOString().slice(0, 10), bankAccountId: account, method: 'pix',
+      await ledger().settle(tx, A, { actorId: ana, access: 'system', via: 'cobranca' }, { installmentId, paidOn: businessToday(), bankAccountId: account, method: 'pix',
         principalCents: 40_000, fineCents: 0, interestCents: 0, discountCents: 0, source: 'cobranca', sourceRef: `prova:${installmentId}`, idempotencyKey: `prova:${installmentId}` });
       written();
       await free;

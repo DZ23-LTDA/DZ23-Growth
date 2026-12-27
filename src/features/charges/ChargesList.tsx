@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 import type { ChargeListItem } from "./api";
-import { brl, dayBr, KIND_LABEL, needsAttention, sendingNote, sendingToShow, statusNote } from "./format";
+import { brl, dayBr, KIND_LABEL, leftoverNote, needsAttention, sendingNote, sendingToShow, statusNote } from "./format";
 import { ResponsibleLine, SendingBadge } from "./SendingInfo";
 import { StatusBadge } from "./StatusBadge";
 
@@ -25,12 +25,16 @@ function listNote(charge: ChargeListItem): string | null {
 /** Selo e frase do envio ao banco, só quando está a caminho ou ficou pendente. */
 function SendingLines({ charge }: { charge: ChargeListItem }) {
   const sending = sendingToShow(charge);
-  if (!sending) return null;
   return (
     <>
-      <span className="mt-1 block"><SendingBadge state={sending.state} /></span>
-      <span className="mt-1 block text-xs text-muted-foreground">{sendingNote(charge)}</span>
-      {needsAttention(charge) ? <ResponsibleLine id={sending.responsibleId} /> : null}
+      {sending ? (
+        <>
+          <span className="mt-1 block"><SendingBadge state={sending.state} /></span>
+          <span className="mt-1 block text-xs text-muted-foreground">{sendingNote(charge)}</span>
+          {needsAttention(charge) ? <ResponsibleLine id={sending.responsibleId} /> : null}
+        </>
+      ) : null}
+      {charge.leftovers?.map((leftover) => <span key={leftover.providerChargeId} className="mt-1 block text-xs font-medium">{leftoverNote(leftover)}</span>)}
     </>
   );
 }

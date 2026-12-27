@@ -1,10 +1,12 @@
-import { hkdfSync } from 'node:crypto';
 import { Readable } from 'node:stream';
 
 import { z } from 'zod';
 
 import { errorResponse, successResponse } from '../core/responses.js';
+import { postgresIssuerNoticeSecrets } from '../fiscal/issuer-account/index.js';
+import { IntegrationCredentialCrypto } from '../integration-connections/index.js';
 import { bindFiscalProviderRuntime, boundFiscalProviderRuntime, createPostgresFiscalProviderRuntime } from '../fiscal/providers/runtime.js';
+import { fiscalWebhookTokenKey } from '../fiscal/providers/webhook-token-key.js';
 import { postgresFiscalRecheckRequests } from '../fiscal/providers/webhook-recheck.postgres.js';
 import {
   FISCAL_WEBHOOK_MAX_BYTES,
@@ -17,7 +19,9 @@ import {
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
 import type { FiscalProviderRuntime } from '../fiscal/providers/runtime.js';
-import type { FiscalRecheckRequests } from '../fiscal/providers/webhook-intake.js';
+import type { FiscalRecheckRequests, FiscalWebhookIntakeDeps } from '../fiscal/providers/webhook-intake.js';
+
+export { fiscalWebhookTokenKey };
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -53,6 +57,8 @@ export type FiscalWebhookPluginDependencies = {
   rechecks?: FiscalRecheckRequests;
   /** Chave dos tokens do caminho (≥ 32 bytes). Padrão: derivada (HKDF) do JWT_SECRET da app. */
   tokenKey?: Buffer | string;
+  /** F7-ON-AUTO: segredo do aviso da empresa. Padrão: Postgres (cifrado em `fiscal_issuer_accounts`). */
+  companySecret?: FiscalWebhookIntakeDeps['companySecret'];
   now?: () => number;
 };
 
@@ -89,12 +95,6 @@ function headerRecord(request: FastifyRequest): Record<string, string | undefine
   const headers: Record<string, string | undefined> = {};
   for (const [name, value] of Object.entries(request.headers)) headers[name.toLowerCase()] = Array.isArray(value) ? value[0] : value;
   return headers;
-}
-
-/** Chave dos tokens: HKDF-SHA256 do segredo da app (nunca o segredo em si). */
-export function fiscalWebhookTokenKey(appSecret: string): Buffer {
-  if (typeof appSecret !== 'string' || appSecret.length < 32) throw new Error('FISCAL_WEBHOOK_TOKEN_SECRET_TOO_SHORT');
-  return Buffer.from(hkdfSync('sha256', Buffer.from(appSecret, 'utf8'), Buffer.from('dz23-fiscal-webhook', 'utf8'), Buffer.from('dz23:f4:fiscal-webhook-token-key:v1', 'utf8'), 32));
 }
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
@@ -140,6 +140,10 @@ export async function registerFiscalWebhookRoutes(app: FastifyInstance, dependen
     providers: runtime.registry,
     tokens,
     rechecks: dependencies.rechecks ?? postgresFiscalRecheckRequests(app.database),
+    // Conjunto injetado (teste) sem a fonte do segredo: vale o do ambiente.
+    ...(dependencies.companySecret ? { companySecret: dependencies.companySecret } : dependencies.runtime ? {} : {
+      companySecret: postgresIssuerNoticeSecrets(app.database, new IntegrationCredentialCrypto({ secret: app.config.get('JWT_SECRET'), keyId: 'integration-v1' })),
+    }),
     ...(dependencies.now ? { now: dependencies.now } : {}),
   });
   app.decorate('fiscalProviders', runtime);

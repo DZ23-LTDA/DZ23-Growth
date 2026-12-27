@@ -105,7 +105,7 @@ export interface FiscalProviderRouter {
 export const DEFAULT_ROUTING_PROFILE: FiscalRoutingProfile = Object.freeze({ fiscalProviderOverride: null, fiscalProviderModels: null, emissionEnvironment: 'homologacao' });
 
 const PROVIDER_LABEL: Readonly<Record<FiscalProviderId, string>> = Object.freeze({
-  open_notas_br: 'emissor fiscal (open_notas_br)',
+  open_notas_br: 'emissor do DZ23',
   focus_nfe: 'Focus NFe (ponte)',
 });
 
@@ -157,7 +157,7 @@ export function emitterChoiceFromProfiles(
 
 function notConnected(providerId: FiscalProviderId, what: 'emitir' | 'consultar'): ProviderError {
   const message = providerId === 'open_notas_br'
-    ? `A emissão de notas está pronta, aguardando a conexão do emissor fiscal. Conecte o emissor em Configurações fiscais${what === 'consultar' ? ' para consultar esta nota' : ''}. Nada foi enviado.`
+    ? 'O emissor de notas desta empresa não está pronto agora. Nada foi enviado. Veja a situação em Configurações fiscais, em Emissor e ambiente.'
       + (what === 'emitir' ? ' Enquanto isso, a Focus NFe pode servir de ponte para este modelo (escolha em Configurações fiscais, com confirmação).' : '')
     : `A Focus NFe (ponte) está escolhida para este modelo, mas a conexão da Focus NFe desta empresa não está validada. Conecte a Focus NFe em Configurações fiscais ou tire o modelo da ponte${what === 'consultar' ? ' (a nota emitida na Focus só é consultada na Focus)' : ''}. Nada foi enviado.`;
   return new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', { message });
@@ -216,7 +216,7 @@ export function createFiscalProviderRouter(deps: FiscalProviderRouterDeps): Fisc
       if (!client.capabilities().documentTypes.includes(input.type)) {
         throw new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', {
           message: providerId === 'focus_nfe'
-            ? `A ${PROVIDER_LABEL.focus_nfe} não emite o modelo "${input.type}": ele só sai pelo emissor fiscal (open_notas_br). Nada foi enviado; em Configurações fiscais, tire este modelo da lista da Focus NFe (ou desligue a ponte) para emiti-lo pelo open_notas_br.`
+            ? `A ${PROVIDER_LABEL.focus_nfe} não emite o modelo "${input.type}": ele só sai pelo emissor do DZ23. Nada foi enviado; em Configurações fiscais, tire este modelo da lista da Focus NFe (ou desligue a ponte) para emiti-lo pelo emissor do DZ23.`
             : `O ${PROVIDER_LABEL.open_notas_br} não oferece o modelo "${input.type}" para esta empresa. Nada foi enviado.`,
         });
       }

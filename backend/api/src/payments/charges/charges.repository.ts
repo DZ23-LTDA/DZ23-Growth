@@ -170,6 +170,15 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
   currentOf(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Set<string>>;
   /** Destas, as pagas no provedor sem baixa aqui: o pagamento está na conferência ('pendente') ou já teve destino ('resolvido'). */
   paidReviews(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, PaidReview>>;
+  /**
+   * As cobranças que podem ter deixado uma segunda no provedor, e já não estão em envio nem em dúvida: as que tiveram dúvida ou mais de uma tentativa ao gerar
+   * (desde `since`, se vier) e as que têm sobra em aberto (`leftoverPrefix`). Em ordem aleatória: o que não couber numa rodada entra em outra.
+   */
+  leftoverCandidates(tx: Tx, scope: FinanceScope, input: { leftoverPrefix: string; installmentId?: string; since?: string; limit: number }): Promise<ChargeRecord[]>;
+  /** Todas as cobranças da parcela, de qualquer situação. */
+  idsOfInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<string[]>;
+  /** Destes ids do provedor, os que já viraram dinheiro aqui (cobrança paga ou pagamento sem título). */
+  receivedPayments(tx: Tx, scope: FinanceScope, providerChargeIds: readonly string[]): Promise<Set<string>>;
   /** Leva à conferência o pagamento que o provedor acabou de confirmar: a rotina de reconsulta confere de novo e o registra em "pagamentos sem título". */
   reviewPaid(tx: Tx, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; actorId: string }): Promise<void>;
   companyName(tx: Tx, scope: FinanceScope): Promise<string>;
@@ -489,6 +498,39 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     return new Map(rows.map((row) => [String(row.id), row.pending ? 'pendente' : 'resolvido']));
   }
 
+  async leftoverCandidates(tx: DatabaseTransaction, scope: FinanceScope, input: { leftoverPrefix: string; installmentId?: string; since?: string; limit: number }): Promise<ChargeRecord[]> {
+    if (input.installmentId !== undefined && !isChargeUuid(input.installmentId)) return [];
+    const { rows } = await tx.execute(sql`SELECT ${CHARGE_COLUMNS} FROM public.fin_charges AS c
+      WHERE ${this.scoped(scope)} AND pg_catalog.starts_with(c.provider, 'parceiro_') AND c.status <> 'criando' AND NOT (c.status = 'falhou' AND c.outcome_uncertain)
+        AND ${input.installmentId === undefined ? sql`true` : sql`c.installment_id = ${input.installmentId.toLowerCase()}::uuid`}
+        AND c.id IN (
+          SELECT s.record_id FROM public.outside_sends AS s WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'cobranca_gerar'
+             AND (s.state = 'incerto' OR s.attempts > 1) AND s.created_at >= COALESCE(${input.since ?? null}::timestamptz, '-infinity')
+          UNION ALL
+          SELECT l.record_id FROM (SELECT DISTINCT ON (o.record_id, o.send_key) o.record_id, o.state FROM public.outside_sends AS o
+             WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.kind = 'cobranca_consultar' AND pg_catalog.starts_with(o.send_key, ${input.leftoverPrefix})
+             ORDER BY o.record_id, o.send_key, o.created_at DESC, o.id) AS l WHERE l.state <> 'enviado')
+      ORDER BY pg_catalog.random() LIMIT ${input.limit}`) as unknown as { rows: ChargeDbRow[] };
+    return rows.map(toCharge);
+  }
+
+  async idsOfInstallment(tx: DatabaseTransaction, scope: FinanceScope, installmentId: string): Promise<string[]> {
+    if (!isChargeUuid(installmentId)) return [];
+    const { rows } = await tx.execute(sql`SELECT c.id::text AS id FROM public.fin_charges AS c WHERE ${this.scoped(scope)} AND c.installment_id = ${installmentId.toLowerCase()}::uuid`);
+    return rows.map((row) => String(row.id));
+  }
+
+  async receivedPayments(tx: DatabaseTransaction, scope: FinanceScope, providerChargeIds: readonly string[]): Promise<Set<string>> {
+    if (providerChargeIds.length === 0) return new Set();
+    const ids = sql`ARRAY(SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(providerChargeIds)}::jsonb))`;
+    const { rows } = await tx.execute(sql`
+      SELECT c.provider_charge_id AS id FROM public.fin_charges AS c WHERE ${this.scoped(scope)} AND c.status = 'paga' AND c.provider_charge_id = ANY (${ids})
+      UNION
+      SELECT u.provider_charge_id FROM public.fin_unapplied_payments AS u
+       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND u.provider_charge_id = ANY (${ids}) AND u.reason <> 'estorno_no_provedor'`);
+    return new Set(rows.map((row) => String(row.id)));
+  }
+
   async reviewPaid(tx: DatabaseTransaction, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; actorId: string }): Promise<void> {
     await tx.execute(sql`INSERT INTO public.fin_charge_payment_rechecks
         (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, last_provider_status, created_by)
@@ -694,6 +736,27 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
     const all = this.inScope(scope);
     return new Set(all.filter((charge) => ids.includes(charge.id) && ['aberta', 'parcial'].includes(this.installments.get(this.key(scope, charge.installmentId))?.status ?? '')
       && !all.some((other) => other.installmentId === charge.installmentId && other.createdAt > charge.createdAt)).map((charge) => charge.id));
+  }
+
+  async leftoverCandidates(_tx: unknown, scope: FinanceScope, input: { leftoverPrefix: string; installmentId?: string; since?: string; limit: number }): Promise<ChargeRecord[]> {
+    const sends = this.sends.all();
+    const all = this.inScope(scope).filter((charge) => charge.provider.startsWith('parceiro_') && charge.status !== 'criando' && !(charge.status === 'falhou' && charge.outcomeUncertain)
+      && (input.installmentId === undefined || charge.installmentId === input.installmentId));
+    const open = new Set((await this.sends.lastLooks(null, scope, all.map((charge) => charge.id), input.leftoverPrefix)).filter((look) => look.state !== 'enviado').map((look) => look.recordId));
+    return all.filter((charge) => open.has(charge.id) || sends.some((send) => send.recordId === charge.id && send.kind === 'cobranca_gerar' && (send.state === 'incerto' || send.attempts > 1)
+      && (input.since === undefined || send.createdAt >= input.since))).slice(0, input.limit).map((charge) => this.get(scope, charge.id)!);
+  }
+
+  async idsOfInstallment(_tx: unknown, scope: FinanceScope, installmentId: string): Promise<string[]> {
+    return this.inScope(scope).filter((charge) => charge.installmentId === installmentId).map((charge) => charge.id);
+  }
+
+  /** Testes: os ids do provedor que já estão em "pagamentos sem título". */
+  readonly received = new Set<string>();
+
+  async receivedPayments(_tx: unknown, scope: FinanceScope, providerChargeIds: readonly string[]): Promise<Set<string>> {
+    const paid = new Set(this.inScope(scope).filter((charge) => charge.status === 'paga').map((charge) => charge.providerChargeId));
+    return new Set(providerChargeIds.filter((id) => this.received.has(id) || paid.has(id)));
   }
 
   /** Testes: o destino do pagamento que o webhook ou a pessoa deu. */

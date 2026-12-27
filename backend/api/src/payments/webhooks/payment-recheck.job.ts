@@ -10,6 +10,9 @@
  * vale quando o provedor FALHA em toda rodada — a reconsulta encerra como `prazo_esgotado` (`last_provider_status`
  * 'sem_resposta'), com a mesma trilha, e para de tentar.
  *
+ * Depois, procura no provedor a segunda cobrança de quem teve dúvida ao gerar (`ChargesService.sweepLeftovers`): a viva vira aviso na tela, com o botão de
+ * cancelar; a paga vira pagamento sem título (`PaymentWebhookService.receiveLeftover`).
+ *
  * Dados pelo papel dz23_app (DATABASE_URL, RLS da empresa da rodada); nenhum privilégio novo para
  * dz23_scheduler. Sem nenhum provedor de cobrança ligado: não faz nada.
  */
@@ -28,20 +31,44 @@ import { DrizzleWebhookEventsRepository } from '../../integrations/webhook-event
 import { routerWebhookProviders } from '../../plugins/payment-webhooks.js';
 import { integrationPaymentConnections } from '../payment-connections.js';
 import { createPaymentProviderRouter } from '../payment-router.js';
+import { workerCharges } from '../charges/charges-worker.js';
 import { DrizzlePaymentWebhookOwners, DrizzlePaymentWebhookRepository } from './unapplied-payments.repository.js';
-import { ledgerSettlementPort, PaymentWebhookService } from './payment-webhook.service.js';
+import { ledgerSettlementPort, PAYMENT_WEBHOOK_SYSTEM_ACTOR, PaymentWebhookService } from './payment-webhook.service.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
+import type { WorkerCharges } from '../charges/charges-worker.js';
 import type { PaymentRouterEnv } from '../payment-router.js';
 
 export const PAYMENT_RECHECK_JOB = 'cobranca-reconsulta-pagamento';
 export const PAYMENT_RECHECK_EVERY_MS = 15 * 60 * 1000;
 
 export interface PaymentRecheckRuntime {
-  service: Pick<PaymentWebhookService<unknown>, 'recheckPending'>;
+  service: Pick<PaymentWebhookService<unknown>, 'recheckPending' | 'receiveLeftover'>;
+  /** Quem procura as sobras no provedor. */
+  leftovers: { charges: Pick<WorkerCharges['charges'], 'sweepLeftovers'>; audit: WorkerCharges['audit'] } | null;
+}
+
+/** Uma rodada para uma empresa: acha as sobras e leva o dinheiro das pagas à conferência. Falha de uma não para as outras. */
+export async function runLeftoverSweep(runtime: PaymentRecheckRuntime, scope: FinanceScope, checkpoint: () => Promise<void>): Promise<{ received: number; errors: string[] }> {
+  if (!runtime.leftovers) return { received: 0, errors: [] };
+  const { charges, audit } = runtime.leftovers;
+  const { paid, errors } = await charges.sweepLeftovers({ actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR, authorize: () => undefined,
+    audit: (event, tx) => audit(scope, { ...event, actorKind: 'system', actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR }, tx) }, scope, { checkpoint });
+  let received = 0;
+  for (const item of paid) {
+    await checkpoint();
+    try {
+      await runtime.service.receiveLeftover(scope, item);
+      received += 1;
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'CHARGE_LEFTOVER_FAILED');
+    }
+  }
+  return { received, errors };
 }
 
 /** Monta a rotina com o ambiente do processo; `null` quando nenhum provedor de cobrança está ligado. */
@@ -94,7 +121,7 @@ export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRec
     now: () => ctx.now,
     logger: ctx.logger,
   });
-  return { service: service as unknown as PaymentRecheckRuntime['service'] };
+  return { service: service as unknown as PaymentRecheckRuntime['service'], leftovers: workerCharges(ctx, PAYMENT_RECHECK_JOB) };
 }
 
 export function createPaymentRecheckJob(build: (ctx: FinanceJobContext) => PaymentRecheckRuntime | null): FinanceJob {
@@ -117,7 +144,9 @@ export function createPaymentRecheckJob(build: (ctx: FinanceJobContext) => Payme
         ctx.logger.info({ job: PAYMENT_RECHECK_JOB, checked: report.checked, settled: report.settled, failed: report.failed, codes: [...new Set(report.errors)] },
           'reconsulta de pagamento');
       }
-      return { processed: report.checked, failed: report.failed };
+      const sweep = await runLeftoverSweep(runtime, ctx.scope, ctx.checkpoint);
+      if (sweep.received > 0 || sweep.errors.length > 0) ctx.logger.info({ job: PAYMENT_RECHECK_JOB, received: sweep.received, failed: sweep.errors.length, codes: [...new Set(sweep.errors)] }, 'segunda cobrança no provedor');
+      return { processed: report.checked + sweep.received, failed: report.failed + sweep.errors.length };
     },
   };
 }

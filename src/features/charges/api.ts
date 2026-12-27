@@ -49,6 +49,16 @@ export interface ChargeSending {
   responsibleId: string;
 }
 
+/** Uma segunda cobrança da mesma parcela que ficou no banco. */
+export interface ChargeLeftover {
+  chargeId: string;
+  providerChargeId: string;
+  state: "viva" | "cancelando" | "paga";
+  /** Por que o último cancelamento não deu certo, se houve um. */
+  code: string | null;
+  since: string;
+}
+
 export interface ChargeView {
   id: string;
   installmentId: string;
@@ -89,6 +99,7 @@ export interface ChargeView {
   viewedAt?: string | null;
   /** O último envio ao banco (`null` = nada a mostrar, como no Pix Automático). */
   sending?: ChargeSending | null;
+  leftovers?: ChargeLeftover[];
   /** Só no "Atualizar situação": o que o provedor disse agora. */
   providerStatus?: string;
 }
@@ -140,8 +151,9 @@ export async function refreshCharge(id: string): Promise<ChargeView> {
   return unwrap<{ charge: ChargeView }>(await api.post(`/api/finance/charges/${enc(id)}/refresh`, {}, { skipGlobalErrorHandler: true })).charge;
 }
 
-export async function cancelCharge(id: string, reason: string): Promise<ChargeView> {
-  return unwrap<{ charge: ChargeView }>(await api.post(`/api/finance/charges/${enc(id)}/cancel`, { reason }, { skipGlobalErrorHandler: true })).charge;
+/** `leftoverId`: cancela só a segunda cobrança da mesma parcela; a que vale fica como está. */
+export async function cancelCharge(id: string, reason: string, leftoverId?: string): Promise<ChargeView> {
+  return unwrap<{ charge: ChargeView }>(await api.post(`/api/finance/charges/${enc(id)}/cancel`, { reason, ...(leftoverId ? { leftoverId } : {}) }, { skipGlobalErrorHandler: true })).charge;
 }
 
 export async function reissueCharge(id: string, input: { dueDate: string; idempotencyKey: string }): Promise<ChargeView> {

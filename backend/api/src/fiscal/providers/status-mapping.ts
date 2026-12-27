@@ -117,6 +117,9 @@ function statusKind(provider: FiscalProviderId, type: DocumentKind, status: stri
   return byType && Object.hasOwn(byType, status) ? byType[status] : undefined;
 }
 
+const NUMBER_ALREADY_USED = 'Este número de nota já foi usado nesta série para o CNPJ da empresa, por outro sistema ou outro cadastro. Esta nota não saiu e a venda continua '
+  + 'salva. Use outra série nas configurações fiscais e emita de novo.';
+
 const UNCERTAIN: MappedStatus = Object.freeze({ status: 'situacao_incerta' as const });
 
 function result(status: CanonicalFiscalStatus, rejection?: ProviderRejection): MappedStatus {
@@ -445,7 +448,10 @@ function mapOpenNotasV2(type: DocumentKind, body: Record<string, unknown>, envir
     case 'denied':
       return result('denegada', openNotasRejection(record(body.rejeicao), 'denegado', 'A autoridade denegou o uso do documento.'));
     case 'send_error':
-      return result('erro_envio', openNotasRejection(record(body.erro), 'erro_envio', 'O open_notas_br não enviou o documento à autoridade.'));
+      // Número já usado na autoridade por outra emissão do mesmo CNPJ e série: a consulta provou que ESTA nota não saiu. O texto da autoridade pode
+      // trazer a chave da outra nota; a pessoa lê só o que fazer.
+      if (text(record(body.rejeicao)?.cStat) === '539') return result('erro_envio', { code: '539', message: NUMBER_ALREADY_USED });
+      return result('erro_envio', openNotasRejection(record(body.erro), 'erro_envio', 'O emissor do DZ23 não enviou o documento à autoridade.'));
   }
 }
 

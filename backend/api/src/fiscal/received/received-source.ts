@@ -12,7 +12,7 @@ import type { ReceivedDistributionClient, ReceivedSource } from './received.type
 export function routerReceivedSource(router: FiscalProviderResolver, client: ReceivedDistributionClient | null): ReceivedSource {
   return {
     async resolve(scope, establishment) {
-      if (!client) throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', { message: 'O emissor fiscal (open_notas_br) está desligado neste servidor. Nada foi consultado.' });
+      if (!client) throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', { message: 'O emissor do DZ23 está desligado neste servidor. Nada foi consultado.' });
       let resolved = await router.forIssue(scope, { type: 'nfe', establishmentId: establishment.id, cityIbge: null });
       if (resolved.providerId !== client.providerId) {
         resolved = await router.forDocument(scope, { providerId: client.providerId, environment: resolved.environment, establishmentId: establishment.id, type: 'nfe' });

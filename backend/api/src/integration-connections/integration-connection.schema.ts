@@ -9,6 +9,7 @@ export const integrationConnections = pgTable('integration_connections', {
   providerId: text('provider_id').notNull(),
   credentialEnvelope: jsonb('credential_envelope').$type<EncryptedCredentialEnvelope>().notNull(),
   baseUrl: text('base_url'),
+  managedAccountId: text('managed_account_id'),
   status: text('status').notNull(),
   lastTestedAt: timestamp('last_tested_at', { withTimezone: true }).notNull(),
   lastErrorCode: text('last_error_code'),

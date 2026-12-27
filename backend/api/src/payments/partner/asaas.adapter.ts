@@ -84,6 +84,10 @@ const MAX_DESCRIPTION = 500;
 const MAX_BOLETO_CENTS = 9_999_999_999;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 const DAY_MS = 86_400_000;
+const REFERENCE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+/** `externalReference` como veio de fora: só passa o que tem a forma do id de uma cobrança do DZ23. */
+const referenceOf = (payment: Json): { reference?: string } =>
+  (typeof payment.externalReference === 'string' && REFERENCE_PATTERN.test(payment.externalReference) ? { reference: payment.externalReference.toLowerCase() } : {});
 
 const PAYMENT_STATUS: Readonly<Record<string, ProviderCharge['status']>> = Object.freeze({
   PENDING: 'ativa',
@@ -334,6 +338,15 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     });
   }
 
+  async findCharges(chargeId: string): Promise<ProviderCharge[]> {
+    return this.withDeadline(async (deadline) => {
+      const { items, more } = await this.paymentsByReference(chargeId, deadline, LOOKUP_PAGE_LIMIT);
+      // Lista cortada não serve para dizer que alguma sumiu.
+      if (more) throw invalidResponse();
+      return items.map((payment) => this.mapCharge(payment));
+    });
+  }
+
   async cancelCharge(providerChargeId: string): Promise<void> {
     const id = this.resourceId(providerChargeId);
     await this.withDeadline(async (deadline) => {
@@ -487,7 +500,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
         const paidCents = decimalToCents(payment.value);
         const paidAt = [payment.clientPaymentDate, payment.paymentDate].find((value) => typeof value === 'string' && value.length > 0) as string | undefined;
         if (paidCents === null || !paidAt) throw invalidWebhook();
-        return [{ eventId, type: 'charge.paid', providerChargeId: payment.id, paidCents, paidAt }];
+        return [{ eventId, type: 'charge.paid', providerChargeId: payment.id, ...referenceOf(payment), paidCents, paidAt }];
       }
       const type = event === 'PAYMENT_DELETED' ? 'charge.cancelled'
         : event === 'PAYMENT_REFUNDED' ? 'charge.refunded'
@@ -495,7 +508,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
             : null;
       if (type === null) return [];
       if (!occurredAt) throw invalidWebhook();
-      return [{ eventId, type, providerChargeId: payment.id, occurredAt }];
+      return [{ eventId, type, providerChargeId: payment.id, ...referenceOf(payment), occurredAt }];
     }
 
     if (event.startsWith('BILL_') || event.startsWith('TRANSFER_')) {
@@ -584,10 +597,13 @@ export class AsaasAdapter implements PartnerPaymentProvider {
   }
 
   private async findChargeByReference(reference: string, deadline: Deadline): Promise<Json | null> {
-    const found = await this.call('GET', '/v3/payments', deadline, { query: { externalReference: reference, limit: '10' } });
+    return (await this.paymentsByReference(reference, deadline, 10)).items[0] ?? null;
+  }
+
+  private async paymentsByReference(reference: string, deadline: Deadline, limit: number): Promise<{ items: Json[]; more: boolean }> {
+    const found = await this.call('GET', '/v3/payments', deadline, { query: { externalReference: reference, limit: String(limit) } });
     if (!isRecord(found) || !Array.isArray(found.data)) throw invalidResponse();
-    const match = found.data.find((item) => isRecord(item) && item.externalReference === reference && item.deleted !== true);
-    return isRecord(match) ? match : null;
+    return { items: found.data.filter((item): item is Json => isRecord(item) && item.externalReference === reference && item.deleted !== true), more: found.hasMore === true };
   }
 
   /**
@@ -646,10 +662,10 @@ export class AsaasAdapter implements PartnerPaymentProvider {
 
   private mapCharge(payment: Json): ProviderCharge {
     if (typeof payment.id !== 'string' || payment.id.length === 0) throw invalidResponse();
-    if (payment.deleted === true) return { providerChargeId: payment.id, status: 'cancelada' };
+    if (payment.deleted === true) return { providerChargeId: payment.id, status: 'cancelada', ...referenceOf(payment) };
     const status = typeof payment.status === 'string' ? PAYMENT_STATUS[payment.status] : undefined;
     if (!status) throw invalidResponse();
-    const charge: ProviderCharge = { providerChargeId: payment.id, status };
+    const charge: ProviderCharge = { providerChargeId: payment.id, status, ...referenceOf(payment) };
     const amountCents = decimalToCents(payment.value);
     // Depois de paga, `value` pode ser o recebido: só a que está em aberto diz o valor cobrado.
     if (status === 'ativa' && amountCents !== null) charge.amountCents = amountCents;

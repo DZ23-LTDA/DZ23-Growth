@@ -350,7 +350,7 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
     expect(await within(dialog).findByText("Homologação — sem valor fiscal")).toBeInTheDocument();
-    expect(within(dialog).getByText("Emissor: Emissor fiscal (open_notas_br)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Emissor: Emissor do DZ23")).toBeInTheDocument();
     expect(within(dialog).getByText("Matriz · CNPJ 11.222.333/0001-81")).toBeInTheDocument();
     expect(callsTo(server, "GET", /\/regime$|\/api\/establishments\/|\/api\/fiscal\/v2\/models/u)).toHaveLength(0);
   });
@@ -372,8 +372,8 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
   });
 
   it("emissor indisponível: o aviso do servidor aparece antes de confirmar", async () => {
-    server = newIssueServer({ preview: makePreview({ issuer: { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", environment: "homologacao", simulated: false, available: false,
-      message: "O Emissor fiscal (open_notas_br) está desligado neste servidor. Nada será enviado; peça ao administrador para ligar o emissor." } }) });
+    server = newIssueServer({ preview: makePreview({ issuer: { id: "open_notas_br", label: "Emissor do DZ23", environment: "homologacao", simulated: false, available: false,
+      message: "O Emissor do DZ23 está desligado neste servidor. Nada será enviado; peça ao administrador para ligar o emissor." } }) });
     routeApi(mockedApi, issueRoutes(server));
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
@@ -381,7 +381,7 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
   });
 
   it("emissor em simulação mostra o selo 'Simulação — sem valor fiscal'", async () => {
-    server = newIssueServer({ preview: makePreview({ environment: "simulacao", issuer: { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", environment: "simulacao", simulated: true, available: true, message: null } }) });
+    server = newIssueServer({ preview: makePreview({ environment: "simulacao", issuer: { id: "open_notas_br", label: "Emissor do DZ23", environment: "simulacao", simulated: true, available: true, message: null } }) });
     routeApi(mockedApi, issueRoutes(server));
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });

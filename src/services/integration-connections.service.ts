@@ -24,6 +24,8 @@ export interface IntegrationConnectionDto {
   companyId: string;
   providerId: SelfServiceProviderId;
   status: "connected" | "pending_verification" | "error";
+  /** F7-ON-AUTO: conta ligada pelo próprio DZ23. A empresa não troca, testa nem remove. */
+  managed?: boolean;
   baseUrl?: string;
   webhookPath?: string;
   lastTestedAt: string;

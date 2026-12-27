@@ -296,7 +296,7 @@ const ERRORS = {
   },
   FISCAL_RECEIVED_SOURCE_UNAVAILABLE: {
     status: 503,
-    message: 'O emissor fiscal (open_notas_br) não está ligado ou não respondeu para buscar as notas recebidas. Nada foi alterado; confira a conexão em Configurações fiscais.',
+    message: 'O emissor do DZ23 não está ligado ou não respondeu para buscar as notas recebidas. Nada foi alterado; confira a conexão em Configurações fiscais.',
   },
   FISCAL_RECEIVED_FILE_NOT_FOUND: { status: 404, message: 'Arquivo não encontrado nesta nota recebida. Abra a nota e confira os arquivos guardados.' },
   FISCAL_RECEIVED_DOWNLOAD_TTL_INVALID: { status: 400, message: 'O prazo do link de download vai de 1 a 900 segundos.' },

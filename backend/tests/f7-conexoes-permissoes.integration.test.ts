@@ -10,6 +10,7 @@ import { ConnectionPermissionsService, checkConnection, readOperationState, rese
 import { OAuthService, PostgresOAuthRepository } from '../api/src/oauth-server/index.js';
 import { s256Challenge } from '../api/src/oauth-server/pkce.js';
 import { OWNER, connect, inScope } from './helpers/f7-acoes-previa.js';
+import { redoOutsideSends, undoOutsideSends } from './helpers/f7-envios-migracoes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { AuditHook, AuditRequest } from '../api/src/audit-trail/index.js';
@@ -540,12 +541,14 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     await undone(async () => {
       await clear();
       const before = await shape();
+      await undoOutsideSends(admin);
       await admin.query(downTrail);
       await admin.query(downFix);
       const without = await shape();
       expect(JSON.stringify(without)).not.toMatch(/via_|request_hash/u);
       await admin.query(upFix);
       await admin.query(upTrail);
+      await redoOutsideSends(admin);
       expect(await shape()).toEqual(before);
     });
   });
@@ -566,6 +569,7 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
       for (const table of TABLES) await admin.query(`DELETE FROM public.${table}`);
       // F7-FIX-SEG-K3 e F7-FIX-SEG-2 mexem nas mesmas tabelas: saem antes e voltam depois, como o motor faria. Tudo é desfeito no fim.
       await clearTrails();
+      await undoOutsideSends(admin);
       await admin.query(downTrail);
       await admin.query(downFix);
       await admin.query(downActions);
@@ -575,6 +579,7 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
       await admin.query(upActions);
       await admin.query(upFix);
       await admin.query(upTrail);
+      await redoOutsideSends(admin);
       expect(await shape()).toEqual(before);
     } finally {
       await admin.query('ROLLBACK');

@@ -226,11 +226,14 @@ export async function getCancellationPreview(id: string): Promise<CancellationPr
   return unwrap<{ preview: CancellationPreview }>(await api.get(`${base(id)}/cancellation`, { skipGlobalErrorHandler: true })).preview;
 }
 
+/** `cancellationAlreadyRequested`: já havia um pedido em conferência, e este não mandou nada. */
+export type CancelResult = FiscalDocument & { cancellationAlreadyRequested?: true };
+
 export async function cancelFiscalDocument(
   id: string,
   input: { justification: string; previewHash: string; idempotencyKey: string },
-): Promise<FiscalDocument> {
-  return unwrap<{ document: FiscalDocument }>(
+): Promise<CancelResult> {
+  return unwrap<{ document: CancelResult }>(
     await api.post(`${base(id)}/cancel`, input, { idempotencyKey: input.idempotencyKey, skipGlobalErrorHandler: true }),
   ).document;
 }

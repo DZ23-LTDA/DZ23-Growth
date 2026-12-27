@@ -56,13 +56,15 @@ afterEach(async () => {
 
 type Branch = { branch: 'comercio' | 'servicos' | 'industria' | 'misto' | null; subtype: string | null };
 
-async function buildFixture(options: { empty?: boolean; branch?: Branch; provider?: 'real' | 'simulador' | 'desligado'; reader?: boolean } = {}) {
+async function buildFixture(options: { empty?: boolean; branch?: Branch; provider?: 'real' | 'simulador' | 'desligado'; reader?: boolean; issuerSetup?: FiscalModelsPluginDependencies['issuerSetup'] } = {}) {
   const scopes: unknown[] = [];
   const dependencies: FiscalModelsPluginDependencies = {
     providers: {
       get: (id) => (id === 'open_notas_br' && options.provider !== 'desligado' ? { capabilities: () => capabilities } as never : null),
       isSimulator: (id) => id === 'open_notas_br' && options.provider === 'simulador',
     },
+    // Sem leitor no teste: o app não vai ao banco (`undefined` cobre o padrão do Postgres).
+    issuerSetup: options.issuerSetup,
     ...(options.reader === false ? {} : {
       branch: { current: async (scope) => { scopes.push(scope); return options.branch ?? { branch: null, subtype: null }; } },
     }),
@@ -172,18 +174,30 @@ describe('F4-M7: o que o endpoint devolve', () => {
 
   it('as capacidades vêm do emissor ligado; o modo (real, simulador, desligado) aparece e simulação é marcada', async () => {
     const real = data(await (await buildFixture({ provider: 'real' })).get('dono-1'));
-    expect(real.provider).toEqual({ id: 'open_notas_br', mode: 'real', simulated: false });
+    expect(real.provider).toEqual({ id: 'open_notas_br', mode: 'real', simulated: false, setup: null });
     expect((real.items as Item[]).find((item) => item.model === 'cte')!.capabilities).toMatchObject({ events: ['cancelamento'], pdf: true });
 
     const simulator = data(await (await buildFixture({ provider: 'simulador' })).get('dono-1'));
-    expect(simulator.provider).toEqual({ id: 'open_notas_br', mode: 'simulador', simulated: true });
+    expect(simulator.provider).toEqual({ id: 'open_notas_br', mode: 'simulador', simulated: true, setup: null });
     expect(simulator.notice).toMatch(/simula/iu);
 
     const off = data(await (await buildFixture({ provider: 'desligado' })).get('dono-1'));
-    expect(off.provider).toEqual({ id: 'open_notas_br', mode: 'desligado', simulated: false });
+    expect(off.provider).toEqual({ id: 'open_notas_br', mode: 'desligado', simulated: false, setup: null });
     for (const item of (off.items as Item[]).filter((entry) => entry.engine === 'open_notas_br')) {
       expect(item).toMatchObject({ availability: 'emissor_desligado', emittable: false, capabilities: null });
     }
+  });
+
+  it('F7-ON-AUTO: a situação do emissor da empresa vai pronta para a tela, pela empresa da sessão; leitura com erro vira "não deu para conferir"', async () => {
+    const setup = { status: 'preparando' as const, production: { status: 'aguardando_liberacao' as const, released: [], missing: [] } };
+    const seen: unknown[] = [];
+    const ok = await buildFixture({ issuerSetup: async (scope) => { seen.push(Object.keys(scope).sort()); return setup; } });
+    expect((data(await ok.get('dono-1')).provider as { setup: unknown }).setup).toEqual(setup);
+    expect(seen).toEqual([['companyId', 'tenantId']]);
+    const broken = await buildFixture({ issuerSetup: async () => { throw new Error('banco fora do ar SINTETICO'); } });
+    const response = await broken.get('dono-1');
+    expect(response.statusCode, response.body).toBe(200);
+    expect((data(response).provider as { setup: unknown }).setup).toBeNull();
   });
 
   it('sem leitor de ramo ligado, a empresa fica "sem ramo definido" (todos os modelos de nota comum) e nada quebra', async () => {

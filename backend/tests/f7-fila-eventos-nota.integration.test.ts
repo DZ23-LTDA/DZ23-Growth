@@ -141,7 +141,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(ended, 'o processo cortado não podia terminar').toBe(false);
     await rows("UPDATE public.outside_sends SET lease_until = now() - interval '1 second' WHERE state = 'enviando' AND company_id = $1", scope.companyId);
   };
-  const overdue = (sql: string) => rows(`UPDATE public.outside_sends SET ${sql} WHERE company_id = $1`, scope.companyId);
+  const overdue = (sql: string) => rows(`UPDATE public.outside_sends SET ${sql} WHERE company_id = $1 AND state NOT IN ('enviado', 'nao_saiu')`, scope.companyId);
   const HASH = '0'.repeat(64);
   /** Um pedido de conexão em andamento, com o limite do dia já reservado. */
   const operationIn = async (): Promise<string> => {
@@ -472,15 +472,16 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       expect(await sendsNow()).toEqual([expect.objectContaining({ state: 'aguardando', attempts: 2, result_code: 'FISCAL_PROVIDER_UNREACHABLE' })]);
     }, 60_000);
 
-    it('o primeiro ficou sem resposta, e o emissor que reconhece o pedido devolve a recusa dele: a recusa vale', async () => {
+    it('o primeiro ficou sem resposta, e o emissor que reconhece o pedido devolve a recusa dele: a recusa vale (no cancelamento, só quando a consulta a mostra)', async () => {
       const world = await WORLDS[kind]();
       world.fault({ error: new ProviderError('FISCAL_PROVIDER_TIMEOUT'), times: 1 });
       await world.process().ask();
       world.refuse(kind === 'nota_inutilizar' ? '241' : undefined);
       await overdue("next_attempt_at = now() - interval '1 second'");
       await routine(world);
-      expect(await world.situation()).toBe(refused);
-      expect(await sendsNow()).toEqual([expect.objectContaining({ state: 'nao_saiu', attempts: 2 })]);
+      // A recusa da repetição de um cancelamento não prova que o primeiro não valeu: a nota fica em conferência.
+      expect(await world.situation()).toBe(kind === 'nota_cancelar' ? waiting : refused);
+      expect(await sendsNow()).toEqual([expect.objectContaining({ state: kind === 'nota_cancelar' ? 'aguardando' : 'nao_saiu', attempts: 2 })]);
     }, 60_000);
   });
 
@@ -596,6 +597,182 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(await found('notas.emitir_devolucao', 'fiscal_documents', counter.note)).toContain(`fiscal_document_origins:${counter.link}`);
     // As outras não dizem mudar mais nada: só o que o pedido cita.
     for (const key of ['notas.emitir_avulsa', 'notas.emitir_de_novo', 'notas.emitir_complementar', 'notas.emitir_devolucao_compra']) expect(await found(key, 'fiscal_documents', counter.note), key).toEqual([`fiscal_documents:${counter.note}`]);
+  }, 60_000);
+
+  /* ------------------------------------------------------------------------------------ a fila relê a situação antes de mandar */
+
+  const timeout = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+  const due = () => overdue("next_attempt_at = now() - interval '1 second'");
+  const sendingOf = async (recordId: string) => (await database.withTenantScope(scope, (tx) => queue.sending(tx, scope, [recordId]))).get(recordId);
+  const LETTER = 'Corrigir o endereço de entrega: Rua SINTETICA, 100, bairro Centro';
+  /** Uma nota só, com cancelamento e carta no mesmo emissor. `authority`: quantos cancelamentos valeram, e se a consulta já os mostra. */
+  const oneNote = async () => {
+    const provider = cceFakeProvider();
+    const document = await issued(provider);
+    const authority = { cancelled: 0, visible: true };
+    provider.cancelScript = (_reference, type) => { authority.cancelled += 1; return cancelRegistered(type); };
+    provider.consultScript = (_reference, type) => (authority.cancelled > 0 && authority.visible ? cancelledConsult(type, 1) : authorizedOutcome(type, Number(document.number)));
+    const letters = () => provider.authorityLetters.get(document.reference)?.length ?? 0;
+    provider.xmlScript = (_reference, event) => (event && letters() >= event.sequence ? letterXml(document.accessKey!, event.sequence) : new ProviderError('FISCAL_PROVIDER_REJECTED'));
+    const [onCancel, onLetter] = [faults(), faults()];
+    const cancels = new FiscalCancellationService({ backend: postgresFiscalIssuanceBackend(database), providers: providersOf(provider, 'cancel', undefined, onCancel.now, onCancel.id), clock, queue });
+    const corrections = new FiscalCorrectionLetterService({ backend: postgresCorrectionLetterBackend(database), providers: providersOf(provider, 'correctionLetter', undefined, onLetter.now, onLetter.id), clock, queue });
+    const cancel = async (key = KEY(), justification = JUST) => cancels.cancel(person, document.id, { justification, previewHash: (await cancels.preview(person, document.id)).previewHash, idempotencyKey: key });
+    const correct = async () => corrections.correct(person, document.id, { text: LETTER, previewHash: (await corrections.preview(person, document.id, { text: LETTER })).previewHash, idempotencyKey: KEY() });
+    const world = { record: { table: 'fiscal_documents', id: document.id }, process: () => ({ ask: async () => undefined, send: (ctx: EventSendContext, turn: Parameters<Process['send']>[1]) => (turn.kind === 'nota_cancelar' ? cancels.sendQueued(ctx, turn) : corrections.sendQueued(ctx, turn)) }) } as unknown as World;
+    const recheck = () => new FiscalIssuanceService({ backend: postgresFiscalIssuanceBackend(database), origins: fakeOrigins(), composer: fakeComposer(), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock: later }).recheckDue(scope, { audit: async () => undefined });
+    return { provider, document, authority, onCancel, onLetter, cancel, correct, world, recheck, letters,
+      status: async () => (await rows('SELECT canonical_status AS s FROM public.fiscal_documents WHERE id::text = $1', document.id))[0].s as string,
+      letterStates: async () => (await rows('SELECT state FROM public.fiscal_correction_letters WHERE document_id::text = $1', document.id)).map((row) => row.state as string) };
+  };
+
+  it.each(['open_notas_br', 'focus_nfe'] as const)('%s: o cancelamento valeu sem resposta, e a repetição é recusada por prazo: em conferência até a consulta mostrar, nunca "autorizada"', async (id) => {
+    const note = await oneNote();
+    note.onCancel.provider(id);
+    note.authority.visible = false;
+    note.onCancel.fault({ error: timeout(), done: true, times: 1 });
+    await note.cancel();
+    note.provider.cancelScript = () => cancelRejected('501');
+    await due();
+    await routine(note.world);
+    expect([await note.status(), (await sendsNow()).map((send) => send.state)]).toEqual(['cancelamento_pendente', ['aguardando']]);
+    note.authority.visible = true;
+    await due();
+    await routine(note.world);
+    expect([await note.status(), (await sendsNow()).map((send) => send.state)]).toEqual(['cancelada', ['enviado']]);
+    expect(note.authority.cancelled).toBe(1);
+  }, 60_000);
+
+  it('a repetição é recusada por prazo, e a consulta logo depois já mostra o primeiro: cancelada na mesma rodada', async () => {
+    const note = await oneNote();
+    note.authority.visible = false;
+    note.onCancel.fault({ error: timeout(), done: true, times: 1 });
+    await note.cancel();
+    note.provider.cancelScript = () => { note.authority.visible = true; return cancelRejected('501'); };
+    await due();
+    await routine(note.world);
+    expect([await note.status(), (await sendsNow()).map((send) => send.state)]).toEqual(['cancelada', ['enviado']]);
+  }, 60_000);
+
+  it('a repetição é recusada por prazo e o primeiro não chegou: segue em conferência, e a recusa que o emissor guardou deste pedido devolve a nota', async () => {
+    const note = await oneNote();
+    note.onCancel.fault({ error: timeout(), times: 1 });
+    await note.cancel();
+    note.provider.cancelScript = () => cancelRejected('501');
+    await due();
+    await routine(note.world);
+    expect([await note.status(), (await sendsNow()).map((send) => send.state)]).toEqual(['cancelamento_pendente', ['aguardando']]);
+    const [{ eventKey }] = note.provider.cancelled as unknown as [{ eventKey?: string }];
+    expect(eventKey).toMatch(/^canc-/u);
+    Object.assign(note.provider, { cancellationEvent: async (_ctx: unknown, req: { eventKey?: string }) => (req.eventKey === eventKey ? cancelRejected('501') : null) });
+    await note.recheck();
+    expect(await note.status()).toBe('autorizada');
+  }, 60_000);
+
+  it('passados 3 dias sem confirmação, a consulta prova o cancelamento: o aviso de "não confirmou" some', async () => {
+    const note = await oneNote();
+    note.authority.visible = false;
+    note.onCancel.fault({ error: timeout(), done: true, times: 1 });
+    await note.cancel();
+    note.onCancel.fault({ error: timeout(), times: 9 });
+    await overdue("next_attempt_at = now() - interval '1 second', created_at = now() - interval '73 hours'");
+    await routine(note.world);
+    expect(await sendingOf(note.document.id)).toMatchObject({ action: 'cancelar', state: 'incerto' });
+    note.authority.visible = true;
+    await note.recheck();
+    expect(await note.status()).toBe('cancelada');
+    expect(await sendingOf(note.document.id)).toMatchObject({ action: 'cancelar', state: 'enviado', code: null });
+  }, 60_000);
+
+  it('pedir de novo um cancelamento em conferência: a resposta diz que já havia um pedido, e nada é mandado', async () => {
+    const note = await oneNote();
+    note.onCancel.fault({ error: timeout(), times: 1 });
+    const key = KEY();
+    expect(await note.cancel(key)).toMatchObject({ status: 'cancelamento_pendente' });
+    expect(await note.cancel(key)).toMatchObject({ status: 'cancelamento_pendente', cancellationAlreadyRequested: true });
+    await overdue("state = 'incerto', request = NULL, next_attempt_at = NULL, finished_at = now(), lease_token = NULL, lease_until = NULL");
+    expect(await note.cancel()).toMatchObject({ status: 'cancelamento_pendente', cancellationAlreadyRequested: true });
+    expect(await codeOf(note.cancel(KEY(), 'Outro motivo SINTETICO para o mesmo pedido'))).toBe('FISCAL_CANCEL_IDEMPOTENCY_CONFLICT');
+    expect(note.provider.cancelled).toHaveLength(0);
+    expect(await sendsNow()).toHaveLength(1);
+    // O primeiro pedido não leva o aviso; e, já cancelada, a repetição só devolve a nota.
+    const done = await oneNote();
+    const another = KEY();
+    expect(await done.cancel(another)).not.toHaveProperty('cancellationAlreadyRequested');
+    expect(await done.cancel(another)).toMatchObject({ status: 'cancelada' });
+    expect(await done.cancel(another)).not.toHaveProperty('cancellationAlreadyRequested');
+  }, 60_000);
+
+  it('carta na fila, e a nota é cancelada antes: a carta não sai, e o motivo diz por quê', async () => {
+    const note = await oneNote();
+    await byAssistant(note.world, () => note.correct());
+    await note.cancel();
+    expect(await note.status()).toBe('cancelada');
+    await routine(note.world);
+    expect([note.provider.cceCalls.length, note.letters(), await note.letterStates()]).toEqual([0, 0, ['nao_enviada']]);
+    expect((await sendsNow()).find((send) => send.kind === 'nota_corrigir')).toMatchObject({ state: 'nao_saiu', result_code: 'FISCAL_CCE_NOT_ALLOWED', guardado: null });
+    expect(await limit(), 'nada saiu: o limite volta').toBe('devolvida');
+  }, 60_000);
+
+  it.each([true, false])('carta sem resposta, e a nota é cancelada depois: não é mandada de novo, e vale o que a consulta mostrar (registrada: %s)', async (arrived) => {
+    const note = await oneNote();
+    note.onLetter.fault({ error: timeout(), times: 1, ...(arrived ? { done: true as const } : {}) });
+    await note.correct();
+    await note.cancel();
+    const before = note.provider.cceCalls.length;
+    await due();
+    await routine(note.world);
+    expect(note.provider.cceCalls).toHaveLength(before);
+    expect(await note.letterStates()).toEqual([arrived ? 'registrada' : 'pendente']);
+    expect((await sendsNow()).find((send) => send.kind === 'nota_corrigir')).toMatchObject({ state: arrived ? 'enviado' : 'aguardando' });
+    if (arrived) return;
+    await overdue("next_attempt_at = now() - interval '1 second', created_at = now() - interval '73 hours'");
+    await routine(note.world);
+    expect((await sendsNow()).find((send) => send.kind === 'nota_corrigir')).toMatchObject({ state: 'incerto', result_code: 'FISCAL_CCE_NOT_ALLOWED' });
+    expect(note.provider.cceCalls).toHaveLength(before);
+  }, 60_000);
+
+  it.each(['na fila', 'sem resposta'] as const)('inutilização %s, e o número vira nota: não é mandada, e termina com o motivo', async (how) => {
+    const provider = voidFakeProvider();
+    const from = 50_000 + (number += 5);
+    const state = faults();
+    const request = { establishmentId, type: 'nfe' as const, series: '1', from, to: from };
+    const service = new FiscalNumberVoidService({ backend: postgresNumberVoidBackend(database), providers: providersOf(provider, 'voidNumbers', undefined, state.now, state.id), clock, queue });
+    const ask = async () => service.voidRange(person, { ...request, justification: JUST, previewHash: (await service.preview(person, request)).previewHash!, idempotencyKey: KEY() });
+    const world = { record: null, process: () => ({ ask, send: (ctx: EventSendContext, turn: Parameters<Process['send']>[1]) => service.sendQueued(ctx, turn) }) } as unknown as World;
+    if (how === 'sem resposta') {
+      state.fault({ error: timeout(), times: 1 });
+      await ask();
+    } else await byAssistant(world, ask);
+    const keep = number;
+    number = from - 1;
+    expect(Number((await issued(new FakeFiscalProvider())).number)).toBe(from);
+    number = keep;
+    const before = provider.voidCalls.length;
+    await due();
+    await routine(world);
+    expect(provider.voidCalls).toHaveLength(before);
+    expect((await rows('SELECT state FROM public.fiscal_number_voids WHERE company_id = $1 AND number_from = $2', scope.companyId, from)).map((row) => row.state)).toEqual(['nao_enviada']);
+    expect(await sendsNow()).toEqual([expect.objectContaining({ state: 'nao_saiu', result_code: 'FISCAL_VOID_RANGE_HAS_DOCUMENT', guardado: null })]);
+  }, 60_000);
+
+  it('inutilização sem resposta, e a consulta do emissor diz que ela valeu: vale, mesmo com nota no número', async () => {
+    const provider = voidFakeProvider();
+    const from = 60_000 + (number += 5);
+    const state = faults();
+    const request = { establishmentId, type: 'nfe' as const, series: '1', from, to: from };
+    const service = new FiscalNumberVoidService({ backend: postgresNumberVoidBackend(database), providers: providersOf(provider, 'voidNumbers', undefined, state.now, state.id), clock, queue });
+    state.fault({ error: timeout(), done: true, times: 1 });
+    await service.voidRange(person, { ...request, justification: JUST, previewHash: (await service.preview(person, request)).previewHash!, idempotencyKey: KEY() });
+    Object.assign(provider, { consultVoidNumbers: async () => [...provider.authorityVoids.values()][0] ?? null });
+    const keep = number;
+    number = from - 1;
+    await issued(new FakeFiscalProvider());
+    number = keep;
+    await due();
+    await routine({ record: null, process: () => ({ ask: async () => undefined, send: (ctx: EventSendContext, turn: Parameters<Process['send']>[1]) => service.sendQueued(ctx, turn) }) } as unknown as World);
+    expect(provider.voidCalls).toHaveLength(1);
+    expect((await rows('SELECT state FROM public.fiscal_number_voids WHERE company_id = $1 AND number_from = $2', scope.companyId, from)).map((row) => row.state)).toEqual(['homologada']);
   }, 60_000);
 
   it('a trilha da rotina diz quem pediu', async () => {

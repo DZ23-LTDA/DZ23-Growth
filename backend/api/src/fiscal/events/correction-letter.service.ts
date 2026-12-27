@@ -434,7 +434,8 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     if (!found) return;
     const { letter, row, model } = found;
     const resolved = await this.deps.providers.forDocument(scope, row);
-    const sent = asksFirst(turn) ? await this.recheckThenSend(resolved, row, model, letter, turn) : await this.send(resolved, row, model, letter, turn);
+    const sent: SendResult = asksFirst(turn) ? await this.recheckThenSend(resolved, row, model, letter, turn)
+      : row.status === 'autorizada' ? await this.send(resolved, row, model, letter, turn) : { error: notAuthorized(row), notReached: true };
     // `LostRace`: outra chamada concluiu, ou a vez venceu. A próxima volta confere e encerra o envio.
     const outcome = await this.deps.backend.transaction(scope, (tx) => this.apply(tx, ctx, row, letter, sent, turn)).catch((error: unknown) => {
       if (error instanceof LostRace) return null;
@@ -499,6 +500,8 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     } catch (error) {
       // "Não tenho o XML" (recusa ou capacidade): a autoridade não tem a carta → reenvia o mesmo pedido. Rede: fica pendente.
       if (isProviderError(error) && (error.code === 'FISCAL_PROVIDER_REJECTED' || error.code === 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE')) {
+        // A nota deixou de estar autorizada: a carta não vai de novo. Se a primeira valeu, a prova ainda aparece na consulta.
+        if (row.status !== 'autorizada') return { error: notAuthorized(row), notReached: false };
         const sent = await this.send(resolved, row, model, letter, turn);
         return sent.event ? { ...sent, event: refusedAgain(sent.event, resolved.providerId, false) } : sent;
       }
@@ -679,7 +682,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
     } else if (sent.error && sent.notReached && !asksFirst(turn)) {
       concluded = await this.letters.conclude(tx, scope, letter.id, { state: 'nao_enviada', concludedAt: at });
       if (!concluded) throw new LostRace();
-      error = new FiscalCorrectionLetterError('FISCAL_CCE_NOT_SENT', undefined, { providerCode: sent.error.code });
+      error = sent.error instanceof FiscalCorrectionLetterError ? sent.error : new FiscalCorrectionLetterError('FISCAL_CCE_NOT_SENT', undefined, { providerCode: sent.error.code });
     } else {
       // 2xx sem a prova, processando, situação incerta ou erro que pode ter chegado: a carta continua pendente.
       concluded = letter;
@@ -795,6 +798,7 @@ export function cceProofFromXml(type: FiscalDocumentRow['type'], sequence: numbe
   return { protocol: inspection.protocol as string, registeredAt: at };
 }
 
+const notAuthorized = (row: FiscalDocumentRow): FiscalCorrectionLetterError => new FiscalCorrectionLetterError('FISCAL_CCE_NOT_ALLOWED', undefined, { status: row.status });
 const settledBy = (letter: CorrectionLetterRow | null, code?: string): OutsideOutcome => (letter?.state === 'registrada' ? { state: 'enviado' }
   : { state: 'nao_saiu', code: letter?.state === 'rejeitada' ? 'FISCAL_CCE_REJECTED' : code ?? 'FISCAL_CCE_NOT_SENT' });
 

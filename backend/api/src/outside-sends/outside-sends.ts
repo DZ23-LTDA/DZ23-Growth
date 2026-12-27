@@ -40,6 +40,8 @@ export interface OutsideSendsRepository<Tx = DatabaseTransaction> {
   finish(tx: Tx, scope: OutsideSendScope, turn: OutsideTurn, outcome: OutsideOutcome): Promise<boolean>;
   /** O último pedido de cada registro, sem as consultas. */
   latest(tx: Tx, scope: OutsideSendScope, recordIds: readonly string[]): Promise<Map<string, OutsideSend>>;
+  /** Das consultas cuja chave começa com `prefix`, a última de cada registro e chave. */
+  lastLooks(tx: Tx, scope: OutsideSendScope, recordIds: readonly string[], prefix: string): Promise<OutsideSend[]>;
   /** Algum pedido deste registro, fora `exceptId`, terminou sem ninguém saber se saiu? */
   doubted(tx: Tx, scope: OutsideSendScope, recordId: string, exceptId: string): Promise<boolean>;
   /** Só apaga o que teve desfecho: o último pedido do registro que não saiu, ou ficou incerto, permanece. */
@@ -48,6 +50,14 @@ export interface OutsideSendsRepository<Tx = DatabaseTransaction> {
 
 const iso = (value: unknown) => new Date(value as string | Date).toISOString();
 const OPEN: ReadonlySet<OutsideSendState> = new Set(['aguardando', 'enviando']);
+/**
+ * A reserva da rotina que manda a fila de uma empresa. Se o programa cair no meio, os outros envios da empresa esperam até isto, e não os 10 minutos das outras
+ * rotinas. Não é ela que evita repetir: é a vez de cada envio, que dura 2 minutos no banco, e quem volta pergunta antes de mandar.
+ */
+export const SENDS_LEASE_MS = 60_000;
+
+const toSend = (row: Record<string, unknown>): OutsideSend => ({ id: String(row.id), kind: row.kind as OutsideSendKind, recordId: String(row.record_id), sendKey: String(row.send_key),
+  state: row.state as OutsideSendState, code: (row.result_code as string | null) ?? null, requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at) });
 const codeOf = (code: string | undefined): string | null => (code === undefined ? null : /^[A-Z][A-Z0-9_]{0,99}$/u.test(code) ? code : 'OUTSIDE_SEND_FAILED');
 
 export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<DatabaseTransaction> {
@@ -86,8 +96,17 @@ export class DrizzleOutsideSendsRepository implements OutsideSendsRepository<Dat
       SELECT DISTINCT ON (record_id) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at FROM public.outside_sends
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND record_id = ANY (${`{${recordIds.join(',')}}`}::uuid[]) AND kind <> 'cobranca_consultar'
        ORDER BY record_id, created_at DESC, id`) as { rows: Array<Record<string, unknown>> };
-    return new Map(rows.map((row) => [String(row.record_id), { id: String(row.id), kind: row.kind as OutsideSendKind, recordId: String(row.record_id), sendKey: String(row.send_key),
-      state: row.state as OutsideSendState, code: (row.result_code as string | null) ?? null, requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at) }]));
+    return new Map(rows.map((row) => [String(row.record_id), toSend(row)]));
+  }
+
+  async lastLooks(tx: DatabaseTransaction, scope: OutsideSendScope, recordIds: readonly string[], prefix: string): Promise<OutsideSend[]> {
+    if (recordIds.length === 0) return [];
+    const { rows } = await tx.execute(sql`
+      SELECT DISTINCT ON (record_id, send_key) id, kind, record_id, send_key, state, result_code, requested_by, created_at, updated_at FROM public.outside_sends
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND record_id = ANY (${`{${recordIds.join(',')}}`}::uuid[]) AND kind = 'cobranca_consultar'
+         AND pg_catalog.starts_with(send_key, ${prefix})
+       ORDER BY record_id, send_key, created_at DESC, id`) as { rows: Array<Record<string, unknown>> };
+    return rows.map(toSend);
   }
 
   async doubted(tx: DatabaseTransaction, scope: OutsideSendScope, recordId: string, exceptId: string): Promise<boolean> {
@@ -157,6 +176,14 @@ export class InMemoryOutsideSendsRepository implements OutsideSendsRepository<un
       found.set(recordId, { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt });
     }
     return found;
+  }
+
+  async lastLooks(_tx: unknown, scope: OutsideSendScope, recordIds: readonly string[], prefix: string): Promise<OutsideSend[]> {
+    const found = new Map<string, OutsideSend>();
+    for (const { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt } of this.in(scope)) {
+      if (kind === 'cobranca_consultar' && recordIds.includes(recordId) && sendKey.startsWith(prefix)) found.set(`${recordId}|${sendKey}`, { id, kind, recordId, sendKey, state, code, requestedBy, createdAt, updatedAt });
+    }
+    return [...found.values()];
   }
 
   async doubted(_tx: unknown, scope: OutsideSendScope, recordId: string, exceptId: string): Promise<boolean> {

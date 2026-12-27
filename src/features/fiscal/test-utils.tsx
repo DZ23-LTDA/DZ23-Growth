@@ -130,7 +130,7 @@ export function makeModels(branch: BusinessBranch | null = "comercio", subtype: 
       availability: hasEngine(model) ? "disponivel" : "ainda_nao_disponivel",
       placement: listed(primary, model) ? "principal" : listed(more, model) ? "mais" : hasEngine(model) ? "outros" : null,
       // Capacidades como o servidor devolve pelo emissor do modelo (carta de correção só onde o leiaute tem: NF-e, CT-e, CT-e OS).
-      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", simulated: false } : null,
+      issuer: hasEngine(model) ? { id: "open_notas_br", label: "Emissor do DZ23", simulated: false } : null,
       actions: hasEngine(model)
         ? {
           cancel: true, correctionLetter: ["nfe", "cte", "cteos"].includes(model), voidNumbers: ["nfe", "nfce", "cte"].includes(model), pdf: true, eventXml: true,
@@ -140,7 +140,8 @@ export function makeModels(branch: BusinessBranch | null = "comercio", subtype: 
         }
         : null,
     })),
-    provider: { id: "open_notas_br", mode: "real", simulated: false },
+    provider: { id: "open_notas_br", mode: "real", simulated: false,
+      setup: { status: "pronto", production: { status: "aguardando_liberacao", released: [], missing: [] } } },
     notice: null,
     ...overrides,
   };

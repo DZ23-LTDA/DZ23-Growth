@@ -63,6 +63,8 @@ export const envSchema = z.object({
   DATABASE_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(1),
   DATABASE_RETRY_BACKOFF: z.coerce.number().int().min(0).default(250),
   JWT_SECRET: z.string().min(32),
+  // F7-ON-AUTO: o segredo anterior, só durante a troca. Só o worker fiscal usa, para cifrar de novo a chave das contas do emissor.
+  JWT_SECRET_PREVIOUS: z.preprocess((value) => (value === '' ? undefined : value), z.string().min(32).optional()),
   JWT_ISSUER: z.string().min(1),
   JWT_AUDIENCE: z.string().min(1),
   JWT_ALLOWED_ALGORITHMS: z.string().min(1).transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
@@ -266,6 +268,8 @@ export const envSchema = z.object({
   OPEN_NOTAS_BR_BASE_URL: z.string().url().optional(),
   OPEN_NOTAS_BR_CONTRACT: z.enum(['1', '2']).default('2'),
   OPEN_NOTAS_BR_WEBHOOK_SECRET: optionalNonEmptyString,
+  // F7-ON-AUTO (DEC-79): credencial do DZ23 no emissor (escopos tenants e leitura), só para criar a conta de cada empresa. Só o worker fiscal usa.
+  OPEN_NOTAS_BR_CONSUMER_KEY: optionalNonEmptyString,
   OPEN_NOTAS_BR_WEBHOOK_SECRET_PREVIOUS: optionalNonEmptyString,
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
   STRIPE_PRODUCT_STARTER: optionalNonEmptyString,

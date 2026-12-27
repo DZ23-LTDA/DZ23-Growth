@@ -230,6 +230,7 @@ import { registerFiscalProfileRoutes, type FiscalProfilePluginDependencies } fro
 import { registerFiscalCertificateRoutes, type FiscalCertificatePluginDependencies } from './plugins/fiscal-certificates.js';
 import { registerFiscalDocumentRoutes, type FiscalDocumentPluginDependencies } from './plugins/fiscal-documents.js';
 import { registerFiscalWebhookRoutes, type FiscalWebhookPluginDependencies } from './plugins/fiscal-webhooks.js';
+import { postgresIssuerSetupReader } from './fiscal/issuer-account/index.js';
 import { registerFiscalModelRoutes, type FiscalModelsPluginDependencies } from './plugins/fiscal-models.js';
 import { registerFiscalFileRoutes, type FiscalFilePluginDependencies } from './plugins/fiscal-files.js';
 import { registerFiscalPreviewRoutes, defaultFiscalPreviewService, type FiscalPreviewPluginDependencies } from './plugins/fiscal-preview.js';
@@ -965,7 +966,8 @@ export async function buildApp(
     ...fiscalReceived,
   });
   // F4-M7: catálogo de modelos por ramo e subtipo (usa app.access e o registro de provedores da D5).
-  await registerFiscalModelRoutes(app, { providers: app.fiscalProviders.registry, branch: postgresFiscalBranchReader(app.database), ...fiscalModels });
+  await registerFiscalModelRoutes(app, { providers: app.fiscalProviders.registry, branch: postgresFiscalBranchReader(app.database),
+    issuerSetup: postgresIssuerSetupReader(app.database, app.config.env), ...fiscalModels });
   // F4-H2: emissão automática ao receber (configuração por estabelecimento, autorização do dono e pendências); quem emite é a
   // rotina `emissao-automatica` do worker fiscal.
   await registerFiscalAutoIssueRoutes(app, fiscalAutoIssue);

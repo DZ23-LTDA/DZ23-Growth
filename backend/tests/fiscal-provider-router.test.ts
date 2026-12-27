@@ -143,7 +143,7 @@ describe('F4-D5 roteador de provedores (DEC-69)', () => {
     expect(error.statusCode).toBe(409);
     expect(error.message).toContain(type);
     expect(error.message).toContain('Focus NFe (ponte)');
-    expect(error.message).toContain('só sai pelo emissor fiscal (open_notas_br)');
+    expect(error.message).toContain('só sai pelo emissor do DZ23');
     expect(credentialCalls).toEqual([]);
   });
 
@@ -157,7 +157,7 @@ describe('F4-D5 roteador de provedores (DEC-69)', () => {
     const { router, focus, credentialCalls } = setup({ connected: ['focus_nfe'] });
     const error = await errorOf(router.forIssue(SCOPE, issue('nfe')));
     expect(error.code).toBe('FISCAL_PROVIDER_NOT_CONNECTED');
-    expect(error.message).toContain('Conecte o emissor em Configurações fiscais');
+    expect(error.message).toContain('não está pronto agora');
     expect(error.mayHaveReachedProvider).toBe(false);
     expect(credentialCalls).toEqual(['open_notas_br']);
     expect((focus as FiscalProviderClientV2 & { calls: Calls }).calls).toEqual({ issue: 0, consult: 0, health: 0 });

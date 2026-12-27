@@ -19,10 +19,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
-import { financeErrorInfo, type ChargeListItem } from "./api";
+import { financeErrorInfo, type ChargeLeftover, type ChargeListItem } from "./api";
 import { ChargeShare } from "./ChargeShare";
 import { DunningTimeline } from "./DunningTimeline";
-import { brl, changeOnTheWay, creationInDoubt, dayBr, dayTimeBr, KIND_LABEL, needsAttention, paidInReview, SENDING_LABEL, sendingNote, sendingToShow, STATUS_LABEL, statusNote } from "./format";
+import { brl, changeOnTheWay, creationInDoubt, dayBr, dayTimeBr, KIND_LABEL, leftoverNote, needsAttention, paidInReview, SENDING_LABEL, sendingNote, sendingToShow, STATUS_LABEL, statusNote } from "./format";
 import { useCancelCharge, useInstallmentDunning, useReissueCharge, useRefreshCharge } from "./hooks";
 import { ResponsibleLine, SendingBadge } from "./SendingInfo";
 import { StatusBadge } from "./StatusBadge";
@@ -54,6 +54,7 @@ export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailPro
   const { can } = useAccess();
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reissueOpen, setReissueOpen] = useState(false);
+  const [leftover, setLeftover] = useState<ChargeLeftover | null>(null);
   const refresh = useRefreshCharge();
 
   if (!charge) return <SidePanel open={false} onOpenChange={() => undefined} title="Cobrança">{null}</SidePanel>;
@@ -66,7 +67,7 @@ export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailPro
   const onTheWay = changeOnTheWay(charge);
   const doubt = creationInDoubt(charge);
   const canCreate = can("charges", "create");
-  const createAgain = charge.needsAction && !watching && !doubt && canCreate ? onCreateAgain : undefined;
+  const createAgain = charge.needsAction && !charge.leftovers?.length && !watching && !doubt && canCreate ? onCreateAgain : undefined;
 
   const updateStatus = async () => {
     try {
@@ -127,6 +128,17 @@ export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailPro
             {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
             {pending ? <p className="text-sm">{sendingNote(charge)}</p> : null}
             {pending && needsAttention(charge) ? <ResponsibleLine id={pending.responsibleId} /> : null}
+            {charge.leftovers?.map((item) => (
+              <div key={item.providerChargeId} role="status" aria-label="Segunda cobrança no banco" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+                <p>{leftoverNote(item)}</p>
+                {item.state === "viva" && can("charges", "delete") ? (
+                  <Button type="button" size="sm" variant="outline" onClick={() => setLeftover(item)}>
+                    <XCircle aria-hidden="true" />
+                    Cancelar a que sobrou
+                  </Button>
+                ) : null}
+              </div>
+            ))}
             {charge.status === "cancelada" && charge.cancelledAt ? <p className="text-sm">Cancelada em {dayBr(charge.cancelledAt, companyZone)}</p> : null}
             {charge.status === "paga" ? <p className="text-sm">Pagamento recebido em {dayBr(charge.paidAt, companyZone)}</p> : null}
             <dl className="space-y-2">
@@ -167,6 +179,7 @@ export function ChargeDetail({ charge, onClose, onCreateAgain }: ChargeDetailPro
       </SidePanel>
 
       <CancelDialog open={cancelOpen} onOpenChange={setCancelOpen} chargeId={charge.id} onDone={onClose} />
+      <CancelDialog open={leftover !== null} onOpenChange={(open) => { if (!open) setLeftover(null); }} chargeId={leftover?.chargeId ?? charge.id} leftoverId={leftover?.providerChargeId} onDone={onClose} />
       <ReissueDialog open={reissueOpen} onOpenChange={setReissueOpen} chargeId={charge.id} currentDue={charge.dueDate} onDone={onClose} />
     </>
   );
@@ -208,7 +221,8 @@ function Timeline({ charge }: { charge: ChargeListItem }) {
 
 /* ---------------------------------- cancelar ---------------------------------- */
 
-function CancelDialog({ open, onOpenChange, chargeId, onDone }: { open: boolean; onOpenChange: (open: boolean) => void; chargeId: string; onDone: () => void }) {
+/** `leftoverId`: cancela a segunda cobrança da mesma parcela, e não esta. */
+function CancelDialog({ open, onOpenChange, chargeId, leftoverId, onDone }: { open: boolean; onOpenChange: (open: boolean) => void; chargeId: string; leftoverId?: string | undefined; onDone: () => void }) {
   const cancel = useCancelCharge();
   const [reason, setReason] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -220,8 +234,11 @@ function CancelDialog({ open, onOpenChange, chargeId, onDone }: { open: boolean;
     busyRef.current = true;
     setProblem(null);
     try {
-      const result = await cancel.mutateAsync({ id: chargeId, reason: reason.trim() });
-      if (result.sending?.state === "enviando") toast.info("O cancelamento está sendo enviado ao banco. Acompanhe pela lista.");
+      const result = await cancel.mutateAsync({ id: chargeId, reason: reason.trim(), ...(leftoverId ? { leftoverId } : {}) });
+      if (leftoverId) {
+        if (result.leftovers?.some((item) => item.providerChargeId === leftoverId)) toast.info("O cancelamento está sendo enviado ao banco. Acompanhe pela lista.");
+        else toast.success("A segunda cobrança foi cancelada no banco.");
+      } else if (result.sending?.state === "enviando") toast.info("O cancelamento está sendo enviado ao banco. Acompanhe pela lista.");
       else toast.success("Cobrança cancelada.");
       setReason("");
       onOpenChange(false);
@@ -237,8 +254,8 @@ function CancelDialog({ open, onOpenChange, chargeId, onDone }: { open: boolean;
     <AlertDialog open={open} onOpenChange={(next) => { if (!cancel.isPending) onOpenChange(next); }}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Cancelar esta cobrança?</AlertDialogTitle>
-          <AlertDialogDescription>O link e o código de pagamento deixam de valer. A parcela continua em aberto no Financeiro. O motivo fica no histórico.</AlertDialogDescription>
+          <AlertDialogTitle>{leftoverId ? "Cancelar a cobrança que sobrou?" : "Cancelar esta cobrança?"}</AlertDialogTitle>
+          <AlertDialogDescription>{leftoverId ? "Só a segunda cobrança desta parcela deixa de valer no banco. A cobrança principal, se houver, continua como está. O motivo fica no histórico." : "O link e o código de pagamento deixam de valer. A parcela continua em aberto no Financeiro. O motivo fica no histórico."}</AlertDialogDescription>
         </AlertDialogHeader>
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">{problem}</p> : null}
         <Field label="Motivo">
@@ -248,7 +265,7 @@ function CancelDialog({ open, onOpenChange, chargeId, onDone }: { open: boolean;
           <Button type="button" variant="ghost" disabled={cancel.isPending} onClick={() => onOpenChange(false)}>Voltar</Button>
           <Button type="button" variant="destructive" disabled={!ready || cancel.isPending} onClick={() => void confirm()}>
             {cancel.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-            Cancelar cobrança
+            {leftoverId ? "Cancelar a que sobrou" : "Cancelar cobrança"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

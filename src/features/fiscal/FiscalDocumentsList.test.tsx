@@ -266,12 +266,12 @@ describe("FiscalDocumentsList — notas emitidas com estado claro (F4-I1)", () =
     expect(await screen.findByText("Nenhuma nota fiscal emitida ainda")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Emita a primeira nota a partir de uma venda" })).toHaveAttribute("href", "/dashboard/vendas");
     expect(await screen.findByRole("region", { name: "Falta configurar a emissão" })).toBeInTheDocument();
-    for (const text of ["Conecte o emissor de notas fiscais.", "Complete os dados fiscais de Matriz.", "Envie o certificado digital A1 de Matriz.", "Informe o regime tributário de Matriz."]) {
+    for (const text of ["O emissor de notas está desligado neste sistema. Fale com o suporte do DZ23.", "Complete os dados fiscais de Matriz.", "Envie o certificado digital A1 de Matriz.", "Informe o regime tributário de Matriz."]) {
       expect(await screen.findByText(text)).toBeInTheDocument();
     }
     expect(screen.getByRole("link", { name: "Configure a emissão" })).toHaveAttribute("href", "/dashboard/configuracoes/fiscal");
     // Cada pendência leva à seção certa das Configurações fiscais, já no estabelecimento certo.
-    expect(screen.getByRole("link", { name: "Conecte o emissor de notas fiscais." })).toHaveAttribute("href", "/dashboard/configuracoes/fiscal#emissor");
+    expect(screen.getByRole("link", { name: "O emissor de notas está desligado neste sistema. Fale com o suporte do DZ23." })).toHaveAttribute("href", "/dashboard/configuracoes/fiscal#emissor");
     expect(screen.getByRole("link", { name: "Complete os dados fiscais de Matriz." })).toHaveAttribute("href", `/dashboard/configuracoes/fiscal?estabelecimento=${ESTAB_MATRIZ}#estabelecimentos`);
     expect(screen.getByRole("link", { name: "Envie o certificado digital A1 de Matriz." })).toHaveAttribute("href", `/dashboard/configuracoes/fiscal?estabelecimento=${ESTAB_MATRIZ}#certificado`);
     expect(screen.getByRole("link", { name: "Informe o regime tributário de Matriz." })).toHaveAttribute("href", `/dashboard/configuracoes/fiscal?estabelecimento=${ESTAB_MATRIZ}#regime`);
@@ -281,8 +281,21 @@ describe("FiscalDocumentsList — notas emitidas com estado claro (F4-I1)", () =
     server.documents = [];
     server.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "desligado", simulated: false } });
     renderList({}, { denyActions: [["fiscal_setup", "view"]] });
-    expect(await screen.findByText("Conecte o emissor de notas fiscais.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Conecte o emissor de notas fiscais." })).toBeNull();
+    expect(await screen.findByText("O emissor de notas está desligado neste sistema. Fale com o suporte do DZ23.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "O emissor de notas está desligado neste sistema. Fale com o suporte do DZ23." })).toBeNull();
+  });
+
+  it("empresa que emite só pela Focus NFe não lê pendência do emissor do DZ23", async () => {
+    server.documents = [];
+    server.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "desligado", simulated: false } });
+    server.overrides.set(`GET /api/fiscal/profile/${ESTAB_MATRIZ}/regime`, () => ({ success: true,
+      // Como no servidor: o perfil só vem quando a tela diz o dia.
+      data: { profile: (server.calls.at(-1)?.query as { on?: string } | undefined)?.on ? { fiscalProviderOverride: "focus_nfe", fiscalProviderModels: null } : null, versions: [{}] } }));
+    renderList();
+    expect(await screen.findByText("Nenhuma nota fiscal emitida ainda")).toBeInTheDocument();
+    await waitFor(() => expect(server.calls.some((call) => call.path.startsWith("/api/fiscal/profile/"))).toBe(true));
+    await waitFor(() => expect(screen.queryByText(/O emissor de notas está desligado/u)).toBeNull());
+    expect(screen.queryByText("Falta configurar a emissão")).toBeNull();
   });
 
   it("vazio com tudo configurado não inventa pendência", async () => {

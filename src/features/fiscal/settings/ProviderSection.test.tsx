@@ -42,13 +42,64 @@ beforeEach(() => {
 });
 
 describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
-  it("mostra o emissor, o ambiente (homologação sem valor fiscal) e o caminho das credenciais", async () => {
+  it("mostra o emissor, o ambiente (homologação sem valor fiscal) sem mandar conectar nada", async () => {
     renderSection();
     const section = await screen.findByRole("region", { name: "Emissor e ambiente" });
     expect(await within(section).findByText("Ambiente: Homologação — as notas não têm valor fiscal.")).toBeInTheDocument();
-    expect(within(section).getByText("Emissor fiscal conectado (open_notas_br).")).toBeInTheDocument();
+    expect(within(section).getByText("Emissor pronto.")).toBeInTheDocument();
     expect(within(section).getByText("Reserva Focus NFe desligada.")).toBeInTheDocument();
-    expect(within(section).getByRole("link", { name: "Abrir as conexões do emissor" })).toHaveAttribute("href", "/dashboard/configuracoes/integracoes");
+    expect(within(section).queryByRole("link")).toBeNull();
+    expect(section).not.toHaveTextContent(/open_notas|conecte|chave/iu);
+  });
+
+  it("F7-ON-AUTO: a reserva Focus NFe, quando ligada, continua com o caminho da conexão dela", async () => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile({ fiscalProviderOverride: "focus_nfe", fiscalProviderModels: null, emissionEnvironment: "producao" })]);
+    renderSection();
+    expect(await screen.findByRole("link", { name: "Abrir a conexão da Focus NFe" })).toHaveAttribute("href", "/dashboard/configuracoes/integracoes");
+    expect(screen.queryByText(/ainda não foi liberada/u)).toBeNull();
+  });
+
+  it.each([
+    ["preparando", /Preparando o emissor\. .*não precisa fazer nada/u],
+    ["demorando", /demorando mais que o normal .*não precisa fazer nada/u],
+    ["falhou", /Não foi possível preparar o emissor/u],
+  ] as const)("F7-ON-AUTO: emissor %s é dito em português simples", async (status, text) => {
+    fake.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "real", simulated: false, setup: { status, production: { status: "aguardando_liberacao", released: [], missing: [] } } } });
+    renderSection();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["aguardando", { status: "aguardando_liberacao", released: [], missing: [] }, /A emissão valendo ainda não foi liberada/u],
+    ["vencida", { status: "nao_conferida", checkedAt: "2026-12-25T17:30:00.000Z", released: [], missing: [] }, /Não deu para conferir agora se a emissão valendo está liberada\. A última conferência foi em 25\/12\/2026 14:30\./u],
+    ["nunca lida", { status: "nao_conferida", checkedAt: null, released: [], missing: [] }, /Não deu para conferir agora.*Ainda não houve nenhuma conferência/u],
+    ["com item faltando", { status: "falta", released: [], missing: ["certificado digital A1 válido desta empresa"] }, /Falta: certificado digital A1 válido desta empresa\./u],
+    ["liberada só para NF-e", { status: "liberada", released: ["nfe"], missing: [] }, /Emissão valendo liberada para: NF-e\./u],
+  ] as const)("F7-ON-AUTO: produção confirmada e %s — a tela não promete nota valendo por conta própria", async (_name, production, text) => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile({ emissionEnvironment: "producao" })]);
+    fake.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "real", simulated: false, setup: { status: "pronto", production: { ...production, released: [...production.released], missing: [...production.missing] } } } });
+    renderSection();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/as notas têm valor fiscal/u)).toBeNull();
+    if (production.status !== "liberada") expect(screen.getByText(/podendo ser consultadas e canceladas/u)).toBeInTheDocument();
+  });
+
+  it("conexão feita pela empresa que parou: diz o que fazer e leva a Integrações, sem falar de produção", async () => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile({ emissionEnvironment: "producao" })]);
+    fake.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "real", simulated: false,
+      setup: { status: "atencao", attention: "propria", production: { status: "liberada", released: ["nfe"], missing: [] } } } });
+    renderSection();
+    expect(await screen.findByText(/teste a conexão e, se falhar de novo, informe a chave atual/u)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Abrir Integrações" })).toHaveAttribute("href", "/dashboard/configuracoes/integracoes");
+    expect(screen.queryByText(/Emissor pronto|Emissão valendo liberada/u)).toBeNull();
+  });
+
+  it("empresa que emite só pela Focus NFe não vê o estado do emissor do DZ23", async () => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile({ fiscalProviderOverride: "focus_nfe", fiscalProviderModels: null })]);
+    fake.models = makeModels("comercio", null, { provider: { id: "open_notas_br", mode: "real", simulated: false, setup: { status: "falhou", production: { status: "aguardando_liberacao", released: [], missing: [] } } } });
+    renderSection();
+    expect(await screen.findByText("Reserva Focus NFe ligada: todos os modelos.")).toBeInTheDocument();
+    expect(screen.queryByText(/Não foi possível preparar/u)).toBeNull();
   });
 
   it("emissor desligado ou em simulação é dito com todas as letras", async () => {
@@ -93,7 +144,7 @@ describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
     await waitFor(() => expect(activations()).toHaveLength(1));
     expect(activations()[0]!.body).toMatchObject({ emissionEnvironment: "producao", previewHash: PREVIEW_HASH, reason: "Primeira nota real do cliente" });
     expect((activations()[0]!.body as { idempotencyKey: string }).idempotencyKey.length).toBeGreaterThanOrEqual(16);
-    expect(await screen.findByText("Ambiente: Produção — as notas têm valor fiscal.")).toBeInTheDocument();
+    expect(await screen.findByText("Ambiente: Produção, confirmada por esta empresa.")).toBeInTheDocument();
     expect(await screen.findByRole("status")).toHaveTextContent("Ambiente alterado para Produção");
   });
 
@@ -125,7 +176,7 @@ describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
     await user.click(within(dialog).getByRole("button", { name: "Confirmar produção" }));
     await waitFor(() => expect(activations()).toHaveLength(2));
     expect((activations()[1]!.body as { previewHash: string }).previewHash).toBe("b".repeat(64));
-    expect(await screen.findByText("Ambiente: Produção — as notas têm valor fiscal.")).toBeInTheDocument();
+    expect(await screen.findByText("Ambiente: Produção, confirmada por esta empresa.")).toBeInTheDocument();
   });
 
   it("em produção oferece voltar para homologação, sem a concordância de valor fiscal", async () => {
@@ -176,7 +227,7 @@ describe("ProviderSection — emissor e ambiente (F4-I5)", () => {
     expect(screen.queryByRole("button", { name: "Trocar para produção" })).toBeNull();
     fake.forced.clear();
     await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
-    expect(await screen.findByText("Emissor fiscal conectado (open_notas_br).")).toBeInTheDocument();
+    expect(await screen.findByText("Emissor pronto.")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Trocar para produção" })).toBeInTheDocument();
   });
 

@@ -55,7 +55,7 @@ export const ENVIRONMENT_SEAL: Record<FiscalEnvironment, string> = {
 };
 
 export const PROVIDER_LABEL: Record<FiscalProviderId, string> = {
-  open_notas_br: "open_notas_br",
+  open_notas_br: "Emissor do DZ23",
   focus_nfe: "Focus NFe (reserva)",
 };
 

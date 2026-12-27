@@ -13,6 +13,7 @@ import { fiscalAuditEvents } from '../api/src/fiscal-focus/fiscal-focus.schema.j
 import { DrizzleInboxRepository } from '../api/src/inbox/drizzle-inbox.repository.js';
 import { validEnv } from './helpers/env.js';
 import { inScope } from './helpers/f7-acoes-previa.js';
+import { redoOutsideSends, undoOutsideSends } from './helpers/f7-envios-migracoes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { AuditOrigin } from '../api/src/audit-trail/audit-origin.js';
@@ -178,9 +179,11 @@ describeWithDatabase('F7-FIX-SEG-2: origem nas trilhas e consulta que não grava
         await admin.query(`ALTER TABLE ${name} ENABLE TRIGGER USER`);
       }
       const before = await shape();
+      await undoOutsideSends(admin);
       await admin.query(down);
       expect(await shape()).not.toEqual(before);
       await admin.query(up);
+      await redoOutsideSends(admin);
       expect(await shape()).toEqual(before);
     } finally {
       await admin.query('ROLLBACK');

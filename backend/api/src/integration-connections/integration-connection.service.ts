@@ -8,6 +8,7 @@ import {
   normalizeIntegrationProviderError,
 } from "./integration-connection.errors.js";
 import type {
+  IntegrationAuditEvent,
   IntegrationAuditOperation,
   IntegrationAuditRecorder,
   IntegrationConnectionRecord,
@@ -59,10 +60,15 @@ export interface IntegrationRuntimeConnection extends IntegrationScope {
  * F4-FIX-DS-D (item 7): identidade da conexão + da credencial gravada. O hash é do envelope JÁ CIFRADO (sal, IV, texto
  * cifrado, etiqueta e chave usada) e da URL — nunca do segredo em claro. Gravar a credencial de novo (outra conta, outro
  * token ou a mesma chave recifrada) muda a identidade; testar a conexão não muda.
+ *
+ * F7-ON-AUTO: na conexão ligada pelo DZ23 a identidade é a CONTA no emissor. A chave dela pode ser trocada sem prender a nota em
+ * situação incerta, que só se resolve pela conta que a enviou.
  */
-export function integrationConnectionRef(record: Pick<IntegrationConnectionRecord, "id" | "credential" | "baseUrl">): string {
+export function integrationConnectionRef(record: Pick<IntegrationConnectionRecord, "id" | "credential" | "baseUrl" | "managedAccountId">): string {
   const envelope = record.credential;
-  const material = [envelope.keyId, envelope.salt, envelope.iv, envelope.ciphertext, envelope.authTag, record.baseUrl ?? ""].join("|");
+  const material = record.managedAccountId
+    ? `conta-do-emissor|${record.managedAccountId}`
+    : [envelope.keyId, envelope.salt, envelope.iv, envelope.ciphertext, envelope.authTag, record.baseUrl ?? ""].join("|");
   return `${record.id}:${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 32)}`;
 }
 
@@ -73,6 +79,7 @@ function view(record: IntegrationConnectionRecord): IntegrationConnectionView {
     companyId: record.companyId,
     providerId: record.providerId,
     status: record.status,
+    managed: record.managedAccountId !== undefined,
     ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
     lastTestedAt: record.lastTestedAt.toISOString(),
     ...(record.lastErrorCode ? { lastErrorCode: record.lastErrorCode } : {}),
@@ -82,6 +89,16 @@ function view(record: IntegrationConnectionRecord): IntegrationConnectionView {
       ? { webhookPath: `/api/webhooks/integrations/meta/whatsapp/${record.id}` }
       : {}),
   };
+}
+
+/** Conexão ligada pelo DZ23: a pessoa não troca, testa nem remove. */
+function assertNotManaged(record: IntegrationConnectionRecord | null): void {
+  if (record?.managedAccountId === undefined) return;
+  throw new IntegrationConnectionError(
+    "INTEGRATION_CONNECTION_MANAGED",
+    "O emissor de notas já vem ligado pelo DZ23. Não é preciso informar chave, e esta conexão não pode ser trocada nem removida.",
+    409,
+  );
 }
 
 export class IntegrationConnectionService {
@@ -112,6 +129,7 @@ export class IntegrationConnectionService {
     this.phase("save", "find_started", providerId);
     const existing = await this.options.repository.find(context, providerId);
     this.phase("save", "find_completed", providerId);
+    assertNotManaged(existing);
     const id = existing?.id ?? randomUUID();
     try {
       this.phase("save", "validation_started", providerId);
@@ -202,6 +220,7 @@ export class IntegrationConnectionService {
     }
 
     const existing = await this.options.repository.find(context, providerId);
+    assertNotManaged(existing);
     const id = existing?.id ?? randomUUID();
     try {
       const claim = await this.numberClaim(context, providerId, await definition.validateCredentialSet({
@@ -259,6 +278,7 @@ export class IntegrationConnectionService {
     if (!definition.validateCredentialSet || !definition.credentialFields) throw new IntegrationConnectionError("INTEGRATION_CREDENTIAL_SET_UNSUPPORTED", "This provider does not accept a credential set.", 400);
     const credentials = this.assertCredentialFields(normalizeIntegrationCredentialSet(input.credentials), definition.credentialFields, definition.optionalCredentialFields);
     const existing = await this.options.repository.find(context, providerId);
+    assertNotManaged(existing);
     const id = existing?.id ?? randomUUID(); const timestamp = this.now();
     const record = await this.options.repository.upsert({ id, tenantId: context.tenantId, companyId: context.companyId, providerId, credential: this.options.crypto.encryptCredentialSet(credentials, { ...context, providerId, connectionId: id }), status: "pending_verification", lastTestedAt: timestamp, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp });
     await this.audit(context, providerId, "save", "success", id);
@@ -286,6 +306,7 @@ export class IntegrationConnectionService {
     providerId: IntegrationProviderId,
   ): Promise<IntegrationConnectionView> {
     const record = await this.requiredRecord(context, providerId);
+    assertNotManaged(record);
     let claim: { whatsappNumber: string } | undefined;
     try {
       const encryptionContext = {
@@ -361,8 +382,9 @@ export class IntegrationConnectionService {
     providerId: IntegrationProviderId,
   ): Promise<void> {
     const existing = await this.options.repository.find(context, providerId);
+    assertNotManaged(existing);
     try {
-      const deleted = await this.options.repository.delete(context, providerId);
+      const deleted = await this.options.repository.delete(context, providerId, this.auditEvent(context, providerId, "disconnect", "success", existing?.id));
       if (!deleted) {
         throw new IntegrationConnectionError(
           "INTEGRATION_CONNECTION_NOT_FOUND",
@@ -370,14 +392,14 @@ export class IntegrationConnectionService {
           404,
         );
       }
-      await this.audit(context, providerId, "disconnect", "success", existing?.id);
     } catch (error) {
       await this.audit(
         context,
         providerId,
         "disconnect",
         "failure",
-        existing?.id,
+        // Sem o id: a conexão pode ter sido removida por outro pedido, e a trilha só aceita conexão que existe.
+        undefined,
         connectionErrorCode(error),
       );
       throw error;
@@ -587,7 +609,18 @@ export class IntegrationConnectionService {
     connectionId?: string,
     errorCode?: string,
   ): Promise<void> {
-    await this.options.audit.record({
+    await this.options.audit.record(this.auditEvent(context, providerId, operation, outcome, connectionId, errorCode));
+  }
+
+  private auditEvent(
+    context: IntegrationActorContext,
+    providerId: IntegrationProviderId,
+    operation: IntegrationAuditOperation,
+    outcome: "success" | "failure",
+    connectionId?: string,
+    errorCode?: string,
+  ): IntegrationAuditEvent {
+    return {
       tenantId: context.tenantId,
       companyId: context.companyId,
       actorId: context.actorId,
@@ -597,6 +630,6 @@ export class IntegrationConnectionService {
       ...(connectionId ? { connectionId } : {}),
       ...(errorCode ? { errorCode } : {}),
       occurredAt: this.now(),
-    });
+    };
   }
 }

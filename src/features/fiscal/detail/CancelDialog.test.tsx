@@ -83,6 +83,16 @@ describe("CancelDialog — cancelamento (F4-I2)", () => {
     expect(await screen.findByText(/A nota foi cancelada/u)).toBeInTheDocument();
   });
 
+  it("já havia um pedido em conferência: a tela diz isso e que nada novo foi enviado", async () => {
+    const user = userEvent.setup({ advanceTimers: () => undefined });
+    renderDialog();
+    fake.forced.set(`POST /api/fiscal/v2/documents/${fake.detail.id}/cancel`, () => ({ success: true, data: { document: { ...fake.detail, status: "cancelamento_pendente", cancellationAlreadyRequested: true } } }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancelar nota fiscal" });
+    await user.type(await within(dialog).findByLabelText(/Justificativa do cancelamento/u), JUSTIFICATION);
+    await user.click(await confirmButton());
+    expect(await screen.findByText(/Já existe um pedido de cancelamento desta nota em conferência.*Nada novo foi enviado/u)).toBeInTheDocument();
+  });
+
   it("sem prazo conferido o servidor explica e a tela não inventa data", async () => {
     fake.cancellation = makeCancellation({ deadline: null, deadlineNote: "O prazo depende da prefeitura que emitiu a nota.", deadlineSource: "Sem ato nacional" });
     renderDialog();

@@ -12,6 +12,9 @@
  *                           `dz23_private.finance_worker_company_zones()` (só ids e fuso). Com `--tenant` e `--company`
  *                           juntos, a lista não é consultada.
  *
+ *   OPEN_NOTAS_BR_CONSUMER_KEY  credencial do DZ23 no emissor próprio, para a rotina `preparar-emissor` (F7-ON-AUTO)
+ *   JWT_SECRET_PREVIOUS         só ao trocar o JWT_SECRET: o anterior, para cifrar de novo a chave das contas ligadas pelo DZ23
+ *
  * F4-H5: `corpo-envio-vencido` só apaga o corpo cifrado vencido (dz23_app, RLS da empresa); não chama provedor.
  * Só a rotina `emissao-automatica` (F4-H2) emite, e só onde o dono ligou a emissão automática com a confirmação (cada nota
  * grava a autorização permanente); as demais só consultam o provedor que emitiu (roteador da D5, ligado por
@@ -23,11 +26,14 @@ import { DatabaseService } from '../database/index.js';
 import { useFiscalArchiveProviders } from '../fiscal/archive/archive-pending.job.js';
 import { useCorrectionLetterRecheckProviders } from '../fiscal/events/correction-letter-recheck.job.js';
 import { useEventSendsProviders } from '../fiscal/events/event-sends.job.js';
+import { issuerVaultVersion, postgresPrepareIssuerDeps, usePrepareIssuer } from '../fiscal/issuer-account/index.js';
 import { useNumberVoidRecheckProviders } from '../fiscal/events/void-numbers-recheck.job.js';
 import { useFiscalRecheckProviders } from '../fiscal/issuance/recheck.job.js';
 import { useFiscalAutoIssueRuntime } from '../fiscal/origins/auto-issue.job.js';
 import { postgresFiscalAutoIssueRuntime } from '../fiscal/origins/auto-issue.runtime.js';
 import { createPostgresFiscalProviderRuntime } from '../fiscal/providers/runtime.js';
+import { FiscalWebhookTokens } from '../fiscal/providers/webhook-intake.js';
+import { fiscalWebhookTokenKey } from '../fiscal/providers/webhook-token-key.js';
 import { useOpenManifestsProviders } from '../fiscal/manifest/open-manifests.job.js';
 import {
   createOpenNotasReceivedClient,
@@ -45,9 +51,10 @@ import {
 } from '../integration-connections/index.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/index.js';
 import { postgresFinanceCompanies } from './finance-worker.runtime.js';
-import { FISCAL_JOBS } from './fiscal-jobs.js';
+import { FISCAL_JOBS, FISCAL_LOOPS } from './fiscal-jobs.js';
 import { FiscalWorkerRuntime, parseFiscalWorkerArgs } from './fiscal-worker.runtime.js';
 import { createWorkerHeartbeat } from './worker-heartbeat.js';
+import { loopRound } from './worker-loop.js';
 import { createInFlight } from './worker-stop.js';
 
 import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
@@ -85,9 +92,10 @@ try {
 const config = ConfigService.fromEnv();
 const database = new DatabaseService(config);
 // F4-D5: a reconsulta usa o roteador de provedores (o provedor e o ambiente que emitiram a nota).
+const integrationCrypto = new IntegrationCredentialCrypto({ secret: config.get('JWT_SECRET'), keyId: 'integration-v1' });
 const integrationConnections = new IntegrationConnectionService({
   repository: new DrizzleIntegrationConnectionRepository(database), audit: new DrizzleIntegrationAuditRecorder(database),
-  crypto: new IntegrationCredentialCrypto({ secret: config.get('JWT_SECRET'), keyId: 'integration-v1' }), providers: new IntegrationProviderRegistry(),
+  crypto: integrationCrypto, providers: new IntegrationProviderRegistry(),
 });
 const fiscalProviders = createPostgresFiscalProviderRuntime({ env: config.env as unknown as FiscalProviderRegistryEnv, database, integrationConnections });
 useFiscalRecheckProviders(() => fiscalProviders.router);
@@ -108,13 +116,26 @@ useFiscalAutoIssueRuntime(async (ctx) => postgresFiscalAutoIssueRuntime(ctx, { c
 const explicitScope = args.filter.tenantId !== undefined && args.filter.companyId !== undefined
   ? { tenantId: args.filter.tenantId, companyId: args.filter.companyId }
   : undefined;
+// F7-ON-AUTO: a conta de cada empresa no emissor próprio nasce aqui (rotina `preparar-emissor`); `--force` ignora a espera entre tentativas.
+// JWT_SECRET_PREVIOUS só existe durante a troca do segredo: a mesma chave é cifrada de novo com o atual.
+const previousSecret = config.get('JWT_SECRET_PREVIOUS');
+const prepareIssuer = postgresPrepareIssuerDeps({
+  env: config.env as unknown as FiscalProviderRegistryEnv & { API_PUBLIC_URL: string; OPEN_NOTAS_BR_CONSUMER_KEY?: string },
+  database, crypto: integrationCrypto, force: args.force, queue: args.filter.tenantId === undefined && args.filter.companyId === undefined,
+  vault: issuerVaultVersion(config.get('JWT_SECRET'), previousSecret || undefined),
+  ...(previousSecret ? { previousCrypto: new IntegrationCredentialCrypto({ secret: previousSecret, keyId: 'integration-v1' }) } : {}),
+  tokens: new FiscalWebhookTokens(fiscalWebhookTokenKey(config.get('JWT_SECRET')), fiscalProviders.webhookConnections),
+});
+usePrepareIssuer(() => prepareIssuer);
 
-let runtime: FiscalWorkerRuntime;
+// Programa contínuo: o preparo do emissor anda em laço próprio. Uma rodada (`--once`) ou uma rotina pedida pelo nome: um laço só.
+const separate = !args.once && args.filter.job === undefined;
+const runtimes: Array<{ name: string; overlap: boolean; runtime: FiscalWorkerRuntime }> = [];
 try {
   const listCompanies = explicitScope ? async () => [explicitScope] : postgresFinanceCompanies(database.getSchedulerClient());
   const leaseStore = new PostgresSchedulerLeaseStore(database);
-  runtime = new FiscalWorkerRuntime({
-    jobs: FISCAL_JOBS,
+  const build = (jobs: typeof FISCAL_JOBS) => new FiscalWorkerRuntime({
+    jobs,
     lease: new SchedulerLeaseCoordinator(leaseStore, 10 * 60_000),
     slots: leaseStore,
     database,
@@ -123,23 +144,25 @@ try {
     filter: args.filter,
     force: args.force,
   });
+  for (const { name, overlap, jobs } of separate ? FISCAL_LOOPS : [{ name: 'fiscal', overlap: true, jobs: FISCAL_JOBS }]) runtimes.push({ name, overlap, runtime: build(jobs) });
 } catch (error) {
   await database.shutdown();
   bootFailed(error);
 }
 
-const heartbeat = createWorkerHeartbeat('fiscal');
 const inFlight = createInFlight();
 let stopping = false;
-const loop: { timer?: NodeJS.Timeout } = {};
+const timers: NodeJS.Timeout[] = [];
 
-async function tick(): Promise<boolean> {
+async function tick(name: string, runtime: FiscalWorkerRuntime, heartbeat: ReturnType<typeof createWorkerHeartbeat>): Promise<boolean> {
   try {
     const report = await runtime.tick();
-    heartbeat.round(report.ran);
+    // A fila do emissor traz só quem precisa de algo: uma empresa com problema não diz nada do programa, e já sai no log e no alerta.
+    heartbeat.round(name === 'emissor' ? [] : report.ran);
     const failures = report.ran.filter((item) => item.error !== undefined);
     log(failures.length > 0 ? 'warn' : 'info', {
       event: 'fiscal.tick',
+      loop: name,
       ran: report.ran.length,
       failures: failures.length,
       skipped: report.skipped.length,
@@ -151,6 +174,7 @@ async function tick(): Promise<boolean> {
   } catch (error) {
     log('error', {
       event: 'fiscal.tick_failed',
+      loop: name,
       code: (error as { code?: string }).code,
       message: sanitizeLogErrorMessage(error instanceof Error ? error.message : String(error)),
     }, 'rodada do worker fiscal falhou');
@@ -161,10 +185,10 @@ async function tick(): Promise<boolean> {
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
-  if (loop.timer) clearInterval(loop.timer);
+  for (const timer of timers) clearInterval(timer);
   log('info', { event: 'worker.stopping', signal }, 'worker parando');
   // PEND-306: termina a rotina da empresa em curso (sem começar outra) antes de fechar o banco.
-  runtime.requestStop();
+  for (const { runtime } of runtimes) runtime.requestStop();
   if (!(await inFlight.drain())) log('warn', { event: 'worker.stop_timeout' }, 'rodada não terminou no prazo');
   await database.shutdown();
   process.exit(0);
@@ -173,12 +197,20 @@ async function shutdown(signal: string): Promise<void> {
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
+const loops = runtimes.map(({ name, overlap, runtime }) => {
+  const heartbeat = createWorkerHeartbeat(name);
+  return { overlap, run: () => inFlight.track(tick(name, runtime, heartbeat)) };
+});
+
 if (args.once) {
-  const ok = await inFlight.track(tick());
+  const ok = await loops[0]!.run();
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
 
-await inFlight.track(tick());
-loop.timer = setInterval(() => { if (!stopping) void inFlight.track(tick()); }, args.intervalMs);
+await Promise.all(loops.map(async (loop) => {
+  const round = loopRound(loop, async () => { if (!stopping) await loop.run(); });
+  await round();
+  if (!stopping) timers.push(setInterval(() => void round(), args.intervalMs));
+}));
 log('info', { event: 'worker.started', intervalMs: args.intervalMs, jobs: FISCAL_JOBS.map((job) => job.name) }, 'worker fiscal iniciado');

@@ -112,12 +112,12 @@ export const notReadyFiscalComposer: FiscalDocumentComposer = {
 export const notConnectedFiscalProviders: FiscalProviderResolver = {
   async forIssue() {
     throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', {
-      message: 'A emissão de notas está pronta, aguardando a conexão do emissor fiscal. Conecte o emissor em Configurações fiscais.',
+      message: 'O emissor de notas desta empresa não está pronto agora. Veja a situação em Configurações fiscais, em Emissor e ambiente.',
     });
   },
   async forDocument() {
     throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', {
-      message: 'O emissor fiscal desta nota não está conectado. Conecte o emissor em Configurações fiscais para consultar a situação.',
+      message: 'O emissor que enviou esta nota não está disponível agora. Tente de novo em alguns minutos; se continuar, fale com o suporte do DZ23.',
     });
   },
 };

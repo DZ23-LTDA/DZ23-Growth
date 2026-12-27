@@ -230,6 +230,19 @@ describe("Cobranças: enviando, enviado, não saiu (F7-FILA-EXTERNA)", () => {
     expect(within(dialog).queryByRole("button", { name: "Gerar de novo" })).not.toBeInTheDocument();
   });
 
+  it("segunda cobrança no banco: aparece na aba do que falta resolver, com o que fazer, e sem oferecer gerar outra", async () => {
+    const extra = { chargeId: NAO_GEROU.id, providerChargeId: "pay_sobra", state: "viva" as const, code: null, since: "2026-12-09T13:00:00.000Z" };
+    const { container } = setup([CHARGE_ATIVA, { ...NAO_GEROU, sending: null, leftovers: [extra] }]);
+    await userEvent.setup().click(await screen.findByRole("tab", { name: "Não saíram (1)" }));
+    expect(within(await screen.findByRole("row", { name: /Cliente SINTETICO Um/u })).getByText(/Ficou no banco uma segunda cobrança desta parcela/u)).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+    const dialog = await openDetail(/Ver cobrança de Cliente SINTETICO Um/u);
+    expect(within(dialog).getByRole("button", { name: "Cancelar a que sobrou" })).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: "Gerar de novo" })).not.toBeInTheDocument();
+    expect(sendingRefetchMs([{ ...CHARGE_ATIVA, leftovers: [extra] }])).toBe(false);
+    expect(sendingRefetchMs([{ ...CHARGE_ATIVA, leftovers: [{ ...extra, state: "cancelando" }] }])).toBe(30_000);
+  });
+
   it("a tela se atualiza sozinha só enquanto há algo a caminho", () => {
     expect(sendingRefetchMs([CHARGE_ATIVA, NAO_GEROU])).toBe(false);
     expect(sendingRefetchMs(undefined)).toBe(false);

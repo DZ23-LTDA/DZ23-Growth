@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { sql } from 'drizzle-orm';
+
 import { currentRecordGuard } from '../../audit-trail/audit-origin.js';
 import { IntegrationCredentialCrypto } from '../../integration-connections/index.js';
 import { DrizzleOutsideSendsRepository } from '../../outside-sends/outside-sends.js';
@@ -14,6 +16,7 @@ import type { FiscalSendKind, OutsideOutcome, OutsideSend, OutsideSendState, Out
  *
  *   gravar     `put`, na MESMA transação que muda a nota. Na tela, já pega a vez; a ação de uma IA só grava, e quem manda é a rotina `eventos-de-nota`.
  *   de novo    quem não é o primeiro (`asksFirst`) pergunta ao emissor antes de repetir. Sem o protocolo nunca é dado por feito.
+ *   relê       antes de mandar, a situação da nota: carta de nota que não está mais autorizada e inutilização de número que virou nota não saem.
  *   sem saber  tenta em 1, 5 e 15 minutos, e depois de hora em hora por 3 dias. Acabou o prazo: pendência de quem pediu (`incerto`).
  */
 export type FiscalEventTurn = OutsideTurn & { /** Relógio do processo quando a vez foi pedida. */ askedAt: number };
@@ -50,6 +53,14 @@ export function refusedAgain<Event extends ProviderEventOutcome>(event: Event, p
   return stands ? event : { ...event, status: 'situacao_incerta' };
 }
 
+/** Dos registros pedidos, as notas canceladas com a prova da autoridade: o pedido de cancelamento delas está resolvido, seja quem for que achou a prova. */
+export type CancelledNotes<Tx> = (tx: Tx, scope: FiscalQueueScope, recordIds: readonly string[]) => Promise<ReadonlySet<string>>;
+const cancelledNotes: CancelledNotes<DatabaseTransaction> = async (tx, scope, recordIds) => {
+  const { rows } = await tx.execute(sql`SELECT d.id::text AS id FROM public.fiscal_documents AS d
+     WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.id = ANY (${`{${recordIds.join(',')}}`}::uuid[]) AND d.canonical_status = 'cancelada'`);
+  return new Set(rows.map((row) => String(row.id)));
+};
+
 /** Sem resposta: tenta de novo mais tarde; passado o prazo, vira pendência de quem pediu. */
 export const askLater = (turn: FiscalEventTurn, code: string | undefined): OutsideOutcome => (Date.now() - Date.parse(turn.createdAt) > GIVE_UP_MS
   ? { state: 'incerto', code: code ?? 'FISCAL_EVENT_WITHOUT_PROOF' }
@@ -63,7 +74,7 @@ export function assertEventRepeatable(providerId: string): void {
 export class FiscalEventQueue<Tx = unknown> {
   private readonly seal: IntegrationCredentialCrypto;
 
-  constructor(private readonly sends: OutsideSendsRepository<Tx>, secret: string) {
+  constructor(private readonly sends: OutsideSendsRepository<Tx>, secret: string, private readonly cancelled?: CancelledNotes<Tx>) {
     this.seal = new IntegrationCredentialCrypto({ secret, keyId: 'outside-sends-v1' });
   }
 
@@ -119,11 +130,14 @@ export class FiscalEventQueue<Tx = unknown> {
 
   async sending(tx: Tx, scope: FiscalQueueScope, recordIds: readonly string[]): Promise<Map<string, FiscalEventSending>> {
     const found = await this.sends.latest(tx, scope, recordIds);
+    const cancels = [...found.values()].filter((send) => send.kind === 'nota_cancelar' && send.state !== 'enviado').map((send) => send.recordId);
+    const done = cancels.length > 0 && this.cancelled ? await this.cancelled(tx, scope, cancels) : new Set<string>();
     return new Map([...found].flatMap(([recordId, send]) => (send.kind in ACTION
-      ? [[recordId, { action: ACTION[send.kind as FiscalSendKind], state: STATE[send.state], code: send.code, since: send.updatedAt, responsibleId: send.requestedBy }]] : [])));
+      ? [[recordId, { action: ACTION[send.kind as FiscalSendKind], ...(done.has(recordId) ? { state: 'enviado', code: null } as const : { state: STATE[send.state], code: send.code }),
+        since: send.updatedAt, responsibleId: send.requestedBy }]] : [])));
   }
 }
 
 interface FiscalQueueScope { tenantId: string; companyId: string }
 
-export const postgresFiscalEventQueue = (secret: string): FiscalEventQueue<DatabaseTransaction> => new FiscalEventQueue(new DrizzleOutsideSendsRepository(), secret);
+export const postgresFiscalEventQueue = (secret: string): FiscalEventQueue<DatabaseTransaction> => new FiscalEventQueue(new DrizzleOutsideSendsRepository(), secret, cancelledNotes);

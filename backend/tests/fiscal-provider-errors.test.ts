@@ -58,7 +58,7 @@ describe('F4-D1 ProviderError', () => {
     const error = new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED');
     expect(error.statusCode).toBe(409);
     expect(error.code).toBe('FISCAL_PROVIDER_NOT_CONNECTED');
-    expect(error.message).toMatch(/aguardando credencial/i);
+    expect(error.message).toMatch(/não está pronto agora/u);
     expect(error.message).toMatch(/Configura/);
   });
 

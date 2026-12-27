@@ -402,6 +402,10 @@
                               "error"
                             ]
                           },
+                          "managed": {
+                            "type": "boolean",
+                            "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
+                          },
                           "baseUrl": {
                             "type": "string"
                           },
@@ -567,6 +571,10 @@
                             "connected",
                             "error"
                           ]
+                        },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
                         },
                         "baseUrl": {
                           "type": "string"
@@ -855,6 +863,10 @@
                             "error"
                           ]
                         },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
+                        },
                         "baseUrl": {
                           "type": "string"
                         },
@@ -1024,6 +1036,10 @@
                             "connected",
                             "error"
                           ]
+                        },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
                         },
                         "baseUrl": {
                           "type": "string"
@@ -1217,6 +1233,10 @@
                             "error"
                           ]
                         },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
+                        },
                         "baseUrl": {
                           "type": "string"
                         },
@@ -1389,6 +1409,10 @@
                             "error"
                           ]
                         },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
+                        },
                         "baseUrl": {
                           "type": "string"
                         },
@@ -1552,6 +1576,10 @@
                             "connected",
                             "error"
                           ]
+                        },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
                         },
                         "baseUrl": {
                           "type": "string"
@@ -1818,6 +1846,10 @@
                             "connected",
                             "error"
                           ]
+                        },
+                        "managed": {
+                          "type": "boolean",
+                          "description": "Ligada pelo DZ23: não pode ser trocada, testada nem removida (409 INTEGRATION_CONNECTION_MANAGED)"
                         },
                         "baseUrl": {
                           "type": "string"
@@ -86481,7 +86513,9 @@
                             "CHARGE_NOT_CANCELLABLE",
                             "CHARGE_NOT_REISSUABLE",
                             "CHARGE_SEND_IN_PROGRESS",
-                            "CHARGE_PAID_IN_REVIEW"
+                            "CHARGE_PAID_IN_REVIEW",
+                            "CHARGE_LEFTOVER_NOT_FOUND",
+                            "CHARGE_LEFTOVER_PAID"
                           ]
                         },
                         "message": {
@@ -87553,7 +87587,7 @@
         "tags": [
           "finance"
         ],
-        "description": "Corpo { reason }. Paga → 409. Exige charges: excluir.",
+        "description": "Corpo { reason, leftoverId? }. Paga → 409. leftoverId: um dos providerChargeId de leftovers; cancela só essa segunda cobrança da mesma parcela, e a que vale fica como está. Exige charges: excluir.",
         "parameters": [
           {
             "schema": {
@@ -87862,7 +87896,9 @@
                             "CHARGE_NOT_CANCELLABLE",
                             "CHARGE_NOT_REISSUABLE",
                             "CHARGE_SEND_IN_PROGRESS",
-                            "CHARGE_PAID_IN_REVIEW"
+                            "CHARGE_PAID_IN_REVIEW",
+                            "CHARGE_LEFTOVER_NOT_FOUND",
+                            "CHARGE_LEFTOVER_PAID"
                           ]
                         },
                         "message": {
@@ -88334,7 +88370,9 @@
                             "CHARGE_NOT_CANCELLABLE",
                             "CHARGE_NOT_REISSUABLE",
                             "CHARGE_SEND_IN_PROGRESS",
-                            "CHARGE_PAID_IN_REVIEW"
+                            "CHARGE_PAID_IN_REVIEW",
+                            "CHARGE_LEFTOVER_NOT_FOUND",
+                            "CHARGE_LEFTOVER_PAID"
                           ]
                         },
                         "message": {
@@ -88806,7 +88844,9 @@
                             "CHARGE_NOT_CANCELLABLE",
                             "CHARGE_NOT_REISSUABLE",
                             "CHARGE_SEND_IN_PROGRESS",
-                            "CHARGE_PAID_IN_REVIEW"
+                            "CHARGE_PAID_IN_REVIEW",
+                            "CHARGE_LEFTOVER_NOT_FOUND",
+                            "CHARGE_LEFTOVER_PAID"
                           ]
                         },
                         "message": {
@@ -163502,7 +163542,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Corpo { establishmentId }. Busca pelo cursor do estabelecimento no emissor fiscal (open_notas_br), grava sem duplicar e guarda o XML completo disponível. Respeita o intervalo mínimo da fonte (429 com Retry-After). Nunca manifesta. Exige notas recebidas: editar.",
+        "description": "Corpo { establishmentId }. Busca pelo cursor do estabelecimento no emissor do DZ23, grava sem duplicar e guarda o XML completo disponível. Respeita o intervalo mínimo da fonte (429 com Retry-After). Nunca manifesta. Exige notas recebidas: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -165917,7 +165957,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Query opcional establishmentId: as capacidades vêm do emissor que atende cada modelo NAQUELE estabelecimento (ponte da Focus por modelo); sem ele, do open_notas_br. Cada modelo com motor traz issuer { id, label, simulated } e actions { cancel, correctionLetter, voidNumbers, pdf, eventXml, returnNote, complementary, deliveryProof, cancelDeliveryProof, close, includeDriver, includeDfe } (sem motor: null; devolução e complementar pela capacidade da NF-e no emissor; comprovante de entrega e o cancelamento dele no CT-e; encerrar, incluir condutor e incluir DF-e no MDF-e — cada um só quando o emissor oferece). Devolve os 15 modelos do catálogo. Os com motor trazem as capacidades do emissor e o lugar no ramo (principal, mais, outros); a disponibilidade é uma de disponivel, emissor_desligado, emissor_sem_o_modelo, ainda_nao_disponivel. NF3e, NFAg, BP-e e GTV-e vêm com engine sem_motor, ainda_nao_disponivel e nunca emitíveis. A empresa e o ramo são os da sessão. Exige notas fiscais: ver.",
+        "description": "Query opcional establishmentId: as capacidades vêm do emissor que atende cada modelo NAQUELE estabelecimento (ponte da Focus por modelo); sem ele, do open_notas_br. Cada modelo com motor traz issuer { id, label, simulated } e actions { cancel, correctionLetter, voidNumbers, pdf, eventXml, returnNote, complementary, deliveryProof, cancelDeliveryProof, close, includeDriver, includeDfe } (sem motor: null; devolução e complementar pela capacidade da NF-e no emissor; comprovante de entrega e o cancelamento dele no CT-e; encerrar, incluir condutor e incluir DF-e no MDF-e — cada um só quando o emissor oferece). provider.setup { status: pronto | preparando | demorando | falhou | atencao | desligado, attention: propria | dz23 | null, production { status: liberada | falta | aguardando_liberacao | nao_conferida, checkedAt, released, missing } } diz se o emissor da empresa está pronto e se a emissão valendo já foi liberada (nao_conferida: a última resposta do emissor passou de 24 h ou não existe, e checkedAt diz quando foi; null: não deu para conferir agora). Devolve os 15 modelos do catálogo. Os com motor trazem as capacidades do emissor e o lugar no ramo (principal, mais, outros); a disponibilidade é uma de disponivel, emissor_desligado, emissor_sem_o_modelo, ainda_nao_disponivel. NF3e, NFAg, BP-e e GTV-e vêm com engine sem_motor, ainda_nao_disponivel e nunca emitíveis. A empresa e o ramo são os da sessão. Exige notas fiscais: ver.",
         "parameters": [
           {
             "schema": {

@@ -38,7 +38,7 @@ const CONN: Record<string, { scope: FiscalRoutingScope; providerId: FiscalProvid
 const REF_A = 'D5AVISOSINTETICO0000000000000001';
 const FOCUS_REF_A = 'd5-focus-SINTETICO-0001';
 
-function world() {
+function world(companySecret?: (scope: { companyId: string }) => Promise<string | null>) {
   const registry = createFiscalProviderRegistry({
     NODE_ENV: 'test', OPEN_NOTAS_BR_MODE: 'simulador', OPEN_NOTAS_BR_WEBHOOK_SECRET: OPEN_SECRET, OPEN_NOTAS_BR_WEBHOOK_SECRET_PREVIOUS: OPEN_SECRET_OLD,
     FOCUS_NFE_WEBHOOK_AUTH: FOCUS_SECRET,
@@ -59,7 +59,7 @@ function world() {
     { scope: A, providerId: 'open_notas_br' as const, reference: 'D5AVISOSINTETICOAUTORIZADA000001', status: 'autorizada', nextCheckAt: null },
   ];
   const rechecks = inMemoryFiscalRecheckRequests(documents, () => clock);
-  const intake = new FiscalWebhookIntake({ providers: registry, tokens, rechecks, now: () => clock });
+  const intake = new FiscalWebhookIntake({ providers: registry, tokens, rechecks, now: () => clock, ...(companySecret ? { companySecret } : {}) });
   const runtime = assembleFiscalProviderRuntime({
     registry,
     connections: { credential: async () => null },
@@ -67,7 +67,7 @@ function world() {
     establishments: { find: async () => null, list: async () => [], headOfficeCnpj: async () => null },
     profiles: { current: async () => null },
   });
-  return { registry, tokens, intake, rechecks, documents, lookups, runtime, advance: (ms: number) => { clock += ms; } };
+  return { now: () => clock, registry, tokens, intake, rechecks, documents, lookups, runtime, advance: (ms: number) => { clock += ms; } };
 }
 
 function openNotice(body: Record<string, unknown>, options: { delivery?: string; secret?: string; t?: number } = {}) {
@@ -113,6 +113,19 @@ describe('F4-D5: aviso do provedor fiscal (serviço)', () => {
     expect(await intake.handle('focus_nfe', focusToken, focus.raw, focus.headers)).toEqual({ status: 'agendada' });
     expect(documents[1]!.status).toBe('situacao_incerta');
     expect(rechecks.writes).toBe(2);
+  });
+
+  it('F7-ON-AUTO: empresa com segredo próprio só aceita o dela; sem segredo próprio vale o do ambiente', async () => {
+    const own = 'whsec-SINTETICO-so-da-empresa-a-0123456789abcdef';
+    const { tokens, intake, rechecks, now } = world(async (scope) => (scope.companyId === A.companyId ? own : null));
+    const token = tokens.tokenFor('open_notas_br', A, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
+    const shared = openNotice(openBody());
+    await rejected(intake.handle('open_notas_br', token, shared.raw, shared.headers));
+    expect(rechecks.writes).toBe(0);
+    const mine = openNotice(openBody(), { secret: own, t: Math.floor(now() / 1000) });
+    expect(await intake.handle('open_notas_br', token, mine.raw, mine.headers)).toEqual({ status: 'agendada' });
+    const other = world(async () => null);
+    expect(await other.intake.handle('open_notas_br', other.tokens.tokenFor('open_notas_br', A, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'), shared.raw, shared.headers)).toEqual({ status: 'agendada' });
   });
 
   it('aviso repetido não faz nada', async () => {

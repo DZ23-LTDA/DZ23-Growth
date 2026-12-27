@@ -164,6 +164,7 @@ describe("CorrectionLetterDialog — carta de correção (F4-I2)", () => {
     fake.correction = makeCorrection({ nextSequence: 4, previousLetters: [
       makeLetter({ id: "carta-1", sequence: 1, text: "Primeira SINTETICA." }), makeLetter({ id: "carta-2", sequence: 2, text: "Segunda SINTETICA.", sending: { ...sending, state: "enviando" } }),
       makeLetter({ id: "carta-3", sequence: 3, text: "Terceira SINTETICA.", sending: { ...sending, state: "nao_saiu" } }),
+      makeLetter({ id: "carta-4", sequence: 4, text: "Quarta SINTETICA.", sending: { ...sending, state: "nao_saiu", code: "FISCAL_CCE_NOT_ALLOWED" } }),
     ] });
     renderDialog();
     const dialog = await screen.findByRole("dialog", { name: "Carta de correção" });
@@ -171,6 +172,7 @@ describe("CorrectionLetterDialog — carta de correção (F4-I2)", () => {
     expect(await item("Primeira")).not.toHaveTextContent(/Enviando|Não saiu|Responsável/u);
     expect(await item("Segunda")).toHaveTextContent(/Enviando.*Não precisa enviar outra/u);
     expect(await item("Terceira")).toHaveTextContent(/Não saiu.*não vale.*Responsável: quem fez o pedido/u);
+    expect(await item("Quarta")).toHaveTextContent(/Não saiu.*a nota não estava mais autorizada.*Responsável/u);
   });
 
   it("prévia vencida (FISCAL_CCE_PREVIEW_STALE): refaz a prévia, avisa e exige a confirmação de novo", async () => {

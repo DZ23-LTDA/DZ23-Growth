@@ -100,7 +100,7 @@ describe('F4-D5: cartão de saúde fiscal', () => {
     const { runtime, clients } = runtimeWith({ certificateNotAfter: new Date(NOW.getTime() + 95 * DAY).toISOString() });
     const entry = issuer(runtime);
     expect(entry.id).toBe(FISCAL_ISSUER_HEALTH_ID);
-    expect(entry.name).toBe('Emissor fiscal (open_notas_br)');
+    expect(entry.name).toBe('Emissor do DZ23');
     expect(await entry.mode(SCOPE)).toBe('simulador');
     const health = await entry.check(SCOPE);
     expect(health.status).toBe('ok');
@@ -143,7 +143,7 @@ describe('F4-D5: cartão de saúde fiscal', () => {
     expect(health.status).toBe('nao_configurado');
     expect(health.message).toContain('aguardando a credencial');
     expect(clients.open_notas_br.calls.health).toBe(0);
-    expect(entry.nextAction!('sem_credencial', health)).toContain('Configurações fiscais');
+    expect(entry.nextAction!('sem_credencial', health)).toContain('não está pronto agora');
   });
 
   it('emissor desligado no servidor ou conjunto não ligado: desligado e nao_configurado', async () => {

@@ -127,7 +127,7 @@ function parseJsonValue(bytes: Buffer): unknown {
 
 function capabilityUnavailable(what: string): ProviderError {
   return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', {
-    message: `O piloto open_notas_br só emite, consulta e cancela NFS-e Nacional; ${what} não está disponível nele. Nada foi enviado.`,
+    message: `O emissor do DZ23 só emite, consulta e cancela NFS-e Nacional; ${what} não está disponível nele. Nada foi enviado.`,
   });
 }
 
@@ -200,7 +200,7 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       return this.outcome(ctx, { status: 'situacao_incerta' }, json, 409, 'idempotency_conflict');
     }
     if (response.status === 422) {
-      throw rejected(`O open_notas_br recusou antes de transmitir à SEFIN: ${problemDetail(json) ?? 'dados ou configuração fiscal inválidos'}. Corrija e emita com uma nova referência.`);
+      throw rejected(`O emissor do DZ23 recusou antes de transmitir à SEFIN: ${problemDetail(json) ?? 'dados ou configuração fiscal inválidos'}. Corrija e emita com uma nova referência.`);
     }
     if (response.status === 502 && typeof json.tipo === 'string') {
       return this.outcome(ctx, mapOpenNotasSefinError(json), json, 502, `sefin_${json.tipo}`);
@@ -255,7 +255,7 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
     }
     const found = await this.findInvoice(ctx, reference);
     if (!found) {
-      return { status: 'rejeitado', documentStatus: 'situacao_incerta', rejection: { code: 'nao_localizada', message: 'A nota não foi localizada no open_notas_br com esta referência; nada foi cancelado.' }, raw: {} };
+      return { status: 'rejeitado', documentStatus: 'situacao_incerta', rejection: { code: 'nao_localizada', message: 'A nota não foi localizada no emissor do DZ23 com esta referência; nada foi cancelado.' }, raw: {} };
     }
     const current = mapOpenNotasStatus(found, 200, ctx.environment, ctx.emitterCnpj).status;
     const id = invoiceIdFrom(found);
@@ -279,7 +279,7 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       return {
         status: 'rejeitado',
         documentStatus: current,
-        rejection: { code: `http_${response.status}`, message: problemDetail(json) ?? 'O open_notas_br recusou o cancelamento.' },
+        rejection: { code: `http_${response.status}`, message: problemDetail(json) ?? 'O emissor do DZ23 recusou o cancelamento.' },
         raw,
       };
     }
@@ -306,13 +306,13 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
     req: { type: DocumentKind; reference: string; event?: { kind: string; sequence: number } },
   ): Promise<Uint8Array> {
     this.guard(ctx, req.type);
-    if (req.event) throw capabilityUnavailable('o XML de evento (o open_notas_br 0.7.0 não expõe essa rota)');
+    if (req.event) throw capabilityUnavailable('o XML de evento (o emissor do DZ23 não expõe essa rota)');
     const id = await this.requireInvoiceId(ctx, this.checkedReference(req.reference));
     const response = await this.request(ctx, 'GET', OPEN_NOTAS_PATHS.emission(id), {});
     this.throwForTransportStatus(response.status, 'download do XML');
     const json = parseJson(response.bytes);
     const xml = json && typeof json.xml_autorizado === 'string' ? json.xml_autorizado : '';
-    if (response.status !== 200 || !xml.trimStart().startsWith('<')) throw rejected('A nota ainda não tem XML autorizado no open_notas_br.');
+    if (response.status !== 200 || !xml.trimStart().startsWith('<')) throw rejected('A nota ainda não tem XML autorizado no emissor do DZ23.');
     return new Uint8Array(Buffer.from(xml, 'utf8'));
   }
 
@@ -322,7 +322,7 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
     const response = await this.request(ctx, 'GET', OPEN_NOTAS_PATHS.danfse(id), { accept: 'application/pdf', maxBytes: MAX_PDF_BYTES });
     this.throwForTransportStatus(response.status, 'download do DANFSe');
     if (response.status !== 200 || response.bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
-      throw rejected('O DANFSe não está disponível para esta nota no open_notas_br.');
+      throw rejected('O DANFSe não está disponível para esta nota no emissor do DZ23.');
     }
     return new Uint8Array(response.bytes);
   }
@@ -368,19 +368,19 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       message,
     });
     try {
-      if (!ctx.credential.apiKey) return report('nao_configurado', 'NFS-e Nacional (piloto) pronta, aguardando a chave do open_notas_br da empresa.', false);
+      if (!ctx.credential.apiKey) return report('nao_configurado', 'NFS-e Nacional (piloto) pronta, aguardando a chave do emissor do DZ23 da empresa.', false);
       this.guard(ctx, 'nfse_nacional');
       const health = await this.request(null, 'GET', OPEN_NOTAS_PATHS.health, {});
       const body = parseJson(health.bytes);
-      if (health.status !== 200 || !body) return report('falha', 'O serviço open_notas_br não está pronto.');
+      if (health.status !== 200 || !body) return report('falha', 'O emissor do DZ23 não está pronto.');
       const me = await this.request(ctx, 'GET', OPEN_NOTAS_PATHS.me, {});
-      if (me.status === 401 || me.status === 403) return report('falha', 'O open_notas_br recusou a chave da empresa.');
-      if (me.status !== 200) return report('falha', 'O open_notas_br não confirmou a empresa.');
+      if (me.status === 401 || me.status === 403) return report('falha', 'O emissor do DZ23 recusou a chave da empresa.');
+      if (me.status !== 200) return report('falha', 'O emissor do DZ23 não confirmou a empresa.');
       return body.status === 'ok'
-        ? report('ok', this.mode === 'simulador' ? 'Simulador da NFS-e Nacional respondendo (sem valor fiscal).' : 'open_notas_br respondendo.')
-        : report('degradado', 'O open_notas_br responde com alguma dependência fora do ar.');
+        ? report('ok', this.mode === 'simulador' ? 'Simulador da NFS-e Nacional respondendo (sem valor fiscal).' : 'Emissor do DZ23 respondendo.')
+        : report('degradado', 'O emissor do DZ23 responde com alguma dependência fora do ar.');
     } catch {
-      return report('falha', 'O serviço open_notas_br não respondeu.');
+      return report('falha', 'O emissor do DZ23 não respondeu.');
     }
   }
 
@@ -399,15 +399,15 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
     this.throwForTransportStatus(response.status, 'conferência do certificado');
     const match = certificateCnpjMatch(response.status === 200 ? parseJsonValue(response.bytes) : null, ctx.emitterCnpj);
     if (match === 'other') {
-      throw rejected('A chave do open_notas_br desta conexão é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Nada foi enviado; conecte a chave da própria empresa em Configurações fiscais.');
+      throw rejected('A chave do emissor do DZ23 desta conexão é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Nada foi enviado; conecte a chave da própria empresa em Configurações fiscais.');
     }
     if (match === 'none') {
-      throw rejected('O open_notas_br não mostrou um certificado A1 ativo com o CNPJ desta empresa. Nada foi enviado; envie o certificado da empresa e tente de novo.');
+      throw rejected('O emissor do DZ23 não mostrou um certificado A1 ativo com o CNPJ desta empresa. Nada foi enviado; envie o certificado da empresa e tente de novo.');
     }
   }
 
   private checkedReference(reference: string): string {
-    if (typeof reference !== 'string' || !REFERENCE_PATTERN.test(reference)) throw rejected('Referência da nota inválida para o open_notas_br (8 a 128 caracteres). Nada foi enviado.');
+    if (typeof reference !== 'string' || !REFERENCE_PATTERN.test(reference)) throw rejected('Referência da nota inválida para o emissor do DZ23 (8 a 128 caracteres). Nada foi enviado.');
     return reference;
   }
 
@@ -435,17 +435,17 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
   private throwForTransportStatus(status: number, what: string): void {
     if (status === 401 || status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
     if (status === 429 || status === 503) {
-      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O open_notas_br está ocupado ou com a SEFIN fora do ar (${what}). O pedido não foi processado; tente de novo em alguns minutos.` });
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O emissor do DZ23 está ocupado ou com a SEFIN fora do ar (${what}). O pedido não foi processado; tente de novo em alguns minutos.` });
     }
     if (status === 404 || status === 405) {
-      throw rejected(`O open_notas_br não reconheceu a rota de ${what} ou a nota. Confira o endereço do serviço (OPEN_NOTAS_BR_BASE_URL).`);
+      throw rejected(`O emissor do DZ23 não reconheceu a rota de ${what} ou a nota. Confira o endereço do serviço (OPEN_NOTAS_BR_BASE_URL).`);
     }
   }
 
   private async requireInvoiceId(ctx: ProviderContext, reference: string): Promise<string> {
     const found = await this.findInvoice(ctx, reference);
     const id = found ? invoiceIdFrom(found) : undefined;
-    if (!id) throw rejected('A nota não foi localizada no open_notas_br com esta referência.');
+    if (!id) throw rejected('A nota não foi localizada no emissor do DZ23 com esta referência.');
     return id;
   }
 
@@ -455,14 +455,14 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       const path = `${OPEN_NOTAS_PATHS.emissions}?limite=${LIST_PAGE_SIZE}&deslocamento=${page * LIST_PAGE_SIZE}`;
       const response = await this.request(ctx, 'GET', path, {});
       this.throwForTransportStatus(response.status, 'consulta');
-      if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O open_notas_br respondeu a consulta com erro. O DZ23 tenta de novo antes de qualquer reenvio.' });
+      if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O emissor do DZ23 respondeu a consulta com erro. O DZ23 tenta de novo antes de qualquer reenvio.' });
       let items: unknown;
       try {
         items = JSON.parse(response.bytes.toString('utf8'));
       } catch {
         items = null;
       }
-      if (!Array.isArray(items)) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O open_notas_br devolveu uma lista ilegível. O DZ23 tenta de novo antes de qualquer reenvio.' });
+      if (!Array.isArray(items)) throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O emissor do DZ23 devolveu uma lista ilegível. O DZ23 tenta de novo antes de qualquer reenvio.' });
       const match = items.find((item) => isRecord(item) && item.idempotency_key === reference);
       if (isRecord(match)) return match;
       if (items.length < LIST_PAGE_SIZE) return null;
@@ -585,7 +585,7 @@ export async function validateOpenNotasCredential(input: {
   const certificates = await get(OPEN_NOTAS_PATHS.certificates);
   if (certificateCnpjMatch(parseJsonValue(certificates.bytes), input.expectedCnpj) === 'other') {
     throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED', {
-      message: 'Esta chave do open_notas_br é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Use a chave da própria empresa.',
+      message: 'Esta chave do emissor do DZ23 é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Use a chave da própria empresa.',
     });
   }
   return {};

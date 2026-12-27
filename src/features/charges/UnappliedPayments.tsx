@@ -12,9 +12,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
 
-import { financeErrorInfo, type UnappliedPayment, type UnappliedResolution } from "./api";
+import { financeErrorInfo, type ChargeListItem, type UnappliedPayment, type UnappliedResolution } from "./api";
 import { brl, dayBr, RESOLUTION_OPTIONS, UNAPPLIED_REASON_LABEL } from "./format";
-import { useChargeableInstallments, useResolveUnapplied, useUnappliedPayments } from "./hooks";
+import { useChargeableInstallments, useCharges, useResolveUnapplied, useUnappliedPayments } from "./hooks";
 
 /**
  * F3-I4 — "Pagamentos que não acharam título": dinheiro que o banco confirmou e que não deu baixa em nenhuma
@@ -26,6 +26,7 @@ export function UnappliedPayments() {
   const { can } = useAccess();
   const allowed = can("finance_receivables", "approve");
   const list = useUnappliedPayments(allowed);
+  const charges = useCharges({}, allowed && can("charges", "view"));
   const [resolving, setResolving] = useState<UnappliedPayment | null>(null);
   const kind = useScreenState(list, { isEmpty: (data) => (data as UnappliedPayment[]).length === 0 });
 
@@ -64,7 +65,7 @@ export function UnappliedPayments() {
       <ul className="space-y-3">
         {items.map((payment) => (
           <li key={payment.id}>
-            <PaymentCard payment={payment} onResolve={() => setResolving(payment)} />
+            <PaymentCard payment={payment} charge={charges.data?.items.find((charge) => charge.id === payment.chargeId)} onResolve={() => setResolving(payment)} />
           </li>
         ))}
       </ul>
@@ -73,7 +74,7 @@ export function UnappliedPayments() {
   );
 }
 
-function PaymentCard({ payment, onResolve }: { payment: UnappliedPayment; onResolve: () => void }) {
+function PaymentCard({ payment, charge, onResolve }: { payment: UnappliedPayment; charge: ChargeListItem | undefined; onResolve: () => void }) {
   const companyZone = useCompanyZone();
   const titleId = useId();
   return (
@@ -82,6 +83,7 @@ function PaymentCard({ payment, onResolve }: { payment: UnappliedPayment; onReso
         <h3 id={titleId} className="text-base font-semibold">{brl(payment.amountCents)}</h3>
         <p className="text-sm text-muted-foreground">Recebido em {dayBr(payment.paidOn, companyZone)}</p>
         <p className="text-sm">{UNAPPLIED_REASON_LABEL[payment.reason] ?? "Motivo não identificado"}</p>
+        {charge ? <p className="break-words text-sm">Veio da cobrança de {charge.payer.name}: {charge.description}, parcela {charge.installmentNumber} de {charge.installmentsCount}</p> : null}
       </div>
       <Button type="button" onClick={onResolve}>Resolver</Button>
     </article>
@@ -98,12 +100,16 @@ function ResolveDialogBody({ payment, onClose }: { payment: UnappliedPayment; on
   const resolve = useResolveUnapplied();
   const busyRef = useRef(false);
   const [resolution, setResolution] = useState<UnappliedResolution | null>(null);
-  const [installmentId, setInstallmentId] = useState<string | null>(null);
+  const [picked, setInstallmentId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const applying = resolution === "aplicar_em_outra_parcela";
   const options = useChargeableInstallments(search, applying);
+  // A parcela da cobrança que recebeu o dinheiro vem sugerida, se ainda está em aberto. Quem confirma é a pessoa.
+  const suggested = options.data?.find((item) => item.installmentId === payment.installmentId);
+  const installmentId = picked ?? suggested?.installmentId ?? null;
+  const choices = suggested ? [suggested, ...(options.data ?? []).filter((item) => item !== suggested)] : options.data ?? [];
   const ready = resolution !== null && (!applying || installmentId !== null);
 
   const confirm = async () => {
@@ -153,12 +159,13 @@ function ResolveDialogBody({ payment, onClose }: { payment: UnappliedPayment; on
             {options.isPending ? <p role="status" className="text-sm text-muted-foreground">Buscando parcelas em aberto…</p> : null}
             {options.isSuccess && (options.data ?? []).length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma parcela a receber em aberto.</p> : null}
             <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
-              {(options.data ?? []).map((item) => (
+              {choices.map((item) => (
                 <label key={item.installmentId} className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-primary/5 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
                   <input type="radio" name="parcela-destino" className="mt-1 size-4 accent-primary" checked={installmentId === item.installmentId} onChange={() => setInstallmentId(item.installmentId)} />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{item.partyName ?? "Sem cliente"} · {item.description}</span>
                     <span className="block text-muted-foreground">Parcela {item.number}/{item.installments} · vence {dayBr(item.dueDate, companyZone)} · {brl(item.openCents)}</span>
+                    {item === suggested ? <span className="block text-muted-foreground">Sugerida: é a parcela desta cobrança</span> : null}
                   </span>
                 </label>
               ))}

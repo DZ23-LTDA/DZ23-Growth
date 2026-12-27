@@ -169,6 +169,51 @@ describe("Detalhe da cobrança (F3-I4)", () => {
     expect(toasts.success).toHaveBeenCalledWith("Cobrança cancelada.");
   });
 
+  it("segunda cobrança no banco: o aviso explica e o botão cancela só ela, pela cobrança que a trouxe", async () => {
+    const extra = { chargeId: CHARGE_ENCERRADA.id, providerChargeId: "pay_sobra", state: "viva" as const, code: null, since: "2026-12-09T12:00:00.000Z" };
+    const charge = makeCharge({ leftovers: [extra] });
+    renderDetail(charge);
+    server.overrides.set(`POST /api/finance/charges/${CHARGE_ENCERRADA.id}/cancel`, () => ({ success: true, data: { charge: { ...CHARGE_ENCERRADA, leftovers: [] } } }));
+    const user = userEvent.setup();
+    const notice = await screen.findByRole("status", { name: "Segunda cobrança no banco" });
+    expect(notice).toHaveTextContent(/o cliente ainda consegue pagar por ela/u);
+    await user.click(within(notice).getByRole("button", { name: "Cancelar a que sobrou" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Cancelar a cobrança que sobrou?" });
+    expect(confirm).toHaveTextContent(/A cobrança principal, se houver, continua como está/u);
+    await user.type(within(confirm).getByLabelText("Motivo"), "Sobrou no banco");
+    await user.click(within(confirm).getByRole("button", { name: "Cancelar a que sobrou" }));
+    await waitFor(() => expect(server.calls.filter((call) => call.path.endsWith("/cancel"))).toEqual([
+      expect.objectContaining({ path: `/api/finance/charges/${CHARGE_ENCERRADA.id}/cancel`, body: { reason: "Sobrou no banco", leftoverId: "pay_sobra" } }),
+    ]));
+    expect(toasts.success).toHaveBeenCalledWith("A segunda cobrança foi cancelada no banco.");
+  });
+
+  it("segunda cobrança ainda na lista depois do pedido: diz que está sendo enviado, não que cancelou", async () => {
+    const extra = { chargeId: CH_ATIVA, providerChargeId: "pay_sobra", state: "viva" as const, code: null, since: "2026-12-09T12:00:00.000Z" };
+    renderDetail(makeCharge({ leftovers: [extra] }));
+    server.overrides.set(`POST /api/finance/charges/${CH_ATIVA}/cancel`, () => ({ success: true, data: { charge: makeCharge({ leftovers: [{ ...extra, state: "cancelando" }] }) } }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancelar a que sobrou" }));
+    const confirm = await screen.findByRole("alertdialog");
+    await user.type(within(confirm).getByLabelText("Motivo"), "Sobrou no banco");
+    await user.click(within(confirm).getByRole("button", { name: "Cancelar a que sobrou" }));
+    await waitFor(() => expect(toasts.info).toHaveBeenCalledWith(expect.stringMatching(/está sendo enviado ao banco/u)));
+    expect(toasts.success).not.toHaveBeenCalled();
+  });
+
+  it.each([["paga", /Pagamentos sem título/u], ["cancelando", /está sendo enviado ao banco/u]] as const)("segunda cobrança %s: explica, sem botão de cancelar", async (state, text) => {
+    renderDetail(makeCharge({ leftovers: [{ chargeId: CH_ATIVA, providerChargeId: "pay_sobra", state, code: null, since: "2026-12-09T12:00:00.000Z" }] }));
+    expect(await screen.findByRole("status", { name: "Segunda cobrança no banco" })).toHaveTextContent(text);
+    expect(screen.queryByRole("button", { name: "Cancelar a que sobrou" })).not.toBeInTheDocument();
+  });
+
+  it("segunda cobrança: quem não pode cancelar vê o aviso, sem o botão", async () => {
+    accessState.options = { denyActions: [["charges", "delete"]] };
+    renderDetail(makeCharge({ leftovers: [{ chargeId: CH_ATIVA, providerChargeId: "pay_sobra", state: "viva", code: "PAYMENT_PROVIDER_AUTH", since: "2026-12-09T12:00:00.000Z" }] }));
+    expect(await screen.findByRole("status", { name: "Segunda cobrança no banco" })).toHaveTextContent(/O último cancelamento não deu certo/u);
+    expect(screen.queryByRole("button", { name: "Cancelar a que sobrou" })).not.toBeInTheDocument();
+  });
+
   it("cancelar pago no meio do caminho (409) mostra a mensagem do servidor", async () => {
     renderDetail();
     server.overrides.set(`POST /api/finance/charges/${CH_ATIVA}/cancel`, () => {

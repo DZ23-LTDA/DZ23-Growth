@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { eventSendsFiscalJob } from '../api/src/fiscal/events/event-sends.job.js';
 import { FINANCE_JOBS } from '../api/src/scheduler/finance-jobs.js';
 import {
   FinanceWorkerRuntime,
@@ -112,6 +113,31 @@ function runtime(jobs: readonly FinanceJob[], options: {
 afterEach(() => resetFinanceWorkerHealth());
 
 describe('F3-F2: worker do financeiro', () => {
+  it('as rotinas de envio seguram a empresa por um minuto se o programa cair; as outras, pelo tempo do programa', async () => {
+    const clock = { now: NOON };
+    const never = new Promise<never>(() => undefined);
+    const calls: Calls = [];
+    const stuck = (name: string, leaseMs?: number): FinanceJob => ({ name, everyMs: 60_000, ...(leaseMs === undefined ? {} : { leaseMs }), run: () => never });
+    const store = new MemoryLeaseStore(() => clock.now);
+    const down = new FinanceWorkerRuntime({ jobs: [stuck('envio-de-teste', 60_000)], lease: new SchedulerLeaseCoordinator(store, 600_000, '11111111-1111-4111-8111-111111111111', () => clock.now.getTime()), slots: store, database, listCompanies: async () => [A], clock: () => clock.now, logger: silentLogger });
+    const other = new FinanceWorkerRuntime({ jobs: [stuck('outra-de-teste')], lease: new SchedulerLeaseCoordinator(store, 600_000, '11111111-1111-4111-8111-111111111111', () => clock.now.getTime()), slots: store, database, listCompanies: async () => [A], clock: () => clock.now, logger: silentLogger });
+    void down.tick();
+    void other.tick();
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    const up = () => new FinanceWorkerRuntime({ jobs: [job('envio-de-teste', calls, { everyMs: 60_000 }), job('outra-de-teste', calls, { everyMs: 60_000 })], lease: new SchedulerLeaseCoordinator(store, 600_000, '22222222-2222-4222-8222-222222222222', () => clock.now.getTime()), slots: store, database, listCompanies: async () => [A], clock: () => clock.now, logger: silentLogger }).tick();
+    clock.now = new Date(NOON.getTime() + 59_000);
+    await up();
+    expect(calls).toEqual([]);
+    clock.now = new Date(NOON.getTime() + 61_000);
+    await up();
+    expect(calls.map((call) => call.job)).toEqual(['envio-de-teste']);
+    expect([FINANCE_JOBS.find((item) => item.name === 'envios-para-fora')?.leaseMs, eventSendsFiscalJob.leaseMs]).toEqual([60_000, 60_000]);
+  });
+
+  it.each([0, 29_999, 1_200_001, 60_000.5, Number.NaN])('reserva fora do intervalo não é aceita: %s', (leaseMs) => {
+    expect(() => runtime([{ ...job('rotina-a', []), leaseMs }], { clock: { now: NOON } })).toThrow(/leaseMs/u);
+  });
+
   it('erro de uma rotina numa empresa não impede as outras empresas nem as outras rotinas', async () => {
     const calls: Calls = [];
     const clock = { now: NOON };

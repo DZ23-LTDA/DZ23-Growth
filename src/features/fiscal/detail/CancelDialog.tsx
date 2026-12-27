@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { ActionSummary } from "./ActionSummary";
-import { detailErrorInfo, type CancellationPreview, type DetailErrorInfo } from "./api";
+import { detailErrorInfo, type CancelResult, type CancellationPreview, type DetailErrorInfo } from "./api";
 import { useCancelDocument, useCancellationDialogPreview } from "./hooks";
 import { dateTimeBr, noteHeading, remainingText } from "./labels";
 
@@ -75,7 +75,7 @@ function CancelBody({ nonce, document, recipientName, establishmentName, onClose
   const alertRef = useRef<HTMLDivElement>(null);
   const [justification, setJustification] = useState("");
   const [problem, setProblem] = useState<DetailErrorInfo | null>(null);
-  const [result, setResult] = useState<FiscalDocument | null>(null);
+  const [result, setResult] = useState<CancelResult | null>(null);
   const action = `Cancelar a ${noteHeading(document.type, document.number, document.series)}`;
 
   useEffect(() => {
@@ -99,7 +99,7 @@ function CancelBody({ nonce, document, recipientName, establishmentName, onClose
   if (result) {
     return (
       <>
-        <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{resultMessage(result.status)}</p>
+        <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{result.cancellationAlreadyRequested ? "Já existe um pedido de cancelamento desta nota em conferência com a autoridade. Nada novo foi enviado. O DZ23 atualiza a nota sozinho quando ela confirmar." : resultMessage(result.status)}</p>
         <DialogFooter><Button type="button" onClick={onClose}>Fechar</Button></DialogFooter>
       </>
     );

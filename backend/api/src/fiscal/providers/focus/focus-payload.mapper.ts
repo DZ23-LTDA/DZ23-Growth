@@ -587,7 +587,7 @@ export function toFocusPayload(doc: FocusDocumentInput): Record<string, unknown>
     case 'nfse_nacional':
       throw new FocusPayloadError(
         'FOCUS_PAYLOAD_KIND_UNAVAILABLE',
-        'NFS-e Nacional pela Focus aguarda a tabela de campos da DPS (não baixada na K1); use o piloto open_notas_br.',
+        'NFS-e Nacional pela Focus aguarda a tabela de campos da DPS (não baixada na K1); use o emissor do DZ23.',
         'kind',
       );
     default:

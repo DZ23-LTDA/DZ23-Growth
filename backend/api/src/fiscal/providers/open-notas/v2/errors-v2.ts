@@ -26,41 +26,44 @@ const rejected = (http: number, message: string, retryable = false): OpenNotasV2
   http, retryable, handling: { kind: 'error', port: 'FISCAL_PROVIDER_REJECTED' }, message,
 });
 
+/** A pessoa confirmou a produção, mas o emissor ainda não a liberou. Nada saiu: a nota não vale e a venda não muda. */
+export const PRODUCTION_NOT_RELEASED = 'A emissão valendo ainda não foi liberada para este tipo de nota. Nada foi enviado e a venda continua salva.';
+
 /**
  * Catálogo do contrato (ONB-080) + os códigos que o próprio DZ23 usa antes de enviar (`PEDIDO_INVALIDO`) ou ao ler um
  * aviso sem documento (`AVISO_SEM_DOCUMENTO`). Código fora do catálogo → `FISCAL_PROVIDER_REJECTED` com o texto do
  * provedor (nunca vira autorização).
  */
 export const OPEN_NOTAS_V2_ERROR_CATALOG = Object.freeze({
-  IDEMPOTENCIA_CONFLITO: rejected(409, 'Já existe documento no open_notas_br com esta referência e outro conteúdo. Nada foi alterado; confira a nota original antes de emitir de novo.'),
-  IDEMPOTENCIA_EM_ANDAMENTO: { http: 409, retryable: true, handling: { kind: 'state', status: 'processando' }, message: 'O open_notas_br ainda está processando o pedido anterior com esta referência.' },
+  IDEMPOTENCIA_CONFLITO: rejected(409, 'Já existe documento no emissor do DZ23 com esta referência e outro conteúdo. Nada foi alterado; confira a nota original antes de emitir de novo.'),
+  IDEMPOTENCIA_EM_ANDAMENTO: { http: 409, retryable: true, handling: { kind: 'state', status: 'processando' }, message: 'O emissor do DZ23 ainda está processando o pedido anterior com esta referência.' },
   IDEMPOTENCIA_CABECALHO_DIVERGENTE: rejected(422, 'O cabeçalho Idempotency-Key diferiu da referência do documento. Nada foi enviado.'),
   TENTATIVA_ANTERIOR_NAO_FINAL: rejected(409, 'A tentativa anterior desta nota ainda não terminou sem nota (pode estar autorizada ou em processamento). Consulte a anterior antes de tentar de novo.'),
   TOTAL_DIVERGENTE: rejected(422, 'Um total do documento difere da soma dos itens. Nada foi enviado à autoridade; recalcule a nota.'),
   TRIBUTO_INCONSISTENTE: rejected(422, 'Um tributo não bate com base × alíquota (NBR 5891). Nada foi enviado à autoridade; recalcule a nota.'),
   REGRA_LEIAUTE: rejected(422, 'O documento fere uma regra do leiaute oficial. Nada foi enviado à autoridade; corrija o dado indicado.'),
-  LEIAUTE_INDISPONIVEL_NA_DATA: rejected(422, 'Não há leiaute oficial vigente para a data de emissão desta nota no open_notas_br.'),
+  LEIAUTE_INDISPONIVEL_NA_DATA: rejected(422, 'Não há leiaute oficial vigente para a data de emissão desta nota no emissor do DZ23.'),
   PEDIDO_INVALIDO: rejected(422, 'O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado.'),
-  MODELO_SEM_MOTOR: { http: 501, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'Este modelo de documento ainda não tem emissor no open_notas_br.' },
-  CAPACIDADE_INDISPONIVEL: { http: 409, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'O open_notas_br ainda não faz esta operação para este modelo.' },
+  MODELO_SEM_MOTOR: { http: 501, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'Este modelo de documento ainda não tem emissor no emissor do DZ23.' },
+  CAPACIDADE_INDISPONIVEL: { http: 409, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'O emissor do DZ23 ainda não faz esta operação para este modelo.' },
   EVENTO_INEXISTENTE_NO_MODELO: rejected(422, 'Este evento não existe para este modelo de documento (manual oficial do modelo).'),
   EVENTO_FORA_DO_PRAZO: rejected(409, 'O prazo oficial para este evento já passou.'),
   EVENTO_NAO_PERMITIDO_NO_ESTADO: rejected(409, 'Este evento não é permitido na situação atual do documento.'),
   DOCUMENTO_SEM_XML_AUTORIZADO: rejected(409, 'O documento não tem XML autorizado (só autorizado, cancelado, encerrado ou em contingência).'),
-  DOCUMENTO_NAO_ENCONTRADO: rejected(404, 'O documento não foi localizado no open_notas_br com esta referência.'),
-  CERTIFICADO_AUSENTE: rejected(422, 'O open_notas_br não tem certificado A1 desta empresa. Envie o certificado em Configurações fiscais.'),
-  CERTIFICADO_VENCIDO: rejected(422, 'O certificado A1 da empresa no open_notas_br está vencido. Envie o certificado novo em Configurações fiscais.'),
-  CERTIFICADO_CNPJ_BASE_DIVERGENTE: rejected(422, 'O certificado A1 no open_notas_br é de outra raiz de CNPJ (regra 213 do MOC 7.0). Nada foi enviado; envie o certificado desta empresa.'),
-  CSC_AUSENTE: rejected(422, 'Falta o CSC da NFC-e desta UF no open_notas_br. Cadastre o CSC em Configurações fiscais.'),
-  RNTRC_AUSENTE: rejected(422, 'Falta o RNTRC do transportador no open_notas_br.'),
-  CREDENCIAL_MUNICIPAL_AUSENTE: rejected(422, 'Falta a credencial da prefeitura no open_notas_br.'),
+  DOCUMENTO_NAO_ENCONTRADO: rejected(404, 'O documento não foi localizado no emissor do DZ23 com esta referência.'),
+  CERTIFICADO_AUSENTE: rejected(422, 'O emissor do DZ23 não tem certificado A1 desta empresa. Envie o certificado em Configurações fiscais.'),
+  CERTIFICADO_VENCIDO: rejected(422, 'O certificado A1 da empresa no emissor do DZ23 está vencido. Envie o certificado novo em Configurações fiscais.'),
+  CERTIFICADO_CNPJ_BASE_DIVERGENTE: rejected(422, 'O certificado A1 no emissor do DZ23 é de outra raiz de CNPJ (regra 213 do MOC 7.0). Nada foi enviado; envie o certificado desta empresa.'),
+  CSC_AUSENTE: rejected(422, 'Falta o CSC da NFC-e desta UF no emissor do DZ23. Cadastre o CSC em Configurações fiscais.'),
+  RNTRC_AUSENTE: rejected(422, 'Falta o RNTRC do transportador no emissor do DZ23.'),
+  CREDENCIAL_MUNICIPAL_AUSENTE: rejected(422, 'Falta a credencial da prefeitura no emissor do DZ23.'),
   MUNICIPIO_NAO_ADERENTE: rejected(422, 'O município não aderiu ao Emissor Nacional; a NFS-e precisa ir pelo padrão municipal.'),
-  MUNICIPIO_SEM_DRIVER: rejected(422, 'O open_notas_br ainda não emite NFS-e para este município. Seu município ainda não tem emissão automática.'),
-  AMBIENTE_PRODUCAO_NAO_HABILITADO: rejected(403, 'A emissão em produção ainda não foi habilitada para este modelo no open_notas_br (ato do dono).'),
+  MUNICIPIO_SEM_DRIVER: rejected(422, 'O emissor do DZ23 ainda não emite NFS-e para este município. Seu município ainda não tem emissão automática.'),
+  AMBIENTE_PRODUCAO_NAO_HABILITADO: rejected(403, PRODUCTION_NOT_RELEASED),
   AUTORIZADOR_INACESSIVEL: { http: 504, retryable: true, handling: { kind: 'error', port: 'FISCAL_PROVIDER_UNREACHABLE' }, message: 'A autoridade fiscal está fora do ar e o documento não foi transmitido. Tente de novo em alguns minutos.' },
   AUTORIZADOR_TIMEOUT: { http: 504, retryable: true, handling: { kind: 'state', status: 'situacao_incerta' }, message: 'A autoridade não respondeu a tempo e o documento pode ter sido processado. O DZ23 reconsulta antes de qualquer reenvio.' },
-  COTA_EXCEDIDA: { http: 429, retryable: true, handling: { kind: 'error', port: 'FISCAL_PROVIDER_UNREACHABLE' }, message: 'A cota do open_notas_br acabou por agora. Nada foi enviado; tente de novo em alguns minutos.' },
-  AVISO_SEM_DOCUMENTO: rejected(422, 'Este aviso do open_notas_br não aponta um documento (é aviso da conta); não há nota a reconsultar.'),
+  COTA_EXCEDIDA: { http: 429, retryable: true, handling: { kind: 'error', port: 'FISCAL_PROVIDER_UNREACHABLE' }, message: 'A cota do emissor do DZ23 acabou por agora. Nada foi enviado; tente de novo em alguns minutos.' },
+  AVISO_SEM_DOCUMENTO: rejected(422, 'Este aviso do emissor do DZ23 não aponta um documento (é aviso da conta); não há nota a reconsultar.'),
   // F4-FIX-O8 (item 7): do próprio DZ23, antes de enviar (guarda da emissão).
   CERTIFICADO_REMOCAO_PENDENTE: rejected(409, 'A remoção do certificado A1 deste estabelecimento foi pedida e ainda não terminou no emissor fiscal. Nada foi enviado; '
     + 'conclua a remoção em Configurações fiscais (remova de novo) ou envie outro certificado.'),
@@ -87,7 +90,7 @@ export class OpenNotasV2Error extends ProviderError {
   constructor(providerCode: string, options: { message?: string; details?: readonly OpenNotasV2ErrorDetail[]; retryable?: boolean; port?: FiscalProviderErrorCode; cause?: unknown } = {}) {
     const definition = isCatalogCode(providerCode) ? OPEN_NOTAS_V2_ERROR_CATALOG[providerCode] : undefined;
     const port = options.port ?? (definition?.handling.kind === 'error' ? definition.handling.port : 'FISCAL_PROVIDER_REJECTED');
-    const base = definition?.message ?? 'O open_notas_br recusou o pedido.';
+    const base = definition?.message ?? 'O emissor do DZ23 recusou o pedido.';
     const message = (options.message ? `${base} ${options.message}` : base).slice(0, MAX_MESSAGE);
     super(port, { message, ...(options.cause === undefined ? {} : { cause: options.cause }) });
     this.name = 'OpenNotasV2Error';
@@ -158,6 +161,17 @@ export function handlingFor(problem: OpenNotasV2Problem, httpStatus?: number): O
   if (problem.mayHaveBeenProcessed) return { kind: 'state', status: 'situacao_incerta' };
   if (httpStatus !== undefined && httpStatus >= 500 && problem.processedDeclared !== false) return { kind: 'state', status: 'situacao_incerta' };
   return isCatalogCode(problem.code) ? OPEN_NOTAS_V2_ERROR_CATALOG[problem.code].handling : { kind: 'error', port: 'FISCAL_PROVIDER_REJECTED' };
+}
+
+/**
+ * Recusa da emissão. Em produção, `CAPACIDADE_INDISPONIVEL` e `AMBIENTE_PRODUCAO_NAO_HABILITADO` são a produção ainda não liberada: a pessoa lê
+ * isso em português simples, sem o texto interno do emissor. O código continua o dele e a recusa continua sendo "não saiu".
+ */
+export function emissionErrorFromProblem(problem: OpenNotasV2Problem, environment: string): OpenNotasV2Error {
+  const notReleased = environment === 'producao' && !problem.mayHaveBeenProcessed
+    && (problem.code === 'CAPACIDADE_INDISPONIVEL' || problem.code === 'AMBIENTE_PRODUCAO_NAO_HABILITADO');
+  if (!notReleased) return errorFromProblem(problem);
+  return new OpenNotasV2Error('AMBIENTE_PRODUCAO_NAO_HABILITADO', { port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', retryable: false });
 }
 
 export function errorFromProblem(problem: OpenNotasV2Problem): OpenNotasV2Error {

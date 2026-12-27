@@ -83,7 +83,7 @@ const createBody = z.object({
   maxInstallments: z.number().int().optional(),
   idempotencyKey,
 }).strict();
-const cancelBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
+const cancelBody = z.object({ reason: z.string().trim().min(3).max(500), leftoverId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u, 'Use o id informado em leftovers.').optional() }).strict();
 const reissueBody = z.object({ dueDate: DATE, idempotencyKey }).strict();
 const emptyBody = z.object({}).strict().optional();
 const listQuery = z.object({
@@ -124,7 +124,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo f
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não permite a ação, ou a parcela é de outro dono ("só os seus")');
 const E404 = errorEnvelope(404, ['CHARGE_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND'], 'Cobrança ou parcela inexistente, de outra empresa ou fora do escopo de centro de custo/conta do perfil');
-const E409 = errorEnvelope(409, ['INSTALLMENT_NOT_CHARGEABLE', 'CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS', 'CHARGE_ALREADY_PAID', 'CHARGE_NOT_CANCELLABLE', 'CHARGE_NOT_REISSUABLE', 'CHARGE_SEND_IN_PROGRESS', 'CHARGE_PAID_IN_REVIEW'], 'Situação da parcela ou da cobrança não permite');
+const E409 = errorEnvelope(409, ['INSTALLMENT_NOT_CHARGEABLE', 'CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS', 'CHARGE_ALREADY_PAID', 'CHARGE_NOT_CANCELLABLE', 'CHARGE_NOT_REISSUABLE', 'CHARGE_SEND_IN_PROGRESS', 'CHARGE_PAID_IN_REVIEW', 'CHARGE_LEFTOVER_NOT_FOUND', 'CHARGE_LEFTOVER_PAID'], 'Situação da parcela ou da cobrança não permite');
 const E422 = errorEnvelope(422, ['CHARGE_KIND_NOT_SUPPORTED', 'CHARGE_MAX_INSTALLMENTS_INVALID', 'CHARGE_PAYER_DATA_REQUIRED', 'IDEMPOTENCY_KEY_REUSED', 'CHARGE_REISSUE_DATE_INVALID', 'CHARGE_PROVIDER_ERROR'], 'Regra da cobrança (details.missing traz os dados do pagador que faltam)');
 const E503 = errorEnvelope(503, ['PAYMENT_PROVIDER_NOT_CONFIGURED', 'CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', 'CHARGE_PROVIDER_ERROR', 'AUDIT_WRITE_FAILED'], 'Pronto, aguardando credencial; provedor sem resposta; ou a trilha não gravou (nada gravado)');
 const security = [{ bearerAuth: [] }];
@@ -156,7 +156,7 @@ const schemas = {
     response: read,
   },
   get: { tags, security, params, summary: 'Cobrança', description: 'Exige charges: ver (e a parcela visível ao perfil).', response: read },
-  cancel: { tags, security, params, summary: 'Cancela a cobrança no provedor e no DZ23', description: 'Corpo { reason }. Paga → 409. Exige charges: excluir.', response: write },
+  cancel: { tags, security, params, summary: 'Cancela a cobrança no provedor e no DZ23', description: 'Corpo { reason, leftoverId? }. Paga → 409. leftoverId: um dos providerChargeId de leftovers; cancela só essa segunda cobrança da mesma parcela, e a que vale fica como está. Exige charges: excluir.', response: write },
   reissue: {
     tags, security, params, summary: 'Reemite a cobrança com novo vencimento (cancela a ativa e gera outra ligada a ela)',
     description: 'Corpo { dueDate (hoje ou depois; dia sem expediente vai ao próximo dia útil), idempotencyKey }. Link de cartão gera-se de novo. Exige charges: editar.', response: write,
@@ -340,7 +340,7 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
     const session = sessionOf(request, 'workspace:data:write');
     const chargeId = idOf(request);
     const body = cancelBody.parse(request.body);
-    return successResponse({ charge: await service.cancel(await contextOf(request, session), session.scope, { chargeId, reason: body.reason }) }, request.id);
+    return successResponse({ charge: await service.cancel(await contextOf(request, session), session.scope, { chargeId, reason: body.reason, ...(body.leftoverId === undefined ? {} : { leftoverId: body.leftoverId }) }) }, request.id);
   });
 
   app.post('/api/finance/charges/:id/reissue', { schema: schemas.reissue, config, preValidation: accessFirst('edit') }, async (request, reply) => {

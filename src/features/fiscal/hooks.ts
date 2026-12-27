@@ -4,13 +4,15 @@ import { useContext } from "react";
 import { TenantContext } from "@/contexts/tenant-context";
 import { useAccess } from "@/features/access/useAccess";
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { hojeNoFuso } from "@/lib/date-br";
 
+import { isBusinessTimeZone } from "../../../backend/shared/src/business-date";
 import { AUTO_ISSUE_PENDING_PROBE_LIMIT, buildFiscalAlerts, type FiscalAlert } from "./alerts";
 import {
-  countRegimeVersions,
   getCertificateStatus,
   getFiscalModels,
   getReceivedCounters,
+  getRegimeSummary,
   getSalesWithoutDocument,
   listEstablishments,
   listFiscalDocuments,
@@ -23,6 +25,7 @@ import { fiscalKeys } from "./keys";
 import { fiscalSetupLink } from "./paths";
 import { listReceivedAlerts } from "./received/api";
 import { receivedKeys } from "./received/keys";
+import { ISSUER_BLOCKED, ISSUER_STATE_TEXT, issuerState, usesOnlyReserve } from "./issuer-setup";
 import { listAutoIssuePendings } from "./settings/api";
 
 /** Empresa ativa (chave do cache). Fora do provedor (testes isolados) vale "". */
@@ -111,16 +114,23 @@ export function useFiscalSetupGaps(options: { enabled: boolean; canSetup: boolea
     })),
   });
   const regimes = useQueries({
-    queries: active.map((item) => ({
-      queryKey: fiscalKeys.regime(companyId, item.id),
-      queryFn: () => countRegimeVersions(item.id),
-      retry: false,
-      enabled: options.enabled && options.canSetup,
-    })),
+    queries: active.map((item) => {
+      // O dia é o do estabelecimento; sem o fuso dele não se afirma por onde ele emite.
+      const on = item.timeZone && isBusinessTimeZone(item.timeZone) ? hojeNoFuso(item.timeZone) : null;
+      return {
+        queryKey: [...fiscalKeys.regime(companyId, item.id), on],
+        queryFn: () => getRegimeSummary(item.id, on),
+        retry: false,
+        enabled: options.enabled && options.canSetup,
+      };
+    }),
   });
 
   const gaps: SetupGap[] = [];
-  if (models.data?.provider.mode === "desligado") gaps.push({ id: "emissor", text: "Conecte o emissor de notas fiscais.", to: setupLink("emissor") });
+  const issuer = models.data ? issuerState(models.data.provider) : null;
+  // Todos os estabelecimentos emitem só pela reserva: a situação do emissor do DZ23 não é falta deles.
+  const onlyReserve = models.data !== undefined && active.length > 0 && regimes.every((item) => item.data !== undefined && usesOnlyReserve(models.data, item.data.reserve));
+  if (issuer !== null && !onlyReserve && (ISSUER_BLOCKED.has(issuer) || issuer === "preparando" || issuer === "demorando")) gaps.push({ id: "emissor", text: ISSUER_STATE_TEXT[issuer], to: setupLink("emissor") });
   if (options.canSetup && establishments.isSuccess) {
     if (active.length === 0) gaps.push({ id: "estabelecimento", text: "Cadastre o estabelecimento que vai emitir (CNPJ, inscrições e endereço).", to: setupLink("estabelecimentos") });
     active.forEach((item, index) => {
@@ -128,7 +138,7 @@ export function useFiscalSetupGaps(options: { enabled: boolean; canSetup: boolea
       const certificate = certificates[index]?.data;
       if (certificate && certificate.certificate === null) gaps.push({ id: `certificado-${item.id}`, text: `Envie o certificado digital A1 de ${item.name}.`, to: setupLink("certificado", item.id) });
       else if (certificate?.expired) gaps.push({ id: `certificado-vencido-${item.id}`, text: `O certificado digital de ${item.name} está vencido. Envie um novo.`, to: setupLink("certificado", item.id) });
-      if (regimes[index]?.data === 0) gaps.push({ id: `regime-${item.id}`, text: `Informe o regime tributário de ${item.name}.`, to: setupLink("regime", item.id) });
+      if (regimes[index]?.data?.versions === 0) gaps.push({ id: `regime-${item.id}`, text: `Informe o regime tributário de ${item.name}.`, to: setupLink("regime", item.id) });
     });
   }
 

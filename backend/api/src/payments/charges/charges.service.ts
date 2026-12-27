@@ -62,6 +62,11 @@ import type { PublicChargeView } from './public-charge.js';
  * existe. A parcela é relida, travada, com a vez na mão, e de novo ao gravar o resultado: paga, cancelada ou com outro
  * valor, a cobrança não sai; se já tinha saído, é cancelada pela mesma fila.
  *
+ * A SOBRA: um pedido atrasado pode deixar no provedor uma segunda cobrança da mesma parcela, com a nossa referência e outro id. A conferência da tela e a
+ * rotina `cobranca-reconsulta-pagamento` procuram por ela (`sweepLeftovers`) e guardam o achado na própria fila: consulta com a chave `sobra:<id no provedor>`,
+ * em que a última diz a situação (`enviado`: já não existe lá, ou virou pagamento sem título; aberta: o cancelamento está a caminho; o resto: ainda está lá).
+ * Quem cancela é uma pessoa, e só a sobra (`cancelLeftover`): nunca a que está gravada na cobrança, nem a que já foi paga.
+ *
  * SÓ UM PROCESSO CHAMA O PROVEDOR (F3-FIX2, ALTO da auditoria Codex da onda 3: dois POST no Asaas, que não
  * tem chave de idempotência): a reserva é atômica no banco ANTES da chamada. Tentativa 'criando' → a vez da
  * fila (e `attempted_at`); tentativa incerta → marca "em envio" (`sending_at`, vence em
@@ -113,6 +118,18 @@ export interface ChargeSending {
   responsibleId: string;
 }
 
+/** Uma segunda cobrança da mesma parcela, viva ou paga no provedor. */
+export interface ChargeLeftover {
+  /** De qual cobrança é a referência: é por ela que se pede o cancelamento. */
+  chargeId: string;
+  providerChargeId: string;
+  /** `paga`: o dinheiro vai para "pagamentos sem título"; não se cancela. */
+  state: 'viva' | 'cancelando' | 'paga';
+  /** Por que o último cancelamento não deu certo, se houve um. */
+  code: string | null;
+  since: string;
+}
+
 export interface ChargeView {
   id: string;
   installmentId: string;
@@ -155,6 +172,8 @@ export interface ChargeView {
   netCents: number | null;
   /** null: cobrança de antes da fila, ou agendada pelo Pix Automático. */
   sending: ChargeSending | null;
+  /** Na lista, as desta cobrança; no detalhe e no "Atualizar", as de toda a parcela. */
+  leftovers: ChargeLeftover[];
   /** Só no "Atualizar": o que o provedor disse agora (a baixa de 'paga' é da E5). */
   providerStatus?: ProviderCharge['status'];
   providerPaidCents?: number;
@@ -162,7 +181,7 @@ export interface ChargeView {
 }
 
 export type ChargeListItem = ChargeView & Pick<ChargeListRow, 'installmentNumber' | 'installmentsCount' | 'documentId' | 'partyId' | 'ownerId'>
-  /** O último envio não saiu (ou ninguém sabe), e ninguém resolveu ainda: a parcela segue em aberto e sem cobrança mais nova. */
+  /** O último envio não saiu (ou ninguém sabe), e ninguém resolveu ainda: a parcela segue em aberto e sem cobrança mais nova. Ou há uma sobra no provedor. */
   & { needsAction: boolean };
 
 export type ChargeErrorCode =
@@ -182,6 +201,8 @@ export type ChargeErrorCode =
   | 'CHARGE_NOT_REISSUABLE'
   | 'CHARGE_REISSUE_DATE_INVALID'
   | 'CHARGE_SEND_IN_PROGRESS'
+  | 'CHARGE_LEFTOVER_NOT_FOUND'
+  | 'CHARGE_LEFTOVER_PAID'
   | 'CHARGE_PROVIDER_ERROR';
 
 const ERRORS: Record<Exclude<ChargeErrorCode, 'CHARGE_PROVIDER_ERROR'>, { status: number; message: string }> = {
@@ -201,6 +222,8 @@ const ERRORS: Record<Exclude<ChargeErrorCode, 'CHARGE_PROVIDER_ERROR'>, { status
   CHARGE_NOT_REISSUABLE: { status: 409, message: 'Esta cobrança não pode ser reemitida: link de cartão gera-se de novo; cobrança paga ou em geração não se reemite.' },
   CHARGE_REISSUE_DATE_INVALID: { status: 422, message: 'O novo vencimento precisa ser hoje ou depois (AAAA-MM-DD).' },
   CHARGE_SEND_IN_PROGRESS: { status: 409, message: 'Já há um pedido desta cobrança a caminho do provedor. Aguarde alguns instantes e atualize.' },
+  CHARGE_LEFTOVER_NOT_FOUND: { status: 409, message: 'Esta segunda cobrança já não está no banco. Atualize a lista.' },
+  CHARGE_LEFTOVER_PAID: { status: 409, message: 'O cliente já pagou esta segunda cobrança: ela não pode ser cancelada. O pagamento aparece em Cobranças > Pagamentos sem título (pode levar até 15 minutos).' },
 };
 
 export class ChargeError extends Error {
@@ -248,6 +271,14 @@ const STOPPED: Record<StopCode, string> = {
 const SEND_WITHIN_MS = 60_000;
 /** Espera antes de cada nova tentativa de cancelar ou consultar sem resposta; acabou, vira pendência. */
 const RETRY_SECONDS = [60, 300, 900, 3600, 10_800] as const;
+/** A sobra na fila: consulta com esta chave e o id dela no provedor. */
+const LEFTOVER_KEY = 'sobra:';
+const LEFTOVER_FOUND = 'CHARGE_LEFT_OVER';
+const LEFTOVER_PAID = 'CHARGE_LEFT_OVER_PAID';
+/** Por quanto tempo a rotina procura sobra de quem teve dúvida ao gerar, quantas por rodada, e de quanto em quanto tempo o achado é gravado de novo (a limpeza da fila apaga em 90 dias). */
+const LEFTOVER_SEARCH_MS = 3 * 24 * 3600_000;
+const LEFTOVER_BATCH = 50;
+const LEFTOVER_RENEW_MS = 30 * 24 * 3600_000;
 const SEND_ACTION: Partial<Record<OutsideSendKind, ChargeSending['action']>> = { cobranca_gerar: 'gerar', cobranca_cancelar: 'cancelar', cobranca_reemitir: 'reemitir' };
 const SEND_STATE: Record<OutsideSendState, ChargeSending['state']> = { aguardando: 'enviando', enviando: 'enviando', enviado: 'enviado', nao_saiu: 'nao_saiu', incerto: 'incerto' };
 
@@ -262,6 +293,10 @@ const sendingOf = (send: OutsideSend | undefined, charge: ChargeRecord, review?:
   const settled = (action === 'reemitir' && send.state === 'enviado' && send.code !== null) || (action === 'gerar' && send.state === 'incerto' && charge.status === 'falhou' && !charge.outcomeUncertain);
   return { action, state: settled ? 'nao_saiu' : SEND_STATE[send.state], code: send.code, since: send.updatedAt, responsibleId: send.requestedBy };
 };
+
+const leftoverOf = (look: OutsideSend): ChargeLeftover | null => (look.state === 'enviado' ? null : { chargeId: look.recordId, providerChargeId: look.sendKey.slice(LEFTOVER_KEY.length),
+  state: look.state === 'aguardando' || look.state === 'enviando' ? 'cancelando' : look.code === LEFTOVER_PAID ? 'paga' : 'viva',
+  code: look.code === LEFTOVER_FOUND || look.code === LEFTOVER_PAID ? null : look.code, since: look.updatedAt });
 
 /** Como terminou o envio de quem gera, pelo que ficou gravado na cobrança. */
 const outcomeOf = (charge: ChargeRecord): Extract<OutsideOutcome, { state: 'enviado' | 'nao_saiu' | 'incerto' }> => (charge.status !== 'falhou' ? { state: 'enviado' }
@@ -358,7 +393,7 @@ export class ChargesService<Tx = unknown> {
       barcode: charge.barcode, checkoutUrl: charge.checkoutUrl, publicUrl: this.publicUrlOf(charge.id), paidAt: charge.paidAt, paidCents: charge.paidCents,
       failureCode: charge.failureCode, failureMessage: charge.failureMessage, outcomeUncertain: charge.outcomeUncertain, cancelReason: charge.cancelReason,
       cancelledAt: charge.cancelledAt, replacesChargeId: charge.replacesChargeId, createdAt: charge.createdAt, updatedAt: charge.updatedAt,
-      createdBy: charge.createdBy, viewedAt: charge.viewedAt, providerFeeCents: null, netCents: null, sending,
+      createdBy: charge.createdBy, viewedAt: charge.viewedAt, providerFeeCents: null, netCents: null, sending, leftovers: [],
     };
   }
 
@@ -384,11 +419,13 @@ export class ChargesService<Tx = unknown> {
       const pending = new Set(unsettled.filter((row) => row.status === 'ativa' || row.status === 'criando' || row.outcomeUncertain).map((row) => row.id));
       const gone = unsettled.filter((row) => !pending.has(row.id)).map((row) => row.id);
       for (const id of gone.length > 0 ? await this.repo.currentOf(tx, scope, gone) : []) pending.add(id);
+      const leftovers = await this.leftoversOf(tx, scope, result.items.map((row) => row.id));
+      for (const { chargeId } of leftovers) pending.add(chargeId);
       const items: ChargeListItem[] = [];
       for (const row of result.items) {
         const sending = sendingOf(sends.get(row.id), row, reviews.get(row.id));
         items.push(await this.withFee(tx, scope, { ...this.view(row, sending), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
-          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId, needsAction: pending.has(row.id) }));
+          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId, needsAction: pending.has(row.id), leftovers: leftovers.filter((leftover) => leftover.chargeId === row.id) }));
       }
       return { items, total: result.total, page: filter.page, pageSize: filter.pageSize };
     });
@@ -396,8 +433,20 @@ export class ChargesService<Tx = unknown> {
 
   async get(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
     return (await this.loadAuthorized(context, scope, chargeId, 'view', async (tx, charge) =>
-      this.withFee(tx, scope, this.view(charge, sendingOf((await this.repo.sends.latest(tx, scope, [charge.id])).get(charge.id), charge,
-        charge.status === 'falhou' ? (await this.repo.paidReviews(tx, scope, [charge.id])).get(charge.id) : undefined))))).done;
+      this.withFee(tx, scope, { ...this.view(charge, sendingOf((await this.repo.sends.latest(tx, scope, [charge.id])).get(charge.id), charge,
+        charge.status === 'falhou' ? (await this.repo.paidReviews(tx, scope, [charge.id])).get(charge.id) : undefined)), leftovers: await this.leftoversOfInstallment(tx, scope, charge.installmentId) }))).done;
+  }
+
+  private async leftoversOf(tx: Tx, scope: FinanceScope, chargeIds: readonly string[]): Promise<ChargeLeftover[]> {
+    const known = (await this.repo.sends.lastLooks(tx, scope, chargeIds, LEFTOVER_KEY)).flatMap((look) => leftoverOf(look) ?? []);
+    if (known.length === 0) return known;
+    // O dinheiro que já está em "pagamentos sem título" é tratado lá.
+    const received = await this.repo.receivedPayments(tx, scope, known.map((leftover) => leftover.providerChargeId));
+    return known.filter((leftover) => !received.has(leftover.providerChargeId));
+  }
+
+  private async leftoversOfInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeLeftover[]> {
+    return this.leftoversOf(tx, scope, await this.repo.idsOfInstallment(tx, scope, installmentId));
   }
 
   /**
@@ -612,7 +661,7 @@ export class ChargesService<Tx = unknown> {
         if (next.begun) {
           const sent = next.begun.turn ? await this.deliver(context, scope, next.begun.charge, next.begun.turn) : next.begun.charge;
           if (sent.status === 'falhou') throw new ChargeError('CHARGE_PROVIDER_ERROR', { providerCode: sent.failureCode });
-        } else if (claimed.kind === 'cobranca_consultar') await this.deliverLook(context, scope, claimed);
+        } else if (claimed.kind === 'cobranca_consultar') await (claimed.sendKey.startsWith(LEFTOVER_KEY) ? this.deliverLeftover(context, scope, claimed) : this.deliverLook(context, scope, claimed));
         else await this.deliverCancel(context, scope, claimed);
         report.processed += 1;
       } catch (error) {
@@ -833,7 +882,11 @@ export class ChargesService<Tx = unknown> {
         released = true;
         return;
       }
-      const existing = found;
+      // Dois pedidos podem ter chegado: vale a paga, e as outras vivas são canceladas também.
+      const all = await resolved.provider.findCharges?.(attempt.id).catch(() => { throw unresolved(attempt.id, now); }) ?? [];
+      const existing = found.status === 'paga' ? found : all.find((other) => other.status === 'paga') ?? found;
+      const alive = [found, ...all.filter((other) => other.providerChargeId !== found.providerChargeId)].filter((other) => other.status === 'ativa' && other.providerChargeId !== existing.providerChargeId);
+      for (const other of alive) await resolved.provider.cancelCharge(other.providerChargeId).catch(() => { throw unresolved(attempt.id, now); });
       if (attempt.providerChargeId === null) {
         // O id do provedor fica gravado ANTES do cancelamento: uma nova tentativa já sabe qual é, e o aviso de pagamento acha a cobrança.
         await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { providerChargeId: existing.providerChargeId, updatedBy: context.actorId }));
@@ -942,7 +995,9 @@ export class ChargesService<Tx = unknown> {
 
   /* ---------------------------------------------------------------------------------- cancelar */
 
-  async cancel(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; reason: string }): Promise<ChargeView> {
+  /** `leftoverId`: cancela só a sobra com este id no provedor (`ChargeView.leftovers`); a cobrança gravada fica como está. */
+  async cancel(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; reason: string; leftoverId?: string }): Promise<ChargeView> {
+    if (input.leftoverId !== undefined) return this.cancelLeftover(context, scope, { ...input, leftoverId: input.leftoverId });
     const askedAt = Date.now();
     const { charge, done: turn } = await this.loadAuthorized(context, scope, input.chargeId, 'delete', (tx, found) => this.queueCancel(tx, context, scope, found, { reason: input.reason }, askedAt));
     return this.cancelView(context, await this.cancelQueued(context, scope, charge, turn), 'cancelar');
@@ -1101,6 +1156,119 @@ export class ChargesService<Tx = unknown> {
     return last ? this.view(last) : null;
   }
 
+  /* ---------------------------------------------------------------------------------- a sobra no provedor */
+
+  /**
+   * Procura no provedor a segunda cobrança de quem teve dúvida ao gerar, grava o achado e fecha o que já não está lá. Não cancela nada. Falha de uma não para as
+   * outras. `paid`: as sobras já pagas que ainda não viraram pagamento sem título.
+   */
+  async sweepLeftovers(context: ChargeContext, scope: FinanceScope, options: { installmentId?: string; checkpoint?: () => Promise<void> } = {}): Promise<{ paid: Array<{ provider: string; chargeId: string; providerChargeId: string }>; errors: string[] }> {
+    const candidates = await this.tx(scope, (tx) => this.repo.leftoverCandidates(tx, scope, { leftoverPrefix: LEFTOVER_KEY, limit: LEFTOVER_BATCH,
+      ...(options.installmentId === undefined ? { since: new Date(this.now().getTime() - LEFTOVER_SEARCH_MS).toISOString() } : { installmentId: options.installmentId }) }));
+    const report = { paid: [] as Array<{ provider: string; chargeId: string; providerChargeId: string }>, errors: [] as string[] };
+    for (const charge of candidates) {
+      await options.checkpoint?.();
+      try {
+        for (const providerChargeId of await this.sweepOne(context, scope, charge.id, charge)) report.paid.push({ provider: charge.provider, chargeId: charge.id, providerChargeId });
+      } catch (error) {
+        report.errors.push(reportedCode(error));
+      }
+    }
+    return report;
+  }
+
+  private async sweepOne(context: ChargeContext, scope: FinanceScope, chargeId: string, read: ChargeRecord): Promise<string[]> {
+    const resolved = await this.resolveFor(scope, read);
+    let found: ProviderCharge[] | undefined;
+    try {
+      found = await resolved.provider.findCharges?.(chargeId);
+    } finally {
+      await resolved.release().catch(() => undefined);
+    }
+    if (!found) return [];
+    return this.tx(scope, async (tx) => {
+      const charge = await this.repo.findById(tx, scope, chargeId);
+      if (!charge || charge.status === 'criando' || (charge.status === 'falhou' && charge.outcomeUncertain)) return [];
+      // A que está gravada não é sobra. Numa tentativa que falhou, nenhuma devia estar viva: qualquer uma é.
+      const there = found.filter((item) => (item.status === 'ativa' || item.status === 'paga') && (charge.status === 'falhou' || item.providerChargeId !== charge.providerChargeId));
+      const received = await this.repo.receivedPayments(tx, scope, there.map((item) => item.providerChargeId));
+      const left = new Map(there.filter((item) => !received.has(item.providerChargeId)).map((item) => [LEFTOVER_KEY + item.providerChargeId, item.status === 'paga' ? LEFTOVER_PAID : LEFTOVER_FOUND]));
+      const looks = new Map((await this.repo.sends.lastLooks(tx, scope, [charge.id], LEFTOVER_KEY)).map((look) => [look.sendKey, look]));
+      for (const [sendKey, code] of left) {
+        const last = looks.get(sendKey);
+        if (last && last.state !== 'enviado' && last.code === code && this.now().getTime() - Date.parse(last.updatedAt) < LEFTOVER_RENEW_MS) continue;
+        if (await this.noteLeftover(tx, scope, charge, sendKey, { state: 'incerto', code }) && (!last || last.state === 'enviado')) {
+          await context.audit({ action: 'charge.leftover_found', resource: 'charges', recordId: charge.id, summary: 'Achamos no provedor uma segunda cobrança da mesma parcela',
+            after: { providerChargeId: sendKey.slice(LEFTOVER_KEY.length), paid: code === LEFTOVER_PAID } }, tx);
+        }
+      }
+      for (const look of looks.values()) {
+        if (!left.has(look.sendKey) && (look.state === 'incerto' || look.state === 'nao_saiu')) await this.noteLeftover(tx, scope, charge, look.sendKey, { state: 'enviado' });
+      }
+      return [...left].filter(([, code]) => code === LEFTOVER_PAID).map(([sendKey]) => sendKey.slice(LEFTOVER_KEY.length));
+    });
+  }
+
+  /** O que se sabe da sobra, numa linha que já nasce terminada. `false`: há outra consulta aberta desta cobrança; fica para a próxima. */
+  private async noteLeftover(tx: Tx, scope: FinanceScope, charge: ChargeRecord, sendKey: string, outcome: OutsideOutcome): Promise<boolean> {
+    const entry = await this.repo.sends.enqueue(tx, scope, { id: randomUUID(), kind: 'cobranca_consultar', recordId: charge.id, sendKey, requestedBy: charge.createdBy });
+    const turn = entry.created ? await this.repo.sends.claim(tx, scope, entry.id, [entry.kind]) : null;
+    return turn !== null && this.repo.sends.finish(tx, scope, turn, outcome);
+  }
+
+  private async cancelLeftover(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; reason: string; leftoverId: string }): Promise<ChargeView> {
+    const askedAt = Date.now();
+    const sendKey = LEFTOVER_KEY + input.leftoverId;
+    const { done: turn } = await this.loadAuthorized(context, scope, input.chargeId, 'delete', async (tx, charge) => {
+      // Só o que foi achado por nós, e nunca a que vale.
+      const known = (await this.leftoversOf(tx, scope, [charge.id])).find((leftover) => leftover.providerChargeId === input.leftoverId);
+      if (!known || isRecorded(charge, input.leftoverId)) throw new ChargeError('CHARGE_LEFTOVER_NOT_FOUND', { chargeId: charge.id });
+      if (known.state === 'paga') throw new ChargeError('CHARGE_LEFTOVER_PAID', { chargeId: charge.id });
+      return this.queue(tx, context, scope, { kind: 'cobranca_consultar', recordId: charge.id, sendKey, request: { reason: input.reason.slice(0, 500) } }, askedAt);
+    });
+    if (turn) await this.deliverLeftover(context, scope, turn);
+    else if (!currentRecordGuard()) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: input.chargeId });
+    return this.get(context, scope, input.chargeId);
+  }
+
+  /** Com a vez: pergunta ao provedor o que ela é agora, e só então cancela. */
+  private async deliverLeftover(context: ChargeContext, scope: FinanceScope, turn: Turn): Promise<void> {
+    if (this.late(turn)) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: turn.recordId });
+    const providerChargeId = turn.sendKey.slice(LEFTOVER_KEY.length);
+    const stop = async (outcome: OutsideOutcome, error: unknown): Promise<never> => {
+      await this.tx(scope, (tx) => this.repo.sends.finish(tx, scope, turn, outcome));
+      throw error;
+    };
+    let reason: string;
+    try {
+      reason = (JSON.parse(this.seal.decrypt(turn.request!, this.sealOf(scope, turn.kind, turn.id))) as CancelRequest).reason;
+    } catch (error) {
+      return stop({ state: 'incerto', code: 'OUTSIDE_SEND_UNREADABLE' }, error);
+    }
+    const charge = await this.tx(scope, (tx) => this.repo.findById(tx, scope, turn.recordId));
+    if (!charge || isRecorded(charge, providerChargeId)) return stop({ state: 'enviado' }, new ChargeError('CHARGE_LEFTOVER_NOT_FOUND', { chargeId: turn.recordId }));
+    let found: ProviderCharge;
+    try {
+      const resolved = await this.resolveFor(scope, charge);
+      try {
+        found = await resolved.provider.getCharge(providerChargeId);
+        if (found.reference === charge.id && found.status === 'ativa') await resolved.provider.cancelCharge(providerChargeId);
+      } finally {
+        await resolved.release().catch(() => undefined);
+      }
+    } catch (error) {
+      const { code, uncertain } = providerMessage(error);
+      return stop(uncertain ? this.again(turn, code) : { state: 'nao_saiu', code }, wrapProviderError(error));
+    }
+    if (found.reference !== charge.id) return stop({ state: 'enviado' }, new ChargeError('CHARGE_LEFTOVER_NOT_FOUND', { chargeId: charge.id }));
+    if (found.status === 'paga') return stop({ state: 'incerto', code: LEFTOVER_PAID }, new ChargeError('CHARGE_LEFTOVER_PAID', { chargeId: charge.id }));
+    await this.tx(scope, async (tx) => {
+      if (!await this.repo.sends.finish(tx, scope, turn, { state: 'enviado' })) throw new ChargeError('CHARGE_SEND_IN_PROGRESS', { chargeId: charge.id });
+      await context.audit({ action: 'charge.leftover_cancelled', resource: 'charges', recordId: charge.id, summary: 'Segunda cobrança da mesma parcela cancelada no provedor',
+        after: { providerChargeId, reason } }, tx);
+    });
+  }
+
   /* ---------------------------------------------------------------------------------- reemitir */
 
   async reissue(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; dueDate: string; idempotencyKey: string }): Promise<{ charge: ChargeView; replayed: boolean }> {
@@ -1138,6 +1306,13 @@ export class ChargesService<Tx = unknown> {
    * (perguntar de novo não muda nada no provedor); a ação de uma IA põe a pergunta na fila.
    */
   async refresh(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
+    const view = await this.refreshOne(context, scope, chargeId);
+    // A ação de uma IA não procura: a rotina procura por ela.
+    if (!currentRecordGuard()) await this.sweepLeftovers(context, scope, { installmentId: view.installmentId });
+    return { ...view, leftovers: await this.tx(scope, (tx) => this.leftoversOfInstallment(tx, scope, view.installmentId)) };
+  }
+
+  private async refreshOne(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
     const { charge, installment } = await this.loadAuthorized(context, scope, chargeId, 'view');
     if (charge.status === 'criando') {
       return this.view(this.isStale(charge) ? await this.dispatch(context, scope, charge) : charge);
@@ -1231,6 +1406,9 @@ export class ChargesService<Tx = unknown> {
     });
   }
 }
+
+/** Este id do provedor é o da própria cobrança, viva ou paga aqui. */
+const isRecorded = (charge: ChargeRecord, providerChargeId: string): boolean => charge.providerChargeId === providerChargeId && charge.status !== 'falhou';
 
 const isChargeable = (installment: ChargeInstallmentContext): boolean => installment.direction === 'receber' && installment.documentStatus === 'ativo'
   && (installment.status === 'aberta' || installment.status === 'parcial') && installment.amountCents - installment.paidCents > 0;

@@ -269,6 +269,7 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
         eventId: expect.stringMatching(/^evt_/u),
         type: 'charge.paid',
         providerChargeId: created.providerChargeId,
+        reference: uuid(201),
         paidCents: 40_027,
         paidAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u),
       }]);

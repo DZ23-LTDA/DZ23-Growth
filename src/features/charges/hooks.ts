@@ -148,7 +148,7 @@ export function useCancelCharge() {
   const invalidateCharges = useInvalidateCharges();
   const invalidateFinance = useInvalidateFinance();
   return useMutation({
-    mutationFn: (input: { id: string; reason: string }) => cancelCharge(input.id, input.reason),
+    mutationFn: (input: { id: string; reason: string; leftoverId?: string }) => cancelCharge(input.id, input.reason, input.leftoverId),
     onSettled: () => {
       void invalidateCharges();
       void invalidateFinance();

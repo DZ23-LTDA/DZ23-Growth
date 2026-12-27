@@ -78,17 +78,17 @@ function openNotasValidator(options: OpenNotasConnectionOptions | undefined, fet
   return async (context) => {
     const mode = options ? resolveOpenNotasMode(options) : 'none';
     if (!options || mode === 'none') {
-      throw new IntegrationConnectionError("INTEGRATION_PROVIDER_NOT_CONFIGURED", "O emissor fiscal open_notas_br não está ligado neste servidor.", 409);
+      throw new IntegrationConnectionError("INTEGRATION_PROVIDER_NOT_CONFIGURED", "O emissor do DZ23 não está ligado neste servidor.", 409);
     }
     if (context.baseUrl !== undefined) {
-      throw new IntegrationConnectionError("INTEGRATION_BASE_URL_NOT_ALLOWED", "O endereço do open_notas_br é do servidor; informe só a chave de API.", 400);
+      throw new IntegrationConnectionError("INTEGRATION_BASE_URL_NOT_ALLOWED", "O endereço do emissor do DZ23 é do servidor; informe só a chave de API.", 400);
     }
     const cnpj = context.scope ? await options.companyCnpj(context.scope) : null;
     if (!cnpj) {
-      throw new IntegrationConnectionError("INTEGRATION_COMPANY_DOCUMENT_REQUIRED", "Cadastre o CNPJ da matriz em Estabelecimentos antes de conectar o emissor fiscal.", 409);
+      throw new IntegrationConnectionError("INTEGRATION_COMPANY_DOCUMENT_REQUIRED", "Cadastre o CNPJ da matriz em Estabelecimentos antes de informar a chave do emissor fiscal.", 409);
     }
     const baseUrl = options.OPEN_NOTAS_BR_BASE_URL ?? (mode === "simulador" ? OPEN_NOTAS_SIMULATOR_DEFAULT_URL : undefined);
-    if (!baseUrl) throw new IntegrationConnectionError("INTEGRATION_PROVIDER_NOT_CONFIGURED", "O emissor fiscal open_notas_br não está ligado neste servidor.", 409);
+    if (!baseUrl) throw new IntegrationConnectionError("INTEGRATION_PROVIDER_NOT_CONFIGURED", "O emissor do DZ23 não está ligado neste servidor.", 409);
     try {
       await validateOpenNotasCredential({ mode, baseUrl, apiKey: requiredApiKey(context.apiKey), expectedCnpj: cnpj, timeoutMs, ...(fetcher ? { fetch: fetcher } : {}) });
     } catch (error) {
@@ -99,7 +99,7 @@ function openNotasValidator(options: OpenNotasConnectionOptions | undefined, fet
       }
       throw new IntegrationConnectionError("INTEGRATION_PROVIDER_UNAVAILABLE", "Integration provider is temporarily unavailable.", 502);
     }
-    return { accountLabel: mode === "simulador" ? "open_notas_br (simulador)" : "open_notas_br" };
+    return { accountLabel: mode === "simulador" ? "Emissor do DZ23 (simulador)" : "Emissor do DZ23" };
   };
 }
 
@@ -409,7 +409,7 @@ export class IntegrationProviderRegistry {
       // F4-D5 (DEC-69): emissor fiscal principal. Chave de API por empresa, cifrada; URL do serviço no ambiente.
       {
         id: "open_notas_br",
-        displayName: "Emissor fiscal (open_notas_br)",
+        displayName: "Emissor do DZ23",
         validate: openNotasValidator(options.openNotas, options.fetch, timeoutMs),
       },
       // F7-A6: as sete lojas. Sem adaptador real, conectar responde 409 CONNECTION_REQUIRED (nada é gravado).

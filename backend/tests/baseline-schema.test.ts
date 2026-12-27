@@ -149,6 +149,8 @@ const FORWARD_MIGRATIONS = [
   '20261210001300_f4_evento_contabil_fiscal.sql', // F4-H3: f4-evento-contabil-fiscal-migration.test.ts, f4-evento-contabil-fiscal.integration.test.ts
   '20261210001310_f4_devolucao_complementar.sql', // F4-E4: f4-devolucao-complementar-migration.test.ts, f4-devolucao-complementar.integration.test.ts
   '20261210001320_f4_contingencia.sql', // F4-E5: f4-contingencia-migration.test.ts, f4-contingencia.integration.test.ts
+  '20270101001860_f7_emissor_automatico.sql', // F7-ON-AUTO: f7-emissor-automatico-migration.test.ts, f7-emissor-automatico.integration.test.ts
+  '20270101001861_f7_emissor_espera_resumo.sql', // F7-ON-AUTO: os mesmos dois arquivos.
   '20261210001330_f4_fix_auditoria_o6.sql', // FIX-CODEX-O6 (C9): f4-fix-auditoria-o6-migration.test.ts, f4-fix-auditoria-o6.integration.test.ts
   '20261210001340_f4_ctribnac.sql', // F4 tradutor (ONB-T10): f4-ctribnac-migration.test.ts, f4-ctribnac.integration.test.ts
   '20261210001345_f4_fix_guarda_eventos.sql', // F4-FIX-O7 (item 1): f4-fix-o7-guarda-eventos-migration.test.ts, f4-fix-o7-guarda-eventos.integration.test.ts

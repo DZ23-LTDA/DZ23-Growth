@@ -29,6 +29,7 @@ import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { criarRotasConsumidor, type ConsumidorSimulado } from './open-notas/consumidor.js';
 import { criarRotasV1, problemV1, sendJson, type TenantSimulado } from './open-notas/v1-nfse-nacional.js';
 import { REGRAS_TESTE, type RegraTeste } from './open-notas/regras-teste.js';
 import { criarRotasV2, problema, versaoV2 } from './open-notas/v2.js';
@@ -36,6 +37,8 @@ import type { AvisoSimulado } from './open-notas/webhook.js';
 import { redactSimulatorHeaders } from './redigir-cabecalhos.js';
 
 export const OPEN_NOTAS_SIM_DEFAULT_API_KEY = 'onb-SINTETICO-simulador-dz23-0001';
+/** Credencial SINTÉTICA do consumidor (OPEN_NOTAS_BR_CONSUMER_KEY no desenvolvimento). */
+export const OPEN_NOTAS_SIM_DEFAULT_CONSUMER_KEY = 'nbc_SINTETICO-consumidor-dz23-0001';
 /** CNPJ SINTÉTICO válido do tenant padrão. */
 export const OPEN_NOTAS_SIM_DEFAULT_CNPJ = '11222333000181';
 export const OPEN_NOTAS_SIM_PORT = 4680;
@@ -73,6 +76,10 @@ export interface OpenNotasSimulator {
    * declaração. CNPJ de ninguém = erro. Não muda rota do contrato v2.
    */
   setRntrcConfigured(cnpj: string, configured: boolean): void;
+  /** F7-ON-AUTO: contas criadas pela credencial do consumidor e os cenários de resposta perdida. */
+  readonly consumidor: ConsumidorSimulado;
+  /** F7-ON-AUTO: o CNPJ que a conta passa a ter quando o certificado A1 chega (o simulador não abre o PFX). */
+  setAccountCnpj(slug: string, cnpj: string): void;
   close(): Promise<void>;
 }
 
@@ -88,6 +95,13 @@ export interface OpenNotasSimulatorOptions {
   webhookSecret?: string;
   /** URL de entrega do aviso (só loopback). */
   webhookUrl?: string;
+  /** F7-ON-AUTO: credencial do consumidor (`/v1/consumidor/*`); sem ela, a rota responde 401. */
+  consumerKey?: string;
+  /**
+   * F7-ON-AUTO: a autoridade conta o número por CNPJ, modelo e série, não por conta. Com isto, duas contas do mesmo CNPJ na mesma série colidem
+   * (cStat 539), como na SEFAZ.
+   */
+  sharedAuthority?: boolean;
 }
 
 export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions = {}): Promise<OpenNotasSimulator> {
@@ -100,6 +114,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
       rntrcConfigurado: new Set((tenant.rntrcConfigurado ?? []).map((cnpj) => cnpj.toUpperCase())),
       ...(tenant.dcePapeis ? { dcePapeis: Object.freeze([...tenant.dcePapeis]) } : {}) });
   }
+  const consumidor = criarRotasConsumidor({ chave: options.consumerKey ?? null, tenants });
   const requests: OpenNotasSimulatorRequest[] = [];
   const notices: AvisoSimulado[] = [];
   const startedAt = Date.now();
@@ -111,7 +126,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
   const regrasForcadas = new Map<string, RegraTeste>();
   const v2 = criarRotasV2({
     slowDelayMs, contador, agora: () => Date.now() + clockOffset, segredoAviso: options.webhookSecret ?? null, urlAviso: options.webhookUrl ?? null, avisos: notices,
-    regrasForcadas,
+    regrasForcadas, autoridadeCompartilhada: options.sharedAuthority === true,
   });
 
   const handle = (request: IncomingMessage, response: ServerResponse, rawBody: Buffer): void => {
@@ -137,6 +152,12 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
     if (method === 'GET' && path === '/v2/version') return sendJson(response, 200, versaoV2());
 
     const apiKey = headers['x-api-key'];
+    if (nextOverride && path === '/v1/consumidor/tenants' && path.startsWith(nextOverride.prefix)) {
+      const forced = nextOverride;
+      nextOverride = null;
+      return sendJson(response, forced.status, forced.body);
+    }
+    if (consumidor.consumidor({ chave: apiKey, method, path, body, request, response })) return undefined;
     const tenant = apiKey ? tenants.get(apiKey) : undefined;
     const isV2 = path.startsWith('/v2/');
     if (!apiKey) return sendJson(response, 401, isV2 ? problema(401, 'CREDENCIAL_AUSENTE', 'header X-API-Key ausente') : problemV1(401, 'header X-API-Key ausente — ver docs/integrations/README.md'));
@@ -154,6 +175,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
       return sendJson(response, forced.status, forced.body);
     }
 
+    if (consumidor.tenant({ tenant, method, path, url, body, request, response })) return undefined;
     if (path.startsWith('/v1/')) {
       if (v1.handle({ tenant, method, path, url, headers, body, rawBody, request, response })) return undefined;
       return sendJson(response, 404, problemV1(404, 'Not Found'));
@@ -217,6 +239,12 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
         else tenant.rntrcConfigurado.delete(normalized);
       }
     },
+    consumidor: consumidor.controle,
+    setAccountCnpj(slug: string, cnpj: string) {
+      const conta = consumidor.controle.contas.find((item) => item.slug === slug);
+      if (!conta) throw new Error('OPEN_NOTAS_SIMULATOR_UNKNOWN_SLUG');
+      conta.tenant.cnpj = cnpj.toUpperCase();
+    },
     close: () => new Promise<void>((resolvePromise) => {
       server.closeAllConnections();
       server.close(() => resolvePromise());
@@ -230,7 +258,7 @@ export async function runOpenNotasSimulatorCli(argv: readonly string[], label = 
   const flag = argv.indexOf('--port');
   const port = Number(flag >= 0 ? argv[flag + 1] : process.env.OPEN_NOTAS_SIMULATOR_PORT ?? process.env.NFSE_NACIONAL_SIMULATOR_PORT ?? String(OPEN_NOTAS_SIM_PORT));
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('porta do simulador inválida (use --port 4680)');
-  const simulator = await startOpenNotasSimulator({ port, ...(process.env.OPEN_NOTAS_SIM_WEBHOOK_SECRET ? { webhookSecret: process.env.OPEN_NOTAS_SIM_WEBHOOK_SECRET } : {}) });
+  const simulator = await startOpenNotasSimulator({ port, consumerKey: process.env.OPEN_NOTAS_SIM_CONSUMER_KEY ?? OPEN_NOTAS_SIM_DEFAULT_CONSUMER_KEY, ...(process.env.OPEN_NOTAS_SIM_WEBHOOK_SECRET ? { webhookSecret: process.env.OPEN_NOTAS_SIM_WEBHOOK_SECRET } : {}) });
   process.stdout.write(`Simulador ${label} em ${simulator.url} — dados SINTÉTICOS, sem valor fiscal; use OPEN_NOTAS_BR_MODE=simulador OPEN_NOTAS_BR_BASE_URL=${simulator.url} e a chave ${OPEN_NOTAS_SIM_DEFAULT_API_KEY}\n`);
   const stop = () => {
     void simulator.close().then(() => process.exit(0));

@@ -102,6 +102,8 @@ export interface OpcoesV2 {
   avisos: AvisoSimulado[];
   /** F4-E5: regra de teste por referência (vale como o sufixo; `regras-teste.ts`). */
   regrasForcadas?: ReadonlyMap<string, RegraTeste>;
+  /** F7-ON-AUTO: número único por CNPJ, modelo e série entre TODAS as contas (como a SEFAZ). */
+  autoridadeCompartilhada?: boolean;
 }
 
 export interface RotasV2 {
@@ -163,6 +165,10 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     return Number.isInteger(numero) && numero >= 0 && numero <= 999 ? numero : 1;
   };
 
+  /** F7-ON-AUTO: números que a autoridade já autorizou, por CNPJ, modelo e série. */
+  const usados = new Set<string>();
+  const chaveAutoridade = (doc: DocSimulado) => `${String(doc.envelope.emitente.CNPJ ?? '')}|${doc.modelo.rota}|${doc.serie}|${doc.numero}`;
+
   /** F4-E5: referências cujo 1º pedido "caiu" (regra PERDIDO): o 2º é processado. */
   const perdidos = new Set<string>();
   /** A regra CONTING só vale onde o modelo tem contingência (ONB-043); nos outros, o simulador não inventa contingência. */
@@ -220,6 +226,7 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
   const autorizar = (doc: DocSimulado): void => {
     const agora = opcoes.agora();
     doc.estado = 'autorizado';
+    usados.add(chaveAutoridade(doc));
     doc.prova = provaDe(doc, agora);
     doc.autorizadoEm = agora;
     doc.rejeicao = null;
@@ -269,6 +276,14 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
   const transmitir = (doc: DocSimulado, request: IncomingMessage, response: ServerResponse, status: number, extra: Record<string, unknown>): void => {
     opcoes.contador.transmissions += 1;
     const primeira = doc.retransmissoes === 0;
+    if (opcoes.autoridadeCompartilhada && usados.has(chaveAutoridade(doc))) {
+      // Como o motor: 539 nunca é recusa simples (a original pode ser esta); quem decide é a consulta pela chave.
+      doc.estado = 'situacao_incerta';
+      doc.rejeicao = { cStat: '539', xMotivo: `Rejeicao: Duplicidade de NF-e com diferenca na Chave de Acesso [chNFe:${'9'.repeat(44)}] (SINTETICO)` };
+      avisar(doc);
+      responder(response, status, saida(doc, extra));
+      return;
+    }
     switch (primeira ? doc.regra : null) {
       case 'REJ':
         doc.estado = 'rejeitado';
@@ -322,6 +337,9 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
 
   const emitir = (tenant: TenantSimulado, modelo: ModeloSimulado, headers: Record<string, string>, body: unknown, request: IncomingMessage, response: ServerResponse): void => {
     const envelope = validarEnvelope(body);
+    // F7-ON-AUTO: a chave sem escopos da conta recém-criada não transmite, nem em homologação.
+    if (tenant.escopos === null || (tenant.escopos && !tenant.escopos.includes('emissao'))) throw new Recusa(403, 'ESCOPO_INSUFICIENTE', 'a chave não tem o escopo de emissão');
+    if (tenant.escopos && tenant.cnpj === '') throw new Recusa(422, 'CERTIFICADO_AUSENTE', 'a conta não tem certificado A1');
     if (headers['idempotency-key'] !== envelope.referencia) {
       throw new Recusa(422, 'IDEMPOTENCIA_CABECALHO_DIVERGENTE', 'o cabeçalho Idempotency-Key tem de ser igual à referencia');
     }
@@ -386,6 +404,9 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     if (doc.estado === 'processando' || doc.estado === 'em_contingencia') {
       doc.reconsultas += 1;
       if (doc.reconsultas >= 2) autorizar(doc);
+    } else if (doc.estado === 'situacao_incerta' && doc.rejeicao?.cStat === '539') {
+      // A consulta pela chave DESTA nota responde 217 (não consta): ela não saiu; o motivo original fica em `rejeicao`.
+      doc.estado = 'erro_envio';
     } else if (doc.estado === 'situacao_incerta' && doc.regra === 'AMBIGUO' && doc.retransmissoes === 0) {
       doc.estado = 'erro_envio';
       doc.reenviavel = true;

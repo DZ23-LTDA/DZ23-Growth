@@ -6,7 +6,7 @@
  *
  * Dados pelo papel dz23_app (RLS da empresa da rodada); nenhum privilégio novo para dz23_scheduler. Sem provedor ligado, só a limpeza roda.
  */
-import { DrizzleOutsideSendsRepository } from '../../outside-sends/outside-sends.js';
+import { DrizzleOutsideSendsRepository, SENDS_LEASE_MS } from '../../outside-sends/outside-sends.js';
 import { PAYMENT_WEBHOOK_SYSTEM_ACTOR } from '../webhooks/payment-webhook.service.js';
 import { workerCharges } from './charges-worker.js';
 
@@ -23,6 +23,7 @@ export function createOutsideSendsJob(build: (ctx: FinanceJobContext) => { charg
   return {
     name: OUTSIDE_SENDS_JOB,
     everyMs: 60_000,
+    leaseMs: SENDS_LEASE_MS,
     async run(ctx) {
       let worker: ReturnType<typeof build>;
       try {

@@ -255,10 +255,12 @@ const REASON_TEXT: Record<UnappliedReason, string> = {
   titulo_cancelado: 'a parcela foi cancelada',
   titulo_renegociado: 'a parcela foi renegociada',
   valor_maior: 'o valor pago passou do devido',
-  cobranca_encerrada: 'a cobrança já estava encerrada (falhou, cancelada ou expirada)',
+  cobranca_encerrada: 'a cobrança já estava encerrada, ou era uma segunda cobrança da mesma parcela',
   estorno_no_provedor: 'o pagamento foi estornado no provedor',
 };
 
+/** O que os avisos de cobrança dizem sobre qual cobrança é. */
+type ChargeRef = { providerChargeId: string; chargeId?: string; reference?: string };
 type ChargeEndEvent = Extract<PaymentWebhookEvent, { type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded' }>;
 
 type EventContext = {
@@ -345,7 +347,10 @@ export class PaymentWebhookService<Tx = unknown> {
     const paymentId = idOf(body.payment);
     // F3-FIX6: falha na busca não derruba o aviso (cai na conexão da plataforma, como `ownerOf` abaixo).
     // F3-FIX7b (9): mas fica no log estruturado (provedor, tipo da busca e código; sem o id nem a mensagem).
-    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId).catch((error: unknown) => this.ownerLookupFailed(key, 'charge', error));
+    // Id desconhecido: a nossa referência diz de quem é o token que vai conferir o aviso. Referência de outra empresa pede o token dela, e o aviso é recusado.
+    const reference = isRecord(body.payment) ? body.payment.externalReference : undefined;
+    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId).then((owner) => owner ?? (isWebhookUuid(reference) ? this.deps.owners.chargeOwnerById(key, reference) : null))
+      .catch((error: unknown) => this.ownerLookupFailed(key, 'charge', error));
     const billId = idOf(body.bill);
     const transferId = idOf(body.transfer);
     const ref = billId ? `bill:${billId}` : transferId ? `transfer:${transferId}` : null;
@@ -406,16 +411,25 @@ export class PaymentWebhookService<Tx = unknown> {
     return 'ignorado';
   }
 
-  /** Empresa da cobrança do evento: pelo `chargeId` (Stripe) e depois pelo id do provedor (ou o PaymentIntent). */
-  private async chargeScope(event: { providerChargeId: string; chargeId?: string }, context: EventContext): Promise<FinanceScope | null> {
+  /** Empresa da cobrança do evento: pelo `chargeId` (Stripe), pelo id do provedor (ou o PaymentIntent) e, se ninguém o conhece, pela nossa referência. */
+  private async chargeScope(event: ChargeRef, context: EventContext): Promise<FinanceScope | null> {
     let scope: FinanceScope | null = null;
     if (event.chargeId && isWebhookUuid(event.chargeId)) scope = await this.deps.owners.chargeOwnerById(context.key, event.chargeId);
     scope ??= await this.deps.owners.chargeOwner(context.key, event.providerChargeId);
+    if (!scope && isWebhookUuid(event.reference)) scope = await this.deps.owners.chargeOwnerById(context.key, event.reference);
     if (scope && context.fixedScope && !sameScope(scope, context.fixedScope)) return null;
     return scope;
   }
 
-  private lookupOf(event: { providerChargeId: string; chargeId?: string }, context: EventContext): ChargeLookup {
+  /** A cobrança do evento, nesta empresa. `byReference`: ninguém conhece aquele id do provedor; quem disse que é dela foi a referência. */
+  private async chargeOf(tx: Tx, scope: FinanceScope, event: ChargeRef, context: EventContext): Promise<{ charge: WebhookCharge; byReference: boolean } | null> {
+    const known = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+    if (known) return { charge: known, byReference: false };
+    const charge = isWebhookUuid(event.reference) ? await this.deps.repository.findCharge(tx, scope, { chargeId: event.reference.toLowerCase() }) : null;
+    return charge?.provider === context.key ? { charge, byReference: true } : null;
+  }
+
+  private lookupOf(event: ChargeRef, context: EventContext): ChargeLookup {
     return event.chargeId && isWebhookUuid(event.chargeId) ? { chargeId: event.chargeId.toLowerCase() } : { provider: context.key, providerRef: event.providerChargeId };
   }
 
@@ -437,7 +451,13 @@ export class PaymentWebhookService<Tx = unknown> {
       if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
       let found;
       try {
-        found = await handle.provider.getCharge(event.providerChargeId);
+        // Achada só pela referência: a conta desta empresa tem de ter aquela cobrança, com esta referência. Senão, o aviso não é dela.
+        const byReference = event.reference !== undefined && await this.deps.transaction(scope, async (tx) => (await this.chargeOf(tx, scope, event, context))?.byReference === true);
+        found = await handle.provider.getCharge(event.providerChargeId).catch((error: unknown) => {
+          if (byReference && error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_REJECTED') return null;
+          throw error;
+        });
+        if (!found || (byReference && found.reference !== event.reference)) return await this.ignore(context, event.eventId, 'CHARGE_REFERENCE_MISMATCH');
       } finally {
         await handle.release().catch(() => undefined);
       }
@@ -460,9 +480,10 @@ export class PaymentWebhookService<Tx = unknown> {
   private async scheduleRecheck(scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<'ignorado'> {
     const at = this.now();
     return this.deps.transaction(scope, async (tx) => {
-      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (charge && (charge.status === 'criando' || charge.status === 'ativa')) {
-        await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
+      const found = await this.chargeOf(tx, scope, event, context);
+      const charge = found?.charge;
+      if (charge && (found.byReference || charge.status === 'criando' || charge.status === 'ativa')) {
+        await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: found.byReference ? event.providerChargeId : charge.providerChargeId ?? event.providerChargeId,
           at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
       }
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'PAYMENT_NOT_CONFIRMED', scope);
@@ -533,8 +554,10 @@ export class PaymentWebhookService<Tx = unknown> {
     const resolve = (resolution: PaymentRecheckResolution, lastProviderStatus: string | null) => this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope,
       item.chargeId, { resolvedAt: now.toISOString(), resolution, lastProviderStatus, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR }));
     const charge = await this.deps.transaction(scope, (tx) => this.deps.repository.findCharge(tx, scope, { chargeId: item.chargeId }));
+    // Outra cobrança com a mesma referência: a pergunta é sobre ela, qualquer que seja a situação desta.
+    const other = charge !== null && charge.status !== 'criando' && charge.providerChargeId !== item.providerChargeId;
     // A tentativa em dúvida também espera a confirmação: o dinheiro dela vira pagamento sem título.
-    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa' && !(charge.status === 'falhou' && charge.outcomeUncertain))) {
+    if (!charge || (!other && charge.status !== 'criando' && charge.status !== 'ativa' && !(charge.status === 'falhou' && charge.outcomeUncertain))) {
       await resolve('encerrada', null);
       return false;
     }
@@ -542,12 +565,13 @@ export class PaymentWebhookService<Tx = unknown> {
     if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
     let found;
     try {
-      found = await handle.provider.getCharge(charge.providerChargeId ?? item.providerChargeId);
+      found = await handle.provider.getCharge(other ? item.providerChargeId : charge.providerChargeId ?? item.providerChargeId);
     } finally {
       await handle.release().catch(() => undefined);
     }
     if (found.status === 'paga') {
-      await this.settleConfirmed(scope, { eventId: `recheck:${charge.id}`, providerChargeId: charge.providerChargeId ?? item.providerChargeId, chargeId: charge.id },
+      await this.settleConfirmed(scope, { eventId: `recheck:${charge.id}`, ...(other ? { providerChargeId: item.providerChargeId, reference: charge.id }
+        : { providerChargeId: charge.providerChargeId ?? item.providerChargeId, chargeId: charge.id }) },
         { key: item.provider, sha: '', reconsult: true, paymentRef: null }, found.paidCents ?? charge.amountCents, found.paidAt ?? now.toISOString(),
         found.paidCents !== undefined ? found.netCents : undefined);
       await resolve('paga', 'paga');
@@ -568,13 +592,26 @@ export class PaymentWebhookService<Tx = unknown> {
     return false;
   }
 
+  /**
+   * O pagamento de uma segunda cobrança da mesma parcela, achada pela rotina (`ChargesService.sweepLeftovers`): confirmado de novo na conta da empresa, vira
+   * pagamento sem título ligado à parcela. Nunca dá baixa. O aviso do mesmo pagamento, antes ou depois, não o repete.
+   */
+  async receiveLeftover(scope: FinanceScope, input: { provider: string; chargeId: string; providerChargeId: string }): Promise<void> {
+    const handle = await this.deps.providers.forCompany(scope, input.provider);
+    if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
+    const found = await handle.provider.getCharge(input.providerChargeId).finally(() => handle.release().catch(() => undefined));
+    if (found.status !== 'paga' || found.paidCents === undefined || found.reference !== input.chargeId) return;
+    await this.settleConfirmed(scope, { eventId: `sobra:${input.providerChargeId}`, providerChargeId: input.providerChargeId, reference: input.chargeId },
+      { key: input.provider, sha: '', reconsult: true, paymentRef: null }, found.paidCents, found.paidAt ?? this.now().toISOString(), found.netCents);
+  }
+
   /** F3-FIX16 (A2): fuso de negócio da empresa na transação dela (padrão America/Sao_Paulo). */
   private async zoneOf(tx: Tx, scope: FinanceScope): Promise<string> {
     return this.deps.ledger.timeZone ? this.deps.ledger.timeZone(tx, scope) : DEFAULT_BUSINESS_TIME_ZONE;
   }
 
   /** A baixa de um pagamento que o provedor confirmou (aviso ou reconsulta da rotina). */
-  private async settleConfirmed(scope: FinanceScope, event: { eventId: string; providerChargeId: string; chargeId?: string }, context: EventContext,
+  private async settleConfirmed(scope: FinanceScope, event: { eventId: string } & ChargeRef, context: EventContext,
     paidCents: number, paidAt: string, netCents?: number): Promise<PaymentWebhookOutcome> {
     if (!Number.isSafeInteger(paidCents) || paidCents < 1) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
     paymentDay(paidAt); // valida o instante antes de abrir a transação (o dia sai no fuso da empresa, lá dentro).
@@ -586,28 +623,30 @@ export class PaymentWebhookService<Tx = unknown> {
 
     return this.deps.transaction(scope, async (tx) => {
       const { paidOn, paidAtIso } = paymentDay(paidAt, await this.zoneOf(tx, scope));
-      const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (!seen) {
+      const match = await this.chargeOf(tx, scope, event, context);
+      if (!match) {
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
         return 'ignorado';
       }
+      const seen = match.charge;
       // A parcela é travada ANTES de reler a cobrança: dois avisos do mesmo pagamento esperam aqui.
       const installment = await this.deps.ledger.installment(tx, scope, seen.installmentId);
       const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: seen.id }))!;
-      const providerChargeId = charge.providerChargeId ?? event.providerChargeId;
+      // Quem espera a resposta do provedor ainda pode receber este mesmo id: o provedor repete o aviso, e aí já se sabe de qual é.
+      if (match.byReference && charge.status === 'criando') throw new PaymentWebhookError('PAYMENT_WEBHOOK_CHARGE_CONFLICT');
+      /** Outra cobrança com a nossa referência, e não a que está gravada. */
+      const leftover = match.byReference && charge.providerChargeId !== event.providerChargeId;
+      const providerChargeId = leftover ? event.providerChargeId : charge.providerChargeId ?? event.providerChargeId;
       const base = { chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId, paidAt: paidAtIso, paidOn };
 
-      if (charge.status === 'paga') {
+      // O aviso, a conferência e a rotina podem trazer o mesmo pagamento: ele entra uma vez só.
+      if ((charge.status === 'paga' && !leftover) || await this.deps.repository.receivedUnapplied(tx, scope, context.key, providerChargeId) !== null) {
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_ALREADY_PAID', scope);
         return 'duplicado';
       }
-      if (charge.status !== 'criando' && charge.status !== 'ativa') {
+      if (leftover || (charge.status !== 'criando' && charge.status !== 'ativa')) {
         // falhou/cancelada/expirada: o gatilho recusa 'paga'; o dinheiro vira pendência. A dúvida segue até a pessoa dar destino a ele.
-        // O aviso e a conferência podem trazer o mesmo pagamento: a tentativa que falhou entra uma vez só.
-        if (charge.status === 'falhou' && await this.deps.repository.hasReceivedUnapplied(tx, scope, charge.id)) {
-          await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_ALREADY_PAID', scope);
-          return 'duplicado';
-        }
+        // A segunda cobrança da mesma parcela também: quem decide o destino do dinheiro é a pessoa.
         const reason = (installment ? blockedReason(installment) : null) ?? 'cobranca_encerrada';
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason }, charge);
         await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
@@ -775,9 +814,10 @@ export class PaymentWebhookService<Tx = unknown> {
     if (!scope) return this.ignore(context, event.eventId, 'CHARGE_UNKNOWN');
     const status = event.type === 'charge.cancelled' ? 'cancelada' : 'expirada';
     return this.deps.transaction(scope, async (tx) => {
-      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa')) {
-        // Paga (aviso fora de ordem) ou já encerrada: nada muda.
+      const match = await this.chargeOf(tx, scope, event, context);
+      const charge = match?.charge;
+      if (!charge || match.byReference || (charge.status !== 'criando' && charge.status !== 'ativa')) {
+        // Paga (aviso fora de ordem), já encerrada, ou é a outra cobrança com a mesma referência que acabou: nada muda nesta.
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', charge ? 'CHARGE_NOT_ACTIVE' : 'CHARGE_UNKNOWN', scope);
         return 'ignorado';
       }
@@ -796,21 +836,25 @@ export class PaymentWebhookService<Tx = unknown> {
     const scope = await this.chargeScope(event, context);
     if (!scope) return this.ignore(context, event.eventId, 'CHARGE_UNKNOWN');
     return this.deps.transaction(scope, async (tx) => {
-      const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (!seen) {
-        await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
+      const match = await this.chargeOf(tx, scope, event, context);
+      // De outra cobrança com a mesma referência, só interessa o estorno do dinheiro que entrou aqui.
+      const received = match?.byReference ? await this.deps.repository.receivedUnapplied(tx, scope, context.key, event.providerChargeId) : null;
+      if (!match || (match.byReference && received === null)) {
+        await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', match ? 'CHARGE_NOT_ACTIVE' : 'CHARGE_UNKNOWN', scope);
         return 'ignorado';
       }
+      const seen = match.charge;
       // FIX-F6-RISCO: como no pagamento, trava a parcela e relê a cobrança. O estorno que chega junto com o pagamento espera por
       // ele e registra o que foi PAGO (e a tarifa que ele gravou), não o valor original da cobrança.
       await this.deps.ledger.installment(tx, scope, seen.installmentId);
       const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: seen.id }))!;
       const { paidOn, paidAtIso } = paymentDay(event.occurredAt, await this.zoneOf(tx, scope));
+      const providerChargeId = received === null ? charge.providerChargeId ?? event.providerChargeId : event.providerChargeId;
       await this.unapplied(tx, scope, {
-        chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
-        amountCents: charge.paidCents ?? charge.amountCents, paidAt: paidAtIso, paidOn, reason: 'estorno_no_provedor',
+        chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId,
+        amountCents: received ?? charge.paidCents ?? charge.amountCents, paidAt: paidAtIso, paidOn, reason: 'estorno_no_provedor',
       }, charge);
-      await this.providerFeeOnRefund(tx, scope, charge, charge.providerChargeId ?? event.providerChargeId, context, event, paidOn);
+      await this.providerFeeOnRefund(tx, scope, charge, providerChargeId, context, event, paidOn);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
       return 'processado';
     });

@@ -10,7 +10,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
 
 import { UnappliedPayments } from "./UnappliedPayments";
-import { PARC_A, UNAPPLIED_1, chargesRoutes, makeUnapplied, newFake, type FakeCharges } from "./test-fixtures";
+import { CHARGE_ATIVA, PARC_A, UNAPPLIED_1, chargesRoutes, makeUnapplied, newFake, type FakeCharges } from "./test-fixtures";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
@@ -83,6 +83,29 @@ describe("Pagamentos que não acharam título (F3-I4)", () => {
     await user.click(await within(dialog).findByRole("radio", { name: /Padaria Sol Ltda.*Aluguel do espaço/u }));
     await user.click(within(dialog).getByRole("button", { name: "Confirmar" }));
     await waitFor(() => expect(server.calls.find((call) => call.path.endsWith("/resolve"))?.body).toEqual({ resolution: "aplicar_em_outra_parcela", installmentId: PARC_A }));
+  });
+
+  it("pagamento de uma segunda cobrança: diz de onde veio e sugere a parcela certa; só a confirmação da pessoa aplica", async () => {
+    setup({ unapplied: [makeUnapplied({ chargeId: CHARGE_ATIVA.id, installmentId: PARC_A, reason: "cobranca_encerrada" })] });
+    const user = userEvent.setup();
+    const item = await screen.findByRole("article", { name: /R\$\s*250,00/u });
+    expect(await within(item).findByText("Veio da cobrança de Padaria Sol Ltda: Aluguel do espaço, parcela 1 de 3")).toBeInTheDocument();
+    expect(within(item).getByText(/segunda cobrança da mesma parcela/u)).toBeInTheDocument();
+    await user.click(within(item).getByRole("button", { name: "Resolver" }));
+    const dialog = await screen.findByRole("dialog", { name: "Resolver pagamento" });
+    await user.click(within(dialog).getByRole("radio", { name: /Aplicar em outra parcela/u }));
+    expect(await within(dialog).findByRole("radio", { name: /Sugerida: é a parcela desta cobrança/u })).toBeChecked();
+    expect(server.calls.some((call) => call.method === "POST")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(server.calls.find((call) => call.path.endsWith("/resolve"))?.body).toEqual({ resolution: "aplicar_em_outra_parcela", installmentId: PARC_A }));
+  });
+
+  it("quem não vê cobranças resolve o pagamento sem a origem, e nada é perguntado a mais", async () => {
+    accessState.options = { denyActions: [["charges", "view"]] };
+    setup({ unapplied: [makeUnapplied({ chargeId: CHARGE_ATIVA.id, installmentId: PARC_A })] });
+    const item = await screen.findByRole("article", { name: /R\$\s*250,00/u });
+    expect(within(item).queryByText(/Veio da cobrança/u)).not.toBeInTheDocument();
+    expect(server.calls.some((call) => call.path === "/api/finance/charges")).toBe(false);
   });
 
   it("422 da regra (valor acima do devido) mostra a mensagem do servidor e deixa tentar de novo", async () => {
