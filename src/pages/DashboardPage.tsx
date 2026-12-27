@@ -59,6 +59,7 @@ import { useBranchProfile } from "@/features/branch/useBranchProfile";
 import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
+import { SecondFactorNotice } from "@/features/home/SecondFactorNotice";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
 import { homeAreasNotSeen } from "@/features/home/homeAccess";
 import { OperationsCards } from "@/features/home/OperationsCards";
@@ -134,7 +135,8 @@ export function DashboardPage() {
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
-    enabled: timezone !== null,
+    // Enquanto a sessão carrega a empresa ainda não tem id: o servidor recusa o pedido.
+    enabled: timezone !== null && tenant.company.id !== "",
     staleTime: 30_000,
   });
   // The insight is a second, slower call on purpose: the numbers must render
@@ -142,7 +144,7 @@ export function DashboardPage() {
   const insightQuery = useQuery({
     queryKey: dashboardInsightQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardInsight(filters),
-    enabled: timezone !== null && canUseSofia && summaryQuery.data?.availability !== "unavailable",
+    enabled: timezone !== null && tenant.company.id !== "" && canUseSofia && summaryQuery.data?.availability !== "unavailable",
     staleTime: 120_000,
     retry: false,
   });
@@ -307,6 +309,7 @@ export function DashboardPage() {
       ) : null}
 
       {/* F1-F4: missões (se houver) → cartões do ramo → próximo passo. F3-I8: as quatro respostas do financeiro vêm logo depois das missões (só a partir da F3 e só para quem vê). */}
+      <SecondFactorNotice />
       <MissionsPanel />
       <FinanceAnswers />
 

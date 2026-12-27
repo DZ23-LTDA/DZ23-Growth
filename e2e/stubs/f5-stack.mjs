@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createTestCertificate, findOpenssl, readExampleEnv, secret, waitHttp } from './first-use-stack.mjs';
 import { startProviderStubs } from './provider-stubs.mjs';
+import { esperarSemEscritaAberta } from './esperar-sem-escrita.mjs';
 import { CNPJ_BASE_PATH } from './cnpj-stub.mjs';
 import { assertLocalDockerImage, createPrivateRunDir } from '../../scripts/lib/f4-pilha-guardas.mjs';
 import { cardDataFindings } from '../../scripts/lib/f5-dados-de-cartao.mjs';
@@ -355,6 +356,8 @@ function startControlServer({ env, simulators, storage, logLines, fiscalPool }) 
       if (!WORKER_SCRIPTS.has(body.script)) throw Object.assign(new Error('script de worker não permitido'), { status: 400 });
       checkJob(body.job);
       checkNow(body.now);
+      // Só o worker fiscal tem rotinas que leem o log contábil por cursor.
+      if (body.script === 'worker:fiscal') await esperarSemEscritaAberta({ Client: backendRequire('pg').Client, connectionString: env.DATABASE_URL });
       return runWorker(env, { now: body.now, job: body.job, tenantId: company.tenantId, companyId: company.companyId, force: body.force === true, script: body.script });
     },
     'POST /consulta': async (body) => {
@@ -507,6 +510,7 @@ export async function startF5Stack() {
     AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
     BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
     JWT_SECRET: secret(),
+    BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS: 'primeiro-uso.test', // toda jornada usa este domínio
     INTERNAL_SERVICE_TOKEN: secret(),
     SECRET_ROTATION_FINGERPRINT_KEY: secret(),
     OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),

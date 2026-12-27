@@ -29,6 +29,7 @@ import { sql } from 'drizzle-orm';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
+import { lockLegalHolds } from '../../privacy/subject-requests/legal-hold-reach.js';
 import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js';
 import { workerAuditRequest } from '../../scheduler/operations-worker.runtime.js';
 import { StorageService } from '../../storage/index.js';
@@ -224,6 +225,8 @@ export function postgresMediaRetentionRuntime(database: DatabaseService, deps: {
     storage: deps.storage,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     async markPurged(tx, scope, today, attachmentId, actor) {
+      // Processo registrado agora espera o arquivo sair ou já é visto pela função.
+      await lockLegalHolds(tx, scope);
       const result = await tx.execute(sql`
         SELECT dz23_private.f6_service_order_media_purge(${scope.tenantId}, ${scope.companyId}, ${attachmentId}::uuid, ${today}::date, ${actor}) AS purged
       `);

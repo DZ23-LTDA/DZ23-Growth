@@ -51,7 +51,11 @@ describe('convite e reivindicação: escrita com escopo de inquilino (F0-C4b ite
       tokenHash: 'hash-1', tenantId: 'tenant-1', companyId: 'company-1', userId: 'user-1', invitedEmailHash: 'email',
       invitedByUserId: 'admin', role: 'member', expiresAt,
     });
-    expect(statements).toEqual([{ sql: withTenant, params: ['hash-1', 'tenant-1', 'company-1'] }]);
+    expect(statements).toEqual([
+      { sql: withTenant, params: ['hash-1', 'tenant-1', 'company-1'] },
+      // Convites da mesma pessoa na mesma empresa entram em fila: o novo cancela o anterior.
+      { sql: 'SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', params: ['dz23:invitation:company-1:user-1'] },
+    ]);
   });
 
   it('aceitar e revogar pelo link usam só o hash (sem inquilino na transação)', async () => {

@@ -23,6 +23,11 @@ export function canApproveSales(actorId: string, access: EffectiveAccess): boole
   return decideAccess(actorId, access, { resource: 'sales', action: 'approve' }).allowed;
 }
 
+/** SEG-13: `sales.approve` da empresa inteira (não só do que é da pessoa): decide sobre a venda de outra pessoa. */
+export function canApproveCompanySales(actorId: string, access: EffectiveAccess): boolean {
+  return decideAccess(actorId, access, { resource: 'sales', action: 'approve', record: {} }).allowed;
+}
+
 export type SalesListScope =
   | { mode: 'all' }
   | { mode: 'own'; ownerId: string }

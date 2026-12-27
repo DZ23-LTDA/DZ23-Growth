@@ -8,6 +8,8 @@ export type SofiaRouteStatus = 'active' | 'inactive' | 'archived';
 
 export type SofiaChannelRoute = {
   id: string;
+  /** SEG-13: pessoa logada no chat interno (da sessão, nunca do corpo). Ausente nos canais. */
+  actorId?: string;
   provider: SofiaChannelProvider;
   channelKey: string;
   displayName?: string;

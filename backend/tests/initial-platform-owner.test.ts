@@ -72,6 +72,11 @@ describe('Initial platform owner seed', () => {
     expect(JSON.stringify(result)).not.toContain('weak');
   });
 
+  it('rejects a password known from a breach', async () => {
+    const { useCase } = createContext();
+    await expect(useCase.execute(input({ password: 'jesuscristo123' }))).resolves.toMatchObject({ success: false, code: 'PLATFORM_OWNER_PASSWORD_INVALID' });
+  });
+
   it('creates tenant, company, user, credential and memberships', async () => {
     const { repository, credentials, useCase } = createContext();
     const result = await useCase.execute(input());

@@ -49,7 +49,7 @@ describe('D6b item 7 — acceptedAt só numa janela no passado e receivedAt do s
       body: {
         ownerEmail: 'dona@example.com', ownerName: 'Dona', companyName: 'Empresa', planCode: 'business', interval: 'yearly',
         successUrl: 'https://app.dz23.com.br/checkout/success', cancelUrl: 'https://app.dz23.com.br/checkout/cancel',
-        ...consent(acceptedAt),
+        ...consent(acceptedAt), trial: false,
       },
     } as unknown as FastifyRequest, app);
 

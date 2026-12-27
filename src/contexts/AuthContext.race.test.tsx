@@ -473,7 +473,10 @@ describe("AuthProvider bootstrap race", () => {
     expect(screen.getByTestId("user")).toHaveTextContent("other@example.com");
   });
 
-  it("F2-FIX14: refresh com 429 (rate_limited) não limpa a sessão nem desloga; devolve o erro para a tela", async () => {
+  it.each([
+    ["500", { code: "server", httpStatus: 500 }, true], ["503", { code: "server", httpStatus: 503 }, true], ["rede", { code: "network" }, true],
+    ["429", { code: "rate_limited", httpStatus: 429 }, true], ["401", { code: "unauthorized", httpStatus: 401 }, false], ["403", { code: "forbidden", httpStatus: 403 }, false],
+  ] as const)("SEG-13: renovação com %s mantém a sessão só quando a recusa não é de verdade", async (_name, failure, stays) => {
     let refreshNow: (() => Promise<unknown>) | null = null;
     function RefreshProbe() {
       const { refreshSession, user } = useAuth();
@@ -489,14 +492,14 @@ describe("AuthProvider bootstrap race", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "login-new" }));
     await waitFor(() => expect(screen.getByTestId("probe-user")).toHaveTextContent("new@example.com"));
-    refreshMock.mockRejectedValue(new ApiError({ code: "rate_limited", httpStatus: 429, message: "Muitas requisições." }));
-    let failure: unknown = null;
+    refreshMock.mockRejectedValue(new ApiError({ ...failure, message: "x" }));
+    let thrown: unknown = null;
     await act(async () => {
-      failure = await refreshNow!().then(() => null, (error: unknown) => error);
+      thrown = await refreshNow!().then(() => null, (error: unknown) => error);
     });
-    expect(failure).toMatchObject({ code: "rate_limited" });
-    expect(screen.getByTestId("probe-user")).toHaveTextContent("new@example.com");
-    expect(useAuthStore.getState().accessToken).toBe("new-access-token");
-    expect(useAuthStore.getState().sessionId).toBe("new-session");
+    expect(thrown).toMatchObject({ code: failure.code });
+    expect(screen.getByTestId("probe-user")).toHaveTextContent(stays ? "new@example.com" : "none");
+    expect(useAuthStore.getState().accessToken).toBe(stays ? "new-access-token" : null);
+    expect(useAuthStore.getState().sessionId).toBe(stays ? "new-session" : null);
   });
 });

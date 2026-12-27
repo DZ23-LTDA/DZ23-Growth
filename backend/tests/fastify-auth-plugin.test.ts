@@ -365,6 +365,40 @@ describe('Fastify Auth Plugin', () => {
     await context.close();
   });
 
+  it.each(['users', 'sessions', 'membership'] as const)('SEG-13: sem conseguir ler %s, 503 com "tente de novo"; nunca 401 e nunca libera; depois volta sozinho', async (reader) => {
+    const context = await buildAuthTestApp();
+    const session = await context.app.sessions.createSession({ userId: 'user-1', tenantId: 'tenant_1', companyIds: ['company-1'], role: 'manager', expiresAt: '2099-08-01T00:00:00.000Z' });
+    const signed = await token({ sessionId: session.id });
+    const call = (url: string, bearer = signed) => context.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${bearer}` } });
+    const outage = Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' });
+    if (reader === 'users') vi.spyOn(context.app.users, 'validateUserActive').mockRejectedValueOnce(outage).mockRejectedValueOnce(outage);
+    if (reader === 'sessions') vi.spyOn(context.app.sessions, 'validateSession').mockRejectedValueOnce(outage).mockRejectedValueOnce(outage);
+    if (reader === 'membership') vi.spyOn(context.app.membership, 'resolveMembership').mockRejectedValueOnce(outage).mockRejectedValueOnce(outage);
+    for (const url of ['/__test/auth-state', '/__test/require-permission']) {
+      const response = await call(url);
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({ code: 'AUTH_TEMPORARILY_UNAVAILABLE', message: 'Não foi possível conferir o seu acesso agora. Tente de novo em instantes.' });
+      expect(response.headers['retry-after']).toBe('30');
+      expect(response.body).not.toMatch(/57P01|terminating|allowed/u);
+    }
+    expect((await call('/__test/require-permission')).statusCode).toBe(200);
+    expect((await call('/__test/require-permission', `${signed}x`)).json()).toMatchObject({ code: 'AUTH_INVALID_TOKEN' });
+    await context.close();
+  });
+
+  it('SEG-13: vínculo que não combina com o token continua 401', async () => {
+    const context = await buildAuthTestApp();
+    const resolve = context.app.membership.resolveMembership.bind(context.app.membership);
+    vi.spyOn(context.app.membership, 'resolveMembership').mockImplementation(async (...input) => {
+      const resolved = await resolve(...input);
+      return resolved.success ? { ...resolved, context: { ...resolved.context, actorId: 'outra-pessoa' } } : resolved;
+    });
+    const response = await context.app.inject({ method: 'GET', url: '/__test/require-permission', headers: { authorization: `Bearer ${await token()}` } });
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toMatchObject({ code: 'AUTH_INVALID_TOKEN' });
+    await context.close();
+  });
+
   it('fails when UsersService reports token user id mismatch', async () => {
     const context = await buildAuthTestApp();
     const membershipSpy = vi.spyOn(context.app.membership, 'resolveMembership');

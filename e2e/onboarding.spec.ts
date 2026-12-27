@@ -28,6 +28,7 @@ type ApiState = {
   checkoutCalls: number;
   unexpectedRequests: string[];
   cnpjLookups: string[];
+  totpStatusCalls: number;
   settingsPatches: Array<Record<string, unknown>>;
   lookupMode: "found" | "not_found" | "timeout";
 };
@@ -109,6 +110,7 @@ test.describe("mandatory first-login onboarding", () => {
       password: "FirstAccess#2026",
     });
     expect(state.checkoutCalls).toBe(0);
+    expect(state.totpStatusCalls).toBe(0);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
@@ -128,6 +130,7 @@ test.describe("mandatory first-login onboarding", () => {
     await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
     await expect(page).toHaveURL(/\/onboarding$/);
     expect(state.checkoutCalls).toBe(0);
+    expect(state.totpStatusCalls).toBe(0);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
@@ -159,6 +162,7 @@ test.describe("mandatory first-login onboarding", () => {
 
     await expect(page).toHaveURL(/\/dashboard$/);
     await expectNoErrorBoundary(page);
+    await expect(page.getByRole("region", { name: "Proteção da conta" })).toBeVisible();
     await attachScreenshot(page, testInfo, "f1-inicio");
     expect(state.cnpjLookups).toEqual(["11222333000181"]);
     expect(state.settingsPatches).toHaveLength(1);
@@ -205,6 +209,7 @@ test.describe("mandatory first-login onboarding", () => {
     })).toEqual([]);
     await expect(page).not.toHaveURL(/\/onboarding/);
     expect(state.checkoutCalls).toBe(0);
+    expect(state.totpStatusCalls).toBe(1);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
@@ -245,6 +250,7 @@ test.describe("mandatory first-login onboarding", () => {
         branchSource: "manual",
       });
       expect(state.completionCalls).toBe(1);
+      await expect.poll(() => state.totpStatusCalls).toBe(1);
       expect(state.unexpectedRequests).toEqual([]);
     });
   }
@@ -266,6 +272,7 @@ test.describe("mandatory first-login onboarding", () => {
     expect(state.cnpjLookups).toEqual([]);
     expect(state.settingsPatches[0]).toMatchObject({ businessBranch: "comercio", branchSource: "manual" });
     expect(state.settingsPatches[0]).not.toHaveProperty("cnpj");
+    await expect.poll(() => state.totpStatusCalls).toBe(1);
     expect(state.unexpectedRequests).toEqual([]);
   });
 });
@@ -298,6 +305,7 @@ function newApiState(): ApiState {
     checkoutCalls: 0,
     unexpectedRequests: [],
     cnpjLookups: [],
+    totpStatusCalls: 0,
     settingsPatches: [],
     lookupMode: "found",
   };
@@ -396,6 +404,16 @@ async function mockApi(
     }
     if (emptyCollectionPaths.has(path) && request.method() === "GET") {
       return json(route, 200, []);
+    }
+    // O Início, já com o primeiro acesso concluído, pergunta a situação do segundo fator (contrato de
+    // GET /api/auth/totp/status). Antes disso a consulta continua contando como inesperada.
+    if (path === "/api/auth/totp/status" && request.method() === "GET" && !state.onboardingRequired) {
+      state.totpStatusCalls += 1;
+      return json(route, 200, { enabled: false, pendingSetup: false, recoveryCodesRemaining: 0, reauthentication: "password" });
+    }
+    // Idem para o painel de primeiros passos do Início: situação dos dados de demonstração (contrato de GET /api/demo-data).
+    if (path === "/api/demo-data" && request.method() === "GET" && !state.onboardingRequired) {
+      return json(route, 200, { loaded: false, records: 0, canManage: true });
     }
     // Tela inicial depois do onboarding: quando o CI é rápido, ela carrega antes do fim do teste.
     // São leituras esperadas do caminho normal (não do onboarding); respondem vazio e não contam

@@ -14,6 +14,10 @@ export class InMemoryDeveloperApiKeyRepository implements DeveloperApiKeyReposit
     return record ? cloneRecord(record) : undefined;
   }
 
+  async listActiveCreatedBy(userId: string): Promise<DeveloperApiKeyRecord[]> {
+    return this.records.filter((record) => record.active && record.createdBy === userId).map(cloneRecord);
+  }
+
   async findByDigest(digest: string): Promise<DeveloperApiKeyRecord | undefined> {
     const record = this.records.find((item) => item.tokenDigest === digest);
     return record ? cloneRecord(record) : undefined;

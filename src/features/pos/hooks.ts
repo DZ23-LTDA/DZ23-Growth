@@ -21,6 +21,9 @@ import {
   getPosSettings,
   getTefConnection,
   getTefShiftSummary,
+  approveOfflineSale,
+  contestOfflineSale,
+  listOfflineApprovals,
   listOfflineSales,
   listShiftSales,
   listTefTransactions,
@@ -173,7 +176,26 @@ export function useUpdatePosSettings() {
 
 export function useOfflineSales(enabled = true) {
   const companyId = usePosCompanyId();
-  return useQuery({ queryKey: posKeys.offlineSales(companyId), queryFn: listOfflineSales, enabled, retry: false });
+  return useInfiniteQuery({
+    queryKey: posKeys.offlineSales(companyId),
+    queryFn: ({ pageParam }) => listOfflineSales(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useOfflineApprovals(enabled: boolean) {
+  const companyId = usePosCompanyId();
+  return useInfiniteQuery({
+    queryKey: posKeys.offlineApprovals(companyId),
+    queryFn: ({ pageParam }) => listOfflineApprovals(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled,
+    retry: false,
+  });
 }
 
 export function useOfflineResolvePreview(offlineSaleId: string | null, nonce: number) {
@@ -267,6 +289,15 @@ export function useStockNow() {
 export function useReverseOfflineSale() {
   const invalidate = useInvalidatePos();
   return useMutation({ mutationFn: (input: { id: string; previewHash: string; reason: string }) => reverseOfflineSale(input.id, { previewHash: input.previewHash, reason: input.reason }), onSuccess: invalidate });
+}
+
+/** Aprovar (sem motivo) ou contestar (com motivo) a venda abaixo da alçada. */
+export function useDecideOfflineApproval() {
+  const invalidate = useInvalidatePos();
+  return useMutation({
+    mutationFn: (input: { id: string; reason: string | null }) => (input.reason === null ? approveOfflineSale(input.id) : contestOfflineSale(input.id, input.reason)),
+    onSuccess: invalidate,
+  });
 }
 
 export function useSyncNow() {

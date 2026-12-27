@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { AssetService, InMemoryAssetRepository } from '../api/src/assets/index.js';
 import { InMemoryBillingRepository, PlanLimitError, PlanLimitService, createBillingPlansFromEnv } from '../api/src/billing/index.js';
@@ -161,6 +161,20 @@ describe('AssetService: a cota acompanha a vida do arquivo', () => {
 
     await service.remove({ ...scope, id: asset.id, actorId: 'dona', requestId: 'r3' });
     expect(await quota.storageUsageKib(scope)).toBe(0);
+  });
+
+  it('SEG-13: cada exclusão devolve a cota uma vez só, também ao apagar o nome do que já estava excluído', async () => {
+    const { quota, service } = assetSetup();
+    const release = vi.fn(port(quota).release);
+    service.storageQuota = { ...port(quota), release };
+    const { asset } = await request(service);
+    await service.uploadContent({ ...scope, id: asset.id, body: png, actorId: 'dona', requestId: 'r2' });
+    for (const forgetName of [false, true, true]) {
+      release.mockClear();
+      await service.remove({ ...scope, id: asset.id, actorId: 'dona', requestId: 'r3', forgetName });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(await quota.storageUsageKib(scope)).toBe(0);
+    }
   });
 
   it('falha ao gerar a URL assinada devolve a reserva', async () => {

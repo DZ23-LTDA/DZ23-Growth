@@ -13,6 +13,8 @@ export const authSessionAuditActions = [
   'passkey_authenticated',
   'passkey_authentication_failed',
   'passkey_removed',
+  'credential_removed',
+  'second_factor_request',
 ] as const;
 
 export const authSessionAuditStatuses = ['success', 'failed', 'denied'] as const;

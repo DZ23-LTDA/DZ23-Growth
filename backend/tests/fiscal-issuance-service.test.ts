@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   FiscalIssuanceError,
@@ -6,6 +6,7 @@ import {
   fiscalReference,
   inMemoryFiscalIssuanceBackend,
 } from '../api/src/fiscal/issuance/index.js';
+import { calculationSnapshotOf } from '../api/src/fiscal/issuance/tax-composer.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import {
   FakeFiscalProvider,
@@ -378,6 +379,85 @@ describe('F4-D4: nova tentativa depois de rejeição (ONB-021, PEND-51)', () => 
     expect(retry.document).toMatchObject({ status: 'autorizada', attempt: 2, replacesReference: first.document.reference, replacesDocumentId: first.document.id });
     expect(retry.document.reference).not.toBe(first.document.reference);
     expect(retry.document.origin).toEqual(first.document.origin);
+  });
+
+  it('a cota sabe o que conclui uma nota já criada: nota nova não, nova tentativa sim', async () => {
+    const env = setup();
+    const consumir = vi.spyOn(env.quota, 'consume');
+    const conferir = vi.spyOn(env.quota, 'assertAvailable');
+    env.provider.issueScript = () => rejectedOutcome();
+    const first = await env.service.issue(env.actor(), issueInput(env));
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[], []]);
+    env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
+    await env.service.retryAfterRejection(env.actor(), first.document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() });
+    expect([conferir.mock.lastCall?.slice(1), consumir.mock.lastCall?.slice(1)]).toEqual([[{ concludesExisting: true }], [{ concludesExisting: true }]]);
+  });
+
+  it('o cálculo gravado leva o desconto de cada linha, que o resultado do motor não traz', () => {
+    const preview = {
+      input: { items: [{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }] },
+      result: { items: ['a', 'b'].map((itemId) => ({ itemId, grossCents: 1_000, taxes: [] })) },
+    } as unknown as Parameters<typeof calculationSnapshotOf>[0];
+    expect(calculationSnapshotOf(preview, SCOPE, 'dona').result.items).toMatchObject([{ itemId: 'a', discountCents: 150 }, { itemId: 'b', discountCents: 0 }]);
+  });
+
+  it('sem assinatura, a nova tentativa só reenvia o mesmo documento: mudar cliente, item ou valor é nota nova', async () => {
+    type Item = { descricao: string; brutoCents: number; descontoCents?: number; icmsCents?: number };
+    const original = { cliente: 'cliente-1', itens: [{ descricao: 'Serviço A', brutoCents: 10_000 }] as Item[] };
+    const montar = async () => {
+      const env = setup();
+      let atual = structuredClone(original);
+      let semAssinatura = false;
+      const compor = env.composer.compose.bind(env.composer);
+      const ler = env.origins.read.bind(env.origins);
+      vi.spyOn(env.origins, 'read').mockImplementation(async (...args) => ({ ...await ler(...args), recipientPartyId: atual.cliente }));
+      vi.spyOn(env.composer, 'compose').mockImplementation(async (...args) => {
+        const base = await compor(...args);
+        const total = atual.itens.reduce((soma, item) => soma + item.brutoCents - (item.descontoCents ?? 0) + (item.icmsCents ?? 0), 0);
+        return {
+          ...base, totals: { documentCents: total, withheldCents: 0, expectedNetCents: total },
+          calculation: { ...base.calculation, input: { ...atual }, totalCents: 0, result: { ...base.calculation.result, totals: {}, items: atual.itens.map((item, index) => ({
+            itemId: String(index + 1), description: item.descricao, grossCents: item.brutoCents, taxes: [],
+            // Como na composição real: o rateio do cabeçalho vem zerado e o desconto é da linha.
+            allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 }, discountCents: item.descontoCents ?? 0,
+          })) } },
+        };
+      });
+      for (const metodo of ['assertAvailable', 'consume'] as const) {
+        vi.spyOn(env.quota, metodo).mockImplementation(async (_scope, options) => {
+          if (semAssinatura && !options?.concludesExisting) throw Object.assign(new Error('sem assinatura'), { code: 'BILLING_LICENSE_REQUIRED' });
+        });
+      }
+      env.provider.issueScript = () => rejectedOutcome();
+      const first = await env.service.issue(env.actor(), issueInput(env));
+      env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
+      return {
+        mudar: (novo: Partial<typeof original>) => { atual = { ...structuredClone(original), ...novo }; }, licenca: (tem: boolean) => { semAssinatura = !tem; },
+        tentar: () => env.service.retryAfterRejection(env.actor(), first.document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() }),
+      };
+    };
+    const outros: Array<[string, Partial<typeof original>]> = [
+      ['cliente', { cliente: 'cliente-2' }],
+      ['item', { itens: [{ descricao: 'Serviço B', brutoCents: 10_000 }] }],
+      ['valor', { itens: [{ descricao: 'Serviço A', brutoCents: 999_900 }] }],
+      ['desconto', { itens: [{ descricao: 'Serviço A', brutoCents: 10_000, descontoCents: 1 }] }],
+      ['item a mais', { itens: [...original.itens, { descricao: 'Serviço C', brutoCents: 0 }] }],
+    ];
+    for (const [nome, novo] of outros) {
+      const nota = await montar();
+      nota.mudar(novo);
+      nota.licenca(false);
+      expect((await failure(nota.tentar())) as Error & { code?: string }, nome).toMatchObject({ code: 'BILLING_LICENSE_REQUIRED' });
+      nota.licenca(true);
+      expect((await nota.tentar()).document.status, `${nome} com assinatura`).toBe('autorizada');
+    }
+    // O que conserta a nota sem mudar o que foi vendido passa: a tributação e a grafia do item.
+    for (const itens of [original.itens, [{ descricao: 'serviço  a ', brutoCents: 10_000, icmsCents: 1_800 }]]) {
+      const nota = await montar();
+      nota.mudar({ itens });
+      nota.licenca(false);
+      expect((await nota.tentar()).document.status).toBe('autorizada');
+    }
   });
 
   it('tentativa 2 envia substitui_referencia da tentativa 1', async () => {

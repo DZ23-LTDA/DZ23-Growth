@@ -1,5 +1,7 @@
 import { ZodError } from 'zod';
 import { RequestSecurityContextError } from '../security/index.js';
+import { sanitizeErrorText } from './log-error-serializer.js';
+import { maskStructured } from './sensitive-text.js';
 
 import type { FastifyError } from 'fastify';
 
@@ -12,8 +14,9 @@ export type NormalizedError = {
   headers?: Record<string, string>;
 };
 
+/** Código numérico (operação abortada, por exemplo) não é do Fastify nem do domínio: segue como erro comum. */
 function isFastifyError(error: unknown): error is FastifyError {
-  return typeof error === 'object' && error !== null && 'code' in error;
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code !== 'number';
 }
 
 function hasStatusCode(error: unknown): error is { statusCode: number; message?: string; code?: string } {
@@ -23,7 +26,17 @@ function hasStatusCode(error: unknown): error is { statusCode: number; message?:
     && typeof error.statusCode === 'number';
 }
 
+/** SEG-13: o que chega à tela passa pelo mesmo filtro do log (o texto pode ter vindo do provedor ou do banco). */
 export function normalizeError(error: unknown): NormalizedError {
+  const normalized = normalize(error);
+  return {
+    ...normalized,
+    message: sanitizeErrorText(normalized.message),
+    details: maskStructured(normalized.details, sanitizeErrorText) as Record<string, unknown>,
+  };
+}
+
+function normalize(error: unknown): NormalizedError {
   if (error instanceof RequestSecurityContextError) {
     return {
       statusCode: 400,
@@ -52,7 +65,7 @@ export function normalizeError(error: unknown): NormalizedError {
       };
     }
 
-    if (error.code?.startsWith('FST_JWT') || error.name.includes('JWT')) {
+    if (error.code?.startsWith('FST_JWT') || error.name?.includes('JWT')) {
       return {
         statusCode: error.statusCode ?? 401,
         code: 'JWT_ERROR',
@@ -76,7 +89,7 @@ export function normalizeError(error: unknown): NormalizedError {
   if (hasStatusCode(error)) {
     return withHeaders({
       statusCode: error.statusCode,
-      code: error.code ?? (error.statusCode === 429 ? 'RATE_LIMIT_EXCEEDED' : 'HTTP_ERROR'),
+      code: typeof error.code === 'string' ? error.code : (error.statusCode === 429 ? 'RATE_LIMIT_EXCEEDED' : 'HTTP_ERROR'),
       message: (error.statusCode < 500 || exposesMessage(error)) && error.message
         ? error.message
         : 'Internal server error.',

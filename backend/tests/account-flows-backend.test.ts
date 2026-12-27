@@ -73,8 +73,9 @@ describe('Backend official account flow contracts', () => {
     await context.close();
   });
 
-  it('rejects an already existing email without leaking secrets', async () => {
+  it('answers an existing email like a new one and does not touch the account', async () => {
     const context = await buildTestApp();
+    const before = await context.credentials.getByUserId('user-1');
     const response = await context.app.inject({
       method: 'POST',
       url: '/api/auth/register',
@@ -86,11 +87,16 @@ describe('Backend official account flow contracts', () => {
     });
     const serialized = JSON.stringify(response.json());
 
-    expect(response.statusCode).toBe(409);
-    expect(response.json()).toMatchObject({
-      success: false,
-      code: 'AUTH_EMAIL_ALREADY_REGISTERED',
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toEqual({
+      ok: true,
+      user: { userId: expect.any(String), email: 'user-1@dz23.com.br', name: 'Existing User', status: 'pending' },
+      tenant: null,
+      company: null,
     });
+    expect(serialized).not.toContain('user-1"');
+    expect(await context.credentials.getByUserId('user-1')).toEqual(before);
+    expect(await context.credentials.getByUserId(response.json().data.user.userId)).toBeUndefined();
     expect(serialized).not.toContain('register-passphrase');
     expect(serialized).not.toContain('passwordHash');
 

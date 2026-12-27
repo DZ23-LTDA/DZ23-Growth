@@ -53,6 +53,7 @@ async function main() {
       // Aceite explícito (A03): sem ele o servidor responde 400 CONSENT_REQUIRED
       // antes de checar a URL de retorno, e o teste deixaria de provar o bloqueio.
       consents: { termsVersion: legalVersions.terms, privacyVersion: legalVersions.privacy, acceptedAt: new Date().toISOString() },
+      trial: false,
       successUrl: "https://attacker.example/checkout/success",
       cancelUrl: `${config.appUrl}/checkout/cancel?smoke=safe`,
     }, validateBlockedReturnUrl),

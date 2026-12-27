@@ -15,6 +15,7 @@
  *   limpeza-fotos-os      (B3)  uma vez por dia de negócio a partir das 03:00: apaga arquivo de foto da OS sem anexo há 24 h
  *   reservas-expiradas    (B4)  a cada 5 min: expira as reservas vencidas (até 500 por empresa e rodada; libera o reservado)
  *   expurgo-midia-os      (FIX-PEND-88) uma vez por dia de negócio a partir das 04:00: apaga traço e fotos da OS 5 anos depois do fechamento
+ *   apagamento-titular    (SEG-13) a cada 5 min: tenta de novo o apagamento de titular que ficou incompleto (memória da Sofia ou arquivo)
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
 import { ConfigService } from '../config/config.service.js';
@@ -22,6 +23,7 @@ import { PostgresInventoryReconciliationSource, createInventoryReconciliationJob
 import { expiryAlertsOperationsJob } from '../inventory/lots/expiry-alerts.job.js';
 import { createExpiredReservationsJob, postgresReservationExpiryRuntime } from '../inventory/reservations/index.js';
 import { tefRecheckOperationsJob } from '../pos/tef/tef-recheck.job.js';
+import { privacyEraseOperationsJob } from '../privacy/subject-requests/erase-jobs.job.js';
 import { mediaRetentionOperationsJob } from '../service-orders/attachments/media-retention.job.js';
 import { orphanPhotosOperationsJob } from '../service-orders/attachments/orphan-photos.job.js';
 import { createOperationsWorkerHealthEntry, workerAuditRequest } from './operations-worker.runtime.js';
@@ -51,6 +53,7 @@ export const expiredReservationsOperationsJob: OperationsJob = createExpiredRese
 
 export const OPERATIONS_JOBS: readonly OperationsJob[] = [
   expiryAlertsOperationsJob, inventoryReconciliationOperationsJob, tefRecheckOperationsJob, orphanPhotosOperationsJob, expiredReservationsOperationsJob, mediaRetentionOperationsJob,
+  privacyEraseOperationsJob,
 ];
 
 /** Cartão de saúde "Rotinas automáticas de estoque, caixa e ordem de serviço" (junção em `integrations/health/index.ts`). */

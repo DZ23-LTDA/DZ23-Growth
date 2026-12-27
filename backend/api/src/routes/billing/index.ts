@@ -4,6 +4,7 @@ export {
   handleCreateBillingPortal,
   handleCreateCheckoutSession,
   handleCreatePublicCheckoutSession,
+  handleRequestTrialVerification,
   handleListBillingPlans,
   handleReactivateSubscription,
   handleReconcileBillingPayment,

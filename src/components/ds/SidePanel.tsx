@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 
 import { Sheet, SheetOverlay, SheetPortal } from "@/components/ui/sheet";
+import { keepOpenForWindowAbove } from "@/components/ui/window-above";
 
 export interface SidePanelProps {
   open: boolean;
@@ -43,6 +44,7 @@ export function SidePanel({ open, onOpenChange, title, children, footer, initial
               target.focus();
             }
           }}
+          onInteractOutside={keepOpenForWindowAbove}
           onEscapeKeyDown={(event) => {
             // F2-J1: Esc dado num aviso aberto por cima ("Descartar edições?") é do aviso, não do painel.
             const target = event.target;

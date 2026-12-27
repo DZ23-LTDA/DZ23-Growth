@@ -1,10 +1,10 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { hashSessionToken, JwtTokenIssuer, PasskeyError, PasskeyService, SessionPolicy, sessionMetadataFromRequest, setAuthRefreshCookie } from '../auth/index.js';
+import { accountChangesFor, hashSessionToken, JwtTokenIssuer, PasskeyError, PasskeyService, SessionPolicy, sessionMetadataFromRequest, setAuthRefreshCookie } from '../auth/index.js';
 import { successResponse } from '../core/responses.js';
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
-import { auditLoginOrRevoke, permissionsForRole } from '../routes/auth/public-auth.handlers.js';
+import { assertEmailProven, auditLoginOrRevoke, enrollCredential, permissionsForRole } from '../routes/auth/public-auth.handlers.js';
 import { assertAllowedAuthOrigin, requireAuthentication } from '../security/index.js';
 import { createJwtAuthConfig } from '../security/index.js';
 import { createTenantContext } from '../tenant/index.js';
@@ -27,6 +27,7 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
 
   app.post('/api/auth/passkeys/registration/options', { ...limited, schema: securedPasskeySchema('Cria opções para cadastrar uma passkey') }, async (request) => {
     const actor = requireAuthentication(request);
+    await assertEmailProven(app, actor.id);
     const user = await app.users.getUserById(actor.id);
     if (!user) throw new PasskeyError('PASSKEY_USER_NOT_FOUND', 'Usuário não encontrado.', 404);
     return successResponse(await app.passkeys.registrationOptions(user), request.id);
@@ -34,9 +35,10 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
   app.post('/api/auth/passkeys/registration/verify', { ...limited, schema: securedPasskeySchema('Valida e cadastra uma passkey', registrationVerifyBody) }, async (request) => {
     const actor = requireAuthentication(request);
     const body = registrationVerifySchema.parse(request.body);
+    await assertEmailProven(app, actor.id);
     const user = await app.users.getUserById(actor.id);
     if (!user) throw new PasskeyError('PASSKEY_USER_NOT_FOUND', 'Usuário não encontrado.', 404);
-    const passkey = await app.passkeys.verifyRegistration(user, body.response as RegistrationResponseJSON, body.name);
+    const passkey = await app.passkeys.verifyRegistration(user, body.response as RegistrationResponseJSON, body.name, (save) => enrollCredential(request, app, (database) => save(database ?? app.database)));
     await app.authSessionAudit.record({
       action: 'passkey_registered',
       status: 'success',
@@ -58,8 +60,11 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
     const body = authenticationVerifySchema.parse(request.body);
     const user = await app.users.getUserByEmail(body.email);
     if (!user || user.status !== 'active') throw invalidAuthentication();
+    const accounts = accountChangesFor(app);
+    const credential = await accounts.credentialMark(user.id);
+    let passkeyId: string;
     try {
-      await app.passkeys.verifyAuthentication(user, body.response as AuthenticationResponseJSON);
+      passkeyId = (await app.passkeys.verifyAuthentication(user, body.response as AuthenticationResponseJSON)).id;
     } catch (error) {
       await app.authSessionAudit.record({
         action: 'passkey_authentication_failed',
@@ -75,6 +80,12 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
       ip: request.ip,
       ...(typeof request.headers['user-agent'] === 'string' ? { userAgent: request.headers['user-agent'] } : {}),
       requestId: request.id,
+    }, async (sessionId) => {
+      // A senha, a conta ou a própria chave pode ter deixado de valer enquanto a sessão nascia.
+      const unchanged = await accounts.keepSessionIfUnchanged({ userId: user.id, sessionId, credential });
+      if (unchanged && (await app.passkeys.list(user.id)).some((passkey) => passkey.id === passkeyId)) return;
+      if (unchanged) await app.sessions.revokeSession({ sessionId }, { reasonCode: 'CREDENTIAL_CHANGED' });
+      throw invalidAuthentication();
     });
     setAuthRefreshCookie(reply, config, issued.refreshToken);
     const { refreshToken: _refreshToken, ...publicSession } = issued;
@@ -170,7 +181,7 @@ export function resolvePasskeyConfig(config: Pick<ConfigService, 'get'>) {
   return { rpName: 'DZ23', rpId, origin: originUrl.origin };
 }
 
-async function issuePasskeySession(app: FastifyInstance, request: FastifyRequest, userId: string, name: string, requestMetadata: { ip?: string; userAgent?: string; requestId?: string }) {
+async function issuePasskeySession(app: FastifyInstance, request: FastifyRequest, userId: string, name: string, requestMetadata: { ip?: string; userAgent?: string; requestId?: string }, confirmSession: (sessionId: string) => Promise<void>) {
   const tenantResult = await app.database.getClient().execute(sql`
     SELECT tenant_id, role
     FROM list_login_tenants(${userId})
@@ -218,6 +229,7 @@ async function issuePasskeySession(app: FastifyInstance, request: FastifyRequest
   });
   if (!issued.success) throw new PasskeyError('PASSKEY_SESSION_FAILED', 'Não foi possível iniciar a sessão.', 503);
   await app.sessions.markRefreshRotated({ sessionId: session.id, refreshTokenHash: hashSessionToken(issued.tokens.refreshToken), refreshTokenVersion: session.refreshTokenVersion + 1, rotatedAt: now.toISOString() });
+  await confirmSession(session.id);
   await app.authSessionAudit.record({
     action: 'passkey_authenticated',
     status: 'success',

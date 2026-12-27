@@ -61,6 +61,16 @@ export interface PublicCheckoutSessionRequest {
   /** Aceite explícito, com as versões em vigor e o momento do aceite (A03). */
   consents: CheckoutConsents;
   provider?: Extract<PaymentProvider, "stripe">;
+  /** `false` = contratar já, sem teste grátis (não pede documento nem código). */
+  trial?: boolean;
+  /** CNPJ ou CPF: um teste grátis por empresa e por pessoa, decidido no servidor. */
+  document?: string;
+  trialVerification?: { id: string; code: string };
+}
+
+export interface TrialVerificationResponse {
+  verificationId: string;
+  expiresAt: string;
 }
 
 export interface CheckoutConsents {

@@ -16,6 +16,11 @@ import { openRoute, prepareOwnerSession } from "./helpers/owner-session";
  * exato) → 409 de título em aberto em português simples → título quitado → anonimização concluída e
  * ficha com o aviso da guarda legal. Em 390 px, sem rolagem lateral. A fila (Configurações › Pedidos
  * de titulares) roda sempre; se a rota sumir do `router.tsx`, o teste falha.
+ *
+ * SEG-13 — itens em dúvida: com `pendingDoubts` o pedido não é concluído nem recusado à mão; quem trata os
+ * pedidos decide cada item ("É desta pessoa, apagar", com confirmação, ou "Não é, manter") e concluir
+ * enquanto falta decisão responde 409 `PRIVACY_DOUBTS_PENDING`. No telefone que não dá para ler, seguir sem o
+ * número pede um segundo passo, que diz o que fica de fora ("Seguir sem procurar").
  */
 const apiUrl = urlDaApiDoE2E();
 const shotsDir = process.env.E2E_EVIDENCIA_DIR;
@@ -48,11 +53,21 @@ interface State {
   posts: Array<{ path: string; body: Record<string, unknown> }>;
   openReceivables: boolean;
   anonymized: boolean;
+  doubts: Array<Record<string, unknown>>;
+  /** Itens que só aparecem na hora de concluir ou recusar: a tela aberta ainda não sabe deles. */
+  doubtsOnComplete: Array<Record<string, unknown>>;
 }
 
 function newState(): State {
-  return { requests: [], posts: [], openReceivables: true, anonymized: false };
+  return { requests: [], posts: [], openReceivables: true, anonymized: false, doubts: [], doubtsOnComplete: [] };
 }
+
+const TALK = {
+  id: "d-conversa", kind: "conversa", reason: "outro_cadastro", phone: "5511988776655", name: "Marina",
+  channel: "meta_whatsapp", lastMessageAt: "2026-12-01T15:00:00.000Z", count: 12, waiting: false,
+};
+const NEAR = { ...TALK, id: "d-parecido", reason: "numero_parecido", phone: "551133334445", name: "Rosa", count: 1 };
+const UNREADABLE = { ...TALK, id: "d-telefone", kind: "telefone", reason: "telefone_ilegivel", phone: "98765", name: null, channel: null, lastMessageAt: null, count: 0 };
 
 function request(overrides: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -130,7 +145,10 @@ async function mockLgpdApi(page: Page, state: State) {
       const status = url.searchParams.get("status");
       const partyId = url.searchParams.get("partyId");
       const due = url.searchParams.get("dueWithinDays");
-      const items = state.requests.filter((item) => (!status || item.status === status) && (!partyId || item.partyId === partyId) && (!due || item.dueSoon === true));
+      const unfinished = url.searchParams.get("erasePending");
+      const id = url.searchParams.get("id");
+      const items = state.requests.filter((item) => (!id || item.id === id) && (!status || item.status === status) && (!partyId || item.partyId === partyId) && (!due || item.dueSoon === true)
+        && (!unfinished || String(Boolean(item.erasePending || item.pendingDoubts)) === unfinished));
       return json(200, { items, total: items.length, page: 1, pageSize: 50 });
     }
     if (path === "/api/privacy/subject-requests" && method === "POST") {
@@ -159,10 +177,25 @@ async function mockLgpdApi(page: Page, state: State) {
         cleared: { addresses: 1, contacts: 0, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 1 },
       });
     }
+    const doubt = /^\/api\/privacy\/subject-requests\/([^/]+)\/doubts(?:\/([^/]+))?$/u.exec(path);
+    if (doubt && method === "GET") return json(200, { items: state.doubts });
+    if (doubt && method === "POST") {
+      state.posts.push({ path, body: req.postDataJSON() as Record<string, unknown> });
+      state.doubts = state.doubts.filter((item) => item.id !== doubt[2]);
+      const left = state.doubts.length;
+      state.requests = state.requests.map((item) => (item.id === doubt[1] ? { ...item, pendingDoubts: left || undefined, status: left ? "em_andamento" : "concluido" } : item));
+      return json(200, { request: state.requests.find((item) => item.id === doubt[1]), items: state.doubts });
+    }
     if (path.startsWith("/api/privacy/subject-requests/") && method === "POST") {
       const body = req.postDataJSON() as Record<string, unknown>;
       state.posts.push({ path, body });
       const id = path.split("/")[4];
+      if (/\/(complete|refuse)$/u.test(path) && state.doubtsOnComplete.length > 0) {
+        state.doubts = state.doubtsOnComplete;
+        const left = state.doubts.length;
+        state.requests = state.requests.map((item) => (item.id === id ? { ...item, status: "em_andamento", pendingDoubts: left } : item));
+        return json(409, { code: "PRIVACY_DOUBTS_PENDING", message: `Falta decidir ${left} item(ns) em dúvida deste pedido. Abra o pedido e diga, em cada um, se é desta pessoa.`, details: { pendingDoubts: left } });
+      }
       const closed = path.endsWith("/refuse") ? "recusado" : "concluido";
       state.requests = state.requests.map((item) => (item.id === id ? { ...item, status: closed, dueSoon: false } : item));
       return json(200, state.requests.find((item) => item.id === id));
@@ -172,6 +205,14 @@ async function mockLgpdApi(page: Page, state: State) {
     if (path === "/api/price-lists" || path === "/api/salespeople") return json(200, { items: [] });
     return route.fallback();
   });
+}
+
+async function openQueueRequest(page: Page, protocol: string) {
+  const queue = page.getByRole("table", { name: "Pedidos de titulares" }).or(page.getByRole("list", { name: "Pedidos de titulares" }));
+  await queue.getByText(protocol).first().click();
+  const panel = page.getByRole("dialog", { name: `Pedido ${protocol}` });
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 async function openPrivacyTab(page: Page) {
@@ -303,4 +344,89 @@ test.describe("F2-H4 — LGPD do titular (API simulada)", () => {
     await capture(page, testInfo, "h4-10-fila-recusado");
     expect(external).toEqual([]);
   });
+
+  test("itens em dúvida: \"Não é, manter\" e \"É desta pessoa, apagar\" decidem e encerram o pedido", async ({ page }, testInfo) => {
+    const external = await prepareOwnerSession(page.context(), apiUrl, "comercio");
+    const state = newState();
+    state.doubts = [TALK, NEAR, UNREADABLE];
+    state.requests.push(request({ type: "eliminacao", status: "em_andamento", pendingDoubts: 3 }));
+    await mockLgpdApi(page, state);
+    const doubtsPath = "/api/privacy/subject-requests/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/doubts";
+
+    await openRoute(page, FILA);
+    await expect(page.getByText("1 apagamento está incompleto")).toBeVisible();
+    // Pedido com dúvida está "em andamento": não aparece em "Em aberto", e o aviso leva até ele.
+    await page.getByRole("button", { name: "Ver os incompletos" }).click();
+    const panel = await openQueueRequest(page, "LGPD-2026-000123");
+    const list = panel.getByRole("list", { name: "Falta decidir 3 itens que podem ser desta pessoa" });
+    await expect(list.getByRole("listitem")).toHaveCount(3);
+    // Regra: com item em dúvida ninguém conclui nem recusa à mão.
+    await expect(panel.getByRole("button", { name: /^(Concluir|Recusar) /u })).toHaveCount(0);
+    await expectNoAxe(page, '[role="dialog"]');
+    await expectNoHorizontalOverflow(page);
+    await capture(page, testInfo, `seg13-01-duvidas-${testInfo.project.name}`);
+
+    await list.getByRole("button", { name: /^Não é, manter: Conversa com Rosa/u }).click();
+    await expect(panel.getByRole("list", { name: "Falta decidir 2 itens que podem ser desta pessoa" }).getByRole("listitem")).toHaveCount(2);
+    expect(state.posts).toEqual([{ path: `${doubtsPath}/d-parecido`, body: { decision: "manter" } }]);
+
+    // Seguir sem o número pede um segundo passo: o primeiro clique e o "Voltar" não enviam nada.
+    const skip = panel.getByRole("button", { name: /^Não sei o número, seguir sem ele: Telefone 98765/u });
+    await skip.click();
+    await expect(panel.getByText(/As conversas do telefone 98765 não serão procuradas/u)).toBeFocused();
+    await panel.getByRole("button", { name: "Voltar" }).click();
+    await expect(skip).toBeFocused();
+    await skip.click();
+    expect(state.posts).toHaveLength(1);
+    await capture(page, testInfo, `seg13-04-sem-numero-${testInfo.project.name}`);
+    await panel.getByRole("button", { name: /^Seguir sem procurar: Telefone 98765/u }).click();
+    await expect(panel.getByRole("list", { name: "Falta decidir 1 item que pode ser desta pessoa" }).getByRole("listitem")).toHaveCount(1);
+    expect(state.posts.slice(1)).toEqual([{ path: `${doubtsPath}/d-telefone`, body: { decision: "manter" } }]);
+
+    // Apagar pede confirmação: o primeiro clique e o "Voltar" não enviam nada.
+    const erase = panel.getByRole("button", { name: /^É desta pessoa, apagar: Conversa com Marina/u });
+    await erase.click();
+    await panel.getByRole("button", { name: "Voltar" }).click();
+    await erase.click();
+    expect(state.posts).toHaveLength(2);
+    await capture(page, testInfo, `seg13-02-confirmar-${testInfo.project.name}`);
+    await panel.getByRole("button", { name: /^Apagar para sempre/u }).click();
+    await expect(page.getByText("Pedido concluído", { exact: true })).toBeVisible();
+    await expect(panel.getByRole("list", { name: /^Falta decidir/u })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: /^(Concluir|Recusar) /u })).toHaveCount(0);
+    expect(state.posts.slice(2)).toEqual([{ path: `${doubtsPath}/d-conversa`, body: { decision: "apagar" } }]);
+    expect(external).toEqual([]);
+  });
+
+  for (const { open, field, confirm, shot } of [
+    { open: "Concluir", field: "Resposta dada ao titular", confirm: "Concluir pedido", shot: "seg13-03-409" },
+    { open: "Recusar", field: "Motivo da recusa", confirm: "Recusar pedido", shot: "seg13-05-409-recusar" },
+  ]) {
+    test(`${open.toLowerCase()} com item que ficou em dúvida responde 409 e o painel mostra o que decidir, sem recarregar`, async ({ page }, testInfo) => {
+      const external = await prepareOwnerSession(page.context(), apiUrl, "comercio");
+      const state = newState();
+      state.doubtsOnComplete = [TALK];
+      state.requests.push(request({ type: "eliminacao" }));
+      await mockLgpdApi(page, state);
+
+      await openRoute(page, FILA);
+      const panel = await openQueueRequest(page, "LGPD-2026-000123");
+      await page.evaluate(() => { (window as unknown as { semRecarga: boolean }).semRecarga = true; });
+      await panel.getByRole("button", { name: `${open} LGPD-2026-000123` }).click();
+      const dialog = page.getByRole("alertdialog", { name: `${open} o pedido LGPD-2026-000123` });
+      await dialog.getByLabel(field).fill("Texto SINTETICO.");
+      await dialog.getByRole("button", { name: confirm }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Falta decidir 1 item(ns) em dúvida deste pedido");
+      await capture(page, testInfo, `${shot}-${testInfo.project.name}`);
+      await dialog.getByRole("button", { name: "Cancelar" }).click();
+
+      await expect(panel.getByRole("list", { name: "Falta decidir 1 item que pode ser desta pessoa" })).toContainText("Conversa com Marina");
+      // O aviso do topo leva ao pedido em qualquer filtro: tem de aparecer logo depois da recusa do servidor.
+      await expect(page.getByText("1 apagamento está incompleto")).toBeVisible();
+      await expect(panel.getByRole("button", { name: /^(Concluir|Recusar) /u })).toHaveCount(0);
+      expect(await page.evaluate(() => (window as unknown as { semRecarga?: boolean }).semRecarga)).toBe(true);
+      expect(state.requests[0]!.status).toBe("em_andamento");
+      expect(external).toEqual([]);
+    });
+  }
 });

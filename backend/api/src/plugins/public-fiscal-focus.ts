@@ -120,8 +120,8 @@ export function fiscalIssueQuota(app: FastifyInstance): FiscalIssueQuotaPort {
     throw new Error('BILLING_REQUIRED_FOR_FISCAL_QUOTA: registre a cobrança antes das rotas fiscais.');
   }
   return {
-    assertAvailable: (scope) => app.billing.limits.assertMonthlyAvailable({ ...scope, key: 'fiscalDocumentsPerMonth' }),
-    consume: async (scope) => { await app.billing.limits.consume({ ...scope, key: 'fiscalDocumentsPerMonth' }); },
+    assertAvailable: (scope, options) => app.billing.limits.assertMonthlyAvailable({ ...scope, ...options, key: 'fiscalDocumentsPerMonth' }),
+    consume: async (scope, options) => { await app.billing.limits.consume({ ...scope, ...options, key: 'fiscalDocumentsPerMonth' }); },
     refund: (scope) => app.billing.limits.refund({ ...scope, key: 'fiscalDocumentsPerMonth' }),
   };
 }

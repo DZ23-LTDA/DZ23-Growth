@@ -1,4 +1,7 @@
+import { TenantRepositoryGuardError } from '../database/index.js';
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, authTemporarilyUnavailableError } from '../routes/auth/public-auth.errors.js';
 import {
+  AuthContextValidationError,
   DefaultAuthContextProvider,
   JoseJwtAuthAdapter,
   createJwtAuthConfig,
@@ -135,7 +138,11 @@ export async function registerAuthPlugin(
       // error object, so this has to record it here.
       request.log.error({ event: 'authentication_failed_unexpectedly', err: error }, 'authentication failed for a reason other than the token');
 
-      throw new AuthPluginError('AUTH_INVALID_TOKEN', 'Invalid authentication token.');
+      // Dados que não combinam com o token são recusa. O resto é leitura que não terminou: não libera nem diz que a sessão acabou.
+      if (error instanceof AuthContextValidationError || error instanceof TenantRepositoryGuardError) {
+        throw new AuthPluginError('AUTH_INVALID_TOKEN', 'Invalid authentication token.');
+      }
+      throw authTemporarilyUnavailableError(ACCESS_CHECK_UNAVAILABLE_MESSAGE);
     }
   });
 }

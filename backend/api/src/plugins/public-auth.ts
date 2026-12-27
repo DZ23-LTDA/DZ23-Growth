@@ -126,7 +126,7 @@ export async function registerPublicAuthRoutes(
         },
       },
     },
-    async (request) => handlePublicPasswordChange(request, app),
+    async (request, reply) => handlePublicPasswordChange(request, app, reply),
   );
 
   app.post(

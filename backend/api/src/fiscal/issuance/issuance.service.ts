@@ -49,6 +49,7 @@ import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
+import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 import { manualFiscalOriginReader } from './manual-origin.js';
 import {
@@ -167,8 +168,21 @@ type IssuePlan = {
 type ResendReason = NonNullable<ReturnType<typeof sameReferenceResendReason>>;
 /** F4-E5: o reenvio com a mesma referência, com o emissor que emitiu e o corpo guardado (decididos no preparo). */
 type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> };
+type QuotaOptions = [] | [{ concludesExisting: true }];
+const CONCLUDES_EXISTING: QuotaOptions = [{ concludesExisting: true }];
+
+/** O que foi vendido e por quanto, sem imposto e sem ligar para maiúscula ou espaço da descrição (nem para a ordem das chaves, que o banco muda). */
+function commercialItems(result: FiscalDocumentComposition['calculation']['result']): string[] {
+  return result.items.map((item) => {
+    const { description, grossCents, allocated, discountCents } = item as { description?: unknown; grossCents?: unknown; allocated?: unknown; discountCents?: unknown };
+    const text = typeof description === 'string' ? description.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim() : null;
+    // Cálculo antigo: sem o valor bruto, compara o item inteiro; sem o desconto da linha, não dá para comparar e conta como nota nova.
+    return canonicalJson(grossCents === undefined ? item : [text, grossCents, allocated ?? null, discountCents ?? null]);
+  }).sort();
+}
 /** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */
 type PreparedIssue = {
+  quotaOptions: QuotaOptions;
   origin: FiscalOriginSnapshot; latest: FiscalDocumentRow | null; knownAt: Date; composition: FiscalDocumentComposition;
   resend: ResendPlan | null; route: ResolvedFiscalProvider | null;
 };
@@ -412,7 +426,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     // (corrida entre dois pedidos com a mesma chave).
     const prepared = await this.prepareIssue(ctx, scope, plan);
     try {
-      await this.deps.quota?.consume(scope);
+      await this.deps.quota?.consume(scope, ...prepared.quotaOptions);
       consumed = true;
       reserved = await this.deps.backend.transaction(scope, async (tx) => {
         const replay = await this.repository.findByIdempotencyKey(tx, scope, plan.keyHash);
@@ -569,13 +583,26 @@ export class FiscalIssuanceService<Tx = unknown> {
       ...(preflight ? { preflight } : {}),
     });
     if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
-    const base = { origin: read.origin, latest: read.latest, knownAt, composition };
+    // Devolução e nova tentativa do MESMO documento concluem o que já existe: não dependem de assinatura em dia. Nota nova depende.
+    const quotaOptions: QuotaOptions = read.purpose === 'devolucao' || await this.repeatsDocument(scope, plan.retryOf, read.origin, composition)
+      ? CONCLUDES_EXISTING : [];
+    const base = { origin: read.origin, latest: read.latest, knownAt, composition, quotaOptions };
     // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
-    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash) : null;
+    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash, quotaOptions) : null;
     if (resend) return { ...base, resend, route: null };
     const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
-    await this.deps.quota?.assertAvailable(scope);
+    await this.deps.quota?.assertAvailable(scope, ...quotaOptions);
     return { ...base, resend: null, route };
+  }
+
+  /**
+   * A nova tentativa leva o mesmo cliente, os mesmos itens e os mesmos valores? Corrigir cadastro ou tributação pode; mudou o
+   * negócio, é nota nova. Sem o cálculo da tentativa anterior não dá para comparar: conta como nova.
+   */
+  private async repeatsDocument(scope: FiscalScope, retryOf: FiscalDocumentRow | null, origin: FiscalOriginSnapshot, composition: FiscalDocumentComposition): Promise<boolean> {
+    if (!retryOf || retryOf.recipientPartyId !== origin.recipientPartyId) return false;
+    const previous = await this.deps.backend.transaction(scope, async (tx) => this.deps.calculations.get?.(tx, scope, retryOf.calculationId));
+    return previous ? isDeepStrictEqual(commercialItems(previous.result), commercialItems(composition.calculation.result)) : false;
   }
 
   /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */
@@ -607,7 +634,7 @@ export class FiscalIssuanceService<Tx = unknown> {
 
   /** FIX-O17 (M-1): o emissor que emitiu a nota e a cota, conferidos no preparo (fora da transação). */
   private async planSameReferenceResend(
-    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string,
+    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string, quotaOptions: QuotaOptions,
   ): Promise<ResendPlan | null> {
     const reason = this.resendCandidate(latest, previewHash);
     if (reason === null) return null;
@@ -616,7 +643,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     const resolved = await this.deps.providers.forDocument(ctx, latest);
     const connectionRef = resolved.context.credential.connectionRef ?? null;
     if (latest.providerConnectionRef == null || connectionRef !== latest.providerConnectionRef) return null;
-    await this.deps.quota?.assertAvailable(ctx);
+    await this.deps.quota?.assertAvailable(ctx, ...quotaOptions);
     return { reason, resolved, document };
   }
 

@@ -32,16 +32,14 @@ export async function handleConnectEvolutionInstance(
   // D18/D6b: conectar um número novo ocupa a cota de números de WhatsApp. Hoje
   // a arquitetura tem uma instância Evolution por empresa; reconectar a mesma
   // instância não ocupa vaga nova.
+  // A cota é uma só no grupo: a trava faz duas empresas não pegarem o mesmo último lugar.
   const owned = await app.evolutionTenantInstances.resolveOwnedInstanceName(scope);
-  if (!owned && app.hasDecorator('billing')) {
-    await app.billing.limits.assertCanAdd({
-      tenantId: scope.tenantId,
-      companyId: scope.companyId,
-      key: 'whatsappNumbers',
-      current: 0,
-    });
-  }
-  const result = await app.evolutionTenantInstances.connect(scope);
+  const result = !owned && app.hasDecorator('billing')
+    ? await app.billing.limits.withCountedLimit({ tenantId: scope.tenantId, companyId: scope.companyId, key: 'whatsappNumbers' }, async (assertRoom) => {
+      await assertRoom(0);
+      return app.evolutionTenantInstances.connect(scope);
+    })
+    : await app.evolutionTenantInstances.connect(scope);
   logEvolutionLifecycle(request, scope, 'connect', result.instance.lifecycleStatus, result.state);
   return successResponse({
     instanceName: result.instance.instanceName,
@@ -81,7 +79,7 @@ export async function handleActivateEvolutionInstance(
   app: FastifyInstance,
 ): Promise<SuccessResponse<{ instanceName: string; active: true }>> {
   const scope = await requireEvolutionScope(request, app);
-  await app.billing.features.requireFeature({
+  await app.billing.features.requireModuleFeature({
     tenantId: scope.tenantId,
     companyId: scope.companyId,
     featureKey: 'sofia.ai',
@@ -130,7 +128,8 @@ export async function handleDeleteEvolutionInstance(
 
 async function requireEvolutionScope(request: FastifyRequest, app: FastifyInstance): Promise<EvolutionTenantScope> {
   const scope = requireWhatsAppManagementScope(request);
-  await app.billing.features.requireFeature({
+  // A licença é conferida em plugins/license-gate.ts: ver o estado e desconectar continuam sem ela (DEC-65).
+  await app.billing.features.requireModuleFeature({
     tenantId: scope.tenantId,
     companyId: scope.companyId,
     featureKey: 'whatsapp.evolution',

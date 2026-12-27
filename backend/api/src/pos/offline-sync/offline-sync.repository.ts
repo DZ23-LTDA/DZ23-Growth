@@ -4,6 +4,7 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { SaleV2Scope } from '../sales-v2/sale-v2.types.js';
 import type {
   NewOfflineSale,
+  OfflineApprovalState,
   OfflineConflict,
   OfflineResolution,
   OfflineSaleListQuery,
@@ -61,6 +62,7 @@ function toDevice(row: Record<string, unknown>): PosDeviceRow {
 const OFFLINE_SELECT = sql`SELECT o.id::text AS id, o.device_id::text AS device_id, o.client_sale_id::text AS client_sale_id, o.terminal_id::text AS terminal_id,
     o.register_id::text AS register_id, o.sale_id::text AS sale_id, o.fingerprint, o.sold_at, o.received_at, o.state, o.reason_code, o.reason_message,
     o.conflicts, o.late_sync, o.payload, o.resolved_at, o.resolved_by, o.resolution, o.created_by, r.created_by AS shift_owner_id,
+    r.operator AS operator_name, o.approval_state, o.approval_diff_cents::text AS approval_diff_cents, o.approval_decided_at, o.approval_decided_by, o.approval_note,
     pg_catalog.to_char(o.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS received_at_exact
   FROM public.pos_offline_sales AS o
   LEFT JOIN public.pos_cash_registers AS r ON r.id = o.register_id AND r.tenant_id = o.tenant_id AND r.company_id = o.company_id`;
@@ -73,7 +75,11 @@ function toOffline(row: Record<string, unknown>): OfflineSaleRow {
     conflicts: (Array.isArray(row.conflicts) ? row.conflicts : []) as OfflineConflict[], lateSync: row.late_sync === true,
     payload: (row.payload && typeof row.payload === 'object' ? row.payload : {}) as Record<string, unknown>,
     resolvedAt: isoOrNull(row.resolved_at), resolvedBy: textOrNull(row.resolved_by), resolution: textOrNull(row.resolution) as OfflineResolution | null,
-    createdBy: String(row.created_by), shiftOwnerId: textOrNull(row.shift_owner_id),
+    approval: row.approval_state === null || row.approval_state === undefined ? null : {
+      state: row.approval_state as OfflineApprovalState, diffCents: safeInt(row.approval_diff_cents), decidedAt: isoOrNull(row.approval_decided_at),
+      decidedBy: textOrNull(row.approval_decided_by), reason: textOrNull(row.approval_note),
+    },
+    operatorName: textOrNull(row.operator_name), createdBy: String(row.created_by), shiftOwnerId: textOrNull(row.shift_owner_id),
   };
 }
 
@@ -159,11 +165,11 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
   async insertOfflineSale(tx: DatabaseTransaction, scope: SaleV2Scope, input: NewOfflineSale): Promise<{ inserted: boolean; row: OfflineSaleRow }> {
     const inserted = await tx.execute(sql`
       INSERT INTO public.pos_offline_sales (tenant_id, company_id, business_unit_id, device_id, client_sale_id, terminal_id, register_id, sale_id, fingerprint,
-        sold_at, state, reason_code, reason_message, conflicts, late_sync, payload, created_by, updated_by)
+        sold_at, state, reason_code, reason_message, conflicts, late_sync, payload, approval_state, approval_diff_cents, created_by, updated_by)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${input.businessUnitId}::uuid, ${input.deviceId.toLowerCase()}::uuid, ${input.clientSaleId.toLowerCase()}::uuid,
         ${input.terminalId}::uuid, ${input.shiftId}::uuid, ${input.saleId}::uuid, ${input.fingerprint}, ${input.soldAt}::timestamptz, ${input.state},
         ${input.reasonCode}, ${input.reasonMessage}, ${JSON.stringify(input.conflicts)}::jsonb, ${input.lateSync}, ${JSON.stringify(input.payload)}::jsonb,
-        ${input.actorId}, ${input.actorId})
+        ${input.approval?.state ?? null}, ${input.approval?.diffCents ?? null}::bigint, ${input.actorId}, ${input.actorId})
       ON CONFLICT (tenant_id, company_id, device_id, client_sale_id) DO NOTHING
       RETURNING id::text AS id`);
     const row = await this.offlineSale(tx, scope, input.deviceId, input.clientSaleId);
@@ -180,9 +186,19 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
     return result.rows.length > 0;
   }
 
+  async decideApproval(tx: DatabaseTransaction, scope: SaleV2Scope, id: string, input: { state: Exclude<OfflineApprovalState, 'pendente'>; reason: string | null; actorId: string }): Promise<boolean> {
+    const result = await tx.execute(sql`UPDATE public.pos_offline_sales
+        SET approval_state = ${input.state}, approval_decided_at = pg_catalog.now(), approval_decided_by = ${input.actorId}, approval_note = ${input.reason},
+            updated_at = pg_catalog.now(), updated_by = ${input.actorId}
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${id.toLowerCase()}::uuid AND approval_state = 'pendente'
+      RETURNING id`);
+    return result.rows.length > 0;
+  }
+
   async listOfflineSales(tx: DatabaseTransaction, scope: SaleV2Scope, query: OfflineSaleListQuery): Promise<OfflineSaleRow[]> {
     const conditions = [sql`o.tenant_id = ${scope.tenantId}`, sql`o.company_id = ${scope.companyId}`, unitFilter(sql.raw('o.business_unit_id'), scope)];
     if (query.state) conditions.push(sql`o.state = ${query.state}`);
+    if (query.approval) conditions.push(sql`o.approval_state = ${query.approval}`);
     if (query.ownerId !== null) conditions.push(sql`r.created_by = ${query.ownerId}`);
     if (query.cursor) conditions.push(sql`(o.received_at, o.id) < (${query.cursor.receivedAt}::timestamptz, ${query.cursor.id}::uuid)`);
     const result = await tx.execute(sql`${OFFLINE_SELECT} WHERE ${sql.join(conditions, sql` AND `)}
@@ -197,6 +213,13 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
         AND ${unitFilter(sql.raw('r.business_unit_id'), scope)}`);
     const row = result.rows[0] as Record<string, unknown> | undefined;
     return row ? { openedAt: iso(row.opened_at), closedAt: isoOrNull(row.closed_at) } : null;
+  }
+
+  async countReceivedSince(tx: DatabaseTransaction, scope: SaleV2Scope, deviceId: string, since: string): Promise<number> {
+    const result = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS total FROM public.pos_offline_sales AS o
+      WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.device_id = ${deviceId.toLowerCase()}::uuid
+        AND o.received_at > ${since}::timestamptz`);
+    return Number((result.rows[0] as { total: number | string }).total);
   }
 
   async setSoldAt(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void> {

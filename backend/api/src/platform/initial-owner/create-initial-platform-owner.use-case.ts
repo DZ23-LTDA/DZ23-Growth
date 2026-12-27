@@ -1,4 +1,4 @@
-import { DefaultPasswordHashPolicy } from '../../auth/index.js';
+import { DefaultPasswordHashPolicy, RangeBreachedPasswordChecker, lookupBreachedPasswordRange } from '../../auth/index.js';
 
 import type { CredentialsService, PasswordHashPolicy, PasswordVerifier } from '../../auth/index.js';
 import type {
@@ -35,7 +35,7 @@ export class CreateInitialPlatformOwnerUseCase {
       email: input.email,
       userName: input.name,
     });
-    if (!passwordDecision.allowed) {
+    if (!passwordDecision.allowed || await new RangeBreachedPasswordChecker(input.nodeEnv === 'production' ? lookupBreachedPasswordRange : undefined).isBreached(input.password)) {
       return failure('PLATFORM_OWNER_PASSWORD_INVALID', 'Platform owner password does not satisfy the security policy.');
     }
 
@@ -58,6 +58,11 @@ export class CreateInitialPlatformOwnerUseCase {
     const tenant = await this.findOrCreateTenant(input, created);
     const company = await this.findOrCreateCompany(input, tenant.id, created);
     const user = await this.findOrCreateUser(input, created);
+    // A conta que já tem senha só serve se já for a dona: o acesso à plataforma não vai para uma senha criada por outro caminho.
+    if (!created.user && await this.dependencies.credentials.getByUserId(user.id)
+      && !await this.dependencies.repository.findTenantMembership({ tenantId: tenant.id, userId: user.id })) {
+      throw new Error('PLATFORM_OWNER_ACCOUNT_ALREADY_EXISTS');
+    }
     await this.findOrCreateCredential(input, user.id, created);
     await this.findOrCreateTenantMembership(input, tenant.id, user.id, created);
     await this.findOrCreateCompanyMembership(input, tenant.id, company.id, user.id, created);

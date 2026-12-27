@@ -2,7 +2,9 @@ import { SignJWT } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
-import { cobrancaComPlano } from './helpers/entitlements.js';
+import { errorCode } from './helpers/access-members.js';
+import { segBilling } from './helpers/billing-stripe-events.js';
+import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
 
 import { OMNICHANNEL_WORKER_SERVICE_NAME } from '../api/src/omnichannel/outbound-dispatch.service.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
@@ -61,10 +63,11 @@ const sellerMembers = {
   'vendedor-1': 'sales',
 } as const;
 
-async function developerApp(env: NodeJS.ProcessEnv = {}) {
+async function developerApp(env: NodeJS.ProcessEnv = {}, options: Pick<NonNullable<Parameters<typeof buildTestApp>[1]>, 'billing' | 'licenseGate'> = {}) {
   const ids = Object.keys(sellerMembers) as Array<keyof typeof sellerMembers>;
   return buildTestApp(env, {
     billing: cobrancaComPlano('business', tenant, company),
+    ...options,
     usersFallbackData: {
       users: ids.map((id) => ({
         id, email: `${id}@dz23.com.br`, status: 'active' as const, profile: { displayName: id },
@@ -140,7 +143,7 @@ describe('F1-FIX8 item 1: guarda da API de desenvolvedor decide pela rota que ca
 
   it('o direito api.public é conferido também pelo caminho codificado (GET)', async () => {
     const context = await developerApp();
-    const requireFeature = vi.spyOn(context.app.billing.features, 'requireFeature');
+    const requireFeature = vi.spyOn(context.app.billing.features, 'requireModuleFeature');
     try {
       const headers = { authorization: `Bearer ${await token('dono-1')}` };
       for (const url of ['/api/developer/api-keys', '/api/%64eveloper/api-keys', '/api/develo%70er/api-keys']) {
@@ -148,6 +151,61 @@ describe('F1-FIX8 item 1: guarda da API de desenvolvedor decide pela rota que ca
         const response = await context.app.inject({ method: 'GET', url, headers });
         expect(response.statusCode, `${url}: ${response.body}`).toBe(200);
         expect(requireFeature, url).toHaveBeenCalledWith(expect.objectContaining({ featureKey: 'api.public' }));
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('empresa sem o direito api.public é recusada na leitura e na gravação, no caminho limpo e nos codificados', async () => {
+    const context = await developerApp({}, { billing: cobrancaComPlanoPara('business', [{ tenantId: tenant, companyId: company }], ['api.public']), licenseGate: 'real' });
+    const createKey = vi.spyOn(context.app.developerApiKeys, 'create');
+    try {
+      const headers = { authorization: `Bearer ${await token('dono-1')}` };
+      const { url: path, payload } = developerMutations[0]!;
+      for (const url of [path, ...variants(path).filter((item) => item.includes('%'))]) {
+        for (const pedido of [{ method: 'GET' as const, url, headers }, { method: 'POST' as const, url, headers, payload }]) {
+          const response = await context.app.inject(pedido);
+          expect([response.statusCode, errorCode(response.body)], `${pedido.method} ${url}`).toEqual([403, 'BILLING_FEATURE_DISABLED']);
+        }
+      }
+      expect(createKey).not.toHaveBeenCalled();
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe('a assinatura é conferida pela rota que casou, não pelo texto do caminho', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const gravacoes: Array<[string, Record<string, unknown>]> = [
+    ['/api/developer/api-keys', { name: 'Chave ERP', environment: 'sandbox', permissions: ['contacts:read'] }],
+    [`/api/developer/api-keys/${id}/toggle`, { active: true }], // aqui o corpo decide: ativar exige assinatura
+    ['/api/parties', { kind: 'person', name: 'Teste' }],
+    ['/api/sales/contracts', {}],
+    ['/api/finance/recurrences', {}],
+    ['/api/fiscal/v2/documents', {}],
+    ['/api/pos/v2/shifts', {}],
+    ['/api/billing/paused-generation/confirm', { items: [{ kind: 'contrato', id }] }],
+  ];
+
+  it.each([['cancelada', { status: 'canceled' as const }], ['inexistente', { semAssinatura: true }]])('assinatura %s: 402 no POST limpo e nos codificados', async (_nome, situacao) => {
+    const context = await developerApp({ RATE_LIMIT_MAX: '1000' }, { billing: segBilling(situacao).billing, licenseGate: 'real' });
+    const createKey = vi.spyOn(context.app.developerApiKeys, 'create');
+    try {
+      const headers = { authorization: `Bearer ${await token('dono-1')}` };
+      for (const [path, payload] of gravacoes) {
+        const codificados = variants(path).filter((item) => item.includes('%'));
+        expect(codificados.length, path).toBeGreaterThanOrEqual(2);
+        for (const url of [path, ...codificados]) {
+          const response = await context.app.inject({ method: 'POST', url, headers, payload });
+          expect([response.statusCode, errorCode(response.body)], `POST ${url}`).toEqual([402, 'BILLING_LICENSE_REQUIRED']);
+        }
+      }
+      expect(createKey).not.toHaveBeenCalled();
+      // A leitura continua (DEC-65), também pelos dois caminhos.
+      for (const url of ['/api/developer/api-keys', '/api/%64eveloper/api-keys']) {
+        expect((await context.app.inject({ method: 'GET', url, headers })).statusCode, `GET ${url}`).toBe(200);
       }
     } finally {
       await context.close();

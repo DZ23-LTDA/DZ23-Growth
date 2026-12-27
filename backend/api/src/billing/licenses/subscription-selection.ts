@@ -13,6 +13,8 @@ import type { BillingSubscription } from '../billing.types.js';
  * Assinatura apagada (deletedAt) sai uma vez só, em selectLicenseSubscription (F0-G2).
  */
 export function subscriptionGrantsAccess(subscription: BillingSubscription, now: Date): boolean {
+  // O dinheiro voltou (estorno total ou contestação): a Stripe pode seguir dizendo 'active'.
+  if (subscription.paymentReversedAt) return false;
   const notAfter = (value: string | undefined) => value !== undefined && now <= new Date(value);
   switch (subscription.status) {
     case 'active':

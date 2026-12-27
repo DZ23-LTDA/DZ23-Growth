@@ -35,6 +35,10 @@ import {
   DrizzleBillingProvisioningRepository,
   InMemoryBillingRepository,
   ResendProvisioningEmailSender,
+  DrizzleTrialClaimRepository,
+  TrialClaimService,
+  TrialHasher,
+  trialHmacKey,
   StripeNodeBillingGateway,
   createBillingPlansFromEnv,
 } from './billing/index.js';
@@ -84,6 +88,7 @@ import { registerLoggerPlugin } from './plugins/logger.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
 import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
 import { registerPublicAutomationRoutes } from './plugins/public-automations.js';
+import { registerPausedGenerationRoutes } from './plugins/paused-generation.js';
 import { registerPublicBillingRoutes } from './plugins/public-billing.js';
 import { registerPublicBrandingRoutes } from './plugins/public-branding.js';
 import { registerPublicBusinessUnitRoutes } from './plugins/public-business-units.js';
@@ -283,7 +288,9 @@ import type { AuditRequest, AuditTrailQueryRepository, AuditTrailRepository } fr
 import { registerRequestIdPlugin } from './plugins/request-id.js';
 import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
+import { registerLicenseGatePlugin, type LicenseGateDependencies } from './plugins/license-gate.js';
 import { registerSecurityPlugins } from './plugins/security.js';
+import { cdnClientAddress } from './security/client-address.js';
 import { registerSessionsPlugin } from './plugins/sessions.js';
 import { registerSofiaOrchestratorPlugin } from './plugins/sofia-orchestrator.js';
 import { registerStoragePlugin } from './plugins/storage.js';
@@ -320,7 +327,7 @@ export async function buildApp(
   authSessionAudit = new AuthSessionAuditService(new AuthSessionAuditRepositoryFactory(config, database)),
   sessions = new SessionsService(new SessionRepositoryFactory(config, database), authSessionAudit),
   operationalOnboarding = new OperationalOnboardingService(new OperationalOnboardingRepository(database), undefined, undefined, new DeploymentPlanRepository(database)),
-  billingProvisioning = createBillingProvisioningService(config, database, credentials),
+  billingProvisioning = createBillingProvisioningService(config, database),
   billing = createBillingService(config, database, billingProvisioning),
   developerApiKeys = new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
   agentExecutions?: AgentExecutionService,
@@ -501,8 +508,11 @@ export async function buildApp(
   reportsSchedules: ReportsSchedulesPluginDependencies = {},
   // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
   customerHealth: CustomerHealthPluginDependencies = {},
+  // Conferência da assinatura em toda gravação. Padrão: a assinatura do banco. App de teste: assinatura em dia.
+  licenseGate: LicenseGateDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
+  trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), env.NODE_ENV); // em produção, chave fraca não sobe
   const app: FastifyInstance = Fastify({
     logger: createLoggerOptions(env),
     logController: new LogController({ disableRequestLogging: true }),
@@ -513,6 +523,14 @@ export async function buildApp(
     requestIdHeader: 'x-request-id',
     trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
   });
+  // Antes de tudo que usa o endereço: limite de uso, entrada, trilha e teste grátis leem o mesmo request.ip.
+  const clientAddress = cdnClientAddress(env);
+  if (clientAddress) {
+    app.addHook('onRequest', async (request) => {
+      const ip = clientAddress(request.ip, request.headers);
+      if (ip) Object.defineProperty(request, 'ip', { value: ip, configurable: true });
+    });
+  }
 
   await app.register(fastifyCookie);
 
@@ -542,6 +560,8 @@ export async function buildApp(
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
+  // Depois da sessão, antes de qualquer rota.
+  await registerLicenseGatePlugin(app, { ...(privacySubjects.store ? { subjects: privacySubjects.store } : {}), ...licenseGate });
   await registerAiMemoryPlugin(app, aiMemory, aiMemoryAudit, sofiaForgetAudit, sofiaForgetIdempotency);
   await registerSofiaOrchestratorPlugin(app, sofiaOrchestrator);
   await registerRedisPlugin(app, redis);
@@ -557,7 +577,7 @@ export async function buildApp(
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
-    app.billing.features,
+    { requireFeature: (input) => app.billing.features.requireModuleFeature(input) },
     { list: (scope) => app.integrationConnections.list(scope) },
   );
   app.decorate('workspaceModuleAccess', resolvedModuleAccess);
@@ -584,6 +604,7 @@ export async function buildApp(
   await registerPublicAuthRoutes(app, config);
   await registerPublicAuthTotpRoutes(app, config);
   await registerPublicBillingRoutes(app, config);
+  await registerPausedGenerationRoutes(app, licenseGate.generationPauses ? { pauses: licenseGate.generationPauses } : {});
   await registerPublicBrandingRoutes(app, config);
   await registerPublicOnboardingRoutes(app, config);
   await registerPublicPasskeyRoutes(app, config);
@@ -1081,15 +1102,20 @@ function createBillingService(
 function createBillingProvisioningService(
   config: ConfigService,
   database: DatabaseService,
-  credentials: CredentialsService,
 ): BillingProvisioningService {
   const repositoryFactory = sharedBillingRepositoryFactory(config, database);
+  const emailSender = new ResendProvisioningEmailSender(config);
   return new BillingProvisioningService({
+    trialClaims: new TrialClaimService({
+      repository: new DrizzleTrialClaimRepository(database),
+      sender: emailSender,
+      hasher: new TrialHasher(trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), config.env.NODE_ENV)),
+      exemptDomains: config.get('BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS'),
+    }),
     repository: new DrizzleBillingProvisioningRepository(database),
     billingRepository: new BillingRepositoryProxy(repositoryFactory),
-    credentials,
     passwordVerifier: new Argon2PasswordVerifier(),
-    emailSender: new ResendProvisioningEmailSender(config),
+    emailSender,
     appPublicUrl: config.get('APP_PUBLIC_URL'),
   });
 }

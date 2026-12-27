@@ -13,6 +13,7 @@ import { postgresBillingMandates, postgresRecurringBillingJob } from '../api/src
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { validEnv } from './helpers/env.js';
+import { assinaturaEmDia } from './helpers/generation-gate.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -76,6 +77,7 @@ describeWithDatabase('F3-FIX15: antecedência do título com Pix Automático ati
       indexRates: () => noIndex,
       companies: { list: async () => [scopeA] },
       lease: alwaysLease,
+      generation: assinaturaEmDia,
     });
   }
 

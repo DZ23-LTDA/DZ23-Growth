@@ -65,6 +65,7 @@ type PublicCheckoutSmokeBody = {
   cancelUrl: string;
   phone?: string;
   consents: { termsVersion: string; privacyVersion: string; acceptedAt: string };
+  trial: false;
 };
 
 const publicChecks: SmokeEndpoint[] = [
@@ -671,6 +672,8 @@ function publicCheckoutBody(env: NodeJS.ProcessEnv, checkedAt: string): PublicCh
       privacyVersion: LEGAL_DOCUMENT_VERSIONS.privacy,
       acceptedAt: checkedAt,
     },
+    // O teste grátis pede o código do e-mail; a fumaça confere o caminho de contratação sem teste.
+    trial: false,
     ...(isSet(env.SMOKE_PUBLIC_PHONE) ? { phone: env.SMOKE_PUBLIC_PHONE } : {}),
   };
 }

@@ -35,6 +35,7 @@ Record only logical names, locations and validation evidence.
 | Qdrant API key | Qdrant dashboard, if auth enabled | `QDRANT_API_KEY` | API | `/api/ready` aiMemory connected, Sofia memory smoke | pending |
 | Internal service token | Operator-generated runtime value | `INTERNAL_SERVICE_TOKEN` | API and any internal clients | internal route smoke from allowed network; public route blocked | pending |
 | JWT signing secret | Operator-generated runtime value | `JWT_SECRET` | API; forces old sessions invalid if changed | login, refresh, logout smoke; old tokens rejected | pending |
+| Free-trial claim key | Operator-generated runtime value (32+ random characters) | `BILLING_TRIAL_HMAC_KEY` | API; required in production, the API does not start without it. Changing it forgets who already used the free trial | API boots; second trial for the same e-mail refused in staging | pending |
 | VAPID keys | Web Push key generation | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | API/frontend if push enabled | push subscription smoke if module is enabled | pending |
 | Grafana API token | Grafana Cloud | `GRAFANA_API_TOKEN` | API/observability jobs if used | observability status read succeeds; dashboards do not expose secrets | pending |
 | PostHog token | PostHog project settings | `POSTHOG_KEY`, server-side key if used | Frontend/API depending on key type | event ingestion smoke; public key only in frontend | pending |

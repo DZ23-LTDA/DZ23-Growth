@@ -5,6 +5,7 @@ import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-re
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
 import { createSofiaMemoryEngine } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
+import { knowledgeArticleText } from '../ai/sofia/memory/knowledge-article-text.js';
 import { successResponse } from '../core/responses.js';
 import { applyRoutePolicy, matchRequestRoutePolicy, matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { z } from 'zod';
@@ -16,6 +17,7 @@ import {
   effectiveMembershipRole,
   keepsCompanyAdministrable,
 } from '../membership/index.js';
+import { accountChangesFor } from '../auth/account-changes/account-change.runtime.js';
 import { countUsersTowardLimit } from '../billing/index.js';
 import { countsTowardUserLimit } from '../../../shared/src/plan-matrix.js';
 import {
@@ -42,7 +44,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
 import type { Company } from '../companies/index.js';
 import type { ConfigService } from '../config/config.service.js';
-import type { CompanyMembership, MemberManagementDecision, MembershipRole } from '../membership/index.js';
+import type { CompanyMembership, MemberManagementDecision, MembershipRole, MembershipService } from '../membership/index.js';
 import type { TenantContext } from '../tenant/index.js';
 import type { User } from '../users/index.js';
 
@@ -246,10 +248,8 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
   await requireWorkspaceAccess(request, 'knowledge', 'edit', article);
 
   const title = requiredKnowledgeText(article.title, 'título', 240);
-  const content = requiredKnowledgeText(article.content, 'conteúdo', 100_000);
+  requiredKnowledgeText(article.content, 'conteúdo', 100_000);
   const category = optionalKnowledgeText(article.category, 160) ?? 'Geral';
-  const tags = knowledgeStringList(article.tags);
-  const modules = knowledgeStringList(article.modules);
   const memory = createSofiaMemoryEngine(app);
   if (!memory) {
     throw knowledgeTrainingError(503, 'SOFIA_MEMORY_NOT_CONFIGURED', 'O treinamento da Sofia não está configurado neste ambiente.');
@@ -271,14 +271,7 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
     requestId: request.id,
     module: 'support',
     scope: 'company',
-    content: [
-      `Título: ${title}`,
-      `Categoria: ${category}`,
-      ...(tags.length ? [`Tags: ${tags.join(', ')}`] : []),
-      ...(modules.length ? [`Módulos: ${modules.join(', ')}`] : []),
-      '',
-      content,
-    ].join('\n'),
+    content: knowledgeArticleText(article),
     metadata: {
       origin: 'workspace-knowledge-base',
       sourceObjectKey: `knowledge:${id}`,
@@ -318,11 +311,6 @@ function optionalKnowledgeText(value: unknown, maxLength: number): string | unde
   if (!normalized) return undefined;
   if (normalized.length > maxLength) throw knowledgeTrainingError(422, 'KNOWLEDGE_ARTICLE_INVALID', 'Um campo do artigo excede o tamanho permitido.');
   return normalized;
-}
-
-function knowledgeStringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean).slice(0, 100);
 }
 
 function knowledgeTrainingError(statusCode: number, code: string, message: string): Error {
@@ -552,6 +540,7 @@ async function handleUpdateCompanySettings(request: FastifyRequest, app: Fastify
 }
 
 async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
+  requireAuthentication(request);
   const tenantContext = createTenantContextFromRequest(request);
   const companyId = request.membershipContext?.companyId ?? request.membershipContext?.allowedCompanyIds[0];
 
@@ -584,6 +573,7 @@ async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
 }
 
 async function handleGetUser(request: FastifyRequest, app: FastifyInstance) {
+  requireAuthentication(request);
   const { id: userId = '' } = request.params as { id?: string };
   const tenantContext = createTenantContextFromRequest(request);
   const companyId = request.membershipContext?.companyId ?? request.membershipContext?.allowedCompanyIds[0];
@@ -681,8 +671,8 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
   // F0-G2 itens 4 e 5: tirar um dono/admin conta os outros admins ativos (vínculo de empresa
   // E de inquilino ativos) numa única consulta, sob trava por inquilino, e altera na mesma
   // transação: duas remoções simultâneas dos dois últimos admins não passam juntas (409).
-  const update = () => (losesAdmin
-    ? app.membership.updateCompanyMembershipKeepingAdmin(tenantContext, updateInput, (remainingAdmins) => {
+  const updateMembership = (membership: MembershipService) => (losesAdmin
+    ? membership.updateCompanyMembershipKeepingAdmin(tenantContext, updateInput, (remainingAdmins) => {
       enforceMemberManagement(keepsCompanyAdministrable({
         targetEffectiveRoleBefore: targetRoleBefore,
         targetEffectiveRoleAfter: targetRoleAfter,
@@ -691,7 +681,18 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
         remainingAdmins,
       }));
     })
-    : app.membership.updateCompanyMembership(tenantContext, updateInput));
+    : membership.updateCompanyMembership(tenantContext, updateInput));
+  // A pessoa entra de novo (as sessões dela neste inquilino caem) e quem deixa de administrar a empresa perde as
+  // chaves de API que criou ou renovou, porque conhece o segredo. Vale também para o pedido repetido.
+  const update = () => accountChangesFor(app).changeMembership({
+    userId,
+    tenantId: tenantContext.identity.tenantId,
+    companyId,
+    actorId: actor.id,
+    requestId: request.id,
+    update: updateMembership,
+    keepsApiKeys: (updated) => updated.status === 'active' && COMPANY_ADMIN_ROLES.has(targetRoleAfter),
+  });
   // F0-D6c (Qwen D6b): mudar papel ou status que passa a ocupar vaga
   // (contador → operador, suspenso → ativo) passa pelo limite de usuários,
   // contado e gravado dentro da trava da empresa.
@@ -876,20 +877,25 @@ class UserRouteError extends Error {
   }
 }
 
+/**
+ * O que a empresa vê de uma pessoa. Campo novo entra aqui e na lista de tests/account-security.test.ts.
+ * Enquanto o convite não é aceito, só aparece o que quem convidou já sabia (o e-mail): nome, foto, situação e
+ * datas da conta são da pessoa, e a resposta é igual para conta nova e conta que já existe.
+ */
 function toFrontendUser(user: User, membership: CompanyMembership) {
+  const invited = membership.status === 'invited';
   return {
     id: user.id,
-    name: user.profile.displayName ?? user.email,
+    name: invited ? user.email.split('@')[0] ?? user.email : user.profile.displayName ?? user.email,
     email: user.email,
-    ...(user.profile.avatarUrl ? { avatarUrl: user.profile.avatarUrl } : {}),
+    ...(user.profile.avatarUrl && !invited ? { avatarUrl: user.profile.avatarUrl } : {}),
     role: toFrontendRole(membership.role),
     membershipRole: membership.role,
     membershipStatus: membership.status,
     permissions: [],
     isPlatformAdmin: membership.role === 'platform_owner',
-    status: user.status,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
+    status: invited ? 'pending' : user.status,
+    ...(invited ? {} : { createdAt: user.createdAt, updatedAt: user.updatedAt }),
   };
 }
 

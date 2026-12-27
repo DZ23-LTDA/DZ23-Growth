@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { LEGAL_HOLD_ACTIONS } from './audit-trail.query.js';
+
 import type { DatabaseTransaction } from '../database/index.js';
 import type { AuditTrailEvent, AuditTrailInsertRow, AuditTrailRepository, AuditTrailScope } from './audit-trail.repository.js';
 import type { AuditTrailCursor, AuditTrailFilters, AuditTrailListedEvent, AuditTrailQueryRepository } from './audit-trail.query.js';
@@ -48,6 +50,7 @@ export class InMemoryAuditTrailStore implements AuditTrailRepository, AuditTrail
       .filter((event) => !filters.actorId || event.actorId === filters.actorId)
       .filter((event) => !filters.resource || event.resource === filters.resource)
       .filter((event) => !filters.recordId || event.recordId === filters.recordId)
+      .filter((event) => !filters.withoutLegalHolds || !LEGAL_HOLD_ACTIONS.test(event.action))
       .sort(compareDesc)
       .filter((event) => !after || compareDesc(event, { cursor: after }) > 0)
       .slice(0, limit)

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { PLAN_LIMITS, UNLIMITED, countsTowardUserLimit } from '../../../../shared/src/plan-matrix.js';
+import { PLAN_LIMITS, SEAT_EXEMPT_ROLES, UNLIMITED, countsTowardUserLimit } from '../../../../shared/src/plan-matrix.js';
 import { LicenseService } from '../licenses/license.service.js';
 
 import type { PlanLimitKey } from '../../../../shared/src/plan-matrix.js';
@@ -17,9 +17,14 @@ import type { StorageForcedConfirm } from '../../storage/index.js';
  *
  * O limite vem do plano da assinatura da empresa (plans.limits, semeado de
  * PLAN_LIMITS). Sem assinatura válida não há cota: 402 BILLING_LICENSE_REQUIRED.
+ *
+ * Empresa adicional do grupo (sem assinatura própria) usa o plano da empresa que paga, e a cota é UMA SÓ: contador do mês,
+ * armazenamento, trava e contagem ficam na empresa que paga. Somar empresas não multiplica o plano.
  */
 
 type Scope = { tenantId: string; companyId: string };
+/** `concludesExisting`: conclui o que já existe (devolução, nova tentativa). Sem assinatura, segue com a cota do plano que a empresa tinha. */
+type QuotaOptions = { concludesExisting?: boolean };
 
 export type CountedLimitKey = Extract<PlanLimitKey, 'users' | 'companies' | 'whatsappNumbers'>;
 export type MonthlyLimitKey = Extract<PlanLimitKey, 'fiscalDocumentsPerMonth' | 'sofiaMessagesPerMonth'>;
@@ -93,20 +98,40 @@ export class PlanLimitService {
 
   /** O limite do plano da empresa para esta chave. */
   async resolveLimit(scope: Scope & { key: PlanLimitKey; now?: Date }): Promise<number> {
-    const license = await this.licenses.validateLicense({ ...scope, ...(scope.now ? { now: scope.now } : {}) });
-    if (!license.allowed || !license.planCode) throw new PlanLicenseRequiredError();
+    return (await this.resolveQuota(scope)).limit;
+  }
+
+  /** O limite e a empresa que paga: é nela que a cota do grupo é contada. */
+  private async resolveQuota(scope: Scope & QuotaOptions & { key: PlanLimitKey; now?: Date }): Promise<{ limit: number; payer: Scope }> {
+    const { license, payerCompanyId } = await this.licenses.validateGroupLicense({
+      tenantId: scope.tenantId, companyId: scope.companyId, ...(scope.now ? { now: scope.now } : {}),
+    });
+    if (!license.planCode || (!license.allowed && !scope.concludesExisting)) throw new PlanLicenseRequiredError();
     const plan = await this.repository.getPlanByCode(license.planCode);
     const fromPlan = plan?.limits?.[scope.key];
     // plans.limits é semeado da matriz; se o seed estiver velho, vale a matriz.
-    const value = typeof fromPlan === 'number' ? fromPlan : PLAN_LIMITS[license.planCode][scope.key];
-    return value;
+    const limit = typeof fromPlan === 'number' ? fromPlan : PLAN_LIMITS[license.planCode][scope.key];
+    return { limit, payer: { tenantId: scope.tenantId, companyId: payerCompanyId } };
+  }
+
+  /** Quem paga, sem exigir licença: devolver o que foi gasto e ler o uso valem sempre. */
+  private async payerOf(scope: Scope): Promise<Scope> {
+    return { tenantId: scope.tenantId, companyId: await this.licenses.payerCompanyId({ tenantId: scope.tenantId, companyId: scope.companyId }) };
+  }
+
+  /** O que as OUTRAS empresas da mesma assinatura já ocupam (pessoas diferentes, números de WhatsApp). */
+  private async usedByGroup(scope: Scope, payer: Scope, key: CountedLimitKey): Promise<number> {
+    if (key === 'companies') return 0; // quem conta as empresas já conta as do grupo inteiro
+    // Num grupo com mais de uma assinatura, as adicionais pesam só na cota da empresa que as cobre.
+    if (payer.companyId === scope.companyId && await this.licenses.coveringCompanyId(scope) !== scope.companyId) return 0;
+    return this.repository.groupUsage({ tenantId: scope.tenantId, companyId: scope.companyId, payerCompanyId: payer.companyId, kind: key, exemptRoles: SEAT_EXEMPT_ROLES });
   }
 
   /** Recursos contados (usuários, empresas, números): `current` é o que já existe. */
   async assertCanAdd(input: Scope & { key: CountedLimitKey; current: number; adding?: number }): Promise<void> {
-    const limit = await this.resolveLimit(input);
+    const { limit, payer } = await this.resolveQuota(input);
     if (limit === UNLIMITED) return;
-    if (input.current + (input.adding ?? 1) > limit) {
+    if (input.current + await this.usedByGroup(input, payer, input.key) + (input.adding ?? 1) > limit) {
       await this.recordReached(input, input.key, limit);
       throw new PlanLimitError(input.key, limit);
     }
@@ -115,28 +140,27 @@ export class PlanLimitService {
   /**
    * Recurso contado com trava por empresa (F0-D6c): `body` conta o que existe e
    * cria o recurso dentro da trava; `assertRoom(atual)` recusa com 402 se não
-   * couber. Duas requisições da mesma empresa não contam a mesma vaga.
+   * couber. Duas requisições do mesmo grupo não contam a mesma vaga.
    */
   async withCountedLimit<T>(
     input: Scope & { key: CountedLimitKey },
     body: (assertRoom: (current: number, adding?: number) => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const limit = await this.resolveLimit(input);
-    return this.repository.withUsageLock({ tenantId: input.tenantId, companyId: input.companyId, lockKey: `limit:${input.key}` }, () =>
+    const { limit, payer } = await this.resolveQuota(input);
+    return this.repository.withUsageLock({ ...payer, lockKey: `limit:${input.key}` }, () =>
       body(async (current, adding = 1) => {
-        if (limit === UNLIMITED || current + adding <= limit) return;
+        if (limit === UNLIMITED || current + await this.usedByGroup(input, payer, input.key) + adding <= limit) return;
         await this.recordReached(input, input.key, limit);
         throw new PlanLimitError(input.key, limit);
       }));
   }
 
   /** Cotas por mês (notas fiscais, Sofia): soma 1 no mês corrente (UTC) ou recusa. */
-  async consume(input: Scope & { key: MonthlyLimitKey; amount?: number; now?: Date }): Promise<{ used: number; limit: number }> {
+  async consume(input: Scope & QuotaOptions & { key: MonthlyLimitKey; amount?: number; now?: Date }): Promise<{ used: number; limit: number }> {
     const now = input.now ?? new Date();
-    const limit = await this.resolveLimit({ ...input, now });
+    const { limit, payer } = await this.resolveQuota({ ...input, now });
     const result = await this.repository.consumeUsage({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...payer,
       featureKey: MONTHLY_COUNTER[input.key],
       ...monthPeriod(now),
       amount: input.amount ?? 1,
@@ -152,8 +176,7 @@ export class PlanLimitService {
   /** Devolve o que `consume` gastou quando a ação não aconteceu (F0-D6c). Nunca abaixo de zero. */
   async refund(input: Scope & { key: MonthlyLimitKey; amount?: number; now?: Date }): Promise<void> {
     await this.repository.releaseUsage({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...await this.payerOf(input),
       featureKey: MONTHLY_COUNTER[input.key],
       ...monthPeriod(input.now ?? new Date()),
       amount: input.amount ?? 1,
@@ -161,9 +184,9 @@ export class PlanLimitService {
   }
 
   /** Confere, sem gastar, se ainda cabe uma ação no mês (402 se não couber). */
-  async assertMonthlyAvailable(input: Scope & { key: MonthlyLimitKey; now?: Date }): Promise<void> {
+  async assertMonthlyAvailable(input: Scope & QuotaOptions & { key: MonthlyLimitKey; now?: Date }): Promise<void> {
     const now = input.now ?? new Date();
-    const limit = await this.resolveLimit({ ...input, now });
+    const { limit } = await this.resolveQuota({ ...input, now });
     if (limit === UNLIMITED) return;
     const used = await this.monthlyUsage({ ...input, now });
     if (used + 1 > limit) {
@@ -174,8 +197,7 @@ export class PlanLimitService {
 
   async monthlyUsage(input: Scope & { key: MonthlyLimitKey; now?: Date }): Promise<number> {
     return this.repository.readUsage({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...await this.payerOf(input),
       featureKey: MONTHLY_COUNTER[input.key],
       ...monthPeriod(input.now ?? new Date()),
     });
@@ -184,10 +206,9 @@ export class PlanLimitService {
   /** Reserva os bytes de um arquivo até `expiresAt` (ou renova a reserva). 402 acima do limite. */
   async reserveStorage(input: Scope & { resourceKey: string; bytes: number; expiresAt: Date; now?: Date }): Promise<{ usedKib: number; limitGb: number }> {
     const now = input.now ?? new Date();
-    const limitGb = await this.resolveLimit({ ...input, key: 'storageGb', now });
+    const { limit: limitGb, payer } = await this.resolveQuota({ ...input, key: 'storageGb', now });
     const result = await this.repository.reserveStorage({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...payer,
       resourceKey: input.resourceKey,
       kib: toKib(input.bytes),
       limitKib: limitKib(limitGb),
@@ -207,10 +228,11 @@ export class PlanLimitService {
     // F0-D6e: `force` reconfirma recurso já pronto sem conferir limite nem licença.
     // F0-D6f: só com a guarda `onlyIf` (o recurso continua pronto, checado dentro da trava).
     if (input.force && typeof input.onlyIf !== 'function') throw new Error('STORAGE_FORCE_REQUIRES_GUARD');
-    const limitGb = input.force ? -1 : await this.resolveLimit({ ...input, key: 'storageGb', now });
+    const { limit: limitGb, payer } = input.force
+      ? { limit: UNLIMITED, payer: await this.payerOf(input) }
+      : await this.resolveQuota({ ...input, key: 'storageGb', now });
     const result = await this.repository.confirmStorage({
-      tenantId: input.tenantId,
-      companyId: input.companyId,
+      ...payer,
       resourceKey: input.resourceKey,
       kib: toKib(input.bytes),
       limitKib: input.force ? -1 : limitKib(limitGb),
@@ -228,17 +250,23 @@ export class PlanLimitService {
 
   /** Devolve os bytes do arquivo (falha, exclusão). Idempotente e sem exigir licença. */
   async releaseStorage(input: Scope & { resourceKey: string; now?: Date; unless?: () => Promise<boolean> }): Promise<{ usedKib: number }> {
-    return this.repository.releaseStorage({
+    const payer = await this.payerOf(input);
+    const release = (companyId: string) => this.repository.releaseStorage({
       tenantId: input.tenantId,
-      companyId: input.companyId,
+      companyId,
       resourceKey: input.resourceKey,
       now: input.now ?? new Date(),
       ...(input.unless ? { unless: input.unless } : {}),
     });
+    const result = await release(payer.companyId);
+    // Quem paga pode ter mudado depois do envio (a adicional contratou a própria assinatura): a reserva antiga também volta.
+    const others = [input.companyId, ...await this.repository.listSubscribedCompanyIds({ tenantId: input.tenantId, companyId: input.companyId })];
+    for (const companyId of new Set(others)) if (companyId !== payer.companyId) await release(companyId);
+    return result;
   }
 
   async storageUsageKib(input: Scope & { now?: Date }): Promise<number> {
-    return this.repository.storageUsage({ tenantId: input.tenantId, companyId: input.companyId, now: input.now ?? new Date() });
+    return this.repository.storageUsage({ ...await this.payerOf(input), now: input.now ?? new Date() });
   }
 
   /** F0-D6f: reconfirmação de armazenamento que falhou, para reconciliação (só ids e código). */

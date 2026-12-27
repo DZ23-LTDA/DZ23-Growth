@@ -48,9 +48,11 @@ export class AuthAttemptsService implements AuthAttemptRepository {
     }
 
     if ('create' in this.source) {
-      this.resolvedRepository = (await this.source.create()).repository;
+      // Só a leitura que deu certo fica guardada: com o banco de volta, a próxima chamada pergunta de novo (como em sessions.service.ts).
+      const created = await this.source.create();
+      if (created.health.status !== 'unavailable') this.resolvedRepository = created.repository;
 
-      return this.resolvedRepository;
+      return created.repository;
     }
 
     this.resolvedRepository = this.source;

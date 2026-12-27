@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { metadataKeys, redactAiMemoryContent, redactAiMemoryMetadata } from '../audit/ai-memory.redaction.js';
+import { memoryOwner } from '../documents/memory-owner.js';
 import { safeSegment } from '../policies/collection-policy.js';
 import { validateAiMemoryPolicy } from '../policies/memory-policy.js';
 import {
@@ -124,6 +125,8 @@ export class IndexMemoryDocumentUseCase {
           embeddingProvider: origem.provider,
           embeddingModel: origem.model,
           embeddingDimensions: origem.dimensions,
+          // Dono do item: sempre do contexto do servidor, por último (não vale o que veio no metadado).
+          ...memoryOwner(tenantId, effectiveInput.companyId),
         },
         vector,
       });

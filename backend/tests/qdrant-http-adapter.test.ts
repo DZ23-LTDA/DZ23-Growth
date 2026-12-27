@@ -191,6 +191,7 @@ describe('QdrantHttpClientAdapter', () => {
       collectionName: 'dz23_tenant_sofia',
       vector: [0.1],
       topK: 1,
+      owner: { tenantId: 'tenant_1', companyId: 'company-1' },
     })).resolves.toEqual([
       {
         id: 'doc-1',
@@ -223,6 +224,7 @@ describe('QdrantHttpClientAdapter', () => {
       collectionName: 'dz23_tenant_sofia',
       vector: [0.1],
       topK: 1,
+      owner: { tenantId: 'tenant_1', companyId: 'company-1' },
     })).rejects.toMatchObject({
       code: 'QDRANT_INVALID_RESPONSE',
     });

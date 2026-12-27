@@ -30,6 +30,7 @@ export type PasswordHashPolicyDecision =
         | 'PASSWORD_EMPTY'
         | 'PASSWORD_TOO_SHORT'
         | 'PASSWORD_COMMON'
+        | 'PASSWORD_BREACHED'
         | 'PASSWORD_CONTAINS_EMAIL'
         | 'PASSWORD_CONTAINS_NAME';
       message: string;

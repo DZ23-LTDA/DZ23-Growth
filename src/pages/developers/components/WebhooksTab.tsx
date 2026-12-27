@@ -107,7 +107,7 @@ export function WebhooksTab() {
                             toastFromApiError(error);
                           }
                         }}><WebhookIcon className="h-3.5 w-3.5" /></Button>
-                        <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate(w.id, { onError: (error) => toastFromApiError(error) })}>{w.active ? "Pausar" : "Ativar"}</Button>
+                        <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate({ id: w.id, active: !w.active }, { onError: (error) => toastFromApiError(error) })}>{w.active ? "Pausar" : "Ativar"}</Button>
                         <Button size="sm" variant="outline" disabled={del.isPending} onClick={() => {
                           if (confirm("Excluir webhook?")) {
                             del.mutate(w.id, {

@@ -469,8 +469,8 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
   it('toda rota registrada de /api/parties tem decisão no fragmento f2-pessoas (e nenhuma sobra)', async () => {
     const fixture = await buildFixture();
     const registered = [...new Set(fixture.app.routePolicyInventory
-      // F2-B5 (/credit-checks), F2-C8 (/:id/summary), F2-FIX7 (/:id/receivables) e F3-E7 (/:id/dunning-prefs) têm fragmentos próprios (f2-credito, f2-relatorios-vendas, f2-recebiveis-pessoa, f3-regua).
-      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && !route.path.endsWith('/:id/personal-data') && !route.path.endsWith('/:id/anonymize') && !route.path.endsWith('/:id/receivables') && !route.path.endsWith('/:id/dunning-prefs') && route.method !== 'HEAD')
+      // F2-B5 (/credit-checks), F2-C8 (/:id/summary), F2-FIX7 (/:id/receivables) e F3-E7 (/:id/dunning-prefs), a LGPD (/:id/personal-data, /:id/anonymize) e os processos da pessoa (/:id/legal-holds) têm fragmentos próprios (f2-credito, f2-relatorios-vendas, f2-recebiveis-pessoa, f3-regua, f2-lgpd-titular).
+      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && !route.path.endsWith('/:id/personal-data') && !route.path.endsWith('/:id/anonymize') && !route.path.endsWith('/:id/legal-holds') && !route.path.endsWith('/:id/receivables') && !route.path.endsWith('/:id/dunning-prefs') && route.method !== 'HEAD')
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(partiesRouteAccess.routes).sort());
     expect(partiesRouteAccess.name).toBe('f2-pessoas');
@@ -479,6 +479,14 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
       expect(ROUTE_ACCESS_INVENTORY[route as keyof typeof ROUTE_ACCESS_INVENTORY]).toEqual(decision);
     }
     expect(ROUTE_ACCESS_FRAGMENTS).toContain(partiesRouteAccess);
+  });
+
+  it('processos da pessoa: ver e registrar é só de quem decide os pedidos do titular', async () => {
+    const { app } = await buildFixture();
+    for (const route of ['GET /api/parties/:id/legal-holds', 'POST /api/parties/:id/legal-holds'] as const) {
+      expect(app.routePolicyInventory.map(({ method, path }) => `${method} ${path}`)).toContain(route);
+      expect(ROUTE_ACCESS_INVENTORY[route]).toMatchObject({ kind: 'profile', checks: [['privacy_requests', 'approve']], probe: 'deny' });
+    }
   });
 
   it('perfil vazio: toda rota de pessoas nega com 403 ACCESS_* (ou 404 nas que dependem do registro)', async () => {

@@ -21,6 +21,10 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
     private readonly transactionClient?: DatabaseClient,
   ) {}
 
+  inDatabase(database: DatabaseService): BillingProvisioningRepository {
+    return new DrizzleBillingProvisioningRepository(database, database.getClient());
+  }
+
   async withProvisioningLock<T>(
     input: { ownerEmail: string; checkoutSessionId: string },
     handler: (repository: BillingProvisioningRepository) => Promise<T>,
@@ -392,6 +396,10 @@ export class InMemoryBillingProvisioningRepository implements BillingProvisionin
   readonly onboarding = new Map<string, BillingOnboardingRecord>();
   readonly tenantMemberships = new Map<string, { tenantId: string; userId: string; role: MembershipRole }>();
   readonly companyMemberships = new Map<string, { tenantId: string; companyId: string; userId: string; role: MembershipRole }>();
+
+  inDatabase(): BillingProvisioningRepository {
+    return this;
+  }
 
   async withProvisioningLock<T>(
     _input: { ownerEmail: string; checkoutSessionId: string },

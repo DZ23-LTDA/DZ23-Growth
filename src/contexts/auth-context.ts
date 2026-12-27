@@ -7,9 +7,9 @@ export interface AuthContextValue {
   session: Session | null;
   isAuthenticated: boolean;
   loading: boolean;
-  signIn: (email: string, password: string, tenantSlug?: string) => Promise<User>;
+  signIn: (email: string, password: string, tenantSlug?: string, invitationToken?: string) => Promise<User>;
   signInWithPasskey: (email: string) => Promise<User>;
-  signInWithGoogleCredential: (credential: string) => Promise<User>;
+  signInWithGoogleCredential: (credential: string, invitationToken?: string) => Promise<User>;
   /** F1-E3: conclui o login de quem tem 2FA (desafio do login + código do aplicativo ou de recuperação). */
   signInWithTotp: (challengeId: string, code: string) => Promise<User>;
   signUp: (input: { name: string; email: string; password: string; company?: string }) => Promise<User>;

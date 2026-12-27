@@ -1,6 +1,7 @@
 import { buildApp } from '../../api/src/app.js';
 import { InMemoryAuditTrailStore } from '../../api/src/audit-trail/index.js';
 import type { AuditTrailQueryRepository, AuditTrailRepository } from '../../api/src/audit-trail/index.js';
+import type { LicenseGateDependencies } from '../../api/src/plugins/license-gate.js';
 import type { AgentExecutionService, AgentToolService } from '../../api/src/agent-executions/index.js';
 import {
   AiMemoryAuditRepositoryFactory,
@@ -70,7 +71,7 @@ import type { OperationalOnboardingWriter } from '../../api/src/operational-onbo
 import { InMemoryWorkspaceModuleAccessService } from '../../api/src/workspace-records/index.js';
 import type { WorkspaceModuleAccess } from '../../api/src/workspace-records/index.js';
 import type { InMemoryUserRepositoryData } from '../../api/src/users/index.js';
-import type { BillingService } from '../../api/src/billing/index.js';
+import type { BillingProvisioningService, BillingService } from '../../api/src/billing/index.js';
 
 import { inMemoryPartiesStore, pricingPartyDefaults, InMemoryPartiesRepository } from '../../api/src/parties/index.js';
 import { inMemoryPricingApiBackend } from '../../api/src/pricing/index.js';
@@ -404,6 +405,11 @@ export type BuildTestAppOptions = {
   reportsExports?: ReportsExportsPluginDependencies;
   reportsSchedules?: ReportsSchedulesPluginDependencies;
   customerHealth?: CustomerHealthPluginDependencies;
+  /**
+   * Conferência da assinatura em toda gravação. Padrão do app de teste: assinatura em dia (cada teste trata da
+   * sua rota). 'real' = a conferência de produção, sobre `billing`; é o que os testes da licença usam.
+   */
+  licenseGate?: 'real' | LicenseGateDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -416,10 +422,13 @@ export type BuildTestAppOptions = {
   sofiaOrchestratorFallbackData?: InMemorySofiaOrchestratorData;
   operationalOnboardingWriter?: OperationalOnboardingWriter;
   billing?: BillingService;
+  /** Cadastro público e teste grátis. Padrão: o de produção (Postgres). */
+  billingProvisioning?: BillingProvisioningService;
   storageService?: StorageService;
   agentExecutions?: AgentExecutionService;
   agentTools?: AgentToolService;
-  moduleAccess?: WorkspaceModuleAccess;
+  /** 'real' = o serviço de produção sobre `billing` (o padrão do teste não olha a licença). */
+  moduleAccess?: 'real' | WorkspaceModuleAccess;
   /** F1-D3: trilha de auditoria (padrão: em memória, devolvida em `auditTrail`). */
   auditTrailRepository?: AuditTrailRepository & AuditTrailQueryRepository;
 };
@@ -595,7 +604,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     authSessionAudit,
     sessions,
     operationalOnboarding,
-    undefined,
+    options.billingProvisioning,
     // Cobrança: por padrão a do app, sem assinatura. Um teste que exercita rota
     // protegida por direito precisa de uma licença ativa, porque a verificação
     // nega licença ausente ANTES de olhar qualquer exceção.
@@ -603,7 +612,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     undefined,
     options.agentExecutions,
     options.agentTools,
-    options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
+    options.moduleAccess === 'real' ? undefined : options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
     undefined,
     auditTrail,
     partiesDependencies,
@@ -874,6 +883,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: new InMemoryReportScheduleBackend(), timeZoneOf: async () => 'America/Sao_Paulo', ...(options.reportsSchedules ?? {}) },
     // F6-I2: saúde do cliente sem banco: fuso padrão e transação que recusa; o teste da rota passa o leitor e o executor dele.
     { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.customerHealth ?? {}) },
+    options.licenseGate === 'real' ? {} : options.licenseGate ?? { check: async () => ({ allowed: true }) },
   );
 
   return {

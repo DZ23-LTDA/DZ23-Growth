@@ -75,13 +75,16 @@ test.describe("F1-E2 troca de empresa sem resíduo", () => {
 
   test("depois de trocar para B, nada da A aparece — nem na tela, nem na paleta", async ({ page }) => {
     // Registra todo texto que a tela mostrar depois da troca, inclusive no primeiro quadro.
-    await page.addInitScript((needle: string) => {
+    // Com o cabeçalho ainda na A, a lista da A na tela é legítima (o seletor abre por cima dela): conta todo quadro
+    // em que o cabeçalho já não diz A, inclusive o de carregamento.
+    await page.addInitScript(({ needle, header }: { needle: string; header: string }) => {
       const w = window as Window & { __e2LeakSeen?: boolean; __e2Watching?: boolean };
       w.__e2LeakSeen = false;
       new MutationObserver(() => {
-        if (w.__e2Watching && document.body?.innerText.includes(needle)) w.__e2LeakSeen = true;
-      }).observe(document, { childList: true, subtree: true, characterData: true });
-    }, env.clientOfA);
+        if (!w.__e2Watching || document.querySelector(`[aria-label^="${header}"]`)) return;
+        if (document.body?.innerText.includes(needle)) w.__e2LeakSeen = true;
+      }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true });
+    }, { needle: env.clientOfA, header: `Empresa atual: ${env.companyA}` });
 
     await login(page);
     await ensureCompany(page, env.companyA);
@@ -109,6 +112,8 @@ test.describe("F1-E2 troca de empresa sem resíduo", () => {
     // na paleta a seguir não conta; o observador para antes disso de qualquer forma.
     const leakSeen = await page.evaluate(() => {
       const w = window as Window & { __e2LeakSeen?: boolean; __e2Watching?: boolean };
+      // Recarregar a página apagaria a marca de observação e a conferência passaria sem olhar nada.
+      if (!w.__e2Watching) return true;
       w.__e2Watching = false;
       return w.__e2LeakSeen === true;
     });

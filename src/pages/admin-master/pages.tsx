@@ -35,6 +35,7 @@ import type { PlatformAggregateOrigem } from "@/features/platform-admin/platform
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import type { PlatformEvolutionInstance, PlatformIntegration, PlatformIntegrationId, PlatformIntegrationRequirement, PlatformSecretRotationPlan, PlatformSecretRotationStatus, PlatformSystemHealth } from "@/types/platform-admin";
+import { SecondFactorRequests } from "./SecondFactorRequests";
 import { emptyRotationAttestationForm, parseRotationAttestationForm, type RotationAttestationForm } from "./rotation-attestation-form";
 
 const repo = getPlatformAdminRepository();
@@ -305,6 +306,13 @@ function integrationCategorySummary(items: PlatformIntegration[]) {
 // Pages
 // ---------------------------------------------------------------------------
 
+function billingNoticeLabel(type: string): string {
+  if (type.startsWith("charge.dispute.")) return "Contestação";
+  if (type === "charge.refunded" || type === "refund.failed") return "Estorno";
+  if (type.startsWith("invoice.")) return "Fatura";
+  return type.startsWith("customer.subscription.") ? "Assinatura" : "Cobrança";
+}
+
 export function OverviewPage() {
   const companyZone = useCompanyZone();
   usePageTitle("Admin Master - Visão geral");
@@ -337,6 +345,46 @@ export function OverviewPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Visão geral da plataforma</h1>
         <p className="text-sm text-muted-foreground">Métricas consolidadas do DZ23.</p>
       </header>
+      {o.accessReviewPending === true && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Há contas da administração master sem conferência</AlertTitle>
+          <AlertDescription>
+            Peça a quem cuida do servidor para rodar o comando <code>npm run platform:owner:access-review</code> e registrar uma decisão para cada conta.
+          </AlertDescription>
+        </Alert>
+      )}
+      {o.accessReviewPending === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há contas da administração master sem conferência</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.pendingBillingNotices === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há avisos de cobrança pendentes</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.pendingBillingNotices && o.pendingBillingNotices.length > 0 && (
+        <Alert>
+          <Wallet className="h-4 w-4" />
+          <AlertTitle>Avisos de cobrança da Stripe sem conclusão</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>O DZ23 recebeu estes avisos, mas não conseguiu concluir. Procure cada um no painel da Stripe pelo código. Se for de uma assinatura do DZ23, use a opção de reenviar o aviso: concluído, ele sai desta lista. Se for de outro produto, não há o que fazer. Se continuar na lista depois do reenvio, fale com quem cuida do servidor.</p>
+            <ul className="space-y-1">
+              {o.pendingBillingNotices.map((notice) => (
+                <li key={notice.id} className="break-words">
+                  <strong className="font-medium">{billingNoticeLabel(notice.type)}</strong>, recebido em {formatInstant(notice.receivedAt, companyZone, "completo")}.{" "}
+                  {notice.reason === "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION" ? "Não foi possível ligar a uma assinatura, e a Stripe não envia de novo sozinha." : "O processamento não terminou."} Código: <code>{notice.id}</code>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
       <StatGrid items={items} />
       <Card>
         <CardHeader><CardTitle className="text-sm">Últimos eventos de auditoria</CardTitle></CardHeader>
@@ -558,6 +606,7 @@ export function UsersPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Usuários globais</h1>
+      <SecondFactorRequests />
       {list.length === 0 ? <Empty title="Sem usuários" /> : (
         <Card><CardContent className="p-0">
           <div className="overflow-x-auto"><table className="w-full text-sm">

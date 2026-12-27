@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
+import { keepOpenForWindowAbove } from "@/components/ui/window-above";
 import { cn } from "@/lib/utils";
 
 export interface CrmDialogProps {
@@ -27,6 +28,7 @@ export function CrmDialog({ open, onOpenChange, title, description, children, fo
       <DialogPortal>
         <DialogOverlay />
         <DialogPrimitive.Content
+          onInteractOutside={keepOpenForWindowAbove}
           aria-describedby={undefined}
           onOpenAutoFocus={() => {
             const active = document.activeElement;

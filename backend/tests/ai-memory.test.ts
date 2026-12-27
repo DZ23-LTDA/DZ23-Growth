@@ -7,6 +7,7 @@ import {
   IndexMemoryDocumentUseCase,
   OllamaEmbeddingProvider,
   QdrantMemoryService,
+  memoryOwner,
   SearchMemoryUseCase,
   buildAiMemoryCollectionName,
   createQdrantMemoryConfig,
@@ -40,8 +41,8 @@ class FakeQdrantAdapter implements QdrantClientAdapter {
     }
   });
   readonly search = vi.fn(async (_input: SearchInput): Promise<AiMemorySearchResult[]> => [
-    { id: 'doc-1', score: 0.91, content: 'high score', metadata: { source: 'test' } },
-    { id: 'doc-2', score: 0.2, content: 'low score', metadata: { source: 'test' } },
+    { id: 'doc-1', score: 0.91, content: 'high score', metadata: { source: 'test', ...memoryOwner('tenant_1') } },
+    { id: 'doc-2', score: 0.2, content: 'low score', metadata: { source: 'test', ...memoryOwner('tenant_1') } },
   ]);
   readonly shutdown = vi.fn(async () => undefined);
 

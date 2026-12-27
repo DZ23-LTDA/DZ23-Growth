@@ -427,6 +427,10 @@ export class ServiceOrderService<Tx> {
         && !(await this.repository.customerExists(tx, ctx, changes.customerPartyId))) {
         throw new ServiceOrderError('SERVICE_ORDER_CUSTOMER_NOT_FOUND');
       }
+      // R-SEG-19: as fotos da ordem seguem o cliente dela; com processo aberto, a troca as deixaria sem guarda.
+      if (changes.customerPartyId !== undefined && changes.customerPartyId !== row.customerPartyId) {
+        await this.core.deps.backend.assertNoLegalHold?.(tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }, { partyIds: [row.customerPartyId] });
+      }
       if (changes.businessUnitId !== undefined && changes.businessUnitId !== row.businessUnitId) {
         if (changes.businessUnitId !== null && ctx.unitIds !== null && !ctx.unitIds.includes(changes.businessUnitId)) throw new ServiceOrderError('SERVICE_ORDER_BUSINESS_UNIT_DENIED');
         if (changes.businessUnitId === null && ctx.unitIds !== null) throw new ServiceOrderError('SERVICE_ORDER_BUSINESS_UNIT_REQUIRED');

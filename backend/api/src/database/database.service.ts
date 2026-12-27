@@ -49,6 +49,11 @@ export const RLS_LOOKUP_KEYS = [
   'dz23.privacy_user_id',
   'dz23.sofia_message_id',
   'dz23.stripe_subscription_id',
+  'dz23.trial_claim_id',
+  'dz23.trial_document_hmac',
+  'dz23.trial_domain_hmac',
+  'dz23.trial_email_hmac',
+  'dz23.trial_origin_hmac',
 ] as const;
 
 export type RlsLookupKey = (typeof RLS_LOOKUP_KEYS)[number];

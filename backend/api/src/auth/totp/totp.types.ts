@@ -41,6 +41,8 @@ export type TotpLoginContext = {
   role: string;
   allowedRoles: string[];
   effectiveRole: string;
+  /** Situação da senha quando a pessoa a comprovou: se mudar até a sessão nascer, o login recomeça. */
+  credential?: string;
   metadata: { deviceId?: string; deviceName?: string; ipHash?: string; userAgentHash?: string };
 };
 
@@ -82,6 +84,8 @@ export interface TotpRepository {
   registerChallengeFailure(userId: string, challengeId: string): Promise<number>;
   /** Consome o desafio, só se ainda válido (não consumido, não expirado, abaixo do limite). */
   consumeChallenge(userId: string, challengeId: string, now: Date, maxAttempts: number): Promise<boolean>;
+  /** A senha mudou: o login que esperava o código com a senha antiga recomeça. */
+  cancelChallenges(userId: string): Promise<void>;
 }
 
 export type TotpStatus = {

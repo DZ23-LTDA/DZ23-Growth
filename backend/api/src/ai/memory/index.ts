@@ -17,6 +17,8 @@ export { FakeEmbeddingProvider } from './embeddings/embedding-provider.js';
 export { OllamaEmbeddingProvider, OllamaEmbeddingProviderError } from './embeddings/ollama-embedding.provider.js';
 export { buildAiMemoryCollectionName, safeSegment } from './policies/collection-policy.js';
 export { aiMemoryPolicies, isAiMemoryModule, validateAiMemoryPolicy } from './policies/memory-policy.js';
+export { TENANT_WIDE_MEMORY, belongsToMemoryOwner, memoryOwner } from './documents/memory-owner.js';
+export type { AiMemoryOwner } from './documents/memory-owner.js';
 export { DisconnectedQdrantClientAdapter } from './qdrant/qdrant-client.adapter.js';
 export { QdrantHttpClientAdapter } from './qdrant/qdrant-http-client.adapter.js';
 export { QdrantError, normalizeQdrantHttpError } from './qdrant/qdrant.errors.js';

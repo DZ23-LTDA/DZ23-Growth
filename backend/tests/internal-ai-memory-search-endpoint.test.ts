@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   InMemoryAiMemoryAuditRepository,
+  memoryOwner,
 } from '../api/src/ai/memory/index.js';
 import { createTenantContext } from '../api/src/tenant/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -82,7 +83,7 @@ class FakeSearchQdrantAdapter implements QdrantClientAdapter {
         id: 'memory-result-1',
         score: 0.95,
         content: 'Pacote premium com barba e cabelo.',
-        metadata: { source: 'test' },
+        metadata: { source: 'test', ...memoryOwner('tenant_1', 'company-1') },
       },
     ];
   }

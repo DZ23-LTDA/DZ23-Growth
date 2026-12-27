@@ -1,7 +1,9 @@
 import { sanitizeLogErrorMessage, serializeLogError } from './log-error-serializer.js';
 
+import { maskSensitiveText, maskStructured } from './sensitive-text.js';
+
 import type { AppEnv } from '../config/env.js';
-import type { FastifyBaseLogger } from 'fastify';
+import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import type { LoggerOptions } from 'pino';
 
 const redactPaths = [
@@ -59,6 +61,20 @@ function withSafeErrorMessage(args: unknown[]): unknown[] {
   return [first, sanitizeLogErrorMessage(candidate.message)];
 }
 
+/** SEG-13: texto solto no log passa pela mesma máscara da mensagem de erro. */
+function withMaskedText(args: unknown[]): unknown[] {
+  return args.map((argument) => (typeof argument === 'string' ? maskSensitiveText(argument) : argument));
+}
+
+/** Endereço para o log: decodificado (e-mail chega com %40) e mascarado. */
+export function maskLogUrl(url: string): string {
+  try {
+    return maskSensitiveText(decodeURIComponent(url));
+  } catch {
+    return '[invalid-route]';
+  }
+}
+
 export function createLoggerOptions(env: Pick<AppEnv, 'LOG_LEVEL' | 'NODE_ENV' | 'SERVICE_NAME'>): LoggerOptions {
   return {
     level: env.LOG_LEVEL,
@@ -67,10 +83,16 @@ export function createLoggerOptions(env: Pick<AppEnv, 'LOG_LEVEL' | 'NODE_ENV' |
     serializers: {
       err: serializeLogError,
       error: serializeLogError,
+      // O formato padrão do Fastify grava o endereço cru, com a consulta.
+      req: (request: Pick<FastifyRequest, 'method' | 'url' | 'ip'>) => ({ method: request.method, url: maskLogUrl(request.url), remoteAddress: request.ip }),
     },
     base: {
       service: env.SERVICE_NAME,
       env: env.NODE_ENV,
+    },
+    // SEG-13: campo sensível e texto em qualquer profundidade; `err`/`error` seguem para o serializador.
+    formatters: {
+      log: (entry) => maskStructured(entry, maskSensitiveText) as Record<string, unknown>,
     },
     redact: {
       paths: redactPaths,
@@ -82,7 +104,7 @@ export function createLoggerOptions(env: Pick<AppEnv, 'LOG_LEVEL' | 'NODE_ENV' |
         if (level >= 50 && args.some(isClientDisconnect)) {
           return this.debug(...(args as Parameters<typeof this.debug>));
         }
-        return method.apply(this, withSafeErrorMessage(args) as typeof args);
+        return method.apply(this, withMaskedText(withSafeErrorMessage(args)) as typeof args);
       },
     },
   };
@@ -101,6 +123,12 @@ export function logStartup(logger: FastifyBaseLogger, env: Pick<AppEnv, 'NODE_EN
     environment: env.NODE_ENV,
     port: env.PORT,
   });
+}
+
+/** Sem o proxy configurado, todos os clientes dividem o endereço dele (limite de uso, trilha e teste grátis). Só avisa: o servidor sobe. */
+export function warnMissingTrustProxy(logger: Pick<FastifyBaseLogger, 'warn'>, env: Pick<AppEnv, 'NODE_ENV' | 'TRUST_PROXY_HOPS' | 'TRUST_PROXY_ADDRESSES'>): void {
+  if (env.NODE_ENV !== 'production' || (env.TRUST_PROXY_HOPS > 0 && env.TRUST_PROXY_ADDRESSES.length > 0)) return;
+  logger.warn({ event: 'trust_proxy_missing' }, 'Defina TRUST_PROXY_HOPS=1 e TRUST_PROXY_ADDRESSES com os endereços do proxy; veja docs/security/waf.md');
 }
 
 export function logShutdown(logger: FastifyBaseLogger, signal: string): void {

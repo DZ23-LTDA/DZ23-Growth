@@ -29,6 +29,7 @@ const requiredPaths = [
   '/api/billing/plans',
   '/api/billing/checkout/session',
   '/api/billing/checkout/public-session',
+  '/api/billing/checkout/trial-verification',
   '/api/billing/portal/session',
   '/api/license/status',
   '/api/license/features',

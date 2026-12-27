@@ -194,7 +194,7 @@ describe('StripeNodeBillingGateway', () => {
     await new StripeNodeBillingGateway({ secretKey: 'sk_test_redacted', repository: repository({ plan: starterPlan }) })
       .createPublicCheckoutSession({
         ownerEmail: 'starter@example.com', ownerName: 'Starter Owner', companyName: 'Starter Company',
-        tenantSlug: 'starter', companySlug: 'starter-company', planCode: 'starter', interval: 'monthly',
+        tenantSlug: 'starter', companySlug: 'starter-company', planCode: 'starter', interval: 'monthly', trialClaimId: 'reserva-1',
         successUrl: 'https://app.dz23.com.br/checkout/success', cancelUrl: 'https://app.dz23.com.br/checkout/cancel',
       });
 

@@ -5,6 +5,7 @@ import type {
   CheckoutSessionRequest,
   CheckoutSessionResponse,
   PublicCheckoutSessionRequest,
+  TrialVerificationResponse,
 } from "@/types/checkout";
 
 export type LicenseRuntimeStatus =
@@ -90,6 +91,24 @@ export interface PaymentReconciliationResponse {
   paymentStatus: "paid" | "pending" | "expired" | "not_found";
 }
 
+export interface PausedGenerationItem {
+  kind: "contrato" | "recorrencia" | "pix_automatico";
+  id: string;
+  label: string;
+  /** AAAA-MM-DD */
+  dueDate: string;
+  /** AAAA-MM-DD: depois desse dia o Pix Automático não pode mais ser agendado. */
+  confirmBy?: string;
+}
+
+export interface PausedGenerationDto {
+  /** A empresa ainda está sem assinatura em dia. */
+  paused: boolean;
+  pausedAt: string | null;
+  resumedAt: string | null;
+  items: PausedGenerationItem[];
+}
+
 interface ApiEnvelope<T> {
   success?: boolean;
   data?: T;
@@ -172,6 +191,23 @@ export const BillingApiClient = {
     return unwrap(result);
   },
 
+  async getPausedGeneration(): Promise<PausedGenerationDto> {
+    const result = await api.get<ApiEnvelope<PausedGenerationDto>>("/api/billing/paused-generation", {
+      retry: false,
+      skipGlobalErrorHandler: true,
+    });
+    return unwrap(result);
+  },
+
+  async confirmPausedGeneration(items: Array<Pick<PausedGenerationItem, "kind" | "id">>): Promise<PausedGenerationDto> {
+    const result = await api.post<ApiEnvelope<PausedGenerationDto>>(
+      "/api/billing/paused-generation/confirm",
+      { items },
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+    return unwrap(result);
+  },
+
   async createCheckoutSession(req: CheckoutSessionRequest): Promise<CheckoutSessionResponse> {
     const result = await api.post<ApiEnvelope<BackendCheckoutSession> | BackendCheckoutSession>(
       "/api/billing/checkout/session",
@@ -188,6 +224,16 @@ export const BillingApiClient = {
       { retry: false, skipAuth: true },
     );
     return mapCheckoutSession(unwrap(result));
+  },
+
+  /** Manda ao e-mail o código que confirma o pedido de teste grátis. */
+  async requestTrialVerification(req: { ownerEmail: string; document: string }): Promise<TrialVerificationResponse> {
+    const result = await api.post<ApiEnvelope<TrialVerificationResponse>>(
+      "/api/billing/checkout/trial-verification",
+      req,
+      { retry: false, skipAuth: true },
+    );
+    return unwrap(result);
   },
 
   async createPortalSession(req: PortalSessionRequest): Promise<PortalSessionResponse> {

@@ -10,3 +10,4 @@ export * from './audit-writer.js';
 export * from './selecting-audit-trail.repository.js';
 export * from './audit-visibility.js';
 export * from './anonymized-subjects.js';
+export * from './team-chat-origin.js';

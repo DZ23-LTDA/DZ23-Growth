@@ -1,3 +1,4 @@
+export * from './account-changes/index.js';
 export * from './account-flows/index.js';
 export * from './attempts/index.js';
 export * from './credentials/index.js';
@@ -8,6 +9,7 @@ export * from './login/auth-attempt.repository.js';
 export * from './password/index.js';
 export * from './passkeys/index.js';
 export * from './policies/index.js';
+export * from './second-factor-requests/second-factor-request.repository.js';
 export * from './session-audit/index.js';
 export * from './sessions/index.js';
 export * from './tokens/index.js';

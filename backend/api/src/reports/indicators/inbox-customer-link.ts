@@ -40,7 +40,7 @@ export function channelPhone(...values: ReadonlyArray<unknown>): string | null {
 }
 
 /** O mesmo celular com ou sem o nono dígito (só quando os oito finais são de celular). */
-function ninthDigitVariant(phone: string): string | null {
+export function ninthDigitVariant(phone: string): string | null {
   const [prefix, local] = [phone.slice(0, 4), phone.slice(4)];
   if (/^9[6-9]\d{7}$/u.test(local)) return `${prefix}${local.slice(1)}`;
   return /^[6-9]\d{7}$/u.test(local) ? `${prefix}9${local}` : null;

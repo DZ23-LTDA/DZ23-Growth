@@ -11,6 +11,7 @@ import { POS_PAYMENT_METHODS, SALE_V2_ERROR_CODES, SaleV2Service, legacyPosSaleO
 import { TefService, createCardTerminalProvider, postgresTefBackend, tefEnvOf } from '../pos/tef/index.js';
 import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/pos-advanced.handlers.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
+import { canApproveSales } from '../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -133,7 +134,7 @@ const codesWith = (status: number) => SALE_V2_ERROR_CODES.filter((code) => saleV
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'MODULE_DISABLED'],
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'MODULE_DISABLED', ...codesWith(403)],
   'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY; cancelar exige caixa: excluir) ou o módulo PDV está desligado');
 const E404 = errorEnvelope(404, [...codesWith(404), 'INVENTORY_PRODUCT_NOT_FOUND', 'INVENTORY_LOCATION_NOT_FOUND'], 'Venda, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)');
 const E409 = errorEnvelope(409, [...codesWith(409), ...STOCK_409], 'Conflito: turno fechado ou em fechamento, chave com outro conteúdo, estoque insuficiente, prévia velha, nota fiscal viva');
@@ -227,6 +228,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
       scope,
       ownerOnly: isOwnOnly(session.actorId, access, action),
       foreignShift: 'not_found',
+      canApproveDiscount: canApproveSales(session.actorId, access),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await hook([event], transaction);

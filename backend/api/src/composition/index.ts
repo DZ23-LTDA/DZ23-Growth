@@ -20,7 +20,9 @@ export {
   type SearchMemoryUseCaseExecutable,
 } from './ai/index.js';
 export {
+  conversationErasePorts,
   createSofiaForgetUseCaseForRequest,
+  sofiaForgetExecutor,
   type RequestScopedSofiaForgetUseCase,
   type SofiaForgetCompositionDependencies,
   type SofiaForgetUseCaseExecutable,

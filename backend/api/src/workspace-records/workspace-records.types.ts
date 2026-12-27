@@ -64,6 +64,8 @@ export type WorkspaceRecordListInput = {
   page: number;
   pageSize: number;
   recordTypes?: string[];
+  /** SEG-13: igualdade exata em campo de texto do registro (o filtro vai na consulta, antes do limite). */
+  fields?: Readonly<Record<string, string>>;
   businessUnitIds?: string[];
 };
 
@@ -101,6 +103,8 @@ export type WorkspaceRecordCreateInput = WorkspaceRecordWriteBase & {
 
 export type WorkspaceRecordUpdateInput = WorkspaceRecordWriteBase & {
   id: string;
+  /** Roda na mesma transação, antes de o registro ser travado: quem precisa travar outra linha primeiro (a pessoa) faz isso aqui. */
+  beforeWrite?: (transaction: WorkspaceRecordWriteTransaction) => Promise<void>;
   /** `previous` é o registro lido (e travado) na mesma transação, antes da escrita. */
   afterWrite?: (record: WorkspaceRecordData, previous: WorkspaceRecordData, transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
 };
@@ -111,6 +115,8 @@ export type WorkspaceRecordDeleteInput = {
   resource: WorkspaceRecordResource;
   id: string;
   actorId: string;
+  /** Como em `WorkspaceRecordUpdateInput`. */
+  beforeWrite?: (transaction: WorkspaceRecordWriteTransaction) => Promise<void>;
   afterWrite?: (previous: WorkspaceRecordData, transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
 };
 

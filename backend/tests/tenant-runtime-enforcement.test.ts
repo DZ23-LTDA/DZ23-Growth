@@ -5,6 +5,7 @@ import {
   FakeEmbeddingProvider,
   InMemoryAiMemoryAuditRepository,
   QdrantMemoryService,
+  memoryOwner,
 } from '../api/src/ai/memory/index.js';
 import {
   InMemorySofiaForgetAuditRepository,
@@ -174,7 +175,7 @@ describe('Tenant runtime enforcement', () => {
 
   it('AI memory search uses TenantContext tenant for Qdrant collection', async () => {
     const adapter = new RuntimeQdrantAdapter([
-      { id: 'memory-1', score: 0.9, content: 'answer', metadata: {} },
+      { id: 'memory-1', score: 0.9, content: 'answer', metadata: { ...memoryOwner('tenant_ctx', 'company_ctx') } },
     ]);
     const useCase = new (await import('../api/src/ai/memory/index.js')).SearchMemoryUseCase(
       memory(adapter),

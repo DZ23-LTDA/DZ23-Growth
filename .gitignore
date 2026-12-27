@@ -25,6 +25,13 @@ dist
 *.passwd
 *.credential
 *.credentials
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.dump
+*.sql.gz
 auth-password*.txt
 e2e-password*.txt
 go-live-password*.txt

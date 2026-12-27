@@ -21,6 +21,25 @@ const ACTION_LABELS: Record<SecurityEvent["action"], string> = {
   passkey_authenticated: "Entrada com passkey",
   passkey_authentication_failed: "Tentativa com passkey falhou",
   passkey_removed: "Passkey removida",
+  credential_removed: "Dado de acesso retirado",
+  second_factor_request: "Pedido sobre a verificação em duas etapas",
+};
+
+/** O que caiu ou foi pedido, quando o servidor informa o motivo. */
+const REASON_LABELS: Record<string, string> = {
+  PASSWORD_REPLACED: "Senha trocada",
+  PASSWORD_BEFORE_EMAIL_PROOF: "Senha anterior à confirmação do e-mail retirada",
+  PASSKEYS_BEFORE_EMAIL_PROOF: "Passkeys anteriores à confirmação do e-mail retiradas",
+  API_KEYS_SUSPENDED: "Chaves de API suspensas",
+  RECOVERY_CODE_USED: "Código de recuperação usado",
+  SECOND_FACTOR_RELEASED: "Verificação em duas etapas desligada pela administração do DZ23",
+  SECOND_FACTOR_REQUEST_OPENED: "Pedido para rever a verificação em duas etapas",
+  SECOND_FACTOR_REQUEST_RELEASED: "Pedido de revisão aceito",
+  SECOND_FACTOR_REQUEST_REFUSED: "Pedido de revisão recusado",
+  SECOND_FACTOR_REQUEST_CANCELLED: "Pedido de revisão cancelado",
+  PASSWORD_RETIRED: "Senha retirada",
+  PASSKEYS_RETIRED: "Passkeys retiradas",
+  SECURITY_UPDATE: "Encerrada por atualização de segurança",
 };
 
 function timeAgo(value: string): string {
@@ -72,7 +91,7 @@ export function SecurityActivitySection() {
                 <ShieldCheck className="h-4 w-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">{ACTION_LABELS[event.action]}</p>
+                <p className="text-sm font-medium text-foreground">{REASON_LABELS[event.reasonCode ?? ""] ?? ACTION_LABELS[event.action]}</p>
                 <p className="text-xs text-muted-foreground">
                   {timeAgo(event.createdAt)}{event.deviceHint ? ` · dispositivo ${event.deviceHint}` : ""}
                 </p>

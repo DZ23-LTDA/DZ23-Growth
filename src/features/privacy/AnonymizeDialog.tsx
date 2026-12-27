@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDateBR } from "@/features/parties/format";
 
-import { ANONYMIZATION_ERASED_ITEMS, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
+import { ANONYMIZATION_ERASED_ITEMS, ERASE_PENDING_TEXT, doubtsText, privacyErrorMessage, type AnonymizationResult, type SubjectRequest } from "./api";
 import { useAnonymizeParty } from "./hooks";
 
 export interface AnonymizeDialogProps {
@@ -65,7 +65,10 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
       {
         onSuccess: (data) => {
           setResult(data);
-          toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
+          if (data.request?.legalHold) toast.warning("Nada foi apagado: o pedido está aguardando", { description: "Há processo aberto ligado a esta pessoa." });
+          else if (data.request?.erasePending) toast.warning("Cadastro anonimizado, pedido incompleto", { description: ERASE_PENDING_TEXT });
+          else if (data.request?.pendingDoubts) toast.warning("Cadastro anonimizado; falta a sua decisão", { description: `${doubtsText(data.request.pendingDoubts)}.` });
+          else toast.success("Cadastro anonimizado", { description: `Pedido ${request.protocol} concluído.` });
           onDone?.(data);
         },
         onError: (failure) => setError(privacyErrorMessage(failure, "Não foi possível anonimizar agora. Tente de novo em instantes.")),
@@ -91,7 +94,12 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {result ? (
+        {result?.request?.legalHold ? (
+          <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
+            <p className="font-medium">Nada foi apagado. O pedido está aguardando.</p>
+            <p>Há processo aberto ligado a esta pessoa, e os dados precisam ficar guardados até ele acabar. No pedido estão o motivo e a resposta pronta para o titular.</p>
+          </div>
+        ) : result ? (
           <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
             <p className="font-medium">Pronto. O cadastro agora aparece como “{result.party.name}”.</p>
             {result.party.retentionUntil ? (
@@ -99,6 +107,8 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
             ) : (
               <p>Não havia vendas nem títulos: nada precisou ser guardado.</p>
             )}
+            {result.request?.erasePending ? <p>{ERASE_PENDING_TEXT}</p> : null}
+            {result.request?.pendingDoubts ? <p>{doubtsText(result.request.pendingDoubts)}. Feche esta janela e decida um por um na lista do pedido; ele só termina depois disso.</p> : null}
             {result.erased.length > 0 ? <p>Apagado: {result.erased.join(", ")}.</p> : null}
           </div>
         ) : (
@@ -116,7 +126,8 @@ export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: 
                 <li>Nome e documento ligados às vendas, pedidos e contas a receber, por 5 anos (guarda fiscal e contábil, LGPD art. 16, I).</li>
                 <li>O registro deste pedido e a trilha de auditoria, sem os dados pessoais.</li>
               </ul>
-              <p className="text-muted-foreground">Ainda não são limpas por aqui: caixa de entrada e memória da Sofia (fica anotado no pedido).</p>
+              <p className="text-muted-foreground">As conversas da Caixa de entrada e da Sofia são procuradas pelos telefones do cadastro. Conversa que pode ser de outra pessoa não é apagada na hora: ela entra numa lista no pedido, e você decide uma por uma. O pedido só termina quando a lista acabar, e a resposta ao titular diz quantas saíram, quantas ficaram e o que não foi procurado.</p>
+              <p className="text-muted-foreground">Pessoa de outro país: confira antes se o telefone da ficha começa com + e o código do país. Sem o +, um número igual a um telefone brasileiro é lido como brasileiro, e a conversa dele é apagada.</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={inputId}>Digite o protocolo {request.protocol} para confirmar</Label>

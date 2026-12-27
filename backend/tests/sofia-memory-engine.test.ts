@@ -5,6 +5,7 @@ import {
   FakeEmbeddingProvider,
   InMemoryAiMemoryAuditRepository,
   QdrantMemoryService,
+  memoryOwner,
 } from '../api/src/ai/memory/index.js';
 import {
   InMemorySofiaForgetAuditRepository,
@@ -25,6 +26,9 @@ import type {
   QdrantClientAdapter,
   SearchInput,
 } from '../api/src/ai/memory/index.js';
+
+/** SEG-13: item sem dono não é devolvido pela busca. */
+const owner = memoryOwner('tenant_1');
 
 class FakeQdrantAdapter implements QdrantClientAdapter {
   readonly collections = new Set<string>();
@@ -163,7 +167,7 @@ describe('SofiaMemoryEngine', () => {
 
   it('searches with topK', async () => {
     const adapter = new FakeQdrantAdapter([
-      { id: 'memory-1', score: 0.8, content: 'safe result', metadata: { source: 'test' } },
+      { id: 'memory-1', score: 0.8, content: 'safe result', metadata: { source: 'test', ...owner } },
     ]);
     const engine = createEngine(adapter);
     const results = await engine.search({
@@ -183,9 +187,9 @@ describe('SofiaMemoryEngine', () => {
 
   it('filters invalid scores from search results', async () => {
     const adapter = new FakeQdrantAdapter([
-      { id: 'valid', score: 0.7, content: 'valid', metadata: {} },
-      { id: 'invalid-high', score: 1.2, content: 'invalid', metadata: {} },
-      { id: 'invalid-low', score: -0.1, content: 'invalid', metadata: {} },
+      { id: 'valid', score: 0.7, content: 'valid', metadata: { ...owner } },
+      { id: 'invalid-high', score: 1.2, content: 'invalid', metadata: { ...owner } },
+      { id: 'invalid-low', score: -0.1, content: 'invalid', metadata: { ...owner } },
     ]);
     const engine = createEngine(adapter);
     const results = await engine.search({
@@ -199,8 +203,8 @@ describe('SofiaMemoryEngine', () => {
 
   it('context builder sorts by score', async () => {
     const adapter = new FakeQdrantAdapter([
-      { id: 'low', score: 0.6, content: 'low', metadata: {} },
-      { id: 'high', score: 0.95, content: 'high', metadata: {} },
+      { id: 'low', score: 0.6, content: 'low', metadata: { ...owner } },
+      { id: 'high', score: 0.95, content: 'high', metadata: { ...owner } },
     ]);
     const builder = new SofiaContextBuilder(createEngine(adapter));
     const context = await builder.build({
@@ -218,7 +222,7 @@ describe('SofiaMemoryEngine', () => {
         id: 'memory-1',
         score: 0.9,
         content: 'contato [redacted-email]',
-        metadata: { token: 'must-not-leak', email: 'cliente@example.com' },
+        metadata: { token: 'must-not-leak', email: 'cliente@example.com', ...owner },
       },
     ]);
     const builder = new SofiaContextBuilder(createEngine(adapter));

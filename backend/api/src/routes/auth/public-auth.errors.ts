@@ -1,18 +1,26 @@
 export type PublicAuthErrorCode =
-  | 'AUTH_EMAIL_ALREADY_REGISTERED'
   | 'AUTH_REGISTER_FAILED'
   | 'AUTH_RESET_TOKEN_INVALID'
+  | 'AUTH_RESET_SECOND_FACTOR_REQUIRED'
+  | 'AUTH_EMAIL_PROOF_REQUIRED'
+  | 'AUTH_SECOND_FACTOR_REQUEST_INVALID'
+  | 'AUTH_SECOND_FACTOR_REQUEST_CLOSED'
+  | 'AUTH_SECOND_FACTOR_REQUEST_RECENT'
+  | 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED'
+  | 'AUTH_SECOND_FACTOR_REQUEST_OWN'
   | 'AUTH_OTP_INVALID'
   | 'AUTH_OTP_RATE_LIMITED'
   | 'CLAIM_TOKEN_INVALID'
   | 'CLAIM_TOKEN_ALREADY_ACCEPTED'
   | 'TEAM_INVITATION_INVALID'
+  | 'TEAM_INVITATION_PASSWORD_REQUIRED'
   | 'TEAM_INVITATION_USER_UNAVAILABLE'
   | 'TEAM_INVITATION_MEMBERSHIP_UNAVAILABLE'
   | 'TEAM_INVITATION_COMPANY_ACCESS_REVOKED'
   | 'PASSWORD_EMPTY'
   | 'PASSWORD_TOO_SHORT'
   | 'PASSWORD_COMMON'
+  | 'PASSWORD_BREACHED'
   | 'PASSWORD_CONTAINS_EMAIL'
   | 'PASSWORD_CONTAINS_NAME'
   | 'AUTH_PASSWORD_CURRENT_INVALID'
@@ -82,6 +90,9 @@ export type PublicAuthErrorOptions = {
 
 export const AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE =
   'Login indisponível no momento. Tente novamente em alguns minutos.';
+/** Sessão, usuário ou vínculo que o servidor não conseguiu ler: não é recusa, é para tentar de novo. */
+export const ACCESS_CHECK_UNAVAILABLE_MESSAGE =
+  'Não foi possível conferir o seu acesso agora. Tente de novo em instantes.';
 export const AUTH_TEMPORARILY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 /**
@@ -89,10 +100,10 @@ export const AUTH_TEMPORARILY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
  * como contar falhas, então o login para de vez (503) em vez de autenticar
  * sem proteção ou de cair num 500 genérico.
  */
-export function authTemporarilyUnavailableError(): PublicAuthError {
+export function authTemporarilyUnavailableError(message: string = AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE): PublicAuthError {
   return new PublicAuthError(
     'AUTH_TEMPORARILY_UNAVAILABLE',
-    AUTH_TEMPORARILY_UNAVAILABLE_MESSAGE,
+    message,
     503,
     {},
     {
@@ -106,10 +117,13 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   if (
     code === 'LOGIN_INVALID_INPUT' ||
     code === 'AUTH_RESET_TOKEN_INVALID' ||
+    code === 'AUTH_SECOND_FACTOR_REQUEST_INVALID' ||
     code === 'AUTH_OTP_INVALID' ||
+    code === 'TEAM_INVITATION_PASSWORD_REQUIRED' ||
     code === 'PASSWORD_EMPTY' ||
     code === 'PASSWORD_TOO_SHORT' ||
     code === 'PASSWORD_COMMON' ||
+    code === 'PASSWORD_BREACHED' ||
     code === 'PASSWORD_CONTAINS_EMAIL' ||
     code === 'PASSWORD_CONTAINS_NAME'
     || code === 'AUTH_PASSWORD_CURRENT_INVALID'
@@ -119,8 +133,9 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   }
 
   if (
-    code === 'AUTH_EMAIL_ALREADY_REGISTERED' ||
     code === 'GOOGLE_IDENTITY_CONFLICT' ||
+    code === 'AUTH_SECOND_FACTOR_REQUEST_CLOSED' ||
+    code === 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED' ||
     code === 'LOGIN_TENANT_SELECTION_REQUIRED'
   ) {
     return 409;
@@ -141,7 +156,8 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   }
 
   // F1-FIX3 item 4: conta sem senha precisa de login recente para ligar o 2FA.
-  if (code === 'AUTH_SESSION_FORBIDDEN' || code === 'OAUTH_REGISTRATION_DISABLED' || code === 'AUTH_REAUTH_REQUIRED') {
+  if (code === 'AUTH_SESSION_FORBIDDEN' || code === 'OAUTH_REGISTRATION_DISABLED' || code === 'AUTH_REAUTH_REQUIRED'
+    || code === 'AUTH_RESET_SECOND_FACTOR_REQUIRED' || code === 'AUTH_EMAIL_PROOF_REQUIRED' || code === 'AUTH_SECOND_FACTOR_REQUEST_OWN') {
     return 403;
   }
 
@@ -158,7 +174,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   if (code === 'TOTP_ALREADY_ENABLED' || code === 'TOTP_NOT_ENABLED' || code === 'TOTP_SETUP_REQUIRED') return 409;
   if (code === 'TOTP_UNAVAILABLE') return 503;
 
-  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED') {
+  if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED' || code === 'AUTH_SECOND_FACTOR_REQUEST_RECENT') {
     return 429;
   }
 

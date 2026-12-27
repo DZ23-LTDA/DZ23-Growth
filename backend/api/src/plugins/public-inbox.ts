@@ -231,9 +231,14 @@ export async function registerPublicInboxRoutes(
   // ACCESS_ACTION_DENIED). Conversas, mensagens, etiquetas e respostas prontas usam o recurso
   // `inbox`; a estrutura do atendimento (fila, equipe, membro, horário, feriado) é configuração da
   // empresa e exige `settings.edit`, como os catálogos do financeiro.
-  const writable = async (request: FastifyRequest, target: AccessTarget) => {
+  // Tirar a pessoa da fila de atendimento é tirar acesso: não depende da assinatura (billing/licenses/license-gate.ts).
+  const removable = async (request: FastifyRequest, target: AccessTarget) => {
     const scope = resolve(request, 'workspace:data:write');
     await requireAccess(request, target);
+    return scope;
+  };
+  const writable = async (request: FastifyRequest, target: AccessTarget) => {
+    const scope = await removable(request, target);
     await requireValidLicense(app.billing.licenses, scope);
     return scope;
   };
@@ -396,7 +401,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteMember({
-        ...(await writable(request, setupTarget)),
+        ...(await removable(request, setupTarget)),
         ...params.parse(request.params),
         actorId: actor.id,
       }),

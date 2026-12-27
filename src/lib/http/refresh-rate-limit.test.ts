@@ -61,6 +61,27 @@ describe("refresh com 429 (F2-FIX14)", () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["500", new ApiError({ code: "server", httpStatus: 500, message: "x" }), "server"], ["503", new ApiError({ code: "server", httpStatus: 503, message: "x" }), "server"],
+    ["rede", new ApiError({ code: "network", message: "x" }), "network"], ["tempo esgotado", new ApiError({ code: "timeout", message: "x" }), "timeout"], ["erro sem tipo", new Error("x"), "server"],
+  ])("apiRequest: 401 + renovação que não pôde ser conferida (%s): pede para tentar de novo e a pessoa continua dentro", async (_name, failure, code) => {
+    const onUnauthorized = vi.fn();
+    setOnUnauthorized(onUnauthorized);
+    setRefreshHandler(() => Promise.reject(failure));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(401, { success: false, data: null, error: { code: "AUTH_TOKEN_EXPIRED", message: "Sessão expirada." } }));
+    await expect(apiRequest("/api/sales/documents", { retry: false })).rejects.toMatchObject({ code, message: "Não foi possível conferir o seu acesso agora. Tente de novo em instantes." });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it.each(["unauthorized", "forbidden"] as const)("apiRequest: 401 + renovação recusada (%s) vai para o login", async (code) => {
+    const onUnauthorized = vi.fn();
+    setOnUnauthorized(onUnauthorized);
+    setRefreshHandler(() => Promise.reject(new ApiError({ code, message: "x" })));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(401, { success: false, data: null, error: { code: "AUTH_TOKEN_EXPIRED", message: "Sessão expirada." } }));
+    await expect(apiRequest("/api/sales/documents", { retry: false })).rejects.toMatchObject({ code: "unauthorized" });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
   it("apiRequest: 401 + refresh que falha de verdade (sem token) continua indo para o login", async () => {
     const onUnauthorized = vi.fn();
     setOnUnauthorized(onUnauthorized);

@@ -8,6 +8,7 @@ function config(values: { apiKey?: string; from?: string; publicUrl: string }) {
       if (key === 'RESEND_API_KEY') return values.apiKey;
       if (key === 'SMTP_FROM') return values.from;
       if (key === 'APP_PUBLIC_URL') return values.publicUrl;
+      if (key === 'EMAIL_SENDER_DOMAIN') return undefined;
       throw new Error(`unexpected config key: ${key}`);
     },
   } as never;

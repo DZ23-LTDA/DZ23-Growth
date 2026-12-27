@@ -340,6 +340,8 @@ export interface FiscalDocumentComposer {
 /** Repositório do snapshot do cálculo (C1). */
 export interface FiscalCalculationSink {
   insert(tx: unknown, snapshot: TaxCalculationSnapshotInput): Promise<{ id: string; replay: boolean }>;
+  /** O cálculo de uma tentativa anterior. Sem ele, a nova tentativa conta como nota nova. */
+  get?(tx: unknown, scope: FiscalScope, id: string): Promise<{ result: TaxCalculationSnapshotInput['result'] } | null>;
 }
 
 /** Provedor + contexto da chamada (credencial decifrada só para a chamada). O roteador da D5 implementa. */
@@ -386,8 +388,9 @@ export interface FiscalReturnEffectsPort {
 
 /** Cota de notas do plano (a mesma porta do caminho antigo, `fiscal-focus.service.ts`, D18). */
 export interface FiscalIssueQuotaPort {
-  assertAvailable(scope: FiscalScope): Promise<void>;
-  consume(scope: FiscalScope): Promise<void>;
+  /** `concludesExisting`: devolução ou nova tentativa de nota já criada; segue sem assinatura, dentro da cota do plano que a empresa tinha. */
+  assertAvailable(scope: FiscalScope, options?: { concludesExisting?: boolean }): Promise<void>;
+  consume(scope: FiscalScope, options?: { concludesExisting?: boolean }): Promise<void>;
   refund(scope: FiscalScope): Promise<void>;
 }
 

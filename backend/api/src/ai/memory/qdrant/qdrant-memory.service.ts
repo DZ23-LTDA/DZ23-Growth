@@ -1,5 +1,6 @@
 import { createQdrantMemoryConfig } from './qdrant.config.js';
 import { DisconnectedQdrantClientAdapter } from './qdrant-client.adapter.js';
+import { memoryOwner } from '../documents/memory-owner.js';
 import { buildAiMemoryCollectionName } from '../policies/collection-policy.js';
 
 import type { ConfigService } from '../../../config/config.service.js';
@@ -9,7 +10,7 @@ import type {
   AiMemoryVector,
 } from '../documents/ai-memory.types.js';
 import type { QdrantMemoryConfig } from './qdrant.config.js';
-import type { QdrantAdapterHealth, QdrantClientAdapter } from './qdrant-client.adapter.js';
+import type { AiMemoryDeleteFilter, QdrantAdapterHealth, QdrantClientAdapter } from './qdrant-client.adapter.js';
 
 export type AiMemoryHealthStatus = {
   status: 'connected' | 'disconnected' | 'disabled';
@@ -79,11 +80,31 @@ export class QdrantMemoryService {
     await this.adapter.deleteDocument(this.collectionName(tenantId, module), documentId);
   }
 
-  async search(tenantId: string, module: string, vector: AiMemoryVector, topK = this.config.defaultTopK): Promise<AiMemorySearchResult[]> {
+  /** Apaga os itens (os que existirem) de uma coleção; coleção inexistente não tem o que apagar. */
+  async deleteDocuments(tenantId: string, module: string, documentIds: readonly string[]): Promise<void> {
+    if (documentIds.length === 0 || !(await this.collectionExists(tenantId, module))) return;
+    const name = this.collectionName(tenantId, module);
+    if (this.adapter.deleteDocuments) {
+      await this.adapter.deleteDocuments(name, documentIds);
+      return;
+    }
+    for (const documentId of documentIds) await this.adapter.deleteDocument(name, documentId);
+  }
+
+  /** Apaga por dono (e, se pedido, por item ou etiqueta) e devolve quantos saíram; coleção inexistente não tem o que apagar. */
+  async deleteWhere(module: string, filter: AiMemoryDeleteFilter): Promise<number> {
+    if (!(await this.collectionExists(filter.tenantId, module))) return 0;
+    if (!this.adapter.deleteWhere) throw new Error('AI memory adapter cannot delete by owner.');
+    return this.adapter.deleteWhere(this.collectionName(filter.tenantId, module), filter);
+  }
+
+  /** Sem companyId: só os itens do inquilino inteiro, nunca os de uma empresa. */
+  async search(tenantId: string, module: string, vector: AiMemoryVector, topK = this.config.defaultTopK, companyId?: string): Promise<AiMemorySearchResult[]> {
     return this.adapter.search({
       collectionName: this.collectionName(tenantId, module),
       vector,
       topK,
+      owner: memoryOwner(tenantId, companyId),
     });
   }
 

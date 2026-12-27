@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/http/ApiError";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 
 import { PasskeysSection } from "./PasskeysSection";
@@ -40,6 +41,16 @@ describe("PasskeysSection", () => {
     await waitFor(() => expect(PasskeyApiClient.register).toHaveBeenCalledWith(created.name));
     expect(await screen.findByText(created.name)).toBeInTheDocument();
     expect(screen.getByText("Sincronizada")).toBeInTheDocument();
+  });
+
+  it("sem o e-mail confirmado, diz por que ainda não pode cadastrar e o que fazer", async () => {
+    vi.mocked(PasskeyApiClient.register).mockRejectedValue(new ApiError({
+      code: "forbidden", message: "x", httpStatus: 403, details: { serverCode: "AUTH_EMAIL_PROOF_REQUIRED" },
+    }));
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await user.click(await screen.findByRole("button", { name: /adicionar passkey/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Esqueci minha senha.*Google/u);
   });
 
   it("lista passkeys existentes", async () => {

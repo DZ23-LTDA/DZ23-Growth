@@ -26,7 +26,7 @@ export interface SyncOutcome {
   pending: number;
   rejected: number;
   /** Por que a rodada parou antes do fim: `sessao` (401), `permissao` (403), `rede` (rede/5xx/tempo). */
-  stopped: "sessao" | "permissao" | "rede" | null;
+  stopped: "sessao" | "permissao" | "licenca" | "rede" | null;
   /** Espera até a próxima rodada (só quando parou por rede). */
   retryInMs: number | null;
 }
@@ -46,13 +46,15 @@ export function retryDelayMs(attempt: number): number {
   return RETRY_STEPS_MS[Math.min(Math.max(Math.trunc(attempt), 0), RETRY_STEPS_MS.length - 1)]!;
 }
 
-type Failure = "sessao" | "permissao" | "rede" | "negocio";
+type Failure = "sessao" | "permissao" | "licenca" | "rede" | "negocio";
 
 export function classifySyncError(error: unknown): Failure {
   const failure = error instanceof ApiError ? error : ApiError.from(error, { code: "network" });
   const status = failure.httpStatus ?? 0;
   if (failure.code === "unauthorized" || status === 401) return "sessao";
   if (failure.code === "forbidden" || status === 403) return "permissao";
+  // Assinatura do DZ23 vencida. A venda já aconteceu no balcão: fica na fila até a assinatura voltar, nunca "recusada".
+  if (status === 402) return "licenca";
   if (failure.isTransient || status === 408 || status >= 500 || failure.code === "parse" || failure.code === "unknown") return "rede";
   const serverCode = typeof failure.details?.code === "string" ? failure.details.code : String(failure.details?.serverCode ?? "");
   if (status === 409 && (RETRY_CODES.has(serverCode) || serverCode.endsWith("_CONCURRENT_UPDATE") || serverCode === "")) return "rede";

@@ -77,13 +77,12 @@ function draft(overrides: Partial<SalesDocumentDraft> = {}): SalesDocumentDraft 
   };
 }
 
-function databaseWith(poolMax: number, connectionTimeout: number): DatabaseService {
-  return new DatabaseService(ConfigService.fromEnv(validEnv({
-    DATABASE_URL: appUrl,
-    DATABASE_POOL_MAX: String(poolMax),
-    DATABASE_CONNECTION_TIMEOUT: String(connectionTimeout),
-    DATABASE_STATEMENT_TIMEOUT: '10000',
-  })));
+/** `exhausted`: prazo curto por fora do prazo comum, para o controle que esgota o pool de propósito. */
+function databaseWith(poolMax: number, exhausted: NodeJS.ProcessEnv = {}): DatabaseService {
+  return new DatabaseService(ConfigService.fromEnv({
+    ...validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: String(poolMax), DATABASE_STATEMENT_TIMEOUT: '10000' }),
+    ...exhausted,
+  }));
 }
 
 describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
@@ -95,7 +94,7 @@ describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
 
   beforeAll(async () => {
     await admin.connect();
-    database = databaseWith(12, 10000);
+    database = databaseWith(12);
     sales = new DrizzleSalesRepository(database);
     service = new CommissionsService(drizzleCommissionStore(database), {
       receivables: createLedgerReceivablesAdapter(database),
@@ -307,7 +306,7 @@ describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
   });
 
   it('achado 3: pool de 2 conexões, 4 pagamentos simultâneos (base recebimento) passam; o controle com a leitura fora da transação estoura o pool', async () => {
-    const small = databaseWith(2, 3000);
+    const small = databaseWith(2, { DATABASE_CONNECTION_TIMEOUT: '3000' });
     try {
       const fixed = new CommissionsService(drizzleCommissionStore(small), { receivables: createLedgerReceivablesAdapter(small) });
       const adapter = createLedgerReceivablesAdapter(small);

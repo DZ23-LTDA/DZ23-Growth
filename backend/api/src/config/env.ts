@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 
 import { defaultInternalServiceToken, isUnsafeInternalServiceToken } from './internal-service-token.js';
@@ -33,6 +33,31 @@ const optionalVerifierKeyring = z.preprocess(
 const gitShaPattern = /^[a-f0-9]{7,40}$/iu;
 const staleServiceVersions = new Set(['0.1.0', 'local', 'test-build']);
 const currentServiceVersion = '1.0.0';
+
+/** Endereços que nunca são da borda de um provedor: rede interna, a própria máquina, reservados e IPv4 escrito como IPv6. */
+const INTERNAL_RANGES: Record<4 | 6, ReadonlyArray<readonly [string, number]>> = {
+  4: [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]],
+  6: [['::', 8], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]],
+};
+
+/**
+ * Por que a faixa não serve, ou undefined. Quem está na faixa escolhe o endereço que o limite de uso enxerga: só cabe a borda do provedor.
+ * O maior bloco que um provedor publica tem /11 no IPv4 e /20 no IPv6.
+ */
+function cdnRangeProblem(range: string): string | undefined {
+  const [network = '', prefix = '', ...rest] = range.split('/');
+  const version = isIP(network);
+  const bits = Number(prefix);
+  if (rest.length > 0 || (version !== 4 && version !== 6) || !/^\d{1,3}$/u.test(prefix) || bits > (version === 4 ? 32 : 128)) return 'não é uma faixa válida (exemplo: 203.0.113.0/24)';
+  const family = version === 4 ? 'ipv4' : 'ipv6';
+  const overlaps = (a: string, aBits: number, b: string) => {
+    const list = new BlockList();
+    list.addSubnet(a, aBits, family);
+    return list.check(b, family);
+  };
+  if (INTERNAL_RANGES[version].some(([internal, size]) => overlaps(internal, size, network) || overlaps(network, bits, internal))) return 'inclui endereço interno ou reservado';
+  return bits < (version === 4 ? 11 : 20) ? `é larga demais (o mínimo é /${version === 4 ? 11 : 20})` : undefined;
+}
 
 export const envSchema = z.object({
   APP_PUBLIC_URL: z.string().url(),
@@ -162,6 +187,17 @@ export const envSchema = z.object({
         context.addIssue({ code: z.ZodIssueCode.custom, message: 'TRUST_PROXY_ADDRESS_INVALID' });
       }
     }),
+  // Camada de proteção (CDN/WAF) na frente do proxy: as faixas dela e o cabeçalho com o endereço do cliente (docs/security/waf.md).
+  TRUST_CDN_RANGES: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean))
+    .superRefine((ranges, context) => {
+      for (const range of ranges) {
+        const problem = cdnRangeProblem(range);
+        if (problem) context.addIssue({ code: z.ZodIssueCode.custom, message: `TRUST_CDN_RANGE_INVALID: ${range} ${problem}. Use só as faixas publicadas pelo provedor (docs/security/waf.md).` });
+      }
+    }),
+  TRUST_CDN_CLIENT_HEADER: z.string().default('cf-connecting-ip').transform((value) => value.trim().toLowerCase())
+    .refine((value) => /^[a-z0-9-]+$/u.test(value), 'TRUST_CDN_CLIENT_HEADER_INVALID'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']),
   SERVICE_NAME: z.string().min(1).default('dz23-backend'),
   SERVICE_VERSION: z.string().min(1).default('1.0.0'),
@@ -185,6 +221,14 @@ export const envSchema = z.object({
   SMTP_USER: optionalNonEmptyString,
   SMTP_PASSWORD: optionalNonEmptyString,
   SMTP_FROM: optionalNonEmptyString,
+  // Domínio verificado (SPF, DKIM e DMARC) de onde o DZ23 envia; SMTP_FROM de outro domínio não envia. Padrão: dz23.com.br.
+  EMAIL_SENDER_DOMAIN: optionalNonEmptyString,
+  // Chave do HMAC de quem já usou o teste grátis (32+ caracteres). Em produção a API não sobe sem ela nem com o valor de
+  // exemplo (BILLING_TRIAL_HMAC_KEY_REQUIRED); fora de produção, sem ela, derivada de JWT_SECRET.
+  BILLING_TRIAL_HMAC_KEY: optionalNonEmptyString,
+  // Domínios de e-mail liberados pelo suporte do teto de testes grátis (vírgula).
+  BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
   POSTHOG_KEY: optionalNonEmptyString,
   POSTHOG_PROJECT_ID: optionalNonEmptyString,
   POSTHOG_HOST: optionalNonEmptyString,

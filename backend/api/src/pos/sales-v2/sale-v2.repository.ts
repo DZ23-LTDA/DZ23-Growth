@@ -140,6 +140,8 @@ export interface SaleV2Repository<Tx> {
   catalog(tx: Tx, scope: SaleV2Scope, productIds: readonly string[]): Promise<Map<string, SaleV2CatalogProduct>>;
   kitComponents(tx: Tx, scope: SaleV2Scope, kitIds: readonly string[]): Promise<Map<string, Array<{ productId: string; factor4: number }>>>;
   terminal(tx: Tx, scope: SaleV2Scope, terminalId: string): Promise<SaleV2Terminal | null>;
+  /** SEG-13: limite de desconto da empresa em pontos-base (o mesmo das Vendas); sem configuração, 10 000 (sem limite). */
+  maxDiscountBp(tx: Tx, scope: SaleV2Scope): Promise<number>;
   /** FIX-O13C (H-01): a pessoa (cadastro) existe nesta empresa e não foi excluída — o cliente da venda é o id dela, nunca texto livre. */
   partyExists(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<boolean>;
   /** `update` só no cancelamento com dinheiro a devolver: o turno da venda é travado uma vez, sem subir de FOR SHARE para FOR UPDATE. */
@@ -264,6 +266,13 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
          AND ${unitFilter(sql.raw('t.business_unit_id'), scope)}`);
     const row = result.rows[0] as Record<string, unknown> | undefined;
     return row ? { id: String(row.id), businessUnitId: textOrNull(row.business_unit_id), defaultLocationId: textOrNull(row.default_location_id), active: row.active === true } : null;
+  }
+
+  async maxDiscountBp(tx: DatabaseTransaction, scope: SaleV2Scope): Promise<number> {
+    const result = await tx.execute<{ max_discount_bp: number }>(sql`
+      SELECT s.max_discount_bp FROM public.sales_settings AS s
+       WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId}`);
+    return Number(result.rows[0]?.max_discount_bp ?? 10_000);
   }
 
   async partyExists(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<boolean> {

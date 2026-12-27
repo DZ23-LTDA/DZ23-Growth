@@ -19,6 +19,7 @@
  * garante uma cobrança por competência. O log não leva nome, documento nem valor de cliente.
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
+import { workerGenerationGate } from '../billing/index.js';
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { ConfigService } from '../config/config.service.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
@@ -85,6 +86,7 @@ const job = postgresRecurringBillingJob({
   sales,
   audit: (event, transaction) => recordAuditMaybeInForeignTransaction(auditTrail, systemRequest, event, transaction),
   indexRates: () => indexRates,
+  generation: workerGenerationGate(config, database),
 });
 
 let stopping = false;

@@ -51,6 +51,8 @@ export const UserSchema = z.object({
    * pelo `useMe`, e quem decide pelo papel do inquilino ("Adicionar empresa", onboarding obrigatório) via `undefined`.
    */
   backendRole: z.string().min(1).optional(),
+  /** Permissão `billing:manage` do servidor na empresa da sessão. Fora daqui o zod a tiraria da sessão gravada pelo `useMe`. */
+  canManageBilling: z.boolean().optional(),
 });
 export type UserContract = z.infer<typeof UserSchema>;
 

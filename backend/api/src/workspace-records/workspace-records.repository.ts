@@ -226,6 +226,7 @@ export class WorkspaceRecordsRepository {
   async update(input: WorkspaceRecordUpdateInput): Promise<WorkspaceRecordData | undefined> {
     const now = new Date();
     return this.database.withTenantScope(input, async (tx) => {
+      await input.beforeWrite?.(tx);
       const current = await this.getRow(input, tx, true);
       if (!current) return undefined;
       const data = { ...(current.data as WorkspaceRecordData), ...input.data };
@@ -245,6 +246,7 @@ export class WorkspaceRecordsRepository {
   async delete(input: WorkspaceRecordDeleteInput): Promise<boolean> {
     const now = new Date();
     return this.database.withTenantScope(input, async (tx) => {
+      await input.beforeWrite?.(tx);
       const current = await this.getRow(input, tx, true);
       if (!current) return false;
       const rows = await tx.update(workspaceRecords).set({ deletedAt: now, updatedBy: input.actorId, updatedAt: now }).where(and(
@@ -373,6 +375,8 @@ export class WorkspaceRecordsRepository {
     const queryCondition = input.q?.trim()
       ? sql<boolean>`${workspaceRecords.data}::text ILIKE ${`%${escapeLikePattern(input.q.trim())}%`} ESCAPE '\\'`
       : undefined;
+    const fieldConditions = Object.entries(input.fields ?? {})
+      .map(([field, value]) => sql<boolean>`${workspaceRecords.data}->>${field}::text = ${value}`);
     const unitCondition = businessUnitCondition(input.businessUnitIds);
     return and(
         eq(workspaceRecords.tenantId, input.tenantId),
@@ -382,6 +386,7 @@ export class WorkspaceRecordsRepository {
         notPersonalLayout(),
         recordTypeCondition,
         queryCondition,
+        ...fieldConditions,
         unitCondition,
       );
   }

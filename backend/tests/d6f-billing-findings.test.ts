@@ -206,6 +206,14 @@ describe('item 2 (MÉDIO): provisionamento e cancelamento sob a trava; deleted a
     expect(await billingRepository.getSubscriptionByStripeId('sub_auth_early')).toMatchObject({ status: 'canceled' });
   });
 
+  it.each([true, false])('a assinatura nasce com o término que a Stripe informou (%s), no checkout público e no autenticado', async (cancelAtPeriodEnd) => {
+    const { billingRepository, webhooks } = setup({ retrieveSubscriptionSnapshot: async () => ({ ...trialingSnapshot(), cancelAtPeriodEnd }) });
+    await seededCustomerOnly(billingRepository);
+    await signed(webhooks, publicCheckout('cs_fim', 'sub_fim'));
+    await signed(webhooks, authenticatedCheckout('cs_auth_fim', 'sub_auth_fim'));
+    for (const id of ['sub_fim', 'sub_auth_fim']) expect(await billingRepository.getSubscriptionByStripeId(id)).toMatchObject({ status: 'trialing', cancelAtPeriodEnd });
+  });
+
   it('o provisionamento grava a assinatura dentro da trava do id Stripe', async () => {
     const { billingRepository, webhooks } = setup({ retrieveSubscriptionSnapshot: async () => trialingSnapshot() });
     const lock = trackLock(billingRepository);
@@ -229,8 +237,8 @@ describe('item 2 (MÉDIO): provisionamento e cancelamento sob a trava; deleted a
       updatedInLock.push(lock.depth > 0);
       return update(input);
     });
-    await expect(new SubscriptionService(repository).cancelSubscription({ ...scope, subscriptionId: 'sub_local_d6f' }))
-      .resolves.toEqual({ canceled: true, subscriptionId: 'sub_local_d6f' });
+    await expect(new SubscriptionService(repository, { cancelSubscription: async () => ({ ended: true }) }).cancelSubscription({ ...scope, subscriptionId: 'sub_local_d6f' }))
+      .resolves.toEqual({ canceled: true, subscriptionId: 'sub_local_d6f', cancelAtPeriodEnd: false });
     expect(lock.keys).toEqual(['sub_d6f']);
     expect(updatedInLock).toEqual([true]);
     expect(await repository.getSubscriptionByStripeId('sub_d6f')).toMatchObject({ status: 'canceled' });

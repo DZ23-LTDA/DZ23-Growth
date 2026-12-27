@@ -21,6 +21,7 @@ import { buildApp } from '../api/src/app.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { handleCreateCheckoutSession } from '../api/src/routes/billing/index.js';
 import { handleLicenseFeatures, handleLicenseLimits, handleLicenseStatus } from '../api/src/routes/license/index.js';
+import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -34,7 +35,7 @@ import type {
   PublicCheckoutSessionInput,
   PublicCheckoutSessionResult,
 } from '../api/src/billing/index.js';
-import { Argon2PasswordVerifier, CredentialsService } from '../api/src/auth/index.js';
+import { AccountChangeService, Argon2PasswordVerifier, CredentialsService, InMemorySecondFactorRequestRepository } from '../api/src/auth/index.js';
 import { InMemoryCredentialRepository } from '../api/src/auth/credentials/in-memory-credential.repository.js';
 import type { BillingCheckoutGateway } from '../api/src/billing/index.js';
 
@@ -704,11 +705,28 @@ describe('Billing Backend Enterprise', () => {
       setupTokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
 
+    const context = await buildTestApp();
+    const accounts = new AccountChangeService({
+      config,
+      database: context.app.database,
+      users: context.app.users,
+      credentials: new CredentialsService(credentialsRepository),
+      sessions: context.app.sessions,
+      membership: context.app.membership,
+      accountFlows: context.app.accountFlows,
+      audit: context.app.authSessionAudit,
+      apiKeys: context.app.developerApiKeys,
+      secondFactor: { isEnabled: async () => false, confirmedAt: async () => undefined, reset: async () => undefined, cancelPendingLogins: async () => undefined },
+      secondFactorRequests: new InMemorySecondFactorRequestRepository(),
+    });
     const password = 'FirstAccess#2026Strong';
+    // Senha conhecida em vazamento é recusada antes de gastar o link: o mesmo link serve em seguida.
+    await expect(service.completeOnboarding({ token: rawSetupToken, password: 'jesuscristo123' }, accounts))
+      .rejects.toMatchObject({ code: 'ONBOARDING_PASSWORD_INVALID' });
     await expect(service.completeOnboarding({
       token: rawSetupToken,
       password,
-    })).resolves.toMatchObject({
+    }, accounts)).resolves.toMatchObject({
       completed: true,
       loginUrl: `${config.get('APP_PUBLIC_URL')}/auth/login`,
     });
@@ -732,6 +750,7 @@ describe('Billing Backend Enterprise', () => {
     })).resolves.toMatchObject({ valid: true });
     expect(JSON.stringify({ completed, credential })).not.toContain(password);
     expect(JSON.stringify({ completed, credential })).not.toContain(rawSetupToken);
+    await context.close();
   });
 
   it('requires profile onboarding for a provisioned company and completes it idempotently', async () => {

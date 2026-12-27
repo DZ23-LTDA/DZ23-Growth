@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { BillingGenerationGate, workerGenerationGate } from '../api/src/billing/index.js';
+import { PostgresGenerationPauses } from '../api/src/billing/generation-gate/postgres-generation-gate.js';
 import { CommissionsService, drizzleCommissionStore } from '../api/src/commissions/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
@@ -12,11 +14,13 @@ import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { PostgresSchedulerLeaseStore } from '../api/src/scheduling/scheduler-lease.js';
 import { validEnv } from './helpers/env.js';
+import { assinaturaEmDia } from './helpers/generation-gate.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
+import type { GenerationGate } from '../api/src/billing/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { BillingIndexRates, BillingLease } from '../api/src/recurring-contracts/billing.job.js';
 import type { ReceivablesPort } from '../api/src/sales/sales.ports.js';
@@ -87,7 +91,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
     return created;
   }
 
-  function job(db: DatabaseService, options: { receivables?: ReceivablesPort<DatabaseTransaction>; lease?: BillingLease; index?: BillingIndexRates } = {}) {
+  function job(db: DatabaseService, options: { receivables?: ReceivablesPort<DatabaseTransaction>; lease?: BillingLease; index?: BillingIndexRates; generation?: GenerationGate } = {}) {
     const receivables = options.receivables ?? createSalesReceivablesAdapter(db);
     const sales = new SalesService<DatabaseTransaction>({
       store: postgresSalesStore(db),
@@ -103,6 +107,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
       indexRates: () => options.index ?? noIndex,
       companies: { list: async () => [scopeA] },
       lease: options.lease ?? alwaysLease,
+      generation: options.generation ?? assinaturaEmDia,
     });
   }
 
@@ -132,7 +137,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
 
   async function cleanup(): Promise<void> {
     await admin.query("DELETE FROM public.scheduler_leases WHERE lease_key LIKE $1", [`recurring-billing:${tenantId}:%`]);
-    for (const nameOf of ['recurring_billing_runs', 'sales_contract_billings', 'sales_contract_adjustments', 'sales_contract_items', 'sales_contracts',
+    for (const nameOf of ['billing_generation_pauses', 'recurring_billing_runs', 'sales_contract_billings', 'sales_contract_adjustments', 'sales_contract_items', 'sales_contracts',
       'commission_entries']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
@@ -244,6 +249,29 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
     expect(state).toMatchObject({ billings_generated: 5, next: '2027-06-10' });
   }, 120_000);
 
+  it('sem assinatura não gera venda; na volta mostra o contrato e só gera com a confirmação', async () => {
+    const id = await contract({ start: '2027-01-10' });
+    const db = database();
+    // A leitura de verdade do worker: esta empresa não tem assinatura nenhuma.
+    const semAssinatura = workerGenerationGate(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl })), db);
+    for (const day of ['2027-01-10', '2027-02-10']) {
+      expect((await job(db, { generation: semAssinatura }).run({ now: at(day) })).companies[0]).toMatchObject({ generated: 0, failures: 0 });
+    }
+    expect([await salesOf(id), await billingsOf(id), await receivablesOf(id)]).toEqual([0, 0, 0]);
+
+    const pauses = new PostgresGenerationPauses(db);
+    const voltou = new BillingGenerationGate({ licenses: { generationAccess: async () => ({ allowed: true }) }, pauses });
+    expect((await job(db, { generation: voltou }).run({ now: at('2027-02-11') })).companies[0]).toMatchObject({ generated: 0, failures: 0 });
+    expect(await voltou.list(scopeA, '2027-02-11')).toMatchObject({ paused: false, items: [{ kind: 'contrato', id, dueDate: '2027-01-10' }] });
+    expect((await voltou.list({ tenantId, companyId: companyB }, '2027-02-11')).items).toEqual([]);
+    const { rows: avisos } = await admin.query<{ kind: string }>(`SELECT data ->> 'kind' AS kind FROM public.workspace_records WHERE tenant_id = $1 AND data ->> 'type' = 'assinatura_aviso' ORDER BY 1`, [tenantId]);
+    expect(avisos.map((row) => row.kind)).toEqual(['parou', 'voltou']);
+
+    expect((await voltou.confirm(scopeA, { now: at('2027-02-11'), today: '2027-02-11', actorId: OWNER, items: [{ kind: 'contrato', id }] }))?.items).toEqual([]);
+    expect((await job(db, { generation: voltou }).run({ now: at('2027-02-11') })).companies[0]).toMatchObject({ generated: 2, failures: 0 });
+    expect([await salesOf(id), await billingsOf(id)]).toEqual([2, 2]);
+  }, 60_000);
+
   it('lease real tomado por outra instância → a empresa é pulada (nada gerado)', async () => {
     const id = await contract({ start: '2027-01-10' });
     const db = database();
@@ -260,6 +288,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
         audit: async () => undefined,
         indexRates: () => noIndex,
         companies: { list: async () => [scopeA] },
+        generation: assinaturaEmDia,
       }).run({ now: at('2027-01-10') });
       expect(result.companies).toEqual([expect.objectContaining({ ...scopeA, acquired: false })]);
       expect(await billingsOf(id)).toBe(0);

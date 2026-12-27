@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const navigate = vi.fn();
 const previewInvitation = vi.fn();
 const acceptInvitation = vi.fn();
+const openWithFreshSession = vi.hoisted(() => vi.fn());
+
+vi.mock("./loginRedirect", async (importOriginal) => ({ ...(await importOriginal<object>()), openWithFreshSession }));
 
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<typeof import("react-router")>("react-router");
@@ -23,6 +26,8 @@ vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), err
 
 import { AcceptInvitePage } from "./AcceptInvitePage";
 import { ApiError } from "@/lib/api";
+import { useAuthStore } from "@/stores/authStore";
+import type { User } from "@/types/auth";
 import { toast } from "sonner";
 
 describe("AcceptInvitePage", () => {
@@ -32,6 +37,54 @@ describe("AcceptInvitePage", () => {
       user: { name: "Pessoa Convidada", email: "pessoa@example.com" },
     });
     acceptInvitation.mockResolvedValue({});
+    useAuthStore.setState({ accessToken: null, expiresAt: null, user: null });
+  });
+
+  function renderPage() {
+    render(
+      <MemoryRouter initialEntries={["/auth/accept-invite?token=valid-token"]}>
+        <AcceptInvitePage />
+      </MemoryRouter>,
+    );
+  }
+
+  function openSession(email: string) {
+    useAuthStore.setState({
+      accessToken: "token-de-teste",
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      user: { id: "u1", name: "Pessoa", email } as User,
+    });
+  }
+
+  it("quem já tem conta encontra o caminho para entrar e voltar ao convite", async () => {
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Entrar para aceitar" })).toHaveAttribute(
+      "href",
+      `/auth/login?from=${encodeURIComponent("/auth/accept-invite?token=valid-token")}`,
+    );
+  });
+
+  it("com a própria sessão aceita sem pedir senha", async () => {
+    openSession("Pessoa@example.com");
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Aceitar convite" }));
+    await waitFor(() => expect(openWithFreshSession).toHaveBeenCalledWith("/select-company"));
+    expect(acceptInvitation).toHaveBeenCalledWith({ token: "valid-token" });
+    expect(screen.queryByLabelText("Confirme a senha")).not.toBeInTheDocument();
+  });
+
+  it("com a sessão de outra pessoa não oferece aceitar", async () => {
+    openSession("outra@example.com");
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("outra conta aberta (outra@example.com)");
+    expect(screen.queryByRole("button", { name: "Aceitar convite" })).not.toBeInTheDocument();
+  });
+
+  it("depois de entrar pelo convite, o link já usado leva ao sistema", async () => {
+    openSession("pessoa@example.com");
+    previewInvitation.mockRejectedValue(new ApiError({ code: "not_found", message: "Not found", httpStatus: 404, details: { serverCode: "TEAM_INVITATION_INVALID" } }));
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Ir para o sistema" })).toHaveAttribute("href", "/dashboard");
   });
 
   it("requires password confirmation before accepting the invitation", async () => {

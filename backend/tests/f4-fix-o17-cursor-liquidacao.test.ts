@@ -19,7 +19,7 @@ import type { SettlementConsumerBackend } from '../api/src/fiscal/settlement/ind
  * visível, era pulado para sempre. E um erro inesperado num título parava a fila inteira da empresa.
  *
  * O log em memória deste teste segue o retrato do Postgres: cada evento nasce numa transação (xid em ordem); evento de transação
- * aberta não aparece; `xmin` = a transação aberta mais antiga, `xmax` = a próxima a nascer. Dados SINTETICOS.
+ * aberta não aparece; `xmin` = a transação aberta mais antiga, `barrier` = a próxima a nascer. Dados SINTETICOS.
  */
 const SCOPE = { tenantId: 'tenant-sintetico-o17', companyId: 'company-sintetico-o17' };
 const TITLE = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -46,10 +46,10 @@ function eventLog() {
       .filter((event) => visible(event.seq) && BigInt(event.seq) > BigInt(filter.afterSeq) && (filter.upToSeq === undefined || BigInt(event.seq) <= BigInt(filter.upToSeq)))
       .slice(0, filter.limit).map((event) => ({ seq: event.seq, financeDocumentIds: [event.title] })),
     eventWatermark: async () => {
-      const xmax = nextXid;
-      const xmin = [...open.values()].reduce((oldest, xid) => (xid < oldest ? xid : oldest), xmax);
+      const barrier = nextXid;
+      const xmin = [...open.values()].reduce((oldest, xid) => (xid < oldest ? xid : oldest), barrier);
       const maxSeq = events.filter((event) => visible(event.seq)).reduce((max, event) => (BigInt(event.seq) > max ? BigInt(event.seq) : max), 0n);
-      return { xmin: xmin.toString(), xmax: xmax.toString(), maxSeq: maxSeq.toString() };
+      return { xmin: xmin.toString(), barrier: barrier.toString(), maxSeq: maxSeq.toString() };
     },
     // FIX-O18: a trilha de auditoria do título deixado para trás.
     recordSkipped: async (_tx, _scope, input) => { audits.push({ action: SETTLEMENT_LINK_SKIPPED_ACTION, financeDocumentId: input.financeDocumentId, code: input.code }); },

@@ -12,6 +12,7 @@ import { ContractsService, postgresContractLookups, postgresContractsStore, post
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { validEnv } from './helpers/env.js';
+import { assinaturaEmDia } from './helpers/generation-gate.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -88,6 +89,7 @@ describeWithDatabase('FIX-REV-C: contrato recorrente não para nem dobra (Postgr
       indexRates: () => options.index ?? noIndex,
       companies: { list: async () => [scopeA] },
       lease: options.lease ?? alwaysLease,
+      generation: assinaturaEmDia,
     });
   }
 

@@ -95,7 +95,7 @@ export function ApiKeysTab() {
                     <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : "Inativa"}</Badge></TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
-                        <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate(k.id, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>
+                        <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate({ id: k.id, active: !k.active }, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>
                         <Button size="sm" variant="outline" disabled={revoke.isPending} onClick={() => {
                           if (confirm(`Revogar a chave "${k.name}"? Esta ação é permanente.`)) {
                             revoke.mutate(k.id, {

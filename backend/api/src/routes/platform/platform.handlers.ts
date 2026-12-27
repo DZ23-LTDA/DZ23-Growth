@@ -2,6 +2,8 @@ import { statfs } from 'node:fs/promises';
 import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { sql } from 'drizzle-orm';
 
+import { hasPendingAccessReview } from '../../auth/session-audit/email-proof-review.js';
+import { listPendingBillingNotices } from '../../billing/webhooks/pending-billing-notices.js';
 import { successResponse } from '../../core/responses.js';
 import { createTenantContextFromRequest } from '../../composition/index.js';
 import { AuthPluginError, requirePermission, requireRecentStrongAuthentication } from '../../security/index.js';
@@ -17,6 +19,7 @@ import {
 } from '../../security/rotation-attestations/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PendingBillingNotice } from '../../billing/webhooks/pending-billing-notices.js';
 import type { SuccessResponse } from '../../core/responses.js';
 import type { AppEnv } from '../../config/env.js';
 import type { Company } from '../../companies/index.js';
@@ -188,20 +191,44 @@ export async function handlePlatformAiMemory(request: FastifyRequest, app: Fasti
   }, request.id);
 }
 
+/** Há conta da administração master sem conferência? null: a consulta falhou; o resto da visão geral aparece. */
+async function pendingAccessReview(request: FastifyRequest, app: FastifyInstance): Promise<boolean | null> {
+  try {
+    return await hasPendingAccessReview(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_access_review_check_failed', err: error }, 'conferência das contas master não consultada');
+    return null;
+  }
+}
+
+/** Avisos de cobrança sem conclusão. null: a consulta falhou; o resto da visão geral aparece. */
+async function pendingBillingNotices(request: FastifyRequest, app: FastifyInstance): Promise<PendingBillingNotice[] | null> {
+  try {
+    return await listPendingBillingNotices(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_billing_notices_check_failed', err: error }, 'avisos de cobrança pendentes não consultados');
+    return null;
+  }
+}
+
 export async function handlePlatformOverview(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformRead(request);
-  const [services, webhooks, billingSummary, companies, users] = await Promise.all([
+  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices] = await Promise.all([
     platformServices(app),
     platformWebhooks(app),
     platformBillingSummary(app),
     listVisibleCompanies(request, app),
     listVisibleUsers(request, app),
+    pendingAccessReview(request, app),
+    pendingBillingNotices(request, app),
   ]);
 
   return successResponse({
+    accessReviewPending,
+    pendingBillingNotices: billingNotices,
     activeTenants: request.membershipContext ? 1 : 0,
     activeCompanies: companies.length,
     activeUsers: users.length,
@@ -541,13 +568,13 @@ function requirePlatformRead(request: FastifyRequest): void {
 
 // F0-C4b item 11: o ator autenticado que passou por requirePlatformRead é quem abre o escopo de
 // plataforma no banco (dz23.platform_actor_id); sem ator, nada de leitura entre inquilinos.
-function requirePlatformActorId(request: FastifyRequest): string {
+export function requirePlatformActorId(request: FastifyRequest): string {
   const actorId = request.actor?.id?.trim();
   if (!actorId) throw new AuthPluginError('AUTH_REQUIRED', 'Authentication required.', 401);
   return actorId;
 }
 
-function requirePlatformAdmin(request: FastifyRequest): void {
+export function requirePlatformAdmin(request: FastifyRequest): void {
   requirePlatformRead(request);
   requirePermission(request, 'platform:admin', platformPermissionContext(request));
 }

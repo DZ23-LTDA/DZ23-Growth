@@ -109,6 +109,14 @@ class UnavailableCredentialRepository implements CredentialRepository {
     throw new CredentialsUnavailableError();
   }
 
+  async createPasswordHash(): Promise<never> {
+    throw new CredentialsUnavailableError();
+  }
+
+  async retirePassword(): Promise<never> {
+    throw new CredentialsUnavailableError();
+  }
+
   async markVerified(): Promise<never> {
     throw new CredentialsUnavailableError();
   }

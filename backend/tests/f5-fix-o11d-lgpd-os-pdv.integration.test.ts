@@ -273,7 +273,7 @@ describeWithDatabase('FIX-O11D: LGPD na F5 — exportação com as OS e anonimiz
       expect(text).toContain('Entregar à tarde');
     }
     expect(String(newObs)).toContain(`Titular anonimizado ${request.protocol}`);
-    expect((result.cleared as unknown as Record<string, unknown>).pos).toEqual({ posSales: 2, offlineSales: 1, posSalesRedacted: 2, offlineSalesRedacted: 1 });
+    expect((result.cleared as unknown as Record<string, unknown>).pos).toEqual({ posSales: 2, offlineSales: 1, posSalesRedacted: 2, offlineSalesRedacted: 1, approvalNotesRedacted: 0 });
     expect(JSON.stringify(events)).not.toMatch(/Odete|52998224725|odete\.sintetico/u);
     // O app continua sem poder mudar o corpo guardado (fora da função da LGPD).
     expect(await errorText(database.withTenantScope(posScope(), (tx) => tx.execute(sql`

@@ -18,6 +18,8 @@ export interface LoginRequest {
   password: string;
   tenantSlug?: string;
   companySlug?: string;
+  /** Convite aberto por quem já tem conta: aceito ao entrar se a pessoa ainda não participa de nenhuma empresa. */
+  invitationToken?: string;
 }
 
 export interface GoogleAuthConfig {
@@ -41,6 +43,14 @@ export interface PasswordResetRequest {
 export interface PasswordResetConfirmRequest {
   token: string;
   password: string;
+  /** Código do segundo fator (aplicativo ou recuperação), quando a conta tem um. */
+  code?: string;
+}
+
+/** Chave de API suspensa pela redefinição da senha; a pessoa religa pelo painel. */
+export interface SuspendedApiKey {
+  name: string;
+  maskedToken: string;
 }
 
 export interface PasswordChangeRequest {
@@ -72,7 +82,9 @@ export interface SecurityEvent {
     | "passkey_registered"
     | "passkey_authenticated"
     | "passkey_authentication_failed"
-    | "passkey_removed";
+    | "passkey_removed"
+    | "credential_removed"
+    | "second_factor_request";
   status: "success" | "failed" | "denied";
   createdAt: string;
   reasonCode?: string | null;
@@ -189,8 +201,8 @@ export const AuthApiClient = {
     return unwrapEnvelope<GoogleAuthConfig>(raw);
   },
 
-  async loginWithGoogle(credential: string): Promise<AuthResponseData> {
-    const raw = await api.post<unknown>("/api/auth/google", { credential, acceptTerms: true }, {
+  async loginWithGoogle(credential: string, invitationToken?: string): Promise<AuthResponseData> {
+    const raw = await api.post<unknown>("/api/auth/google", { credential, acceptTerms: true, ...(invitationToken ? { invitationToken } : {}) }, {
       skipAuth: true,
       skipTenant: true,
       skipGlobalErrorHandler: true,
@@ -230,14 +242,14 @@ export const AuthApiClient = {
     });
   },
 
-  async confirmPasswordReset(input: PasswordResetConfirmRequest): Promise<void> {
+  async confirmPasswordReset(input: PasswordResetConfirmRequest): Promise<{ suspendedApiKeys: SuspendedApiKey[] }> {
     const raw = await api.post<unknown>("/api/auth/password/reset/confirm", input, {
       skipAuth: true,
       skipTenant: true,
       skipGlobalErrorHandler: true,
       retry: false,
     });
-    unwrapEnvelope<unknown>(raw);
+    return { suspendedApiKeys: unwrapEnvelope<{ suspendedApiKeys?: SuspendedApiKey[] }>(raw).suspendedApiKeys ?? [] };
   },
 
   async changePassword(input: PasswordChangeRequest): Promise<{ revokedOtherSessions: number }> {

@@ -10,6 +10,7 @@ import type { CheckoutRepository } from "@/services/billing/CheckoutRepository";
 const repoMock: CheckoutRepository = {
   createSession: vi.fn(),
   createPublicSession: vi.fn(),
+  requestTrialCode: vi.fn(),
 };
 const listPlansMock = vi.fn();
 
@@ -41,7 +42,15 @@ async function preencherDados() {
   await preencher(user, await screen.findByLabelText("Seu nome"), "Dona Teste");
   await preencher(user, screen.getByLabelText("E-mail de acesso"), "dona@example.com");
   await preencher(user, screen.getByLabelText("Nome da empresa"), "Empresa Teste");
+  await preencher(user, screen.getByLabelText("CNPJ da empresa ou seu CPF"), "529.982.247-25");
   return user;
+}
+
+async function comecarTeste(user: ReturnType<typeof userEvent.setup>) {
+  vi.mocked(repoMock.requestTrialCode).mockResolvedValue({ verificationId: "3f0e7c52-6f0b-4d0e-9a51-0c8a6b1f2d10", expiresAt: "2026-12-25T12:15:00.000Z" });
+  await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+  await preencher(user, await screen.findByLabelText("Código de 6 números"), "123456");
+  await user.click(screen.getByRole("button", { name: "Confirmar código e começar" }));
 }
 
 /** Consentimento do checkout (A03). */
@@ -95,7 +104,7 @@ describe("CheckoutPage: aceite dos termos e da privacidade", () => {
     const user = await preencherDados();
     await user.click(screen.getByLabelText(/termos/i));
     await user.click(screen.getByLabelText(/privacidade/i));
-    await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+    await comecarTeste(user);
 
     await waitFor(() => expect(repoMock.createPublicSession).toHaveBeenCalledOnce());
     const pedido = vi.mocked(repoMock.createPublicSession).mock.calls[0]![0] as unknown as Record<string, unknown>;

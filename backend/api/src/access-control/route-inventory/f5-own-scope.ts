@@ -194,6 +194,8 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'GET /api/pos/v2/offline-sales/:id/resolve-preview': 'dono',
   'POST /api/pos/v2/offline-sales/:id/stock-now': 'dono',
   'POST /api/pos/v2/offline-sales/:id/reverse': 'dono',
+  'POST /api/pos/v2/offline-sales/:id/approve': 'empresa',
+  'POST /api/pos/v2/offline-sales/:id/contest': 'empresa',
   // F5-H3: visão do caixa do Início e do sino — "só os seus" conta só os turnos que a pessoa abriu e as vendas offline do turno dela.
   'GET /api/pos/v2/overview': 'dono',
   // F5-R1: relatório de vendas do caixa — "só os seus" soma só as vendas dos turnos que a pessoa abriu; outro vendedor = 404.

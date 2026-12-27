@@ -430,12 +430,14 @@ describe('SubscriptionService', () => {
       cancelAtPeriodEnd: true,
     });
 
-    expect(result).toEqual({ canceled: true, subscriptionId: 'sub_1' });
+    // Sem vínculo com a Stripe: encerra na hora, só aqui.
+    expect(result).toEqual({ canceled: true, subscriptionId: 'sub_1', cancelAtPeriodEnd: false });
     expect(repo.updateSubscriptionStatus).toHaveBeenCalledWith({
       tenantId: 'tenant_1',
       companyId: 'company_1',
       subscriptionId: 'sub_1',
       status: 'canceled',
+      cancelAtPeriodEnd: false,
     });
     expect(repo.events).toHaveLength(1);
     expect(repo.events[0]).toMatchObject({
@@ -445,7 +447,9 @@ describe('SubscriptionService', () => {
       status: 'recorded',
       metadata: {
         subscriptionId: 'sub_1',
-        cancelAtPeriodEnd: true,
+        cancelAtPeriodEnd: false,
+        requestedAtPeriodEnd: true,
+        provider: 'none',
       },
     });
   });

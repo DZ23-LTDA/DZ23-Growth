@@ -1,4 +1,5 @@
 import { JwtTokenIssuer } from '../auth/index.js';
+import { sofiaForgetExecutor } from '../composition/index.js';
 import { requireInternalNetwork, requireInternalService } from '../security/index.js';
 import { createJwtAuthConfig } from '../security/index.js';
 import {
@@ -120,6 +121,7 @@ export async function registerInternalRoutesPlugin(
       useCaseDependencies: {
         auditRepository: sofiaForgetAuditRepository,
         idempotencyRepository: sofiaForgetIdempotencyRepository,
+        executor: sofiaForgetExecutor(app),
       },
     }));
   }

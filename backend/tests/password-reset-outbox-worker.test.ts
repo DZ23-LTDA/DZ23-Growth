@@ -131,6 +131,22 @@ describe('PasswordResetOutboxWorker', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('aviso de segurança: usa a entrega própria, sem emitir link; sem ela, a linha é ignorada', async () => {
+    const issue = vi.fn(async () => ({ ok: true as const, token: 'token', expiresAt: new Date() }));
+    const dispatch = vi.fn(async () => ({ status: 'sent' as const }));
+    const dispatchSecurityNotice = vi.fn(async () => ({ status: 'sent' as const }));
+    for (const [dispatcher, expected] of [
+      [{ dispatch, dispatchSecurityNotice }, 'sent'], [{ dispatch }, 'ignored'],
+    ] as Array<[OutboxEmailDispatcher, string]>) {
+      const { db, updates } = fakeDatabase([row({ delivery_kind: 'security_notice' })]);
+      await new PasswordResetOutboxWorker(db as never, dispatcher, { issue }, silentLogger()).runOnce(new Date('2026-11-09T10:00:00.000Z'));
+      expect(updates.at(-1)).toMatchObject({ state: expected });
+    }
+    expect(dispatchSecurityNotice).toHaveBeenCalledExactlyOnceWith({ to: 'teste@dz23.com.br' });
+    expect(issue).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('agenda retry com backoff quando a falha é transitória', async () => {
     const { db, updates } = fakeDatabase([row({ attempt_count: 2 })]);
     const dispatcher: OutboxEmailDispatcher = {

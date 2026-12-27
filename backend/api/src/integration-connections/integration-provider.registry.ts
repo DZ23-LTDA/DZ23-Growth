@@ -326,6 +326,7 @@ export class IntegrationProviderRegistry {
         },
         validateCredentialSet: async (context) => {
           const account = await validateSmtpCredentials(context.credentials, {
+            ...(context.scope ? { scope: context.scope } : {}),
             signal: context.signal,
             timeoutMs,
           });

@@ -283,7 +283,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const signIn = useCallback(async (email: string, password: string, tenantSlug?: string) => {
+  const signIn = useCallback(async (email: string, password: string, tenantSlug?: string, invitationToken?: string) => {
     const operation = beginInteractiveAuthOperation();
     try {
       if (!email || !password) throw new Error("E-mail e senha são obrigatórios");
@@ -326,6 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         email,
         password,
         ...(tenantSlug ? { tenantSlug } : {}),
+        ...(invitationToken ? { invitationToken } : {}),
       });
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
 
@@ -359,12 +360,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signInWithGoogleCredential = useCallback(async (credential: string) => {
+  const signInWithGoogleCredential = useCallback(async (credential: string, invitationToken?: string) => {
     const operation = beginInteractiveAuthOperation();
     try {
       if (!runtime.USE_REST_API) throw new Error("Entrar com Google exige o backend real.");
       assertApiModeConfigured();
-      const authPayload = await AuthApiClient.loginWithGoogle(credential);
+      const authPayload = await AuthApiClient.loginWithGoogle(credential, ...(invitationToken ? [invitationToken] : []));
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       const normalized = await completeLoginSession(authPayload);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
@@ -430,8 +431,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       if (operation !== authOperationRef.current) return null;
-      // F2-FIX14: limite de renovações (429) não encerra a sessão — o erro "rate_limited" vai para a tela.
-      if (error instanceof ApiError && error.code === "rate_limited") throw error;
+      // Só a recusa de verdade (401 ou 403) encerra a sessão. Limite (429), servidor ou rede fora: o erro vai para a tela e a pessoa continua dentro.
+      if (!isSessionInvalidationError(error)) throw error;
       useAuthStore.getState().clear();
       setUser(null);
       setSession(null);

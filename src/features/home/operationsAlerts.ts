@@ -8,7 +8,7 @@ import { STALE_NOTE_DAYS } from "./stale-note-days";
 export interface OperationsAlert {
   /** Estável entre leituras: o mesmo aviso nunca aparece duas vezes. */
   id: string;
-  kind: "estoque-minimo" | "lotes-vencendo" | "pedidos-aprovacao" | "notas-sem-entrada" | "custo-subiu" | "turno-longo" | "vendas-offline";
+  kind: "estoque-minimo" | "lotes-vencendo" | "pedidos-aprovacao" | "notas-sem-entrada" | "custo-subiu" | "turno-longo" | "vendas-offline" | "vendas-offline-aprovacao";
   title: string;
   detail: string;
   to: string;
@@ -28,6 +28,8 @@ export interface OperationsAlertInput {
   /** Turnos abertos há mais de `thresholdHours` h (contados pelo servidor) e o mais antigo. */
   longShifts: { count: number; thresholdHours: number; oldest: { terminalName: string | null; operator: string; hoursOpen: number } | null } | null;
   offlinePending: number | null;
+  /** Vendas offline abaixo da alçada de desconto (contador do servidor); só para quem pode aprovar vendas. */
+  offlineApprovals?: number | null;
   /** Alertas de alta do custo de compra (lista do servidor) e a mensagem do mais novo. */
   costAlerts: { count: number; first: string | null } | null;
 }
@@ -37,7 +39,7 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 /** Os avisos que valem agora, na ordem: estoque, compras, custo, caixa. */
 export function buildOperationsAlerts(input: OperationsAlertInput): OperationsAlert[] {
   const alerts: OperationsAlert[] = [];
-  const { belowMinimum, expiringLots, pendingApproval, staleNotes, longShifts, offlinePending, costAlerts } = input;
+  const { belowMinimum, expiringLots, pendingApproval, staleNotes, longShifts, offlinePending, offlineApprovals = null, costAlerts } = input;
 
   if (belowMinimum !== null && belowMinimum > 0) {
     alerts.push({
@@ -95,6 +97,14 @@ export function buildOperationsAlerts(input: OperationsAlertInput): OperationsAl
       title: plural(offlinePending, "venda offline com pendência", "vendas offline com pendência"),
       detail: "A venda chegou, mas falta resolver: dar a baixa do estoque agora ou estornar a venda.",
       to: "/dashboard/caixa", actionLabel: "Resolver pendências",
+    });
+  }
+  if (offlineApprovals !== null && offlineApprovals > 0) {
+    alerts.push({
+      id: "vendas-offline-aprovacao", kind: "vendas-offline-aprovacao",
+      title: plural(offlineApprovals, "venda offline precisa de aprovação do gerente", "vendas offline precisam de aprovação do gerente"),
+      detail: "O preço ficou abaixo do desconto permitido. Confira e aprove ou conteste.",
+      to: "/dashboard/caixa", actionLabel: "Ver as vendas",
     });
   }
   return alerts;

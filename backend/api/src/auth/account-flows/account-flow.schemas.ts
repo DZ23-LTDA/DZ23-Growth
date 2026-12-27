@@ -35,6 +35,8 @@ export const passwordResetConfirmSchema = z
   .object({
     token: z.string().trim().min(24),
     password: z.string().min(12),
+    /** Código do segundo fator (aplicativo ou reserva), quando a conta tem um. */
+    code: z.string().trim().min(6).max(32).optional(),
   })
   .strict();
 

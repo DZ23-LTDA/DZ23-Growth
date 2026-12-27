@@ -19,6 +19,7 @@ export const posKeys = {
   tefSummary: (companyId: string, shiftId: string) => ["pos", companyId, "tef", "summary", shiftId] as const,
   settings: (companyId: string) => ["pos", companyId, "settings"] as const,
   offlineSales: (companyId: string) => ["pos", companyId, "offline-sales"] as const,
+  offlineApprovals: (companyId: string) => ["pos", companyId, "offline-sales", "approvals"] as const,
   queue: (companyId: string) => ["pos", companyId, "queue"] as const,
   // F5-R1: relatório de vendas do caixa (servidor), por filtros.
   salesReport: (companyId: string, params: PosSalesReportParams) => ["pos", companyId, "reports", "sales", params] as const,

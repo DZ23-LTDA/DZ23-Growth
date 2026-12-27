@@ -136,6 +136,10 @@ class UnavailableBillingRepository implements BillingRepository {
   async getSubscriptionById(): Promise<never> { throw new BillingUnavailableError(); }
   async recordSubscriptionTombstone(): Promise<never> { throw new BillingUnavailableError(); }
   async getSubscriptionTombstone(): Promise<never> { throw new BillingUnavailableError(); }
+  async recordPaymentMovement(): Promise<never> { throw new BillingUnavailableError(); }
+  async listPaymentMovements(): Promise<never> { throw new BillingUnavailableError(); }
+  async groupUsage(): Promise<never> { throw new BillingUnavailableError(); }
+  async listSubscribedCompanyIds(): Promise<never> { throw new BillingUnavailableError(); }
   async saveSubscription(): Promise<never> { throw new BillingUnavailableError(); }
   async updateSubscriptionStatus(): Promise<never> { throw new BillingUnavailableError(); }
   async enableFeature(): Promise<never> { throw new BillingUnavailableError(); }

@@ -36,6 +36,7 @@ export class InMemoryCredentialRepository implements CredentialRepository {
       status: input.status ?? 'active',
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
+      emailVerified: input.emailVerified ?? true,
       ...(existing?.rotatedAt ? { rotatedAt: existing.rotatedAt } : {}),
       ...(existing?.lastVerifiedAt ? { lastVerifiedAt: existing.lastVerifiedAt } : {}),
     };
@@ -47,6 +48,21 @@ export class InMemoryCredentialRepository implements CredentialRepository {
     }
 
     return credential;
+  }
+
+  async createPasswordHash(input: SavePasswordHashInput): Promise<UserCredential | undefined> {
+    if (this.credentials.some((credential) => credential.userId === input.userId)) {
+      return undefined;
+    }
+
+    return this.savePasswordHash(input);
+  }
+
+  async retirePassword(userId: string): Promise<void> {
+    const existing = await this.getByUserId(userId);
+    if (existing) {
+      this.replace({ ...existing, status: 'revoked', emailVerified: true, updatedAt: new Date().toISOString() });
+    }
   }
 
   async markVerified(input: MarkCredentialVerifiedInput): Promise<UserCredential | undefined> {
@@ -74,6 +90,7 @@ export class InMemoryCredentialRepository implements CredentialRepository {
       passwordAlgorithm: input.passwordAlgorithm,
       passwordVersion: input.passwordVersion,
       status: 'active',
+      emailVerified: input.emailVerified ?? existing?.emailVerified ?? true,
     });
 
     const { lastVerifiedAt: _lastVerifiedAt, ...updatedWithoutVerification } = updated;

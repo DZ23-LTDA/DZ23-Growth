@@ -59,7 +59,7 @@ export function startAutoSync(events: AutoSyncEvents = {}): AutoSync {
       if (stopped) return;
       const round = await posService.syncOffline();
       if (stopped) return;
-      refused = round.stopped === "sessao" || round.stopped === "permissao";
+      refused = round.stopped === "sessao" || round.stopped === "permissao" || round.stopped === "licenca";
       events.onRound?.(round);
       if (round.retryInMs !== null) schedule(round.retryInMs);
       // Venda que entrou na fila com a rodada já em curso.

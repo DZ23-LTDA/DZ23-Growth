@@ -71,7 +71,7 @@ describe('checkout público exige o aceite explícito', () => {
       billing: { createPublicCheckoutSession },
     } as unknown as FastifyInstance;
 
-    await handleCreatePublicCheckoutSession({ id: 'req', body: { ...corpo, consents } } as unknown as FastifyRequest, app);
+    await handleCreatePublicCheckoutSession({ id: 'req', body: { ...corpo, consents, trial: false } } as unknown as FastifyRequest, app);
 
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining({
       termsVersion: consents.termsVersion,

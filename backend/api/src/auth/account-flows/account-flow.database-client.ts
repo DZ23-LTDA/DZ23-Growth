@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, lt, ne, sql } from 'drizzle-orm';
 
 import {
   authClaimTokens,
@@ -368,25 +368,26 @@ export class DrizzleAccountFlowPersistenceClient implements AccountFlowPersisten
 
   async createTeamInvitation(input: CreateTeamInvitationInput): Promise<TeamInvitationPersistenceRow> {
     const now = new Date();
-    const rows = await this.withAccountTokenScope(input.tokenHash, { tenantId: input.tenantId, companyId: input.companyId }, (client) => client
-      .insert(authTeamInvitations)
-      .values({
-        id: randomUUID(),
-        tokenHash: input.tokenHash,
-        tenantId: input.tenantId,
-        companyId: input.companyId,
-        userId: input.userId,
-        invitedEmailHash: input.invitedEmailHash,
-        invitedByUserId: input.invitedByUserId,
-        role: input.role,
-        status: 'pending',
-        expiresAt: input.expiresAt,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: authTeamInvitations.tokenHash,
-        set: {
+    const rows = await this.withAccountTokenScope(input.tokenHash, { tenantId: input.tenantId, companyId: input.companyId }, async (client, transaction) => {
+      // Um convite aberto por pessoa e empresa: o novo cancela o anterior, na mesma transação e em fila.
+      await transaction.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`dz23:invitation:${input.companyId}:${input.userId}`}, 0))`);
+      await client
+        .update(authTeamInvitations)
+        .set({ status: 'revoked', revokedAt: now, updatedAt: now })
+        .where(and(
+          eq(authTeamInvitations.tenantId, input.tenantId),
+          eq(authTeamInvitations.companyId, input.companyId),
+          eq(authTeamInvitations.userId, input.userId),
+          eq(authTeamInvitations.status, 'pending'),
+          ne(authTeamInvitations.tokenHash, input.tokenHash),
+        ))
+        .returning()
+        .execute();
+      return client
+        .insert(authTeamInvitations)
+        .values({
+          id: randomUUID(),
+          tokenHash: input.tokenHash,
           tenantId: input.tenantId,
           companyId: input.companyId,
           userId: input.userId,
@@ -394,14 +395,29 @@ export class DrizzleAccountFlowPersistenceClient implements AccountFlowPersisten
           invitedByUserId: input.invitedByUserId,
           role: input.role,
           status: 'pending',
-          consumedAt: null,
-          revokedAt: null,
           expiresAt: input.expiresAt,
+          createdAt: now,
           updatedAt: now,
-        },
-      })
-      .returning()
-      .execute());
+        })
+        .onConflictDoUpdate({
+          target: authTeamInvitations.tokenHash,
+          set: {
+            tenantId: input.tenantId,
+            companyId: input.companyId,
+            userId: input.userId,
+            invitedEmailHash: input.invitedEmailHash,
+            invitedByUserId: input.invitedByUserId,
+            role: input.role,
+            status: 'pending',
+            consumedAt: null,
+            revokedAt: null,
+            expiresAt: input.expiresAt,
+            updatedAt: now,
+          },
+        })
+        .returning()
+        .execute();
+    });
 
     return teamInvitationFromRow(expectRow<AuthTeamInvitationRow>(rows));
   }
@@ -475,11 +491,11 @@ export class DrizzleAccountFlowPersistenceClient implements AccountFlowPersisten
   private async withAccountTokenScope<T>(
     tokenHash: string,
     scope: { tenantId: string; companyId: string } | undefined,
-    operation: (client: DrizzleAccountFlowClient) => Promise<T>,
+    operation: (client: DrizzleAccountFlowClient, transaction: DatabaseTransaction) => Promise<T>,
   ): Promise<T> {
     return this.dbClient.transaction(async (transaction: DatabaseTransaction) => {
       await transaction.execute(sql`SELECT set_config('dz23.account_flow_token_hash', ${tokenHash}, true), set_config('dz23.tenant_id', ${scope?.tenantId ?? ''}, true), set_config('dz23.company_id', ${scope?.companyId ?? ''}, true)`);
-      return operation(transaction as unknown as DrizzleAccountFlowClient);
+      return operation(transaction as unknown as DrizzleAccountFlowClient, transaction);
     });
   }
 }

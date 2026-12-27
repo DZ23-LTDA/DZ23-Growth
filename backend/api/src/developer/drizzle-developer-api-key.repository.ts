@@ -26,6 +26,15 @@ export class DrizzleDeveloperApiKeyRepository implements DeveloperApiKeyReposito
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
+  async listActiveCreatedBy(userId: string): Promise<DeveloperApiKeyRecord[]> {
+    // Ainda sem inquilino: a política mostra à pessoa só as chaves dela; desligar usa o escopo de cada empresa.
+    const rows = await this.database.withCredentialUserId(userId, (tx) => tx.select().from(developerApiKeys).where(and(
+      eq(developerApiKeys.createdBy, userId),
+      eq(developerApiKeys.active, true),
+    )));
+    return rows.map(fromRow);
+  }
+
   async findByDigest(digest: string): Promise<DeveloperApiKeyRecord | undefined> {
     // Autenticação da chave: ainda sem inquilino; a política mostra só a chave deste digest.
     const rows = await this.database.withRlsContext({ keys: { 'dz23.developer_api_key_digest': digest } }, (tx) => tx.select().from(developerApiKeys).where(eq(developerApiKeys.tokenDigest, digest)));

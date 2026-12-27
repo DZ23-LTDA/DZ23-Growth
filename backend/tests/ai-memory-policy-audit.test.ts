@@ -6,6 +6,7 @@ import {
   IndexMemoryDocumentUseCase,
   QdrantMemoryService,
   SearchMemoryUseCase,
+  memoryOwner,
   redactAiMemoryContent,
   validateAiMemoryPolicy,
 } from '../api/src/ai/memory/index.js';
@@ -35,7 +36,7 @@ class FakeQdrantAdapter implements QdrantClientAdapter {
       id: 'doc-1',
       score: 0.95,
       content: 'Cliente email joao@example.com telefone 11999998888 CPF 123.456.789-10',
-      metadata: { source: 'test', token: 'secret-token-value' },
+      metadata: { source: 'test', token: 'secret-token-value', ...memoryOwner('tenant_1') },
     },
   ]);
   readonly deleteDocument = vi.fn(async () => undefined);

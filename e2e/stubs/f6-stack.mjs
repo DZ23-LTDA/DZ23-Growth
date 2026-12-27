@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createTestCertificate, findOpenssl, readExampleEnv, secret, waitHttp } from './first-use-stack.mjs';
 import { startProviderStubs } from './provider-stubs.mjs';
+import { esperarSemEscritaAberta } from './esperar-sem-escrita.mjs';
 import { CNPJ_BASE_PATH } from './cnpj-stub.mjs';
 import { assertLocalDockerImage, createPrivateRunDir } from '../../scripts/lib/f4-pilha-guardas.mjs';
 import { cardDataFindings } from '../../scripts/lib/f5-dados-de-cartao.mjs';
@@ -43,7 +44,7 @@ export const F6_PORTS = Object.freeze({
 /** Pasta da execução (fora do repositório): só o certificado TLS dos stubs e os certificados A1 SINTÉTICOS. */
 export const F6_RUN_DIR = join(tmpdir(), 'dz23-f6-j2-execucao');
 /** Identidades fiscais (CNPJ + chave do emissor) registradas no simulador ao subir; cada empresa nova pega a próxima. */
-const FISCAL_POOL_SIZE = 90;
+const FISCAL_POOL_SIZE = 180; // a rodada completa passa nas duas larguras com a mesma pilha
 /** Relógio fixo do plano da F6 (seção 5). */
 export const F6_NOW = '2026-12-21T11:00:00.000Z';
 
@@ -361,6 +362,8 @@ function startControlServer({ env, simulators, storage, logLines, fiscalPool, ba
       if (!WORKER_SCRIPTS.has(body.script)) throw Object.assign(new Error('script de worker não permitido'), { status: 400 });
       checkJob(body.job);
       checkNow(body.now);
+      // Só o worker fiscal tem rotinas que leem o log contábil por cursor.
+      if (body.script === 'worker:fiscal') await esperarSemEscritaAberta({ Client: backendRequire('pg').Client, connectionString: env.DATABASE_URL });
       return runWorker(env, { now: body.now, job: body.job, tenantId: company.tenantId, companyId: company.companyId, force: body.force === true, script: body.script });
     },
     /** Semeio SINTETICO direto no banco, no escopo da empresa (só o que a tela não precisa provar). */
@@ -580,6 +583,7 @@ export async function startF6Stack() {
   const stubs = await startProviderStubs({
     httpsPort: F6_PORTS.stubHttps,
     httpPort: F6_PORTS.stubHttp,
+    paidDays: 1_095, // o worker roda com o relógio adiantado: a assinatura precisa cobrir essas datas
     key: tls.key,
     cert: tls.cert,
     apiBaseUrl: `http://127.0.0.1:${F6_PORTS.api}`,
@@ -613,6 +617,7 @@ export async function startF6Stack() {
     AUTH_PUBLIC_URL: `${API_ORIGIN}/auth`,
     BILLING_RETURN_URL_ORIGINS: APP_ORIGIN,
     JWT_SECRET: secret(),
+    BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS: 'primeiro-uso.test', // toda jornada usa este domínio
     INTERNAL_SERVICE_TOKEN: secret(),
     SECRET_ROTATION_FINGERPRINT_KEY: secret(),
     OMNICHANNEL_WORKER_SERVICE_TOKEN: secret(),

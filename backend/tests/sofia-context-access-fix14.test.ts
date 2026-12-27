@@ -55,6 +55,7 @@ const route: SofiaChannelRoute = {
   id: 'web_chat:company-1', provider: 'web_chat', channelKey: 'company-1', displayName: 'DZ23 Web Chat',
   tenantId: 'tenant_1', companyId: 'company-1', project: 'dz23-web', qdrantCollection: 'dz23_tenant_1_company-1',
   autoReplyEnabled: true, status: 'active', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  actorId: 'financeiro-1',
 };
 
 function viewable(access: EffectiveAccess): string[] {
@@ -98,7 +99,7 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
     const memory = {
       async search(input: SofiaMemorySearchInput) {
         searched.push(input.module);
-        return [{ memoryDocumentId: `m-${input.module}`, content: `Memória do módulo ${input.module}`, score: 0.95, source: { type: 'ai-memory', tenantId: route.tenantId, companyId: route.companyId, module: input.module, scope: 'company' }, metadata: {} }];
+        return [{ memoryDocumentId: `m-${input.module}`, content: `Memória do módulo ${input.module}`, score: 0.95, source: { type: 'ai-memory', tenantId: route.tenantId, companyId: route.companyId, module: input.module, scope: 'company' }, metadata: { audience: 'staff', ownerActorId: 'financeiro-1', requires: 'customers' } }];
       },
       async remember() { return { memoryDocumentId: 'm', source: { type: 'ai-memory', tenantId: route.tenantId, module: 'conversations', scope: 'conversation' }, metadata: {} }; },
     } as unknown as SofiaMemoryEngine;

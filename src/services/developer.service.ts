@@ -134,9 +134,10 @@ export const developerService = {
     return { ...current, ...patch };
   },
 
-  async toggleApiKey(id: string): Promise<ApiKey | undefined> {
+  /** Envia o estado desejado: o servidor não inverte às cegas, e desativar funciona mesmo sem assinatura. */
+  async toggleApiKey(id: string, active: boolean): Promise<ApiKey | undefined> {
     if (runtime.USE_REST_API) {
-      const result = await api.post<ApiEnvelope<ApiKey>>(`/api/developer/api-keys/${id}/toggle`, undefined, {
+      const result = await api.post<ApiEnvelope<ApiKey>>(`/api/developer/api-keys/${id}/toggle`, { active }, {
         retry: false,
       });
       return unwrap(result);
@@ -144,8 +145,8 @@ export const developerService = {
 
     const current = useDeveloperStore.getState().apiKeys.find((k) => k.id === id);
     if (!current) return;
-    useDeveloperStore.getState().upsertApiKey({ ...current, active: !current.active });
-    return { ...current, active: !current.active };
+    useDeveloperStore.getState().upsertApiKey({ ...current, active });
+    return { ...current, active };
   },
 
   async revokeApiKey(id: string): Promise<void> {
@@ -232,9 +233,9 @@ export const developerService = {
     useDeveloperStore.getState().removeWebhook(id);
   },
 
-  async toggleWebhook(id: string): Promise<WebhookEndpoint | undefined> {
+  async toggleWebhook(id: string, active: boolean): Promise<WebhookEndpoint | undefined> {
     if (runtime.USE_REST_API) {
-      const result = await api.post<ApiEnvelope<WebhookEndpoint>>(`/api/developer/webhooks/${id}/toggle`, undefined, {
+      const result = await api.post<ApiEnvelope<WebhookEndpoint>>(`/api/developer/webhooks/${id}/toggle`, { active }, {
         retry: false,
       });
       return unwrap(result);
@@ -242,8 +243,8 @@ export const developerService = {
 
     const current = useDeveloperStore.getState().webhooks.find((w) => w.id === id);
     if (!current) return;
-    useDeveloperStore.getState().upsertWebhook({ ...current, active: !current.active });
-    return { ...current, active: !current.active };
+    useDeveloperStore.getState().upsertWebhook({ ...current, active });
+    return { ...current, active };
   },
 
   async testWebhook(id: string, event: WebhookEventName = "contact.created"): Promise<WebhookDelivery | null> {

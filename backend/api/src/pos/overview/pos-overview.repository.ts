@@ -60,6 +60,10 @@ export class PostgresPosOverviewReader implements PosOverviewReader {
           FROM public.pos_offline_sales AS o
           LEFT JOIN public.pos_cash_registers AS r ON r.id = o.register_id AND r.tenant_id = o.tenant_id AND r.company_id = o.company_id
          WHERE ${sql.join(offlineConditions, sql` AND `)}`);
+      const approvals = query.approvals ? await tx.execute(sql`
+        SELECT pg_catalog.count(*)::text AS approval_count
+          FROM public.pos_offline_sales AS o
+         WHERE o.tenant_id = ${tenantId} AND o.company_id = ${companyId} AND o.approval_state = 'pendente' AND ${unitFilter(sql`o.business_unit_id`, scope)}`) : null;
       const count = (counts.rows[0] ?? {}) as Record<string, unknown>;
       return {
         openCount: safeInt(count.open_count ?? 0),
@@ -69,6 +73,7 @@ export class PostgresPosOverviewReader implements PosOverviewReader {
           terminalName: typeof row.terminal_name === 'string' ? row.terminal_name : null, operator: String(row.operator), openedAt: iso(row.opened_at),
         })),
         offlinePendingCount: safeInt(((offline.rows[0] ?? {}) as Record<string, unknown>).offline_pending_count ?? 0),
+        ...(approvals ? { offlineApprovalCount: safeInt(((approvals.rows[0] ?? {}) as Record<string, unknown>).approval_count ?? 0) } : {}),
       };
     });
   }

@@ -87,7 +87,7 @@ function pgLikeLog() {
       return events.filter((event) => BigInt(event.seq) > BigInt(filter.afterSeq) && (filter.upToSeq === undefined || BigInt(event.seq) <= BigInt(filter.upToSeq)))
         .slice(0, filter.limit).map((event) => ({ seq: event.seq, financeDocumentIds: [event.title] }));
     },
-    eventWatermark: async () => ({ xmin: '1', xmax: '1', maxSeq: events.at(-1)?.seq ?? '0' }),
+    eventWatermark: async () => ({ xmin: '1', barrier: '1', maxSeq: events.at(-1)?.seq ?? '0' }),
     recordSkipped: async (tx, _scope, input) => {
       guard(tx);
       tx.writes.push({ action: SETTLEMENT_LINK_SKIPPED_ACTION, financeDocumentId: input.financeDocumentId, code: input.code });

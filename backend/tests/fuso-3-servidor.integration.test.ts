@@ -27,6 +27,7 @@ import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
+import { assinaturaEmDia } from './helpers/generation-gate.js';
 import { adminCompanyScope } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { createLedgerTestCompanies } from './helpers/ledger-test-company.js';
@@ -117,7 +118,7 @@ describeWithDatabase('FUSO-3: o dia de negócio da empresa no que faltava do ser
     }
 
     const billingJob = () => postgresRecurringBillingJob({
-      database, audit: async () => undefined, indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }), companies: { list: async () => [scope] },
+      database, generation: assinaturaEmDia, audit: async () => undefined, indexRates: () => ({ accumulated12m: async (_index, ending) => ({ missing: [ending] }) }), companies: { list: async () => [scope] },
       lease: { run: async (_key, task) => ({ acquired: true, value: await task({ fencingToken: '1', holderId: 'teste', checkpoint: async () => undefined }) }) },
       sales: new SalesService<DatabaseTransaction>({ store: postgresSalesStore(database), lookups: postgresSalesLookups(database), receivables: createLedgerReceivablesAdapter(database),
         commissions: new RecordingCommissionsPort<DatabaseTransaction>(), inventory: new NoopInventoryPort<DatabaseTransaction>() }),

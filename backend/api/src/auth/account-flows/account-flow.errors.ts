@@ -1,5 +1,4 @@
 export type AccountFlowErrorCode =
-  | 'AUTH_EMAIL_ALREADY_REGISTERED'
   | 'AUTH_REGISTER_FAILED'
   | 'AUTH_RESET_TOKEN_INVALID'
   | 'AUTH_OTP_INVALID'
@@ -21,10 +20,6 @@ export class AccountFlowError extends Error {
 }
 
 function statusCodeForAccountFlow(code: AccountFlowErrorCode): number {
-  if (code === 'AUTH_EMAIL_ALREADY_REGISTERED') {
-    return 409;
-  }
-
   if (code === 'AUTH_OTP_RATE_LIMITED') {
     return 429;
   }

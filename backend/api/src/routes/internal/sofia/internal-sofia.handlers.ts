@@ -1,4 +1,6 @@
+import { DryRunSofiaForgetUseCase } from '../../../ai/sofia/index.js';
 import { createSofiaForgetUseCaseForRequest } from '../../../composition/index.js';
+import { requireAuthentication } from '../../../security/index.js';
 import { applyInternalRoutePolicy, internalSuccess } from '../internal-route.helpers.js';
 import { internalSofiaForgetPolicyForScope } from './internal-sofia.policies.js';
 import {
@@ -71,7 +73,15 @@ export async function handleInternalSofiaForget(
     request,
     dependencies.useCaseDependencies,
   );
-  const result = await useCase.execute(toSofiaForgetRequest(body, useCase.tenantContext.identity));
+  const forget = toSofiaForgetRequest(body, useCase.tenantContext.identity);
+  // Quem pede e a conferência prévia vêm do servidor, nunca do corpo: sem os dois o pedido é sempre negado.
+  const actor = requireAuthentication(request);
+  const result = await useCase.execute({
+    ...forget,
+    requestId: request.id,
+    authorization: { userId: actor.id, tenantId: forget.tenantId, ...(forget.companyId ? { companyId: forget.companyId } : {}), actor, permissions: [] },
+    dryRun: new DryRunSofiaForgetUseCase().execute(forget),
+  });
 
   return internalSuccess(request, result);
 }

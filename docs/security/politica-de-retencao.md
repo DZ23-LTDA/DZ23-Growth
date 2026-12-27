@@ -1,0 +1,132 @@
+# Política de retenção e exclusão
+
+> **Para a dona e o contador confirmarem.** Os prazos abaixo são os que o sistema usa hoje. São valores técnicos,
+> baseados no mínimo legal citado em cada classe, e ainda não foram validados por contador ou advogado. O expurgo
+> automático só roda de verdade depois dessa confirmação (`PRIVACY_RETENTION_MATRIX_RATIFIED=true`); sem ela, simula.
+
+O lugar único dos prazos é `backend/api/src/privacy/retention/retention-policy.ts`. Mudou o prazo: versão nova lá.
+
+## O que é guardado por lei ou por obrigação
+
+| O quê | Por quanto tempo | Depois |
+| --- | --- | --- |
+| Títulos a pagar e a receber | até 31/12 do 5º ano depois da última baixa, cancelamento ou renegociação | anonimiza |
+| Baixas, estornos e razão | 31/12 do 5º ano do fato, ou a guarda do título ligado (o maior) | não apaga linha isolada |
+| Extrato bancário | 31/12 do 5º ano do lançamento, ou a guarda do título ligado | apaga o arquivo |
+| Nota fiscal e XML | 31/12 do 5º ano depois da autorização | a definir com o contador |
+| Contrato e autorização de Pix Automático | 31/12 do 5º ano depois do fim | anonimiza |
+| Fotos e assinatura da ordem de serviço | 5 anos depois do fechamento | apaga o arquivo |
+| Aviso bruto do provedor de cobrança | 180 dias | fica só o resumo |
+| Registro técnico e de acesso | 6 meses | apaga |
+| Trilha de auditoria | o maior prazo dos documentos auditados | não apaga |
+| Arquivo de relatório exportado | 7 dias | apaga |
+
+Título em aberto, cobrança viva, parcelamento, contrato vivo ou processo suspendem o prazo: nada vence enquanto durarem.
+
+## O que acontece quando alguém exclui
+
+| O quê | Na hora | O que ainda fica |
+| --- | --- | --- |
+| Artigo da base de conhecimento | sai das telas, da busca, da API e da memória da Sofia | registro marcado como excluído no banco e trilha |
+| Conversa de atendimento | sai das telas, da busca, da API e da memória da Sofia | registro marcado como excluído no banco e trilha |
+| Documento anexado | arquivo apagado; link compartilhado e link novo deixam de funcionar | dados do documento (nome, tamanho) e trilha; a pedido do titular, o nome também sai |
+| Link de arquivo já aberto | vale no máximo 15 minutos | nada |
+| Cliente a pedido dele (LGPD) | cadastro anonimizado; mensagens, arquivos enviados, fila humana e memória da Sofia ligados ao telefone dele são apagados; envio que ainda não saiu é cancelado | veja a lista abaixo |
+
+Artigo editado ou despublicado também sai da memória da Sofia na hora. Se o índice estiver fora do ar, o trecho antigo pode ficar
+nele, mas a Sofia confere o artigo no banco antes de usar: responde com o texto de hoje, ou não usa.
+
+### O que fica depois do pedido do cliente, e por quê
+
+| O quê | Por quê |
+| --- | --- |
+| Notas, títulos, baixas, contratos com cobrança | guarda fiscal e contábil (LGPD art. 16, I); prazos da primeira tabela |
+| A linha da conversa e das mensagens, sem texto, nome, telefone ou arquivo | conta atendimento e prazo de resposta; não identifica ninguém |
+| Motivo da decisão da venda sem internet, sem nome, documento, telefone ou e-mail da pessoa | prova de quem decidiu e por quê |
+| Quem atendeu, quando e o quê fez (trilha) | prova do que a empresa fez; não guarda o texto da mensagem |
+| Código do aviso já recebido do provedor | evita gravar a mesma mensagem de novo; sem texto. Pode conter o número em forma codificada |
+| O que quem trata os pedidos conferiu e disse que não é da pessoa | é de outra pessoa. A resposta do pedido diz quantos itens foram mantidos |
+| Cópia no aparelho e no provedor de mensagens | fora do sistema: a empresa precisa apagar lá |
+
+### O que pode ser de outra pessoa
+
+Nem sempre dá para saber sozinho se uma conversa é da pessoa que pediu. Fica em dúvida: número ou conversa que também está em outro
+cadastro; número parecido, sem DDD ou com dígitos a mais; número ou e-mail só digitado no chat do site ou informado por uma
+integração; e registro antigo da Sofia sem a empresa marcada.
+
+Número de outro país só é certo com o + e o código do país na frente (+351 912 345 678). Sem o +, o que não é claramente
+um telefone brasileiro entra na lista para a pessoa decidir. Atenção: se o número sem o + for igual a um telefone brasileiro, com DDD, ele é
+lido como brasileiro. Confira a ficha de quem é de outro país antes de apagar.
+
+Nada disso é apagado na hora. O pedido mostra **Falta decidir**, com a lista, em Privacidade > Pedidos de titulares e na ficha da pessoa.
+Quem aprova pedidos de privacidade escolhe em cada item: "É desta pessoa, apagar" ou "Não é, manter". A decisão fica na trilha. O pedido
+só termina quando a lista acaba, e o prazo de 15 dias continua contando.
+
+Telefone do cadastro que não dá para ler também entra na lista: informe o número certo e o sistema procura as conversas dele, ou siga sem
+ele; antes de seguir, a tela mostra o que fica de fora. A resposta ao titular só diz que uma conversa foi apagada depois de conferir que ela
+saiu da caixa de entrada, do histórico e da memória da Sofia. Ela também diz quantas ficaram guardadas, quantos telefones ficaram sem procurar
+e por quê, se o cadastro não tinha telefone ou e-mail e se a memória da Sofia estava desligada. Arquivo usado também em outra conversa continua nela.
+
+### Processo em andamento com o cliente
+
+A conversa e os documentos podem ser prova (LGPD art. 16, I, e art. 7º, VI), e depois de apagados não voltam. Por isso, registre o
+processo na aba Privacidade da ficha da pessoa: na Justiça, administrativo, fiscalização, parcelamento de impostos ou outro. Quem pode:
+quem aprova pedidos de privacidade.
+
+Enquanto houver processo aberto da pessoa, ou de uma nota, título, contrato ou venda dela, o apagamento espera. O sistema confere no
+começo e de novo antes de cada etapa sem volta. O pedido aparece como **Aguardando**, com o motivo, e a tela traz a resposta pronta para o
+titular: parte dos dados fica guardada por exigência legal. Quem só acompanha os pedidos vê que está aguardando, sem dizer por qual processo.
+
+A espera também vale para o que se apaga no dia a dia: o "esquecer" da Sofia (inclusive a tentativa seguinte de um que ficou pela metade),
+excluir uma conversa ou tirar mensagem dela, excluir arquivo de conversa, anexo de título e foto de ordem de serviço. O que nasceu de uma
+conversa e está na memória da Sofia segue a pessoa da conversa; sem achar de quem é, qualquer processo aberto da empresa o segura.
+
+O processo guarda os telefones que a pessoa tinha ao ser registrado e os que ela vier a ter até ele acabar. Corrigir o telefone do
+cadastro continua livre, e as conversas do número antigo continuam guardadas. Encerrado o processo ou anonimizada a pessoa, esses
+telefones são apagados. Se o telefone mudou antes do registro, informe o número antigo ao registrar o processo.
+
+A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato, quem o tem
+guardado num processo e quem tem o e-mail informado nela. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
+essa conversa entra na lista do que falta decidir: dá para manter, e apagar só depois de encerrado o processo.
+
+Telefone que não dá para ler não guarda conversa nenhuma. A aba Privacidade avisa qual é: corrija na ficha, com DDD ou, se for de outro país, com + e o código do país.
+
+Também esperam: trocar ou tirar o número, o cliente ou o cadastro ligado a uma conversa; trocar o cliente de uma ordem de serviço; e
+excluir documento da empresa. O documento não diz de quem é, então qualquer processo aberto na empresa o segura.
+
+Que existe processo só aparece na trilha para o dono e para quem trata os pedidos de privacidade.
+
+O apagamento continua sozinho quando o processo é encerrado. Quem administra pode decidir seguir antes, escrevendo o motivo; a decisão
+vale só para os processos mostrados na tela, e a trilha cita cada um. Se a lista mudou enquanto a pessoa decidia, nada é apagado e a tela
+mostra a nova. O que já tinha sido apagado antes do registro não volta.
+
+Processo que não foi registrado não segura nada: registre assim que souber dele.
+
+### Se algo falhar no meio
+
+O apagamento anda por etapas. Primeiro o banco: cadastro, mensagens e fila, tudo de uma vez. Depois a memória da Sofia e cada
+arquivo. O que já foi apagado não volta e não se repete.
+
+Se a memória ou um arquivo não confirmar, o pedido fica **Incompleto**, à vista em Privacidade > Pedidos de titulares e na ficha da
+pessoa. O sistema tenta de novo sozinho: em 5 minutos, depois em 10, 20, até de 6 em 6 horas, e conclui o pedido quando terminar. A
+tela também tem "Tentar agora". Enquanto estiver incompleto, ninguém conclui o pedido à mão, e o prazo de 15 dias continua contando.
+
+Se a memória já estiver desligada no servidor quando o pedido é feito, ele conclui, e a resposta diz que ela não foi conferida. Se for
+desligada depois, com o apagamento em andamento, o pedido continua Incompleto e tenta de novo até ela voltar.
+
+## Cópias de segurança
+
+O que foi excluído continua nas cópias antigas até elas vencerem. Não se apaga um registro de dentro de uma cópia. Ao
+restaurar uma cópia, as exclusões e anonimizações feitas depois dela precisam ser refeitas antes de liberar o acesso.
+O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias). O valor 0 desliga a limpeza automática: defina
+o prazo antes de usar em produção.
+
+## A confirmar
+
+1. Os prazos da primeira tabela e o destino da nota fiscal depois do prazo (contador).
+2. Prazo para apagar de vez as conversas e os artigos excluídos do banco. Proposta: 90 dias.
+3. Prazo das cópias de segurança. Proposta: 7 diárias, 8 semanais e 12 mensais.
+4. Prazo de inatividade para anonimizar cadastro sem nenhum vínculo.
+5. Se o processo segura todos os dados da pessoa ou só os ligados a ele, e por quanto tempo depois de encerrado (advogado e contador).
+   Hoje segura todos, e solta no encerramento.
+6. Prazo para apagar o código dos avisos do provedor. Proposta: 180 dias, o mesmo do aviso de cobrança.

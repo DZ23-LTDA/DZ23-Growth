@@ -4,6 +4,7 @@ import {
   handleCreateBillingPortal,
   handleCreateCheckoutSession,
   handleCreatePublicCheckoutSession,
+  handleRequestTrialVerification,
   handleListBillingPlans,
   handleReactivateSubscription,
   handleReconcileBillingPayment,
@@ -44,6 +45,11 @@ export async function registerPublicBillingRoutes(
     '/api/billing/checkout/public-session',
     { config: rateLimitConfig(config) },
     async (request) => handleCreatePublicCheckoutSession(request, app),
+  );
+  app.post(
+    '/api/billing/checkout/trial-verification',
+    { config: rateLimitConfig(config) },
+    async (request) => handleRequestTrialVerification(request, app),
   );
   app.post(
     '/api/billing/portal/session',

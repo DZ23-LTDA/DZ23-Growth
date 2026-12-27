@@ -239,6 +239,8 @@ describe('F5-H2: permissões do PDV (ADR-0008 §2.2) e recortes por perfil', () 
     // Cancelar venda e estornar pendência offline = pos.delete.
     ['POST /api/pos/v2/sales/:id/cancel', ['pos.delete']], ['GET /api/pos/v2/sales/:id/cancel-preview', ['pos.delete']],
     ['POST /api/pos/v2/offline-sales/:id/reverse', ['pos.delete']], ['POST /api/pos/sales/:id/cancel', ['pos.delete']],
+    // Aprovar ou contestar a venda offline abaixo do limite de desconto = sales.approve (SEG-13).
+    ['POST /api/pos/v2/offline-sales/:id/approve', ['sales.approve']], ['POST /api/pos/v2/offline-sales/:id/contest', ['sales.approve']],
     // Reabrir, forçar fechamento, aceitar divergência, configurar terminal (e ligar o offline nele), desativar aparelho = pos.approve.
     ['POST /api/pos/v2/shifts/:id/reopen', ['pos.approve']], ['POST /api/pos/v2/shifts/:id/force-close', ['pos.approve']],
     ['POST /api/pos/v2/shifts/:id/accept-divergence', ['pos.approve']], ['POST /api/pos/v2/terminals', ['pos.approve']],

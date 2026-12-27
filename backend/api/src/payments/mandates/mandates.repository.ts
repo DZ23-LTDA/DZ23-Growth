@@ -90,6 +90,7 @@ export interface MandateInstallment {
   amountCents: number;
   paidCents: number;
   status: InstallmentStatus;
+  createdAt?: string;
 }
 
 export interface NewPixMandateNotice {
@@ -325,7 +326,7 @@ export class DrizzlePixMandatesRepository implements PixMandatesRepository<Datab
   async contractInstallments(tx: DatabaseTransaction, scope: FinanceScope, contractId: string, from: string, to: string): Promise<MandateInstallment[]> {
     // Parcelas do contrato: título de origem venda/contrato cuja venda (origin_ref) é do contrato.
     const rows = (await tx.execute(sql`
-      SELECT i.id, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents, i.paid_cents::text AS paid_cents, i.status
+      SELECT i.id, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents, i.paid_cents::text AS paid_cents, i.status, i.created_at
         FROM public.fin_installments AS i
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
         JOIN public.sales_documents AS s ON s.tenant_id = d.tenant_id AND s.company_id = d.company_id AND s.id::text = d.origin_ref
@@ -336,8 +337,9 @@ export class DrizzlePixMandatesRepository implements PixMandatesRepository<Datab
          AND i.due_date BETWEEN ${from}::date AND ${to}::date
        ORDER BY i.due_date, i.id
        LIMIT 500
-    `)).rows as Array<{ id: string; due_date: string; amount_cents: string; paid_cents: string; status: InstallmentStatus }>;
-    return rows.map((row) => ({ installmentId: row.id, dueDate: row.due_date, amountCents: Number(row.amount_cents), paidCents: Number(row.paid_cents), status: row.status }));
+    `)).rows as Array<{ id: string; due_date: string; amount_cents: string; paid_cents: string; status: InstallmentStatus; created_at: Date | string }>;
+    return rows.map((row) => ({ installmentId: row.id, dueDate: row.due_date, amountCents: Number(row.amount_cents), paidCents: Number(row.paid_cents), status: row.status,
+      createdAt: new Date(row.created_at).toISOString() }));
   }
 
   async insertNotice(tx: DatabaseTransaction, scope: FinanceScope, notice: NewPixMandateNotice): Promise<boolean> {

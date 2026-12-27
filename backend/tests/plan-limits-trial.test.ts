@@ -106,7 +106,7 @@ describe('teste grátis de 14 dias sem cartão (D19)', () => {
     const { StripeNodeBillingGateway } = await import('../api/src/billing/stripe-node.gateway.js');
     await new StripeNodeBillingGateway({ secretKey: 'sk_test_redacted', repository: repository(code) }).createPublicCheckoutSession({
       ownerEmail: 'dona@example.com', ownerName: 'Dona', companyName: 'Empresa', tenantSlug: 't', companySlug: 'c',
-      planCode: code, interval: 'yearly',
+      planCode: code, interval: 'yearly', trialClaimId: 'reserva-1',
       successUrl: 'https://app.dz23.com.br/checkout/success', cancelUrl: 'https://app.dz23.com.br/checkout/cancel',
       termsAcceptedAt: '2026-11-28T10:00:00.000Z', termsVersion: '2026-07-28',
       privacyAcceptedAt: '2026-11-28T10:00:00.000Z', privacyVersion: '2026-07-28',

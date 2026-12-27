@@ -23,6 +23,7 @@ export {
   handlePlatformWebhooks,
 } from './platform.handlers.js';
 
+export { handlePlatformSecondFactorRequests, handlePlatformSecondFactorResolve } from './second-factor-requests.handlers.js';
 export { handlePlatformAggregate } from './platform-aggregate.handlers.js';
 export type {
   PlatformAggregateEntry,

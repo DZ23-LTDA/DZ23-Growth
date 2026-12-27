@@ -44,6 +44,7 @@ export type BillingEventType =
   | 'webhook_out_of_order_ignored'
   | 'checkout_stripe_id_conflict'
   | 'plan_limit_reached'
+  | 'payment_movement_recorded'
   | 'storage_quota_reconcile_needed';
 
 export type BillingAuditContext = {
@@ -127,6 +128,11 @@ export type BillingSubscription = {
    * aplicado. Evento mais antigo que este não muda mais a assinatura.
    */
   lastStripeEventAt?: string;
+  /**
+   * Calculado na leitura da licença (payment-movements.ts), nunca gravado na assinatura: estorno total ou
+   * contestação em aberto. Presente = sem acesso, qualquer que seja o status.
+   */
+  paymentReversedAt?: string;
   createdAt: string;
   updatedAt: string;
   deletedAt?: string;
@@ -208,6 +214,8 @@ export type PublicCheckoutSessionInput = {
   successUrl: string;
   cancelUrl: string;
   phone?: string | undefined;
+  /** Reserva do teste grátis desta pessoa e empresa. Sem ela, a contratação é SEM teste. */
+  trialClaimId?: string | undefined;
 };
 
 export type PublicCheckoutSessionResult = CheckoutSessionResult;

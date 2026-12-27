@@ -1,5 +1,5 @@
 import { AlertTriangle, FilePlus2 } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { useCompanyZone } from "@/contexts/company-zone";
 import type { InstantZone } from "@/lib/instante";
@@ -14,19 +14,24 @@ import { NativeSelect } from "@/features/catalog/fields";
 import { formatDateBR } from "@/features/parties/format";
 import {
   CHANNEL_LABELS,
+  ERASE_PENDING_TEXT,
   STATUS_LABELS,
   SUBJECT_REQUEST_STATUSES,
   SUBJECT_REQUEST_TYPES,
   TYPE_LABELS,
   isAnonymizingRequest,
+  isEraseRunning,
   isOpenRequest,
+  statusLabel,
   type SubjectRequest,
   type SubjectRequestStatus,
   type SubjectRequestType,
 } from "@/features/privacy/api";
 import { CloseRequestDialog, type CloseOutcome } from "@/features/privacy/CloseRequestDialog";
 import { DueStatus } from "@/features/privacy/DueStatus";
+import { EraseDoubts } from "@/features/privacy/EraseDoubts";
 import { useSubjectRequests } from "@/features/privacy/hooks";
+import { LegalHoldNotice } from "@/features/privacy/LegalHoldNotice";
 import { SubjectRequestForm } from "@/features/privacy/SubjectRequestForm";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
@@ -40,10 +45,10 @@ const columnsFor = (zone: InstantZone): DataTableColumn<SubjectRequest>[] => [
   { id: "tipo", header: "Tipo", cell: (row) => TYPE_LABELS[row.type] },
   { id: "aberto", header: "Aberto em", cell: (row) => formatDateBR(row.openedAt, zone) },
   { id: "prazo", header: "Prazo", cell: (row) => <DueStatus request={row} /> },
-  { id: "situacao", header: "Situação", cell: (row) => STATUS_LABELS[row.status] },
+  { id: "situacao", header: "Situação", cell: (row) => statusLabel(row) },
 ];
 
-function Detail({ request, canApprove, onClose }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void }) {
+function Detail({ request, canApprove, onClose, onResumed, onChanged }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void; onResumed: () => void; onChanged: (request: SubjectRequest) => void }) {
   const companyZone = useCompanyZone();
   return (
     <div className="space-y-4 text-sm">
@@ -51,7 +56,7 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
         <div><dt className="text-muted-foreground">Quem pediu</dt><dd className="break-words text-foreground">{request.requesterName}</dd></div>
         <div><dt className="text-muted-foreground">Tipo</dt><dd className="text-foreground">{TYPE_LABELS[request.type]}</dd></div>
         <div><dt className="text-muted-foreground">Canal</dt><dd className="text-foreground">{CHANNEL_LABELS[request.channel]}</dd></div>
-        <div><dt className="text-muted-foreground">Situação</dt><dd className="text-foreground">{STATUS_LABELS[request.status]}</dd></div>
+        <div><dt className="text-muted-foreground">Situação</dt><dd className="text-foreground">{statusLabel(request)}</dd></div>
         <div><dt className="text-muted-foreground">Aberto em</dt><dd className="text-foreground">{formatDateBR(request.openedAt, companyZone)}</dd></div>
         <div><dt className="text-muted-foreground">Prazo</dt><dd className="text-foreground">{formatDateBR(request.dueAt, companyZone)} · <DueStatus request={request} /></dd></div>
         <div className="sm:col-span-2"><dt className="text-muted-foreground">Cadastro</dt><dd className="text-foreground">{request.partyId ? "Ligado a um cadastro de cliente ou fornecedor" : "Sem cadastro ligado"}</dd></div>
@@ -59,14 +64,19 @@ function Detail({ request, canApprove, onClose }: { request: SubjectRequest; can
         {request.response ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Resposta</dt><dd className="whitespace-pre-wrap break-words text-foreground">{request.response}</dd></div> : null}
         {request.legalBasis ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Base legal</dt><dd className="break-words text-foreground">{request.legalBasis}</dd></div> : null}
       </dl>
-      {isAnonymizingRequest(request) ? (
+      {request.legalHold ? <LegalHoldNotice request={request} canApprove={canApprove} onResumed={onResumed} /> : request.erasePending ? (
+        <p className="rounded-md border border-warning/50 bg-warning/10 p-3 text-foreground">
+          {ERASE_PENDING_TEXT} Para tentar agora, abra o cadastro da pessoa e use a aba Privacidade.
+        </p>
+      ) : isAnonymizingRequest(request) && !request.pendingDoubts ? (
         <p className="rounded-md border border-border bg-muted p-3 text-foreground">
           Para anonimizar, abra o cadastro da pessoa (Clientes ou Fornecedores) e use a aba Privacidade: lá aparece o que será apagado e o que a lei manda guardar.
         </p>
       ) : null}
-      {canApprove && isOpenRequest(request) ? (
+      {request.legalHold ? null : <EraseDoubts request={request} canApprove={canApprove} onChanged={onChanged} />}
+      {canApprove && isOpenRequest(request) && !isEraseRunning(request) ? (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" aria-label={`Concluir ${request.protocol}`} onClick={() => onClose("complete")}>Concluir</Button>
+          {request.legalHold ? null : <Button type="button" size="sm" aria-label={`Concluir ${request.protocol}`} onClick={() => onClose("complete")}>Concluir</Button>}
           <Button type="button" size="sm" variant="outline" aria-label={`Recusar ${request.protocol}`} onClick={() => onClose("refuse")}>Recusar</Button>
         </div>
       ) : null}
@@ -93,18 +103,29 @@ export function PrivacyRequestsPage() {
   const [status, setStatus] = useState<StatusFilter>("aberto");
   const [type, setType] = useState<TypeFilter>("todos");
   const [dueSoonOnly, setDueSoonOnly] = useState(false);
+  const [incompleteOnly, setIncompleteOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<SubjectRequest | null>(null);
   const [closing, setClosing] = useState<{ request: SubjectRequest; outcome: CloseOutcome } | null>(null);
   const [registering, setRegistering] = useState(false);
 
+  // SEG-13: a contagem dos apagamentos que não terminaram (falha ou item em dúvida) é a do servidor, não a da página; o aviso aparece em qualquer filtro.
+  const running = useSubjectRequests({ erasePending: true, page: 1, pageSize: 1 }, canView);
+  const incomplete = running.data?.total ?? 0;
   const query = useSubjectRequests({
     ...(status !== "todos" ? { status } : {}),
     ...(type !== "todos" ? { type } : {}),
     ...(dueSoonOnly ? { dueWithinDays: 3 } : {}),
+    ...(incompleteOnly ? { erasePending: true } : {}),
     page,
     pageSize: PAGE_SIZE,
   }, canView);
+
+  // O detalhe aberto relê o próprio pedido, não a lista: com um item em dúvida ele passa a "Em andamento" e sai do filtro da página.
+  const fresh = useSubjectRequests({ id: selected?.id ?? "", page: 1, pageSize: 1 }, canView && selected !== null).data?.items;
+  useEffect(() => {
+    setSelected((current) => (current ? fresh?.find((item) => item.id === current.id) ?? current : current));
+  }, [fresh]);
 
   if (!canView) {
     return (
@@ -122,7 +143,8 @@ export function PrivacyRequestsPage() {
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const dueSoonCount = items.filter((item) => item.dueSoon).length;
-  const changeFilter = (apply: () => void) => { apply(); setPage(1); };
+  const changeFilter = (apply: () => void) => { setIncompleteOnly(false); apply(); setPage(1); };
+  const showIncomplete = () => changeFilter(() => { setStatus("em_andamento"); setType("todos"); setDueSoonOnly(false); setIncompleteOnly(true); });
 
   let content;
   if (query.isError && !data) {
@@ -133,6 +155,25 @@ export function PrivacyRequestsPage() {
   } else {
     content = (
       <div className="space-y-3">
+        {running.isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
+            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>Não deu para conferir se há apagamentos incompletos.</span>
+            <Button type="button" size="sm" variant="outline" disabled={running.isFetching} onClick={() => void running.refetch()}>Conferir de novo</Button>
+          </div>
+        ) : incomplete > 0 ? (
+          <div role="note" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
+            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>{incomplete === 1 ? "1 apagamento está incompleto" : `${incomplete} apagamentos estão incompletos`}. O que falhou o sistema tenta de novo sozinho; o que está em dúvida espera a sua decisão.</span>
+            {incompleteOnly ? null : <Button type="button" size="sm" variant="outline" onClick={showIncomplete}>Ver os incompletos</Button>}
+          </div>
+        ) : null}
+        {incompleteOnly ? (
+          <p className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+            Mostrando só os pedidos com apagamento incompleto.
+            <Button type="button" size="sm" variant="outline" onClick={() => changeFilter(() => undefined)}>Mostrar todos em andamento</Button>
+          </p>
+        ) : null}
         {dueSoonCount > 0 ? (
           <p role="note" className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
@@ -216,7 +257,7 @@ export function PrivacyRequestsPage() {
 
       <SidePanel open={selected !== null} onOpenChange={(next) => { if (!next) setSelected(null); }} title={selected ? `Pedido ${selected.protocol}` : "Pedido"}>
         {selected ? (
-          <Detail request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} />
+          <Detail request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} onResumed={() => setSelected(null)} onChanged={setSelected} />
         ) : null}
       </SidePanel>
 

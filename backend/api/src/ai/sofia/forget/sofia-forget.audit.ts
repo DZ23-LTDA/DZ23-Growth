@@ -158,7 +158,7 @@ export function sanitizeSofiaForgetAuditPayload(payload: SofiaForgetAuditPayload
     tenantId: payload.tenantId,
     scope: payload.scope,
     retentionDays: payload.retentionDays,
-    physicalDeleteExecuted: false,
+    physicalDeleteExecuted: payload.physicalDeleteExecuted,
     metadataKeys: [...new Set(payload.metadataKeys.map(redactMetadataKey))].sort(),
     ...(payload.documentId ? { documentId: payload.documentId } : {}),
     ...(payload.companyId ? { companyId: payload.companyId } : {}),

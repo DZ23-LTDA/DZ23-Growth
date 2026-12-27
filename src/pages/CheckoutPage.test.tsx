@@ -3,12 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { preencher } from "@/test/preencher";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/http/ApiError";
 import { CheckoutPage } from "./CheckoutPage";
 import type { CheckoutRepository } from "@/services/billing/CheckoutRepository";
 
 const repoMock: CheckoutRepository = {
   createSession: vi.fn(),
   createPublicSession: vi.fn(),
+  requestTrialCode: vi.fn(),
 };
 
 const listPlansMock = vi.fn();
@@ -57,9 +59,17 @@ async function fillPublicCheckoutForm() {
   await preencher(user, await screen.findByLabelText("Seu nome"), "Leandro Prado");
   await preencher(user, screen.getByLabelText("E-mail de acesso"), "cliente@example.com");
   await preencher(user, screen.getByLabelText("Nome da empresa"), "DZ23 Teste");
+  await preencher(user, screen.getByLabelText("CNPJ da empresa ou seu CPF"), "11.222.333/0001-81");
   await user.click(screen.getByLabelText(/Li e aceito os Termos de Uso/));
   await user.click(screen.getByLabelText(/Li e aceito a Política de Privacidade/));
   return user;
+}
+
+async function comecarTeste(user: ReturnType<typeof userEvent.setup>) {
+  vi.mocked(repoMock.requestTrialCode).mockResolvedValue({ verificationId: "3f0e7c52-6f0b-4d0e-9a51-0c8a6b1f2d10", expiresAt: "2026-12-25T12:15:00.000Z" });
+  await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+  await preencher(user, await screen.findByLabelText("Código de 6 números"), "123456");
+  await user.click(screen.getByRole("button", { name: "Confirmar código e começar" }));
 }
 
 describe("CheckoutPage public checkout", () => {
@@ -106,14 +116,16 @@ describe("CheckoutPage public checkout", () => {
     expect(screen.queryByText(/vendas|vendedor|contato comercial|falar com/i)).not.toBeInTheDocument();
 
     const user = await fillPublicCheckoutForm();
-    await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+    await comecarTeste(user);
 
     await waitFor(() => {
       expect(repoMock.createPublicSession).toHaveBeenCalledWith(expect.objectContaining({
         ownerName: "Leandro Prado", ownerEmail: "cliente@example.com", companyName: "DZ23 Teste",
         planCode: "starter", interval: "monthly", provider: "stripe",
+        document: "11.222.333/0001-81", trialVerification: { id: "3f0e7c52-6f0b-4d0e-9a51-0c8a6b1f2d10", code: "123456" },
       }));
     });
+    expect(repoMock.requestTrialCode).toHaveBeenCalledWith({ ownerEmail: "cliente@example.com", document: "11.222.333/0001-81" });
     expect(assignMock).toHaveBeenCalledWith("https://checkout.stripe.example/starter-trial");
   });
 
@@ -148,7 +160,7 @@ describe("CheckoutPage public checkout", () => {
     renderCheckout("/checkout?plan=professional&cycle=monthly");
 
     const user = await fillPublicCheckoutForm();
-    await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+    await comecarTeste(user);
 
     await waitFor(() => {
       expect(repoMock.createPublicSession).toHaveBeenCalledWith(
@@ -163,6 +175,49 @@ describe("CheckoutPage public checkout", () => {
       );
     });
     expect(assignMock).toHaveBeenCalledWith("https://checkout.stripe.example/session");
+  });
+
+  describe("teste grátis indisponível", () => {
+    const planos = [{
+      id: "plan_starter", code: "starter", name: "Starter", status: "active",
+      checkout: { provider: "stripe", monthly: true, yearly: true, providers: [{ provider: "stripe", monthly: true, yearly: true }] },
+      prices: { monthly: 14990, sixMonth: 76740, yearly: 125880 },
+      limits: {}, permissions: [], createdAt: "2026-08-14T00:00:00.000Z", updatedAt: "2026-08-14T00:00:00.000Z",
+    }];
+
+    it("o aviso é neutro e a pessoa segue contratando sem teste", async () => {
+      listPlansMock.mockResolvedValue(planos);
+      vi.mocked(repoMock.createPublicSession)
+        .mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message: "x", details: { serverCode: "BILLING_TRIAL_NOT_AVAILABLE" } }))
+        .mockResolvedValueOnce({ checkoutUrl: "https://checkout.stripe.example/pago", provider: "stripe", sessionId: "s" });
+      renderCheckout("/checkout?plan=starter&cycle=monthly");
+      const user = await fillPublicCheckoutForm();
+      await comecarTeste(user);
+
+      const aviso = await screen.findByRole("alert");
+      expect(aviso).toHaveTextContent(/não está disponível para estes dados.*contratar agora, sem teste/u);
+      expect(aviso).not.toHaveTextContent(/já (existe|possui|usou|foi)|cadastrad/iu);
+      await user.click(screen.getByRole("button", { name: "Contratar agora, sem teste" }));
+      await waitFor(() => expect(assignMock).toHaveBeenCalledWith("https://checkout.stripe.example/pago"));
+      const pedido = vi.mocked(repoMock.createPublicSession).mock.calls[1]![0];
+      expect(pedido).toMatchObject({ trial: false });
+      expect(pedido).not.toHaveProperty("document");
+      expect(pedido).not.toHaveProperty("trialVerification");
+    });
+
+    it("sem documento não pede código; contratar sem teste não exige documento", async () => {
+      listPlansMock.mockResolvedValue(planos);
+      vi.mocked(repoMock.requestTrialCode).mockClear();
+      vi.mocked(repoMock.createPublicSession).mockResolvedValue({ checkoutUrl: "https://checkout.stripe.example/pago", provider: "stripe", sessionId: "s" });
+      renderCheckout("/checkout?plan=starter&cycle=monthly");
+      const user = await fillPublicCheckoutForm();
+      await user.clear(screen.getByLabelText("CNPJ da empresa ou seu CPF"));
+      await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Informe o CNPJ da empresa ou o seu CPF para o teste grátis.");
+      expect(repoMock.requestTrialCode).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Contratar agora, sem teste" }));
+      await waitFor(() => expect(repoMock.createPublicSession).toHaveBeenCalledOnce());
+    });
   });
 
   it("requires explicit confirmation before creating an authenticated paid charge", async () => {
@@ -253,10 +308,10 @@ describe("CheckoutPage public checkout", () => {
     renderCheckout("/checkout?plan=professional&cycle=monthly");
 
     const user = await fillPublicCheckoutForm();
-    await user.click(screen.getByRole("button", { name: "Começar teste grátis" }));
+    await comecarTeste(user);
 
     expect(await screen.findByText("Checkout temporariamente indisponível para este plano. Tente novamente em instantes ou escolha outro ciclo.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Começar teste grátis" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirmar código e começar" })).toBeInTheDocument();
     expect(screen.queryByText(/vendas|vendedor|contato comercial|pedir suporte|enviar e-mail/i)).not.toBeInTheDocument();
     expect(assignMock).not.toHaveBeenCalled();
   });

@@ -50,17 +50,18 @@ export class DeveloperApiKeyService {
     return (await this.repo()).update({ scope: input, id: input.id, patch, audit: auditFor(current, input.requestId, 'key.updated', 'success', input.actorId) });
   }
 
-  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string }): Promise<DeveloperApiKeyRecord | undefined> {
+  /** `active` = o estado pedido; sem ele, inverte (clientes antigos). */
+  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; active?: boolean | undefined }): Promise<DeveloperApiKeyRecord | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
-    return (await this.repo()).update({ scope: input, id: input.id, patch: { active: !current.active, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
+    return (await this.repo()).update({ scope: input, id: input.id, patch: { active: input.active ?? !current.active, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
   }
 
   async rotate(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string }): Promise<{ record: DeveloperApiKeyRecord; oneTimeToken: string } | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
     const token = makeToken(current.environment);
-    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
+    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, createdBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
     return record ? { record, oneTimeToken: token.full } : undefined;
   }
 
@@ -69,6 +70,28 @@ export class DeveloperApiKeyService {
     if (!current) return false;
     const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { active: false, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.revoked', 'success', input.actorId) });
     return Boolean(record);
+  }
+
+  /** Desliga as chaves ativas da empresa cujo segredo essa pessoa conhece (criou, ou renovou por último). */
+  async revokeCreatedBy(input: DeveloperApiKeyScope & { userId: string; actorId: string; requestId: string }): Promise<number> {
+    const keys = (await this.list(input)).filter((key) => key.active && key.createdBy === input.userId);
+    for (const key of keys) await this.revoke({ tenantId: input.tenantId, companyId: input.companyId, id: key.id, actorId: input.actorId, requestId: input.requestId });
+    return keys.length;
+  }
+
+  /** Recuperação da conta: suspende as chaves ativas da pessoa em todas as empresas; ela religa pelo painel. */
+  async suspendAllCreatedBy(input: { userId: string; requestId: string }): Promise<Array<{ name: string; maskedToken: string }>> {
+    const repository = await this.repo();
+    const keys = await repository.listActiveCreatedBy(input.userId);
+    for (const key of keys) {
+      await repository.update({
+        scope: { tenantId: key.tenantId, companyId: key.companyId },
+        id: key.id,
+        patch: { active: false, updatedBy: input.userId, updatedAt: new Date() },
+        audit: { ...auditFor(key, input.requestId, 'key.revoked', 'success', input.userId), reasonCode: 'ACCOUNT_RECOVERY' },
+      });
+    }
+    return keys.map(({ name, maskedToken }) => ({ name, maskedToken }));
   }
 
   async authenticate(input: { token?: string; sourceIp: string; permission: DeveloperApiKeyPermission; requestId: string }): Promise<DeveloperApiKeyPrincipal> {

@@ -33,6 +33,15 @@ export const createPublicCheckoutSessionSchema = z.object({
     acceptedAt: z.string().datetime(),
   }).strict(),
   provider: checkoutProviderSchema.optional(),
+  // Teste grátis só com CNPJ ou CPF e o código recebido no e-mail; `trial: false` = contratar já, sem teste.
+  trial: z.boolean().optional(),
+  document: z.string().trim().min(11).max(20).optional(),
+  trialVerification: z.object({ id: z.string().uuid(), code: z.string().regex(/^\d{6}$/u) }).strict().optional(),
+}).strict();
+
+export const trialVerificationSchema = z.object({
+  ownerEmail: z.string().trim().email().max(254),
+  document: z.string().trim().min(11).max(20),
 }).strict();
 
 export const createPortalSessionSchema = z.object({

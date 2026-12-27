@@ -15,8 +15,8 @@ type MonthlyLimits = Pick<BillingService['limits'], 'assertMonthlyAvailable' | '
 /** A porta da cota sobre os limites do plano (chave `fiscalDocumentsPerMonth`). */
 export function billingFiscalQuota(limits: MonthlyLimits): FiscalIssueQuotaPort {
   return {
-    assertAvailable: (scope) => limits.assertMonthlyAvailable({ ...scope, key: 'fiscalDocumentsPerMonth' }),
-    consume: async (scope) => { await limits.consume({ ...scope, key: 'fiscalDocumentsPerMonth' }); },
+    assertAvailable: (scope, options) => limits.assertMonthlyAvailable({ ...scope, ...options, key: 'fiscalDocumentsPerMonth' }),
+    consume: async (scope, options) => { await limits.consume({ ...scope, ...options, key: 'fiscalDocumentsPerMonth' }); },
     refund: (scope) => limits.refund({ ...scope, key: 'fiscalDocumentsPerMonth' }),
   };
 }

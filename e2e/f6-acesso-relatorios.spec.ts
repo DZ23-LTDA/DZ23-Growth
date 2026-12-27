@@ -57,6 +57,8 @@ async function walkEverything(person: Person): Promise<string[]> {
 }
 
 test("ponto 5: cada perfil só vê relatório e botão que o servidor aceita", async ({ browser, page: probe }, info) => {
+  // 15 min: este percorre todo relatório e CSV de cinco pessoas (perto de 3000 pedidos). Sozinho leva de 4 a 7 min; com outras baterias na mesma máquina passou de 10, sem pedido nem consulta a mais.
+  test.setTimeout(900_000);
   // Cada pessoa é fechada (e conferida) assim que termina: navegador parado continua gravando vídeo, e fechar os sete no fim passava de 10 minutos.
   const keys: F6UserKey[] = ["dono", "financeiro", "leitor", "parcial", "ana"];
   const company = await newCompany(probe, "f6-perfis", info, ["financeiro", "leitor", "parcial", "ana", "vendedor", "operador"]);
