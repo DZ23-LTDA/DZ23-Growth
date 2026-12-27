@@ -97,6 +97,18 @@ describe("IcmsBaseSection — escolha por estado (PEND-257)", () => {
     expect(within(area).queryByRole("button", { name: /Salvar escolha/u })).not.toBeInTheDocument();
   });
 
+  it("orientação da Receita do estado: mostra que não é ato oficial, que a nota sai com aviso, e não oferece escolha", async () => {
+    const user = userEvent.setup();
+    const act = "Orientação oficial da Receita do PR: Boletim SINTETICO";
+    const { area } = await open({ companyStates: ["PR"], acts: [{ uf: "PR", answer: "dentro", act, guidance: true, validFrom: "2027-01-01", validTo: null }] });
+    const [item] = within(within(area).getByRole("list", { name: "Estados da sua empresa" })).getAllByRole("listitem");
+    expect(item).toHaveTextContent(/Orientação oficial da Receita do PR.*não cita lei nem decreto.*confirme com o contador.*a nota sai, com um aviso/u);
+    await user.selectOptions(within(area).getByLabelText("Estado"), "PR");
+    expect(area).toHaveTextContent(/PR já respondeu: dentro da base.*Orientação oficial da Receita do PR/u);
+    expect(area).not.toHaveTextContent(/ato oficial/u);
+    expect(within(area).queryByRole("button", { name: /Salvar escolha/u })).not.toBeInTheDocument();
+  });
+
   it("recusa do servidor aparece com o que fazer; escolha que mudou recarrega a lista", async () => {
     const user = userEvent.setup();
     const { area } = await open();

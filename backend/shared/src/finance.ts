@@ -108,21 +108,21 @@ const MAX_BP = 10_000;
 const DAY_MS = 86_400_000;
 
 /**
- * Vencimento em dia sem expediente bancário: desde quando a régua, a inadimplência dos indicadores e os DIAS de atraso esperam o próximo
- * dia útil. Fonte: Código Civil, art. 132, § 1º (o prazo que vence em feriado vai até o dia útil seguinte) e Lei 7.089/1983, art. 1º (nos bancos, sem
- * juros de mora do título vencido em sábado, domingo ou feriado e pago no primeiro dia depois). É também o vencimento que já vai no boleto
- * e no Pix. Parcela com vencimento de antes desta data segue contando os dias do vencimento escrito nela.
+ * Dia em que o atraso começa a contar: o vencimento ou, se ele cai em dia sem expediente bancário, o próximo dia útil. É também o vencimento que
+ * vai no boleto e no Pix: tela, baixa e boleto cobram sempre o mesmo valor (R-R27-REV3-01). Fonte: Código Civil, art. 132, § 1º (o prazo que
+ * vence em feriado vai até o dia útil seguinte) e Lei 7.089/1983, art. 1º (nos bancos, sem juros de mora do título vencido em sábado, domingo
+ * ou feriado e pago no primeiro dia depois).
  */
-export const BANKING_DAY_RULE_SINCE = '2027-01-01';
-
-/** Dia em que o atraso começa a contar: o próximo dia útil, ou (vencimento de antes de `BANKING_DAY_RULE_SINCE`) o próprio vencimento. */
 export function lateCountFrom(dueDate: string): string {
-  return dueDate >= BANKING_DAY_RULE_SINCE ? effectiveDueDate(dueDate) : dueDate;
+  return effectiveDueDate(dueDate);
 }
 
-/** Dias corridos de atraso em `day`; 0 até o próximo dia útil do vencimento. A mesma conta na baixa, na cobrança, na régua e no Início. */
+/**
+ * Dias corridos de atraso em `day`; 0 até o próximo dia útil do vencimento. É a única conta de dias de atraso de parcela do sistema: baixa,
+ * cobrança, régua, atenções e "Quem está atrasado".
+ */
 export function lateDaysOf(dueDate: string, day: string): number {
-  return day > effectiveDueDate(dueDate) ? daysBetween(lateCountFrom(dueDate), day) : 0;
+  return Math.max(0, daysBetween(lateCountFrom(dueDate), day));
 }
 
 /**

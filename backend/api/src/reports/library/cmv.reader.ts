@@ -180,43 +180,37 @@ export const postgresCmvReader: CmvReader = {
   },
 };
 
-/**
- * FIX-REV-A (achado B2): CMV da empresa inteira para a MARGEM, com o custo da venda do caixa no dia gravado NA VENDA — o mesmo dia do
- * faturamento dela (a venda sem internet chega ao estoque dias depois). A volta da mercadoria de uma venda do caixa desfeita vai para o
- * mesmo dia. O que não é do caixa segue pela data do movimento, como no relatório de CMV.
- * F6-H2: a saída do caixa sem venda gravada é uma soma à parte; dentro de um OR, o banco procurava a venda uma vez por saída.
- * FIX-PERF-2: os movimentos do período são lidos uma vez só: ficam os que não são do caixa (a junção não procura venda para eles) e os do
- * caixa sem venda gravada.
- */
-export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate; origins?: readonly CmvOrigin[] }): Promise<number> {
-  const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL`;
-  const pos = textArray(allTypes(['pdv']));
-  const [row] = await rowsOf(tx, sql`
-    SELECT (COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
-                        LEFT JOIN public.pos_sales AS p
-                          ON m.movement_type = ANY(${pos}) AND p.id = m.sale_id AND p.tenant_id = m.tenant_id AND p.company_id = m.company_id
-                       WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end}
-                         AND m.movement_type = ANY(${textArray(allTypes(query.origins ?? CMV_ORIGINS))}) AND p.id IS NULL), 0)
-          + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.pos_sales AS p
-                        JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id
-                       WHERE p.tenant_id = ${query.tenantId} AND p.company_id = ${query.companyId} AND p.business_date BETWEEN ${query.from}::date AND ${query.to}::date
-                         AND ${mine} AND m.movement_type = ANY(${pos})), 0))::text AS cents`);
-  return centsOf(row?.cents ?? '0');
-}
+const UUID_TEXT = sql.raw("'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'");
 
 /**
- * O custo da mercadoria vendida, para a margem da mercadoria: venda e caixa como em `cmvBySaleDay`; a peça da ordem de serviço, no dia da venda
- * dela. Peça de ordem que ainda não virou venda espera a venda. Saída de ordem que não está no cadastro conta no dia em que saiu.
+ * O custo da mercadoria vendida para as duas MARGENS, da empresa inteira, sempre no dia DA VENDA, qualquer que seja o dia em que o estoque saiu
+ * ou voltou (PEND-218; no caixa, FIX-REV-A, achado B2): a venda sem internet, a lançada com data anterior e a que teve a baixa completada depois
+ * levam o custo para o dia do faturamento delas. O relatório de CMV continua pela data do movimento.
+ * - Vendas: a data da venda. Na cancelada, a saída e a volta caem no mesmo dia e se anulam.
+ * - Caixa: o dia gravado na venda.
+ * - Ordem de serviço: o dia da venda dela. Peça de ordem que ainda não virou venda espera a venda.
+ * - Saída que não é de venda, venda do caixa nem ordem registrada: o dia em que saiu.
+ * F6-H2: cada origem é uma soma à parte; dentro de um OR, o banco procurava a venda uma vez por saída. A chave em texto vira uuid antes da
+ * junção (`OFFSET 0`): com RLS, o Postgres não leva função de texto para dentro do índice.
  */
-export async function goodsCostBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
-  const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL AND m.movement_type = ANY(${textArray(allTypes(['ordem_servico']))})`;
+export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
+  const own = (alias: string): SQL => sql`${sql.raw(alias)}.tenant_id = ${query.tenantId} AND ${sql.raw(alias)}.company_id = ${query.companyId}`;
+  const moved = (origins: readonly CmvOrigin[]): SQL => sql`${own('m')} AND m.location_id IS NOT NULL AND m.movement_type = ANY(${textArray(allTypes(origins))})`;
+  const cost = (from: SQL): SQL => sql`COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM ${from}), 0)`;
+  const days = sql`BETWEEN ${query.from}::date AND ${query.to}::date`;
   const [row] = await rowsOf(tx, sql`
-    SELECT (COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.sales_documents AS s
-                        JOIN public.inventory_stock_movements AS m ON m.origin_kind = 'ordem_servico' AND m.origin_id = s.service_order_id::text
-                       WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
-                         AND s.issue_date BETWEEN ${query.from}::date AND ${query.to}::date AND ${mine}), 0)
-          + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
-                        LEFT JOIN public.service_orders AS o ON o.tenant_id = m.tenant_id AND o.company_id = m.company_id AND o.id::text = m.origin_id
-                       WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end} AND o.id IS NULL), 0))::text AS cents`);
-  return assertSafeCents(centsOf(row?.cents ?? '0') + await cmvBySaleDay(tx, { ...query, origins: ['venda', 'pdv'] }));
+    SELECT (${cost(sql`public.sales_documents AS s JOIN public.inventory_stock_movements AS m ON m.origin_kind = 'venda' AND m.origin_id = s.id::text
+                       WHERE ${own('s')} AND s.kind = 'venda' AND s.issue_date ${days} AND ${moved(['venda'])}`)}
+          + ${cost(sql`public.sales_documents AS s JOIN public.inventory_stock_movements AS m ON m.origin_kind = 'ordem_servico' AND m.origin_id = s.service_order_id::text
+                       WHERE ${own('s')} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.issue_date ${days} AND ${moved(['ordem_servico'])}`)}
+          + ${cost(sql`public.pos_sales AS p JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id
+                       WHERE ${own('p')} AND p.business_date ${days} AND ${moved(['pdv'])}`)}
+          + ${cost(sql`(SELECT m.value_cents, m.movement_type = ANY(${textArray(allTypes(['pdv']))}) AS till, m.sale_id, m.movement_type = ANY(${textArray(allTypes(['ordem_servico']))}) AS workshop,
+                               CASE WHEN m.origin_kind IN ('venda', 'ordem_servico') AND m.origin_id ~ ${UUID_TEXT} THEN m.origin_id::uuid END AS origin
+                          FROM public.inventory_stock_movements AS m WHERE ${moved(CMV_ORIGINS)} AND m.created_at >= ${query.start} AND m.created_at < ${query.end} OFFSET 0) AS m
+                       LEFT JOIN public.sales_documents AS s ON NOT m.till AND NOT m.workshop AND s.id = m.origin AND ${own('s')} AND s.kind = 'venda'
+                       LEFT JOIN public.service_orders AS o ON m.workshop AND o.id = m.origin AND ${own('o')}
+                       LEFT JOIN public.pos_sales AS p ON m.till AND p.id = m.sale_id AND ${own('p')}
+                       WHERE s.id IS NULL AND o.id IS NULL AND p.id IS NULL`)})::text AS cents`);
+  return centsOf(row?.cents ?? '0');
 }

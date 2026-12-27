@@ -41,7 +41,7 @@ import type { KpisReader, KpisSettlementsFacts } from './kpis.reader.js';
  * Fonte única (decisão 1): nenhum número de outra área é recalculado aqui. O relatório CHAMA os relatórios da biblioteca que
  * já existem, no MESMO `tx` (uma conexão, um retrato READ ONLY REPEATABLE READ), com o acesso de quem vê:
  *   - ticket médio e faturamento líquido = relatório de vendas por canal (C5, `createSalesReport`, venda do PDV contada uma vez);
- *   - CMV da margem = as saídas do relatório de CMV (C2), com o custo da venda do caixa no dia da venda (`cmvBySaleDay`, FIX-REV-A);
+ *   - CMV das margens = as saídas do razão de estoque, com o custo sempre no dia da venda (`cmvBySaleDay`, PEND-218);
  *   - receita recorrente mensal = relatório de contratos (C3, `createContractsReport`);
  *   - giro e cobertura = indicadores do estoque da F5-B7 (`InventoryAnalyticsService`, adaptador da C5 sobre o `tx`);
  *   - inadimplência, PMR e PMP = leitor novo do financeiro (`kpis.reader.ts`).
@@ -133,7 +133,7 @@ export interface KpiSources {
   isolate?<T>(ctx: ReportRunContext, work: (ctx: ReportRunContext) => Promise<T>): Promise<T>;
   companyUnitIds(ctx: ReportRunContext): Promise<string[]>;
   sales(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
-  /** CMV da margem: o custo da venda do caixa no dia da venda (`cmvBySaleDay`). */
+  /** CMV da margem: o custo sempre no dia da venda (`cmvBySaleDay`). */
   cmv(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
   /** PEND-218: venda e custo só da mercadoria, da empresa inteira. */
   goods(ctx: ReportRunContext, period: Period): Promise<GoodsMarginFacts>;
@@ -147,9 +147,9 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Ticket médio e margem usam o faturamento LÍQUIDO (faturamento − devoluções do período).',
   MARGIN_NOTE,
   GOODS_MARGIN_NOTE,
-  'Margem bruta GERENCIAL (não contábil), composta: faturamento líquido e CMV. O custo da venda do caixa conta no dia da venda; o das outras vendas, no dia em que a mercadoria saiu do estoque. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
+  'Margem bruta GERENCIAL (não contábil), composta: faturamento líquido e CMV. O custo conta sempre no dia da venda, mesmo que a mercadoria tenha saído do estoque em outro dia; peça de ordem de serviço ainda não faturada espera a venda. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
   'A nota de devolução tira o valor do faturamento, mas não devolve a mercadoria ao estoque: o CMV só diminui quando a volta foi registrada no estoque.',
-  'Faturamento e devoluções são conferidos no relatório de vendas por canal, e o CMV, no relatório de CMV; a conferência diária refaz a margem com as vendas, as notas de devolução e os eventos contábeis do estoque.',
+  'Faturamento e devoluções são conferidos no relatório de vendas por canal, e o CMV, no relatório de CMV; a conferência diária refaz a margem venda por venda, com as notas de devolução e o que saiu do estoque em cada venda.',
   'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período, só as com dinheiro de fato (devolução, retenção e outras baixas sem dinheiro ficam fora).',
   `Inadimplência: só as parcelas que vencem dentro do período. ${OVERDUE_NOTE}`,
   PMR_CARD_NOTE,
@@ -373,7 +373,9 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         const cmv = await isolated('cmv', (inner) => sources.cmv(inner, period));
         const goods = await isolated('mercadoria', (inner) => sources.goods(inner, period));
         if (goods && goods.missing.length > 0) limitations.push(MISSING_COSTS(goods.missing));
-        margins(cmv === null ? unavailable() : valued(marginOf(liquidoCents, totalOf(cmv, 'cmvCents'))), goods === null ? unavailable() : valued(marginOf(goods.revenueCents, goods.costCents)));
+        // Nenhum custo no período e venda sem a baixa do estoque: a conta daria 100 %. Fica sem valor, com o aviso acima.
+        const costless = cmv !== null && goods !== null && goods.missing.length > 0 && (totalOf(cmv, 'cmvCents') ?? 0) <= 0;
+        margins(cmv === null ? unavailable() : valued(costless ? null : marginOf(liquidoCents, totalOf(cmv, 'cmvCents'))), goods === null ? unavailable() : valued(marginOf(goods.revenueCents, goods.costCents)));
       }
       // Financeiro: inadimplência e PMR (a receber), PMP (a pagar) — só com a visão da empresa inteira.
       const settlementLine = (direction: 'receber' | 'pagar', facts: KpisSettlementsFacts): void => {

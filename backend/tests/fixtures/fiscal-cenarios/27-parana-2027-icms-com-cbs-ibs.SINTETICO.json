@@ -1,8 +1,8 @@
 {
   "rotulo": "SINTETICO",
   "id": "27",
-  "titulo": "Paraná em 2027: CBS e IBS dentro da base do ICMS, pelo ato do estado",
-  "porque": "O Boletim 028/2026 da Receita Estadual do Paraná diz que CBS e IBS integram a base do ICMS de 2027 a 2032 e manda calcular por dentro. A empresa não precisa de regra própria. O exemplo do boletim, com a CBS de 8,70% dele, está em r27-motor-2027.test.ts.",
+  "titulo": "Paraná em 2027: CBS e IBS dentro da base do ICMS, pela orientação oficial da Receita do PR",
+  "porque": "A orientação oficial da Receita do PR (Boletim 028/2026, informativo) diz que CBS e IBS integram a base do ICMS de 2027 a 2032 e manda calcular por dentro. A empresa não precisa de regra própria. O exemplo do boletim, com a CBS de 8,70% dele, está em r27-motor-2027.test.ts.",
   "fonte": [
     {
       "act": "Resolução do Senado Federal nº 61, de 2026",

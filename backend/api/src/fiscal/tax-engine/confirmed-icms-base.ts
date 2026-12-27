@@ -2,11 +2,12 @@
  * P257 (R-R27-REV2-01): a nota usa a base do ICMS com que a venda foi confirmada. Trocar a escolha vale para as vendas confirmadas depois.
  *
  * A composição da venda guarda o instante da conta e as regras que decidiram; daí sai a base confirmada de cada estado. Só outra coisa
- * responde no lugar dela: o ato do estado que vale na data da nota e manda o contrário (`barredBy`), e nesse caso a nota não sai.
+ * responde no lugar dela: o ato do estado que vale na data da nota e manda o contrário (`barredBy`), e nesse caso a nota não sai. A orientação
+ * da Receita do estado, que não é lei nem decreto, só avisa (`warnedBy`).
  */
 import { confirmedAt } from '../../../../shared/src/price-tax.js';
 import { icmsBaseAnswerOf } from '../tax-rules/icms-base-choice.js';
-import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS } from '../tax-rules/tax-rule.types.js';
+import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, STATE_GUIDANCE_TAG } from '../tax-rules/tax-rule.types.js';
 
 import type { IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
 import type { ConfirmedTaxBase } from '../../../../shared/src/price-tax.js';
@@ -20,17 +21,22 @@ const OTHER: Record<IcmsBaseAnswer, IcmsBaseAnswer> = { dentro: 'fora', fora: 'd
 const isStateAct = (rule: TaxRule): boolean => rule.source.status === 'oficial' && rule.scope.kind === 'uf';
 const answerOf = (outcome: ResolveOutcome): IcmsBaseAnswer | null => (outcome.ok ? icmsBaseAnswerOf(outcome.rule) : null);
 
+type Contrary = { uf: string; act: string; confirmed: IcmsBaseAnswer };
+
 export interface ConfirmedIcmsBase {
   resolve: BoundTaxRuleResolve;
   /** Venda gravada sem a base e sem o instante: tenta a outra resposta, que só vale se der os valores confirmados. */
   tryOther(): void;
   /** O ato que proíbe, na data da nota, a base confirmada. */
-  barredBy(): { uf: string; act: string; confirmed: IcmsBaseAnswer } | null;
+  barredBy(): Contrary | null;
+  /** A orientação do estado que, na data da nota, diz o contrário da base confirmada. */
+  warnedBy(): Contrary | null;
 }
 
 export function confirmedIcmsBase(resolve: BoundTaxRuleResolve, sale: { compositionId: string; companyId: string; confirmed?: ConfirmedTaxBase }): ConfirmedIcmsBase {
   let other = false;
-  let barred: ReturnType<ConfirmedIcmsBase['barredBy']> = null;
+  let barred: Contrary | null = null;
+  let warned: Contrary | null = null;
   const knownAt = sale.confirmed ? confirmedAt(sale.confirmed) : null;
 
   const explained = (uf: string, answer: IcmsBaseAnswer, factDate: string): TaxRule => ({
@@ -51,13 +57,19 @@ export function confirmedIcmsBase(resolve: BoundTaxRuleResolve, sale: { composit
       const found = sale.confirmed?.icmsBase[uf] ?? answerOf(then);
       if (found === null) return now;
       const confirmed = other ? OTHER[found] : found;
-      if (now.ok && isStateAct(now.rule) && answerOf(now) !== confirmed) barred = { uf, act: now.rule.source.act, confirmed };
+      if (now.ok && isStateAct(now.rule) && answerOf(now) !== confirmed) {
+        const contrary = { uf, act: now.rule.source.act, confirmed };
+        if (now.rule.scenarios.includes(STATE_GUIDANCE_TAG)) warned = contrary;
+        else barred = contrary;
+      }
       return [then, now].find((outcome) => answerOf(outcome) === confirmed) ?? { ok: true, rule: explained(uf, confirmed, query.factDate) };
     },
     tryOther() {
       other = true;
       barred = null;
+      warned = null;
     },
     barredBy: () => barred,
+    warnedBy: () => warned,
   };
 }

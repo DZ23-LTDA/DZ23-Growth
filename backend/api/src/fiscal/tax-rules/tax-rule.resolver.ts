@@ -13,7 +13,7 @@
  */
 
 import { brDate, compareSpecificity, endedTaxWithin, isCalendarDate, isEndedTaxRule, isTaxKind, isVisibleAt, matchApplies, normalizeMatch } from './tax-rule.model.js';
-import { CATALOG_SCOPE_KINDS, ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, TaxRuleError } from './tax-rule.types.js';
+import { CATALOG_SCOPE_KINDS, ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, STATE_GUIDANCE_TAG, TaxRuleError } from './tax-rule.types.js';
 
 import type { TaxRuleContent } from './tax-rule.model.js';
 import type { TaxRuleRepository } from './tax-rule.repository.js';
@@ -95,7 +95,7 @@ export function assertIcmsBaseChoice(content: TaxRuleContent, catalog: readonly 
   const act = catalog.find((rule) => rule.match.operationId === ICMS_BASE_DECISION_CRITERION && rule.source.status === 'oficial' && rule.scope.kind === 'uf' && rule.scope.uf === uf
     && (content.validTo === null || rule.validFrom < content.validTo) && (rule.validTo === null || content.validFrom < rule.validTo));
   if (act) {
-    throw refuse(`${uf} já respondeu por ato oficial (${act.source.act}), que vale de ${brDate(act.validFrom)}${act.validTo ? ` até antes de ${brDate(act.validTo)}` : ' em diante'}. A escolha da empresa não entra nesse período.`);
+    throw refuse(`${uf} já respondeu${act.scenarios.includes(STATE_GUIDANCE_TAG) ? '' : ' por ato oficial'} (${act.source.act}), que vale de ${brDate(act.validFrom)}${act.validTo ? ` até antes de ${brDate(act.validTo)}` : ' em diante'}. A escolha da empresa não entra nesse período.`);
   }
 }
 

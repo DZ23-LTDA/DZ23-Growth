@@ -5,7 +5,7 @@
  * mesmo conteúdo, e o que vinha depois passa a responder a escolha nova. Nenhuma versão é apagada, então o que foi calculado antes continua
  * explicado pela resposta da época.
  */
-import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, TaxRuleError } from './tax-rule.types.js';
+import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS, STATE_GUIDANCE_TAG, TaxRuleError } from './tax-rule.types.js';
 import { brDate } from './tax-rule.model.js';
 
 import type { IcmsBaseAct, IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
@@ -37,7 +37,7 @@ export const icmsBaseAnswerOf = (rule: Pick<TaxRule, 'scenarios'>): IcmsBaseAnsw
 
 export function icmsBaseActOf(rule: TaxRule): IcmsBaseAct | null {
   if (!isIcmsBaseRule(rule) || rule.source.status !== 'oficial' || rule.scope.kind !== 'uf') return null;
-  return { uf: rule.scope.uf, answer: icmsBaseAnswerOf(rule), act: rule.source.act, validFrom: rule.validFrom, validTo: rule.validTo };
+  return { uf: rule.scope.uf, answer: icmsBaseAnswerOf(rule), act: rule.source.act, guidance: rule.scenarios.includes(STATE_GUIDANCE_TAG), validFrom: rule.validFrom, validTo: rule.validTo };
 }
 
 const byStart = (a: Pick<TaxRule, 'validFrom'>, b: Pick<TaxRule, 'validFrom'>) => (a.validFrom < b.validFrom ? -1 : a.validFrom > b.validFrom ? 1 : 0);

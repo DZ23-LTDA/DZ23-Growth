@@ -40,7 +40,7 @@ import type { DunningTemplateKey, DunningTemplateVars } from './templates.js';
  * 'agendada' para a abertura da janela daquele dia. Id por HKDF (parcela, passo, canal) + único no banco:
  * rodar de novo (ou em duas instâncias) não duplica. Passos de dias passados NÃO são planejados (ligar a régua
  * não dispara lembretes velhos). Passo de DEPOIS do vencimento conta do próximo dia útil quando a parcela vence em dia sem expediente
- * bancário (`lateCountFrom`, vencimentos a partir de 01/01/2027): a régua não cobra atraso antes de o financeiro chamar de vencida.
+ * bancário (`lateCountFrom`): a régua não cobra atraso antes de o financeiro chamar de vencida.
  *
  * ENVIAR (`send`): TUDO é conferido na hora, não só ao planejar:
  *   - janela: 8h–20h de Brasília (ou a da política, sempre dentro disso), segunda a sábado (domingo só se a

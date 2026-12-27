@@ -29,7 +29,7 @@ import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
 import { OPERATION_PURPOSES } from '../profile/fiscal-profile.types.js';
 import { bindTaxRuleResolver } from './engine-ports.js';
 import { confirmedIcmsBase } from './confirmed-icms-base.js';
-import { assertSameAsRecorded, barredBase, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
+import { assertSameAsRecorded, barredBase, contraryGuidance, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
 import { PriceCompositionError } from '../price-composition/composition.types.js';
 import { composePrice } from '../price-composition/solve-inclusive.js';
 
@@ -522,6 +522,7 @@ export class FiscalPreviewService {
     const combination = unsupportedCombinationGaps(result);
     if (combination.length > 0) throw refused(combination);
 
+    const contrary = saleBase?.warnedBy();
     const operationRef = `operacao:${operation.id}`;
     const sourceOf = (ruleId: string, version: number, taxKind?: string): RuleSourceView => {
       const rule = seen.get(`${ruleId}@${version}`);
@@ -562,7 +563,7 @@ export class FiscalPreviewService {
       ...(composition ? { composition } : {}),
       items,
       rules,
-      warnings: [...result.warnings, ...pendingWarnings(result, rules)],
+      warnings: [...result.warnings, ...pendingWarnings(result, rules), ...(contrary ? [contraryGuidance(contrary)] : [])],
     };
   }
 }

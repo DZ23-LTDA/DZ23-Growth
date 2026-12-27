@@ -61,6 +61,11 @@ export const barredBase = ({ uf, act, confirmed }: { uf: string; act: string; co
   new PriceCompositionError('PRICE_COMPOSITION_ICMS_BASE_BARRED', undefined, `Nenhuma nota foi emitida. Esta venda foi confirmada com a CBS e o IBS ${confirmed} da base do ICMS, `
     + `e em ${uf} a regra que vale na data da nota manda o contrário (${act}). ${UNDO_SALE}`);
 
+/** A orientação da Receita do estado diz o contrário da base com que a venda foi confirmada: a nota sai, com o aviso. */
+export const contraryGuidance = ({ uf, act, confirmed }: { uf: string; act: string; confirmed: IcmsBaseAnswer }): string =>
+  `Esta venda foi confirmada com a CBS e o IBS ${confirmed} da base do ICMS, e a Receita do ${uf} orienta o contrário (${act}). `
+    + 'A nota sai como a venda foi confirmada. Confira com o contador.';
+
 /** A pessoa ainda está confirmando: ela confere o total de agora. */
 export const stalePrice = (recordedCents: number, nowCents: number): PriceCompositionError =>
   new PriceCompositionError('PRICE_COMPOSITION_STALE', `valor combinado: ${formatBRL(recordedCents)}; valor de agora: ${formatBRL(nowCents)}`);

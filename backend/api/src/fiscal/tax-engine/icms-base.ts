@@ -5,7 +5,7 @@
  *
  * - A regra é de `icms`, sem alíquota, com o critério reservado `operationId = 'base-do-icms:cbs-ibs'`. Uma consulta de alíquota
  *   leva o id da regra de operação (uuid), então nunca acha esta regra por engano.
- * - Etiqueta `efeito:cbs-ibs-na-base-do-icms`: base = valor da operação + CBS + IBS (PR, Boletim 028/2026). Como a CBS e o IBS
+ * - Etiqueta `efeito:cbs-ibs-na-base-do-icms`: base = valor da operação + CBS + IBS (orientação oficial da Receita do PR, Boletim 028/2026). Como a CBS e o IBS
  *   excluem o ICMS da base deles, a conta é circular: `calculate.ts` repete o cálculo até os dois lados baterem.
  * - Etiqueta `efeito:cbs-ibs-fora-da-base-do-icms`: a conta de sempre.
  * - Sem regra, com regra sem fonte ou com regra que não responde: lacuna. O motor não presume nenhum dos dois lados.

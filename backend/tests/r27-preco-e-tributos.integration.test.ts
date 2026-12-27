@@ -167,7 +167,8 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
     expect(saved).toMatchObject({ version: 1, replay: false });
     const split = await find(A, 'venda', id);
     expect(split).toEqual({ compositionId: saved.split.compositionId, compositionHash: HASH('a'), mode: 'inclui', payableCents: 100_000, netCents: 92_072, cbsCents: 7_852, ibsCents: 76,
-      lines: [{ itemId: 'linha-1', lineIndex: 0, netCents: 92_072, cbsCents: 7_852, ibsCents: 76, payableCents: 100_000 }] });
+      lines: [{ itemId: 'linha-1', lineIndex: 0, netCents: 92_072, cbsCents: 7_852, ibsCents: 76, payableCents: 100_000 }],
+      confirmed: { knownAt: '2027-01-04T12:00:00.000Z', icmsBase: {} } });
     expect(saved.split).toEqual(split);
     const { rows } = await admin.query('SELECT engine_version, mode, composition_hash, rules, fact_date::text AS fact_date, input_sha256 ~ \'^[0-9a-f]{64}$\' AS insumo FROM public.fiscal_price_compositions WHERE id = $1', [split!.compositionId]);
     expect(rows[0]).toEqual({ engine_version: 'fiscal-engine:v2', mode: 'inclui', composition_hash: HASH('a'), fact_date: DAY, insumo: true,

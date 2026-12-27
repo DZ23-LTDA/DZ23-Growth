@@ -121,7 +121,7 @@ describe('catálogo de 2027', () => {
     ['uf.pr.icms.base-com-cbs-ibs.2027-2032', DENTRO],
   ])('%s: oficial, sem alíquota, com %s e ainda não validada por contador', (id, tag) => {
     const rule = entry(id!);
-    expect(rule).toMatchObject({ ratePpm: null, validFrom: '2027-01-01', scenarios: [tag] });
+    expect(rule).toMatchObject({ ratePpm: null, validFrom: '2027-01-01', scenarios: id === 'uf.pr.icms.base-com-cbs-ibs.2027-2032' ? [tag, 'fonte:orientacao-do-estado'] : [tag] });
     expect(rule.source).toMatchObject({ status: 'oficial', validatedBy: null });
   });
 
@@ -312,7 +312,7 @@ describe('o que ainda não tem regra recusa com o motivo', () => {
 });
 
 describe('CBS e IBS na base do ICMS: a resposta é do estado, por ato com vigência (R-27-15)', () => {
-  it('exemplo do Boletim 028/2026 do Paraná: base de 123,64 e ICMS de 14,84', async () => {
+  it('exemplo da orientação oficial da Receita do PR (Boletim 028/2026): base de 123,64 e ICMS de 14,84', async () => {
     const { semImposto, icmsPpm, cbsPpm, linha } = B1.parana;
     const result = await vender({ uf: 'PR', rules: [icms('PR', icmsPpm)], items: [{ unitCents: semImposto }],
       catalog: (rule) => (rule.id === 'nacional.cbs.referencia-2027' ? { ...rule, ratePpm: cbsPpm } : rule) });
@@ -322,7 +322,7 @@ describe('CBS e IBS na base do ICMS: a resposta é do estado, por ato com vigên
     expect(result.rules.map((rule) => rule.id)).toContain('uf.pr.icms.base-com-cbs-ibs.2027-2032');
   });
 
-  it('o ato do Paraná vale até 31/12/2032; depois o motor pergunta de novo', async () => {
+  it('a orientação da Receita do PR vale até 31/12/2032; depois o motor pergunta de novo', async () => {
     const cbs: ScenarioRule[] = ['cbs', 'ibs_uf', 'ibs_mun'].map((taxKind) => ({ id: `empresa.${taxKind}.SINTETICO`, taxKind, ratePpm: 10_000 }));
     expect((await vender({ uf: 'PR', date: '2032-12-31', rules: [icms('PR', 120_000), ...cbs] })).totals.payableCents).toBeGreaterThan(100_000);
     expect(resumo(await lacunas({ uf: 'PR', date: '2033-01-01', rules: [icms('PR', 120_000), ...cbs] }))).toEqual(['TAX_RULE_NOT_FOUND icms']);

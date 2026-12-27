@@ -14,6 +14,10 @@ import { InventoryCountService, postgresCountBackend } from '../api/src/inventor
 import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, findDivergences } from '../api/src/inventory/ledger/index.js';
 import { PendingSaleOutputsService, postgresPendingSaleOutputsBackend } from '../api/src/inventory/pending-sale-outputs.service.js';
 import { createSalesInventoryWithReservations } from '../api/src/inventory/sales-inventory.wiring.js';
+import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
+import { kpisReport } from '../api/src/reports/library/kpis.report.js';
+import { salesReport } from '../api/src/reports/library/sales.report.js';
+import { REPORT_CHECKS } from '../api/src/reports/reconciliation/index.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
@@ -23,6 +27,7 @@ import { TODA_A_EMPRESA } from './helpers/inventory-access.js';
 import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
 
 import type { FastifyRequest } from 'fastify';
+import type { AnyLibraryReport } from '../api/src/reports/engine/index.js';
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { LedgerSqlClient, StockMovementRequest } from '../api/src/inventory/ledger/index.js';
@@ -315,4 +320,39 @@ describeWithDatabase('PEND-278: vendas sem a baixa de estoque (Postgres real)', 
     await complete(await itemOf(parte.id));
     expect(await stockOf(caneta)).toBe('6.000');
   }, 60_000);
+
+  it('PEND-218: pelo caminho real, a venda e o custo ficam no dia da venda: baixa completada depois, venda lançada com data anterior e cancelada; a conferência refaz os mesmos números', async () => {
+    const zone = 'America/Sao_Paulo';
+    const open = (report: AnyLibraryReport, from: string, to: string) => runReport(report, reportScopeOf({ ...A, actorId: 'dono', memberBusinessUnitIds: [], timeZone: zone, now: new Date(),
+      access: { profileId: 'teste', profileName: 'Dono SINTETICO', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } }), { preset: 'personalizado', from, to }, { executor: postgresReportReadExecutor(database), now: () => new Date() });
+    const margins = async (day: string) => {
+      const { totals, limitations } = await open(kpisReport as unknown as AnyLibraryReport, day, day);
+      const shown = [totals.margem_mercadoria_bp, totals.margem_bruta_gerencial_bp];
+      const check = await database.withTenantScope(A, (tx) => REPORT_CHECKS.find((entry) => entry.reportKey === 'indicadores')!.variants[0]!.read(tx, { ...A, timeZone: zone, today: '2099-12-31', now: new Date().toISOString(), from: day, to: day }));
+      expect([check.margem_mercadoria_bp, check.margem_bruta_gerencial_bp], `conferência de ${day}`).toEqual(shown);
+      return { shown, notice: limitations.some((text) => /falta o custo de 1 item/u.test(text)) };
+    };
+    // Vendido a R$ 25,00, com custo de R$ 10,00: margem de 60 %.
+    const productId = await createCatalogProduct(admin, A, { name: 'Margem 218', salePrice: '25.00' });
+    await post({ kind: 'purchase_receipt', productId, lotId: null, qtyMilli: 10_000, valueCents: 10_000 });
+    const todayInCompany = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date());
+    const today = await margins(todayInCompany);
+
+    const waiting = await vendaAntiga([[productId, '4']], '2026-11-05');
+    expect(await margins('2026-11-05')).toEqual({ shown: [null, null], notice: true });
+    await complete(await itemOf(waiting.id));
+    expect(await movementsOf(waiting.id)).toMatchObject([{ kind: 'sale_output', quantity: '-4.000', today: true }]);
+    expect(await margins('2026-11-05')).toEqual({ shown: [6_000, 6_000], notice: false });
+    // A venda nascida de orçamento do caixa conta uma vez no canal Vendas.
+    expect((await open(salesReport as unknown as AnyLibraryReport, '2026-11-05', '2026-11-05')).totals).toMatchObject({ faturamentoCents: 10_000, faturamentoVendasCents: 10_000, faturamentoPdvCents: 0, vendas: 1 });
+
+    const earlier = await sales.create(salesCtx(), { kind: 'venda', idempotencyKey: `anterior-218-${randomUUID()}`, partyId: party, issueDate: '2026-11-06', items: [{ itemId: productId, quantity: '2' }] });
+    expect(await movementsOf(earlier.id)).toMatchObject([{ kind: 'sale_output', today: true }]);
+    expect(await margins('2026-11-06')).toEqual({ shown: [6_000, 6_000], notice: false });
+    expect(await margins(todayInCompany), 'o dia da baixa não recebe o custo de outra venda').toEqual(today);
+
+    await sales.cancel(salesCtx(), waiting.id, { reason: 'Desistência SINTETICO' });
+    expect(await margins('2026-11-05')).toEqual({ shown: [null, null], notice: false });
+    expect(await margins(todayInCompany)).toEqual(today);
+  }, 90_000);
 });

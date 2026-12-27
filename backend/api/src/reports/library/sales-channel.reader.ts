@@ -6,7 +6,7 @@ import { versionOf } from '../../database/row-version.js';
 import { posMirrorSaleId } from '../../pos/pos-mirror-id.js';
 import { POS_PAYMENT_METHODS } from '../../pos/sales-v2/sale-v2.types.js';
 import { postgresSalesAggregates } from './sales-channel.aggregates.js';
-import { POS_MIRROR_ORIGIN, collectedTaxJoin, rowsOf, safeInt, unitFilter, UUID } from './sales-channel.sql.js';
+import { POS_MIRROR_ORIGIN, collectedTaxJoin, notPosMirror, rowsOf, safeInt, unitFilter, UUID } from './sales-channel.sql.js';
 import { postgresSalesReturns } from './sales-returns.reader.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -67,22 +67,22 @@ export { POS_MIRROR_ORIGIN };
 
 /**
  * A base do canal Vendas, SEM as vendas do PDV espelhadas (exportada para o construtor, B3/D1): vendas confirmadas
- * (`kind = 'venda'`, `status = 'confirmada'`), não apagadas, da empresa, de origem diferente de `pdv`. Condição SQL sobre a
+ * (`kind = 'venda'`, `status = 'confirmada'`), não apagadas, da empresa, que não são o espelho de uma venda do caixa. Condição SQL sobre a
  * tabela `public.sales_documents` com o apelido `alias` (padrão `s`).
  */
 export function salesBaseExcludingMirrors(scope: SalesScope, alias = 's'): SQL {
   if (!ALIAS.test(alias)) throw new Error('REPORT_SALES_ALIAS_INVALID');
   const t = sql.raw(alias);
   return sql`(${t}.tenant_id = ${scope.tenantId} AND ${t}.company_id = ${scope.companyId} AND ${t}.kind = 'venda' AND ${t}.status = 'confirmada'
-    AND ${t}.deleted_at IS NULL AND ${t}.origin <> ${POS_MIRROR_ORIGIN})`;
+    AND ${t}.deleted_at IS NULL AND ${notPosMirror(alias)})`;
 }
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 const iso = (value: unknown): string => (value instanceof Date ? value : new Date(String(value))).toISOString();
 
 function originCondition(mode: SalesOriginMode): SQL {
-  if (mode === 'sem_pdv') return sql`s.origin <> ${POS_MIRROR_ORIGIN}`;
-  if (mode === 'so_pdv') return sql`s.origin = ${POS_MIRROR_ORIGIN}`;
+  if (mode === 'sem_pdv') return notPosMirror('s');
+  if (mode === 'so_pdv') return sql`NOT ${notPosMirror('s')}`;
   return sql`TRUE`;
 }
 

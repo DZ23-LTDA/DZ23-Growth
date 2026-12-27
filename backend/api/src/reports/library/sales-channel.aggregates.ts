@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { assertSafeCents } from '../../../../shared/src/money.js';
-import { POS_MIRROR_ORIGIN, SALE_ITEM_NET, UUID, collectedTaxJoin, posItemTaxes, rowsOf, safeInt, saleItemTaxJoin, unitFilter } from './sales-channel.sql.js';
+import { SALE_ITEM_NET, UUID, collectedTaxJoin, notPosMirror, posItemTaxes, rowsOf, safeInt, saleItemTaxJoin, unitFilter } from './sales-channel.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
@@ -113,11 +113,11 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
         AND s.issue_date BETWEEN ${period.from}::date AND ${period.to}::date${ownerId === null ? sql`` : sql` AND s.owner_id = ${ownerId}`}`;
       const key = grouping === 'dia' ? sql`s.issue_date` : grouping === 'vendedor' ? sql`s.salesperson_id` : grouping === 'cliente' ? sql`s.party_id` : sql`pg_catalog.date_trunc('month', s.issue_date::timestamp)::date`;
       const rows = rowsOf(await tx.execute(sql`
-        SELECT ${key}::text AS key, pg_catalog.count(*) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN})::text AS n,
-               (COALESCE(pg_catalog.sum(s.total) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}) * 100, 0) - COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}), 0))::bigint::text AS cents,
-               COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE s.origin <> ${POS_MIRROR_ORIGIN}), 0)::bigint::text AS tax_cents,
+        SELECT ${key}::text AS key, pg_catalog.count(*) FILTER (WHERE ${notPosMirror('s')})::text AS n,
+               (COALESCE(pg_catalog.sum(s.total) FILTER (WHERE ${notPosMirror('s')}) * 100, 0) - COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE ${notPosMirror('s')}), 0))::bigint::text AS cents,
+               COALESCE(pg_catalog.sum(tax.cents) FILTER (WHERE ${notPosMirror('s')}), 0)::bigint::text AS tax_cents,
                COALESCE(pg_catalog.sum(s.total) * 100, 0)::bigint::text AS all_cents,
-               COALESCE(pg_catalog.sum(s.total) FILTER (WHERE s.origin = ${POS_MIRROR_ORIGIN}) * 100, 0)::bigint::text AS mirror_cents
+               COALESCE(pg_catalog.sum(s.total) FILTER (WHERE NOT ${notPosMirror('s')}) * 100, 0)::bigint::text AS mirror_cents
           FROM public.sales_documents AS s ${collectedTaxJoin(scope, 'vendas', sql`s.id`)} WHERE ${where} GROUP BY 1`));
       const own = rows.map((row) => ({ key: text(row.key) ?? NO_SELLER_KEY, count: safeInt(row.n, 'sales_count'), cents: safeInt(row.cents, 'sales_cents') })).filter((row) => row.count > 0);
       let groups: ChannelGroup[] = [];
@@ -190,7 +190,7 @@ const itemGroup = (row: Record<string, unknown>, labels?: ReadonlyMap<string, st
 async function salesItems(tx: DatabaseTransaction, scope: SalesScope, where: SQL): Promise<ChannelGroup[]> {
   const from = sql`FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.document_id = s.id
     ${collectedTaxJoin(scope, 'vendas', sql`s.id`)} ${saleItemTaxJoin(scope)}
-    WHERE ${where} AND s.origin <> ${POS_MIRROR_ORIGIN}`;
+    WHERE ${where} AND ${notPosMirror('s')}`;
   const rows = rowsOf(await tx.execute(sql`
     SELECT d.item_id::text AS key, pg_catalog.count(*)::text AS n, (pg_catalog.sum(d.net) * 100)::bigint::text AS cents, pg_catalog.min(d.first_name) AS label,
            pg_catalog.min(d.first_name) = pg_catalog.max(d.last_name) AS one_name

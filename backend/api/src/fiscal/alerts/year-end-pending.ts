@@ -8,7 +8,7 @@
  * O QUE ENTRA: venda confirmada, não apagada e não de demonstração, com a data do FATO na janela. Venda direta, espelho do caixa
  * e ordem de serviço cobrada: a data da venda. Contrato: 1º dia da competência (a mesma data que a emissão usa, `origins/`).
  * QUEM EMITE: empresa com perfil fiscal em estabelecimento ativo. Sem perfil nenhum, nada é contado; venda de antes do primeiro
- * dia do perfil vem à parte (`sem_configuracao`), sem alarme.
+ * dia do perfil vem à parte (`sem_configuracao`), sem alarme; com a nota já em processamento, é essa a situação dela.
  * SITUAÇÃO, por grupo da venda (produtos pedem NF-e/NFC-e; serviços, NFS-e), com as notas achadas pela origem ou pelo vínculo:
  *   coberta           nota autorizada que vale (`financialEffectEnvironments`); a venda some da lista
  *   em_processamento  nota viva que ainda não terminou: contada à parte, sem alarme
@@ -292,7 +292,7 @@ export async function withClassifiedSales<Row>(
           SELECT s.id, s.number, s.label, s.origin, s.party_key, s.in_sales, s.fact_date, s.sale_day, s.owner_id, s.total_cents, a.missing, a.situation, m.mark,
                  CASE WHEN a.groups = t.groups THEN s.total_cents ELSE a.cents END AS missing_cents,
                  CASE WHEN m.mark IS NOT NULL AND a.situation <> 'em_processamento' THEN 'marcada' WHEN NOT s.in_window THEN 'fora_da_janela' WHEN r.since IS NULL THEN 'sem_perfil'
-                      WHEN s.fact_date < r.since THEN 'sem_configuracao' ELSE a.situation END AS place
+                      WHEN s.fact_date < r.since AND a.situation <> 'em_processamento' THEN 'sem_configuracao' ELSE a.situation END AS place
             FROM open_sale AS a
             JOIN sale AS s ON s.id = a.sale_id
             JOIN (SELECT sale_id, pg_catalog.count(*) AS groups FROM need GROUP BY sale_id) AS t ON t.sale_id = a.sale_id

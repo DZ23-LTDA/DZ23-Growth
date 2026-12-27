@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import { nextBankingDay } from '../shared/src/banking-calendar.js';
-import { BANKING_DAY_RULE_SINCE, computeAmountDue, lateDaysOf } from '../shared/src/finance.js';
-import { overdueThrough } from '../api/src/reports/library/overdue-rule.js';
+import { computeAmountDue, lateDaysOf } from '../shared/src/finance.js';
+import { ownCharges } from '../api/src/finance/ledger/settlement-imputation.js';
+import { OVERDUE_BANKING_DAY_SINCE, overdueThrough } from '../api/src/reports/library/overdue-rule.js';
 import { buildDunningService, DUNNING_SCOPE, PARCELA_1, PARTY_MARIA } from './helpers/dunning-fixtures.js';
 
 /*
  * R27 (REV2): a régua de cobrança, os indicadores, a baixa e o boleto usam o MESMO dia para dizer que uma parcela está em atraso. Vencimento
- * em dia sem expediente bancário espera o próximo dia útil (Código Civil, art. 132, § 1º), nas parcelas que vencem a partir de 01/01/2027.
+ * em dia sem expediente bancário espera o próximo dia útil (Código Civil, art. 132, § 1º), em qualquer ano: o
+ * boleto que o cliente recebeu já tem essa data (R-R27-REV3-01).
  */
 const addDays = (from: string, count: number): string => new Date(Date.parse(`${from}T00:00:00Z`) + count * 86_400_000).toISOString().slice(0, 10);
 const at9 = (date: string): Date => new Date(`${date}T12:00:00.000Z`);
@@ -43,7 +45,7 @@ describe('R27: a régua espera o próximo dia útil', () => {
     ['sábado 02/01/2027, 10 dias depois: 14/01', '2027-01-02', 10, '2027-01-14'],
     ['quarta 06/01/2027, 1 dia depois: quinta 07/01', '2027-01-06', 1, '2027-01-07'],
     ['no dia do vencimento continua no dia escrito', '2027-01-02', 0, '2027-01-02'],
-    ['vencimento de 2026 fica com a regra de antes', '2026-12-26', 1, '2026-12-27'],
+    ['sábado 26/12/2026, 1 dia depois: terça 29/12', '2026-12-26', 1, '2026-12-29'],
   ])('%s', async (_name, dueDate, offset, expected) => {
     expect((await daysSent(dueDate, offset, addDays(dueDate, -1), 20)).days).toEqual([expected]);
   });
@@ -53,7 +55,7 @@ describe('R27: a régua espera o próximo dia útil', () => {
       const dueDate = addDays('2026-12-25', index);
       const { days } = await daysSent(dueDate, 1, dueDate, 12);
       expect({ dueDate, vezes: days.length }).toEqual({ dueDate, vezes: 1 });
-      if (dueDate >= BANKING_DAY_RULE_SINCE) expect({ dueDate, vencida: overdueThrough(days[0]!) >= dueDate }).toEqual({ dueDate, vencida: true });
+      if (days[0]! >= OVERDUE_BANKING_DAY_SINCE) expect({ dueDate, vencida: overdueThrough(days[0]!) >= dueDate }).toEqual({ dueDate, vencida: true });
     }
   });
 
@@ -71,9 +73,9 @@ describe('R27: multa e juros contam do mesmo dia do boleto', () => {
     expect(due('2027-01-05')).toMatchObject({ fineCents: 2_000, interestCents: 33, lateDays: 1, totalCents: 102_033 });
   });
 
-  it('todo vencimento de 2027: o devido é o do boleto, que sai com o próximo dia útil', () => {
-    for (let index = 0; index < 365; index += 1) {
-      const dueDate = addDays('2027-01-01', index);
+  it('todo vencimento de 2026 e de 2027: o devido é o do boleto, que sai com o próximo dia útil', () => {
+    for (let index = 0; index < 730; index += 1) {
+      const dueDate = addDays('2026-01-01', index);
       for (const wait of [0, 1, 3, 5, 8, 40]) {
         const payDate = addDays(dueDate, wait);
         const of = (date: string) => computeAmountDue({ openCents: 100_000, dueDate: date, payDate, terms: TERMS });
@@ -82,8 +84,14 @@ describe('R27: multa e juros contam do mesmo dia do boleto', () => {
     }
   });
 
-  it('vencimento de 2026 não muda: os dias seguem do vencimento escrito', () => {
-    // 26/12/2026 é sábado; 28/12, segunda.
-    expect(computeAmountDue({ openCents: 100_000, dueDate: '2026-12-26', payDate: '2026-12-29', terms: TERMS })).toMatchObject({ lateDays: 3, interestCents: 100 });
+  it('R-R27-REV3-01: vencida em 26/12/2026 (sábado) e paga em 05/01/2027, os juros são os do boleto de 28/12: R$ 2,67', () => {
+    const paid = { openCents: 100_000, payDate: '2027-01-05', terms: TERMS };
+    expect(computeAmountDue({ ...paid, dueDate: '2026-12-26' })).toMatchObject({ lateDays: 8, fineCents: 2_000, interestCents: 267 });
+    expect(computeAmountDue({ ...paid, dueDate: '2026-12-28' })).toMatchObject({ lateDays: 8, fineCents: 2_000, interestCents: 267 });
+  });
+
+  it('o que a baixa antiga já pagou continua contado do vencimento escrito, como foi cobrado na época', () => {
+    expect(ownCharges(100_000, { dueDate: '2026-11-07' }, '2026-11-12', TERMS, 'half-away-v1')).toEqual({ fineCents: 2_000, interestCents: 167 });
+    expect(ownCharges(100_000, { dueDate: '2026-11-07' }, '2026-11-12', TERMS)).toEqual({ fineCents: 2_000, interestCents: 100 });
   });
 });

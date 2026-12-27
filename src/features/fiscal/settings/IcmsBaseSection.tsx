@@ -28,14 +28,14 @@ const ANSWER_LABEL: Record<IcmsBaseAnswer, string> = { dentro: "Dentro da base d
 const brl = (cents: number) => formatBRL(fromCents(cents));
 const choicesOf = (view: IcmsBaseView, uf: string) => view.choices.filter((choice) => choice.match.ufOrigin === uf);
 
-/** O ato do estado que responde no dia `on`; antes de a cobrança começar, o que responde quando ela começar. */
+/** O que o estado publicou e responde no dia `on`; antes de a cobrança começar, o que responde quando ela começar. */
 function actOn(view: IcmsBaseView, uf: string, on: string): IcmsBaseAct | null {
   const day = on > view.startsOn ? on : view.startsOn;
   return view.acts.find((act) => act.uf === uf && act.validFrom <= day && (act.validTo === null || day < act.validTo)) ?? null;
 }
 
 /**
- * PEND-257 — a CBS e o IBS entram ou não na base do ICMS, por estado. Onde o estado publicou ato, vale o ato; onde não há norma conferida, a tela diz isso e a empresa
+ * PEND-257 — a CBS e o IBS entram ou não na base do ICMS, por estado. Onde o estado publicou ato ou orientação, vale o que ele publicou; onde não há norma conferida, a tela diz isso e a empresa
  * responde, sem sugestão, com o motivo, de hoje em diante. O exemplo vem pronto do servidor; a tela não calcula imposto.
  */
 export function IcmsBaseSection() {
@@ -118,7 +118,7 @@ function States({ view }: { view: IcmsBaseView }) {
           return (
             <li key={uf} className="space-y-1 rounded-md border border-border p-3 text-sm">
               <span className="font-semibold">{uf}</span>
-              {act ? <p>{ANSWER_LABEL[act.answer]}, {period(act.validFrom, act.validTo)}. Regra do estado: {act.act}.</p> : null}
+              {act ? <p>{ANSWER_LABEL[act.answer]}, {period(act.validFrom, act.validTo)}. {act.guidance ? <>{act.act}. Ela não cita lei nem decreto: confirme com o contador. Se uma venda já confirmada usou a outra resposta, a nota sai, com um aviso.</> : <>Regra do estado: {act.act}.</>}</p> : null}
               {!act ? <p className={choices.length === 0 ? "font-medium" : "text-muted-foreground"}>Não há norma deste estado conferida no DZ23.{choices.length === 0 ? " Falta a resposta da sua empresa." : ""}</p> : null}
               {choices.map((choice) => <ChoiceLine key={`${choice.id}-${choice.version}`} choice={choice} />)}
             </li>
@@ -197,7 +197,7 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
         </NativeSelect>
       </Field>
       {act ? (
-        <p className="text-sm">{uf} já respondeu por ato oficial: {ANSWER_LABEL[act.answer].toLowerCase().replace("icms", "ICMS")}, {period(act.validFrom, act.validTo)} ({act.act}). Não há o que escolher.</p>
+        <p className="text-sm">{uf} já respondeu{act.guidance ? "" : " por ato oficial"}: {ANSWER_LABEL[act.answer].toLowerCase().replace("icms", "ICMS")}, {period(act.validFrom, act.validTo)} ({act.act}). Não há o que escolher.</p>
       ) : (
         <>
           <RadioGroup value={answer} onValueChange={(value) => setAnswer(value as IcmsBaseAnswer)} aria-label="A CBS e o IBS entram na base do ICMS?">

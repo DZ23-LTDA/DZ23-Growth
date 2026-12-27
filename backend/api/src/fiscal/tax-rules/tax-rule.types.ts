@@ -106,6 +106,8 @@ export const ICMS_BASE_TAGS = {
   included: 'efeito:cbs-ibs-na-base-do-icms',
   excluded: 'efeito:cbs-ibs-fora-da-base-do-icms',
 } as const;
+/** Etiqueta da regra que é orientação publicada pela Receita do estado, sem citar lei nem decreto: responde a venda nova e avisa, mas não barra nota. */
+export const STATE_GUIDANCE_TAG = 'fonte:orientacao-do-estado';
 
 /** `TAX_RULE_NOT_APPLICABLE`: há regra da empresa, mas o tributo está extinto na data do fato. */
 export type ResolveFailureCode = 'TAX_RULE_NOT_APPLICABLE' | 'TAX_RULE_NOT_FOUND' | 'TAX_RULE_PENDING_OFFICIAL_SOURCE' | 'TAX_RULE_AMBIGUOUS';

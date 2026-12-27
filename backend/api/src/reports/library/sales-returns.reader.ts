@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { NO_CLIENT_KEY, NO_SELLER_KEY, periodKeyLabel, posClientLabels, posSellerLabel, salesLabels } from './sales-channel.aggregates.js';
-import { POS_MIRROR_ORIGIN, rowsOf, safeInt, unitFilter } from './sales-channel.sql.js';
+import { POS_MIRROR_ORIGIN, notPosMirror, rowsOf, safeInt, unitFilter } from './sales-channel.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
@@ -117,7 +117,7 @@ export function resolved(lines: SQL, query: SalesReturnsQuery): SQL {
        AND s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId}
      CROSS JOIN LATERAL (SELECT COALESCE(fo.pos_sale_id, CASE WHEN o.origin_kind = 'pdv' THEN ${uuidOf(sql`o.origin_id`)} END,
        CASE WHEN s.origin = ${POS_MIRROR_ORIGIN} THEN ${uuidOf(sql`substring(s.internal_notes from '"pdvSaleId"\\s*:\\s*"([0-9a-fA-F-]{36})"')`)} END) AS sale_id OFFSET 0) AS k
-     CROSS JOIN LATERAL (SELECT (k.sale_id IS NOT NULL OR s.origin = ${POS_MIRROR_ORIGIN} OR o.origin_kind = 'pdv') IS TRUE AS yes) AS from_pos
+     CROSS JOIN LATERAL (SELECT (k.sale_id IS NOT NULL OR NOT ${notPosMirror('s')} OR o.origin_kind = 'pdv') IS TRUE AS yes) AS from_pos
       LEFT JOIN public.pos_sales AS p ON p.id = k.sale_id AND p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId}
       LEFT JOIN public.pos_cash_registers AS r ON r.id = p.register_id AND r.tenant_id = p.tenant_id AND r.company_id = p.company_id
      WHERE (line.tax IS NULL OR (line.tax = 'ipi_st' AND COALESCE(s.taxes_on_top_cents, 0) = 0 AND NOT EXISTS (SELECT 1 FROM public.fin_documents AS extra

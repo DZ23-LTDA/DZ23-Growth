@@ -7,6 +7,7 @@ const AREAS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Vendas', ['sales_documents', 'sales_document_items']],
   ['Comissões', ['commission_entries']],
   ['Contratos', ['sales_contracts', 'sales_contract_items', 'sales_contract_adjustments', 'sales_contract_billings']],
+  ['Ordens de serviço', ['service_orders']],
   ['Caixa (PDV)', ['pos_sales', 'pos_sale_items', 'pos_cash_registers']],
   ['Contas a receber e a pagar', ['fin_documents', 'fin_installments', 'fin_settlements', 'fin_allocations']],
   ['Lançamentos do financeiro', ['fin_ledger_entries']],

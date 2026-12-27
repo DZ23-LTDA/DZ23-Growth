@@ -8,6 +8,15 @@ import type { SalesOrigin } from '../../../../shared/src/sales.js';
 /** Origem das vendas do PDV espelhadas em Vendas (`pos/pos-sales.bridge.ts`). */
 export const POS_MIRROR_ORIGIN: SalesOrigin = 'pdv';
 
+/**
+ * A venda `alias` é de Vendas, não o espelho de uma venda do caixa. A que nasceu de um orçamento do caixa guardou a origem dele (PEND-278), mas
+ * nunca passou pelo caixa: tem documento de origem e não tem a marca do espelho. Sem isto ela não estaria em canal nenhum.
+ */
+export const notPosMirror = (alias: string): SQL => {
+  const t = sql.raw(alias);
+  return sql`(${t}.origin <> ${POS_MIRROR_ORIGIN} OR (${t}.source_document_id IS NOT NULL AND COALESCE(${t}.internal_notes, '') NOT LIKE '%"pdvSaleId"%'))`;
+};
+
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** bigint do Postgres (texto) → inteiro seguro; nunca `Number` de `numeric` de dinheiro. */

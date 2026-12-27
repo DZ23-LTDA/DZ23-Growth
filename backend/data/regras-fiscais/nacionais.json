@@ -3824,7 +3824,7 @@
       "validFrom": "2027-01-01",
       "validTo": "2033-01-01",
       "source": {
-        "act": "Boletim Informativo nº 028/2026 da Receita Estadual do Paraná (cálculo do ICMS nas operações com IBS e CBS a partir de 2027)",
+        "act": "Orientação oficial da Receita do PR: Boletim Informativo nº 028/2026 (cálculo do ICMS nas operações com IBS e CBS a partir de 2027)",
         "url": "https://www.fazenda.pr.gov.br/",
         "article": "item \"Deverá ser observado\" (IBS e CBS integram a base do ICMS de 2027 a 2032) e exemplo (base de 123,64 e ICMS de 14,84). O Estado só publica sem https: http://boletim.fazenda.pr.gov.br/boletins/item/2026/28",
         "publishedOn": "2026-10-08",
@@ -3833,8 +3833,8 @@
         "status": "oficial",
         "validatedBy": null
       },
-      "scenarios": ["efeito:cbs-ibs-na-base-do-icms"],
-      "notes": "Regra sem alíquota: só responde se a CBS e o IBS entram na base do ICMS (R-27-15). É orientação geral, não lei, e vale para o Regime Normal. O contador confirma antes do uso. Enquanto o ato valer, a escolha da empresa não o substitui. Ainda não validada por contador."
+      "scenarios": ["efeito:cbs-ibs-na-base-do-icms", "fonte:orientacao-do-estado"],
+      "notes": "Regra sem alíquota: só responde se a CBS e o IBS entram na base do ICMS (R-27-15). É orientação oficial da Receita do PR, em boletim informativo que não cita lei nem decreto, e vale para o Regime Normal. Ela responde a venda nova; não barra a nota de venda já confirmada com a outra base, só avisa. O contador confirma antes do uso e diz qual é o ato legal. Ainda não validada por contador."
     },
     {
       "id": "uf.sp.icms.base-com-cbs-ibs.desde-2027",

@@ -185,7 +185,7 @@ describe('PEND-257: escolha da empresa, por estado, sobre a CBS e o IBS na base 
     await choose({ accountantConfirmed: true });
     const response = await send('financeiro-1', 'GET', URL_CHOICE);
     expect(response.statusCode, response.body).toBe(200);
-    expect(data(response)).toMatchObject({ today: '2026-12-26', acts: [{ uf: 'PR', answer: 'dentro', act: 'Boletim SINTETICO de PR', validFrom: '2027-01-01', validTo: null }],
+    expect(data(response)).toMatchObject({ today: '2026-12-26', acts: [{ uf: 'PR', answer: 'dentro', act: 'Boletim SINTETICO de PR', guidance: false, validFrom: '2027-01-01', validTo: null }],
       choices: [{ match: { ufOrigin: 'SP' }, accountantConfirmed: true }] });
   });
 

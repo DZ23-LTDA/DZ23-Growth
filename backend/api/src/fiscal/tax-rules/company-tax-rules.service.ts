@@ -24,7 +24,7 @@ import { ACCOUNTANT_CONFIRMED_TAG, icmsBaseActOf, icmsBaseAnswerOf, isIcmsBaseCh
 import { CATALOG_COLUMNS, COMPANY_COLUMNS, recordCompanyTaxRuleVersion, ruleFromRow } from './tax-rule.repository.js';
 import { instantKey, normalizeRuleContent } from './tax-rule.model.js';
 import { assertIcmsBaseChoice, assertTaxNotEnded } from './tax-rule.resolver.js';
-import { ICMS_BASE_DECISION_CRITERION, TaxRuleError } from './tax-rule.types.js';
+import { ICMS_BASE_DECISION_CRITERION, STATE_GUIDANCE_TAG, TaxRuleError } from './tax-rule.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { IcmsBaseAct, IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
@@ -89,7 +89,7 @@ function explanationOf(rule: TaxRule): string {
       return 'Aguardando ato oficial: sem fonte publicada, o cálculo recusa (TAX_RULE_PENDING_OFFICIAL_SOURCE) e a nota não sai com este imposto. '
         + (rule.notes ? `${rule.notes} ` : '') + 'Nada a fazer até o ato ser publicado e carregado no DZ23.';
     case 'oficial':
-      return `Regra oficial: ${rule.source.act}${rule.source.article ? `, ${rule.source.article}` : ''}.`;
+      return `${rule.scenarios.includes(STATE_GUIDANCE_TAG) ? '' : 'Regra oficial: '}${rule.source.act}${rule.source.article ? `, ${rule.source.article}` : ''}.`;
     case 'configurada_empresa':
       return rule.source.validatedBy
         ? `Configuração da empresa validada pelo contador (${rule.source.validatedBy}).`

@@ -8,8 +8,8 @@ export type IcmsBaseAnswer = (typeof ICMS_BASE_ANSWERS)[number];
 export const ICMS_BASE_REASON_MIN = 10;
 export const ICMS_BASE_REASON_MAX = 500;
 
-/** Ato publicado por um estado, com a vigência (`validTo` exclusivo). */
-export type IcmsBaseAct = { uf: string; answer: IcmsBaseAnswer; act: string; validFrom: string; validTo: string | null };
+/** O que um estado publicou, com a vigência (`validTo` exclusivo). `guidance`: orientação da Receita do estado, sem lei nem decreto; avisa e não barra nota. */
+export type IcmsBaseAct = { uf: string; answer: IcmsBaseAnswer; act: string; guidance: boolean; validFrom: string; validTo: string | null };
 
 /** Uma venda de exemplo, de `priceCents` cobrados do cliente: quanto é ICMS, quanto é CBS e IBS e quanto sobra para a empresa. */
 export type IcmsBaseExampleSide = { icmsCents: number; cbsIbsCents: number; keepsCents: number };

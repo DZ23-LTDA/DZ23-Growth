@@ -342,6 +342,17 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     }
   });
 
+  it('venda e contrato de antes da configuração fiscal com a nota em processamento aparecem como em processamento, com esse nome', async () => {
+    const company = await createCompany(tenants[0], { profileSince: '2026-12-15' });
+    const direct = await sale(company, { number: 1, date: '2026-12-10' });
+    const contract = await contractSale(company, { number: 2, date: '2026-12-20', competence: '2026-12' });
+    await sale(company, { number: 3, date: '2026-12-10' });
+    await note(company, { originId: direct, status: 'enviando' });
+    await note(company, { kind: 'contrato_ciclo', originId: contract.cycle, type: 'nfse_nacional', status: 'enviando' });
+    expect((await list(company, { situation: 'em_processamento' })).items.map((item) => [item.number, item.situation])).toEqual([['1', 'em_processamento'], ['2', 'em_processamento']]);
+    expect(await list(company, { situation: 'sem_configuracao' })).toMatchObject({ summary: { sem_configuracao: { count: 1 }, em_processamento: { count: 2 } }, items: [{ number: '3', situation: 'sem_configuracao' }] });
+  });
+
   it('venda do caixa cancelada ou apagada sai dos dois avisos, com nota ou sem nota: a regra é uma só', async () => {
     const company = await createCompany(tenants[0]);
     await posSale(company, { number: 1 });
@@ -556,6 +567,22 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
       '2,2026-12-10,100.00,100.00,nota rejeitada,nota emitida por outro sistema,Nota do sistema antigo SINTETICO,4512,,Dona SINTETICA,2026-12-26T15:00:00.000Z', '',
     ]);
     expect((await reader(company, '2027-01')).map((row) => [row.number, row.totalCents, row.markedByName])).toEqual([['3', 500_000, 'Dona SINTETICA']]);
+  });
+
+  it('PEND-226: a venda do caixa marcada em outra data continua na lista das marcadas antes e depois de chegar em Vendas', async () => {
+    const company = await createCompany(tenants[0]);
+    for (const [number, day] of [[31, '2025-11-30'], [32, '2027-02-10']] as const) {
+      const { posId } = await posSale(company, { number: 0, waiting: true });
+      await admin.query('ALTER TABLE public.pos_sales DISABLE TRIGGER USER');
+      await admin.query('UPDATE public.pos_sales SET business_date = $2::date WHERE id = $1', [posId, day]);
+      await admin.query('ALTER TABLE public.pos_sales ENABLE TRIGGER USER');
+      const mark = await marks().mark(context(company), outside('caixa', posId));
+      const shown = async () => (await list(company, { situation: 'marcada', since: day, until: day })).items.map((item) => [item.saleId, item.factDate, item.mark?.id]);
+      expect(await shown(), day).toEqual([[posId, day, mark.id]]);
+      const arrived = await sale(company, { number, date: day, origin: 'pdv', notes: posMirrorMarker(posId) });
+      expect(await shown(), day).toEqual([[arrived, day, mark.id]]);
+    }
+    expect(await list(company, { situation: 'marcada' })).toMatchObject({ total: 2, marked: { count: 2 } });
   });
 
   it('R27 (REV2): só quem alcança a unidade da ordem de serviço desfaz; o histórico continua à vista depois de a venda ser cancelada', async () => {

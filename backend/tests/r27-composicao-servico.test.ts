@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTaxFiscalDocumentComposer } from '../api/src/fiscal/issuance/index.js';
@@ -6,6 +8,7 @@ import { paraContrato } from '../api/src/fiscal/providers/open-notas/v2/contrato
 import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/envelope.mapper.js';
 import { translateDz23ToOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/translate/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
+import { STATE_GUIDANCE_TAG } from '../api/src/fiscal/tax-rules/tax-rule.types.js';
 import { conferir } from '../scripts/simuladores/open-notas/envelope.js';
 import { nfe } from '../scripts/simuladores/open-notas/modelos/nfe.js';
 import { catalogRepository, COMPANY, fakePreviewContext, MATRIZ, officialCodeLookup, OPERATION_ID, operationFor, recordScenarioRules, resolverOf, TENANT } from './helpers/fiscal-cenarios.js';
@@ -186,9 +189,9 @@ describe('P257: a nota usa a base do ICMS com que a venda foi confirmada', () =>
   /** A empresa troca a escolha às 11h; a nota sai ao meio-dia. */
   const trocar = (h: ReturnType<typeof montar>, etiqueta = DENTRO) => recordScenarioRules(h.repository, [{ ...BASE, etiquetas: [etiqueta], motivo: 'Troca SINTETICO',
     versoes: [{ gravadaEm: '2027-01-20T11:00:00.000Z', ratePpm: null as unknown as number }] }]);
-  const publicar = (h: ReturnType<typeof montar>, etiqueta: string, validFrom = '2027-01-01') => h.repository.record('uf.sp.icms.base-com-cbs-ibs.desde-2027', { taxKind: 'icms',
+  const publicar = (h: ReturnType<typeof montar>, etiqueta: string, validFrom = '2027-01-01', orientacao = false) => h.repository.record('uf.sp.icms.base-com-cbs-ibs.desde-2027', { taxKind: 'icms',
     scope: { kind: 'uf', uf: 'SP' }, match: { operationId: BASE.match.operationId }, ratePpm: null, baseReductionPpm: 0, mvaPpm: null, cst: null, csosn: null, cstIbsCbs: null, validFrom, validTo: null,
-    scenarios: [etiqueta], source: { act: 'Decreto SINTETICO 1/2027', url: 'https://exemplo.test/decreto', article: null, publishedOn: '2027-01-19', capturedOn: '2027-01-19',
+    scenarios: orientacao ? [etiqueta, STATE_GUIDANCE_TAG] : [etiqueta], source: { act: orientacao ? 'Orientação SINTETICO 1/2027' : 'Decreto SINTETICO 1/2027', url: 'https://exemplo.test/decreto', article: null, publishedOn: '2027-01-19', capturedOn: '2027-01-19',
       documentSha256: 'a'.repeat(64), status: 'oficial', validatedBy: null } }, new Date('2027-01-20T10:00:00.000Z'));
   const guardadas = [
     ['com a base guardada', { knownAt: CONFIRMADA, icmsBase: { SP: 'fora' } }],
@@ -221,6 +224,24 @@ describe('P257: a nota usa a base do ICMS com que a venda foi confirmada', () =>
     publicar(h, DENTRO);
     await expect(h.nota(venda('sem').documents[0]!, { mode: 'sem', recorded: { ...recorded, ...(confirmed ? { confirmed } : {}) } })).rejects.toMatchObject({ code: 'PRICE_COMPOSITION_ICMS_BASE_BARRED', statusCode: 409,
       message: expect.stringMatching(/^(?!.*confirme).*fora da base do ICMS.*em SP.*Decreto SINTETICO 1\/2027.*cancele a venda ou registre a devolução/u) as string });
+  });
+
+  it.each(guardadas)('venda %s: a orientação da Receita do estado que diz o contrário avisa, e a nota sai com a base da venda', async (_nome, confirmed) => {
+    const h = montar();
+    const { recorded } = await h.vender(venda('sem'));
+    const { draft, factDate } = venda('sem').documents[0]!;
+    const price = { mode: 'sem' as const, recorded: { ...recorded, ...(confirmed ? { confirmed } : {}) } };
+    const previa = async () => (await h.preview.preview(SCOPE, { establishmentId: MATRIZ, model: 'nfe', purpose: 'normal', factDate, draft, price })).warnings;
+    expect((await previa()).join(' ')).not.toMatch(/orienta/u);
+    publicar(h, DENTRO, undefined, true);
+    expect((await h.nota(venda('sem').documents[0]!, price)).totals.payableCents).toBe(108_610);
+    expect((await previa()).filter((text) => /orienta/u.test(text))).toEqual([expect.stringMatching(/fora da base do ICMS, e a Receita do SP orienta o contrário \(Orientação SINTETICO 1\/2027\).*Confira com o contador/u)]);
+  });
+
+  it('a orientação de verdade do Paraná é orientação: avisa e não barra', () => {
+    const file = JSON.parse(readFileSync(new URL('../data/regras-fiscais/nacionais.json', import.meta.url), 'utf8')) as { rules?: Json[] } & Json;
+    const rules = (file.rules ?? file.regras as Json[]).filter((rule) => rule.id === 'uf.pr.icms.base-com-cbs-ibs.2027-2032');
+    expect(rules.map((rule) => [rule.scenarios.includes(STATE_GUIDANCE_TAG), rule.source.act.startsWith('Orientação oficial da Receita do PR')])).toEqual([[true, true]]);
   });
 
   it('ato que só começa depois da data da nota não barra', async () => {

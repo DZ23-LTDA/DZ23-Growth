@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { lateDaysOf } from "../../../backend/shared/src/finance";
 import {
   MONTH_WINDOW_DAYS,
   SOON_WINDOW_DAYS,
@@ -25,6 +26,14 @@ describe("datas puras (sem fuso do aparelho)", () => {
     expect(daysLate("2026-12-08", TODAY)).toBe(1);
     expect(daysLate("2026-12-09", TODAY)).toBe(0);
     expect(daysLate("2026-12-20", TODAY)).toBe(0);
+  });
+
+  it("vencimento em dia sem banco: os dias contam do próximo dia útil, como na baixa, no boleto e na régua", () => {
+    expect(daysLate("2027-01-02", "2027-01-04")).toBe(0);
+    expect(daysLate("2027-01-02", "2027-01-05")).toBe(1);
+    expect(daysLate("2027-01-01", "2027-01-05")).toBe(1);
+    expect(daysLate("2026-12-26", "2027-01-05")).toBe(8);
+    expect(daysLate).toBe(lateDaysOf);
   });
 
   it("texto do atraso fala no singular e no plural", () => {

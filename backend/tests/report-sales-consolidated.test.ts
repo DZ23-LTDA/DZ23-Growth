@@ -290,12 +290,13 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
     expect(() => assertLibrary([salesReport as unknown as AnyLibraryReport])).not.toThrow();
   });
 
-  it('salesBaseExcludingMirrors: base do canal Vendas para o construtor — confirmada, não apagada e origem diferente de pdv', () => {
+  it('salesBaseExcludingMirrors: base do canal Vendas para o construtor — confirmada, não apagada e sem o espelho do caixa; a venda nascida de orçamento do caixa conta', () => {
     const query = new PgDialect().sqlToQuery(salesBaseExcludingMirrors({ tenantId: TENANT, companyId: COMPANY }, 'doc'));
     expect(query.sql).toContain('doc.kind = \'venda\'');
     expect(query.sql).toContain('doc.status = \'confirmada\'');
     expect(query.sql).toContain('doc.deleted_at IS NULL');
     expect(query.sql).toContain('doc.origin <>');
+    expect(query.sql).toContain('doc.source_document_id IS NOT NULL');
     expect(query.params).toEqual([TENANT, COMPANY, 'pdv']);
     expect(() => salesBaseExcludingMirrors({ tenantId: TENANT, companyId: COMPANY }, 's; DROP TABLE x')).toThrow('REPORT_SALES_ALIAS_INVALID');
   });

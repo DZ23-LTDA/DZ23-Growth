@@ -89,6 +89,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let cancelOnlyNote: (documentId: string) => Promise<string>;
   let routine: CancelledReturnsService<DatabaseTransaction>;
   let olderReturn = '';
+  /** Venda, nota e devolução avulsas, para os casos de um dia só. */
+  let lab: { venda: (id: string, number: number, day: string, cents: number, owner: string) => VendaVendas; note: (link: { kind: 'venda'; sale: string }) => Promise<string>; giveBack: (original: string, on: string) => Promise<string> };
   /** R27-B6: venda com imposto somado por fora, a nota dela e a devolução inteira; devolve a nota de devolução. */
   let soldWithTaxesAndReturned: () => Promise<string>;
   /** PEND-218: um dia com mercadoria, serviço, frete, peça vendida em ordem de serviço, ordem ainda não faturada, item sem custo e devolução com frete na nota. */
@@ -242,6 +244,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       day = '2026-12-10';
       return document.id;
     };
+    lab = { venda, note, giveBack };
     soldWithTaxesAndReturned = async () => {
       const id = randomUUID();
       const sale = venda(id, 40, '2026-12-11', 9_500, 'u-ana');
@@ -562,14 +565,59 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     const day = { from: on, to: on };
     // Mercadoria: 900,00 + 93,33 − 80,00 devolvidos (100,00 da nota menos 20,00 de frete e despesas) = 913,33, mais a peça da ordem, 1.000,00; custo de
     // 5 mesas = 500,00, mais a peça = 600,00. A ordem não faturada e a cadeira sem custo ficam fora.
-    // Gerencial: 1.400,00 + 140,00 + 1.000,00 + 200,00 − 100,00 = 2.640,00; custo de tudo o que saiu = 1.200,00.
+    // Gerencial: 1.400,00 + 140,00 + 1.000,00 + 200,00 − 100,00 = 2.640,00; custo do que foi vendido = 1.100,00 (a ordem não faturada espera a venda).
     const { totals, limitations } = await open(kpisReport, day);
-    expect(totals).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_455 });
+    expect(totals).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_833 });
     expect(limitations.join(' ')).toMatch(/falta o custo de 1 item\. .*: Cadeira SINTETICO\./u);
-    expect(await raw('indicadores', day)).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_455 });
+    expect(await raw('indicadores', day)).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_833 });
     const { revenueCents, costCents, missing } = await database.withTenantScope({ ...A, businessUnitIds: [unit] }, (tx) => postgresGoodsMargin(tx, { scope: A, period: day, start: new Date(`${on}T03:00:00Z`), end: new Date('2027-01-03T03:00:00Z'), businessUnitIds: [unit] }));
     expect({ revenueCents, costCents, missing }).toEqual({ revenueCents: 191_333, costCents: 110_000, missing: ['Cadeira SINTETICO'] });
     // Dezembro já tem venda com imposto por fora, nota cancelada e crédito usado em parte: os dois caminhos continuam iguais.
     expect((await raw('indicadores', DECEMBER)).margem_mercadoria_bp).toBe((await open(kpisReport, DECEMBER)).totals.margem_mercadoria_bp);
+  });
+
+  /** Venda só de produtos em Vendas, sem mexer no estoque. */
+  const goodsSale = async (number: number, day: string, items: ReadonlyArray<readonly [string, number]>): Promise<string> => {
+    const id = randomUUID();
+    await gravarVendas(admin, A, { caixa: [], vendas: [{ ...lab.venda(id, number, day, 0, 'u-ana'), lines: items.map(([item, cents]) => ({ id: randomUUID(), item_id: item, description: 'Item SINTETICO', line_cents: cents, allocated_cents: 0 })) }] }, [unit]);
+    return id;
+  };
+  const margins = async (day: string) => {
+    const { totals, limitations } = await open(kpisReport, { from: day, to: day });
+    const shown = [totals.margem_mercadoria_bp, totals.margem_bruta_gerencial_bp];
+    const check = await raw('indicadores', { from: day, to: day });
+    expect([check.margem_mercadoria_bp, check.margem_bruta_gerencial_bp], `conferência de ${day}`).toEqual(shown);
+    return { shown, notice: /falta o custo de|faltam custos de/u.test(limitations.join(' ')) };
+  };
+
+  it('PEND-218: o custo fica no dia da venda quando o estoque sai depois; antes da baixa não há margem, há aviso; a conferência acusa quem conta o custo no dia do movimento', async () => {
+    const shelf = await createCatalogProduct(admin, A, { name: 'Estante' });
+    await move('2026-11-01', { kind: 'purchase_receipt', qtyMilli: 10_000, valueCents: 600_000, productId: shelf });
+    const sale = await goodsSale(910, '2026-12-31', [[shelf, 100_000]]);
+    expect(await margins('2026-12-31')).toEqual({ shown: [null, null], notice: true });
+    await move('2027-01-03', { kind: 'sale_output', qtyMilli: 1_000, productId: shelf, origin: { kind: 'venda', id: sale } });
+    expect(await margins('2026-12-31')).toEqual({ shown: [4_000, 4_000], notice: false });
+    const costOf = (day: string) => database.withTenantScope({ ...A, businessUnitIds: [unit] }, (tx) => cmvBySaleDay(tx, { ...A, from: day, to: day, start: new Date(`${day}T03:00:00Z`), end: new Date(Date.parse(`${day}T03:00:00Z`) + 86_400_000) }));
+    expect([await costOf('2026-12-31'), await costOf('2027-01-03')]).toEqual([60_000, 0]);
+    // O mesmo relatório com o custo pelo dia do movimento: 100 % em 31/12. A conferência tem regra própria e não concorda.
+    const byMovement = createKpisReport({ sources: { ...postgresKpiSources(), cmv: async (ctx, period) => ({ partial: false, restricted: [], totals: { cmvCents: await legacyCmvBySaleDay(ctx.tx, { ...A, ...period,
+      start: new Date(`${period.from}T03:00:00Z`), end: new Date(Date.parse(`${period.to}T03:00:00Z`) + 86_400_000) }) } }) } });
+    const day = { from: '2026-12-31', to: '2026-12-31' };
+    expect((await open(byMovement, day)).totals.margem_bruta_gerencial_bp).toBe(10_000);
+    expect((await raw('indicadores', day)).margem_bruta_gerencial_bp).toBe(4_000);
+  });
+
+  it('PEND-218: a devolução do item sem custo lançado fica fora da margem, como a venda dele, também quando a venda é de outro dia', async () => {
+    const vase = await createCatalogProduct(admin, A, { name: 'Vaso' });
+    const uncosted = await goodsSale(911, '2026-12-30', [[vase, 20_000]]);
+    const costed = await goodsSale(912, '2026-12-30', [[product, 20_000]]);
+    await move('2026-12-30', { kind: 'sale_output', qtyMilli: 1_000, origin: { kind: 'venda', id: costed } });
+    const original = await lab.note({ kind: 'venda', sale: uncosted });
+    await lab.giveBack(original, '2026-12-30');
+    expect(await margins('2026-12-30')).toMatchObject({ shown: [5_000, expect.any(Number) as number], notice: true });
+    const next = await goodsSale(913, '2026-12-29', [[product, 20_000]]);
+    await move('2026-12-29', { kind: 'sale_output', qtyMilli: 1_000, origin: { kind: 'venda', id: next } });
+    await lab.giveBack(original, '2026-12-29');
+    expect(await margins('2026-12-29')).toMatchObject({ shown: [5_000, 0], notice: false });
   });
 });

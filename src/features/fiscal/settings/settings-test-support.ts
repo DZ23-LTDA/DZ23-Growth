@@ -217,7 +217,7 @@ export function makeIcmsBase(overrides: Partial<IcmsBaseView> = {}): IcmsBaseVie
     startsOn: "2027-01-01",
     applies: true,
     companyStates: ["SP"],
-    acts: [{ uf: "PR", answer: "dentro", act: "Boletim SINTETICO do estado", validFrom: "2027-01-01", validTo: null }],
+    acts: [{ uf: "PR", answer: "dentro", act: "Boletim SINTETICO do estado", guidance: false, validFrom: "2027-01-01", validTo: null }],
     choices: [],
     example: { priceCents: 100_000, icmsPercent: 18, dentro: { icmsCents: 18_000, cbsIbsCents: 6_702, keepsCents: 75_298 }, fora: { icmsCents: 16_776, cbsIbsCents: 6_802, keepsCents: 76_422 } },
     ...overrides,
