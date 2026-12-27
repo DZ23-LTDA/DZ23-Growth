@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { ErasureLogError, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { admitReplay, databaseClock, defaultReplayTools, exportErasures, futureDate, logRefusal, replayErasures, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
+import { admitReplay, databaseClock, defaultReplayTools, exportErasures, futureDate, logRefusal, replayErasures, startedAfterStop, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
 
 import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
 
@@ -16,6 +16,8 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  *
  *   npm run privacy:erasures -- exportar --arquivo <caminho>
  *     acrescenta ao arquivo o que foi apagado desde a última vez; roda a cada 5 minutos e o arquivo fica fora do servidor do banco
+ *   npm run privacy:erasures -- exportar --arquivo <caminho novo> --primeira-vez "<frase>"
+ *     começa um registro num banco que já tem apagamentos. A frase, escrita por quem opera, é FIRST_TIME_PHRASE; nunca num banco restaurado
  *   npm run privacy:erasures -- exportar --arquivo <caminho> --encerrar
  *     a última exportação antes de uma parada, com o sistema já fechado e a exportação automática desligada: anota que o registro está completo
  *   npm run privacy:erasures -- conferir --arquivo <caminho>
@@ -32,12 +34,19 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  * PRIVACY_ERASURE_LOG_KEY (32 caracteres ou mais) assina o registro; em produção é obrigatória. A chave não vai para o arquivo.
  * Usa DATABASE_MIGRATION_URL e, para reaplicar, também o ambiente normal da API (banco, arquivos e memória da Sofia).
  */
-type Command = { action: 'exportar' | 'conferir' | 'reaplicar'; path: string; closing?: true; stoppedAt?: Date; windowCheckedBy?: string };
+type Command = { action: 'exportar' | 'conferir' | 'reaplicar'; path: string; closing?: true; firstTime?: string; stoppedAt?: Date; windowCheckedBy?: string };
+
+export const FIRST_TIME_PHRASE = 'este banco está em uso e não veio de uma cópia';
+/** Terminal de servidor nem sempre tem acento. */
+const plain = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ').trim();
 
 export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2), tools?: (database: DatabaseService) => ReplayTools): Promise<number> {
   const command = readCommand(argv);
   if (!command) {
-    return failure('PRIVACY_ERASURES_USAGE', 'Uso: exportar|conferir|reaplicar --arquivo <caminho>; exportar aceita --encerrar, com o sistema parado; reaplicar pede também --parou-em <data e hora ISO com fuso> e aceita --janela-conferida "<nome, com 3 a 60 letras>".');
+    return failure('PRIVACY_ERASURES_USAGE', 'Uso: exportar|conferir|reaplicar --arquivo <caminho>; exportar aceita --encerrar, com o sistema parado, ou --primeira-vez "<frase>", para começar um registro; reaplicar pede também --parou-em <data e hora ISO com fuso> e aceita --janela-conferida "<nome, com 3 a 60 letras>".');
+  }
+  if (command.firstTime !== undefined && plain(command.firstTime) !== plain(FIRST_TIME_PHRASE)) {
+    return failure('PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED', `Para começar um registro, confirme por escrito: --primeira-vez "${FIRST_TIME_PHRASE}". Se o banco veio de uma cópia, não comece: traga o registro anterior. Nada foi gravado.`);
   }
   const key = env.PRIVACY_ERASURE_LOG_KEY?.trim() || undefined;
   if (key === undefined ? env.NODE_ENV === 'production' : key.length < 32 || key.startsWith('placeholder')) {
@@ -50,7 +59,7 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
   try {
     await admin.connect();
     if (command.action === 'exportar') {
-      const { added, head } = await exportErasures(admin, command.path, { ...(key ? { key } : {}), ...(command.closing ? { closing: true } : {}) });
+      const { added, head } = await exportErasures(admin, command.path, { ...(key ? { key } : {}), ...(command.closing ? { closing: true } : {}), ...(command.firstTime === undefined ? {} : { firstTime: true }) });
       return answer(0, { exportados: added, total: head.count, ultimo: head.sequence, em: head.exportedAt, encerrado: head.closed === true });
     }
     const { entries, head } = await readErasureLog(command.path, key);
@@ -66,7 +75,7 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
     // Sem banco os serviços cairiam na versão em memória, que aqui não faria nada.
     if ((await database.health()).status !== 'connected') return failure('DATABASE_UNAVAILABLE', 'O banco da API não respondeu. Nada foi refeito.');
     // Antes de gravar qualquer linha: registro vazio, de outro sistema, mais antigo que a cópia ou com data que não vale não refaz nada.
-    const refusal = (command.windowCheckedBy ? null : futureDate(head, now)) ?? await admitReplay(admin, { entries, head });
+    const refusal = startedAfterStop(head, command.stoppedAt!) ?? (command.windowCheckedBy ? null : futureDate(head, now)) ?? await admitReplay(admin, { entries, head });
     if (refusal) return answer(2, { liberado: false, total: entries.length, motivo: refusal });
     const report = await replayErasures(admin, database, tools?.(database) ?? defaultReplayTools(database, config, (event) => console.error(JSON.stringify(event))), entries);
     const uncovered = command.windowCheckedBy ? null : uncoveredReason(head, command.stoppedAt!, now);
@@ -94,11 +103,14 @@ function readCommand([action, ...given]: string[]): Command | null {
   const options = new Map<string, string>();
   for (let index = 0; index < rest.length; index += 2) {
     const [flag, value] = [rest[index]!, rest[index + 1]?.trim()];
-    if (!value || !['--arquivo', '--parou-em', '--janela-conferida'].includes(flag) || options.has(flag)) return null;
+    if (!value || !['--arquivo', '--parou-em', '--janela-conferida', '--primeira-vez'].includes(flag) || options.has(flag)) return null;
     options.set(flag, value);
   }
   const path = options.get('--arquivo');
   if (!path) return null;
+  const firstTime = options.get('--primeira-vez');
+  // Começar e encerrar são passos separados.
+  if (firstTime !== undefined) return action === 'exportar' && options.size === 2 && !closing ? { action, path, firstTime } : null;
   if (action !== 'reaplicar') return options.size === 1 ? { action, path, ...(closing ? { closing } : {}) } : null;
   const stopped = options.get('--parou-em') ?? '';
   const name = options.get('--janela-conferida');

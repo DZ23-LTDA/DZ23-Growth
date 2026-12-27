@@ -99,6 +99,20 @@ describe('SEG-13: chat da equipe depois que o número mudou de dono', () => {
   });
 });
 
+describe('SEG-13: o que continua aparecendo depois da troca', () => {
+  it('a ficha, o texto escrito à mão e a conversa do site ou da API seguem à vista da equipe, como a tela avisa', async () => {
+    const office = harness();
+    office.changeOwner();
+    office.rows.whatsapp = [{ id: 'do-site', recordType: 'inbox_thread', provider: 'public_api', customer: 'Marina Alves', contactWaId: number, messages: [] } as unknown as WorkspaceRecordData];
+    office.rows.tasks = [{ id: 'a-mao', title: 'Cobrar a Marina no 11 98877-6655', status: 'pending' } as unknown as WorkspaceRecordData];
+    const ask = async (intent: 'operations' | 'human_handoff', query: string) => JSON.stringify(await office.actions.collectContext({ route: staffRoute, intent, query }));
+    const seen = await ask('human_handoff', '') + await ask('operations', '');
+    expect(seen).toContain('Cobrar a Marina');
+    expect(seen).toContain('Marina Alves');
+    expect(await ask('human_handoff', 'Marina')).toContain('Cadastro');
+  });
+});
+
 describe('SEG-13: atendimento do número depois da troca', () => {
   it('a conversa que a Sofia continua é a do dono de hoje', async () => {
     const office = harness();

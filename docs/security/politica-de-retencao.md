@@ -190,8 +190,10 @@ Cada arquivo tem uma linha no banco, criada antes de ele ser gravado: empresa, m
 mensagem, com a conversa ou no pedido do titular. Processo aberto segura o arquivo; se o armazenamento falhar, o apagamento fica na fila e tenta de novo.
 Prazo proposto: 1 ano (a validar). A rotina diária conta quantos passaram dele, mas não apaga nenhum.
 
-O arquivo recebido antes dessa regra não tem linha. `npm run storage:orphans -- listar` acha os que nenhum registro do sistema conhece e só grava a
-lista; `apagar` pede a quantidade exata da lista, feita há pelo menos 24 horas, e confere cada um de novo. Se a empresa tem processo aberto, nenhum
+O arquivo recebido antes dessa regra não tem linha. `npm run storage:orphans -- listar` separa dois grupos. O que uma conversa não excluída ainda cita
+está em uso: não entra na lista, é contado à parte e ganha a linha de dono que faltava, quando a mensagem diz de quem ele é. O que não tem linha nem
+conversa que o cite vai para a lista. `apagar` pede a quantidade exata dela, feita há pelo menos 24 horas, confere cada um de novo na hora e não
+apaga o que tiver dono ou estiver em conversa. Se a empresa tem processo aberto, nenhum
 arquivo dela sai. A lista pode ter nome de cliente no nome do arquivo: apague-a no fim.
 
 ## Prazo das cópias

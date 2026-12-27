@@ -128,7 +128,18 @@ export function uncoveredReason(head: ErasureLogHead, stoppedAt: Date, now: Date
   return null;
 }
 
+/**
+ * Registro começado depois da parada nasceu do banco que está aqui: não sabe do que foi apagado e voltou com a cópia. Conferir por fora não
+ * muda isso. null: ele já existia.
+ */
+export function startedAfterStop({ startedAt }: Pick<ErasureLogHead, 'startedAt'>, stoppedAt: Date): string | null {
+  if (startedAt === undefined || Date.parse(startedAt) <= stoppedAt.getTime()) return null;
+  return `Este registro foi começado em ${startedAt}, depois da parada informada (${stoppedAt.toISOString()}): ele não sabe do que foi apagado antes. Use o registro que o sistema já tinha, da cópia que fica fora do servidor.`;
+}
+
 const OTHER_SYSTEM = 'Este registro de apagamentos é de outro sistema. Use o que foi exportado por este.';
+
+const OTHER_LOG_FIRST = 'Este banco já começou a ser refeito com outro registro de apagamentos, e este não tem tudo o que foi refeito. Nada foi feito agora. Restaure a cópia de segurança de novo, aplique as migrações e rode reaplicar só com o registro certo, que é o último exportado.';
 
 /** Por que este registro não serve para este banco; null: serve. Só lê. */
 export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureLog, 'entries' | 'head'>): Promise<string | null> {
@@ -137,9 +148,10 @@ export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureL
   if (head.origin !== origin) return OTHER_SYSTEM;
   // Refazer também apaga: o que nasceu disso ainda não está no arquivo, até a próxima exportação.
   if (replayHash === head.hash) return null;
-  if (head.sequence !== undefined && await lastSequence(admin) > head.sequence) return `O banco vai até um apagamento mais novo que o último deste registro (nº ${head.sequence}): ele é mais antigo que a cópia restaurada. Use o último exportado.`;
+  if (head.sequence !== undefined && await lastSequence(admin) > head.sequence) return replayHash !== null ? OTHER_LOG_FIRST : `O banco vai até um apagamento mais novo que o último deste registro (nº ${head.sequence}): ele é mais antigo que a cópia restaurada. Use o último exportado.`;
   const known = new Set(entries.map(erasureKey));
   const missing = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry))).length;
+  if (missing > 0 && replayHash !== null) return OTHER_LOG_FIRST;
   return missing > 0 ? `O banco conhece ${missing} apagamento(s) que não estão neste registro: ele é mais antigo que a cópia restaurada. Use o último exportado.` : null;
 }
 
@@ -158,13 +170,13 @@ export async function admitReplay(admin: Client, log: Pick<ErasureLog, 'entries'
  * cópia restaurada: recusa até refazer. `closing`: última exportação antes de uma parada, com o sistema já fechado; espera o apagamento em
  * curso terminar e segura os novos até gravar.
  */
-export async function exportErasures(admin: Client, path: string, { key, closing = false }: { key?: string; closing?: boolean } = {}): Promise<{ added: number; head: ErasureLogHead }> {
-  if (!closing) return exportNow(admin, path, key, false);
+export async function exportErasures(admin: Client, path: string, { key, closing = false, firstTime = false }: { key?: string; closing?: boolean; firstTime?: boolean } = {}): Promise<{ added: number; head: ErasureLogHead }> {
+  if (!closing) return exportNow(admin, path, key, { closed: false, firstTime });
   await admin.query('BEGIN');
   try {
     await admin.query("SET LOCAL lock_timeout = '30s'");
     await admin.query('LOCK TABLE dz23_private.privacy_erasures IN SHARE MODE');
-    const exported = await exportNow(admin, path, key, true);
+    const exported = await exportNow(admin, path, key, { closed: true, firstTime: false });
     await admin.query('COMMIT');
     return exported;
   } catch (error) {
@@ -173,7 +185,7 @@ export async function exportErasures(admin: Client, path: string, { key, closing
   }
 }
 
-async function exportNow(admin: Client, path: string, key: string | undefined, closed: boolean): Promise<{ added: number; head: ErasureLogHead }> {
+async function exportNow(admin: Client, path: string, key: string | undefined, { closed, firstTime }: { closed: boolean; firstTime: boolean }): Promise<{ added: number; head: ErasureLogHead }> {
   const log = await readErasureLog(path, key);
   const { origin } = await databaseOrigin(admin);
   if (log.head?.origin && log.head.origin !== origin) throw new ErasureLogError('ERASURE_LOG_OTHER_SYSTEM', OTHER_SYSTEM);
@@ -181,13 +193,17 @@ async function exportNow(admin: Client, path: string, key: string | undefined, c
   const [at, sequence] = [await databaseClock(admin), await lastSequence(admin)];
   const known = new Set(log.entries.map(erasureKey));
   const stored = await databaseErasures(admin);
+  // Num banco restaurado, um registro novo diria que está tudo certo sem saber do que voltou.
+  if (log.head === null && stored.length > 0 && !firstTime) {
+    throw new ErasureLogError('ERASURE_LOG_NEW', `Não há registro neste caminho, e o banco já conhece ${stored.length} apagamento(s). Traga o registro anterior, da cópia que fica fora do servidor. Nada foi gravado.`);
+  }
   const present = new Set(stored.map(erasureKey));
   const absent = log.entries.filter((entry) => !present.has(erasureKey(entry))).length;
   if (absent > 0) {
     throw new ErasureLogError('ERASURE_DATABASE_BEHIND', `O banco não tem ${absent} apagamento(s) deste registro: parece uma cópia restaurada. Rode "reaplicar" antes de liberar o sistema.`);
   }
   const added = stored.filter((entry) => !known.has(erasureKey(entry)));
-  const head = await appendErasureLog(path, log, added, { at, origin, sequence, closed }, key);
+  const head = await appendErasureLog(path, log, added, { at, origin, sequence, closed, startedAt: log.head === null ? at.toISOString() : log.head.startedAt }, key);
   await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL WHERE replay_log_hash IS NOT NULL');
   return { added: added.length, head };
 }

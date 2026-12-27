@@ -44,6 +44,7 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
   const storage = {
     putObject: async ({ key, body }: { key: string; body: Uint8Array }) => { if (down) throw new Error('armazenamento fora do ar'); objects.set(key, body); },
     deleteObject: async (key: string) => { if (down) throw new Error('armazenamento fora do ar'); objects.delete(key); },
+    getObject: async (key: string) => { const body = objects.get(key); if (down || !body) throw new Error('armazenamento fora do ar'); return { key, body }; },
     createSignedDownloadUrl: async ({ key }: { key: string }) => `https://media.example/${key}`,
     listObjects: async ({ startAfter = '', limit = 1000 }: { startAfter?: string; limit?: number }) => [...objects.keys()].sort().filter((key) => key > startAfter).slice(0, Math.min(limit, 2)),
     getConfig: () => ({ bucket: 'arquivos' }),
@@ -234,6 +235,65 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
       await admin.query("INSERT INTO public.privacy_legal_holds (tenant_id, company_id, party_id, reason, created_by, updated_by) VALUES ($1, $2, $3, 'processo_judicial', 'dona', 'dona')", [tenantId, B.companyId, suspect]);
       expect(await run('apagar', '--arquivo', list(), '--confirmo', '3')).toMatchObject({ code: 2, apagados: 1, agoraTemDono: 1, presosPorProcesso: 1, falharam: 0 });
       expect([...objects.keys()].sort()).toEqual([owned, late, other, ...staying].sort());
+    });
+
+    describe('de antes da linha de dono, citados numa conversa', () => {
+      const photo = new TextEncoder().encode('foto');
+      const old = (name: string, scope = A) => own(scope, `sofia-media/2026/11/${name}`);
+      const talk = async (messages: Array<Record<string, unknown>>, data: Record<string, unknown> = {}) => {
+        const id = randomUUID();
+        await rows("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'whatsapp', $4::jsonb, 'sofia', 'sofia')",
+          [id, tenantId, A.companyId, JSON.stringify({ recordType: 'inbox_thread', provider: 'meta_whatsapp', contactWaId: NUMBER, messages, ...data })]);
+        return id;
+      };
+      const media = (filename: string, url = `https://media.example/${filename}`) => ({ media: { url, mimeType: 'image/png', filename } });
+
+      it('não entram na lista e ganham a linha de dono pela mensagem; o que só é citado pelo endereço fica protegido', async () => {
+        const [byMessage, byAddress, byInbox, separated, loose] = [old('wamid_A_1_-rg.png'), old('sem-mensagem.png'), old('wamid_inbox-foto.png'), old('wamid_antigo-cnh.png'), old('wamid_ninguem-x.png')];
+        for (const key of [byMessage, byAddress, byInbox, separated, loose]) objects.set(key, photo);
+        await talk([{ id: 'wamid.A/1=', body: 'SINTETICO', at: '2026-11-10T12:00:00.000Z', ...media('rg.png') }, { id: 'outra', ...media('y.png', `https://media.example/${byAddress}?assinatura=1`) }]);
+        await talk([{ id: 'wamid.antigo', ...media('cnh.png') }], { contactWaId: `anterior:${randomUUID()}:${randomUUID()}`, previousContactWaId: NUMBER });
+        const [contact, conversation, queue] = [randomUUID(), randomUUID(), randomUUID()];
+        await rows("INSERT INTO public.inbox_queues (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Fila')", [queue, tenantId, A.companyId]);
+        await rows("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, phone) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'Marina', $4)", [contact, tenantId, A.companyId, NUMBER]);
+        await rows("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, 'Marina')", [conversation, tenantId, A.companyId, contact, queue, NUMBER]);
+        await rows("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, kind, body, idempotency_key) VALUES ($1, $2, $3, 'wamid.inbox', 'inbound', 'text', 'SINTETICO', 'wamid.inbox')", [tenantId, A.companyId, conversation]);
+        expect(await run('listar', '--arquivo', list())).toMatchObject({ code: 0, arquivos: 5, semDono: 1, podemSair: 1, emConversa: 4, ganharamDono: 1 });
+        expect((JSON.parse(await readFile(list(), 'utf8')) as { keys: string[] }).keys).toEqual([loose]);
+        expect(await files()).toEqual([{ message_id: 'wamid.A/1=', contact_wa_id: NUMBER, status: 'ready', object_key: byMessage, size: photo.byteLength, days: SOFIA_MEDIA_KEEP_DAYS }]);
+        // Repetir não cria outra linha.
+        expect(await run('listar', '--arquivo', join(folder, 'de-novo.json'))).toMatchObject({ code: 0, semDono: 1, emConversa: 3, ganharamDono: 0 });
+        await age(25);
+        expect(await run('apagar', '--arquivo', list(), '--confirmo', '1')).toMatchObject({ code: 0, apagados: 1 });
+        expect([...objects.keys()].sort()).toEqual([byMessage, byAddress, byInbox, separated].sort());
+      });
+
+      it('o citado depois da lista é recusado na hora de apagar; excluída a conversa, sai', async () => {
+        const key = old('wamid_depois-rg.png');
+        objects.set(key, photo);
+        expect(await run('listar', '--arquivo', list())).toMatchObject({ podemSair: 1, emConversa: 0 });
+        await age(25);
+        const id = await talk([{ id: 'wamid.depois', ...media('rg.png') }]);
+        expect(await run('apagar', '--arquivo', list(), '--confirmo', '1')).toMatchObject({ code: 2, apagados: 0, emConversa: 1, agoraTemDono: 0 });
+        expect(objects.has(key)).toBe(true);
+        await rows('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [id]);
+        expect(await run('apagar', '--arquivo', list(), '--confirmo', '1')).toMatchObject({ code: 0, apagados: 1, emConversa: 0 });
+        expect(objects.size).toBe(0);
+      });
+
+      it('conferir e apagar é um passo só: o processo registrado no meio espera', async () => {
+        const key = old('wamid_junto-rg.png');
+        objects.set(key, photo);
+        await run('listar', '--arquivo', list());
+        await age(25);
+        let locked: unknown;
+        const deleting = vi.spyOn(storage, 'deleteObject').mockImplementation(async (removed) => {
+          locked = (await admin.query("SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended($1, 0)) AS free", [`dz23:legal_holds:${tenantId}:${A.companyId}`])).rows[0].free;
+          objects.delete(removed);
+        });
+        try { expect(await run('apagar', '--arquivo', list(), '--confirmo', '1')).toMatchObject({ code: 0, apagados: 1 }); } finally { deleting.mockRestore(); }
+        expect(locked).toBe(false);
+      });
     });
 
     it('lista de outro armazenamento, ou com chave que não pode sair, é recusada; falha do armazenamento é contada e dá para repetir', async () => {

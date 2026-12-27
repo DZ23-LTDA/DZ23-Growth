@@ -17,8 +17,7 @@ import type { AccessResource, EffectiveAccess } from '../../../access-control/ac
 import type { SofiaContextItem } from '../memory/sofia-memory.types.js';
 import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
 import type { ChannelContextEntry } from './sofia-channel-context.js';
-import type { SofiaPreviousOwnerCheck } from './sofia-reading.js';
-import type { WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
+import type { SofiaPreviousOwnerCheck, SofiaRecordWriter, SofiaRecords } from './sofia-reading.js';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../workspace-records/index.js';
 import type { AiMemoryModule } from '../../memory/index.js';
 import type { CommercialContextItem, CommercialContextKind, CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
@@ -199,11 +198,13 @@ export type SofiaEnterpriseInboxSyncInput = {
 };
 
 export class SofiaEnterpriseActionsService {
-  /** SEG-13: tudo o que a Sofia lê de conversa, tarefa, cadastro e memória passa por aqui; `workspaceRecords` fica para gravar. */
+  /** SEG-13: tudo o que a Sofia lê de conversa, tarefa, cadastro e memória passa por aqui. */
   private readonly reading: SofiaReading;
+  /** Só grava: quem precisa ler usa `reading`. */
+  private readonly writer: SofiaRecordWriter | undefined;
 
   constructor(
-    private readonly workspaceRecords?: WorkspaceRecordsRepository,
+    records?: SofiaRecords,
     private readonly logger?: SofiaActionsLogger,
     private readonly contextAccess?: SofiaContextAccessPort,
     /** F1-FIX5 item 2.7: trilha de auditoria (lida na hora da escrita; o plugin pode vir depois). */
@@ -215,14 +216,15 @@ export class SofiaEnterpriseActionsService {
     /** SEG-13: a mensagem é de quem tinha o número antes de ele mudar de dono? */
     fromPreviousOwner?: SofiaPreviousOwnerCheck,
   ) {
-    this.reading = new SofiaReading(workspaceRecords, commercial, fromPreviousOwner);
+    this.reading = new SofiaReading(records, commercial, fromPreviousOwner);
+    this.writer = records;
   }
 
   /**
    * F1-FIX5 item 2.7: escritas da Sofia gravam `record.*` na trilha, na transação da escrita, como
    * ator "agent" e no escopo da rota. Sem requisição de usuário: o evento traz ator e escopo.
    */
-  private writes(route: SofiaChannelRoute, records: WorkspaceRecordsRepository): AuditedRecordWrites {
+  private writes(route: SofiaChannelRoute, records: SofiaRecordWriter): AuditedRecordWrites {
     const scope = { tenantId: route.tenantId, companyId: route.companyId ?? '' };
     const systemRequest = { id: `sofia:${route.id}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
     return auditedRecordWrites(records, auditHook(systemRequest, this.auditSink?.()), {
@@ -284,14 +286,14 @@ export class SofiaEnterpriseActionsService {
 
   private async currentArticle(route: SofiaChannelRoute, item: SofiaContextItem): Promise<SofiaContextItem | undefined> {
     const id = item.metadata.articleId;
-    if (!this.workspaceRecords || !route.companyId || typeof id !== 'string') return undefined;
+    if (!this.writer || !route.companyId || typeof id !== 'string') return undefined;
     const article = await this.reading.get({ tenantId: route.tenantId, companyId: route.companyId, resource: 'knowledge', id });
     if (!article || !(isStaffRoute(route) || isPublishedArticle(article))) return undefined;
     return { ...item, content: knowledgeArticleText(article), metadata: { origin: 'workspace-knowledge-base', articleId: id, requires: 'sofia' } };
   }
 
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {
-    if ((!this.workspaceRecords && !this.commercial && !this.finance) || !input.route.companyId || !this.contextAccess) {
+    if ((!this.writer && !this.commercial && !this.finance) || !input.route.companyId || !this.contextAccess) {
       return [];
     }
     let access: EffectiveAccess | null;
@@ -348,7 +350,7 @@ export class SofiaEnterpriseActionsService {
         continue;
       }
       const resource = source.workspace;
-      if (!this.workspaceRecords) continue;
+      if (!this.writer) continue;
       try {
         const result = await this.reading.list({
           tenantId: input.route.tenantId,
@@ -374,11 +376,11 @@ export class SofiaEnterpriseActionsService {
   }
 
   async createHumanHandoffTask(input: SofiaEnterpriseHandoffTaskInput): Promise<WorkspaceRecordData | undefined> {
-    if (!this.workspaceRecords || !input.route.companyId) {
+    if (!this.writer || !input.route.companyId) {
       return undefined;
     }
 
-    const records = this.workspaceRecords;
+    const records = this.writer;
     const companyId = input.route.companyId;
     const create = () => this.writes(input.route, records).create({
         tenantId: input.route.tenantId,
@@ -440,7 +442,7 @@ export class SofiaEnterpriseActionsService {
   }
 
   async createSalesFollowUpTask(input: SofiaEnterpriseSalesFollowUpInput): Promise<WorkspaceRecordData | undefined> {
-    if (!this.workspaceRecords || !input.route.companyId) {
+    if (!this.writer || !input.route.companyId) {
       return undefined;
     }
 
@@ -457,7 +459,7 @@ export class SofiaEnterpriseActionsService {
         return existing.items[0];
       }
 
-      return await this.writes(input.route, this.workspaceRecords).create({
+      return await this.writes(input.route, this.writer).create({
         tenantId: input.route.tenantId,
         companyId: input.route.companyId,
         resource: 'tasks',
@@ -491,10 +493,10 @@ export class SofiaEnterpriseActionsService {
   async syncInboxThread(input: SofiaEnterpriseInboxSyncInput): Promise<WorkspaceRecordData | undefined> {
     // SEG-13: as conversas da empresa são com clientes; a de uma pessoa da equipe com a Sofia é só dela.
     if (isStaffRoute(input.route)) return undefined;
-    if (!this.workspaceRecords || !input.route.companyId) {
+    if (!this.writer || !input.route.companyId) {
       this.logger?.warn({
         event: 'sofia_inbox_sync_skipped',
-        reasonCode: !this.workspaceRecords ? 'WORKSPACE_RECORDS_UNAVAILABLE' : 'SOFIA_ROUTE_COMPANY_REQUIRED',
+        reasonCode: !this.writer ? 'WORKSPACE_RECORDS_UNAVAILABLE' : 'SOFIA_ROUTE_COMPANY_REQUIRED',
         provider: input.route.provider,
         channelKey: maskOperationalId(input.route.channelKey),
         tenantId: maskOperationalId(input.route.tenantId),
@@ -535,7 +537,7 @@ export class SofiaEnterpriseActionsService {
           return thread;
         }
 
-        const updated = await this.writes(input.route, this.workspaceRecords).update({
+        const updated = await this.writes(input.route, this.writer).update({
           tenantId: input.route.tenantId,
           companyId: input.route.companyId,
           resource: 'whatsapp',
@@ -555,7 +557,7 @@ export class SofiaEnterpriseActionsService {
         return updated;
       }
 
-      const created = await this.writes(input.route, this.workspaceRecords).create({
+      const created = await this.writes(input.route, this.writer).create({
         tenantId: input.route.tenantId,
         companyId: input.route.companyId,
         resource: 'whatsapp',

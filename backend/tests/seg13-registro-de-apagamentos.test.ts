@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { admitReplay, exportErasures, futureDate, logRefusal, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
-import { runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
+import { admitReplay, exportErasures, futureDate, logRefusal, startedAfterStop, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
+import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 
 import type { Erasure, ErasureKind, ErasureLogHead } from '../api/src/privacy/retention/erasure-log.js';
 
@@ -120,13 +120,13 @@ describe('registro de apagamentos fora do banco', () => {
       await expect(admitReplay(admin, log)).resolves.toBeNull();
       expect(written).toEqual([log.head!.hash]);
       await expect(logRefusal(bank([first, second, third], log.head!.hash).admin, log)).resolves.toBeNull();
-      await expect(logRefusal(bank([first, second, third], 'outro').admin, log)).resolves.toContain('1 apagamento(s)');
+      await expect(logRefusal(bank([first, second, third], 'outro').admin, log)).resolves.toContain('outro registro');
     });
 
     it('a exportação grava a origem e não toca no arquivo de outro sistema', async () => {
       const path = join(folder, 'novo.jsonl');
       const { admin, written } = bank([first]);
-      await expect(exportErasures(admin, path)).resolves.toMatchObject({ added: 1, head: { origin: mine } });
+      await expect(exportErasures(admin, path, { firstTime: true })).resolves.toMatchObject({ added: 1, head: { origin: mine } });
       expect(written).toEqual([null]);
       const { file } = await exported([first], other);
       const before = await readFile(file, 'utf8');
@@ -141,7 +141,7 @@ describe('registro de apagamentos fora do banco', () => {
         vi.setSystemTime(new Date(wrong));
         const { admin } = bank([first, second], null, new Date('2026-12-22T12:05:00Z'), 7);
         const file = join(folder, `servidor-${wrong.slice(11, 13)}.jsonl`);
-        const { head } = await exportErasures(admin, file);
+        const { head } = await exportErasures(admin, file, { firstTime: true });
         expect(head).toMatchObject({ exportedAt: '2026-12-22T12:05:00.000Z', sequence: 7 });
         expect(head.closed).toBeUndefined();
         expect((admin as { query: ReturnType<typeof vi.fn> }).query.mock.calls.join()).not.toContain('LOCK TABLE');
@@ -150,6 +150,48 @@ describe('registro de apagamentos fora do banco', () => {
         // A exportação de sempre, depois, tira o encerramento: o sistema pode ter voltado.
         expect((await exportErasures(admin, file)).head.closed).toBeUndefined();
       }
+    });
+
+    it('registro novo num banco que já conhece apagamentos: só com a confirmação de primeira vez; encerrar não começa registro', async () => {
+      const file = join(folder, 'comecado.jsonl');
+      for (const options of [{}, { closing: true }]) await expect(exportErasures(bank([first]).admin, file, options)).rejects.toMatchObject({ code: 'ERASURE_LOG_NEW' });
+      expect((await readErasureLog(file)).head).toBeNull();
+      // Banco sem nenhum apagamento: não há o que esconder.
+      await expect(exportErasures(bank([]).admin, join(folder, 'zero.jsonl'))).resolves.toMatchObject({ head: { startedAt: '2026-12-22T12:05:00.000Z' } });
+      await exportErasures(bank([first]).admin, file, { firstTime: true });
+      // As seguintes guardam quando ele foi começado.
+      const { head } = await exportErasures(bank([first, second], null, new Date('2026-12-23T12:05:00Z')).admin, file, { closing: true });
+      expect(head).toMatchObject({ exportedAt: '2026-12-23T12:05:00.000Z', startedAt: '2026-12-22T12:05:00.000Z', closed: true });
+      expect(startedAfterStop(head, new Date('2026-12-22T12:04:59Z'))).toContain('depois da parada');
+      expect(startedAfterStop(head, new Date('2026-12-22T12:05:00Z'))).toBeNull();
+      expect(startedAfterStop({}, new Date(0))).toBeNull();
+    });
+
+    it('a hora em que o registro foi começado faz parte da assinatura', async () => {
+      const [file, key] = [join(folder, 'assinado.jsonl'), 'c'.repeat(32)];
+      await exportErasures(bank([first]).admin, file, { key, firstTime: true });
+      await expect(readErasureLog(file, key)).resolves.toMatchObject({ head: { startedAt: expect.any(String) } });
+      const { startedAt: _started, ...head } = JSON.parse(await readFile(erasureHeadPath(file), 'utf8')) as Record<string, unknown>;
+      for (const changed of [head, { ...head, startedAt: '2026-01-01T00:00:00.000Z' }]) {
+        await writeFile(erasureHeadPath(file), JSON.stringify(changed));
+        await expect(readErasureLog(file, key)).rejects.toMatchObject({ code: 'ERASURE_LOG_SIGNATURE' });
+      }
+    });
+
+    it('começar um registro pede a frase escrita por quem opera, e nunca junto com o encerramento', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      onTestFinished(() => { spy.mockRestore(); });
+      const file = join(folder, 'frase.jsonl');
+      for (const [argv, code] of [[['--primeira-vez', 'sim'], 'PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED'], [['--primeira-vez'], 'PRIVACY_ERASURES_USAGE'], [['--primeira-vez', FIRST_TIME_PHRASE, '--encerrar'], 'PRIVACY_ERASURES_USAGE'],
+        [['--primeira-vez', 'Este banco esta em uso e nao veio de uma copia'], 'DATABASE_MIGRATION_URL_REQUIRED']] as const) {
+        expect(await runPrivacyErasuresCommand({ NODE_ENV: 'test' }, ['exportar', '--arquivo', file, ...argv])).toBe(1);
+        expect(spy.mock.lastCall![0]).toContain(code);
+      }
+    });
+
+    it('registro errado primeiro: a recusa seguinte diz o que aconteceu e manda restaurar de novo', async () => {
+      const { log } = await exported([first, second, third], mine, 3);
+      await expect(logRefusal(bank([first, second], 'f'.repeat(64), undefined, 9).admin, log)).resolves.toMatch(/outro registro[\s\S]*Restaure a cópia de segurança de novo/u);
     });
 
     it('banco com apagamento de número maior que o do registro é mais novo que ele: recusado', async () => {

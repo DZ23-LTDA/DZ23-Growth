@@ -45,14 +45,14 @@ describe("Este número mudou de dono", () => {
     openMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Este número mudou de dono" }));
     const dialog = await screen.findByRole("alertdialog", { name: "O número de Marina mudou de dono?" });
-    for (const text of ["ficam só como histórico", "são canceladas", "processo", "Quem aprova recebe um aviso", "desfazer em 30 dias"]) expect(dialog).toHaveTextContent(text);
+    for (const text of ["ainda pode ver o nome antigo", "ficam só como histórico", "são canceladas", "processo", "Quem aprova recebe um aviso", "desfazer em 30 dias"]) expect(dialog).toHaveTextContent(text);
     expect(numberChanged).not.toHaveBeenCalled();
     await expectNoAxeViolations(dialog);
     fireEvent.click(screen.getByRole("button", { name: "Sim, mudou de dono" }));
     expect(await screen.findByText("Pronto: o histórico foi separado")).toBeVisible();
     expect(numberChanged).toHaveBeenCalledExactlyOnceWith("conversa-1");
     expect(screen.getByText(/2 mensagens que ainda não tinham saído foram canceladas/u)).toBeVisible();
-    expect(screen.getByText(/A Sofia deixa de usar as conversas, as tarefas e as lembranças do dono anterior/u)).toBeVisible(); // seg13-sofia-dono-atual prova cada uma
+    expect(screen.getByText(/A Sofia deixa de usar as conversas, as tarefas e as lembranças que foram separadas\. A equipe ainda pode ver o nome antigo, também nas respostas da Sofia à equipe: na ficha dele, em texto escrito à mão e em conversa do site ou da API\./u)).toBeVisible(); // seg13-sofia-dono-atual prova cada uma
     expect(screen.getByText(/desfaça até 31\/12\/2026 00:30\./u)).toBeVisible(); // hora da empresa (Noronha), não a do computador
     expect(screen.getByRole("link", { name: "Marina Lima" })).toHaveAttribute("href", "/dashboard/contatos?registro=p-1");
     fireEvent.click(screen.getByRole("button", { name: "Entendi" }));

@@ -94,7 +94,8 @@ depois disso tira o encerramento.
 2. Pare o `dz23-registro-apagamentos.timer`. Traga a cópia mais nova, guardada
    fora do servidor, de `apagamentos.jsonl` e `apagamentos.jsonl.cabeca.json`
    (pasta `registro-de-apagamentos/<dia>/`), as duas para o mesmo lugar. Nunca
-   comece um registro novo sobre um banco restaurado.
+   comece um registro novo sobre um banco restaurado: `exportar` recusa sem
+   `--primeira-vez`, e `reaplicar` recusa registro começado depois da parada.
 3. Restaure o banco e aplique as migrações. Prefira reconstruir o índice da Sofia
    a partir dos dados em vez de restaurar o antigo.
 4. Com o ambiente da API (banco, armazenamento, memória da Sofia) e a
@@ -118,14 +119,22 @@ npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --paro
    outro meio os pedidos feitos depois da última exportação, refaça cada um e
    repita com `--janela-conferida "<nome de quem conferiu>"`. A hora que vale é a do
    banco; quem decide é o número do último apagamento, não a data.
-8. Rode `privacy:erasures -- exportar` uma vez à mão e só então ligue o timer.
+8. Usou o registro errado primeiro (um mais antigo, por exemplo)? Quando o banco
+   já tem o que o registro certo não tem, o comando diz que ele começou a ser
+   refeito com outro registro e não faz mais nada.
+   Então: a) deixe o sistema fechado; b) restaure a cópia de segurança de novo, a
+   mesma do passo 3, e aplique as migrações; c) separe o registro certo, o último
+   exportado, e tire o errado da pasta; d) rode `conferir` e `reaplicar` com ele.
+   Não rode `exportar` antes disso.
+9. Rode `privacy:erasures -- exportar` uma vez à mão e só então ligue o timer.
 
 O registro é assinado com `PRIVACY_ERASURE_LOG_KEY`, que só existe no ambiente da
 API e no cofre. Linha a menos, número, data ou encerramento mudados à mão são
 recusados mesmo com a cabeça refeita. Limite: quem é root no servidor em uso tem o
 arquivo e a chave; contra ele valem as cópias de fora, uma pasta por dia. Para
-trocar a chave, guarde o arquivo atual e comece outro com `--primeira-vez`, a
-partir do banco em uso, nunca de uma cópia restaurada. Ao ligar a chave pela
+trocar a chave, guarde o arquivo atual e comece outro com
+`--primeira-vez "este banco está em uso e não veio de uma cópia"`, nunca sobre uma
+cópia restaurada. Ao ligar a chave pela
 primeira vez, faça o mesmo: registro sem assinatura não é aceito com ela.
 
 O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
@@ -137,8 +146,8 @@ Instalação: `ops/backup/dz23-registro-apagamentos` vai para `/usr/local/sbin/`
 unidades de `ops/systemd/` para `/etc/systemd/system/`. No arquivo de ambiente da
 unidade, defina `R2_UPLOADER` (o programa que envia a cópia para fora) e
 `DZ23_API_CONTAINER_FILTER` (como achar o contêiner da API, no formato de
-`docker ps --filter`). Rode uma vez à mão com `--primeira-vez` e depois ligue o
-timer. Uma rodada que falhou aparece em `systemctl --failed`.
+`docker ps --filter`). Rode uma vez à mão com `--primeira-vez` e a frase
+acima, e depois ligue o timer. Uma rodada que falhou aparece em `systemctl --failed`.
 
 ## Volume and Object Restore Evidence
 

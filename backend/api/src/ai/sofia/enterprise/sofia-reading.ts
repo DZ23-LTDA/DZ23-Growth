@@ -11,6 +11,10 @@ import type {
 } from '../../../workspace-records/index.js';
 import type { AiMemoryMetadata } from '../../memory/index.js';
 
+/** O que a Sofia recebe para guardar conversa e tarefa; quem lê é só `SofiaReading`. */
+export type SofiaRecords = WorkspaceRecordsRepository;
+export type SofiaRecordWriter = Pick<WorkspaceRecordsRepository, 'create' | 'update' | 'delete'>;
+
 type Scope = { tenantId: string; companyId: string };
 
 /** O registro vem de quem tinha o número antes de ele mudar de dono? E a mensagem? */

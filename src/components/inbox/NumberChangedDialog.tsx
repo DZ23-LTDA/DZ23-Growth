@@ -14,6 +14,9 @@ import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
 
 interface Props { thread: InboxThread; open: boolean; onOpenChange: (open: boolean) => void }
 
+/** O que a separação não alcança (seg13-sofia-dono-atual, "o que continua aparecendo"). */
+const OLD_NAME_NOTICE = "A equipe ainda pode ver o nome antigo, também nas respostas da Sofia à equipe: na ficha dele, em texto escrito à mão e em conversa do site ou da API.";
+
 /** SEG-13: a equipe diz que o número mudou de dono, e o histórico do dono anterior fica separado de quem usa o número hoje. */
 export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
   const numberChanged = useInboxStore((state) => state.numberChanged);
@@ -41,7 +44,7 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
             <AlertDialogHeader>
               <AlertDialogTitle>Pronto: o histórico foi separado</AlertDialogTitle>
               <AlertDialogDescription>
-                A próxima mensagem deste número abre uma conversa nova. A Sofia deixa de usar as conversas, as tarefas e as lembranças do dono anterior, e não liga mais este número ao nome dele. A ficha dele, se houver, continua nos clientes.
+                A próxima mensagem deste número abre uma conversa nova. A Sofia deixa de usar as conversas, as tarefas e as lembranças que foram separadas. {OLD_NAME_NOTICE}
                 {result.undoUntil ? ` Se foi engano, abra a conversa antiga e desfaça até ${formatInstant(result.undoUntil, companyZone)}.` : ""}
                 {result.unsentMessages > 0 ? ` ${result.unsentMessages === 1 ? "Uma mensagem que ainda não tinha saído foi cancelada." : `${result.unsentMessages} mensagens que ainda não tinham saído foram canceladas.`}` : ""}
               </AlertDialogDescription>
@@ -73,6 +76,7 @@ export function NumberChangedDialog({ thread, open, onOpenChange }: Props) {
               <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
                 <li>Todas as conversas deste número são encerradas e ficam só como histórico.</li>
                 <li>A próxima mensagem abre uma conversa nova, sem as mensagens do dono anterior. A Sofia também deixa de usar o que foi separado.</li>
+                <li>{OLD_NAME_NOTICE}</li>
                 <li>Mensagens que ainda não saíram são canceladas.</li>
                 <li>Se houver processo ou pedido de dados do dono anterior, as conversas antigas continuam sendo encontradas pelo número.</li>
                 <li>Quem aprova recebe um aviso. Dá para desfazer em 30 dias.</li>
