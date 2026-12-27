@@ -46,6 +46,8 @@ const downSql = read(new URL('down/20261213000360_f5_guarda_ordem_servico.sql', 
 
 // FIX-GUARDA-19: a 20261222000600 semeia a v2 da classe 19 e a classe 20; o down/ dela roda antes do da 000360 (ordem inversa).
 const guarda19Down = read(new URL('down/20261222000600_f6_guarda_classes_19_20.sql', scriptsDir));
+// A classe 21 (000610) é mais nova: a volta dela vem antes.
+const guarda21Down = read(new URL('down/20261229000610_seg_guarda_registro_excluido.sql', scriptsDir));
 
 const tenantId = randomUUID();
 const scope = { tenantId, companyId: randomUUID() };
@@ -219,14 +221,14 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
   it('down/ da 000360 recusa com anexo de OS sob a classe; sem anexo tira a classe e a up volta (transação desfeita no fim)', async () => {
     expect(upSql).not.toBe('');
     const count = async () => Number((await admin.query<{ n: string }>('SELECT count(*)::text AS n FROM public.privacy_retention_policies')).rows[0]!.n);
-    expect(await count()).toBe(12);
+    expect(await count()).toBe(13);
     await admin.query('BEGIN');
     try {
       expect(await errorText(admin.query(downSql))).toMatch(/DZ23_F5_GUARDA_OS_DOWN_HAS_ROWS/u);
     } finally {
       await admin.query('ROLLBACK');
     }
-    expect(await count()).toBe(12);
+    expect(await count()).toBe(13);
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 2: o agendamento da E2 (000400) aponta a OS (o TRUNCATE recusa); o down dela roda antes, nesta
@@ -235,6 +237,8 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query(`TRUNCATE ${OS_TABLES.map((table) => `public.${table}`).join(', ')}`);
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query(guarda21Down);
+      expect(await count()).toBe(12);
       await admin.query(guarda19Down);
       expect(await count()).toBe(10);
       await admin.query(downSql);
