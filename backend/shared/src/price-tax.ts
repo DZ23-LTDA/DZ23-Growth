@@ -6,6 +6,8 @@
  * Quem calcula é `fiscal/price-composition`; todo o resto LÊ `SaleTaxSplit`.
  */
 
+import type { IcmsBaseAnswer } from './icms-base-choice.js';
+
 /** `inclui`: o preço combinado já tem CBS e IBS dentro. `sem`: eles somam por cima do combinado. */
 export const PRICE_TAX_MODES = ['inclui', 'sem'] as const;
 export type PriceTaxMode = (typeof PRICE_TAX_MODES)[number];
@@ -15,6 +17,17 @@ export const DEFAULT_PRICE_TAX_MODE: PriceTaxMode = 'inclui';
 export const COMMISSION_TAX_BASES = ['combinado', 'sem_cbs_ibs'] as const;
 export type CommissionTaxBase = (typeof COMMISSION_TAX_BASES)[number];
 export const DEFAULT_COMMISSION_TAX_BASE: CommissionTaxBase = 'combinado';
+
+/** P257: com o que a venda foi confirmada. A nota usa isto, mesmo que a empresa troque a escolha depois. */
+export type ConfirmedTaxBase = {
+  /** Instante das regras da conta (ISO 8601, UTC). */
+  knownAt: string;
+  /** Por estado: a CBS e o IBS entraram na base do ICMS? Vazio quando a conta não perguntou. */
+  icmsBase: Partial<Record<string, IcmsBaseAnswer>>;
+};
+
+/** O instante em que a venda foi confirmada. */
+export const confirmedAt = (base: ConfirmedTaxBase): Date => new Date(base.knownAt);
 
 export type SaleTaxSplitLine = {
   itemId: string;
@@ -40,6 +53,7 @@ export type SaleTaxSplit = {
   ibsCents: number;
   /** IPI e ICMS-ST cobrados (D7). Ausente quando não há. */
   otherOnTopCents?: number;
+  confirmed?: ConfirmedTaxBase;
   lines: SaleTaxSplitLine[];
 };
 

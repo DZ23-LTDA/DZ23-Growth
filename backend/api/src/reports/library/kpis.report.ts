@@ -174,6 +174,12 @@ const EARLIER_REVERSALS = (direction: 'receber' | 'pagar', count: number) =>
   `${count} ${count === 1 ? 'baixa' : 'baixas'} a ${direction} de antes do período ${count === 1 ? 'foi estornada' : 'foram estornadas'} nele: o valor sai deste período, não do mês em que foi pago. Se os estornos passam das baixas, o prazo médio fica sem base.`;
 const ADVANCES = (direction: 'receber' | 'pagar', count: number) =>
   `${count} baixa(s) a ${direction} paga(s) antes da emissão do título (adiantamento) ficaram fora da média do ${direction === 'receber' ? 'PMR' : 'PMP'} (aparecem na conferência).`;
+/** PEND-218: a lista vai inteira até este tamanho. */
+const MISSING_COSTS_LISTED = 50;
+const MISSING_COSTS = (names: readonly string[]): string => `Margem da mercadoria: ${names.length === 1 ? 'falta o custo de 1 item' : `faltam custos de ${names.length} itens`}. `
+  + `O que foi vendido ${names.length === 1 ? 'dele' : 'deles'} sem custo lançado ficou fora da conta: ${names.slice(0, MISSING_COSTS_LISTED).join('; ')}${names.length > MISSING_COSTS_LISTED ? `; e mais ${names.length - MISSING_COSTS_LISTED}` : ''}. `
+  + 'Lance a entrada desses produtos no estoque com o custo antes de vender.';
+
 const SOURCE_FAILURES = {
   vendas: { timeout: SALES_TIMEOUT, failed: SALES_FAILED }, cmv: { timeout: CMV_TIMEOUT, failed: CMV_FAILED }, mercadoria: { timeout: GOODS_TIMEOUT, failed: GOODS_FAILED },
 } as const;
@@ -366,6 +372,7 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
       } else {
         const cmv = await isolated('cmv', (inner) => sources.cmv(inner, period));
         const goods = await isolated('mercadoria', (inner) => sources.goods(inner, period));
+        if (goods && goods.missing.length > 0) limitations.push(MISSING_COSTS(goods.missing));
         margins(cmv === null ? unavailable() : valued(marginOf(liquidoCents, totalOf(cmv, 'cmvCents'))), goods === null ? unavailable() : valued(marginOf(goods.revenueCents, goods.costCents)));
       }
       // Financeiro: inadimplência e PMR (a receber), PMP (a pagar) — só com a visão da empresa inteira.

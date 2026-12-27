@@ -11,6 +11,7 @@ import { originPayloadOf } from '../api/src/fiscal/origins/origin-composer.js';
 import { postgresFiscalOriginSources } from '../api/src/fiscal/origins/origin-sources.js';
 import { createSaleOriginReader } from '../api/src/fiscal/origins/sale-origin.reader.js';
 import { PostgresPriceCompositionRepository, PriceCompositionService } from '../api/src/fiscal/price-composition/index.js';
+import { CompanyTaxRulesService, PostgresTaxRuleRepository, createTaxRuleResolver, postgresCompanyTaxRulesBackend } from '../api/src/fiscal/tax-rules/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
 import { validEnv } from './helpers/env.js';
 import { cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -43,6 +44,8 @@ describeWithDatabase('R27-B6: serviço de composição no PostgreSQL', () => {
   let matriz: string;
   let service: PriceCompositionService<DatabaseTransaction>;
   let preview: FiscalPreviewService;
+  /** P257: a base do ICMS vem da escolha gravada no banco; o resto, do mesmo catálogo SINTETICO. */
+  let chosen: { preview: FiscalPreviewService; service: PriceCompositionService<DatabaseTransaction> };
   let operacao: (ipi: boolean) => void;
   let sequence = 0;
 
@@ -75,11 +78,18 @@ describeWithDatabase('R27-B6: serviço de composição no PostgreSQL', () => {
     operacao(false);
     preview = new FiscalPreviewService({ context, resolver: resolverOf(rules, '2027-01-31T00:00:00.000Z'), codes: () => officialCodeLookup(), clock: { now: () => new Date('2027-01-20T12:00:00.000Z') } });
     service = new PriceCompositionService({ preview, repository });
+    const [memory, stored] = [resolverOf(rules, '2027-01-31T00:00:00.000Z'), createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(database), clock: { now: () => new Date(Date.now() + 1000) } })];
+    const withChoice = new FiscalPreviewService({ context, codes: () => officialCodeLookup(), clock: { now: () => new Date() }, resolver: { resolve: (scope, query) => (query.match.operationId === 'base-do-icms:cbs-ibs'
+      ? stored.resolve(scope, query) : memory.resolve(scope, { ...query, knownAt: new Date('2027-01-20T12:00:00.000Z') })) } });
+    chosen = { preview: withChoice, service: new PriceCompositionService({ preview: withChoice, repository }) };
   });
 
   afterAll(async () => {
     if (tenantId) {
       await admin.query('BEGIN');
+      await admin.query('ALTER TABLE public.fiscal_company_tax_rules DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.fiscal_company_tax_rules WHERE tenant_id::text = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.fiscal_company_tax_rules ENABLE TRIGGER USER');
       for (const table of TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query('DELETE FROM public.fiscal_price_composition_lines WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM public.fiscal_price_compositions WHERE tenant_id = $1', [tenantId]);
@@ -169,6 +179,45 @@ describeWithDatabase('R27-B6: serviço de composição no PostgreSQL', () => {
     const { rows } = await admin.query('SELECT (SELECT count(*)::int FROM public.sales_documents WHERE id = $1) AS vendas, (SELECT count(*)::int FROM public.fiscal_price_composition_lines WHERE item_id = $2) AS linhas',
       [saleId, lineId]);
     expect(rows[0]).toEqual({ vendas: 0, linhas: 0 });
+  });
+
+  it('P257: a venda guarda a base do ICMS com que foi confirmada; a troca da escolha vale para as próximas, e a nota sai com o valor da venda', async () => {
+    operacao(false);
+    const choices = new CompanyTaxRulesService(postgresCompanyTaxRulesBackend(database, { now: () => new Date() })) as unknown as CompanyTaxRulesService<never>;
+    const choose = async (answer: 'dentro' | 'fora') => {
+      const { today, choices: seen } = await choices.icmsBase(A);
+      await choices.chooseIcmsBase({ scope: A, actorId: 'dono', audit: async () => undefined }, { uf: 'SP', answer, validFrom: today, reason: 'Orientação SINTETICA do contador.', accountantConfirmed: true,
+        seen: seen.map((choice) => `${choice.id}@v${choice.version}`) });
+      return today < '2027-01-04' ? '2027-01-04' : today;
+    };
+    const confirm = async (factDate: string) => {
+      const [saleId, lineId] = [randomUUID(), randomUUID()];
+      const request = pedido(lineId, 'sem', factDate);
+      const prepared = await chosen.service.prepare(A, request);
+      if (prepared.kind !== 'composta') throw new Error(prepared.reason);
+      const split = await database.withTenantScope(A, async (tx) => {
+        await gravarVenda(tx, saleId, lineId, prepared.value);
+        await chosen.service.commit(tx, A, prepared.value, { kind: 'venda', id: saleId }, request, 'vendas-1');
+        return chosen.service.find(tx, A, { kind: 'venda', id: saleId });
+      });
+      return { saleId, request, split: split!, cents: prepared.value.payableCents };
+    };
+    const day = await choose('fora');
+    const first = await confirm(day);
+    expect(first.cents).toBe(108_610);
+    expect(first.split.confirmed).toMatchObject({ icmsBase: { SP: 'fora' }, knownAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u) });
+    await choose('dentro');
+    const second = await confirm(day);
+    expect(second.split.confirmed!.icmsBase).toEqual({ SP: 'dentro' });
+    expect(second.cents).not.toBe(first.cents);
+    for (const sale of [first, second]) {
+      const nota = await database.withTenantScope(A, async (tx) => {
+        const snapshot = await createSaleOriginReader(postgresFiscalOriginSources(database)).read(tx, A, { kind: 'venda', id: sale.saleId }, { actorId: 'dono' });
+        return createTaxFiscalDocumentComposer(chosen.preview).compose(tx, { scope: A, actorId: 'dono', type: 'nfe', purpose: 'normal', establishmentId: matriz, knownAt: new Date(),
+          origin: { ...snapshot, payload: { ...snapshot.payload, fiscal: sale.request.documents[0]!.draft } } });
+      });
+      expect((nota.document as { totais: { aPagarCents: number } }).totais.aPagarCents).toBe(sale.cents);
+    }
   });
 
   it('confirmar duas vezes grava uma composição só', async () => {

@@ -50,10 +50,12 @@ export class SaleNoteMarkError extends Error {
 export interface SaleNoteMarkStore<Tx> {
   /** `businessUnitIds`: as unidades de quem pede; `null` = todas (dono). */
   transaction<T>(scope: FiscalScope, businessUnitIds: readonly string[] | null, work: (tx: Tx) => Promise<T>): Promise<T>;
-  findSale(tx: Tx, scope: FiscalScope, businessUnitIds: readonly string[] | null, target: SaleNoteMarkTarget): Promise<MarkableSale | null>;
+  /** Só a confirmada; `cancelled`: também a cancelada, para ler o histórico dela. */
+  findSale(tx: Tx, scope: FiscalScope, businessUnitIds: readonly string[] | null, target: SaleNoteMarkTarget, options?: { cancelled?: boolean }): Promise<MarkableSale | null>;
   /** `null` = a venda já tem marcação valendo. */
   insert(tx: Tx, scope: FiscalScope, sale: MarkableSale, mark: NewSaleNoteMark): Promise<SaleNoteMark | null>;
-  find(tx: Tx, scope: FiscalScope, id: string): Promise<SaleNoteMark | null>;
+  /** `null` também quando a venda é de outra unidade. */
+  find(tx: Tx, scope: FiscalScope, id: string, businessUnitIds: readonly string[] | null): Promise<SaleNoteMark | null>;
   /** `null` = já desfeita. */
   undo(tx: Tx, scope: FiscalScope, id: string, undo: { undoneBy: string; undoneAt: string; undoneReason: string }): Promise<SaleNoteMark | null>;
   /** Da mais nova para a mais velha. */
@@ -88,7 +90,7 @@ export class SaleNoteMarkService<Tx> {
 
   undo(ctx: SaleNoteMarkContext<Tx>, id: string, reason: string): Promise<SaleNoteMark> {
     return this.store.transaction(ctx.scope, ctx.businessUnitIds, async (tx) => {
-      const current = await this.store.find(tx, ctx.scope, id);
+      const current = await this.store.find(tx, ctx.scope, id, ctx.businessUnitIds);
       if (!current) throw new SaleNoteMarkError('SALE_NOTE_MARK_NOT_FOUND');
       const undone = await this.store.undo(tx, ctx.scope, id, { undoneBy: ctx.actorId, undoneAt: this.clock.now().toISOString(), undoneReason: reason });
       if (!undone) throw new SaleNoteMarkError('SALE_NOTE_MARK_ALREADY_UNDONE');
@@ -100,12 +102,13 @@ export class SaleNoteMarkService<Tx> {
     });
   }
 
+  /** O histórico fica à vista também depois de a venda ser cancelada. */
   history(ctx: Pick<SaleNoteMarkContext<Tx>, 'scope' | 'businessUnitIds'>, target: SaleNoteMarkTarget): Promise<SaleNoteMark[]> {
-    return this.store.transaction(ctx.scope, ctx.businessUnitIds, async (tx) => this.store.list(tx, ctx.scope, await this.saleOf(tx, ctx, target)));
+    return this.store.transaction(ctx.scope, ctx.businessUnitIds, async (tx) => this.store.list(tx, ctx.scope, await this.saleOf(tx, ctx, target, { cancelled: true })));
   }
 
-  private async saleOf(tx: Tx, ctx: Pick<SaleNoteMarkContext<Tx>, 'scope' | 'businessUnitIds'>, target: SaleNoteMarkTarget): Promise<MarkableSale> {
-    const sale = await this.store.findSale(tx, ctx.scope, ctx.businessUnitIds, target);
+  private async saleOf(tx: Tx, ctx: Pick<SaleNoteMarkContext<Tx>, 'scope' | 'businessUnitIds'>, target: SaleNoteMarkTarget, options: { cancelled?: boolean } = {}): Promise<MarkableSale> {
+    const sale = await this.store.findSale(tx, ctx.scope, ctx.businessUnitIds, target, options);
     if (!sale) throw new SaleNoteMarkError('SALE_NOTE_MARK_SALE_NOT_FOUND');
     return sale;
   }
@@ -130,22 +133,25 @@ export function postgresSaleNoteMarks(database: DatabaseService): SaleNoteMarkSt
   };
   return {
     transaction: (scope, units, work) => withSaleUnits(database, scope, units, work),
-    async findSale(tx, scope, units, { source, saleId }) {
+    async findSale(tx, scope, units, { source, saleId }, { cancelled = false } = {}) {
       const rows = source === 'caixa'
         ? await tx.execute(sql`SELECT NULL AS sales_id, ps.id::text AS pos_id, ${await posSaleLabel(tx, scope)} AS label FROM public.pos_sales AS ps
-            WHERE ps.tenant_id = ${scope.tenantId} AND ps.company_id = ${scope.companyId} AND ps.id = ${saleId}::uuid AND ps.status <> 'cancelada' AND ps.deleted_at IS NULL`)
+            WHERE ps.tenant_id = ${scope.tenantId} AND ps.company_id = ${scope.companyId} AND ps.id = ${saleId}::uuid AND (${cancelled}::boolean OR ps.status <> 'cancelada') AND ps.deleted_at IS NULL`)
         : await tx.execute(sql`SELECT d.id::text AS sales_id, ps.id::text AS pos_id, d.number::text AS label FROM public.sales_documents AS d ${POS_SALE_JOIN}
             LEFT JOIN public.service_orders AS so ON so.tenant_id = d.tenant_id AND so.company_id = d.company_id AND so.id = d.service_order_id
-            WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.id = ${saleId}::uuid AND d.kind = 'venda' AND d.status = 'confirmada' AND d.deleted_at IS NULL
-              AND NOT d.is_demo AND (d.origin <> 'pdv' OR mirror.pos_key IS NULL OR (ps.id IS NULL AND ${units === null}::boolean) OR (ps.id IS NOT NULL AND ps.status <> 'cancelada' AND ps.deleted_at IS NULL)) AND ${unitCondition(sql`so.business_unit_id`, units)}`);
+            WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.id = ${saleId}::uuid AND d.kind = 'venda' AND (d.status = 'confirmada' OR (${cancelled}::boolean AND d.status = 'cancelada')) AND d.deleted_at IS NULL
+              AND NOT d.is_demo AND (d.origin <> 'pdv' OR mirror.pos_key IS NULL OR (ps.id IS NULL AND ${units === null}::boolean) OR (ps.id IS NOT NULL AND (${cancelled}::boolean OR ps.status <> 'cancelada') AND ps.deleted_at IS NULL)) AND ${unitCondition(sql`so.business_unit_id`, units)}`);
       const row = rows.rows[0] as { sales_id: string | null; pos_id: string | null; label: string } | undefined;
       return row ? { salesDocumentId: row.pos_id === null ? row.sales_id : null, posSaleId: row.pos_id, label: row.label } : null;
     },
     insert: (tx, scope, sale, mark) => one(tx, sql`INSERT INTO public.fiscal_sale_note_marks AS m (tenant_id, company_id, sales_document_id, pos_sale_id, kind, reason, document_number, access_key, created_by, created_at)
       VALUES (${scope.tenantId}, ${scope.companyId}, ${sale.salesDocumentId}::uuid, ${sale.posSaleId}::uuid, ${mark.kind}, ${mark.reason}, ${mark.documentNumber}, ${mark.accessKey}, ${mark.createdBy}, ${mark.createdAt}::timestamptz)
       ON CONFLICT DO NOTHING RETURNING ${COLUMNS}`),
-    find: (tx, scope, id) => one(tx, sql`SELECT ${COLUMNS} FROM public.fiscal_sale_note_marks AS m WHERE ${mine(scope)} AND m.id = ${id}::uuid
-      AND (m.pos_sale_id IS NULL OR EXISTS (SELECT 1 FROM public.pos_sales AS ps WHERE ps.tenant_id = m.tenant_id AND ps.company_id = m.company_id AND ps.id = m.pos_sale_id))`),
+    find: (tx, scope, id, units) => one(tx, sql`SELECT ${COLUMNS} FROM public.fiscal_sale_note_marks AS m WHERE ${mine(scope)} AND m.id = ${id}::uuid
+      AND (m.pos_sale_id IS NULL OR EXISTS (SELECT 1 FROM public.pos_sales AS ps WHERE ps.tenant_id = m.tenant_id AND ps.company_id = m.company_id AND ps.id = m.pos_sale_id))
+      AND (m.sales_document_id IS NULL OR EXISTS (SELECT 1 FROM public.sales_documents AS d
+            LEFT JOIN public.service_orders AS so ON so.tenant_id = d.tenant_id AND so.company_id = d.company_id AND so.id = d.service_order_id
+           WHERE d.tenant_id = m.tenant_id AND d.company_id = m.company_id AND d.id = m.sales_document_id AND ${unitCondition(sql`so.business_unit_id`, units)}))`),
     undo: (tx, scope, id, undo) => one(tx, sql`UPDATE public.fiscal_sale_note_marks AS m SET undone_by = ${undo.undoneBy}, undone_at = ${undo.undoneAt}::timestamptz, undone_reason = ${undo.undoneReason}
       WHERE ${mine(scope)} AND m.id = ${id}::uuid AND m.undone_at IS NULL RETURNING ${COLUMNS}`),
     async list(tx, scope, sale) {

@@ -8,7 +8,7 @@
  * `runPending` (rotina `exportacao-fiscal-lote` do worker): pega o pedido, lê os XML JÁ guardados pela G1 (emitidos, de eventos e
  * recebidos do estabelecimento, competência e ambiente pedidos — nunca de outra empresa), confere o sha256 de cada um contra o
  * registro (divergência = a exportação PARA com FISCAL_EXPORT_INTEGRITY e nada é publicado), monta o ZIP com `manifesto.csv`
- * (chave, tipo, situação, valor, sha256, arquivo), guarda em `fiscal-exports/<empresa>/<id>.zip` e libera o link curto por 7 dias.
+ * (chave, tipo, situação, valor, sha256, arquivo) e, se houver, `vendas-marcadas-sem-nota.csv` (`marked-sales.ts`), guarda em `fiscal-exports/<empresa>/<id>.zip` e libera o link curto por 7 dias.
  * Falha de armazenamento tenta de novo (até 3); depois, "falhou". Simulação/homologação saem com `SEM-VALOR-FISCAL.txt`.
  *
  * Nada de XML, chave ou valor em log; só ids, códigos e contagens.
@@ -29,12 +29,14 @@ import {
   MAX_EXPORT_FILES,
 } from './delivery.types.js';
 import { manifestCsv } from './manifest.js';
+import { MARKED_SALES_FILE, markedSalesCsv } from './marked-sales.js';
 import { buildZip } from './zip.js';
 
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { FiscalEnvironment } from '../providers/fiscal-provider.port.js';
 import type { FiscalDeliveryBackend } from './delivery.repository.js';
 import type { ManifestRow } from './manifest.js';
+import type { MarkedSalesReader } from './marked-sales.js';
 import type {
   FiscalBatchExport,
   FiscalBatchExportRow,
@@ -50,6 +52,8 @@ export interface FiscalBatchExportServiceDeps<Tx = unknown> {
   storage: FiscalDeliveryStorage;
   clock: { now(): Date };
   logger?: FiscalDeliveryLogger;
+  /** As vendas marcadas sem nota do mês. Quem gera o pacote (a rotina) informa; ausente = o pacote sai sem o arquivo. */
+  markedSales?: MarkedSalesReader;
 }
 
 export type FiscalExportReport = { processed: number; failed: number; purged: number };
@@ -248,6 +252,8 @@ export class FiscalBatchExportService<Tx = unknown> {
       manifest.push({ key: file.accessKey, kind: file.kind, status: file.status, valueCents: file.valueCents, sha256: file.sha256, file: name });
     }
     const pack: Array<{ name: string; data: Buffer }> = [{ name: 'manifesto.csv', data: Buffer.from(manifestCsv(manifest), 'utf8') }, ...entries];
+    const marked = row.ownerScope === null ? await this.deps.markedSales?.(scope, row.competence) ?? [] : [];
+    if (marked.length > 0) pack.push({ name: MARKED_SALES_FILE, data: Buffer.from(markedSalesCsv(marked), 'utf8') });
     if (row.environment !== 'producao') pack.push({ name: 'SEM-VALOR-FISCAL.txt', data: Buffer.from(NOTICE, 'utf8') });
     const zip = buildZip(pack, this.deps.clock.now());
     const objectKey = `fiscal-exports/${scope.tenantId}/${scope.companyId}/${row.id}.zip`;

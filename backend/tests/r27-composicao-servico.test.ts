@@ -75,7 +75,7 @@ function montar(options: { ipi?: boolean } = {}) {
     const recorded = await service.commit('tx', SCOPE, prepared, { kind: 'venda', id: VENDA }, request, 'vendas-1');
     return { prepared, recorded, notas: await Promise.all(request.documents.map((document) => nota(document, { mode: recorded.mode, recorded }))) };
   };
-  return { service, preview, nota, vender, produto, resolve, context };
+  return { service, preview, nota, vender, produto, resolve, context, repository };
 }
 
 function value(result: PreparedPrice): PreparedComposition {
@@ -177,6 +177,60 @@ describe('2026', () => {
   });
 });
 
+describe('P257: a nota usa a base do ICMS com que a venda foi confirmada', () => {
+  const [DENTRO, FORA] = ['efeito:cbs-ibs-na-base-do-icms', 'efeito:cbs-ibs-fora-da-base-do-icms'];
+  const BASE = { id: 'empresa.icms.base-com-cbs-ibs.SINTETICO', taxKind: 'icms', match: { operationId: 'base-do-icms:cbs-ibs', ufOrigin: 'SP' }, ratePpm: null } as const;
+  const DIA = '2027-01-20';
+  const CONFIRMADA = '2027-01-20T09:00:00.000Z';
+  const venda = (mode: PriceTaxMode) => pedido(mode, documento([{ itemId: 'a', unitCents: 100_000 }], { data: DIA }));
+  /** A empresa troca a escolha às 11h; a nota sai ao meio-dia. */
+  const trocar = (h: ReturnType<typeof montar>, etiqueta = DENTRO) => recordScenarioRules(h.repository, [{ ...BASE, etiquetas: [etiqueta], motivo: 'Troca SINTETICO',
+    versoes: [{ gravadaEm: '2027-01-20T11:00:00.000Z', ratePpm: null as unknown as number }] }]);
+  const publicar = (h: ReturnType<typeof montar>, etiqueta: string, validFrom = '2027-01-01') => h.repository.record('uf.sp.icms.base-com-cbs-ibs.desde-2027', { taxKind: 'icms',
+    scope: { kind: 'uf', uf: 'SP' }, match: { operationId: BASE.match.operationId }, ratePpm: null, baseReductionPpm: 0, mvaPpm: null, cst: null, csosn: null, cstIbsCbs: null, validFrom, validTo: null,
+    scenarios: [etiqueta], source: { act: 'Decreto SINTETICO 1/2027', url: 'https://exemplo.test/decreto', article: null, publishedOn: '2027-01-19', capturedOn: '2027-01-19',
+      documentSha256: 'a'.repeat(64), status: 'oficial', validatedBy: null } }, new Date('2027-01-20T10:00:00.000Z'));
+  const guardadas = [
+    ['com a base guardada', { knownAt: CONFIRMADA, icmsBase: { SP: 'fora' } }],
+    ['antiga, só com o instante da confirmação', { knownAt: CONFIRMADA, icmsBase: {} }],
+    ['antiga, sem nada guardado', undefined],
+  ] as const;
+
+  it.each(guardadas.flatMap(([nome, confirmed]) => (['sem', 'inclui'] as const).map((mode) => [nome, mode, confirmed] as const)))('venda %s, preço "%s": a troca do mesmo dia não muda a nota', async (_nome, mode, confirmed) => {
+    const h = montar();
+    const pago = mode === 'sem' ? 108_610 : 100_000;
+    const { recorded, notas: [antes] } = await h.vender(venda(mode));
+    trocar(h);
+    const nota = await h.nota(venda(mode).documents[0]!, { mode, recorded: { ...recorded, ...(confirmed ? { confirmed } : {}) } });
+    expect(nota.totals.payableCents).toBe(pago);
+    expect((nota.document as Json).itens).toEqual((antes!.document as Json).itens);
+    expect(enviar(nota.document, pago)).toBe('aceita');
+    expect(value(await h.service.prepare(SCOPE, venda('sem'))).payableCents, 'a venda confirmada depois da troca usa a base nova').toBe(108_450);
+  });
+
+  it('o estado publica ato com a mesma base: a nota sai', async () => {
+    const h = montar();
+    const { recorded } = await h.vender(venda('sem'));
+    publicar(h, FORA);
+    expect((await h.nota(venda('sem').documents[0]!, { mode: 'sem', recorded })).totals.payableCents).toBe(108_610);
+  });
+
+  it.each(guardadas)('venda %s: o ato do estado que proíbe a base na data da nota barra, e o texto diz o que fazer', async (_nome, confirmed) => {
+    const h = montar();
+    const { recorded } = await h.vender(venda('sem'));
+    publicar(h, DENTRO);
+    await expect(h.nota(venda('sem').documents[0]!, { mode: 'sem', recorded: { ...recorded, ...(confirmed ? { confirmed } : {}) } })).rejects.toMatchObject({ code: 'PRICE_COMPOSITION_ICMS_BASE_BARRED', statusCode: 409,
+      message: expect.stringMatching(/^(?!.*confirme).*fora da base do ICMS.*em SP.*Decreto SINTETICO 1\/2027.*cancele a venda ou registre a devolução/u) as string });
+  });
+
+  it('ato que só começa depois da data da nota não barra', async () => {
+    const h = montar();
+    const { recorded } = await h.vender(venda('sem'));
+    publicar(h, DENTRO, '2027-02-01');
+    expect((await h.nota(venda('sem').documents[0]!, { mode: 'sem', recorded })).totals.payableCents).toBe(108_610);
+  });
+});
+
 describe('o que mudou no meio do caminho não passa', () => {
   const mesa = pedido('inclui', documento([{ itemId: 'a', unitCents: 100_000 }]));
 
@@ -186,14 +240,15 @@ describe('o que mudou no meio do caminho não passa', () => {
     const { recorded } = await h.vender(venda);
     h.produto(120_000);
     await expect(h.nota(venda.documents[0]!, { mode: 'sem', recorded })).rejects.toMatchObject({ code: 'PRICE_COMPOSITION_STALE', statusCode: 409,
-      message: expect.stringMatching(/R\$\s1\.086,10.*R\$\s1\.092,40/u) as string });
+      message: expect.stringMatching(/cancele a venda ou registre a devolução.*R\$\s1\.086,10.*R\$\s1\.092,40/u) as string });
   });
 
   it('o total é igual, mas o imposto dentro dele mudou: recusa do mesmo jeito', async () => {
     const h = montar();
     const { recorded } = await h.vender(mesa);
     h.produto(120_000);
-    await expect(h.nota(mesa.documents[0]!, { mode: 'inclui', recorded })).rejects.toMatchObject({ code: 'PRICE_COMPOSITION_STALE' });
+    await expect(h.nota(mesa.documents[0]!, { mode: 'inclui', recorded })).rejects.toMatchObject({ code: 'PRICE_COMPOSITION_STALE',
+      message: expect.stringMatching(/^(?!.*confirme).*CBS e IBS dentro do preço: R\$\s79,28 na venda e R\$/u) as string });
   });
 
   it('a tela mostrou um valor e a conta de agora dá outro: 409 antes de gravar', async () => {

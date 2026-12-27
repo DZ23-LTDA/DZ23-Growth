@@ -267,6 +267,17 @@ describe("SalesDocumentDetail — venda sem nota por aqui (PEND-226)", () => {
     return screen.findByRole("dialog", { name: `Venda nº ${number}` });
   };
 
+  it("venda cancelada depois de marcada: o histórico continua à vista, sem marcar nem desfazer", async () => {
+    marks(() => [mark(), mark({ id: "m-0", reason: "Marcada antes, por engano", undoneBy: "u1", undoneByName: "Ana SINTETICA", undoneAt: "2026-12-26T16:00:00.000Z", undoneReason: "Venda errada" })]);
+    server.docs.find((item) => item.id === "doc-venda-1")!.status = "cancelada";
+    const panel = await open();
+    const group = await within(panel).findByRole("group", { name: "Venda sem nota por aqui" });
+    expect(group).toHaveTextContent(/Antes de ser cancelada, esta venda foi marcada como sem nota por aqui.*Emitida no sistema antigo.*Marcada por Ana SINTETICA/u);
+    expect(within(panel).getByText("Marcações desfeitas (1)")).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Desfazer a marcação" })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+  });
+
   it("marca com o porquê e o motivo; a tela passa a dizer quem marcou, quando e por quê", async () => {
     let saved: unknown[] = [];
     marks(() => saved);
@@ -365,10 +376,13 @@ describe("SalesDocumentDetail — venda sem nota por aqui (PEND-226)", () => {
     const before = callsTo(server, "GET", /sale-note-marks$/u).length;
     for (const [id, name] of [["venda-cancelada", "Venda nº 41"], ["doc-orc-1", "Orçamento nº 12"]] as const) {
       const { unmount } = renderDetail(id);
-      await within(await screen.findByRole("dialog", { name })).findByText("Arroz 5 kg");
+      const panel = await screen.findByRole("dialog", { name });
+      await within(panel).findByText("Arroz 5 kg");
+      expect(within(panel).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
       unmount();
     }
-    expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(before);
+    // A venda cancelada só lê o histórico das marcações; o orçamento nem consulta.
+    expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(before + 1);
     server.fiscalDocuments = [makeIssued({ origin: { kind: "venda", id: "doc-venda-1" } })];
     expect(await within(await open()).findByRole("button", { name: BUTTON })).toBeInTheDocument();
   });

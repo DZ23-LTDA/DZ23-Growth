@@ -1,21 +1,16 @@
 /**
- * F4-PEND-SRV (item 5a, I7): vendas confirmadas SEM nota viva — fonte do aviso "venda sem nota" do sino.
+ * F4-PEND-SRV (item 5a, I7): vendas confirmadas à espera de nota, fonte do aviso "venda sem nota" do sino.
  *
- * Venda = `sales_documents` do tipo venda, confirmada, não apagada e não de demonstração. Nota viva = documento fiscal v2 de
- * origem `venda` com a mesma id, do ciclo do contrato que gerou a venda, da venda do caixa espelhada ou ligado pelo vínculo
- * (`fiscal_document_origins`; as ligações de `sales/sales-fiscal-view.ts`, R27-AVISO), e estado vivo (os mesmos de `LIVE_FISCAL_STATUSES`: rascunho, enviando, processando,
- * autorizada, cancelamento pendente, situação incerta, em contingência). Rejeitada, denegada, erro de envio e cancelada deixam
- * a venda sem nota. Venda mista (produto e serviço) com nota viva em só um dos grupos NÃO entra aqui (a tela da venda mostra o
- * grupo que falta). Espelho de venda do caixa cancelada ou apagada fica fora (`pos-sale-link.ts`). "Só os seus": só as vendas cujo dono é a pessoa. O cliente anonimizado (LGPD) aparece sem nome.
- *
- * PEND-226: entra também a venda do caixa que ainda não chegou em Vendas (`inSales: false`, dono = quem abriu o turno, só as unidades de quem
- * pede); sai a venda marcada como nota por outro sistema ou dispensada (`sale-note-marks.ts`).
+ * R27 (REV2): a regra é a de `year-end-pending.ts` (`withClassifiedSales`), a mesma da lista de fim de ano: aqui entra a venda pendente, com ou sem
+ * configuração fiscal na empresa. Fica fora a que tem nota que vale em tudo o que pede nota, a que está com a nota em processamento e a marcada
+ * como nota por outro sistema ou dispensada. Venda mista com nota só dos produtos entra, porque falta a dos serviços; nota de teste não
+ * serve. `from` é a data do FATO (no contrato, o 1º dia da competência), a mesma que separa os dois lados da virada: nenhuma venda fica nos dois
+ * avisos nem fora deles. "Só os seus" pelo dono da venda (e do contrato); unidade como na F5. O cliente anonimizado (LGPD) aparece sem nome.
+ * A venda do caixa que ainda não chegou em Vendas entra com `inSales: false` (dono = quem abriu o turno).
  */
 import { sql } from 'drizzle-orm';
 
-import { LIVE_FISCAL_STATUSES } from '../issuance/state-machine.js';
-
-import { POS_SALE_JOIN, POS_SALE_STANDS, markedWithoutNote, posSaleLabel, posSalesWaiting, withSaleUnits } from './pos-sale-link.js';
+import { withClassifiedSales } from './year-end-pending.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
@@ -34,7 +29,7 @@ export type SaleWithoutDocument = {
 
 export type SalesWithoutDocumentQuery = {
   owner?: string; limit: number; from?: string;
-  /** Unidades de quem pede, para a venda que só está no caixa; ausente ou `null` = todas (dono da empresa). */
+  /** Unidades de quem pede; ausente ou `null` = todas (dono da empresa). */
   businessUnitIds?: readonly string[] | null;
 };
 
@@ -54,54 +49,16 @@ function centsOf(value: string): number {
 }
 
 export function postgresSalesWithoutDocument(database: DatabaseService): SalesWithoutDocumentSource {
-  const live = sql.raw(`ARRAY[${LIVE_FISCAL_STATUSES.map((status) => `'${status}'`).join(', ')}]`);
   return {
     async list(scope, query) {
-      const filters = [
-        query.owner === undefined ? sql`` : sql` AND d.owner_id = ${query.owner}`,
-        query.from === undefined ? sql`` : sql` AND d.issue_date >= ${query.from}::date`,
-      ];
-      const tillFilters = [
-        query.owner === undefined ? sql`` : sql` AND r.created_by = ${query.owner}`,
-        query.from === undefined ? sql`` : sql` AND ps.business_date >= ${query.from}::date`,
-      ];
-      const result = await withSaleUnits(database, scope, query.businessUnitIds ?? null, async (tx) => tx.execute(sql`
-        SELECT w.id::text AS id, w.label AS number, w.day::text AS issue_date, w.cents::text AS total_cents, w.in_sales,
-               CASE WHEN p.anonymized_at IS NULL AND p.deleted_at IS NULL THEN p.name END AS party_name, w.owner_id, pg_catalog.count(*) OVER () AS total_count
-          FROM (
-        SELECT d.id, d.number::text AS label, d.number AS position, d.issue_date AS day, (pg_catalog.round(d.total * 100))::bigint AS cents, d.party_id::text AS party_key, d.owner_id, TRUE AS in_sales
-          FROM public.sales_documents AS d
-          ${POS_SALE_JOIN}
-         WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.deleted_at IS NULL AND NOT d.is_demo
-           AND d.kind = 'venda' AND d.status = 'confirmada' AND ${POS_SALE_STANDS} AND NOT ${markedWithoutNote(scope, sql`d.id`, sql`mirror.pos_key`)}${sql.join(filters, sql``)}
-           AND NOT EXISTS (SELECT 1 FROM public.fiscal_documents AS f
-                            WHERE f.tenant_id::text = d.tenant_id AND f.company_id::text = d.company_id
-                              AND f.origin_kind = 'venda' AND f.origin_id = d.id::text AND f.canonical_status = ANY (${live}))
-           AND NOT EXISTS (SELECT 1 FROM public.sales_contract_billings AS b
-                             JOIN public.fiscal_documents AS f ON f.origin_kind = 'contrato_ciclo' AND f.origin_id = b.contract_id::text || ':' || b.id::text
-                            WHERE b.tenant_id = d.tenant_id AND b.company_id = d.company_id AND b.sales_document_id = d.id
-                              AND f.tenant_id::text = b.tenant_id AND f.company_id::text = b.company_id AND f.canonical_status = ANY (${live}))
-           AND NOT EXISTS (SELECT 1 FROM public.fiscal_documents AS f
-                            WHERE f.tenant_id::text = d.tenant_id AND f.company_id::text = d.company_id AND f.origin_kind = 'pdv' AND f.canonical_status = ANY (${live}) AND f.origin_id = mirror.pos_key)
-           AND NOT EXISTS (SELECT 1 FROM public.fiscal_document_origins AS o
-                             JOIN public.fiscal_documents AS f ON f.tenant_id = o.tenant_id AND f.company_id = o.company_id AND f.id = o.fiscal_document_id
-                            WHERE o.tenant_id::text = d.tenant_id AND o.company_id::text = d.company_id AND o.sales_document_id = d.id
-                              AND f.canonical_status = ANY (${live}))
-        UNION ALL
-        SELECT ps.id, ${await posSaleLabel(tx, scope)}, 0, ps.business_date, ps.total_cents, pg_catalog.lower(ps.client_id), COALESCE(r.created_by, ''), FALSE
-          FROM public.pos_sales AS ps
-          LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id
-         WHERE ${posSalesWaiting(scope)} AND NOT ${markedWithoutNote(scope, sql`NULL::uuid`, sql`ps.id::text`)}${sql.join(tillFilters, sql``)}
-           AND NOT EXISTS (SELECT 1 FROM public.fiscal_documents AS f
-                            WHERE f.tenant_id::text = ps.tenant_id AND f.company_id::text = ps.company_id AND f.origin_kind = 'pdv' AND f.origin_id = ps.id::text AND f.canonical_status = ANY (${live}))
-           AND NOT EXISTS (SELECT 1 FROM public.fiscal_document_origins AS o
-                             JOIN public.fiscal_documents AS f ON f.tenant_id = o.tenant_id AND f.company_id = o.company_id AND f.id = o.fiscal_document_id
-                            WHERE o.tenant_id::text = ps.tenant_id AND o.company_id::text = ps.company_id AND o.pos_sale_id = ps.id AND f.canonical_status = ANY (${live}))
-          ) AS w
+      const rows = await withClassifiedSales<Row>(database, scope, { from: query.from ?? null, before: null }, { owner: query.owner ?? null, businessUnitIds: query.businessUnitIds ?? null }, sql`
+        SELECT w.id::text AS id, w.label AS number, w.sale_day::text AS issue_date, w.total_cents::text AS total_cents, w.in_sales, w.owner_id, w.total_count,
+               CASE WHEN p.anonymized_at IS NULL AND p.deleted_at IS NULL THEN p.name END AS party_name
+          FROM (SELECT k.*, pg_catalog.count(*) OVER () AS total_count FROM classified AS k
+                 WHERE k.place NOT IN ('marcada', 'fora_da_janela') AND k.situation <> 'em_processamento'
+                 ORDER BY k.sale_day DESC, k.number DESC, k.id LIMIT ${query.limit}) AS w
           LEFT JOIN public.parties AS p ON p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id::text = w.party_key
-         ORDER BY w.day DESC, w.position DESC, w.id
-         LIMIT ${query.limit}`));
-      const rows = result.rows as Row[];
+         ORDER BY w.sale_day DESC, w.number DESC, w.id`);
       return {
         count: rows.length === 0 ? 0 : Number(rows[0]!.total_count),
         items: rows.map((row) => ({

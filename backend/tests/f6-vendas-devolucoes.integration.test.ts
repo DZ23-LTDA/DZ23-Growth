@@ -35,6 +35,7 @@ import { operationFor, profileFor } from './helpers/fiscal-cenarios.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_MODEL_CAPABILITIES } from './helpers/fiscal-return-harness.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -90,7 +91,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let olderReturn = '';
   /** R27-B6: venda com imposto somado por fora, a nota dela e a devolução inteira; devolve a nota de devolução. */
   let soldWithTaxesAndReturned: () => Promise<string>;
-  /** PEND-218: um dia com mercadoria, serviço, frete, custo de ordem de serviço e devolução com frete na nota. */
+  /** PEND-218: um dia com mercadoria, serviço, frete, peça vendida em ordem de serviço, ordem ainda não faturada, item sem custo e devolução com frete na nota. */
   let mixedDay: (day: string) => Promise<void>;
   const party = { ana: randomUUID(), bia: randomUUID() };
   const seller = randomUUID();
@@ -276,7 +277,24 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
         unit_price_cents: Number(cents), discount_cents: 0, created_at: `${on}T15:00:00Z` })) };
       await gravarVendas(admin, A, { caixa: [till], vendas: [mixed] }, [unit]);
       await move(on, { kind: 'sale_output', qtyMilli: 5_000 });
-      await move(on, { kind: 'service_order_consume', qtyMilli: 1_000 });
+      // Ordem de serviço faturada: uma peça de 1.000,00 com custo de 600,00. Outra ordem, ainda não faturada, usou 100,00. A cadeira de 200,00 não tem custo lançado.
+      const [billed, open, sale] = [randomUUID(), randomUUID(), randomUUID()];
+      await adminCompanyScope(admin, A);
+      for (const [index, order] of [billed, open].entries()) {
+        await admin.query(`INSERT INTO public.service_orders (id, tenant_id, company_id, number, sequence_number, customer_party_id, reported_issue, created_by) VALUES ($1, $2, $3, $4, $5, $6, 'Defeito SINTETICO', 'teste')`,
+          [order, A.tenantId, A.companyId, `OS-00005${index}`, 50 + index, party.ana]);
+      }
+      const chair = await createCatalogProduct(admin, A, { name: 'Cadeira' });
+      await gravarVendas(admin, A, { caixa: [], vendas: [{ ...venda(sale, 51, on, 0, 'u-ana'), lines: [line(product, 100_000, 0)] }, { ...venda(randomUUID(), 52, on, 0, 'u-ana'), lines: [line(chair, 20_000, 0)] }] }, [unit]);
+      await untriggered('sales_documents', "UPDATE public.sales_documents SET origin = 'ordem_servico', service_order_id = $2 WHERE id = $1", [sale, billed]);
+      for (const [order, qty, cost] of [[billed, 6, 60_000], [open, 1, 10_000]] as const) {
+        const movement = await move(on, { kind: 'service_order_consume', qtyMilli: qty * 1_000, origin: { kind: 'ordem_servico', id: order } as never });
+        const item = randomUUID();
+        await untriggered('service_order_items', `INSERT INTO public.service_order_items (id, tenant_id, company_id, service_order_id, position, kind, product_id, description, qty, unit_price_cents, total_cents, location_id, created_by)
+          VALUES ($1, $2, $3, $4, 0, 'peca', $5, 'Mesa SINTETICO', $6, 0, 0, $7, 'teste')`, [item, A.tenantId, A.companyId, order, product, qty, location]);
+        await untriggered('service_order_part_movements', `INSERT INTO public.service_order_part_movements (tenant_id, company_id, service_order_id, item_id, movement_id, product_id, kind, qty, value_cents, created_by)
+          VALUES ($1, $2, $3, $4, $5, $6, 'consumo', $7, $8, 'teste')`, [A.tenantId, A.companyId, order, item, movement, product, qty, cost]);
+      }
       const back = await giveBack(await note({ kind: 'venda', sale: id }), on);
       await untriggered('fiscal_tax_calculations', `UPDATE public.fiscal_tax_calculations SET result = result || '{"items":[{"itemId":"1","allocated":{"freightCents":1500,"insuranceCents":0,"otherCents":500,"discountCents":0},"taxes":[]}]}'::jsonb
         WHERE id = (SELECT calculation_id FROM public.fiscal_documents WHERE id = $1)`, [back]);
@@ -301,12 +319,15 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   afterAll(async () => {
     vi.restoreAllMocks();
     if (tenantId) {
-      const tables = ['fiscal_price_composition_lines', 'fiscal_price_compositions', 'fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events'];
+      const tables = ['fiscal_price_composition_lines', 'fiscal_price_compositions', 'fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events', 'service_order_part_movements', 'service_order_items'];
       await admin.query('BEGIN');
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]);
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
       await admin.query('COMMIT');
+      await adminCompanyScope(admin, A);
+      await deleteSalesDocumentsOfTenant(admin, tenantId, { extraStatements: [['ALTER TABLE public.service_orders DISABLE TRIGGER USER', []], ['DELETE FROM public.service_orders WHERE tenant_id = $1', [tenantId]],
+        ['ALTER TABLE public.service_orders ENABLE TRIGGER USER', []]] });
       await cleanupEstoqueTenant(admin, tenantId, [A.companyId, B.companyId]);
       await apagarClientes(admin, A);
     }
@@ -387,8 +408,9 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     for (const period of [NOVEMBER, DECEMBER]) {
       const kpis = (await open(kpisReport, period)).totals;
       expect(await raw('indicadores', period)).toMatchObject({ ticket_medio: kpis.ticket_medio, margem_bruta_gerencial_bp: kpis.margem_bruta_gerencial_bp, margem_mercadoria_bp: kpis.margem_mercadoria_bp });
-      // Aqui tudo é mercadoria, sem frete: as duas margens são o mesmo número.
-      expect(kpis.margem_mercadoria_bp).toBe(kpis.margem_bruta_gerencial_bp);
+      // Aqui tudo é mercadoria, sem frete: em dezembro as duas margens são o mesmo número. Em novembro a mesa de R$ 400,00 não teve saída de
+      // estoque: fica fora da margem da mercadoria, e sobra a do caixa, de R$ 80,00 com custo de R$ 100,00.
+      expect(kpis.margem_mercadoria_bp).toBe(period === NOVEMBER ? -2_500 : kpis.margem_bruta_gerencial_bp);
       const { ticketMedioCents: _ticket, ...sales } = (await open(salesReport, period)).totals;
       expect(await raw('vendas', period)).toEqual(sales);
     }
@@ -534,17 +556,19 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(seen.size).toBeGreaterThanOrEqual(5);
   });
 
-  it('PEND-218: a margem da mercadoria tira serviço, frete, outros custos e o material de ordem de serviço; a gerencial não muda; a conferência chega ao mesmo número', async () => {
+  it('PEND-218: a margem da mercadoria tira serviço, frete e outros custos, leva o custo da peça vendida em ordem de serviço e deixa fora o item sem custo, com aviso; a conferência chega ao mesmo número', async () => {
     const on = '2027-01-02';
     await mixedDay(on);
     const day = { from: on, to: on };
-    // Mercadoria: 900,00 + 93,33 − 80,00 devolvidos (100,00 da nota menos 20,00 de frete e despesas) = 913,33; custo de 5 mesas = 500,00.
-    // Gerencial: 1.400,00 + 140,00 − 100,00 = 1.440,00; custo com a ordem de serviço = 600,00.
-    const totals = (await open(kpisReport, day)).totals;
-    expect(totals).toMatchObject({ margem_mercadoria_bp: 4_526, margem_bruta_gerencial_bp: 5_833 });
-    expect(await raw('indicadores', day)).toMatchObject({ margem_mercadoria_bp: 4_526, margem_bruta_gerencial_bp: 5_833 });
-    const { revenueCents, costCents } = await database.withTenantScope({ ...A, businessUnitIds: [unit] }, (tx) => postgresGoodsMargin(tx, { scope: A, period: day, start: new Date(`${on}T03:00:00Z`), end: new Date('2027-01-03T03:00:00Z'), businessUnitIds: [unit] }));
-    expect({ revenueCents, costCents }).toEqual({ revenueCents: 91_333, costCents: 50_000 });
+    // Mercadoria: 900,00 + 93,33 − 80,00 devolvidos (100,00 da nota menos 20,00 de frete e despesas) = 913,33, mais a peça da ordem, 1.000,00; custo de
+    // 5 mesas = 500,00, mais a peça = 600,00. A ordem não faturada e a cadeira sem custo ficam fora.
+    // Gerencial: 1.400,00 + 140,00 + 1.000,00 + 200,00 − 100,00 = 2.640,00; custo de tudo o que saiu = 1.200,00.
+    const { totals, limitations } = await open(kpisReport, day);
+    expect(totals).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_455 });
+    expect(limitations.join(' ')).toMatch(/falta o custo de 1 item\. .*: Cadeira SINTETICO\./u);
+    expect(await raw('indicadores', day)).toMatchObject({ margem_mercadoria_bp: 4_251, margem_bruta_gerencial_bp: 5_455 });
+    const { revenueCents, costCents, missing } = await database.withTenantScope({ ...A, businessUnitIds: [unit] }, (tx) => postgresGoodsMargin(tx, { scope: A, period: day, start: new Date(`${on}T03:00:00Z`), end: new Date('2027-01-03T03:00:00Z'), businessUnitIds: [unit] }));
+    expect({ revenueCents, costCents, missing }).toEqual({ revenueCents: 191_333, costCents: 110_000, missing: ['Cadeira SINTETICO'] });
     // Dezembro já tem venda com imposto por fora, nota cancelada e crédito usado em parte: os dois caminhos continuam iguais.
     expect((await raw('indicadores', DECEMBER)).margem_mercadoria_bp).toBe((await open(kpisReport, DECEMBER)).totals.margem_mercadoria_bp);
   });

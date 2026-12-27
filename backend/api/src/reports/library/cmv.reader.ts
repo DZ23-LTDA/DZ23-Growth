@@ -203,3 +203,20 @@ export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: s
                          AND ${mine} AND m.movement_type = ANY(${pos})), 0))::text AS cents`);
   return centsOf(row?.cents ?? '0');
 }
+
+/**
+ * O custo da mercadoria vendida, para a margem da mercadoria: venda e caixa como em `cmvBySaleDay`; a peça da ordem de serviço, no dia da venda
+ * dela. Peça de ordem que ainda não virou venda espera a venda. Saída de ordem que não está no cadastro conta no dia em que saiu.
+ */
+export async function goodsCostBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
+  const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL AND m.movement_type = ANY(${textArray(allTypes(['ordem_servico']))})`;
+  const [row] = await rowsOf(tx, sql`
+    SELECT (COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.sales_documents AS s
+                        JOIN public.inventory_stock_movements AS m ON m.origin_kind = 'ordem_servico' AND m.origin_id = s.service_order_id::text
+                       WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
+                         AND s.issue_date BETWEEN ${query.from}::date AND ${query.to}::date AND ${mine}), 0)
+          + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
+                        LEFT JOIN public.service_orders AS o ON o.tenant_id = m.tenant_id AND o.company_id = m.company_id AND o.id::text = m.origin_id
+                       WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end} AND o.id IS NULL), 0))::text AS cents`);
+  return assertSafeCents(centsOf(row?.cents ?? '0') + await cmvBySaleDay(tx, { ...query, origins: ['venda', 'pdv'] }));
+}

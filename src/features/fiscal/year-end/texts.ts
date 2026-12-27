@@ -16,6 +16,9 @@ export const YEAR_END_SITUATION_LABELS: Record<YearEndSituation, string> = {
 
 export const MARK_KIND_LABELS: Record<SaleNoteMarkKind, string> = { outro_sistema: "Nota emitida por outro sistema", dispensada: "Dispensada de nota" };
 
+/** Depois da virada, na linha de cada venda: o que falta para poder emitir. */
+export const lockedStep = (year: string): string => `Ainda não dá para emitir: falta uma norma que diga como emitir agora a nota de venda de ${year}. Veja com o contador o que fazer com esta venda.`;
+
 export function yearEndTexts(data: YearEndPending): { title: string; value: string; action: string } {
   const { count, cents } = data.pending;
   const year = data.deadline.slice(0, 4);
@@ -28,6 +31,6 @@ export function yearEndTexts(data: YearEndPending): { title: string; value: stri
   return {
     title: `${sales} ${count === 1 ? "ficou" : "ficaram"} sem nota`,
     value,
-    action: data.phase === "liberada" ? "Confirme com o contador e emita a nota." : "A emissão agora está travada, até sair uma norma. Fale com o contador sobre o que fazer.",
+    action: data.phase === "liberada" ? "Confirme com o contador e emita a nota." : `A emissão está travada: falta uma norma que diga como emitir agora a nota de venda de ${year}. Fale com o contador sobre o que fazer.`,
   };
 }

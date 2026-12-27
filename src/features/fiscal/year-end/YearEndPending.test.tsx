@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -60,7 +60,7 @@ describe("faixa das vendas sem nota", () => {
     renderFiscal(<FiscalPage />, "/dashboard/fiscal");
     const region = await strip();
     expect(region).toHaveTextContent("2 vendas de 2026 ficaram sem nota");
-    expect(region).toHaveTextContent("está travada");
+    expect(region).toHaveTextContent("está travada: falta uma norma");
     expect(region).toHaveTextContent("contador");
     expect(region).not.toHaveTextContent(/Emita|em breve|vamos resolver/u);
   });
@@ -127,8 +127,8 @@ describe("lista das vendas sem nota", () => {
     serve({ yearEnd: makeYearEnd({ sales: SALES, phase: "travada", today: "2027-01-02" }) });
     renderFiscal(<FiscalPage />, OPEN);
     const table = await screen.findByRole("table", { name: "Vendas sem nota" });
-    expect(within(table).getAllByText("Emissão travada por enquanto. Fale com o contador.")).toHaveLength(2);
-    expect(table).not.toHaveTextContent(/emita|reenvie/iu);
+    expect(within(table).getAllByText(/Ainda não dá para emitir: falta uma norma que diga como emitir agora a nota de venda de 2026/u)).toHaveLength(2);
+    expect(table).not.toHaveTextContent(/emita\b|reenvie/iu);
   });
 
   it("sem nada pendente, o link antigo do sino mostra o vazio e o caminho de volta", async () => {
@@ -206,20 +206,41 @@ describe("lista das vendas sem nota", () => {
   it("as marcadas: quem, quando e por quê, e desfazer com motivo; a recusa do servidor aparece no diálogo", async () => {
     const user = userEvent.setup();
     const mark = { id: "m-1", kind: "dispensada" as const, reason: "Conferido com o contador", documentNumber: null, accessKey: null, createdByName: "Ana SINTETICA", createdAt: "2026-12-26T15:00:00.000Z" };
-    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41, { mark })] }) });
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41, { mark, situation: "rejeitada", factDate: "2027-01-05" })] }) });
     server.overrides.set("POST /api/fiscal/v2/sale-note-marks/m-1/undo", () => { throw apiError(409, "SALE_NOTE_MARK_ALREADY_UNDONE", "Esta marcação já foi desfeita. Atualize a lista."); });
     renderFiscal(<FiscalPage />, "/dashboard/fiscal");
-    expect(await screen.findByText(/1 venda de 2026 sem nota pelo DZ23/u)).toBeInTheDocument();
+    expect(await screen.findByText(/1 venda marcada sem nota pelo DZ23/u)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Ver as vendas sem nota" }));
     await user.selectOptions(await screen.findByLabelText("Situação"), "marcada");
     const table = await screen.findByRole("table", { name: "Vendas sem nota" });
-    expect(table).toHaveTextContent(/Dispensada de nota.*Conferido com o contador.*Marcada por Ana SINTETICA em 26\/12\/2026/u);
+    expect(table).toHaveTextContent(/05\/01\/2027.*Dispensada de nota.*Situação da nota no DZ23: nota rejeitada.*Conferido com o contador.*Marcada por Ana SINTETICA em 26\/12\/2026/u);
     await user.click(within(table).getByRole("button", { name: "Desfazer a marcação da venda 41" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText("Motivo"), "Marquei errado");
     await user.click(within(dialog).getByRole("button", { name: "Desfazer a marcação" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("já foi desfeita");
     expect(server.posts.at(-1)).toEqual({ path: "/api/fiscal/v2/sale-note-marks/m-1/undo", body: { reason: "Marquei errado" } });
+  });
+
+  it("as marcadas têm filtro de data; as outras situações não mostram nem mandam as datas", async () => {
+    const user = userEvent.setup();
+    const mark = { id: "m-1", kind: "dispensada" as const, reason: "Conferido com o contador", documentNumber: null, accessKey: null, createdByName: "Ana SINTETICA", createdAt: "2026-12-26T15:00:00.000Z" };
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41, { mark, factDate: "2027-01-05" }), makeYearEndSale(42, { mark, factDate: "2026-12-10" })] }) });
+    const { container } = renderFiscal(<FiscalPage />, OPEN);
+    expect(screen.queryByLabelText("De")).toBeNull();
+    await user.selectOptions(await screen.findByLabelText("Situação"), "marcada");
+    expect(await screen.findByRole("button", { name: "Desfazer a marcação da venda 42" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("De"), { target: { value: "2027-01-01" } });
+    fireEvent.change(screen.getByLabelText("Até"), { target: { value: "2027-01-31" } });
+    await waitFor(() => expect(calls().at(-1)!.query).toEqual({ situation: "marcada", limit: 50, offset: 0, since: "2027-01-01", until: "2027-01-31" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Desfazer a marcação da venda 42" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Desfazer a marcação da venda 41" })).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+    fireEvent.change(screen.getByLabelText("De"), { target: { value: "2027-01-20" } });
+    expect(await screen.findByText("Nenhuma venda marcada nestas datas. Mude ou limpe as datas.")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Situação"), "pendentes");
+    await waitFor(() => expect(screen.queryByLabelText("De")).toBeNull());
+    expect(await screen.findByRole("heading", { name: "Nenhuma venda sem nota" })).toBeInTheDocument();
   });
 
   it("quem não aprova notas fiscais vê a lista sem os botões de marcar", async () => {

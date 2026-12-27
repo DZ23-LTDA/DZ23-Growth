@@ -43,7 +43,8 @@ describe("IcmsBaseSection — escolha por estado (PEND-257)", () => {
   it("explica o que muda no preço, mostra o exemplo do servidor e manda confirmar com o contador", async () => {
     const { area, container } = await open();
     expect(area).toHaveTextContent(/O preço combinado com o cliente não muda/u);
-    expect(area).toHaveTextContent(/Confirme com o seu contador antes de escolher/u);
+    expect(area).toHaveTextContent(/Confirme com o seu contador antes de responder/u);
+    expect(area).toHaveTextContent(/o DZ23 não indica qual usar/u);
     const inside = within(area).getByRole("group", { name: "Exemplo com a CBS e o IBS dentro da base do ICMS" });
     expect(inside).toHaveTextContent(/ICMS.*180,00.*CBS e IBS.*67,02.*Sobra para a empresa.*752,98/u);
     const outside = within(area).getByRole("group", { name: "Exemplo com a CBS e o IBS fora da base do ICMS" });
@@ -55,8 +56,11 @@ describe("IcmsBaseSection — escolha por estado (PEND-257)", () => {
     const { area } = await open({ companyStates: ["PR", "RJ", "SP"], choices: [makeIcmsBaseChoice()] });
     const items = within(within(area).getByRole("list", { name: "Estados da sua empresa" })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent(/PR.*Dentro da base.*a partir de 01\/01\/2027.*Boletim SINTETICO/u);
-    expect(items[1]).toHaveTextContent(/RJ.*Falta escolher/u);
+    expect(items[1]).toHaveTextContent(/RJ.*Não há norma deste estado conferida no DZ23.*Falta a resposta da sua empresa/u);
     expect(items[2]).toHaveTextContent(/SP.*Fora da base.*a partir de 26\/12\/2026.*Orientação SINTETICA.*Ainda não confirmada com o contador/u);
+    expect(items[2]).toHaveTextContent(/SP.*Não há norma deste estado conferida no DZ23/u);
+    expect(items[0]).not.toHaveTextContent(/Não há norma/u);
+    expect(area).not.toHaveTextContent(/não publicou|sobra menos|cobrar a diferença/u);
   });
 
   it("grava estado, resposta, dia, motivo e a confirmação do contador; o dia já vem com hoje", async () => {
@@ -68,7 +72,7 @@ describe("IcmsBaseSection — escolha por estado (PEND-257)", () => {
     await user.type(within(area).getByLabelText("Motivo da escolha"), "Parecer SINTETICO do contador");
     await user.click(within(area).getByRole("checkbox", { name: /Já confirmei esta escolha com o contador/u }));
     await user.click(within(area).getByRole("button", { name: "Salvar escolha para SP" }));
-    expect(await within(area).findByRole("status")).toHaveTextContent(/Escolha salva para SP/u);
+    expect(await within(area).findByRole("status")).toHaveTextContent(/Escolha salva para SP.*Venda já confirmada e nota já emitida ficam como estão/u);
     expect(fake.writes).toEqual([{ method: "POST", path: PATH, body: { uf: "SP", answer: "dentro", validFrom: today(), reason: "Parecer SINTETICO do contador", accountantConfirmed: true,
       seen: ["99999999-0000-4000-8000-0000000000b1@v1"] } }]);
   });

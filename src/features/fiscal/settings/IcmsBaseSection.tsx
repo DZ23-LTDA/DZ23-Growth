@@ -35,8 +35,8 @@ function actOn(view: IcmsBaseView, uf: string, on: string): IcmsBaseAct | null {
 }
 
 /**
- * PEND-257 — a CBS e o IBS entram ou não na base do ICMS, por estado. Onde o estado publicou ato, vale o ato; onde não publicou, a empresa
- * escolhe, com o motivo, de hoje em diante. O exemplo vem pronto do servidor; a tela não calcula imposto.
+ * PEND-257 — a CBS e o IBS entram ou não na base do ICMS, por estado. Onde o estado publicou ato, vale o ato; onde não há norma conferida, a tela diz isso e a empresa
+ * responde, sem sugestão, com o motivo, de hoje em diante. O exemplo vem pronto do servidor; a tela não calcula imposto.
  */
 export function IcmsBaseSection() {
   const { can } = useAccess();
@@ -45,7 +45,7 @@ export function IcmsBaseSection() {
     <SettingsSection
       id="base-do-icms"
       title="CBS e IBS na base do ICMS"
-      description="Cada estado decide se o ICMS é calculado também sobre a CBS e o IBS. Onde o estado ainda não publicou a regra, a sua empresa escolhe. Sem resposta, o DZ23 não calcula a venda nem a nota desse estado quando a CBS e o IBS são cobrados."
+      description="Cada estado decide se o ICMS é calculado também sobre a CBS e o IBS. Onde não há norma do estado conferida no DZ23, a resposta é da sua empresa, com o contador. Sem resposta, o DZ23 não calcula a venda nem a nota desse estado quando a CBS e o IBS são cobrados."
     >
       {view.isPending ? <SectionLoading title="Carregando as escolhas por estado…" /> : null}
       {view.isError ? <SectionProblem error={view.error} onRetry={() => void view.refetch()} /> : null}
@@ -69,8 +69,8 @@ function Explanation({ view: { example, startsOn } }: { view: IcmsBaseView }) {
   return (
     <div className="space-y-3 text-sm">
       <p>
-        O preço combinado com o cliente não muda. Muda quanto dele é ICMS e, por isso, quanto sobra para a empresa. Dentro da base, o ICMS é maior e sobra menos. Fora da base, o ICMS é menor, mas o estado
-        pode cobrar a diferença se entender de outro jeito. Só faz diferença nas vendas a partir de {dateBr(startsOn)}, quando a CBS e o IBS começam a ser cobrados.
+        O preço combinado com o cliente não muda. Muda quanto dele é ICMS e, por isso, quanto fica para a empresa. O exemplo mostra as duas contas; o DZ23 não indica qual usar: quem
+        decide é o estado. Só faz diferença nas vendas a partir de {dateBr(startsOn)}, quando a CBS e o IBS começam a ser cobrados.
       </p>
       {example ? (
         <>
@@ -81,7 +81,7 @@ function Explanation({ view: { example, startsOn } }: { view: IcmsBaseView }) {
           <p className="text-muted-foreground">Exemplo com ICMS de {example.icmsPercent}% e o imposto já dentro do preço. Na sua venda, o DZ23 usa os impostos de cada produto.</p>
         </>
       ) : null}
-      <p className="font-medium">Confirme com o seu contador antes de escolher.</p>
+      <p className="font-medium">Confirme com o seu contador antes de responder.</p>
     </div>
   );
 }
@@ -119,7 +119,7 @@ function States({ view }: { view: IcmsBaseView }) {
             <li key={uf} className="space-y-1 rounded-md border border-border p-3 text-sm">
               <span className="font-semibold">{uf}</span>
               {act ? <p>{ANSWER_LABEL[act.answer]}, {period(act.validFrom, act.validTo)}. Regra do estado: {act.act}.</p> : null}
-              {!act && choices.length === 0 ? <p className="font-medium">Falta escolher. O estado ainda não publicou a regra.</p> : null}
+              {!act ? <p className={choices.length === 0 ? "font-medium" : "text-muted-foreground"}>Não há norma deste estado conferida no DZ23.{choices.length === 0 ? " Falta a resposta da sua empresa." : ""}</p> : null}
               {choices.map((choice) => <ChoiceLine key={`${choice.id}-${choice.version}`} choice={choice} />)}
             </li>
           );
@@ -172,7 +172,7 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
     busy.current = true;
     try {
       await save.mutateAsync({ uf, answer, validFrom, reason: reason.trim(), accountantConfirmed: confirmed, seen: choicesOf(view, uf).map((choice) => `${choice.id}@v${choice.version}`) });
-      setSaved(`Escolha salva para ${uf}. Vale a partir de ${dateBr(validFrom)}. As notas já emitidas não mudam.`);
+      setSaved(`Escolha salva para ${uf}. Vale a partir de ${dateBr(validFrom)}. Venda já confirmada e nota já emitida ficam como estão.`);
       setAnswer("");
       setReason("");
       setConfirmed(false);
@@ -211,7 +211,7 @@ function ChoiceForm({ view }: { view: IcmsBaseView }) {
           <div className="max-w-xs space-y-1">
             <Field label="Vale a partir de"><Input type="date" min={from.day.today || undefined} value={from.value} onChange={(event) => from.set(event.target.value)} /></Field>
             <BusinessDayNotice day={from.day} />
-            <p className="text-sm text-muted-foreground">De hoje em diante. As notas já emitidas não mudam.</p>
+            <p className="text-sm text-muted-foreground">Vale para as vendas confirmadas daí em diante. Venda já confirmada e nota já emitida ficam como estão.</p>
           </div>
           <Field label="Motivo da escolha"><Textarea value={reason} maxLength={ICMS_BASE_REASON_MAX} onChange={(event) => setReason(event.target.value)} /></Field>
           <div className="flex items-start gap-2">

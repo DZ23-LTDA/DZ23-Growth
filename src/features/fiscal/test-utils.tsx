@@ -180,7 +180,8 @@ function yearEndPage(data: YearEndPending, query: Record<string, unknown> | unde
   const situation = String(query?.situation ?? "pendentes");
   const offset = Number(query?.offset ?? 0);
   const limit = Number(query?.limit ?? 50);
-  const matching = data.items.filter((sale) => {
+  const [since, until] = [String(query?.since ?? ""), String(query?.until ?? "9999")];
+  const matching = data.items.filter((sale) => sale.factDate >= since && sale.factDate <= until).filter((sale) => {
     if (situation === "marcada" || sale.mark) return situation === "marcada" && sale.mark !== undefined;
     return situation === "pendentes" ? ["sem_nota", "rejeitada", "nota_de_teste"].includes(sale.situation) : sale.situation === situation;
   });

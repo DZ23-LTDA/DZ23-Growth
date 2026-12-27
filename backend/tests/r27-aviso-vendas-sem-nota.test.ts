@@ -124,8 +124,8 @@ describe('R27-AVISO: rota', () => {
     };
   }
 
-  async function fixture() {
-    const yearEnd = inMemoryYearEndPending(ROWS);
+  async function fixture(rows: InMemoryYearEndRow[] = ROWS) {
+    const yearEnd = inMemoryYearEndPending(rows);
     const context = await buildTestApp({}, { ...accessTestMemberData(), fiscalBell: { yearEnd, clock: { now: () => new Date('2026-12-22T15:00:00.000Z') } } } as Parameters<typeof buildTestApp>[1]);
     await context.app.ready();
     vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => preset((request.actor?.id ?? '') as AccessTestMember));
@@ -160,10 +160,10 @@ describe('R27-AVISO: rota', () => {
     expect(data(await get('dono-1', '?situation=sem_configuracao'))).toMatchObject({ total: 1, items: [{ number: '5' }] });
   });
 
-  it('o contrato da API declara os três filtros e o formato da resposta, e a resposta sai com todos os campos', async () => {
+  it('o contrato da API declara os filtros e o formato da resposta, e a resposta sai com todos os campos', async () => {
     const { app, get } = await fixture();
     const operation = JSON.parse(JSON.stringify(app.swagger())).paths[URL_PATH].get;
-    expect(operation.parameters.map((item: { name: string; in: string; required?: boolean }) => [item.name, item.in, item.required ?? false])).toEqual([['situation', 'query', false], ['limit', 'query', false], ['offset', 'query', false]]);
+    expect(operation.parameters.map((item: { name: string; in: string; required?: boolean }) => [item.name, item.in, item.required ?? false])).toEqual([['situation', 'query', false], ['limit', 'query', false], ['offset', 'query', false], ['since', 'query', false], ['until', 'query', false]]);
     expect(operation.parameters[0].schema.enum).toEqual(['pendentes', 'sem_nota', 'rejeitada', 'nota_de_teste', 'em_processamento', 'sem_configuracao', 'marcada']); // PEND-226: filtro novo
     expect(operation.parameters[1].schema).toMatchObject({ type: 'integer', minimum: 1, maximum: 100, default: 50 });
     const schema = operation.responses['200'].content['application/json'].schema.properties.data;
@@ -173,6 +173,17 @@ describe('R27-AVISO: rota', () => {
     expect(Object.keys(body.items[0]!).sort()).toEqual([...schema.properties.items.items.required].sort()); // PEND-226: inSales e mark só vêm quando existem
     expect(Object.keys(body.summary).sort()).toEqual(Object.keys(schema.properties.summary.properties).sort());
     expect(body.items.some((item) => typeof item.totalCents === 'number' && item.missing.length > 0)).toBe(true);
+  });
+
+  it('R27 (REV2): as marcadas vêm de qualquer data, com filtro De/Até; o filtro fora de data real → 400', async () => {
+    const mark = { id: 'm-1', kind: 'outro_sistema', reason: 'Sistema antigo SINTETICO', documentNumber: '1', accessKey: null, createdBy: 'dono-1', createdAt: '2026-12-26T15:00:00.000Z' } as NonNullable<InMemoryYearEndRow['mark']>;
+    const { yearEnd, get } = await fixture([...ROWS, row(20, { mark, factDate: '2025-06-01' }), row(21, { mark, factDate: '2027-01-02', situation: 'rejeitada' })]);
+    const numbers = async (search: string) => data(await get('dono-1', `?situation=marcada${search}`)).items.map((item) => item.number).sort();
+    expect(await numbers('')).toEqual(['20', '21']);
+    expect(await numbers('&since=2027-01-01')).toEqual(['21']);
+    expect(await numbers('&until=2026-12-31')).toEqual(['20']);
+    expect(yearEnd.calls.at(-1)).toMatchObject({ until: '2026-12-31' });
+    for (const search of ['?since=2026-02-30', '?until=ontem']) expect((await get('dono-1', search)).statusCode, search).toBe(400);
   });
 
   it('filtro fora do formato → 400; perfil sem notas fiscais → 403; sem sessão → 401', async () => {

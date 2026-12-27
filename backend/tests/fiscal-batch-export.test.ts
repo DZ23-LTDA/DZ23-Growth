@@ -2,13 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { FiscalDeliveryError, buildZip, manifestCsv } from '../api/src/fiscal/delivery/index.js';
+import { FiscalBatchExportService, FiscalDeliveryError, buildZip, manifestCsv } from '../api/src/fiscal/delivery/index.js';
+import { MARKED_SALES_FILE, markedSalesCsv } from '../api/src/fiscal/delivery/marked-sales.js';
 import { DELIVERY_SCOPE, OTHER_SCOPE, deliveryEnv, readZip } from './helpers/fiscal-delivery-fakes.js';
 import { SINTETICO_CNPJ, SINTETICO_EST, syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
 import { bytes, eventXml, nfeProcXml } from './helpers/fiscal-archive-fakes.js';
 
 import type { DeliveryEnv } from './helpers/fiscal-delivery-fakes.js';
 import type { FiscalFileRow } from '../api/src/fiscal/archive/index.js';
+import type { MarkedSaleRow } from '../api/src/fiscal/delivery/marked-sales.js';
 
 /*
  * F4-G2: exportação de um mês (competência) em pacote ZIP — XML dos emitidos, dos eventos e dos recebidos + manifesto.csv
@@ -136,6 +138,30 @@ describe('F4-G2: exportação por competência', () => {
     expect([...zip.keys()].some((name) => name.startsWith('recebidas/'))).toBe(false);
     // Quem tem a visão inteira não vê o pedido restrito de outra pessoa como se fosse completo, mas lista os dele.
     expect((await env.exporter.listExports(own)).items).toHaveLength(1);
+  });
+
+  it('R27 (REV2): as vendas marcadas sem nota do mês vão num arquivo próprio, com motivo e quem marcou; o pacote de "só os seus" não leva', async () => {
+    const env = await deliveryEnv({ environment: 'producao' });
+    await env.issue();
+    const row: MarkedSaleRow = {
+      number: '42', factDate: '2026-12-10', totalCents: 123_456, missingCents: 100_000, situation: 'rejeitada', markedByName: null,
+      mark: { id: 'm-1', kind: 'dispensada', reason: '=1+1, "Brinde"', documentNumber: null, accessKey: null, createdBy: 'dono-1', createdAt: '2026-12-26T15:00:00.000Z' },
+    };
+    const asked: string[] = [];
+    const pack = async (rows: MarkedSaleRow[], ctx = env.ctx()) => {
+      const exporter = new FiscalBatchExportService({ backend: env.deliveryBackend, storage: env.storage, clock: env.clock, markedSales: async (_scope, competence) => { asked.push(competence); return rows; } });
+      await exporter.requestExport(ctx, { establishmentId: SINTETICO_EST, competence: '2026-12' });
+      expect(await exporter.runPending(DELIVERY_SCOPE, { audit: SYSTEM_AUDIT })).toMatchObject({ processed: 1, failed: 0 });
+      return readZip(env.storage.objects.get(env.storage.puts.at(-1)!)!.body);
+    };
+    const full = await pack([row]);
+    expect(full.get(MARKED_SALES_FILE)!.toString('utf8')).toBe(markedSalesCsv([row]));
+    expect(markedSalesCsv([row]).split('\r\n')[1]).toBe(`42,2026-12-10,1234.56,1000.00,nota rejeitada,dispensada de nota,"'=1+1, ""Brinde""",,,pessoa sem nome cadastrado,2026-12-26T15:00:00.000Z`);
+    expect(full.get('manifesto.csv')!.toString('utf8')).not.toContain('Brinde');
+    expect((await pack([])).has(MARKED_SALES_FILE)).toBe(false);
+    expect(asked).toEqual(['2026-12', '2026-12']);
+    expect((await pack([row], env.ctx({ actorId: 'financeiro-1', ownOnly: true }))).has(MARKED_SALES_FILE)).toBe(false);
+    expect(asked).toHaveLength(2);
   });
 
   it('arquivo adulterado no armazenamento → a exportação falha com FISCAL_EXPORT_INTEGRITY e nada é publicado', async () => {

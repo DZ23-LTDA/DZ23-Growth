@@ -54,7 +54,12 @@ export interface SalesChannelQuery {
   /** "Só os seus": só as vendas desta pessoa (dono da venda em Vendas; quem abriu o turno no caixa). `null` = todas. */
   ownerId: string | null;
 }
-export interface PosChannelQuery extends SalesChannelQuery { businessUnitIds: readonly string[] }
+export interface PosChannelQuery extends SalesChannelQuery {
+  businessUnitIds: readonly string[];
+  /** Por item: pares (`sale_id`, `product_id` em minúsculas) somados numa linha à parte, com `APART_SUFFIX` na chave. */
+  apart?: SQL;
+}
+export const APART_SUFFIX = '|a-parte';
 
 export interface SalesChannelAggregates {
   sales(query: SalesChannelQuery): Promise<SalesChannelFacts>;
@@ -129,7 +134,7 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
         allCents: sumOf(rows.map((row) => safeInt(row.all_cents, 'sales_all'))), mirrorCents: sumOf(rows.map((row) => safeInt(row.mirror_cents, 'sales_mirror'))),
       };
     },
-    async pos({ scope, period, grouping, ownerId, businessUnitIds }) {
+    async pos({ scope, period, grouping, ownerId, businessUnitIds, apart }) {
       const register = sql`LEFT JOIN public.pos_cash_registers AS r ON r.id = s.register_id AND r.tenant_id = s.tenant_id AND r.company_id = s.company_id`;
       const from = sql`FROM public.pos_sales AS s ${collectedTaxJoin(scope, 'pdv', sql`s.id`)} ${ownerId === null ? sql`` : register}`;
       const net = sql`(s.total_cents - COALESCE(tax.cents, 0))`;
@@ -171,7 +176,7 @@ export function postgresSalesAggregates(tx: DatabaseTransaction): SalesChannelAg
       }
       const groupedCents = sumOf(groups.map((group) => group.cents));
       if (grouping === 'canal') groups = [];
-      if (grouping === 'item') groups = await withLargeScan(tx, totals.count, () => posItems(tx, scope, from, valid));
+      if (grouping === 'item') groups = await withLargeScan(tx, totals.count, () => posItems(tx, scope, from, valid, apart));
       return { ...totals, groups, groupedCents };
     },
   };
@@ -223,16 +228,18 @@ async function withLargeScan<T>(tx: DatabaseTransaction, sales: number, work: ()
  * Por item do canal PDV: as linhas são lidas UMA vez (`lines`) e somadas por produto; a parte de cada linha no desconto da venda só é calculada nas
  * vendas com desconto, e o produto repetido na mesma venda conta uma venda só. Rótulo = nome na venda mais antiga (e na primeira linha dela).
  */
-async function posItems(tx: DatabaseTransaction, scope: SalesScope, from: SQL, valid: SQL): Promise<ChannelGroup[]> {
-  const items = sql`FROM v JOIN public.pos_sale_items AS i ON i.sale_id = v.id WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}`;
+async function posItems(tx: DatabaseTransaction, scope: SalesScope, from: SQL, valid: SQL, apart?: SQL): Promise<ChannelGroup[]> {
+  const pairs = (alias: 'i' | 't'): SQL => apart ? sql`LEFT JOIN apart AS u ON u.sale_id = ${sql.raw(alias)}.sale_id AND u.product_id = pg_catalog.lower(${sql.raw(alias)}.product_id)` : sql``;
+  const product = (alias: 'i' | 't'): SQL => apart ? sql`(${sql.raw(alias)}.product_id || CASE WHEN u.sale_id IS NULL THEN '' ELSE ${APART_SUFFIX} END)` : sql`${sql.raw(alias)}.product_id`;
+  const items = sql`FROM v JOIN public.pos_sale_items AS i ON i.sale_id = v.id ${pairs('i')} WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}`;
   // Milésimos × centavos ÷ 1000 com meio-par, em inteiros, menos o desconto da linha. Uma unidade é o próprio preço.
   const gross = sql`((i.quantity * 1000)::bigint * i.unit_price_cents)`;
   const line = sql`(CASE WHEN i.quantity = 1 THEN i.unit_price_cents
     ELSE ${gross} / 1000 + CASE WHEN ${gross} % 1000 > 500 OR (${gross} % 1000 = 500 AND (${gross} / 1000) % 2 = 1) THEN 1 ELSE 0 END END - i.discount_cents)`;
   const small = sql`w.discount_cents < ${INT64_SAFE_FACTOR}::bigint AND w.weight < ${INT64_SAFE_FACTOR}::bigint`;
   const rows = rowsOf(await tx.execute(sql`
-    WITH v AS (SELECT s.id, s.discount_cents, s.created_at ${from} WHERE ${valid}),
-    lines AS MATERIALIZED (SELECT i.sale_id, i.product_id, i.name, i.created_at, i.id, v.created_at AS sold_at, v.discount_cents, ${line} AS cents ${items}),
+    WITH ${apart ? sql`apart AS MATERIALIZED (${apart}), ` : sql``}v AS (SELECT s.id, s.discount_cents, s.created_at ${from} WHERE ${valid}),
+    lines AS MATERIALIZED (SELECT i.sale_id, ${product('i')} AS product_id, i.name, i.created_at, i.id, v.created_at AS sold_at, v.discount_cents, ${line} AS cents ${items}),
     repeated AS MATERIALIZED (SELECT l.sale_id FROM lines AS l GROUP BY l.sale_id, pg_catalog.hashtextextended(l.product_id, 0) HAVING pg_catalog.count(*) > 1),
     weighted AS (
       SELECT l.sale_id, l.product_id, l.created_at, l.id, l.discount_cents, GREATEST(l.cents, 0) AS weight, (pg_catalog.sum(GREATEST(l.cents, 0)) OVER (PARTITION BY l.sale_id))::bigint AS total
@@ -260,7 +267,7 @@ async function posItems(tx: DatabaseTransaction, scope: SalesScope, from: SQL, v
       SELECT r.product_id, 0, -pg_catalog.sum(r.share) - pg_catalog.count(*) FILTER (WHERE r.place <= r.left_over), NULL FROM ranked AS r GROUP BY 1
       UNION ALL
       SELECT (SELECT pg_catalog.min(p.product_id) FROM products AS p WHERE pg_catalog.lower(p.product_id) = t.product_id), 0, -pg_catalog.sum(t.cents), NULL
-        FROM (${posItemTaxes(scope)}) AS t WHERE t.sale_id IN (SELECT v.id FROM v) AND t.product_id IN (SELECT pg_catalog.lower(p.product_id) FROM products AS p) GROUP BY t.product_id
+        FROM (${apart ? sql`SELECT t.sale_id, ${product('t')} AS product_id, t.cents FROM (${posItemTaxes(scope)}) AS t ${pairs('t')}` : posItemTaxes(scope)}) AS t WHERE t.sale_id IN (SELECT v.id FROM v) AND t.product_id IN (SELECT pg_catalog.lower(p.product_id) FROM products AS p) GROUP BY t.product_id
       UNION ALL
       SELECT o.product_id, 0, 0, o.name FROM (
         SELECT DISTINCT ON (l.product_id) l.product_id, l.name FROM lines AS l WHERE l.product_id IN (SELECT p.product_id FROM products AS p WHERE p.first_name <> p.last_name)

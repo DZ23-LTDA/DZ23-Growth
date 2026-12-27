@@ -79,9 +79,9 @@ describe('computeAmountDue', () => {
     });
   });
 
-  it('vencimento no sábado pago na terça: juros contados do vencimento original', () => {
+  it('vencimento no sábado pago na terça: juros contados do próximo dia útil', () => {
     expect(computeAmountDue({ openCents: 40000, dueDate: '2027-03-13', payDate: '2027-03-16', terms: DEFAULT_CHARGE_TERMS })).toEqual({
-      principalCents: 40000, fineCents: 800, interestCents: 40, discountCents: 0, totalCents: 40840, lateDays: 3,
+      principalCents: 40000, fineCents: 800, interestCents: 13, discountCents: 0, totalCents: 40813, lateDays: 1,
     });
   });
 

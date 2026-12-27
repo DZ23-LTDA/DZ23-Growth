@@ -153338,11 +153338,11 @@
     },
     "/api/fiscal/v2/exports": {
       "post": {
-        "summary": "Pede a exportação de uma competência (ZIP com XML e manifesto.csv)",
+        "summary": "Pede a exportação de uma competência (ZIP com XML, manifesto.csv e as vendas marcadas sem nota)",
         "tags": [
           "Fiscal"
         ],
-        "description": "Corpo { establishmentId, competence (AAAA-MM), environment? (padrão produção) }. O worker gera; situação: pendente, gerando, pronta, falhou. Perfil \"só os seus\" exporta só as próprias notas. Exige notas fiscais: ver.",
+        "description": "Corpo { establishmentId, competence (AAAA-MM), environment? (padrão produção) }. O worker gera; situação: pendente, gerando, pronta, falhou. O pacote leva vendas-marcadas-sem-nota.csv quando há venda do mês marcada como nota por outro sistema ou dispensada (motivo e quem marcou). Perfil \"só os seus\" exporta só as próprias notas, sem esse arquivo. Exige notas fiscais: ver.",
         "security": [
           {
             "bearerAuth": []
@@ -166860,7 +166860,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Filtros: limit (1 a 50, padrão 5) e from (data de emissão da venda, AAAA-MM-DD). Devolve { count (todas), items [{ saleId, number, issueDate, totalCents, partyName (null se anonimizado), ownerId }] }. Nota viva = de origem venda em rascunho, envio, processamento, autorizada, cancelamento pendente, situação incerta ou contingência. Exige notas fiscais: ver (\"só os seus\" pelo dono da venda).",
+        "description": "Filtros: limit (1 a 50, padrão 5) e from (data da venda ou, no contrato, 1º dia da competência; AAAA-MM-DD). Devolve { count (todas), items [{ saleId, number, issueDate, totalCents, partyName (null se anonimizado), ownerId }] }. Entra a venda com alguma parte sem nota que valha; fica fora a que está com a nota em processamento e a marcada como nota por outro sistema ou dispensada. Exige notas fiscais: ver (\"só os seus\" pelo dono da venda).",
         "security": [
           {
             "bearerAuth": []
@@ -167069,7 +167069,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. Filtros: situation (pendentes, sem_nota, rejeitada, nota_de_teste, em_processamento, sem_configuracao, marcada; padrão pendentes = sem_nota, rejeitada e nota_de_teste; marcada = nota por outro sistema ou dispensada), limit (1 a 100, padrão 50) e offset. Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, summary por situação, marked, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing, inSales?, mark? }] }. Valores em centavos inteiros. Exige notas fiscais: ver (\"só os seus\" pelo dono da venda; unidade: só as da pessoa).",
+        "description": "Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. Filtros: situation (pendentes, sem_nota, rejeitada, nota_de_teste, em_processamento, sem_configuracao, marcada; padrão pendentes = sem_nota, rejeitada e nota_de_teste; marcada = nota por outro sistema ou dispensada), limit (1 a 100, padrão 50) e offset; since e until (AAAA-MM-DD, inclusive) filtram a lista pela data. As marcadas vêm de qualquer data, com a situação da nota em situation. Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, summary por situação, marked, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing, inSales?, mark? }] }. Valores em centavos inteiros. Exige notas fiscais: ver (\"só os seus\" pelo dono da venda; unidade: só as da pessoa).",
         "parameters": [
           {
             "schema": {
@@ -167110,6 +167110,26 @@
             "in": "query",
             "name": "offset",
             "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "description": "Primeiro dia da lista"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "description": "Último dia da lista"
           }
         ],
         "security": [
@@ -167328,7 +167348,7 @@
                               "description": "Centavos inteiros"
                             }
                           },
-                          "description": "Marcadas como nota por outro sistema ou dispensadas; fora de pending e de summary"
+                          "description": "Marcadas como nota por outro sistema ou dispensadas, de qualquer data; fora de pending e de summary"
                         },
                         "situation": {
                           "type": "string",
@@ -167345,7 +167365,7 @@
                         "total": {
                           "type": "integer",
                           "minimum": 0,
-                          "description": "Vendas da situação pedida"
+                          "description": "Vendas da situação e das datas pedidas"
                         },
                         "limit": {
                           "type": "integer"

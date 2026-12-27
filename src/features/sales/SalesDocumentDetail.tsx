@@ -393,7 +393,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           heading="Nota fiscal"
         />
       ) : null}
-      {doc.kind === "venda" && doc.status === "confirmada" && !doc.isDemo ? <SaleNoteMarkSection saleId={doc.id} number={String(doc.number)} /> : null}
+      {doc.kind === "venda" && (doc.status === "confirmada" || doc.status === "cancelada") && !doc.isDemo ? <SaleNoteMarkSection saleId={doc.id} number={String(doc.number)} readOnly={doc.status === "cancelada"} /> : null}
 
       {doc.notes ? (
         <section aria-labelledby={`${baseId}-obs`} className="space-y-1">

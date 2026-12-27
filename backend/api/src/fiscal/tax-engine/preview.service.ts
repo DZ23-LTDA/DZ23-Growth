@@ -28,7 +28,8 @@ import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
 import { OPERATION_PURPOSES } from '../profile/fiscal-profile.types.js';
 import { bindTaxRuleResolver } from './engine-ports.js';
-import { assertSameAsRecorded, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
+import { confirmedIcmsBase } from './confirmed-icms-base.js';
+import { assertSameAsRecorded, barredBase, payableOf, withComposedPrice } from '../price-composition/composition-input.js';
 import { PriceCompositionError } from '../price-composition/composition.types.js';
 import { composePrice } from '../price-composition/solve-inclusive.js';
 
@@ -240,6 +241,8 @@ function refused(gaps: TaxGap[]): FiscalPreviewError {
   const error = new TaxCalculationError('TAX_CALCULATION_GAPS', gaps);
   return new FiscalPreviewError('TAX_CALCULATION_GAPS', error.message, { gaps, items: missingByItem(gaps) });
 }
+
+const isStale = (error: unknown): boolean => error instanceof PriceCompositionError && error.code === 'PRICE_COMPOSITION_STALE';
 
 function translate(error: unknown): unknown {
   if (!(error instanceof TaxCalculationError)) return error;
@@ -465,8 +468,10 @@ export class FiscalPreviewService {
     const seen = new Map<string, TaxRule>();
     const tables = new Map<string, { source: string; sourceVersion: string }>();
     const bound = bindTaxRuleResolver(this.deps.resolver, { ...scope, establishmentId });
+    // P257: a venda confirmada responde pela base do ICMS com que foi confirmada.
+    const saleBase = request.price?.recorded ? confirmedIcmsBase(bound, { ...request.price.recorded, companyId: scope.companyId }) : null;
     const resolve: BoundTaxRuleResolve = async (query) => {
-      const outcome = await bound(query);
+      const outcome = await (saleBase?.resolve ?? bound)(query);
       if (outcome.ok) seen.set(`${outcome.rule.id}@${outcome.rule.version}`, outcome.rule);
       return outcome;
     };
@@ -478,25 +483,36 @@ export class FiscalPreviewService {
     };
 
     const engine = fiscalEngineDependencies({ resolve, codes }, { selectiveTaxTrigger: (itemId) => triggers[itemId] === true, originalFactDate });
-    return { knownAt, establishmentId, operation, input, triggers, originalFactDate, seen, tables, engine };
+    return { knownAt, establishmentId, operation, input, triggers, originalFactDate, seen, tables, engine, saleBase };
   }
 
   /** Calcula a prévia (nada é gravado). `knownAt` padrão: o relógio injetado. */
   async preview(scope: FiscalPreviewScope, request: FiscalPreviewRequest, options: { knownAt?: Date } = {}): Promise<FiscalPreview> {
     const assembled = await this.assemble(scope, request, options);
-    const { knownAt, establishmentId, operation, triggers, originalFactDate, seen, tables, engine } = assembled;
+    const { knownAt, establishmentId, operation, triggers, originalFactDate, seen, tables, engine, saleBase } = assembled;
     let { input } = assembled;
     let composition: ComposedAmounts | undefined;
     let result: TaxCalculationResult;
     try {
       if (request.price) {
         const { mode, recorded } = request.price;
-        const price = await composePrice(input, engine, { mode, otherOnTop: 'soma', always: recorded !== undefined });
-        if (price.kind === 'composta') {
-          composition = price.value;
-          if (recorded) assertSameAsRecorded(recorded, composition, input.items.map((item) => item.itemId));
-          input = withComposedPrice(input, composition);
+        const compose = async () => {
+          const price = await composePrice(assembled.input, engine, { mode, otherOnTop: 'soma', always: recorded !== undefined });
+          if (price.kind !== 'composta') return undefined;
+          if (recorded) assertSameAsRecorded(recorded, price.value, assembled.input.items.map((item) => item.itemId));
+          return price.value;
+        };
+        try {
+          composition = await compose();
+        } catch (error) {
+          if (!saleBase || recorded?.confirmed || !isStale(error)) throw error;
+          // Venda gravada sem dizer a base: vale a outra só se ela dá, em centavos, o que foi confirmado.
+          saleBase.tryOther();
+          composition = await compose().catch((second: unknown) => { throw isStale(second) ? error : second; });
         }
+        const barred = saleBase?.barredBy();
+        if (barred) throw barredBase(barred);
+        if (composition) input = withComposedPrice(input, composition);
       }
       result = await calculateTaxes(input, engine);
       if (composition && payableOf(result.totals) !== composition.payableCents) throw new PriceCompositionError('PRICE_COMPOSITION_ENGINE_INVALID');

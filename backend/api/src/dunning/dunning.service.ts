@@ -3,6 +3,7 @@ import { createHash, hkdfSync, randomUUID } from 'node:crypto';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday, localTimeOf, zonedInstant } from '../../../shared/src/business-date.js';
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
+import { lateCountFrom, lateDaysOf } from '../../../shared/src/finance.js';
 import { formatBRL } from '../../../shared/src/money.js';
 import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { chargePublicToken, chargePublicUrl } from '../payments/charges/public-charge.js';
@@ -38,7 +39,8 @@ import type { DunningTemplateKey, DunningTemplateVars } from './templates.js';
  * dias do passo) é hoje ou ontem (ontem: rotina que ficou parada um dia) ganham UMA linha por canal do passo,
  * 'agendada' para a abertura da janela daquele dia. Id por HKDF (parcela, passo, canal) + único no banco:
  * rodar de novo (ou em duas instâncias) não duplica. Passos de dias passados NÃO são planejados (ligar a régua
- * não dispara lembretes velhos).
+ * não dispara lembretes velhos). Passo de DEPOIS do vencimento conta do próximo dia útil quando a parcela vence em dia sem expediente
+ * bancário (`lateCountFrom`, vencimentos a partir de 01/01/2027): a régua não cobra atraso antes de o financeiro chamar de vencida.
  *
  * ENVIAR (`send`): TUDO é conferido na hora, não só ao planejar:
  *   - janela: 8h–20h de Brasília (ou a da política, sempre dentro disso), segunda a sábado (domingo só se a
@@ -112,8 +114,19 @@ export function addDays(date: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-function daysBetween(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+/** Dia do passo: antes e no dia, pelo vencimento escrito; depois, pelo dia em que o atraso começa a contar. */
+function stepDay(dueDate: string, offsetDays: number): string {
+  return addDays(offsetDays > 0 ? lateCountFrom(dueDate) : dueDate, offsetDays);
+}
+
+/** Maior espera do próximo dia útil que o calendário nacional dá (sábado de Carnaval até a quarta), com folga. */
+const LONGEST_WAIT_DAYS = 7;
+
+/** Vencimentos cujo passo cai em `yesterday` ou `today` (faixa contínua), ou `null` se nenhum cai. */
+function dueRangeOf(offsetDays: number, yesterday: string, today: string): { from: string; to: string } | null {
+  const days = Array.from({ length: LONGEST_WAIT_DAYS + 2 }, (_, back) => addDays(today, -offsetDays - back))
+    .filter((dueDate) => { const day = stepDay(dueDate, offsetDays); return day === yesterday || day === today; });
+  return days.length === 0 ? null : { from: days.at(-1)!, to: days[0]! };
 }
 
 /** Instante do dia `date` às `minutes` no relógio de Brasília (o padrão). Use `zonedInstant` com o fuso da empresa. */
@@ -322,9 +335,11 @@ export class DunningService<Tx = unknown> {
     const start = minutesOf(policy.quietStart);
     const rows: NewDunningMessage[] = [];
     for (const step of policy.steps) {
-      const candidates = await this.repository.planCandidates(tx, scope, addDays(yesterday, -step.offsetDays), addDays(today, -step.offsetDays));
+      const due = dueRangeOf(step.offsetDays, yesterday, today);
+      if (!due) continue;
+      const candidates = await this.repository.planCandidates(tx, scope, due.from, due.to);
       for (const candidate of candidates) {
-        const target = addDays(candidate.dueDate, step.offsetDays);
+        const target = stepDay(candidate.dueDate, step.offsetDays);
         const opening = zonedInstant(target, start, timeZone);
         const scheduledFor = (opening.getTime() > now.getTime() ? opening : now).toISOString();
         for (const channel of step.channels) {
@@ -576,7 +591,7 @@ export class DunningService<Tx = unknown> {
       valor: formatBRL(total),
       vencimento: formatDateBr(first.state.dueDate),
       link: ordered.length === 1 ? linkOf(first) : null,
-      diasAtraso: Math.max(0, daysBetween(first.state.dueDate, today)),
+      diasAtraso: lateDaysOf(first.state.dueDate, today),
     };
     const rendered = renderDunningTemplate(urgent.message.templateKey, vars);
     // WhatsApp: modelo aprovado sem variável para link; a saída é a resposta "SAIR" (optOutByReply).

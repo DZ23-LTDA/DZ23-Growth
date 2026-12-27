@@ -16,8 +16,13 @@
  *   rejeitada         a última tentativa foi recusada ou não saiu
  *   sem_nota          nenhuma nota (ou a última foi cancelada)
  * PEND-226: a venda marcada como nota por outro sistema ou dispensada (`sale-note-marks.ts`) sai da conta e do aviso e vem à parte (filtro
- * `marcada`); a venda do caixa que ainda não chegou em Vendas entra como as outras (`inSales: false`, dono = quem abriu o turno).
+ * `marcada`), de QUALQUER data (com filtro de data), com a situação da nota dela; a venda do caixa que ainda não chegou em Vendas entra como as outras (`inSales: false`, dono = quem abriu o turno).
  * O valor é o do grupo que falta; faltando tudo, o total da venda. Dinheiro em centavos inteiros.
+ *
+ * INVARIANTE (R27-REV2), nos dois lados da virada: toda venda confirmada que pede nota está em exatamente UM lugar: com nota (`coberta`),
+ * em processamento, pendente (as outras situações) ou marcada. Vale porque a classificação é uma só (`withClassifiedSales`): esta lista mostra as de
+ * antes da virada, e o aviso geral (`sales-without-document.ts`, `from` = a virada) as pendentes de depois, pela mesma data do fato. Não pede nota:
+ * demonstração, venda do caixa cancelada e contrato com a cobrança cancelada. Provado em `r27-aviso-vendas-sem-nota.integration.test.ts`.
  *
  * QUEM VÊ: "só os seus" pelo dono da venda (no contrato, também pelo dono do contrato). Unidade (regra da F5): só o dono da empresa
  * vê todas; os demais, venda sem unidade ou das unidades deles (a unidade vem do caixa ou da ordem de serviço).
@@ -32,6 +37,7 @@ import { LIVE_FISCAL_STATUSES, RETRYABLE_FISCAL_STATUSES } from '../issuance/sta
 import { dayBefore } from '../release-gates/index.js';
 import { POS_SALE_JOIN, POS_SALE_STANDS, posSaleLabel, posSalesWaiting, withSaleUnits } from './pos-sale-link.js';
 
+import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/index.js';
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { ReleaseGates } from '../release-gates/index.js';
@@ -79,9 +85,13 @@ export type YearEndQuery = {
   situation: YearEndFilter;
   limit: number;
   offset: number;
+  /** Filtro de data da lista pedida (`items` e `total`), inclusive nas pontas; não muda as contas. */
+  since?: string;
+  until?: string;
 };
 
-export type YearEndPage = { issuesNotes: boolean; summary: YearEndSummary; marked: YearEndSum; items: YearEndSale[] };
+/** `marked`: todas as marcadas, de qualquer data. `total`: as da lista pedida, com o filtro de data. */
+export type YearEndPage = { issuesNotes: boolean; summary: YearEndSummary; marked: YearEndSum; total: number; items: YearEndSale[] };
 
 export interface YearEndPendingSource {
   timeZone(scope: FiscalScope): Promise<string>;
@@ -99,7 +109,7 @@ export type YearEndPendingView = YearEndWindow & {
   /** Marcadas como nota por outro sistema ou dispensadas: fora de `summary` e de `pending`. */
   marked: YearEndSum;
   situation: YearEndFilter;
-  /** Vendas da situação pedida (a lista toda; `items` é a página). */
+  /** Vendas da situação e das datas pedidas (a lista toda; `items` é a página). */
   total: number;
   limit: number;
   offset: number;
@@ -146,7 +156,7 @@ export async function readYearEndPending(
   return {
     ...window, today, phase: yearEndPhase(deps.gates, today), issuesNotes: page.issuesNotes,
     notify: page.issuesNotes && today >= window.showFrom && pending.count > 0,
-    pending, summary: page.summary, marked: page.marked, situation: query.situation, total: (query.situation === 'marcada' ? page.marked : sumOf(page.summary, query.situation)).count, limit: query.limit, offset: query.offset, items: page.items,
+    pending, summary: page.summary, marked: page.marked, situation: query.situation, total: page.total, limit: query.limit, offset: query.offset, items: page.items,
   };
 }
 
@@ -158,36 +168,49 @@ function integer(value: unknown): number {
 
 const textArray = (values: readonly string[]) => sql`${`{${values.join(',')}}`}::text[]`;
 
-type SummaryRow = { situation: YearEndSituation | 'marcada'; count: string; cents: string };
+type SummaryRow = { place: YearEndSituation | 'marcada'; count: string; cents: string };
 type ItemRow = Omit<YearEndSale, 'totalCents' | 'missingCents' | 'inSales' | 'mark'> & { totalCents: string; missingCents: string; inSales: boolean; mark: SaleNoteMarkSummary | null };
 
-export function postgresYearEndPending(database: DatabaseService): YearEndPendingSource {
-  return {
-    timeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
-    async list(scope, window, query) {
-      const wanted = query.situation === 'marcada' ? ['marcada'] : YEAR_END_SITUATIONS.filter((situation) => inFilter(situation, query.situation));
-      const own = query.owner === null ? sql`` : sql` AND d.owner_id = ${query.owner} AND (c.id IS NULL OR c.owner_id = ${query.owner})`;
-      const till = query.owner === null ? sql`` : sql` AND r.created_by = ${query.owner}`;
-      // O dono da empresa lê o caixa de todas as unidades; para os demais, venda do caixa escondida pela RLS sai da conta.
-      const units = query.businessUnitIds === null ? sql`` : sql` AND (d.origin <> 'pdv' OR ps.id IS NOT NULL)
+/** `null` = sem limite daquele lado. As datas são as do FATO; `before` fica de fora. */
+export type SaleFactWindow = { from: string | null; before: string | null };
+
+/**
+ * A classificação única das vendas (cabeçalho do arquivo), para quem mostra pendência, marcada ou aviso. `select` completa a consulta e lê
+ * `classified` (`place` = o lugar da venda; `situation` = a situação da nota) e `profile`. `place` tem dois valores que nenhuma lista mostra como
+ * situação: `sem_perfil` (a empresa não tem configuração fiscal) e `fora_da_janela` (venda marcada de outra data, com a nota em processamento).
+ */
+export async function withClassifiedSales<Row>(
+  database: DatabaseService, scope: FiscalScope, window: SaleFactWindow, query: Pick<YearEndQuery, 'owner' | 'businessUnitIds'>, select: SQL,
+): Promise<Row[]> {
+  const inWindow = (day: SQL) => sql`(${window.from === null ? sql`TRUE` : sql`${day} >= ${window.from}::date`} AND ${window.before === null ? sql`TRUE` : sql`${day} < ${window.before}::date`})`;
+  const own = query.owner === null ? sql`` : sql` AND d.owner_id = ${query.owner} AND (c.id IS NULL OR c.owner_id = ${query.owner})`;
+  const till = query.owner === null ? sql`` : sql` AND r.created_by = ${query.owner}`;
+  // O dono da empresa lê o caixa de todas as unidades; para os demais, venda do caixa escondida pela RLS sai da conta.
+  const units = query.businessUnitIds === null ? sql`` : sql` AND (d.origin <> 'pdv' OR ps.id IS NOT NULL)
              AND ${unitCondition(sql`ps.business_unit_id`, query.businessUnitIds)} AND ${unitCondition(sql`so.business_unit_id`, query.businessUnitIds)}`;
-      // As ligações nota ↔ venda são as de `sales/sales-fiscal-view.ts`. Cada CTE lê a sua tabela uma vez (MATERIALIZED): com a RLS
-      // ligada, a subconsulta por venda relia as notas da empresa a cada linha.
-      const result = await withSaleUnits(database, scope, query.businessUnitIds, async (tx) => {
-        // As CTEs não têm estatística: com muitas vendas o banco escolhia laço aninhado entre elas e a leitura passava do tempo limite
-        // (medido em `evidencias/R27/AVISO-DEZ`). Mesmos ajustes de `reports/library/sales-channel.aggregates.ts`; valem só nesta transação.
-        await tx.execute(sql`SELECT pg_catalog.set_config('enable_nestloop', 'off', true), pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('work_mem', '32MB', true)`);
-        return tx.execute(sql`
+  // As ligações nota ↔ venda são as de `sales/sales-fiscal-view.ts`. Cada CTE lê a sua tabela uma vez (MATERIALIZED): com a RLS
+  // ligada, a subconsulta por venda relia as notas da empresa a cada linha.
+  const result = await withSaleUnits(database, scope, query.businessUnitIds, async (tx) => {
+    // As CTEs não têm estatística: com muitas vendas o banco escolhia laço aninhado entre elas e a leitura passava do tempo limite
+    // (medido em `evidencias/R27/AVISO-DEZ`). Mesmos ajustes de `reports/library/sales-channel.aggregates.ts`; valem só nesta transação.
+    await tx.execute(sql`SELECT pg_catalog.set_config('enable_nestloop', 'off', true), pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('work_mem', '32MB', true)`);
+    return tx.execute(sql`
         WITH profile AS MATERIALIZED (
           -- Sem corte pela virada: perfil que só começa nela (ou depois) deixa as vendas de antes em 'sem_configuracao', à vista.
           SELECT pg_catalog.min(v.valid_from) AS since
             FROM public.fiscal_profile_versions AS v
             JOIN public.company_establishments AS e ON e.tenant_id = v.tenant_id AND e.company_id = v.company_id AND e.id = v.establishment_id AND e.active
            WHERE v.tenant_id = ${scope.tenantId} AND v.company_id = ${scope.companyId} AND v.superseded_at IS NULL
+        ), mark AS MATERIALIZED (
+          SELECT m.sales_document_id, m.pos_sale_id::text AS pos_key, pg_catalog.jsonb_build_object('id', m.id, 'kind', m.kind, 'reason', m.reason, 'documentNumber', m.document_number,
+                 'accessKey', m.access_key, 'createdBy', m.created_by, 'createdAt', m.created_at) AS mark
+            FROM public.fiscal_sale_note_marks AS m
+           WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.undone_at IS NULL
         ), sale AS MATERIALIZED (
+          -- As da janela e as marcadas de qualquer data: a venda marcada nunca some.
           SELECT d.id, d.number, d.number::text AS label, d.origin, d.party_id::text AS party_key, TRUE AS in_sales, (pg_catalog.round(d.total * 100))::bigint AS total_cents,
                  COALESCE((b.competence || '-01')::date, d.issue_date) AS fact_date, d.id::text AS sale_key,
-                 b.contract_id::text || ':' || b.id::text AS cycle_key, mirror.pos_key
+                 b.contract_id::text || ':' || b.id::text AS cycle_key, mirror.pos_key, d.owner_id, d.issue_date AS sale_day, ${inWindow(sql`COALESCE((b.competence || '-01')::date, d.issue_date)`)} AS in_window
             FROM public.sales_documents AS d
             ${POS_SALE_JOIN}
             LEFT JOIN public.sales_contract_billings AS b ON b.tenant_id = d.tenant_id AND b.company_id = d.company_id AND b.sales_document_id = d.id
@@ -196,13 +219,13 @@ export function postgresYearEndPending(database: DatabaseService): YearEndPendin
            WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.kind = 'venda' AND d.status = 'confirmada'
              AND d.deleted_at IS NULL AND NOT d.is_demo AND (b.id IS NULL OR b.status = 'gerada')
              AND ${POS_SALE_STANDS}
-             AND COALESCE((b.competence || '-01')::date, d.issue_date) >= ${window.from}::date
-             AND COALESCE((b.competence || '-01')::date, d.issue_date) < ${window.startsOn}::date${own}${units}
+             AND (${inWindow(sql`COALESCE((b.competence || '-01')::date, d.issue_date)`)} OR d.id IN (SELECT m.sales_document_id FROM mark AS m WHERE m.sales_document_id IS NOT NULL)
+                  OR mirror.pos_key IN (SELECT m.pos_key FROM mark AS m WHERE m.pos_key IS NOT NULL))${own}${units}
           UNION ALL
-          SELECT ps.id, 0, ${await posSaleLabel(tx, scope)}, 'pdv', pg_catalog.lower(ps.client_id), FALSE, ps.total_cents, ps.business_date, NULL, NULL, ps.id::text
+          SELECT ps.id, 0, ${await posSaleLabel(tx, scope)}, 'pdv', pg_catalog.lower(ps.client_id), FALSE, ps.total_cents, ps.business_date, NULL, NULL, ps.id::text, COALESCE(r.created_by, ''), ps.business_date, ${inWindow(sql`ps.business_date`)}
             FROM public.pos_sales AS ps
             LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id
-           WHERE ${posSalesWaiting(scope)} AND ps.business_date >= ${window.from}::date AND ps.business_date < ${window.startsOn}::date${till}
+           WHERE ${posSalesWaiting(scope)} AND (${inWindow(sql`ps.business_date`)} OR ps.id::text IN (SELECT m.pos_key FROM mark AS m WHERE m.pos_key IS NOT NULL))${till}
              AND ${unitCondition(sql`ps.business_unit_id`, query.businessUnitIds)}
         ), note AS MATERIALIZED (
           SELECT f.id, f.origin_kind, f.origin_id, f.canonical_status AS status, f.environment, f.attempt, f.created_at,
@@ -234,12 +257,14 @@ export function postgresYearEndPending(database: DatabaseService): YearEndPendin
                     LEFT JOIN public.catalog_items AS p ON p.tenant_id = i.tenant_id AND p.company_id = i.company_id AND p.id::text = pg_catalog.lower(i.product_id)
                    WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}
                    GROUP BY 1, 2, 3) AS g
-        ), mark AS MATERIALIZED (
-          SELECT s.id AS sale_id, pg_catalog.jsonb_build_object('id', m.id, 'kind', m.kind, 'reason', m.reason, 'documentNumber', m.document_number, 'accessKey', m.access_key,
-                 'createdBy', m.created_by, 'createdAt', m.created_at) AS mark
-            FROM public.fiscal_sale_note_marks AS m
-            JOIN sale AS s ON CASE WHEN m.pos_sale_id IS NULL THEN m.sales_document_id::text ELSE m.pos_sale_id::text END = CASE WHEN m.pos_sale_id IS NULL THEN s.sale_key ELSE s.pos_key END
-           WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.undone_at IS NULL
+          UNION ALL
+          -- Venda sem item gravado: pede nota pelo total, e qualquer nota dela serve.
+          SELECT s.id, 'sem_item', s.total_cents FROM sale AS s
+           WHERE NOT EXISTS (SELECT 1 FROM public.sales_document_items AS i WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.document_id = s.id)
+             AND NOT EXISTS (SELECT 1 FROM public.pos_sale_items AS i WHERE NOT s.in_sales AND i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.sale_id = s.id)
+        ), marked_sale AS MATERIALIZED (
+          SELECT s.id AS sale_id, m.mark FROM mark AS m JOIN sale AS s ON s.pos_key = m.pos_key
+          UNION ALL SELECT s.id, m.mark FROM mark AS m JOIN sale AS s ON s.id = m.sales_document_id AND s.in_sales
         ), covered AS MATERIALIZED (
           SELECT n.sale_id, n.grp, n.cents,
                  COALESCE(pg_catalog.bool_or(f.status IN ('autorizada', 'cancelamento_pendente') AND f.valid), FALSE) AS done,
@@ -249,7 +274,7 @@ export function postgresYearEndPending(database: DatabaseService): YearEndPendin
             FROM need AS n
             LEFT JOIN (SELECT l.sale_id, f.grp, f.status, f.created_at, f.attempt, f.environment = ANY (${textArray(financialEffectEnvironments())}) AS valid,
                               f.status = ANY (${textArray(LIVE_FISCAL_STATUSES)}) AS live
-                         FROM link AS l JOIN note AS f ON f.id = l.note_id) AS f ON f.sale_id = n.sale_id AND f.grp IN (n.grp, 'todos')
+                         FROM link AS l JOIN note AS f ON f.id = l.note_id) AS f ON f.sale_id = n.sale_id AND (f.grp IN (n.grp, 'todos') OR n.grp = 'sem_item')
            GROUP BY n.sale_id, n.grp, n.cents
         ), pending AS MATERIALIZED (
           SELECT g.sale_id, g.grp, g.cents, CASE WHEN g.running THEN 'em_processamento' WHEN g.test_only THEN 'nota_de_teste' WHEN g.refused THEN 'rejeitada' ELSE 'sem_nota' END AS state
@@ -258,44 +283,56 @@ export function postgresYearEndPending(database: DatabaseService): YearEndPendin
           -- Venda com um grupo a resolver e outro em processamento aparece só pelo que falta resolver.
           SELECT x.*, pg_catalog.bool_or(x.state <> 'em_processamento') OVER (PARTITION BY x.sale_id) AS actionable FROM pending AS x
         ), open_sale AS MATERIALIZED (
-          SELECT x.sale_id, pg_catalog.array_agg(x.grp ORDER BY x.grp) AS missing, pg_catalog.sum(x.cents)::bigint AS cents, pg_catalog.count(*) AS groups,
+          SELECT x.sale_id, pg_catalog.array_agg(CASE x.grp WHEN 'sem_item' THEN 'produto' ELSE x.grp END ORDER BY x.grp) AS missing, pg_catalog.sum(x.cents)::bigint AS cents, pg_catalog.count(*) AS groups,
                  CASE WHEN pg_catalog.bool_or(x.state = 'rejeitada') THEN 'rejeitada' WHEN pg_catalog.bool_or(x.state = 'nota_de_teste') THEN 'nota_de_teste'
                       WHEN pg_catalog.bool_or(x.state = 'sem_nota') THEN 'sem_nota' ELSE 'em_processamento' END AS situation
             FROM shown AS x WHERE x.state <> 'em_processamento' OR NOT x.actionable
            GROUP BY x.sale_id
         ), classified AS MATERIALIZED (
-          SELECT s.id, s.number, s.label, s.origin, s.party_key, s.in_sales, s.fact_date, s.total_cents, a.missing, m.mark,
+          SELECT s.id, s.number, s.label, s.origin, s.party_key, s.in_sales, s.fact_date, s.sale_day, s.owner_id, s.total_cents, a.missing, a.situation, m.mark,
                  CASE WHEN a.groups = t.groups THEN s.total_cents ELSE a.cents END AS missing_cents,
-                 CASE WHEN m.mark IS NOT NULL AND a.situation <> 'em_processamento' THEN 'marcada' WHEN s.fact_date < r.since THEN 'sem_configuracao' ELSE a.situation END AS situation
+                 CASE WHEN m.mark IS NOT NULL AND a.situation <> 'em_processamento' THEN 'marcada' WHEN NOT s.in_window THEN 'fora_da_janela' WHEN r.since IS NULL THEN 'sem_perfil'
+                      WHEN s.fact_date < r.since THEN 'sem_configuracao' ELSE a.situation END AS place
             FROM open_sale AS a
             JOIN sale AS s ON s.id = a.sale_id
             JOIN (SELECT sale_id, pg_catalog.count(*) AS groups FROM need GROUP BY sale_id) AS t ON t.sale_id = a.sale_id
-            JOIN profile AS r ON r.since IS NOT NULL
-            LEFT JOIN mark AS m ON m.sale_id = s.id
+            CROSS JOIN profile AS r
+            LEFT JOIN marked_sale AS m ON m.sale_id = s.id
         )
+        ${select}`);
+  });
+  return result.rows as Row[];
+}
+
+export function postgresYearEndPending(database: DatabaseService): YearEndPendingSource {
+  return {
+    timeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
+    async list(scope, window, query) {
+      const wanted = query.situation === 'marcada' ? ['marcada'] : YEAR_END_SITUATIONS.filter((situation) => inFilter(situation, query.situation));
+      const chosen = sql`place = ANY (${textArray(wanted)})${query.since === undefined ? sql`` : sql` AND fact_date >= ${query.since}::date`}${query.until === undefined ? sql`` : sql` AND fact_date <= ${query.until}::date`}`;
+      const [row] = await withClassifiedSales<{ issues_notes: boolean; summary: SummaryRow[] | null; total: string; items: ItemRow[] | null }>(database, scope, { from: window.from, before: window.startsOn }, query, sql`
         SELECT (SELECT r.since IS NOT NULL FROM profile AS r) AS issues_notes,
-               (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('situation', t.situation, 'count', t.count::text, 'cents', t.cents::text))
-                  FROM (SELECT situation, pg_catalog.count(*) AS count, pg_catalog.sum(missing_cents) AS cents FROM classified GROUP BY situation) AS t) AS summary,
-               (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('saleId', q.id, 'number', q.label, 'inSales', q.in_sales, 'mark', CASE WHEN q.situation = 'marcada' THEN q.mark END, 'origin', q.origin, 'factDate', q.fact_date,
-                         'totalCents', q.total_cents::text, 'missingCents', q.missing_cents::text, 'partyName', q.party_name, 'situation', q.situation, 'missing', q.missing)
+               (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('place', t.place, 'count', t.count::text, 'cents', t.cents::text))
+                  FROM (SELECT place, pg_catalog.count(*) AS count, pg_catalog.sum(missing_cents) AS cents FROM classified WHERE place NOT IN ('sem_perfil', 'fora_da_janela') GROUP BY place) AS t) AS summary,
+               (SELECT pg_catalog.count(*)::text FROM classified WHERE ${chosen}) AS total,
+               (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('saleId', q.id, 'number', q.label, 'inSales', q.in_sales, 'mark', CASE WHEN q.place = 'marcada' THEN q.mark END, 'origin', q.origin, 'factDate', q.fact_date,
+                         'totalCents', q.total_cents::text, 'missingCents', q.missing_cents::text, 'partyName', q.party_name, 'situation', CASE WHEN q.place = 'marcada' THEN q.situation ELSE q.place END, 'missing', q.missing)
                          ORDER BY q.fact_date DESC, q.number DESC, q.id)
                   FROM (SELECT k.*, CASE WHEN p.anonymized_at IS NULL AND p.deleted_at IS NULL THEN p.name END AS party_name
-                          FROM (SELECT * FROM classified WHERE situation = ANY (${textArray(wanted)}) ORDER BY fact_date DESC, number DESC, id LIMIT ${query.limit} OFFSET ${query.offset}) AS k
+                          FROM (SELECT * FROM classified WHERE ${chosen} ORDER BY fact_date DESC, number DESC, id LIMIT ${query.limit} OFFSET ${query.offset}) AS k
                           LEFT JOIN public.parties AS p ON p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id::text = k.party_key) AS q) AS items`);
-      });
-      const row = result.rows[0] as { issues_notes: boolean; summary: SummaryRow[] | null; items: ItemRow[] | null };
       const summary = emptyYearEndSummary();
       let marked: YearEndSum = { count: 0, cents: 0 };
-      for (const line of row.summary ?? []) {
+      for (const line of row!.summary ?? []) {
         const sum = { count: integer(line.count), cents: integer(line.cents) };
-        if (line.situation === 'marcada') marked = sum;
-        else summary[line.situation] = sum;
+        if (line.place === 'marcada') marked = sum;
+        else summary[line.place] = sum;
       }
       return {
-        issuesNotes: row.issues_notes, summary, marked,
-        items: (row.items ?? []).map(({ inSales, mark, ...item }) => ({
+        issuesNotes: row!.issues_notes, summary, marked, total: integer(row!.total),
+        items: (row!.items ?? []).map(({ inSales, mark, ...item }) => ({
           ...item, totalCents: integer(item.totalCents), missingCents: integer(item.missingCents), ...(inSales ? {} : { inSales: false as const }),
-          ...(mark ? { situation: 'sem_nota' as const, mark: { ...mark, createdAt: new Date(mark.createdAt).toISOString() } } : {}),
+          ...(mark ? { mark: { ...mark, createdAt: new Date(mark.createdAt).toISOString() } } : {}),
         })),
       };
     },
@@ -315,18 +352,20 @@ export function inMemoryYearEndPending(
     async list(scope, window, query) {
       calls.push(query);
       const issuesNotes = options.issuesNotes ?? true;
-      const visible = !issuesNotes ? [] : rows.filter((row) => row.tenantId === scope.tenantId && row.companyId === scope.companyId
-        && row.factDate >= window.from && row.factDate < window.startsOn && (query.owner === null || row.ownerId === query.owner)
+      const visible = rows.filter((row) => row.tenantId === scope.tenantId && row.companyId === scope.companyId
+        && (row.mark !== undefined || (issuesNotes && row.factDate >= window.from && row.factDate < window.startsOn)) && (query.owner === null || row.ownerId === query.owner)
         && (query.businessUnitIds === null || row.businessUnitId === null || query.businessUnitIds.includes(row.businessUnitId)));
       const summary = emptyYearEndSummary();
       const marks = visible.filter((row) => row.mark);
       const marked = { count: marks.length, cents: marks.reduce((sum, row) => sum + row.missingCents, 0) };
       for (const row of visible.filter((item) => !item.mark)) summary[row.situation] = { count: summary[row.situation].count + 1, cents: summary[row.situation].cents + row.missingCents };
-      const items = visible.filter((row) => (query.situation === 'marcada' ? row.mark !== undefined : !row.mark && inFilter(row.situation, query.situation)))
+      const chosen = visible.filter((row) => (query.situation === 'marcada' ? row.mark !== undefined : !row.mark && inFilter(row.situation, query.situation)))
+        .filter((row) => (query.since === undefined || row.factDate >= query.since) && (query.until === undefined || row.factDate <= query.until));
+      const items = chosen
         .sort((a, b) => (a.factDate === b.factDate ? Number(b.number) - Number(a.number) : a.factDate < b.factDate ? 1 : -1))
         .slice(query.offset, query.offset + query.limit)
         .map(({ tenantId: _tenant, companyId: _company, ownerId: _owner, businessUnitId: _unit, ...item }) => item);
-      return { issuesNotes, summary, marked, items };
+      return { issuesNotes, summary, marked, total: chosen.length, items };
     },
   };
 }

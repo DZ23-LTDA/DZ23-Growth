@@ -39,7 +39,3 @@ export async function posSaleLabel(tx: DatabaseTransaction, scope: FiscalScope):
 export const posSalesWaiting = (scope: FiscalScope): SQL => sql`ps.tenant_id = ${scope.tenantId} AND ps.company_id = ${scope.companyId} AND ps.status <> 'cancelada' AND ps.deleted_at IS NULL
   AND ps.id::text NOT IN (SELECT e.pos_key FROM (SELECT CASE WHEN pg_catalog.pg_input_is_valid(d.internal_notes, 'jsonb') THEN pg_catalog.lower(d.internal_notes::jsonb ->> 'pdvSaleId') END AS pos_key
         FROM public.sales_documents AS d WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.origin = 'pdv') AS e WHERE e.pos_key IS NOT NULL)`;
-
-/** A venda (`saleId`) ou a venda do caixa (`posKey`, em texto) tem marcação valendo. */
-export const markedWithoutNote = (scope: FiscalScope, saleId: SQL, posKey: SQL): SQL => sql`EXISTS (SELECT 1 FROM public.fiscal_sale_note_marks AS m
-  WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.undone_at IS NULL AND (m.sales_document_id = ${saleId} OR m.pos_sale_id::text = ${posKey}))`;

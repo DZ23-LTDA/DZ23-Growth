@@ -6,6 +6,7 @@ import { formatBRL, multiplyQuantity, sumCents } from '../../../../shared/src/mo
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { OTHER_ON_TOP_TAXES, PriceCompositionError } from './composition.types.js';
 
+import type { IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
 import type { CollectedTaxes, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { TaxCalculationInput, TaxCalculationResult } from '../tax-engine/calculation.types.js';
 import type { ComposedAmounts } from './composition.types.js';
@@ -33,7 +34,8 @@ export function collectedTaxesOf(items: ReadonlyArray<{ taxes: ReadonlyArray<{ t
 
 /**
  * A conta de agora é a que foi gravada quando a pessoa confirmou? Confere só as linhas desta nota (a venda com produto e serviço tem duas).
- * Regra, cadastro ou item mudou → recusa com os dois valores; nunca nota de um valor e cobrança de outro.
+ * Regra, cadastro ou item mudou → recusa com os dois valores; nunca nota de um valor e cobrança de outro. A venda já está confirmada: o texto
+ * diz o que dá para fazer com ela.
  */
 export function assertSameAsRecorded(recorded: SaleTaxSplit, now: ComposedAmounts, itemIds: readonly string[]): void {
   const saved = itemIds.map((itemId) => recorded.lines.find((line) => line.itemId === itemId));
@@ -42,9 +44,24 @@ export function assertSameAsRecorded(recorded: SaleTaxSplit, now: ComposedAmount
     return line !== undefined && line.netCents === current.net.totalCents && line.cbsCents === current.taxes.cbsCents
       && line.ibsCents === current.taxes.ibsUfCents + current.taxes.ibsMunCents && line.payableCents === current.payableCents;
   });
-  if (!same) throw stalePrice(saved.reduce((sum, line) => sum + (line?.payableCents ?? 0), 0), now.payableCents);
+  if (same) return;
+  const total = (pick: (line: SaleTaxSplit['lines'][number]) => number) => sumCents(saved.map((line) => (line ? pick(line) : 0)));
+  const [paid, taxes] = [total((line) => line.payableCents), total((line) => line.cbsCents + line.ibsCents)];
+  const amounts = paid === now.payableCents
+    ? `CBS e IBS dentro do preço: ${formatBRL(taxes)} na venda e ${formatBRL(now.cbsCents + now.ibsCents)} na conta de agora`
+    : `o cliente paga ${formatBRL(paid)}, e a conta de agora dá ${formatBRL(now.payableCents)}`;
+  throw new PriceCompositionError('PRICE_COMPOSITION_STALE', amounts, `Nenhuma nota foi emitida: um imposto ou cadastro mudou depois que esta venda foi confirmada. ${UNDO_SALE}`);
 }
 
+/** O que dá para fazer com a venda confirmada cuja nota não pode sair. */
+const UNDO_SALE = 'Fale com o contador. Para emitir pelo DZ23, cancele a venda ou registre a devolução dela e faça uma venda nova.';
+
+/** P257: o estado proíbe, na data da nota, a base com que a venda foi confirmada. */
+export const barredBase = ({ uf, act, confirmed }: { uf: string; act: string; confirmed: IcmsBaseAnswer }): PriceCompositionError =>
+  new PriceCompositionError('PRICE_COMPOSITION_ICMS_BASE_BARRED', undefined, `Nenhuma nota foi emitida. Esta venda foi confirmada com a CBS e o IBS ${confirmed} da base do ICMS, `
+    + `e em ${uf} a regra que vale na data da nota manda o contrário (${act}). ${UNDO_SALE}`);
+
+/** A pessoa ainda está confirmando: ela confere o total de agora. */
 export const stalePrice = (recordedCents: number, nowCents: number): PriceCompositionError =>
   new PriceCompositionError('PRICE_COMPOSITION_STALE', `valor combinado: ${formatBRL(recordedCents)}; valor de agora: ${formatBRL(nowCents)}`);
 

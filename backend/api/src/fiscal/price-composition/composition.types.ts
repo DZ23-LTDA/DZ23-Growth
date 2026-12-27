@@ -131,6 +131,7 @@ const ERRORS = {
   PRICE_COMPOSITION_SELECTIVE_TAX_UNSUPPORTED: [422, 'A venda tem Imposto Seletivo, que o DZ23 ainda não soma no preço. Fale com o contador.'],
   PRICE_COMPOSITION_DOCUMENTS_INVALID: [400, 'A venda tem uma nota de produtos, uma de serviços ou as duas, na mesma data e no mesmo estabelecimento. Confira a venda.'],
   PRICE_COMPOSITION_STALE: [409, 'O valor com impostos mudou desde que a venda foi conferida. Abra de novo, confira o total e confirme outra vez.'],
+  PRICE_COMPOSITION_ICMS_BASE_BARRED: [409, 'Nenhuma nota foi emitida: o estado publicou uma regra que não aceita a base do ICMS desta venda.'],
   PRICE_RETURN_QUANTITY_INVALID: [400, 'Quantidade da devolução inválida: informe uma quantidade maior que zero.'],
   PRICE_RETURN_OVER_SOLD: [409, 'A devolução passa da quantidade vendida. Confira o que já foi devolvido.'],
 } as const satisfies Record<string, readonly [number, string]>;
@@ -141,8 +142,9 @@ export class PriceCompositionError extends Error {
   readonly expose = true;
   readonly statusCode: (typeof ERRORS)[PriceCompositionErrorCode][0];
 
-  constructor(readonly code: PriceCompositionErrorCode, readonly detail?: string) {
-    super(detail === undefined ? ERRORS[code][1] : `${ERRORS[code][1]} (${detail})`);
+  /** `message`: o mesmo código dito para outro momento (a venda já confirmada não se confirma de novo). */
+  constructor(readonly code: PriceCompositionErrorCode, readonly detail?: string, message: string = ERRORS[code][1]) {
+    super(detail === undefined ? message : `${message} (${detail})`);
     this.name = 'PriceCompositionError';
     this.statusCode = ERRORS[code][0];
   }

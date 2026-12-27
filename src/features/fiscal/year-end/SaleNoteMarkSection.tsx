@@ -22,15 +22,15 @@ const covers = (note: IssuedDocument | null) => note !== null && (note.legallyVa
 /**
  * PEND-226 — na tela da venda: "Esta venda não vai ter nota por aqui". Marca com motivo, mostra a marcação que está valendo, desfaz e
  * guarda as desfeitas. Só a oferece enquanto falta nota de alguma parte da venda. O servidor decide a permissão: marcar pede "aprovar" em
- * Notas fiscais; quem só alcança os próprios registros (403) não vê a seção. Marcar não impede emitir.
+ * Notas fiscais; quem só alcança os próprios registros (403) não vê a seção. Marcar não impede emitir. `readOnly` (venda cancelada): só o histórico.
  */
-export function SaleNoteMarkSection({ saleId, number }: { saleId: string; number: string }) {
+export function SaleNoteMarkSection({ saleId, number, readOnly = false }: { saleId: string; number: string; readOnly?: boolean }) {
   const { can } = useAccess();
   const zone = useCompanyZone();
   const canView = can("fiscal", "view");
-  const canMark = canView && can("fiscal", "approve");
+  const canMark = canView && !readOnly && can("fiscal", "approve");
   const query = useSaleNoteMarks(saleId, canView);
-  const documents = useOriginDocuments({ kind: "venda", saleId }, canView);
+  const documents = useOriginDocuments({ kind: "venda", saleId }, canView && !readOnly);
   const [chosen, setChosen] = useState<{ mark?: SaleNoteMark } | null>(null);
 
   const current = query.data?.find((mark) => mark.undoneAt === null);
@@ -41,7 +41,7 @@ export function SaleNoteMarkSection({ saleId, number }: { saleId: string; number
   const canOffer = canMark && query.isSuccess && !current && missingNote;
 
   if (query.isError) {
-    // 403: só alcança os próprios registros. 404: a venda não é de marcar (cancelada agora, por exemplo).
+    // 403: só alcança os próprios registros. 404: a venda não é de marcar.
     const status = ApiError.from(query.error).httpStatus;
     if (status === 403 || status === 404 || !canMark) return null;
     return (
@@ -56,7 +56,7 @@ export function SaleNoteMarkSection({ saleId, number }: { saleId: string; number
     <>
       {current ? (
         <div role="group" aria-label="Venda sem nota por aqui" className="space-y-1 break-words rounded-md border border-border bg-muted/40 p-3">
-          <p className="font-medium">Esta venda não vai ter nota por aqui: {MARK_KIND_LABELS[current.kind]}</p>
+          <p className="font-medium">{readOnly ? "Antes de ser cancelada, esta venda foi marcada como sem nota por aqui" : "Esta venda não vai ter nota por aqui"}: {MARK_KIND_LABELS[current.kind]}</p>
           <p>{current.reason}</p>
           {current.documentNumber ? <p>{`Número da nota: ${current.documentNumber}`}</p> : null}
           {current.accessKey ? <p className="break-all">{`Chave: ${current.accessKey}`}</p> : null}

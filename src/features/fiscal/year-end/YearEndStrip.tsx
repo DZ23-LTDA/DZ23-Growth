@@ -32,7 +32,7 @@ export function YearEndStrip({ open, onToggle }: YearEndStripProps) {
     // PEND-226: sem pendência, mas com venda marcada: o caminho para conferir ou desfazer continua à mão, sem cor de aviso.
     return data?.marked.count ? (
       <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        <p>{`${countText(data.marked.count)} ${data.marked.count === 1 ? "venda" : "vendas"} de ${data.deadline.slice(0, 4)} sem nota pelo DZ23: nota por outro sistema ou dispensada.`}</p>
+        <p>{`${countText(data.marked.count)} ${data.marked.count === 1 ? "venda marcada" : "vendas marcadas"} sem nota pelo DZ23: nota por outro sistema ou dispensada.`}</p>
         {toggle}
       </div>
     ) : null;

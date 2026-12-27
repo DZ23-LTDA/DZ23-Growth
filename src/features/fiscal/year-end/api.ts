@@ -61,7 +61,7 @@ export interface YearEndPending {
   notify: boolean;
   pending: YearEndSum;
   summary: Record<YearEndSituation, YearEndSum>;
-  /** Marcadas como nota por outro sistema ou dispensadas; fora das outras contas. */
+  /** Marcadas como nota por outro sistema ou dispensadas, de qualquer data; fora das outras contas. */
   marked: YearEndSum;
   situation: YearEndFilter;
   total: number;
@@ -74,6 +74,9 @@ export interface YearEndParams {
   situation: YearEndFilter;
   limit: number;
   offset: number;
+  /** Datas da lista (AAAA-MM-DD), inclusive. */
+  since?: string;
+  until?: string;
 }
 
 export async function getYearEndPending(params: YearEndParams): Promise<YearEndPending> {

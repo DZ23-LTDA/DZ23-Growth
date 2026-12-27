@@ -10,6 +10,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { SaleNoteMarkService, postgresSaleNoteMarks } from '../api/src/fiscal/alerts/sale-note-marks.js';
 import { postgresSalesWithoutDocument } from '../api/src/fiscal/alerts/sales-without-document.js';
 import { postgresYearEndPending, readYearEndPending, yearEndWindow } from '../api/src/fiscal/alerts/year-end-pending.js';
+import { markedSalesCsv, postgresMarkedSales } from '../api/src/fiscal/delivery/marked-sales.js';
 import { PostgresFiscalDocumentRepository } from '../api/src/fiscal/issuance/fiscal-document.repository.js';
 import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
@@ -285,8 +286,9 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     await note(company, { kind: 'contrato_ciclo', originId: issued.cycle, type: 'nfse' });
     const page = await list(company);
     expect(page.items).toEqual([expect.objectContaining({ number: '1', origin: 'contrato', factDate: '2026-12-01', missingCents: 25_000, missing: ['servico'] })]);
-    // O aviso geral de venda sem nota usava só a origem "venda": a nota do ciclo também tira a venda dele.
-    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).items.map((item) => item.number).sort()).toEqual(['1', '2', '3']);
+    // O aviso geral segue a mesma regra: a nota do ciclo tira a venda dele, a cobrança cancelada não pede nota e a data é a da competência.
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).items.map((item) => item.number).sort()).toEqual(['1', '2']);
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50, from: WINDOW.startsOn })).items.map((item) => item.number)).toEqual(['2']);
   });
 
   it('caixa e ordem de serviço cobrados: nota do caixa cobre o espelho, venda cancelada no caixa não entra e a unidade é respeitada', async () => {
@@ -478,6 +480,110 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     await marks().mark(context(company), outside('vendas', sending));
     await note(company, { originId: sending, status: 'enviando' });
     expect(await list(company, { situation: 'em_processamento' })).toMatchObject({ marked: { count: 0 }, items: [{ number: '1', situation: 'em_processamento' }] });
+  });
+
+  /** Em que lugar cada venda aparece: a lista de antes da virada, o aviso geral de depois dela, as em processamento dos dois anos e as marcadas. */
+  async function placesOf(company: Company): Promise<Record<string, string[]>> {
+    const places: Record<string, string[]> = {};
+    const put = (place: string, items: ReadonlyArray<{ number: string }>) => { for (const item of items) (places[item.number] ??= []).push(place); };
+    put('pendente', [...(await list(company)).items, ...(await list(company, { situation: 'sem_configuracao' })).items]);
+    put('pendente', (await postgresSalesWithoutDocument(database).list(company, { limit: 50, from: WINDOW.startsOn })).items);
+    for (const window of [WINDOW, { ...WINDOW, from: WINDOW.startsOn, startsOn: '2028-01-01' }]) put('em processamento', (await postgresYearEndPending(database).list(company, window, query({ situation: 'em_processamento' }))).items);
+    put('marcada', (await list(company, { situation: 'marcada' })).items);
+    return places;
+  }
+
+  it('R27 (REV2), invariante: toda venda confirmada que pede nota está em exatamente um lugar, em 2026 e em 2027', async () => {
+    const company = await createCompany(tenants[0]);
+    const both = [{ item: 'product' as const, reais: '100.00' }, { item: 'service' as const, reais: '50.00' }];
+    const mark = (id: string) => marks().mark(context(company), outside('vendas', id));
+    const expected: Record<string, string[]> = {};
+    let number = 0;
+    for (const date of ['2026-12-31', '2027-01-01', '2027-06-15']) {
+      const add = async (places: string[], prepare: (id: string) => Promise<unknown> = async () => undefined, items?: SaleInput['items']) => {
+        const id = await sale(company, { number: number += 1, date, ...(items ? { items } : {}) });
+        await prepare(id);
+        if (places.length > 0) expected[number] = places;
+      };
+      const [pending, running, marked, noted] = [['pendente'], ['em processamento'], ['marcada'], []];
+      await add(pending);
+      for (const status of ['rejeitada', 'cancelada', 'erro_envio'] as const) await add(pending, (id) => note(company, { originId: id, status }));
+      await add(pending, (id) => note(company, { originId: id, environment: 'homologacao' }));
+      await add(pending, (id) => note(company, { originId: id }), both);
+      await add(pending, async (id) => { await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER'); await scoped(company); await admin.query('DELETE FROM public.sales_document_items WHERE document_id = $1', [id]);
+        await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER'); });
+      await add(pending, async (id) => { const { id: done } = await mark(id); await marks().undo(context(company), done, 'Marcação desfeita'); });
+      await add(running, (id) => note(company, { originId: id, status: 'enviando' }));
+      await add(running, async (id) => { await mark(id); await note(company, { originId: id, status: 'enviando' }); });
+      await add(marked, mark);
+      await add(marked, async (id) => { await note(company, { originId: id, status: 'rejeitada' }); await mark(id); });
+      await add(marked, async (id) => { await note(company, { originId: id }); await mark(id); }, both);
+      await add(noted, (id) => note(company, { originId: id }));
+      await add(noted, async (id) => { await note(company, { originId: id }); await note(company, { originId: id, type: 'nfse_nacional' }); }, both);
+      await add(noted, async (id) => { await mark(id); await note(company, { originId: id }); });
+    }
+    // Contrato: a competência decide o lado da virada, qualquer que seja a data da venda.
+    for (const [date, competence] of [['2027-01-05', '2026-12'], ['2026-12-28', '2027-01']] as const) {
+      await contractSale(company, { number: number += 1, date, competence });
+      expected[number] = ['pendente'];
+    }
+    expect(await placesOf(company)).toEqual(expected);
+  }, 120_000);
+
+  it('R27 (REV2): a lista das marcadas olha todas as datas, com filtro, e mostra a situação da nota de cada venda; o arquivo do contador sai igual, por mês', async () => {
+    const company = await createCompany(tenants[0]);
+    const old = await sale(company, { number: 1, date: '2025-11-30' });
+    const refused = await sale(company, { number: 2, date: '2026-12-10' });
+    await note(company, { originId: refused, status: 'rejeitada' });
+    const later = await sale(company, { number: 3, date: '2027-01-05', items: [{ item: 'product', reais: '5000.00' }] });
+    for (const id of [old, refused, later]) await marks().mark(context(company), outside('vendas', id));
+    const page = await list(company, { situation: 'marcada' });
+    expect(page.items.map((item) => [item.number, item.factDate, item.situation])).toEqual([['3', '2027-01-05', 'sem_nota'], ['2', '2026-12-10', 'rejeitada'], ['1', '2025-11-30', 'sem_nota']]);
+    expect(page).toMatchObject({ total: 3, marked: { count: 3, cents: 520_000 }, summary: { sem_nota: { count: 0 }, rejeitada: { count: 0 } } });
+    const january = await list(company, { situation: 'marcada', since: '2027-01-01', until: '2027-01-05' });
+    expect([january.total, january.items.map((item) => item.number), january.marked.count]).toEqual([1, ['3'], 3]);
+    expect((await list(company, { situation: 'marcada', limit: 1, offset: 1 })).items.map((item) => item.number)).toEqual(['2']);
+    expect(await list(company)).toMatchObject({ total: 0, items: [], marked: { count: 3 } });
+    // Empresa sem configuração fiscal: a marcada também não some.
+    const plain = await createCompany(tenants[0], { profileSince: null });
+    await marks().mark(context(plain), outside('vendas', await sale(plain, { number: 1 })));
+    expect(await list(plain, { situation: 'marcada' })).toMatchObject({ issuesNotes: false, marked: { count: 1 }, items: [{ number: '1' }] });
+
+    const reader = postgresMarkedSales(database, async (ids) => new Map(ids.map((id) => [id, 'Dona SINTETICA'])));
+    expect((await reader(company, '2026-11'))).toEqual([]);
+    expect(markedSalesCsv(await reader(company, '2026-12')).split('\r\n')).toEqual([
+      'venda,data,valor_da_venda,valor_sem_nota,situacao_da_nota,marcada_como,motivo,numero_da_nota,chave,marcada_por,marcada_em',
+      '2,2026-12-10,100.00,100.00,nota rejeitada,nota emitida por outro sistema,Nota do sistema antigo SINTETICO,4512,,Dona SINTETICA,2026-12-26T15:00:00.000Z', '',
+    ]);
+    expect((await reader(company, '2027-01')).map((row) => [row.number, row.totalCents, row.markedByName])).toEqual([['3', 500_000, 'Dona SINTETICA']]);
+  });
+
+  it('R27 (REV2): só quem alcança a unidade da ordem de serviço desfaz; o histórico continua à vista depois de a venda ser cancelada', async () => {
+    const company = await createCompany(tenants[0]);
+    const [u1, u2] = [await unit(company, 'X1'), await unit(company, 'X2')];
+    const id = await serviceOrderSale(company, { number: 1, unit: u1 });
+    const mark = await marks().mark(context(company, [u1]), outside('vendas', id));
+    await expect(marks().undo(context(company, [u2]), mark.id, 'De outra unidade')).rejects.toMatchObject({ statusCode: 404, code: 'SALE_NOTE_MARK_NOT_FOUND' });
+    await expect(marks().history(context(company, [u2]), { source: 'vendas', saleId: id })).rejects.toMatchObject({ code: 'SALE_NOTE_MARK_SALE_NOT_FOUND' });
+    expect(await marks().undo(context(company, [u1]), mark.id, 'Da mesma unidade')).toMatchObject({ undoneBy: OWNER });
+    await marks().mark(context(company), outside('vendas', id));
+    await scoped(company, [u1]);
+    await admin.query('ALTER TABLE public.sales_documents DISABLE TRIGGER USER');
+    await admin.query("UPDATE public.sales_documents SET status = 'cancelada' WHERE id = $1", [id]);
+    await admin.query('ALTER TABLE public.sales_documents ENABLE TRIGGER USER');
+    expect(await marks().history(context(company), { source: 'vendas', saleId: id })).toHaveLength(2);
+    expect(await placesOf(company)).toEqual({});
+    await expect(marks().mark(context(company), outside('vendas', id))).rejects.toMatchObject({ code: 'SALE_NOTE_MARK_SALE_NOT_FOUND' });
+  });
+
+  it('R27 (REV2): ao marcar, a própria consulta confere a empresa, além do isolamento do banco', async () => {
+    const [company, sister, stranger] = [await createCompany(tenants[0]), await createCompany(tenants[0]), await createCompany(tenants[1])];
+    const id = await sale(company, { number: 1 });
+    // A conexão enxerga a venda (escopo da empresa dona); quem pede é outra empresa.
+    const find = (who: Company) => database.withTenantScope(company, (tx) => postgresSaleNoteMarks(database).findSale(tx, { tenantId: who.tenantId, companyId: who.companyId }, null, { source: 'vendas', saleId: id }));
+    expect(await find(company)).toMatchObject({ salesDocumentId: id });
+    expect(await find(sister)).toBeNull();
+    expect(await find(stranger)).toBeNull();
   });
 
   it('a virada usa o fuso gravado na empresa: a de Manaus ainda está em 31/12 quando a de São Paulo já travou', async () => {

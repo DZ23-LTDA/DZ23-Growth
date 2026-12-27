@@ -61,7 +61,7 @@ function scenario(overrides: Partial<{
   faturamentoCents: number; devolucoesCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
   units: string[]; turnover: { turns: string | null; coverageDays: string | null } | null; recurringCents: number;
   dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
-  advanceCents: number; goodsRevenueCents: number; goodsCostCents: number;
+  advanceCents: number; goodsRevenueCents: number; goodsCostCents: number; missing: string[];
 }> = {}): { sources: KpiSources; calls: Calls; queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> } {
   const calls: Calls = { sales: 0, cmv: 0, goods: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
   const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
@@ -69,7 +69,7 @@ function scenario(overrides: Partial<{
     faturamentoCents: 62000, devolucoesCents: 0, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
     turnover: { turns: '0.28', coverageDays: '150.82' } as { turns: string | null; coverageDays: string | null } | null, recurringCents: 71333,
     dueCents: 100000, overdueOpenCents: 15000, receivable: [{ days: 10, valueCents: 30000 }, { days: 40, valueCents: 70000 }],
-    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, goodsRevenueCents: 10000, goodsCostCents: 6000, ...overrides,
+    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, goodsRevenueCents: 10000, goodsCostCents: 6000, missing: [] as string[], ...overrides,
   };
   const finance: KpisReader = {
     async receivables(_tx, query) {
@@ -105,7 +105,7 @@ function scenario(overrides: Partial<{
     },
     async goods(_ctx, period) {
       calls.goods += 1;
-      return inScenario(period) ? { revenueCents: o.goodsRevenueCents, costCents: o.goodsCostCents } : { revenueCents: 0, costCents: 0 };
+      return inScenario(period) ? { revenueCents: o.goodsRevenueCents, costCents: o.goodsCostCents, missing: o.missing } : { revenueCents: 0, costCents: 0, missing: [] };
     },
     async contracts(_ctx, period) {
       calls.contracts += 1;
@@ -165,6 +165,16 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(validateCatalog(CATALOG)).toEqual([]);
     expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'margem_mercadoria_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
       'contratos_receita_recorrente_mensal']);
+  });
+
+  it('PEND-218: item vendido sem custo lançado: a margem sai com o aviso de quantos itens e quais; sem nenhum, sem aviso', async () => {
+    const text = async (missing: string[]) => (await execute(scenario({ missing }).sources)).limitations.join(' ');
+    expect(await text(['Cadeira SINTETICA', 'Mesa SINTETICA'])).toContain('Margem da mercadoria: faltam custos de 2 itens. O que foi vendido deles sem custo lançado ficou fora da conta: Cadeira SINTETICA; Mesa SINTETICA.');
+    expect(await text(['Cadeira SINTETICA'])).toContain('Margem da mercadoria: falta o custo de 1 item.');
+    expect(await text(Array.from({ length: 52 }, (_, index) => `Item ${index + 1}`))).toMatch(/faltam custos de 52 itens.*Item 50; e mais 2\./u);
+    expect(await text([])).not.toMatch(/falta.* cust/u);
+    const none = await execute(scenario({ goodsRevenueCents: 0, goodsCostCents: 0, missing: ['Cadeira SINTETICA'] }).sources);
+    expect(rowOf(none.rows, 'margem_mercadoria_bp')).toMatchObject({ valorPontosBase: null, situacao: 'sem_base' });
   });
 
   it('ticket médio → 31000 (faturamento 62000 ÷ 2 vendas, do relatório de vendas da C5)', async () => {

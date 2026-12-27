@@ -297,9 +297,10 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     expect(result.period).toEqual(PERIOD);
     expect(result.totals).toMatchObject({
       ticket_medio: 31000, margem_bruta_gerencial_bp: 9468, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30, contratos_receita_recorrente_mensal: 30000,
-      // PEND-218: só mercadoria nas vendas (62000); o custo sem os 2200 gastos em ordem de serviço: 60900 ÷ 62000.
-      margem_mercadoria_bp: 9823,
+      // PEND-218: o parafuso e a porca vendidos não tiveram saída de estoque com valor (as saídas são de outro produto): sem base, com o aviso.
+      margem_mercadoria_bp: null,
     });
+    expect(result.limitations.join(' ')).toMatch(/Margem da mercadoria: faltam custos de 2 itens\. .*: Parafuso SINTETICO; Porca SINTETICO\./u);
     expect(result.restricted).toEqual([]);
     expect(result.partial).toBe(false);
     expect(result.timeZone).toBe(TIME_ZONE);

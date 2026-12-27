@@ -27,7 +27,7 @@ describe("aviso do sino: vendas de antes da virada sem nota", () => {
     const alerts = buildFiscalAlerts({ ...base, yearEnd: makeYearEnd({ sales: [makeYearEndSale(1)], today: "2027-01-01", phase: "travada" }), salesWithoutDocument: general });
     expect(alerts.map((alert) => alert.id)).toEqual(["vendas-antes-da-virada", "vendas-sem-nota"]);
     expect(alerts[0]!.title).toBe("1 venda de 2026 ficou sem nota");
-    expect(plain(alerts[0]!.detail)).toBe("Valor: R$ 100,00. A emissão agora está travada, até sair uma norma. Fale com o contador sobre o que fazer.");
+    expect(plain(alerts[0]!.detail)).toBe("Valor: R$ 100,00. A emissão está travada: falta uma norma que diga como emitir agora a nota de venda de 2026. Fale com o contador sobre o que fazer.");
   });
 
   it("com a nota tardia liberada pela trava, pede para confirmar com o contador antes de emitir", () => {

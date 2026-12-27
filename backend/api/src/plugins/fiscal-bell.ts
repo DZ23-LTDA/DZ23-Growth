@@ -35,14 +35,14 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
  *
  *   GET /api/fiscal/v2/alerts/sales-without-document   fiscal: ver            vendas confirmadas sem nota viva: { count, items }
  *                                                                              (primeiras `limit`, padrão 5, até 50; `from` = desde a
- *                                                                              data de emissão da venda). "Só os seus" pelo dono da venda.
+ *                                                                              data do fato). "Só os seus" pelo dono da venda.
  *   GET /api/fiscal/v2/alerts/year-end-pending         fiscal: ver            R27-AVISO (R-27-33): vendas de antes da virada da Reforma ainda sem
  *                                                                              nota: fase, prazo, resumo por situação e a página da lista. "Só os
  *                                                                              seus" pelo dono; unidade como na F5 (só o dono da empresa vê todas).
  *   POST /api/fiscal/v2/sale-note-marks                fiscal: aprovar        PEND-226: a venda não vai ter nota pelo DZ23 (nota por outro sistema ou
  *                                                                              dispensada): { source, saleId, kind, reason, documentNumber?, accessKey? }
  *   POST /api/fiscal/v2/sale-note-marks/:id/undo       fiscal: aprovar        desfaz, com motivo; a linha fica no histórico
- *   GET /api/fiscal/v2/sale-note-marks                 fiscal: ver            histórico das marcações de uma venda ("só os seus": 403)
+ *   GET /api/fiscal/v2/sale-note-marks                 fiscal: ver            histórico das marcações de uma venda, também da cancelada ("só os seus": 403)
  *   GET /api/fiscal/v2/alerts/buyers-to-identify       fiscal: ver            R27 (REV-B6, achado 5): clientes com CNPJ e algo em aberto que ninguém disse
  *                                                                              se são particulares ou órgão público. Lista da empresa inteira: "só os
  *                                                                              seus" recebe a lista vazia, com `restricted`.
@@ -78,7 +78,8 @@ export type FiscalBellPluginDependencies = {
   actorNames?: FiscalActorNameResolver;
 };
 
-const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAAA-MM-DD.');
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAAA-MM-DD.')
+  .refine((day) => !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().startsWith(day), 'Esta data não existe.');
 const salesQuery = z.object({
   limit: z.coerce.number().int().min(1).max(SALES_WITHOUT_DOCUMENT_MAX_LIMIT).optional(),
   from: DATE.optional(),
@@ -87,6 +88,8 @@ const yearEndQuery = z.object({
   situation: z.enum(YEAR_END_FILTERS).optional(),
   limit: z.coerce.number().int().min(1).max(YEAR_END_LIMIT.max).optional(),
   offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  since: DATE.optional(),
+  until: DATE.optional(),
 }).strict();
 const buyersQuery = z.object({
   limit: z.coerce.number().int().min(1).max(BUYERS_LIMIT.max).optional(),
@@ -169,8 +172,8 @@ const yearEndData = {
     issuesNotes: { type: 'boolean', description: 'A empresa tem perfil fiscal' }, notify: { type: 'boolean', description: 'O sino e a faixa devem avisar agora' },
     pending: yearEndSum,
     summary: { type: 'object', required: [...YEAR_END_SITUATIONS], properties: Object.fromEntries(YEAR_END_SITUATIONS.map((situation) => [situation, yearEndSum])) },
-    marked: { ...yearEndSum, description: 'Marcadas como nota por outro sistema ou dispensadas; fora de pending e de summary' },
-    situation: { type: 'string', enum: [...YEAR_END_FILTERS] }, total: { type: 'integer', minimum: 0, description: 'Vendas da situação pedida' },
+    marked: { ...yearEndSum, description: 'Marcadas como nota por outro sistema ou dispensadas, de qualquer data; fora de pending e de summary' },
+    situation: { type: 'string', enum: [...YEAR_END_FILTERS] }, total: { type: 'integer', minimum: 0, description: 'Vendas da situação e das datas pedidas' },
     limit: { type: 'integer' }, offset: { type: 'integer' }, items: { type: 'array', items: yearEndItem },
   },
 } as const;
@@ -202,15 +205,15 @@ const buyersData = {
 const schemas = {
   salesWithoutDocument: {
     tags, security, summary: 'Vendas confirmadas sem nota fiscal viva (aviso do sino)',
-    description: `Filtros: limit (1 a ${SALES_WITHOUT_DOCUMENT_MAX_LIMIT}, padrão 5) e from (data de emissão da venda, AAAA-MM-DD). Devolve { count (todas), `
-      + 'items [{ saleId, number, issueDate, totalCents, partyName (null se anonimizado), ownerId }] }. Nota viva = de origem venda em rascunho, envio, '
-      + 'processamento, autorizada, cancelamento pendente, situação incerta ou contingência. Exige notas fiscais: ver ("só os seus" pelo dono da venda).',
+    description: `Filtros: limit (1 a ${SALES_WITHOUT_DOCUMENT_MAX_LIMIT}, padrão 5) e from (data da venda ou, no contrato, 1º dia da competência; AAAA-MM-DD). Devolve { count (todas), `
+      + 'items [{ saleId, number, issueDate, totalCents, partyName (null se anonimizado), ownerId }] }. Entra a venda com alguma parte sem nota que valha; fica fora a que está '
+      + 'com a nota em processamento e a marcada como nota por outro sistema ou dispensada. Exige notas fiscais: ver ("só os seus" pelo dono da venda).',
     response: { 200: ok('{ count, items }'), 400: E400, 401: E401, 403: E403 },
   },
   yearEndPending: {
     tags, security, summary: 'Vendas de antes da virada da Reforma ainda sem nota (sino e lista de notas)',
     description: 'Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. '
-      + `Filtros: situation (${YEAR_END_FILTERS.join(', ')}; padrão pendentes = sem_nota, rejeitada e nota_de_teste; marcada = nota por outro sistema ou dispensada), limit (1 a ${YEAR_END_LIMIT.max}, padrão ${YEAR_END_LIMIT.default}) e offset. `
+      + `Filtros: situation (${YEAR_END_FILTERS.join(', ')}; padrão pendentes = sem_nota, rejeitada e nota_de_teste; marcada = nota por outro sistema ou dispensada), limit (1 a ${YEAR_END_LIMIT.max}, padrão ${YEAR_END_LIMIT.default}) e offset; since e until (AAAA-MM-DD, inclusive) filtram a lista pela data. As marcadas vêm de qualquer data, com a situação da nota em situation. `
       + 'Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, '
       + 'summary por situação, marked, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing, inSales?, mark? }] }. '
       + 'Valores em centavos inteiros. Exige notas fiscais: ver ("só os seus" pelo dono da venda; unidade: só as da pessoa).',
@@ -220,6 +223,7 @@ const schemas = {
         situation: { type: 'string', enum: [...YEAR_END_FILTERS], default: 'pendentes' },
         limit: { type: 'integer', minimum: 1, maximum: YEAR_END_LIMIT.max, default: YEAR_END_LIMIT.default },
         offset: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 },
+        since: { ...DAY, description: 'Primeiro dia da lista' }, until: { ...DAY, description: 'Último dia da lista' },
       },
     },
     response: { 200: { ...ok('{ phase, today, deadline, notify, pending, summary, total, items }'), required: ['success', 'data'], properties: { success: { type: 'boolean', enum: [true] }, data: yearEndData } }, 400: E400, 401: E401, 403: E403 },
@@ -377,6 +381,7 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
       owner: (await ownOnly(request)) ? session.actorId : null,
       businessUnitIds: await unitsOf(request),
       situation: query.situation ?? 'pendentes', limit: query.limit ?? YEAR_END_LIMIT.default, offset: query.offset ?? 0,
+      ...(query.since === undefined ? {} : { since: query.since }), ...(query.until === undefined ? {} : { until: query.until }),
     });
     const nameOf = await fiscalActorNames(actorNames, view.items.flatMap((item) => (item.mark ? [{ actorId: item.mark.createdBy }] : [])));
     return successResponse({ ...view, items: view.items.map((item) => (item.mark ? { ...item, mark: { ...item.mark, createdByName: nameOf({ actorId: item.mark.createdBy }) } } : item)) }, request.id);

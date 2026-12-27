@@ -1,4 +1,5 @@
 import { businessToday, instantOfLocalText, zonedInstant } from '../../../shared/src/business-date.js';
+import { lateCountFrom } from '../../../shared/src/finance.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
 import { ratioBp } from '../../../shared/src/report-compare.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
@@ -496,7 +497,8 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
     if (day === undefined) return [];
     const dueAt = zonedInstant(row.dueDate, 0, day.timeZone).toISOString();
     const value = reais(row.openCents);
-    const days = Math.max(1, calendarDaysBetween(row.dueDate, day.today));
+    // O atraso conta do mesmo dia da baixa e da cobrança.
+    const days = Math.max(1, calendarDaysBetween(lateCountFrom(row.dueDate), day.today));
     return [{
       id: `overdue_receivable:${row.installmentId}`, kind: 'overdue_receivable', severity: days >= 30 || row.openCents >= 1_000_000 ? 'critical' : days >= 7 || row.openCents >= 200_000 ? 'high' : 'medium',
       title: row.title.trim() || 'Recebível sem identificação',

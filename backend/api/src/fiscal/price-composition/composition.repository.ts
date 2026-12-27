@@ -9,8 +9,10 @@
 import { sql } from 'drizzle-orm';
 
 import { sumCents } from '../../../../shared/src/money.js';
+import { ICMS_BASE_DECISION_CRITERION, ICMS_BASE_TAGS } from '../tax-rules/tax-rule.types.js';
 import { canonicalJson, taxInputSha256 } from '../tax-engine/calculation.repository.js';
 
+import type { IcmsBaseAnswer } from '../../../../shared/src/icms-base-choice.js';
 import type { PriceTaxMode, SaleTaxSplit } from '../../../../shared/src/price-tax.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FiscalPreviewScope, PreviewDocumentModel } from '../tax-engine/preview.service.js';
@@ -135,7 +137,7 @@ function lineColumns(line: RecordedLine) {
 type LineColumns = ReturnType<typeof lineColumns>;
 
 type HeaderRow = {
-  id: string; version: number; mode: PriceTaxMode; composition_hash: string; net_cents: string; cbs_cents: string; ibs_cents: string; other_on_top_cents: string; payable_cents: string;
+  id: string; version: number; mode: PriceTaxMode; composition_hash: string; known_at: string; icms_base: Record<string, IcmsBaseAnswer>; net_cents: string; cbs_cents: string; ibs_cents: string; other_on_top_cents: string; payable_cents: string;
 };
 type LineRow = { line_index: number; item_id: string; net_cents: string; cbs_cents: string; ibs_cents: string; other_on_top_cents: string; payable_cents: string };
 
@@ -186,7 +188,7 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
       FROM public.fiscal_price_compositions AS c
       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.fact_date BETWEEN ${period.from}::date AND ${period.to}::date
         AND NOT EXISTS (SELECT 1 FROM public.fiscal_price_compositions AS n WHERE n.tenant_id = c.tenant_id AND n.company_id = c.company_id AND n.supersedes_id = c.id)`);
-    const row = result.rows[0] as Omit<HeaderRow, 'id' | 'version'> & { compositions: number };
+    const row = result.rows[0] as Omit<HeaderRow, 'id' | 'version' | 'known_at' | 'icms_base'> & { compositions: number };
     return { compositions: row.compositions, netCents: cents(row.net_cents), cbsCents: cents(row.cbs_cents), ibsCents: cents(row.ibs_cents),
       otherOnTopCents: cents(row.other_on_top_cents), payableCents: cents(row.payable_cents) };
   }
@@ -225,11 +227,21 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
   }
 
   private async current(tx: DatabaseTransaction, scope: FiscalPreviewScope, origin: CompositionOriginRef): Promise<{ split: SaleTaxSplit; version: number } | null> {
-    const found = await tx.execute(sql`SELECT id::text AS id, version, mode, composition_hash, net_cents::text AS net_cents, cbs_cents::text AS cbs_cents, ibs_cents::text AS ibs_cents,
-        other_on_top_cents::text AS other_on_top_cents, payable_cents::text AS payable_cents
-      FROM public.fiscal_price_compositions
-      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND origin_kind = ${origin.kind} AND origin_id = ${origin.id}
-      ORDER BY version DESC LIMIT 1`);
+    // P257: a base do ICMS confirmada é a das regras que a conta guardou (id e versão), que nunca são apagadas.
+    const included = ICMS_BASE_TAGS.included;
+    const found = await tx.execute(sql`SELECT p.id::text AS id, p.version, p.mode, p.composition_hash, p.net_cents::text AS net_cents, p.cbs_cents::text AS cbs_cents, p.ibs_cents::text AS ibs_cents,
+        p.other_on_top_cents::text AS other_on_top_cents, p.payable_cents::text AS payable_cents, pg_catalog.to_char(p.known_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS known_at,
+        COALESCE((SELECT pg_catalog.jsonb_object_agg(b.uf, b.answer) FROM (
+          SELECT c.match ->> 'ufOrigin' AS uf, CASE WHEN ${included} = ANY (c.scenarios) THEN 'dentro' ELSE 'fora' END AS answer
+            FROM pg_catalog.jsonb_to_recordset(p.rules) AS u(id text, version integer) JOIN public.fiscal_company_tax_rules AS c ON c.rule_id::text = u.id AND c.version = u.version
+            WHERE c.tenant_id = p.tenant_id AND c.company_id = p.company_id AND c.tax_kind = 'icms' AND c.match ->> 'operationId' = ${ICMS_BASE_DECISION_CRITERION}
+          UNION ALL
+          SELECT r.scope_uf, CASE WHEN ${included} = ANY (r.scenarios) THEN 'dentro' ELSE 'fora' END
+            FROM pg_catalog.jsonb_to_recordset(p.rules) AS u(id text, version integer) JOIN public.fiscal_tax_rules AS r ON r.rule_id = u.id AND r.version = u.version
+            WHERE r.tax_kind = 'icms' AND r.match ->> 'operationId' = ${ICMS_BASE_DECISION_CRITERION}) AS b WHERE b.uf IS NOT NULL), '{}'::jsonb) AS icms_base
+      FROM public.fiscal_price_compositions AS p
+      WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.origin_kind = ${origin.kind} AND p.origin_id = ${origin.id}
+      ORDER BY p.version DESC LIMIT 1`);
     const header = found.rows[0] as HeaderRow | undefined;
     if (!header) return null;
     const lines = await tx.execute(sql`SELECT line_index, item_id, net_cents::text AS net_cents, cbs_cents::text AS cbs_cents, ibs_cents::text AS ibs_cents,
@@ -239,7 +251,7 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
       ORDER BY line_index`);
     return {
       version: header.version,
-      split: { compositionId: header.id, compositionHash: header.composition_hash, mode: header.mode, ...amounts(header),
+      split: { compositionId: header.id, compositionHash: header.composition_hash, mode: header.mode, ...amounts(header), confirmed: { knownAt: header.known_at, icmsBase: header.icms_base },
         lines: (lines.rows as LineRow[]).map((row) => ({ itemId: row.item_id, lineIndex: row.line_index, ...amounts(row) })) },
     };
   }
