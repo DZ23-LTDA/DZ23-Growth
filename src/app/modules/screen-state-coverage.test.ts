@@ -209,7 +209,10 @@ async function renderScreen(target: Screen, situation: Situation) {
   useAuthStore.setState({ sessionId: `sessao-${Math.random().toString(36).slice(2)}` });
   useInboxStore.setState({ threads: [], activeId: null, loading: false, error: null, partialError: null, forbidden: false });
   // Pessoa logada com a empresa A escolhida (os clientes de API leem a empresa da sessão).
-  useAuthStore.setState({ selectedCompanyId: tenant.company.id });
+  useAuthStore.setState({
+    selectedCompanyId: tenant.company.id,
+    user: { id: "user-a", name: "Ana Dona", email: "ana@empresa-a.test", role: "admin", permissions: [] },
+  });
   const Page = await target.load();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },

@@ -711,11 +711,15 @@ test.describe("DZ23 real API smoke", () => {
 
     const checkoutResponse = await checkoutResponsePromise;
     expect(checkoutResponse.status()).toBe(200);
-    await expect
-      .poll(() => page.url(), { timeout: 30_000 })
-      .toMatch(/^(?:https:\/\/(?:checkout\.stripe\.com)(?:\/|$)|.*\/checkout\/(?:success|cancel)(?:[/?#]|$))/);
-    const checkoutUrl = page.url();
-    if (!/^https:\/\/(?:checkout\.stripe\.com)(?:\/|$)/.test(checkoutUrl)) {
+    // Numa pilha local quem recebe o pagamento é o simulador, que abre a própria página em localhost, noutra porta.
+    const noSimulador = (url: string) =>
+      new URL(url).hostname === "localhost" && new URL(url).origin !== expectedCheckoutOrigin && /^\/checkout\/[^/]+$/.test(new URL(url).pathname);
+    const noStripe = (url: string) => /^https:\/\/checkout\.stripe\.com(?:\/|$)/.test(url);
+    const deVolta = (url: string) => /\/checkout\/(?:success|cancel)(?:[/?#]|$)/.test(url);
+    await expect.poll(() => noStripe(page.url()) || deVolta(page.url()) || noSimulador(page.url()), { timeout: 30_000 }).toBe(true);
+    if (noSimulador(page.url())) {
+      await expect(page.locator("body")).toContainText(/pagamento de teste \(local\)/i);
+    } else if (!noStripe(page.url())) {
       await expect(page.locator("body")).toContainText(/powered by stripe|subscribe to dz23/i);
     }
 
