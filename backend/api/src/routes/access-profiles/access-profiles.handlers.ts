@@ -10,7 +10,8 @@ import type { AccessScope, StoredAccessProfile } from '../../access-control/acce
 import type { AccessProfileInput, AccessProfileStore, CompanyMemberAccess } from '../../access-control/access-profile.store.js';
 import type { AuditEvent, AuditSink } from '../../audit-trail/index.js';
 import type { SuccessResponse } from '../../core/responses.js';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { AccountChangeService } from '../../auth/account-changes/account-change.service.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 
 /**
@@ -24,10 +25,18 @@ import type { EffectiveAccess } from '../../access-control/access.types.js';
  * F1-FIX3 item 10 (sem escalada): quem não é dono só cria/edita perfil contido no próprio acesso
  * (403 ACCESS_GRANT_EXCEEDS_OWN) e não troca o próprio perfil (403 ACCESS_SELF_ASSIGNMENT).
  * F1-FIX4 item 2: nem ATRIBUI a outro um perfil maior que o próprio acesso (403 ACCESS_GRANT_EXCEEDS_OWN).
+ *
+ * Mudar as permissões de alguém (editar o perfil ou trocar a pessoa de perfil) encerra as sessões dela neste grupo de
+ * empresas e revoga as chaves de API que ela criou nesta empresa, na mesma transação, como a mudança de papel. Fica só
+ * a sessão de quem fez a mudança. Mudar só o nome do perfil não encerra nada. Perfil com gente não sai, então a
+ * exclusão não atinge ninguém.
  */
 export type AccessProfileRouteDependencies = {
   store: AccessProfileStore;
   audit: AuditSink;
+  /** O mesmo armazenamento, preso à transação da mudança de acesso (sem banco, o de sempre). */
+  storeIn(database: DatabaseService | undefined): AccessProfileStore;
+  accounts(): Pick<AccountChangeService, 'changeAccess'>;
 };
 
 export class AccessProfileRouteError extends Error {
@@ -184,10 +193,21 @@ export async function handleUpdateAccessProfile(request: FastifyRequest, depende
   if (before.isSystem) throw systemImmutable();
   if (profileExceedsOwnAccess(access, input)) throw grantExceedsOwn();
   await assertScopeIdsOfCompany(dependencies, scope, input);
-  const result = await dependencies.store.updateProfile(scope, id, input, (profile, transaction) => auditInTransaction(request, dependencies.audit, {
-    action: 'access.profile.update', resource: 'access_profiles', recordId: id,
-    summary: `Perfil de acesso "${profile.name}" alterado`, before: auditSnapshot(before), after: auditSnapshot(profile),
-  })(transaction));
+  const holders = async (store: AccessProfileStore) => profileHolders(await store.listMembers(scope), id);
+  const result = await dependencies.accounts().changeAccess({
+    ...changeAuthor(request, scope),
+    candidates: samePermissions(before, input) ? [] : await holders(dependencies.store),
+    change: (database, endAccess) => {
+      const store = dependencies.storeIn(database);
+      return store.updateProfile(scope, id, input, async (profile, previous, transaction) => {
+        await auditInTransaction(request, dependencies.audit, {
+          action: 'access.profile.update', resource: 'access_profiles', recordId: id,
+          summary: `Perfil de acesso "${profile.name}" alterado`, before: auditSnapshot(previous), after: auditSnapshot(profile),
+        })(transaction);
+        if (!samePermissions(previous, profile)) await endAccess(await holders(store));
+      });
+    },
+  });
   if (result === 'not_found') throw profileNotFound();
   if (result === 'system') throw systemImmutable();
   return successResponse(toJson(result), request.id);
@@ -220,6 +240,29 @@ export function memberIsOwner(member: CompanyMemberAccess): boolean {
   return presetKeyForMembershipRole(null, member.companyRole) === 'dono';
 }
 
+/** Quem recebe as permissões deste perfil: vínculo ativo que não é mandado pelo papel no grupo de empresas. */
+function profileHolders(members: CompanyMemberAccess[], profileId: string): string[] {
+  return members
+    .filter((member) => member.status === 'active' && member.accessProfileId === profileId
+      && !(member.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, member.activeTenantRole)))
+    .map((member) => member.userId);
+}
+
+type Permissions = Pick<AccessProfileInput, 'grants' | 'scopes'>;
+
+/** Mesmas permissões e contas, em qualquer ordem. */
+export function samePermissions(left: Permissions, right: Permissions): boolean {
+  const canonical = ({ grants, scopes }: Permissions) => JSON.stringify([
+    grants.map((grant) => `${grant.resource}:${[...grant.actions].sort().join(',')}:${grant.ownOnly}`).sort(),
+    ...[scopes.bankAccountIds, scopes.costCenterIds].map((ids) => (ids === 'all' ? ids : [...ids].sort())),
+  ]);
+  return canonical(left) === canonical(right);
+}
+
+function changeAuthor(request: FastifyRequest, scope: AccessScope) {
+  return { ...scope, actorId: request.actor!.id, actorSessionId: request.authContext?.sessionId, requestId: request.id };
+}
+
 export async function handleAssignMemberProfile(request: FastifyRequest, dependencies: AccessProfileRouteDependencies) {
   const { access, scope } = await authorize(request);
   const { userId } = memberParamsSchema.parse(request.params);
@@ -243,7 +286,10 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
   }
   let previousProfileId: string | null = null;
 
-  const assigned = await dependencies.store.assignMemberProfile(scope, userId, profile.id, (members) => {
+  const assigned = await dependencies.accounts().changeAccess({
+    ...changeAuthor(request, scope),
+    candidates: [userId],
+    change: (database, endAccess) => dependencies.storeIn(database).assignMemberProfile(scope, userId, profile.id, (members) => {
     const target = members.find((member) => member.userId === userId)!;
     previousProfileId = target.accessProfileId;
     if (target.activeTenantRole && Object.hasOwn(TENANT_ROLE_PRESETS, target.activeTenantRole)) {
@@ -256,11 +302,15 @@ export async function handleAssignMemberProfile(request: FastifyRequest, depende
     if (targetIsOwner && !grantsOwner && !members.some((member) => member.userId !== userId && memberIsOwner(member))) {
       throw new AccessProfileRouteError('LAST_OWNER', 'A empresa precisa de pelo menos um dono. Dê o perfil Dono a outra pessoa antes.', 409);
     }
-  }, (_assigned, transaction) => auditInTransaction(request, dependencies.audit, {
-    action: 'access.member.assign', resource: 'company_memberships', recordId: userId,
-    summary: `Perfil de acesso do membro trocado para "${profile.name}"`,
-    before: { profileId: previousProfileId }, after: { profileId: profile.id, profileName: profile.name },
-  })(transaction));
+  }, async (_assigned, transaction) => {
+    await auditInTransaction(request, dependencies.audit, {
+      action: 'access.member.assign', resource: 'company_memberships', recordId: userId,
+      summary: `Perfil de acesso do membro trocado para "${profile.name}"`,
+      before: { profileId: previousProfileId }, after: { profileId: profile.id, profileName: profile.name },
+    })(transaction);
+    if (previousProfileId !== profile.id) await endAccess([userId]);
+  }),
+  });
   if (!assigned) throw new AccessProfileRouteError('MEMBER_NOT_FOUND', 'Membro não encontrado nesta empresa.', 404);
 
   return successResponse({ userId, profileId: profile.id, profileName: profile.name }, request.id);

@@ -20,13 +20,18 @@ O lugar único dos prazos é `backend/api/src/privacy/retention/retention-policy
 | Registro técnico e de acesso | 6 meses | apaga |
 | Trilha de auditoria | o maior prazo dos documentos auditados | não apaga |
 | Arquivo de relatório exportado | 7 dias | apaga |
+| Tarefa, projeto, agenda, conversa, artigo, automação, assistente e relatório que a pessoa excluiu | 90 dias depois da exclusão (proposta) | hoje só conta; vai apagar de vez quando o prazo for confirmado |
 
 Título em aberto, cobrança viva, parcelamento, contrato vivo ou processo suspendem o prazo: nada vence enquanto durarem.
+
+O que foi excluído e está ligado a nota, financeiro, contrato, compra, estoque, venda, documento ou cadastro não entra nos 90 dias: segue o prazo
+da sua linha. Processo aberto na empresa suspende os 90 dias de tudo, porque o registro excluído não diz de quem é.
 
 ## O que acontece quando alguém exclui
 
 | O quê | Na hora | O que ainda fica |
 | --- | --- | --- |
+| Tarefa, projeto, automação, assistente e relatório | sai das telas, da busca, dos relatórios, das exportações e da API; na linha do tempo fica "Registro excluído", sem o nome | registro marcado como excluído no banco e trilha |
 | Artigo da base de conhecimento | sai das telas, da busca, da API e da memória da Sofia | registro marcado como excluído no banco e trilha |
 | Conversa de atendimento | sai das telas, da busca, da API e da memória da Sofia | registro marcado como excluído no banco e trilha |
 | Documento anexado | arquivo apagado; link compartilhado e link novo deixam de funcionar | dados do documento (nome, tamanho) e trilha; a pedido do titular, o nome também sai |
@@ -124,7 +129,8 @@ o prazo antes de usar em produção.
 ## A confirmar
 
 1. Os prazos da primeira tabela e o destino da nota fiscal depois do prazo (contador).
-2. Prazo para apagar de vez as conversas e os artigos excluídos do banco. Proposta: 90 dias.
+2. Prazo para apagar de vez o que foi excluído no dia a dia (tarefas, conversas, artigos e afins). Proposta: 90 dias. A rotina diária já conta
+   quantos passaram do prazo, mas não apaga nenhum. Apagar de vez será ligado depois da confirmação.
 3. Prazo das cópias de segurança. Proposta: 7 diárias, 8 semanais e 12 mensais.
 4. Prazo de inatividade para anonimizar cadastro sem nenhum vínculo.
 5. Se o processo segura todos os dados da pessoa ou só os ligados a ele, e por quanto tempo depois de encerrado (advogado e contador).

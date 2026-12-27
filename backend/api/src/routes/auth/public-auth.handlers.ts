@@ -547,7 +547,7 @@ async function secondFactorRequestProof(
   return userId ? { userId, origin: 'password_reset' } : undefined;
 }
 
-/** O código já valeu: se o pedido aberto não puder ser cancelado agora, fica o registro e a resposta segue. */
+/** O código já valeu e a resposta segue. Se o cancelamento falhar agora, a hora do código já impede a liberação do pedido. */
 async function cancelRequestAfterCode(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
   await accountChangesFor(app).cancelSecondFactorRequest(userId).catch((error: unknown) => {
     request.log.error({ event: 'auth_second_factor_request_cancel_failed', userId, err: error }, 'pedido de segundo fator continuou aberto');

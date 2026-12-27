@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { accountChangesFor, Argon2PasswordVerifier, breachedPasswordCheckerFor, InMemoryCredentialRepository } from '../api/src/auth/index.js';
+import { AccountChangeService } from '../api/src/auth/account-changes/account-change.service.js';
 import { base32Decode, hotp, totpServiceFor } from '../api/src/auth/totp/index.js';
 import { secondFactorResolveSchema } from '../api/src/plugins/second-factor-request.schemas.js';
 import { buildTestApp } from './helpers/app.js';
@@ -521,6 +522,49 @@ describe('quem não reconhece o segundo fator', () => {
     expect(response.json()).toMatchObject({ code: 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED' });
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
     await signedInWithChallenge(context);
+  });
+
+  it('código aceito depois do pedido vale como resposta, mesmo com o cancelamento fora do ar: a entrada segue e a liberação é recusada', async () => {
+    const context = await build(true);
+    const [recovery, another] = await withSecondFactor(context);
+    const id = await ask(context);
+    at(60_000);
+    const cancel = vi.spyOn(AccountChangeService.prototype, 'cancelSecondFactorRequest').mockRejectedValue(new Error('indisponível'));
+    try {
+      const { challengeId } = (await login(context, PASSWORD)).json().data as { challengeId: string };
+      const entered = await call(context, 'POST', '/api/auth/login/totp', { challengeId, code: recovery });
+      expect(entered.statusCode, entered.body).toBe(200);
+    } finally {
+      cancel.mockRestore();
+    }
+    const token = await platformToken();
+    expect((await list(context, token)).json().data).toHaveLength(1);
+
+    const response = await resolve(context, id, 'release', token);
+
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'AUTH_SECOND_FACTOR_REQUEST_ANSWERED' });
+    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);
+    // A senha continua valendo e o pedido respondido sai da lista.
+    const again = (await login(context, PASSWORD)).json().data as { challengeId: string };
+    expect((await call(context, 'POST', '/api/auth/login/totp', { challengeId: again.challengeId, code: another })).statusCode).toBe(200);
+    expect((await list(context, token)).json().data).toEqual([]);
+    expect((await context.app.authSessionAudit.listByUser('pessoa')).map((event) => event.reasonCode)).toContain('SECOND_FACTOR_REQUEST_CANCELLED');
+  });
+
+  it('pedido já respondido pelo código dá lugar ao pedido novo, que pode ser liberado', async () => {
+    const context = await build(true);
+    const [recovery] = await withSecondFactor(context);
+    at(-60_000);
+    const first = await ask(context);
+    at(-30_000);
+    await totpServiceFor(context.app).verifyCode('pessoa', recovery!);
+    at(0);
+    const second = await ask(context);
+    expect(second).not.toBe(first);
+    const released = await resolve(context, second, 'release', await platformToken());
+    expect(released.statusCode, released.body).toBe(200);
+    expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(false);
   });
 
   it('quem é da administração não decide o próprio pedido', async () => {

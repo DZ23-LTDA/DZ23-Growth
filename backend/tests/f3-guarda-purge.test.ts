@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   PRIVACY_PURGE_BATCH,
@@ -8,6 +8,8 @@ import {
   privacyPurgeModeFrom,
   runPrivacyPurge,
 } from '../api/src/privacy/retention/retention-purge.job.js';
+import { DELETED_RECORD_RESOURCES } from '../api/src/privacy/retention/deleted-records.js';
+import { workspaceRecordResources } from '../api/src/workspace-records/workspace-records.types.js';
 import { PRIVACY_JOBS } from '../api/src/scheduler/privacy-jobs.js';
 
 import type { PrivacyPurgeCounts, PrivacyPurgeMode, PrivacyPurgeRuntime } from '../api/src/privacy/retention/retention-purge.job.js';
@@ -44,6 +46,7 @@ function fakeRuntime(script: PrivacyPurgeCounts[]) {
       if (!next) throw new Error('sem roteiro');
       return next;
     },
+    countDeletedRecords: async () => ({ expired: 3, held: 0 }),
     audit: async (_scope, event) => { audits.push(event); },
   };
   return { runtime, calls, audits };
@@ -64,6 +67,28 @@ describe('F3-EXPURGO: modo', () => {
     expect(PRIVACY_JOBS.map((job) => job.name)).toEqual([PRIVACY_PURGE_JOB]);
     expect(PRIVACY_PURGE_JOB).toBe('lgpd-expurgo-guarda');
     expect(PRIVACY_JOBS[0]!.everyMs).toBe(24 * 60 * 60 * 1000);
+  });
+});
+
+describe('SEG-13: registro excluído no dia a dia', () => {
+  it('entra na contagem uma vez por rodada e nunca é eliminado, nem no modo real', async () => {
+    for (const mode of ['simular', 'real'] as const) {
+      const { runtime } = fakeRuntime([counts(mode, mode === 'real' ? 1 : 0, mode === 'real' ? 1 : 0), counts(mode, 1, 0)]);
+      const count = vi.fn(runtime.countDeletedRecords);
+      const report = await runPrivacyPurge({ ...runtime, countDeletedRecords: count }, scope, mode, async () => undefined);
+      expect(count.mock.calls).toEqual([['tx', scope, '2026-12-09']]);
+      expect(report.deletedRecords).toEqual({ expired: 3, held: 0 });
+      expect(report.eliminated).toBe(mode === 'real' ? 2 : 0);
+    }
+  });
+
+  it('só entra o que nenhuma lei manda guardar', () => {
+    const kept = workspaceRecordResources.filter((resource) => !(DELETED_RECORD_RESOURCES as readonly string[]).includes(resource));
+    expect(kept).toEqual([
+      'contacts', 'products', 'deals', 'finance', 'finance-categories', 'finance-cost-centers', 'inventory', 'documents', 'contracts', 'purchases', 'modules',
+      'health-score-settings', 'companies', 'users', 'financial-documents', 'pos-suspended-sales', 'pos-quotes', 'pos-returns', 'pos-commission-rules',
+      'pos-commissions', 'pos-operators', 'pos-audit',
+    ]);
   });
 });
 

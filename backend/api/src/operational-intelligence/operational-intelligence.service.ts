@@ -254,10 +254,10 @@ export class OperationalIntelligenceService {
     const workspaceEvents = recordActivity.map((row) => {
       const resource = String(row.resource ?? '');
       // Registro de origem que sumiu (apagado de vez): fica o retrato, sem dono nem direção (falha fechada).
-      const accessData = sourceRecords.get(`${resource}:${String(row.recordId)}`) ?? object(row.snapshot);
-      return { row, resource, accessData };
+      const source = sourceRecords.get(`${resource}:${String(row.recordId)}`);
+      return { row, resource, accessData: source?.data ?? object(row.snapshot), live: source?.live === true };
     }).filter(({ resource, accessData }) => visibility.record(resource, accessData))
-      .map(({ row, accessData }) => toWorkspaceEvent(row, accessData));
+      .map(({ row, accessData, live }) => toWorkspaceEvent(row, accessData, live));
     const titleEvents = titleActivity.flatMap((row) => {
       const source = titleSources.get(String(row.recordId).toLowerCase());
       return titleEventVisible(visibility.titles, source) ? [toTitleEvent(row, source)] : [];
@@ -395,15 +395,15 @@ export class OperationalIntelligenceService {
    * pelo dono, pela direção e pelo escopo do título como as telas fazem. O registro apagado logicamente
    * continua valendo (o dono não muda); o que não existe mais não entra no mapa.
    */
-  private async workspaceSources(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, Record<string, unknown>>> {
-    const sources = new Map<string, Record<string, unknown>>();
+  private async workspaceSources(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, WorkspaceSource>> {
+    const sources = new Map<string, WorkspaceSource>();
     const ids = [...new Set(events.map((row) => String(row.recordId)).filter(isUuid))];
     if (ids.length === 0) return sources;
     const rows = await client.select().from(workspaceRecords).where(and(
       eq(workspaceRecords.tenantId, scope.tenantId), eq(workspaceRecords.companyId, scope.companyId), inArray(workspaceRecords.id, ids),
     )).orderBy(desc(workspaceRecords.id)).limit(ids.length).execute();
     for (const row of rows) {
-      if (ids.includes(String(row.id))) sources.set(`${String(row.resource)}:${String(row.id)}`, object(row.data));
+      if (ids.includes(String(row.id))) sources.set(`${String(row.resource)}:${String(row.id)}`, { data: object(row.data), live: !row.deletedAt });
     }
     return sources;
   }
@@ -499,6 +499,8 @@ type TitleSource = { direction: FinanceDirection; ownerId: string; expectedBankA
 
 const isLegacyCatalog = (resource: string) => (LEGACY_FINANCE_CATALOG_RESOURCES as readonly string[]).includes(resource);
 
+type WorkspaceSource = { data: Record<string, unknown>; live: boolean };
+
 /** Sem visão restrita (nem dono, nem centro, nem conta). */
 function unrestricted(view: TitleVisibility | null): boolean {
   return view !== null && view.ownerId === undefined && view.costCenterIds === 'all' && view.bankAccountIds === 'all';
@@ -514,12 +516,13 @@ function titleEventVisible(titles: OperationalVisibility['titles'], source: Titl
   return view !== null && installmentVisible({ ownerId: source.ownerId, expectedBankAccountId: source.expectedBankAccountId }, source.allocations, view);
 }
 
+/** Sem a parcela no razão (`source`), o título antigo não existe mais: fica o fato, sem o nome guardado no retrato. */
 function toTitleEvent(row: Record<string, unknown>, source: TitleSource | undefined): TimelineEvent {
   const snapshot = object(row.snapshot);
   const status = firstText(snapshot, ['status']);
   return {
     id: String(row.id), source: 'workspace', resource: String(row.resource ?? ''), recordId: String(row.recordId), action: String(row.action),
-    title: firstText(snapshot, ['name', 'title', 'number', 'contactName', 'description']) ?? 'Título do financeiro',
+    title: (source && firstText(snapshot, ['name', 'title', 'number', 'contactName', 'description'])) ?? 'Título do financeiro',
     ...(status ? { status } : {}),
     ...(row.actorId ? { actorId: String(row.actorId) } : {}),
     ...(source ? { ownerId: source.ownerId, direction: source.direction } : {}),
@@ -527,14 +530,15 @@ function toTitleEvent(row: Record<string, unknown>, source: TitleSource | undefi
   };
 }
 
-function toWorkspaceEvent(row: Record<string, unknown>, accessData: Record<string, unknown>): TimelineEvent {
+/** `live`: o registro ainda existe. Do que foi excluído fica o fato (quem, quando, o quê), sem o nome guardado no retrato. */
+function toWorkspaceEvent(row: Record<string, unknown>, accessData: Record<string, unknown>, live: boolean): TimelineEvent {
   const snapshot = object(row.snapshot);
   const resource = String(row.resource ?? 'workspace');
   const status = firstText(snapshot, ['status']);
   const ownerId = firstText(accessData, ['ownerId']);
   return {
     id: String(row.id), source: 'workspace', resource, recordId: String(row.recordId), action: String(row.action),
-    title: firstText(snapshot, ['name', 'title', 'number', 'contactName']) ?? resource,
+    title: live ? firstText(snapshot, ['name', 'title', 'number', 'contactName']) ?? resource : 'Registro excluído',
     ...(status ? { status } : {}),
     ...(row.actorId ? { actorId: String(row.actorId) } : {}),
     ...(ownerId ? { ownerId } : {}),

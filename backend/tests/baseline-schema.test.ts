@@ -225,6 +225,8 @@ const FORWARD_MIGRATIONS = [
   '20261229000320_billing_limites_e_pausa_da_geracao.sql', // billing-movements-trial.integration.test.ts
   '20261229000330_billing_avisos_pendentes_na_administracao.sql', // billing-movements-trial.integration.test.ts
   '20261229000400_f4_numero_da_transacao_no_evento.sql', // cursor-eventos.integration.test.ts
+  '20261229000600_seg_hora_do_ultimo_codigo.sql', // account-access-ownership.integration.test.ts
+  '20261229000610_seg_guarda_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

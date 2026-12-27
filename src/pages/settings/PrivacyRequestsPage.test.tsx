@@ -116,6 +116,44 @@ describe("PrivacyRequestsPage — fila de pedidos de titulares (F2-H4)", () => {
     expect(screen.getByRole("button", { name: /Recusar/u })).toBeInTheDocument();
   });
 
+  it.each([
+    ["ainda há processo", true],
+    ["o processo saiu da frente, mas há conta em aberto", false],
+  ])("decisão de apagar que não terminou o pedido: o detalhe fica aberto e mostra o que ainda segura (%s)", async (_caso, comProcesso) => {
+    const user = userEvent.setup();
+    const hold = { since: "2026-12-01T12:00:00.000Z", notice: "Parte dos dados fica guardada por exigência legal.", holds: [{ id: "h1", reason: "fiscalizacao" as const, reference: null, createdAt: "2026-12-01T12:00:00.000Z" }] };
+    const waiting = makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", legalHold: hold });
+    const depois = makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", ...(comProcesso ? { legalHold: { ...hold, holds: [{ id: "h2", reason: "processo_judicial" as const, reference: "autos 9", createdAt: "2026-12-10T12:00:00.000Z" }] } } : {}) });
+    state.items = [waiting];
+    renderWithProviders(<PrivacyRequestsPage />);
+    await user.click(within(await screen.findByRole("table", { name: "Pedidos de titulares" })).getByText("LGPD-2026-000123"));
+    const panel = await screen.findByRole("dialog");
+    await user.click(within(panel).getByRole("button", { name: /Registrar decisão do pedido/u }));
+    await user.type(within(panel).getByLabelText(/Por que apagar mesmo/u), "O advogado liberou");
+    state.items = [depois];
+    mockedApi.post.mockResolvedValueOnce(ok({ request: depois, blockedBy: "Há parcela em aberto desta pessoa." }));
+    await user.click(within(panel).getByRole("button", { name: "Apagar mesmo assim" }));
+
+    expect(await within(panel).findByText("Há parcela em aberto desta pessoa.")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    if (comProcesso) expect(within(panel).getByText(/Processo na Justiça: autos 9/u)).toBeInTheDocument();
+    else expect(within(panel).queryByText(/Fiscalização/u)).not.toBeInTheDocument();
+    await expectNoAxeViolations(panel);
+  });
+
+  it("decisão de apagar que concluiu o pedido fecha o detalhe", async () => {
+    const user = userEvent.setup();
+    state.items = [makeSubjectRequest({ id: "r-aguardando", type: "eliminacao", status: "em_andamento", legalHold: { since: "2026-12-01T12:00:00.000Z", notice: "Parte dos dados fica guardada.", holds: [{ id: "h1", reason: "fiscalizacao", reference: null, createdAt: "2026-12-01T12:00:00.000Z" }] } })];
+    renderWithProviders(<PrivacyRequestsPage />);
+    await user.click(within(await screen.findByRole("table", { name: "Pedidos de titulares" })).getByText("LGPD-2026-000123"));
+    const panel = await screen.findByRole("dialog");
+    await user.click(within(panel).getByRole("button", { name: /Registrar decisão do pedido/u }));
+    await user.type(within(panel).getByLabelText(/Por que apagar mesmo/u), "O advogado liberou");
+    mockedApi.post.mockResolvedValueOnce(ok({ request: makeSubjectRequest({ id: "r-aguardando", status: "concluido" }) }));
+    await user.click(within(panel).getByRole("button", { name: "Apagar mesmo assim" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
   it("filtros: só os que vencem em até 3 dias e por situação", async () => {
     const user = userEvent.setup();
     renderWithProviders(<PrivacyRequestsPage />);

@@ -78,5 +78,8 @@ function resolutionError(rejection: AccountChangeRejection): PublicAuthError {
   if (rejection === 'request_outdated') {
     return new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_OUTDATED', 'A verificação desta conta mudou depois do pedido. Este pedido não pode mais ser liberado.');
   }
+  if (rejection === 'request_answered') {
+    return new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_ANSWERED', 'A pessoa usou o código da verificação depois deste pedido. Ele foi cancelado e nada mudou na conta.');
+  }
   return new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_CLOSED', 'Este pedido já foi resolvido, cancelado ou venceu.');
 }

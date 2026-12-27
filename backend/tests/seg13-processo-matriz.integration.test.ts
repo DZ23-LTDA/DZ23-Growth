@@ -20,6 +20,7 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 
 import type { PrivacyContext } from '../api/src/privacy/subject-requests/index.js';
 import type { StorageService } from '../api/src/storage/index.js';
@@ -185,16 +186,16 @@ describeWithDatabase('R-SEG-19: todo caminho que apaga confere as pessoas que a 
   }, 120_000);
 
   afterAll(async () => {
-    await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
-    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
+    const holdsLeft = await deleteLegalHolds(admin, [B, A]).then(() => null, (error: unknown) => error);
+    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
       'inbox_queues', 'tenant_assets', 'party_contacts', 'workspace_activity_events', 'workspace_records']) {
       await adminCompanyScope(admin, scope);
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [scope.tenantId]).catch(() => undefined);
     }
-    await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
     await cleanupEstoqueTenant(admin, A.tenantId, [A.companyId, B.companyId]).catch(() => undefined);
     await http?.close().catch(() => undefined);
     await admin.end();
+    expect(holdsLeft, 'a limpeza dos processos falhou').toBeNull();
   }, 120_000);
 
   /** O fim de cada caso: nada fica esperando processo nem decisão. */

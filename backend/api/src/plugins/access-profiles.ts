@@ -1,5 +1,6 @@
 import { DatabaseAccessProfileStore } from '../access-control/access-profile.store.js';
 import { DatabaseAccessRepository } from '../access-control/access.repository.js';
+import { accountChangesFor } from '../auth/account-changes/account-change.runtime.js';
 import { AccessService } from '../access-control/access.service.js';
 import {
   handleAssignMemberProfile,
@@ -12,7 +13,6 @@ import {
 import type { FastifyInstance } from 'fastify';
 import type { AccessRepository } from '../access-control/access.repository.js';
 import type { AccessProfileStore } from '../access-control/access-profile.store.js';
-import type { AuditSink } from '../audit-trail/index.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { AccessProfileRouteDependencies } from '../routes/access-profiles/access-profiles.handlers.js';
 
@@ -42,10 +42,13 @@ export async function registerAccessControl(app: FastifyInstance, dependencies: 
 export async function registerAccessProfileRoutes(
   app: FastifyInstance,
   config: ConfigService,
-  dependencies: { store?: AccessProfileStore; audit?: AuditSink } = {},
+  dependencies: { store?: AccessProfileStore } & Partial<Pick<AccessProfileRouteDependencies, 'audit' | 'storeIn' | 'accounts'>> = {},
 ): Promise<void> {
+  const store = dependencies.store ?? new DatabaseAccessProfileStore(app.database);
   const routeDependencies: AccessProfileRouteDependencies = {
-    store: dependencies.store ?? new DatabaseAccessProfileStore(app.database),
+    store,
+    storeIn: dependencies.storeIn ?? ((database) => (database ? new DatabaseAccessProfileStore(database) : store)),
+    accounts: dependencies.accounts ?? (() => accountChangesFor(app)),
     audit: dependencies.audit ?? app.auditTrail,
   };
   const writeConfig = {

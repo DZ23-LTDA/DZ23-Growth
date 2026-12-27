@@ -36,6 +36,7 @@ const PAGE_SIZE = 50;
 const FAILURES: Record<string, string> = {
   AUTH_SECOND_FACTOR_REQUEST_CLOSED: "Este pedido já foi resolvido, cancelado ou venceu.",
   AUTH_SECOND_FACTOR_REQUEST_OUTDATED: "A verificação desta conta mudou depois do pedido. Ele não pode mais ser liberado.",
+  AUTH_SECOND_FACTOR_REQUEST_ANSWERED: "A pessoa usou o código da verificação depois deste pedido. Ele foi cancelado e nada mudou na conta.",
   AUTH_SECOND_FACTOR_REQUEST_OWN: "Este pedido é da sua própria conta. Outra pessoa da administração precisa decidir.",
 };
 

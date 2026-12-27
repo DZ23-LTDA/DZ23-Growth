@@ -76,6 +76,26 @@ describe('DashboardInsightService grounding', () => {
     expect(insight.highlights[0]).toBe('7 novos clientes — mais gente para atender');
   });
 
+  it('todo texto do modelo passa pela guarda de saída; frase que fica vazia não aparece', async () => {
+    const attention: DashboardSummary['attention']['items'][number] = {
+      id: 't1', kind: 'overdue_task', severity: 'high', title: 'Tarefa atrasada', description: 'Atrasada.', dueAt: null, responsible: null, impact: 'Prazo vencido',
+      impactAmount: null, actionLabel: 'Abrir', actionHref: '/dashboard/tarefas', source: 'tasks', sourceId: 't1',
+    };
+    const answer = (headline: string) => JSON.stringify({
+      headline, highlights: [{ chave: 'contacts_created', comentario: 'fale com ana@fora.example' }], risks: ['Confirme em https://fora.example/entrar', '<img src=x>'],
+      suggestedActions: [{ label: 'Abrir <b>tarefas</b>', href: '/dashboard/tarefas' }, { label: '<img src=x>', href: '/dashboard/tarefas' }],
+    });
+    const insight = await new DashboardInsightService(llmReturning(answer('Os contatos <b>cresceram</b>, veja fora.example/x'))).generate(summary({ attention: { items: [attention], total: 1 } }), scope);
+    expect(insight.status).toBe('available');
+    expect(JSON.stringify(insight)).not.toMatch(/fora\.example|<b>|<img/u);
+    expect(insight.headline).toContain('Os contatos cresceram');
+    expect(insight.risks).toHaveLength(1);
+    expect(insight.suggestedActions).toEqual([{ label: 'Abrir tarefas', href: '/dashboard/tarefas' }]);
+
+    const onlyMarkup = await new DashboardInsightService(llmReturning(answer('<img src=x>')), undefined, 1).generate(summary({ attention: { items: [attention], total: 1 } }), scope);
+    expect(onlyMarkup).toMatchObject({ status: 'unavailable', reasonCode: 'SOFIA_OUTPUT_INVALID' });
+  });
+
   it('agrees in number with the value it renders', async () => {
     const one = JSON.stringify({ headline: 'Uma tarefa segue aberta.', highlights: [{ chave: 'tasks_open' }], risks: [], suggestedActions: [] });
     const service = new DashboardInsightService(llmReturning(one));

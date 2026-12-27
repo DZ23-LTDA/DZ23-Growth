@@ -15,8 +15,8 @@ describe('environment build metadata normalization', () => {
   });
 
   it('parses the exact proxy allowlist and rejects enabling proxy trust without it', () => {
-    expect(loadEnv(validEnv({ TRUST_PROXY_HOPS: '1', TRUST_PROXY_ADDRESSES: '10.0.2.19,fd87:e96:4930::13' })).TRUST_PROXY_ADDRESSES)
-      .toEqual(['10.0.2.19', 'fd87:e96:4930::13']);
+    expect(loadEnv(validEnv({ TRUST_PROXY_HOPS: '1', TRUST_PROXY_ADDRESSES: '192.0.2.19,2001:db8::13' })).TRUST_PROXY_ADDRESSES)
+      .toEqual(['192.0.2.19', '2001:db8::13']);
     expect(() => loadEnv(validEnv({ TRUST_PROXY_HOPS: '1' }))).toThrow('TRUST_PROXY_ADDRESS_ALLOWLIST_REQUIRED');
     expect(() => loadEnv(validEnv({ TRUST_PROXY_ADDRESSES: 'not-an-ip' }))).toThrow('TRUST_PROXY_ADDRESS_INVALID');
   });
@@ -37,8 +37,8 @@ describe('environment build metadata normalization', () => {
       return '';
     };
     const internas = [
-      '10.0.0.0/11', '10.0.2.19/32', '172.16.0.0/12', '172.31.0.0/16', '192.168.1.0/24', '127.0.0.1/32', '169.254.0.0/16', '100.64.0.0/12', '0.0.0.0/11',
-      '224.0.0.0/11', '240.0.0.0/11', '192.160.0.0/11', '::1/128', '::/128', 'fc00::/20', 'fd87:e96:4930::/48', 'fe80::/64', 'ff02::/32', '::ffff:10.0.0.0/104', '::ffff:104.16.0.0/109',
+      '10.0.0.0/11', '10.1.2.3/32', '172.16.0.0/12', '172.31.0.0/16', '192.168.1.0/24', '127.0.0.1/32', '169.254.0.0/16', '100.64.0.0/12', '0.0.0.0/11',
+      '224.0.0.0/11', '240.0.0.0/11', '192.160.0.0/11', '::1/128', '::/128', 'fc00::/20', 'fd12:3456:789a::/48', 'fe80::/64', 'ff02::/32', '::ffff:10.0.0.0/104', '::ffff:104.16.0.0/109',
     ];
     for (const faixa of internas) {
       expect(recusa(faixa), faixa).toContain('TRUST_CDN_RANGE_INVALID');
@@ -46,7 +46,7 @@ describe('environment build metadata normalization', () => {
     }
     for (const faixa of ['104.0.0.0/8', '104.0.0.0/10', '2606::/16', '2400::/19']) expect(recusa(faixa), faixa).toContain(`${faixa} é larga demais`);
     expect(recusa('x/24')).toContain('x/24 não é uma faixa válida');
-    expect(recusa('10.0.2.19/32')).not.toContain('203.0.113.0');
+    expect(recusa('10.1.2.3/32')).not.toContain('203.0.113.0');
 
     // As faixas do documento de implantação passam inteiras.
     const documento = /^ *TRUST_CDN_RANGES=(\S+)$/mu.exec(readFileSync(path.resolve(__dirname, '../../docs/security/waf.md'), 'utf8'))![1]!;

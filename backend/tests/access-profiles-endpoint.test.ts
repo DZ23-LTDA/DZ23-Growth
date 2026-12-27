@@ -88,9 +88,14 @@ async function buildFixture(options: { auditFails?: boolean } = {}) {
     } as unknown as FastifyRequest['membershipContext'];
   });
   await registerErrorHandlerPlugin(app);
-  await registerAccessProfileRoutes(app, app.config, { store: repository });
+  // Quem perde a sessão em cada mudança; as sessões de verdade estão em access-profile-sessions.integration.test.ts.
+  const ended: string[][] = [];
+  await registerAccessProfileRoutes(app, app.config, {
+    store: repository,
+    accounts: () => ({ changeAccess: (input) => input.change(undefined, async (userIds) => { ended.push(userIds); }) }),
+  });
   await app.ready();
-  return { app, repository, presets, audit, gestorProfile };
+  return { app, repository, presets, audit, gestorProfile, ended };
 }
 
 async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) {
@@ -212,6 +217,27 @@ describe('F1-C4: atribuir perfil a membro', () => {
     const effective = await new AccessService(repository).effectiveFor(tenant, company, actors.operador!.id, { activeTenantRole: null, companyRole: 'operator' });
     expect(effective).toMatchObject({ profileId: id, profileName: 'Caixa da loja', isOwner: false, grants: caixa.grants, scopes: caixa.scopes });
     expect(audit.at(-1)).toMatchObject({ action: 'access.member.assign', resource: 'company_memberships', recordId: actors.operador!.id });
+  });
+
+  it('só quem teve a permissão mudada perde a sessão: nome novo, mesma lista em outra ordem, repetir o perfil e excluir sem ninguém não tiram ninguém', async () => {
+    const { app, ended } = await buildFixture();
+    const grants = [{ resource: 'pos', actions: ['view', 'create'], ownOnly: false }, { resource: 'customers', actions: ['view'], ownOnly: false }];
+    const id = (await call(app, 'admin', 'POST', '/api/access/profiles', { ...caixa, grants })).body.data.id as string;
+    const assign = () => call(app, 'admin', 'PUT', `/api/access/members/${actors.operador!.id}`, { profileId: id });
+    const edit = (change: object) => call(app, 'admin', 'PUT', `/api/access/profiles/${id}`, { ...caixa, grants, ...change });
+    const lost = async (action: () => Promise<{ status: number }>) => {
+      const before = ended.length;
+      expect((await action()).status).toBe(200);
+      return ended.slice(before).flat();
+    };
+    expect(await lost(assign)).toEqual([actors.operador!.id]);
+    expect(await lost(assign)).toEqual([]);
+    expect(await lost(() => edit({ name: 'Outro nome' }))).toEqual([]);
+    expect(await lost(() => edit({ grants: [{ ...grants[1] }, { ...grants[0], actions: ['create', 'view'] }] }))).toEqual([]);
+    expect(await lost(() => edit({ grants: [grants[0]] }))).toEqual([actors.operador!.id]);
+    expect(await lost(() => edit({ grants: [grants[0]], scopes: { bankAccountIds: ['ba2'], costCenterIds: 'all' } }))).toEqual([actors.operador!.id]);
+    const unused = (await call(app, 'admin', 'POST', '/api/access/profiles', { ...caixa, name: 'Sem ninguém' })).body.data.id as string;
+    expect(await lost(() => call(app, 'admin', 'DELETE', `/api/access/profiles/${unused}`))).toEqual([]);
   });
 
   it('tirar o único dono → 409 LAST_OWNER e nada muda', async () => {

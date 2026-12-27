@@ -23,6 +23,7 @@ import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { deleteServiceOrdersOfTenant } from './helpers/guarda-os-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 import { MemoryServiceOrderStorage, serviceOrderContext, syntheticJpeg } from './helpers/service-order-sintetico.js';
 
 import type { TitlesContext } from '../api/src/finance/ledger/titles.service.js';
@@ -84,17 +85,17 @@ describeWithDatabase('R-SEG-19: exclusão sem volta espera o processo aberto', (
   }, 120_000);
 
   afterAll(async () => {
-    await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
+    const holdsLeft = await deleteLegalHolds(admin, [B, A]).then(() => null, (error: unknown) => error);
     await deleteServiceOrdersOfTenant(admin, A.tenantId).catch(() => undefined);
-    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
+    for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_messages', 'inbox_conversations', 'inbox_contacts',
       'inbox_queues', 'tenant_assets', 'fin_document_attachments', 'fin_bank_transactions', 'fin_statement_imports', 'workspace_activity_events', 'workspace_records']) {
       await adminCompanyScope(admin, scope);
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [scope.tenantId]).catch(() => undefined);
     }
-    await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
     await cleanupEstoqueTenant(admin, A.tenantId, [A.companyId, B.companyId]).catch(() => undefined);
     await database?.shutdown().catch(() => undefined);
     await admin.end();
+    expect(holdsLeft, 'a limpeza dos processos falhou').toBeNull();
   }, 120_000);
 
   /** A dona, pela API, com o banco de verdade. */

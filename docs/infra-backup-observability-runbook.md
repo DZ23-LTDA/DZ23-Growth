@@ -108,8 +108,8 @@ proof or volume/object DR evidence is still missing.
 Read-only host checks:
 
 ```bash
-ssh dz23-prod "sudo -n docker ps -a --filter name=ilpq1qfz496ec30yng1eg14g --filter name=lplf1bpjzgj7rb5ksyp6c1p3 --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
-ssh dz23-prod "sudo -n docker ps --filter name=ilpq1qfz496ec30yng1eg14g --format '{{.Names}}' | head -n 1"
+ssh dz23-prod "sudo -n docker ps -a --filter name=<app-da-api> --filter name=<app-do-site> --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
+ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1"
 ```
 
 Public readiness checks:
@@ -124,7 +124,7 @@ curl -fsS https://api.dz23.com.br/api/version >/dev/null
 Runtime checks inside the API container:
 
 ```bash
-API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=ilpq1qfz496ec30yng1eg14g --format '{{.Names}}' | head -n 1")"
+API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
 ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run production:check"
 ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run db:migration:status"
 ssh dz23-prod "sudo -n docker exec $API_CONTAINER npm run infra:diagnostics"
@@ -137,7 +137,7 @@ Do not paste raw `docker logs` output into chat, issues or docs. Use counts and
 event codes only.
 
 ```bash
-API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=ilpq1qfz496ec30yng1eg14g --format '{{.Names}}' | head -n 1")"
+API_CONTAINER="$(ssh dz23-prod "sudo -n docker ps --filter name=<app-da-api> --format '{{.Names}}' | head -n 1")"
 ssh dz23-prod "sudo -n docker logs --since 30m $API_CONTAINER 2>&1 | awk 'BEGIN{total=0;warn=0;err=0;secretish=0} {total++; l=tolower(\$0); if(l ~ /warn/) warn++; if(l ~ /error|exception|fatal|unhandled|failed/) err++; if(\$0 ~ /(SECRET|TOKEN|PASSWORD|AUTHORIZATION|API[_-]?KEY|DATABASE_URL|JWT_SECRET|PRIVATE_KEY)/) secretish++} END{printf \"lines=%d warnings=%d errors=%d secret_like_lines=%d\\n\", total, warn, err, secretish}'"
 ```
 
@@ -224,7 +224,7 @@ backup_dir="/home/ubuntu/dz23-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$backup_dir"
 chmod 750 "$backup_dir"
 
-sudo -n docker exec ckdcnfum8xt6skpwp8u8gzzf \
+sudo -n docker exec <container-do-postgres> \
   sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
   | gzip -c > "$backup_dir/dz23-postgres.dump.gz"
 
@@ -334,13 +334,13 @@ Current volume restore rehearsal backlog:
 | MinIO object storage | `minio_dz23_data` | Isolated volume copy plus object listing or test-object restore without printing access keys. |
 | Qdrant vector storage | `qdrant_dz23_data` | Isolated volume copy plus collection/index visibility from a non-production Qdrant target. |
 | Ollama model cache | `ollama-dz23` | Isolated volume copy plus model inventory from a non-public Ollama target. |
-| Evolution API state | `postgres-g6x5z9h39pwde4y0phywbu9t` | Daily PostgreSQL custom dump plus isolated restore and public table count; never activate a restored Evolution runtime against real providers. |
+| Evolution API state | `<container-do-postgres-da-evolution>` | Daily PostgreSQL custom dump plus isolated restore and public table count; never activate a restored Evolution runtime against real providers. |
 | Coolify state | `coolify-db`, `coolify-redis` and application compose/env-backup files | Daily Coolify PostgreSQL custom dump, isolated restore, Redis persistence decision and compose/env-backup inventory; never print env contents. |
 
 Coolify config backup evidence without printing env values:
 
 ```bash
-ssh dz23-prod "sudo -n find /data/coolify/applications/ilpq1qfz496ec30yng1eg14g /data/coolify/applications/lplf1bpjzgj7rb5ksyp6c1p3 -maxdepth 1 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n'"
+ssh dz23-prod "sudo -n find /data/coolify/applications/<app-da-api> /data/coolify/applications/<app-do-site> -maxdepth 1 -type f \( -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' -o -name '.env.bak*' \) -printf '%TY-%Tm-%Td %TH:%TM %p %s bytes\n'"
 ```
 
 MinIO evidence must not print access keys. Prefer a controlled private operator

@@ -123,6 +123,8 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     await registerErrorHandlerPlugin(instance);
     await registerAccessProfileRoutes(instance, instance.config, {
       store: new DatabaseAccessProfileStore(database),
+      // Sessões e chaves: access-profile-sessions.integration.test.ts.
+      accounts: () => ({ changeAccess: (input) => input.change(undefined, async () => undefined) }),
       audit: auditSink ?? { record: async (_request, event) => { audit.push(event); } },
     });
     await instance.ready();

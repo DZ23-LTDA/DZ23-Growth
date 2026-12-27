@@ -95,10 +95,10 @@ export function AccessProfilesPage() {
       const input = toInput(current);
       return current.id ? AccessProfilesApiClient.update(current.id, input) : AccessProfilesApiClient.create(input);
     },
-    onSuccess: async (saved) => {
+    onSuccess: async (saved, current) => {
       setDraft(draftFromProfile(saved));
       setEditorError(null);
-      setNotice(`Perfil "${saved.name}" salvo.`);
+      setNotice(`Perfil "${saved.name}" salvo.${current.id ? " Se as permissões mudaram, quem usa este perfil vai precisar entrar de novo." : ""}`);
       await queryClient.invalidateQueries({ queryKey: profilesKey });
     },
     onError: (error) => setEditorError(explainAccessProfileError(error)),
@@ -626,7 +626,7 @@ function MembersSection({ profiles, onNotice }: { profiles: AccessProfileDto[]; 
       AccessProfilesApiClient.assignMember(userId, profileId),
     onSuccess: async (result, variables) => {
       setError(null);
-      onNotice(`Perfil de ${variables.name} trocado para ${result.profileName}.`);
+      onNotice(`Perfil de ${variables.name} trocado para ${result.profileName}. Se era outro perfil, a pessoa vai precisar entrar de novo.`);
       await queryClient.invalidateQueries({ queryKey: ["access-profiles", companyId] });
       // Se a pessoa mudou o próprio perfil, o acesso dela também muda: o /me é lido de novo.
       await queryClient.invalidateQueries({ queryKey: ["auth", "me"] });

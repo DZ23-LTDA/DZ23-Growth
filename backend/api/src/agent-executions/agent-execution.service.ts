@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { guardSofiaOutput } from '../ai/sofia/enterprise/sofia-output-guard.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
 
 import type {
@@ -17,6 +18,8 @@ export class AgentExecutionService {
   constructor(
     private readonly repository: AgentExecutionRepository,
     private readonly llm: AgentExecutionLlm,
+    /** Endereços da própria plataforma, que a resposta pode trazer. */
+    private readonly platformUrls: readonly string[] = [],
   ) {}
 
   async execute(input: AgentExecutionInput): Promise<AgentExecutionResult> {
@@ -48,7 +51,11 @@ export class AgentExecutionService {
           { role: 'user', content: message },
         ],
       });
-      const response = generated.text.trim();
+      const response = guardSofiaOutput(generated.text, {
+        platformUrls: this.platformUrls,
+        ownText: message,
+        companyText: [agent.name, agent.instructions].join('\n'),
+      });
       if (!response || generated.provider === 'disabled') {
         throw new AgentExecutionError('AGENT_PROVIDER_UNAVAILABLE', 'No configured AI provider returned a response.', 503);
       }

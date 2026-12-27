@@ -121,7 +121,7 @@ async function retireAccess(env: NodeJS.ProcessEnv, userId: string): Promise<voi
       membership: new MembershipService(new MembershipRepositoryFactory(config, database)),
       accountFlows: new AccountFlowService(new AccountFlowRepositoryFactory(config, database)),
       apiKeys: new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
-      secondFactor: { isEnabled: unused, confirmedAt: unused, reset: unused, cancelPendingLogins: unused },
+      secondFactor: { isEnabled: unused, confirmedAt: unused, lastUsedAt: unused, reset: unused, cancelPendingLogins: unused },
       secondFactorRequests: new InMemorySecondFactorRequestRepository(),
     }).retireAllAccess(userId);
   } finally {

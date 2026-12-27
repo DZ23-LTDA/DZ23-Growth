@@ -18,6 +18,7 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 
 import type { EraseDoubt, PrivacyContext, SubjectRequest } from '../api/src/privacy/subject-requests/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
@@ -126,13 +127,13 @@ describeWithDatabase('SEG-13: dúvidas do pedido do titular', () => {
   afterEach(() => { index.down = false; profile(true); });
 
   afterAll(async () => {
-    await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
-    for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations',
+    const holdsLeft = await deleteLegalHolds(admin, [A]).then(() => null, (error: unknown) => error);
+    for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations',
       'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'party_contacts', 'workspace_activity_events', 'workspace_records']) await q(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [A.tenantId]).catch(() => undefined);
-    await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
     await cleanupEstoqueTenant(admin, A.tenantId, [A.companyId]).catch(() => undefined);
     await http?.close().catch(() => undefined);
     await admin.end();
+    expect(holdsLeft, 'a limpeza dos processos falhou').toBeNull();
   }, 120_000);
 
   it.each([

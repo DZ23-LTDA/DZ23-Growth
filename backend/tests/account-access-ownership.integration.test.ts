@@ -462,6 +462,39 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     expect((await state(user.id, target)).activeSessions).toBe(0);
   }, 60_000);
 
+  it('código aceito depois do pedido impede a liberação; o pedido novo, feito depois do código, vale', async () => {
+    const accounts = accountChangesFor(context.app);
+    const service = totpServiceFor(context.app);
+    const open = async (userId: string) => (await accounts.listSecondFactorRequests('master')).filter((item) => item.userId === userId);
+    const target = await company();
+    const user = await person('active', FIRST_PASSWORD);
+    await link(user.id, target, 'active');
+    const { otpauthUrl } = await service.beginSetup(user.id, user.email);
+    const secret = base32Decode(new URL(otpauthUrl).searchParams.get('secret') ?? '');
+    const step = Math.floor(Date.now() / 30_000);
+    const { recoveryCodes } = await service.confirmSetup(user.id, hotp(secret, step - 1));
+
+    // O código é conferido sem passar pela rota que cancela o pedido.
+    for (const code of [hotp(secret, step), recoveryCodes[0]!]) {
+      await accounts.requestSecondFactorReview({ userId: user.id, origin: 'login' });
+      const [request] = await open(user.id);
+      await service.verifyCode(user.id, code);
+      await expect(accounts.resolveSecondFactorRequest({ id: request!.id, platformActorId: 'master', ...RELEASE })).rejects.toMatchObject({ reason: 'request_answered' });
+      expect(await open(user.id)).toEqual([]);
+      expect(await secondFactor(user.id)).toBe(1);
+      expect((await login(user.email, FIRST_PASSWORD)).json().data.status).toBe('totp_required');
+    }
+
+    await accounts.requestSecondFactorReview({ userId: user.id, origin: 'login' });
+    const [stale] = await open(user.id);
+    await service.verifyCode(user.id, recoveryCodes[1]!);
+    await accounts.requestSecondFactorReview({ userId: user.id, origin: 'login' });
+    const [fresh] = await open(user.id);
+    expect(fresh!.id).not.toBe(stale!.id);
+    await accounts.resolveSecondFactorRequest({ id: fresh!.id, platformActorId: 'master', ...RELEASE });
+    expect(await secondFactor(user.id)).toBe(0);
+  }, 60_000);
+
   it('pedido vencido, cancelado, recusado há pouco ou da própria pessoa não é liberado', async () => {
     const accounts = accountChangesFor(context.app);
     const open = async (userId: string) => (await accounts.listSecondFactorRequests('master')).find((item) => item.userId === userId);

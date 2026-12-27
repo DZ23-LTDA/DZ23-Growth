@@ -13,6 +13,7 @@ import type {
   ProfileDeleteResult,
   ProfileMutationResult,
   StoreAudit,
+  UpdateAudit,
 } from '../../api/src/access-control/access-profile.store.js';
 import type { AccessGrant, AccessScopes, PresetProfileKey } from '../../api/src/access-control/access.types.js';
 
@@ -160,20 +161,21 @@ export class InMemoryAccessStore extends InMemoryAccessRepository implements Acc
     return created;
   }
 
-  async updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: StoreAudit<StoredAccessProfile>): Promise<ProfileMutationResult> {
+  async updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: UpdateAudit): Promise<ProfileMutationResult> {
     const profile = this.profiles.find((item) => sameScope(item, scope) && item.id === id);
     if (!profile) return 'not_found';
     if (profile.isSystem) return 'system';
     if (this.profiles.some((item) => sameScope(item, scope) && item.id !== id && item.name === input.name)) {
       throw new AccessProfileConflictError('PROFILE_NAME_TAKEN', 'Já existe um perfil com este nome nesta empresa. Escolha outro nome.');
     }
+    const before = this.copy(profile)!;
     const previous = { name: profile.name, grants: profile.grants, scopes: profile.scopes };
     profile.name = input.name;
     profile.grants = input.grants.map((grant) => ({ ...grant, actions: [...grant.actions] }));
     profile.scopes = input.scopes;
     const updated = (await this.getProfile(scope, id))!;
     try {
-      await audit?.(updated);
+      await audit?.(updated, before);
     } catch (error) {
       Object.assign(profile, previous);
       throw error;

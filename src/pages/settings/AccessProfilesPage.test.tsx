@@ -133,6 +133,24 @@ describe("AccessProfilesPage (F1-C5)", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(/perfil "Caixa da loja" salvo/i);
   });
 
+  it("mudar um perfil ou trocar o de alguém avisa que a pessoa vai entrar de novo; perfil novo não", async () => {
+    const user = userEvent.setup();
+    api.create.mockResolvedValue({ ...caixaAntigo, id: "p-novo", name: "Caixa da loja" });
+    api.update.mockResolvedValue(caixaAntigo);
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Novo perfil" }));
+    await user.type(screen.getByLabelText("Nome do perfil"), "Caixa da loja");
+    await user.click(screen.getByRole("checkbox", { name: "Caixa (PDV): Criar" }));
+    await user.click(screen.getByRole("button", { name: "Salvar perfil" }));
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent(/salvo/i);
+    expect(notice).not.toHaveTextContent(/entrar de novo/i);
+
+    await user.click(screen.getByRole("button", { name: "Abrir Caixa antigo" }));
+    await user.click(screen.getByRole("button", { name: "Salvar perfil" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Se as permissões mudaram, quem usa este perfil vai precisar entrar de novo."));
+  });
+
   it("nome repetido: mostra o motivo e o que fazer, sem perder o que foi marcado", async () => {
     const user = userEvent.setup();
     api.create.mockRejectedValue(conflict("PROFILE_NAME_TAKEN"));

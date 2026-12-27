@@ -27,7 +27,7 @@ describe('F3-GUARDA: catálogo da matriz (classes 1–9; 19 desde a junção F5 
     expect(RETENTION_POLICY_VERSION).toBe(2);
     expect(RETENTION_POLICIES.map((policy) => [policy.classNumber, policy.policyClass, policy.version])).toEqual([
       [1, 'titulo', 1], [2, 'razao', 1], [3, 'extrato', 1], [4, 'aviso_provedor', 1], [5, 'nota_fiscal', 1], [6, 'contrato', 1], [7, 'cadastro', 1], [8, 'auditoria', 1],
-      [9, 'log_tecnico', 1], [19, 'ordem_servico', 1], [19, 'ordem_servico', 2], [20, 'exportacao_relatorio', 1],
+      [9, 'log_tecnico', 1], [19, 'ordem_servico', 1], [19, 'ordem_servico', 2], [20, 'exportacao_relatorio', 1], [21, 'registro_excluido', 1],
     ]);
     expect(RETENTION_POLICY_CLASSES).toEqual([...new Set(RETENTION_POLICIES.map((policy) => policy.policyClass))]);
     for (const policy of RETENTION_POLICIES) {
@@ -59,6 +59,7 @@ describe('F3-GUARDA: catálogo da matriz (classes 1–9; 19 desde a junção F5 
       // FIX-GUARDA-19: a v2 (5 anos) e a classe 20 (7 dias).
       'ordem_servico v2': ['meses', 60, false, true, 'eliminar_arquivo', 'proposta_tecnica'],
       exportacao_relatorio: ['dias', 7, false, false, 'eliminar_arquivo', 'proposta_tecnica'],
+      registro_excluido: ['dias', 90, false, true, 'eliminar', 'proposta_tecnica'],
     });
     expect(retentionPolicy('titulo').legalBasis).toMatch(/CTN arts\. 173, 174 e 195/u);
     expect(retentionPolicy('aviso_provedor').legalBasis).toMatch(/proposta técnica, a validar/u);

@@ -265,7 +265,7 @@ describe('F3-FIX9 item 14: modo real do expurgo só com a segunda chave de ratif
   it('a rotina avisa no log quando o real foi pedido sem a ratificação', async () => {
     const warn = vi.fn();
     const job = createPrivacyPurgeJob(() => ({ mode: 'simular', realRefused: true,
-      runtime: { transaction: async (_scope, work) => work('tx'), purgeBatch: async () => ({ runId: 'r', remaining: 0, ledgerPendingDecision: 0,
+      runtime: { transaction: async (_scope, work) => work('tx'), countDeletedRecords: async () => ({ expired: 0, held: 0 }), purgeBatch: async () => ({ runId: 'r', remaining: 0, ledgerPendingDecision: 0,
         retentionRecords: { expired: 0, eliminated: 0, held: 0 }, statementFiles: { expired: 0, eliminated: 0, held: 0 } }) as never, audit: async () => undefined } as never }));
     // F3-FIX10 (lote 12): sem `.catch` — se a rotina falhar, o teste falha (antes a falha era engolida).
     // (Ela engolia `TypeError: checkpoint is not a function`: o contexto do teste não tinha o `checkpoint` da rotina.)
