@@ -188,7 +188,7 @@ export const postgresCmvReader: CmvReader = {
  * FIX-PERF-2: os movimentos do período são lidos uma vez só: ficam os que não são do caixa (a junção não procura venda para eles) e os do
  * caixa sem venda gravada.
  */
-export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
+export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate; origins?: readonly CmvOrigin[] }): Promise<number> {
   const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL`;
   const pos = textArray(allTypes(['pdv']));
   const [row] = await rowsOf(tx, sql`
@@ -196,7 +196,7 @@ export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: s
                         LEFT JOIN public.pos_sales AS p
                           ON m.movement_type = ANY(${pos}) AND p.id = m.sale_id AND p.tenant_id = m.tenant_id AND p.company_id = m.company_id
                        WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end}
-                         AND m.movement_type = ANY(${textArray(allTypes(CMV_ORIGINS))}) AND p.id IS NULL), 0)
+                         AND m.movement_type = ANY(${textArray(allTypes(query.origins ?? CMV_ORIGINS))}) AND p.id IS NULL), 0)
           + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.pos_sales AS p
                         JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id
                        WHERE p.tenant_id = ${query.tenantId} AND p.company_id = ${query.companyId} AND p.business_date BETWEEN ${query.from}::date AND ${query.to}::date

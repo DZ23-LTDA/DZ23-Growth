@@ -2,21 +2,29 @@ import { z } from 'zod';
 
 import { AccessContextError } from '../access-control/access.service.js';
 import { decideAccess } from '../access-control/access-policy.js';
-import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
+import { AccessDeniedError, accessDeniedMessage, requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
+import { isValidAccessKey } from '../../../shared/src/fiscal-keys.js';
+import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { fiscalActorNames } from '../fiscal/actor-names.js';
 import { BUYERS_LIMIT, BUYER_SITUATIONS, postgresBuyersToIdentify, readBuyersToIdentify } from '../fiscal/alerts/buyers-to-identify.js';
+import { SALE_NOTE_MARK_KINDS, SALE_NOTE_MARK_REASON, SALE_NOTE_MARK_SOURCES, SaleNoteMarkService, postgresSaleNoteMarks } from '../fiscal/alerts/sale-note-marks.js';
 import { SALES_WITHOUT_DOCUMENT_MAX_LIMIT, postgresSalesWithoutDocument } from '../fiscal/alerts/sales-without-document.js';
 import { YEAR_END_FILTERS, YEAR_END_LIMIT, YEAR_END_SITUATIONS, postgresYearEndPending, readYearEndPending } from '../fiscal/alerts/year-end-pending.js';
 import { postgresOriginDraftDependencies } from '../fiscal/origins/origin-drafts.js';
 import { FiscalManifestationService, MANIFEST_BELL_ALERTS_LIMIT, notConnectedManifestSender, postgresFiscalManifestationBackend } from '../fiscal/received/index.js';
 import { productionReleaseGates } from '../fiscal/release-gates/index.js';
+import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { postgresFiscalPreviewContext } from './fiscal-preview.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
+import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { FiscalActorNameResolver } from '../fiscal/actor-names.js';
 import type { BuyersToIdentifySource } from '../fiscal/alerts/buyers-to-identify.js';
+import type { SaleNoteMark, SaleNoteMarkContext, SaleNoteMarkStore } from '../fiscal/alerts/sale-note-marks.js';
 import type { SalesWithoutDocumentSource } from '../fiscal/alerts/sales-without-document.js';
 import type { YearEndPendingSource } from '../fiscal/alerts/year-end-pending.js';
 import type { FiscalScope } from '../fiscal/issuance/index.js';
@@ -31,6 +39,10 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
  *   GET /api/fiscal/v2/alerts/year-end-pending         fiscal: ver            R27-AVISO (R-27-33): vendas de antes da virada da Reforma ainda sem
  *                                                                              nota: fase, prazo, resumo por situação e a página da lista. "Só os
  *                                                                              seus" pelo dono; unidade como na F5 (só o dono da empresa vê todas).
+ *   POST /api/fiscal/v2/sale-note-marks                fiscal: aprovar        PEND-226: a venda não vai ter nota pelo DZ23 (nota por outro sistema ou
+ *                                                                              dispensada): { source, saleId, kind, reason, documentNumber?, accessKey? }
+ *   POST /api/fiscal/v2/sale-note-marks/:id/undo       fiscal: aprovar        desfaz, com motivo; a linha fica no histórico
+ *   GET /api/fiscal/v2/sale-note-marks                 fiscal: ver            histórico das marcações de uma venda ("só os seus": 403)
  *   GET /api/fiscal/v2/alerts/buyers-to-identify       fiscal: ver            R27 (REV-B6, achado 5): clientes com CNPJ e algo em aberto que ninguém disse
  *                                                                              se são particulares ou órgão público. Lista da empresa inteira: "só os
  *                                                                              seus" recebe a lista vazia, com `restricted`.
@@ -45,7 +57,7 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
  * `count` = total com os mesmos filtros, desde o FIX-O9): o sino usa aquela. O certificado vencendo vem de `GET /api/fiscal/v2/certificates/:establishmentId` (`expiryAlerts`).
  *
  * Ordem (padrão F2/F3/F4): sessão (401) → empresa da sessão → RBAC `workspace:data:read` → perfil (403 ACCESS_*) — tudo no
- * `preValidation` — → zod estrito (400) → leitura no escopo da empresa (RLS). Só leitura: nada vai para a trilha. Este arquivo
+ * `preValidation` — → zod estrito (400) → leitura no escopo da empresa (RLS). As leituras não vão para a trilha; marcar e desfazer vão, na mesma transação. Este arquivo
  * só CHAMA o serviço da manifestação (F4-F2); não muda o módulo das recebidas. Inventário: fragmento `f4-sino-fiscal`.
  */
 export type FiscalBellPluginDependencies = {
@@ -58,6 +70,12 @@ export type FiscalBellPluginDependencies = {
   /** Padrão: Postgres (`app.database`), o mesmo backend da manifestação (F4-F2). */
   manifestationBackend?: FiscalManifestationBackend<unknown>;
   clock?: { now(): Date };
+  /** PEND-226. Padrão: Postgres (`app.database`). */
+  marks?: SaleNoteMarkStore<unknown>;
+  /** Trilha das marcações. Padrão: `app.auditTrail`; sem trilha, marcar é recusado (503). */
+  audit?: AuditSink;
+  /** Nome de quem marcou (nunca e-mail). Padrão: perfis dos usuários. */
+  actorNames?: FiscalActorNameResolver;
 };
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAAA-MM-DD.');
@@ -77,6 +95,19 @@ const buyersQuery = z.object({
 const alertsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(MANIFEST_BELL_ALERTS_LIMIT.max).optional(),
 }).strict();
+
+const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.').transform((id) => id.toLowerCase());
+const markTarget = { source: z.enum(SALE_NOTE_MARK_SOURCES), saleId: UUID };
+const markReason = z.string().trim().min(SALE_NOTE_MARK_REASON.min, `Escreva o motivo (pelo menos ${SALE_NOTE_MARK_REASON.min} letras).`).max(SALE_NOTE_MARK_REASON.max);
+const markQuery = z.object(markTarget).strict();
+const markBody = z.object({
+  ...markTarget, kind: z.enum(SALE_NOTE_MARK_KINDS), reason: markReason,
+  documentNumber: z.string().trim().min(1).max(60).optional(),
+  accessKey: z.string().transform((key) => key.replace(/\s/gu, '').toUpperCase())
+    .refine((key) => isValidAccessKey(key) || /^\d{50}$/u.test(key), 'Confira a chave: são 44 posições (50 na NFS-e nacional) e o último dígito confere as outras.').optional(),
+}).strict().refine((body) => body.kind === 'outro_sistema' || (!body.documentNumber && !body.accessKey), { path: ['documentNumber'], message: 'Venda dispensada de nota não tem número nem chave.' });
+const undoParams = z.object({ id: UUID }).strict();
+const undoBody = z.object({ reason: markReason }).strict();
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
   return {
@@ -101,6 +132,8 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Filtro fora do formato');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite a leitura (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
+const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
+const markMissing = (code: string, description: string) => errorEnvelope(404, [code], description);
 const security = [{ bearerAuth: [] }];
 const tags = ['Fiscal'];
 
@@ -116,11 +149,19 @@ const yearEndItem = {
     missingCents: { type: 'integer', description: 'A parte da venda sem nota, em centavos inteiros' },
     partyName: { type: 'string', nullable: true, description: 'null quando o cliente foi anonimizado' },
     situation: { type: 'string', enum: [...YEAR_END_SITUATIONS] }, missing: { type: 'array', items: { type: 'string', enum: ['produto', 'servico'] } },
+    inSales: { type: 'boolean', enum: [false], description: 'Só na venda do caixa que ainda não chegou em Vendas: saleId é o dela no caixa e number diz a hora' },
+    mark: {
+      type: 'object', description: 'Só no filtro marcada: quem marcou que a venda não vai ter nota pelo DZ23', required: ['id', 'kind', 'reason', 'documentNumber', 'accessKey', 'createdBy', 'createdByName', 'createdAt'],
+      properties: {
+        id: { type: 'string', format: 'uuid' }, kind: { type: 'string', enum: [...SALE_NOTE_MARK_KINDS] }, reason: { type: 'string' }, documentNumber: { type: 'string', nullable: true },
+        accessKey: { type: 'string', nullable: true }, createdBy: { type: 'string' }, createdByName: { type: 'string', nullable: true }, createdAt: { type: 'string', format: 'date-time' },
+      },
+    },
   },
 } as const;
 const yearEndData = {
   type: 'object',
-  required: ['from', 'startsOn', 'deadline', 'showFrom', 'today', 'phase', 'issuesNotes', 'notify', 'pending', 'summary', 'situation', 'total', 'limit', 'offset', 'items'],
+  required: ['from', 'startsOn', 'deadline', 'showFrom', 'today', 'phase', 'issuesNotes', 'notify', 'pending', 'summary', 'marked', 'situation', 'total', 'limit', 'offset', 'items'],
   properties: {
     from: DAY, startsOn: { ...DAY, description: 'O dia da virada' }, deadline: { ...DAY, description: 'Último dia para emitir' },
     showFrom: { ...DAY, description: 'Primeiro dia do aviso no sino' }, today: { ...DAY, description: 'Hoje no fuso da empresa' },
@@ -128,6 +169,7 @@ const yearEndData = {
     issuesNotes: { type: 'boolean', description: 'A empresa tem perfil fiscal' }, notify: { type: 'boolean', description: 'O sino e a faixa devem avisar agora' },
     pending: yearEndSum,
     summary: { type: 'object', required: [...YEAR_END_SITUATIONS], properties: Object.fromEntries(YEAR_END_SITUATIONS.map((situation) => [situation, yearEndSum])) },
+    marked: { ...yearEndSum, description: 'Marcadas como nota por outro sistema ou dispensadas; fora de pending e de summary' },
     situation: { type: 'string', enum: [...YEAR_END_FILTERS] }, total: { type: 'integer', minimum: 0, description: 'Vendas da situação pedida' },
     limit: { type: 'integer' }, offset: { type: 'integer' }, items: { type: 'array', items: yearEndItem },
   },
@@ -168,9 +210,9 @@ const schemas = {
   yearEndPending: {
     tags, security, summary: 'Vendas de antes da virada da Reforma ainda sem nota (sino e lista de notas)',
     description: 'Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. '
-      + `Filtros: situation (${YEAR_END_FILTERS.join(', ')}; padrão pendentes = sem_nota, rejeitada e nota_de_teste), limit (1 a ${YEAR_END_LIMIT.max}, padrão ${YEAR_END_LIMIT.default}) e offset. `
+      + `Filtros: situation (${YEAR_END_FILTERS.join(', ')}; padrão pendentes = sem_nota, rejeitada e nota_de_teste; marcada = nota por outro sistema ou dispensada), limit (1 a ${YEAR_END_LIMIT.max}, padrão ${YEAR_END_LIMIT.default}) e offset. `
       + 'Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, '
-      + 'summary por situação, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing }] }. '
+      + 'summary por situação, marked, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing, inSales?, mark? }] }. '
       + 'Valores em centavos inteiros. Exige notas fiscais: ver ("só os seus" pelo dono da venda; unidade: só as da pessoa).',
     querystring: {
       type: 'object',
@@ -181,6 +223,23 @@ const schemas = {
       },
     },
     response: { 200: { ...ok('{ phase, today, deadline, notify, pending, summary, total, items }'), required: ['success', 'data'], properties: { success: { type: 'boolean', enum: [true] }, data: yearEndData } }, 400: E400, 401: E401, 403: E403 },
+  },
+  markSale: {
+    tags, security, summary: 'Marca que a venda não vai ter nota pelo DZ23 (nota por outro sistema ou dispensada)',
+    description: 'Corpo { source: vendas | caixa, saleId, kind: outro_sistema | dispensada, reason (5 a 500 letras), documentNumber?, accessKey? (só em outro_sistema) }. A venda sai dos avisos de venda '
+      + 'sem nota; nada é emitido nem cancelado. Uma marcação valendo por venda. Exige notas fiscais: aprovar.',
+    response: { 201: ok('{ mark }'), 400: E400, 401: E401, 403: E403, 404: markMissing('SALE_NOTE_MARK_SALE_NOT_FOUND', 'Venda confirmada não encontrada'), 409: errorEnvelope(409, ['SALE_NOTE_MARK_ALREADY_MARKED'], 'A venda já está marcada'), 503: E503 },
+  },
+  undoMark: {
+    tags, security, params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } }, summary: 'Desfaz a marcação de venda sem nota pelo DZ23',
+    description: 'Corpo { reason }. A venda volta aos avisos, se ainda estiver sem nota; a marcação fica no histórico. Exige notas fiscais: aprovar.',
+    response: { 200: ok('{ mark }'), 400: E400, 401: E401, 403: E403, 404: markMissing('SALE_NOTE_MARK_NOT_FOUND', 'Marcação não encontrada'), 409: errorEnvelope(409, ['SALE_NOTE_MARK_ALREADY_UNDONE'], 'A marcação já foi desfeita'), 503: E503 },
+  },
+  markHistory: {
+    tags, security, summary: 'Histórico das marcações de uma venda sem nota pelo DZ23',
+    description: 'Filtros source (vendas | caixa) e saleId. Devolve { marks } da mais nova para a mais velha, com quem marcou, quem desfez e os motivos. Exige notas fiscais: ver, da empresa inteira.',
+    querystring: { type: 'object', properties: { source: { type: 'string', enum: [...SALE_NOTE_MARK_SOURCES] }, saleId: { type: 'string', format: 'uuid' } } },
+    response: { 200: ok('{ marks }'), 400: E400, 401: E401, 403: E403, 404: markMissing('SALE_NOTE_MARK_SALE_NOT_FOUND', 'Venda confirmada não encontrada') },
   },
   buyersToIdentify: {
     tags, security, summary: 'Clientes que precisam dizer se são órgão público antes da virada (aviso do sino)',
@@ -204,10 +263,10 @@ const schemas = {
   },
 } as const;
 
-function sessionOf(request: FastifyRequest): { scope: FiscalScope; actorId: string } {
+function sessionOf(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write' = 'workspace:data:read'): { scope: FiscalScope; actorId: string } {
   const actor = requireAuthentication(request);
   const scope = resolveWorkspaceRecordScope(request.membershipContext);
-  requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
+  requirePermission(request, permission, { ...scope, scope: 'company' });
   return { scope, actorId: actor.id };
 }
 
@@ -239,6 +298,18 @@ async function ownOnly(request: FastifyRequest): Promise<boolean> {
   }
 }
 
+/** Marcar é da empresa inteira: quem só vê as próprias vendas ou notas não marca nem lê o histórico. */
+const marksFirst = (action: 'view' | 'approve') => async (request: FastifyRequest) => {
+  sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
+  await requireCompanyWideAccess(request, { resource: 'fiscal', action });
+  if (await ownOnly(request)) throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action }));
+};
+
+/** As unidades de quem pede; `null` = todas (dono da empresa). */
+async function unitsOf(request: FastifyRequest): Promise<readonly string[] | null> {
+  return (await request.server.access.forRequest(request)).isOwner ? null : request.membershipContext?.allowedBusinessUnitIds ?? [];
+}
+
 export async function registerFiscalBellRoutes(app: FastifyInstance, dependencies: FiscalBellPluginDependencies = {}): Promise<void> {
   const sales = dependencies.sales ?? postgresSalesWithoutDocument(app.database);
   const clock = dependencies.clock ?? { now: () => new Date() };
@@ -254,24 +325,61 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
     logger: { error: (payload, message) => app.log.error(payload, message), warn: (payload, message) => app.log.warn(payload, message) },
   });
 
+  const marks = new SaleNoteMarkService(dependencies.marks ?? (postgresSaleNoteMarks(app.database) as SaleNoteMarkStore<unknown>), clock);
+  const sink = dependencies.audit ?? auditSinkOf(app);
+  const actorNames: FiscalActorNameResolver = dependencies.actorNames ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
+  const markContext = async (request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): Promise<SaleNoteMarkContext<unknown>> => {
+    const hook = auditHook(request, sink);
+    return {
+      ...sessionOf(request, permission), businessUnitIds: await unitsOf(request),
+      audit: async (event, transaction) => {
+        if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+        await hook([event], transaction as Parameters<typeof hook>[1]);
+      },
+    };
+  };
+  const nameMarks = async (rows: readonly SaleNoteMark[]) => {
+    const nameOf = await fiscalActorNames(actorNames, rows.flatMap((row) => [row.createdBy, row.undoneBy]).filter((id): id is string => id !== null).map((actorId) => ({ actorId })));
+    return rows.map((row) => ({ ...row, createdByName: nameOf({ actorId: row.createdBy }), undoneByName: row.undoneBy ? nameOf({ actorId: row.undoneBy }) : null }));
+  };
+
+  app.post('/api/fiscal/v2/sale-note-marks', { schema: schemas.markSale, preValidation: marksFirst('approve') }, async (request, reply) => {
+    const body = markBody.parse(request.body ?? {});
+    const [mark] = await nameMarks([await marks.mark(await markContext(request, 'workspace:data:write'), body)]);
+    return reply.status(201).send(successResponse({ mark }, request.id));
+  });
+
+  app.post('/api/fiscal/v2/sale-note-marks/:id/undo', { schema: schemas.undoMark, preValidation: marksFirst('approve') }, async (request) => {
+    const { id } = undoParams.parse(request.params ?? {});
+    const { reason } = undoBody.parse(request.body ?? {});
+    const [mark] = await nameMarks([await marks.undo(await markContext(request, 'workspace:data:write'), id, reason)]);
+    return successResponse({ mark }, request.id);
+  });
+
+  app.get('/api/fiscal/v2/sale-note-marks', { schema: schemas.markHistory, preValidation: marksFirst('view') }, async (request) => {
+    const target = markQuery.parse(request.query ?? {});
+    return successResponse({ marks: await nameMarks(await marks.history(await markContext(request, 'workspace:data:read'), target)) }, request.id);
+  });
+
   app.get('/api/fiscal/v2/alerts/sales-without-document', { schema: schemas.salesWithoutDocument, preValidation: viewFirst('fiscal') }, async (request) => {
     const session = sessionOf(request);
     const query = salesQuery.parse(request.query ?? {});
     const owner = (await ownOnly(request)) ? session.actorId : undefined;
     return successResponse(await sales.list(session.scope, {
-      limit: query.limit ?? 5, ...(query.from ? { from: query.from } : {}), ...(owner === undefined ? {} : { owner }),
+      limit: query.limit ?? 5, businessUnitIds: await unitsOf(request), ...(query.from ? { from: query.from } : {}), ...(owner === undefined ? {} : { owner }),
     }), request.id);
   });
 
   app.get('/api/fiscal/v2/alerts/year-end-pending', { schema: schemas.yearEndPending, preValidation: viewFirst('fiscal') }, async (request) => {
     const session = sessionOf(request);
     const query = yearEndQuery.parse(request.query ?? {});
-    const access = await request.server.access.forRequest(request);
-    return successResponse(await readYearEndPending(yearEnd, session.scope, {
+    const view = await readYearEndPending(yearEnd, session.scope, {
       owner: (await ownOnly(request)) ? session.actorId : null,
-      businessUnitIds: access.isOwner ? null : request.membershipContext?.allowedBusinessUnitIds ?? [],
+      businessUnitIds: await unitsOf(request),
       situation: query.situation ?? 'pendentes', limit: query.limit ?? YEAR_END_LIMIT.default, offset: query.offset ?? 0,
-    }), request.id);
+    });
+    const nameOf = await fiscalActorNames(actorNames, view.items.flatMap((item) => (item.mark ? [{ actorId: item.mark.createdBy }] : [])));
+    return successResponse({ ...view, items: view.items.map((item) => (item.mark ? { ...item, mark: { ...item.mark, createdByName: nameOf({ actorId: item.mark.createdBy }) } } : item)) }, request.id);
   });
 
   app.get('/api/fiscal/v2/alerts/buyers-to-identify', { schema: schemas.buyersToIdentify, preValidation: viewFirst('fiscal') }, async (request) => {

@@ -111,6 +111,7 @@ export const AUDIT_RESOURCE_LABELS: Readonly<Record<string, string>> = {
   fiscal_auto_issue_settings: "Emissão automática de notas",
   fiscal_auto_issue_pendings: "Notas pendentes de emissão automática",
   fiscal_batch_export: "Exportação de notas em lote",
+  fiscal_sale_note_marks: "Vendas sem nota pelo DZ23",
   fiscal_delivery_settings: "Envio de notas aos clientes",
   fiscal_settlement_link: "Ligação da nota com o recebimento",
   fiscal_content_declaration: "Declaração de conteúdo",

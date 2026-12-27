@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
+import { SaleNoteMarkSection } from "@/features/fiscal/year-end/SaleNoteMarkSection";
 import { ApiError } from "@/lib/http/ApiError";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
@@ -392,6 +393,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           heading="Nota fiscal"
         />
       ) : null}
+      {doc.kind === "venda" && doc.status === "confirmada" && !doc.isDemo ? <SaleNoteMarkSection saleId={doc.id} number={String(doc.number)} /> : null}
 
       {doc.notes ? (
         <section aria-labelledby={`${baseId}-obs`} className="space-y-1">

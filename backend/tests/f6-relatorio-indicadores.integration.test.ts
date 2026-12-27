@@ -10,6 +10,7 @@ import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/in
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { INDICATORS_METRICS } from '../api/src/reports/catalog/metrics/indicadores.metrics.js';
 import { validateCatalog } from '../api/src/reports/catalog/validate-catalog.js';
+import { REPORT_CHECKS } from '../api/src/reports/reconciliation/raw-totals.reader.js';
 import { metricLookupOf, postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
 import { cmvReport } from '../api/src/reports/library/cmv.report.js';
 import { createKpisReport, hundredthsToDays, hundredthsToMilli } from '../api/src/reports/library/kpis.report.js';
@@ -77,11 +78,12 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
   const ledger = new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository(), { today: () => '2026-12-21' });
   let keyCount = 0;
 
-  function run(scope: EstoqueScope, options: { access?: EffectiveAccess; actorId?: string; units?: string[]; query?: Record<string, unknown> } = {}) {
+  function run(scope: EstoqueScope, options: { access?: EffectiveAccess; actorId?: string; units?: string[]; query?: Record<string, unknown>; now?: Date } = {}) {
+    const now = options.now ?? NOW;
     const reportScope = reportScopeOf({ ...scope, actorId: options.actorId ?? 'u-dono', access: options.access ?? OWNER, memberBusinessUnitIds: options.units ?? [],
-      timeZone: TIME_ZONE, now: NOW });
+      timeZone: TIME_ZONE, now });
     return runReport(report, reportScope, { preset: 'personalizado', ...PERIOD, ...(options.query ?? {}) },
-      { executor: postgresReportReadExecutor(database), now: () => NOW, metricLookup: LOOKUP });
+      { executor: postgresReportReadExecutor(database), now: () => now, metricLookup: LOOKUP });
   }
 
   async function sale(scope: EstoqueScope, draft: Partial<SalesDocumentDraft> & Pick<SalesDocumentDraft, 'issueDate' | 'items'>, cancel = false): Promise<string> {
@@ -263,6 +265,11 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
 
     // Empresa B: um título vencido em aberto.
     await title(B, { direction: 'receber', competence: '2026-11-01', due: '2026-12-05', cents: 5000 });
+    // PEND-217 (fora de dezembro): sábado 28/11/2026; sábado 02/01, terça 05/01 e sábado 30/01/2027.
+    await title(B, { direction: 'receber', competence: '2026-11-01', due: '2026-11-28', cents: 4000 });
+    await title(B, { direction: 'receber', competence: '2026-12-01', due: '2027-01-02', cents: 3000 });
+    await title(B, { direction: 'receber', competence: '2026-12-01', due: '2027-01-05', cents: 7000 });
+    await title(B, { direction: 'receber', competence: '2026-12-01', due: '2027-01-30', cents: 10_000 });
 
     // Contrato mensal ativo de R$ 300,00 (empresa A).
     ids.contract = randomUUID();
@@ -290,6 +297,8 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     expect(result.period).toEqual(PERIOD);
     expect(result.totals).toMatchObject({
       ticket_medio: 31000, margem_bruta_gerencial_bp: 9468, inadimplencia_bp: 1500, pmr_dias: 31, pmp_dias: 30, contratos_receita_recorrente_mensal: 30000,
+      // PEND-218: só mercadoria nas vendas (62000); o custo sem os 2200 gastos em ordem de serviço: 60900 ÷ 62000.
+      margem_mercadoria_bp: 9823,
     });
     expect(result.restricted).toEqual([]);
     expect(result.partial).toBe(false);
@@ -349,6 +358,20 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     const result = await run(B);
     expect(result.totals).toMatchObject({ inadimplencia_bp: 10000, pmr_dias: null, pmp_dias: null, ticket_medio: null, margem_bruta_gerencial_bp: null,
       contratos_receita_recorrente_mensal: 0 });
+  });
+
+  it.each([
+    ['novembro fechado segue com a véspera: a parcela do sábado 28/11 já estava vencida em 30/11', '2026-11-01', '2026-11-30', '2027-02-10', 10_000],
+    ['segunda 04/01/2027: a parcela do sábado 02/01 ainda pode ser paga em dia', '2027-01-01', '2027-01-31', '2027-01-04', 0],
+    ['terça 05/01/2027: só a do sábado 02/01 está vencida (3000 de 20000)', '2027-01-01', '2027-01-31', '2027-01-05', 1500],
+    ['janeiro fechado no domingo 31/01: a do sábado 30/01 ainda não venceu (10000 de 20000)', '2027-01-01', '2027-01-31', '2027-02-10', 5000],
+  ])('PEND-217: %s; a conferência diária dá o mesmo', async (_name, from, to, today, expected) => {
+    const now = new Date(`${today}T15:00:00.000Z`);
+    const result = await run(B, { query: { from, to }, now });
+    expect(result.totals.inadimplencia_bp).toBe(expected);
+    const check = REPORT_CHECKS.find((item) => item.reportKey === 'indicadores')!.variants[0]!;
+    const raw = await database.withTenantScope(B, (tx) => check.read(tx, { ...B, timeZone: TIME_ZONE, today, now: now.toISOString(), from, to }));
+    expect(raw.inadimplencia_bp).toBe(expected);
   });
 
   it('comparação com o período anterior no mesmo retrato: ticket de novembro 40000 (V0)', async () => {

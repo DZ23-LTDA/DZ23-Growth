@@ -4,7 +4,7 @@
  */
 import { brl, countText, dateBr } from "../format";
 
-import type { YearEndPending, YearEndSituation } from "./api";
+import type { SaleNoteMarkKind, YearEndPending, YearEndSituation } from "./api";
 
 export const YEAR_END_SITUATION_LABELS: Record<YearEndSituation, string> = {
   sem_nota: "Sem nota",
@@ -13,6 +13,8 @@ export const YEAR_END_SITUATION_LABELS: Record<YearEndSituation, string> = {
   em_processamento: "Nota em processamento",
   sem_configuracao: "Antes da configuração fiscal",
 };
+
+export const MARK_KIND_LABELS: Record<SaleNoteMarkKind, string> = { outro_sistema: "Nota emitida por outro sistema", dispensada: "Dispensada de nota" };
 
 export function yearEndTexts(data: YearEndPending): { title: string; value: string; action: string } {
   const { count, cents } = data.pending;

@@ -1,6 +1,6 @@
 import pino from 'pino';
 
-import { MARGIN_NOTE, PMR_CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
+import { GOODS_MARGIN_NOTE, MARGIN_NOTE, OVERDUE_NOTE, PMR_CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { zonedInstant } from '../../../../shared/src/business-date.js';
 import { netWeightedAverageDays, ratioBp } from '../../../../shared/src/report-compare.js';
@@ -17,6 +17,7 @@ import { buildReportResult, isStatementTimeout, metricLookupOf, reportFiltersSch
 import { restrictedNames } from '../restricted-names.js';
 import { cmvBySaleDay } from './cmv.reader.js';
 import { cmvAccess, nextDate } from './cmv.report.js';
+import { postgresGoodsMargin } from './goods-margin.reader.js';
 import { contractsFiltersSchema, createContractsReport } from './contracts.report.js';
 import { postgresInventoryPositionReader } from './inventory-position.reader.js';
 import { postgresKpisReader } from './kpis.reader.js';
@@ -30,6 +31,7 @@ import type { AccessDecision } from '../../access-control/access-policy.js';
 import type { AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
 import type { MetricLookup } from '../engine/index.js';
 import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
+import type { GoodsMarginFacts } from './goods-margin.reader.js';
 import type { KpisReader, KpisSettlementsFacts } from './kpis.reader.js';
 
 /*
@@ -62,7 +64,7 @@ export const KPIS_REPORT_TITLE = 'Indicadores';
 export const KPIS_REPORT_MODULE = 'finance';
 
 export const KPI_KEYS = Object.freeze([
-  'ticket_medio', 'margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
+  'ticket_medio', 'margem_bruta_gerencial_bp', 'margem_mercadoria_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
   'contratos_receita_recorrente_mensal',
 ] as const);
 export type KpiKey = (typeof KPI_KEYS)[number];
@@ -71,6 +73,7 @@ export type KpiKey = (typeof KPI_KEYS)[number];
 const KPI_METRICS: Readonly<Record<KpiKey, readonly string[]>> = Object.freeze({
   ticket_medio: ['ticket_medio', 'faturamento', 'devolucoes_vendas', 'faturamento_liquido_devolucoes', 'vendas_quantidade'],
   margem_bruta_gerencial_bp: ['margem_bruta_gerencial_bp', 'faturamento_liquido_devolucoes', 'cmv'],
+  margem_mercadoria_bp: ['margem_mercadoria_bp', 'vendas_itens_faturamento', 'devolucoes_vendas', 'cmv'],
   inadimplencia_bp: ['inadimplencia_bp'],
   pmr_dias: ['pmr_dias'],
   pmp_dias: ['pmp_dias'],
@@ -132,6 +135,8 @@ export interface KpiSources {
   sales(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
   /** CMV da margem: o custo da venda do caixa no dia da venda (`cmvBySaleDay`). */
   cmv(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
+  /** PEND-218: venda e custo só da mercadoria, da empresa inteira. */
+  goods(ctx: ReportRunContext, period: Period): Promise<GoodsMarginFacts>;
   contracts(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
   turnover(ctx: ReportRunContext, period: Period): Promise<KpiTurnover>;
   finance: KpisReader;
@@ -141,11 +146,12 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Cada indicador tem a fórmula, a base de período e a origem escritas no catálogo ("Sobre esta métrica"); nenhum é estimativa.',
   'Ticket médio e margem usam o faturamento LÍQUIDO (faturamento − devoluções do período).',
   MARGIN_NOTE,
+  GOODS_MARGIN_NOTE,
   'Margem bruta GERENCIAL (não contábil), composta: faturamento líquido e CMV. O custo da venda do caixa conta no dia da venda; o das outras vendas, no dia em que a mercadoria saiu do estoque. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
   'A nota de devolução tira o valor do faturamento, mas não devolve a mercadoria ao estoque: o CMV só diminui quando a volta foi registrada no estoque.',
   'Faturamento e devoluções são conferidos no relatório de vendas por canal, e o CMV, no relatório de CMV; a conferência diária refaz a margem com as vendas, as notas de devolução e os eventos contábeis do estoque.',
   'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período, só as com dinheiro de fato (devolução, retenção e outras baixas sem dinheiro ficam fora).',
-  'A inadimplência usa o vencimento escrito na parcela, sem passar para o próximo dia útil: pode mostrar mais vencido que o resumo e o financeiro.',
+  `Inadimplência: só as parcelas que vencem dentro do período. ${OVERDUE_NOTE}`,
   PMR_CARD_NOTE,
   'Um indicador só aparece com a visão completa das fontes dele; sem acesso a uma fonte, ou com acesso parcial, ele sai vazio com o motivo.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
@@ -155,6 +161,8 @@ const SALES_TIMEOUT = 'Ticket médio e margem indisponíveis: a soma das vendas 
 const SALES_FAILED = 'Ticket médio e margem indisponíveis: a soma das vendas falhou. Tente de novo; se continuar, avise o suporte. Os outros indicadores não dependem dela.';
 const CMV_TIMEOUT = 'Margem indisponível: a soma do CMV passou do tempo-limite. Escolha um período menor.';
 const CMV_FAILED = 'Margem indisponível: a soma do CMV falhou. Tente de novo; se continuar, avise o suporte.';
+const GOODS_TIMEOUT = 'Margem da mercadoria indisponível: a soma por item passou do tempo-limite. Escolha um período menor.';
+const GOODS_FAILED = 'Margem da mercadoria indisponível: a soma por item falhou. Tente de novo; se continuar, avise o suporte.';
 const UNITS_PARTIAL = 'Parcial pelo seu acesso: margem, giro e cobertura só aparecem para quem vê os depósitos de todas as unidades.';
 const RECEIVABLES_PARTIAL = 'Parcial pelo seu acesso: inadimplência e PMR só aparecem para quem vê as contas a receber da empresa inteira (sem "só os seus" e sem centro de custo ou conta restritos).';
 const PAYABLES_PARTIAL = 'Parcial pelo seu acesso: o PMP só aparece para quem vê as contas a pagar da empresa inteira (sem "só os seus" e sem centro de custo ou conta restritos).';
@@ -166,12 +174,15 @@ const EARLIER_REVERSALS = (direction: 'receber' | 'pagar', count: number) =>
   `${count} ${count === 1 ? 'baixa' : 'baixas'} a ${direction} de antes do período ${count === 1 ? 'foi estornada' : 'foram estornadas'} nele: o valor sai deste período, não do mês em que foi pago. Se os estornos passam das baixas, o prazo médio fica sem base.`;
 const ADVANCES = (direction: 'receber' | 'pagar', count: number) =>
   `${count} baixa(s) a ${direction} paga(s) antes da emissão do título (adiantamento) ficaram fora da média do ${direction === 'receber' ? 'PMR' : 'PMP'} (aparecem na conferência).`;
+const SOURCE_FAILURES = {
+  vendas: { timeout: SALES_TIMEOUT, failed: SALES_FAILED }, cmv: { timeout: CMV_TIMEOUT, failed: CMV_FAILED }, mercadoria: { timeout: GOODS_TIMEOUT, failed: GOODS_FAILED },
+} as const;
 
 let failureLogger: pino.Logger | undefined;
 
-/** Registra a fonte de vendas ou de CMV que falhou sem derrubar os outros indicadores (substituível em teste). */
+/** Registra a fonte de vendas, de CMV ou de mercadoria que falhou sem derrubar os outros indicadores (substituível em teste). */
 export const kpiSourceFailure = {
-  report(event: { event: 'report_kpi_source_failed'; source: 'vendas' | 'cmv'; tenantId: string; companyId: string; sqlState: string | null; err: unknown }): void {
+  report(event: { event: 'report_kpi_source_failed'; source: 'vendas' | 'cmv' | 'mercadoria'; tenantId: string; companyId: string; sqlState: string | null; err: unknown }): void {
     failureLogger ??= pino(createLoggerOptions({ LOG_LEVEL: 'error', NODE_ENV: 'production', SERVICE_NAME: 'dz23-relatorios' }));
     failureLogger.error(event, 'indicadores: uma fonte falhou; os indicadores que dependem dela saíram indisponíveis');
   },
@@ -240,6 +251,8 @@ export function postgresKpiSources(): KpiSources {
       const cmvCents = await cmvBySaleDay(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId, ...period, start: zonedInstant(period.from, 0, ctx.timeZone), end: zonedInstant(nextDate(period.to), 0, ctx.timeZone) });
       return { totals: { cmvCents }, partial: false, restricted: [] };
     },
+    goods: async (ctx, period) => postgresGoodsMargin(ctx.tx, { scope: { tenantId: ctx.tenantId, companyId: ctx.companyId }, period, start: zonedInstant(period.from, 0, ctx.timeZone), end: zonedInstant(nextDate(period.to), 0, ctx.timeZone),
+      businessUnitIds: ctx.businessUnitIds ?? await postgresSalesChannelReader.companyUnitIds(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }) }),
     contracts: (ctx, period) => contracts.run(ctx, contractsFiltersSchema.parse({ ...subFilters(period), agruparPor: 'periodicidade' })),
     async turnover(ctx, period) {
       const reader = postgresInventoryPositionReader;
@@ -306,12 +319,11 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
 
       // Vendas (C5): ticket médio e o faturamento líquido da margem.
       const salesMissing = [...(can('sales') ? [] : ['sales']), ...(can('pos') ? [] : ['pos'])];
-      const isolated = async <T>(source: 'vendas' | 'cmv', work: (inner: ReportRunContext) => Promise<T>): Promise<T | null> => {
+      const isolated = async <T>(source: keyof typeof SOURCE_FAILURES, work: (inner: ReportRunContext) => Promise<T>): Promise<T | null> => {
         try {
           return await (sources.isolate ? sources.isolate(ctx, work) : work(ctx));
         } catch (error) {
-          const timeout = isStatementTimeout(error);
-          limitations.push(source === 'vendas' ? (timeout ? SALES_TIMEOUT : SALES_FAILED) : (timeout ? CMV_TIMEOUT : CMV_FAILED));
+          limitations.push(SOURCE_FAILURES[source][isStatementTimeout(error) ? 'timeout' : 'failed']);
           kpiSourceFailure.report({ event: 'report_kpi_source_failed', source, tenantId: ctx.tenantId, companyId: ctx.companyId, sqlState: sqlStateOf(error) ?? null, err: error });
           return null;
         }
@@ -336,25 +348,26 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
       // Estoque: ver estoque da empresa inteira (sem "só os seus") E custo (R-F5-08/R-F5-20, R-F6-50).
       const inventoryMissing = can('inventory') && !reportOwnOnly(ctx.access, 'inventory') ? (canViewInventoryCost(ctx.access) ? [] : [INVENTORY_COST]) : ['inventory'];
 
-      // Margem bruta gerencial = ratioBp(líquido − CMV, líquido) (C5 + C2).
+      // Margem bruta gerencial = ratioBp(líquido − CMV, líquido) (C5 + C2). Margem da mercadoria = a mesma conta só com produtos (PEND-218).
+      // Venda zero ou negativa (só devoluções no período) não tem margem que faça sentido: sem base.
+      const marginOf = (revenue: number | null, cost: number | null) => (revenue === null || cost === null || revenue <= 0 ? null : ratioBp(assertSafeCents(revenue - cost), revenue));
       const marginMissing = [...salesMissing, ...inventoryMissing];
+      const margins = (gerencial: Outcome, mercadoria = gerencial): void => {
+        outcomes.set('margem_bruta_gerencial_bp', gerencial);
+        outcomes.set('margem_mercadoria_bp', mercadoria);
+      };
       if (marginMissing.length > 0) {
-        outcomes.set('margem_bruta_gerencial_bp', denied(marginMissing));
+        margins(denied(marginMissing));
       } else if (salesFailed) {
-        outcomes.set('margem_bruta_gerencial_bp', unavailable());
-      } else if (!salesFull) {
-        outcomes.set('margem_bruta_gerencial_bp', partialOutcome());
-      } else if (!cmvAccess(ctx.actorId, ctx.access).allowed || !(await allUnits())) {
+        margins(unavailable());
+      } else if (!salesFull || !cmvAccess(ctx.actorId, ctx.access).allowed || !(await allUnits())) {
         // O CMV de quem não vê todos os depósitos não é o da empresa inteira: a margem misturaria recortes.
-        outcomes.set('margem_bruta_gerencial_bp', partialOutcome());
+        margins(partialOutcome());
       } else {
         const cmv = await isolated('cmv', (inner) => sources.cmv(inner, period));
-        const cmvCents = cmv === null ? null : totalOf(cmv, 'cmvCents');
-        // Líquido zero ou negativo (só devoluções no período) não tem margem que faça sentido: sem base.
-        const margin = liquidoCents === null || cmvCents === null || liquidoCents <= 0 ? null : ratioBp(assertSafeCents(liquidoCents - cmvCents), liquidoCents);
-        outcomes.set('margem_bruta_gerencial_bp', cmv === null ? unavailable() : valued(margin));
+        const goods = await isolated('mercadoria', (inner) => sources.goods(inner, period));
+        margins(cmv === null ? unavailable() : valued(marginOf(liquidoCents, totalOf(cmv, 'cmvCents'))), goods === null ? unavailable() : valued(marginOf(goods.revenueCents, goods.costCents)));
       }
-
       // Financeiro: inadimplência e PMR (a receber), PMP (a pagar) — só com a visão da empresa inteira.
       const settlementLine = (direction: 'receber' | 'pagar', facts: KpisSettlementsFacts): void => {
         const used = facts.byDays.reduce((sum, item) => assertSafeCents(sum + item.valueCents), 0);

@@ -177,6 +177,74 @@ describe("lista das vendas sem nota", () => {
     expect(screen.queryByRole("link", { name: "Abrir a venda 41" })).toBeNull();
   });
 
+  it("marcar: pede por quê e o motivo, manda ao servidor e a venda sai da lista; a venda só no caixa vai como caixa e não tem link", async () => {
+    const user = userEvent.setup();
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41), makeYearEndSale(42, { origin: "pdv", number: "do caixa às 14:32", inSales: false })] }) });
+    server.overrides.set("POST /api/fiscal/v2/sale-note-marks", () => {
+      server.yearEnd = makeYearEnd({ sales: [makeYearEndSale(41)] });
+      return { success: true, data: { mark: {} } };
+    });
+    renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByText("A venda está no caixa e ainda não chegou em Vendas. Confira o caixa.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /do caixa/u })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Marcar que a venda do caixa às 14:32 não vai ter nota aqui" }));
+    const dialog = await screen.findByRole("dialog", { name: "A venda do caixa às 14:32 não vai ter nota pelo DZ23" });
+    expect(dialog).toHaveTextContent("não emite nem cancela nota");
+    expect(dialog).toHaveTextContent("contador");
+    await user.click(within(dialog).getByRole("button", { name: "Marcar a venda" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Escolha por que");
+    await user.selectOptions(within(dialog).getByLabelText("Por que não vai ter nota"), "outro_sistema");
+    await user.type(within(dialog).getByLabelText("Número da nota (opcional)"), "4512");
+    await user.type(within(dialog).getByLabelText("Motivo"), "Nota do sistema antigo");
+    await expectNoAxeViolations(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Marcar a venda" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.posts).toEqual([{ path: "/api/fiscal/v2/sale-note-marks", body: { source: "caixa", saleId: "55555555-0000-4000-8000-000000000042", kind: "outro_sistema", reason: "Nota do sistema antigo", documentNumber: "4512" } }]);
+    await waitFor(() => expect(screen.queryByText("do caixa às 14:32")).toBeNull());
+  });
+
+  it("as marcadas: quem, quando e por quê, e desfazer com motivo; a recusa do servidor aparece no diálogo", async () => {
+    const user = userEvent.setup();
+    const mark = { id: "m-1", kind: "dispensada" as const, reason: "Conferido com o contador", documentNumber: null, accessKey: null, createdByName: "Ana SINTETICA", createdAt: "2026-12-26T15:00:00.000Z" };
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(41, { mark })] }) });
+    server.overrides.set("POST /api/fiscal/v2/sale-note-marks/m-1/undo", () => { throw apiError(409, "SALE_NOTE_MARK_ALREADY_UNDONE", "Esta marcação já foi desfeita. Atualize a lista."); });
+    renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    expect(await screen.findByText(/1 venda de 2026 sem nota pelo DZ23/u)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ver as vendas sem nota" }));
+    await user.selectOptions(await screen.findByLabelText("Situação"), "marcada");
+    const table = await screen.findByRole("table", { name: "Vendas sem nota" });
+    expect(table).toHaveTextContent(/Dispensada de nota.*Conferido com o contador.*Marcada por Ana SINTETICA em 26\/12\/2026/u);
+    await user.click(within(table).getByRole("button", { name: "Desfazer a marcação da venda 41" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Motivo"), "Marquei errado");
+    await user.click(within(dialog).getByRole("button", { name: "Desfazer a marcação" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("já foi desfeita");
+    expect(server.posts.at(-1)).toEqual({ path: "/api/fiscal/v2/sale-note-marks/m-1/undo", body: { reason: "Marquei errado" } });
+  });
+
+  it("quem não aprova notas fiscais vê a lista sem os botões de marcar", async () => {
+    accessState.options = { denyActions: [["fiscal", "approve"]] };
+    serve();
+    renderFiscal(<FiscalPage />, OPEN);
+    await screen.findByRole("table", { name: "Vendas sem nota" });
+    expect(screen.queryByRole("button", { name: /não vai ter nota aqui/u })).toBeNull();
+  });
+
+  it("resposta sem a conta das marcadas: Notas fiscais e a lista abrem, com zero marcadas", async () => {
+    serve({ yearEnd: null });
+    server.overrides.set(`GET ${PATH}`, () => {
+      const { marked: _marked, ...older } = makeYearEnd({ sales: SALES });
+      return { success: true, data: { ...older, notify: false } };
+    });
+    const first = renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    await waitFor(() => expect(calls().length).toBeGreaterThan(0));
+    expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+    expect(screen.queryByText(/sem nota pelo DZ23/u)).toBeNull();
+    first.unmount();
+    renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByRole("option", { name: "Nota por outro sistema ou dispensada (0)" })).toBeInTheDocument();
+  });
+
   it("390 px: cartões no lugar da tabela, sem problema de acessibilidade", async () => {
     setViewport(390);
     serve();

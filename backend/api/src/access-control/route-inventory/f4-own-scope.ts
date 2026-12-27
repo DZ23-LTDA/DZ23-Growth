@@ -36,6 +36,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/fiscal/v2/received/:id/payable-suggestion': 'empresa',
   'GET /api/fiscal/v2/received/:id/product-import': 'empresa',
   'GET /api/fiscal/v2/received/alerts': 'empresa',
+  'GET /api/fiscal/v2/sale-note-marks': 'empresa',
   'GET /api/fiscal/v2/documents/:id/settlement-links': 'empresa',
   // Frota, numeração, NFCom e NFGás: cadastros da empresa.
   'GET /api/fiscal/v2/fleet/vehicles': 'empresa',

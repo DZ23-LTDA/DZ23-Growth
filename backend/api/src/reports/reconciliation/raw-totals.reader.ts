@@ -1,7 +1,10 @@
 import { sql, type SQL } from 'drizzle-orm';
 
+import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { ratioBp } from '../../../../shared/src/report-compare.js';
+import { allocateProportionally } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { OVERDUE_BANKING_DAY_SINCE } from '../library/overdue-rule.js';
 import { postgresOperationalRawReader } from './operational-raw.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
@@ -174,7 +177,7 @@ async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Pro
  * CMV da margem pelos eventos contábeis, com a venda do caixa no dia gravado nela (FIX-REV-A, B2). O evento dela pode ser gravado dias
  * depois (venda sem internet) e o do estorno, a qualquer tempo: por isso lê os eventos do começo do período em diante.
  */
-async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery, events: readonly string[] = COGS_EVENTS): Promise<bigint> {
   const row = await one(tx, sql`
     SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
       FROM public.accounting_events AS e
@@ -186,8 +189,8 @@ async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery): Pr
      WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND e.occurred_on >= ${query.from}::date - 1
        AND CASE WHEN p.id IS NOT NULL THEN ${onDays('p.business_date', query)}
                 WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
-       AND (e.event_type IN ${list(COGS_EVENTS)}
-         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
+       AND (e.event_type IN ${list(events)}
+         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(events)}))`);
   return big(row.cogs);
 }
 
@@ -228,12 +231,48 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
 }
 
 /**
+ * PEND-218: a mercadoria vendida, por outro caminho que o relatório. Em Vendas, linha a linha dos itens que não são serviço. No caixa, o
+ * líquido das vendas menos a parte de cada serviço, refeita venda a venda (a linha arredondada, menos o rateio do desconto da venda).
+ */
+async function goodsSold(tx: DatabaseTransaction, query: RawTotalsQuery, posCents: bigint): Promise<bigint> {
+  const latest = sql`c.version = (SELECT MAX(o.version) FROM public.fiscal_price_compositions AS o WHERE ${mine('o', query)} AND o.origin_kind = c.origin_kind AND o.origin_id = c.origin_id)`;
+  const lines = sql`public.fiscal_price_composition_lines AS l JOIN public.fiscal_price_compositions AS c ON c.id = l.composition_id AND ${mine('c', query)} AND ${latest}`;
+  const isService = (item: string): SQL => sql`(lower(${sql.raw(item)}) IN (SELECT k.id::text FROM public.catalog_items AS k WHERE ${mine('k', query)} AND k.type = 'servico'
+     UNION ALL SELECT v.id::text FROM public.catalog_item_variants AS v JOIN public.catalog_items AS k ON k.id = v.item_id AND ${mine('k', query)} AND k.type = 'servico' WHERE ${mine('v', query)}))`;
+  const documents = await one(tx, sql`
+    SELECT COALESCE(SUM(COALESCE((SELECT l.product_cents - l.discount_cents FROM ${lines} WHERE ${mine('l', query)} AND c.sales_document_id = s.id AND l.item_id = i.id::text),
+             ((i.line_total - i.allocated_discount) * 100)::bigint)), 0)::text AS cents
+      FROM public.sales_documents AS s JOIN public.sales_document_items AS i ON i.document_id = s.id AND ${mine('i', query)}
+     WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)}
+       AND NOT ${isService('i.item_id::text')}`);
+  const till = sql`${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)}`;
+  const rows = (await tx.execute(sql`
+    SELECT * FROM (SELECT p.id::text AS sale_id, p.discount_cents::text AS sale_discount, (i.quantity * 1000)::bigint::text AS milli, i.unit_price_cents::text AS price, i.discount_cents::text AS discount,
+             ${isService('i.product_id')} AS service, bool_or(${isService('i.product_id')}) OVER (PARTITION BY p.id) AS mixed, i.created_at, i.id
+        FROM public.pos_sales AS p JOIN public.pos_sale_items AS i ON i.sale_id = p.id AND ${mine('i', query)} WHERE ${till}) AS line
+     WHERE line.mixed ORDER BY line.sale_id, line.created_at, line.id`)).rows as Row[];
+  const taxes = await one(tx, sql`
+    SELECT COALESCE(SUM(l.cbs_cents + l.ibs_uf_cents + l.ibs_mun_cents + l.ipi_cents + l.icms_st_cents), 0)::text AS cents
+      FROM ${lines} JOIN public.sales_document_items AS i ON i.id::text = l.item_id AND ${mine('i', query)}
+     WHERE ${mine('l', query)} AND c.pos_sale_id IN (SELECT p.id FROM public.pos_sales AS p WHERE ${till}) AND ${isService('i.item_id::text')}`);
+  const sales = new Map<string, Row[]>();
+  for (const row of rows) sales.set(String(row.sale_id), [...sales.get(String(row.sale_id)) ?? [], row]);
+  let serviceCents = -big(taxes.cents);
+  for (const items of sales.values()) {
+    const values = items.map((item) => safe(divideRoundHalfEven(big(item.milli) * big(item.price), 1000n) - big(item.discount)));
+    const shares = allocateProportionally(safe(big(items[0]!.sale_discount)), values.map((value) => Math.max(value, 0)));
+    items.forEach((item, index) => { if (item.service === true) serviceCents += BigInt(values[index]! - shares[index]!); });
+  }
+  return big(documents.cents) + posCents - serviceCents;
+}
+
+/**
  * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor da nota,
  * no dia do fato, menos o imposto cobrado do cliente (R27-B6: CBS e IBS sempre; IPI e ICMS-ST, pelo cálculo da nota, quando a venda os separou). Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
  * R27 DIN-1: nota de devolução cancelada volta, no dia em que foi desfeita, pelos eventos contábeis do financeiro (nunca pelo razão).
  */
-async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
-  const row = await one(tx, sql`
+async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<{ cents: bigint; goodsCents: bigint }> {
+  const rows = (await tx.execute(sql`
     WITH reverted AS (
       SELECT e.occurred_on, e.payload, e.event_type,
              (SELECT COALESCE(SUM((l.item ->> 'amountCents')::bigint), 0) FROM pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS l(item) WHERE l.item ->> 'basis' = 'competencia') AS cents,
@@ -265,10 +304,16 @@ async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): 
         JOIN public.fiscal_documents AS f ON f.id::text = d.origin_ref AND f.tenant_key = ${query.tenantId} AND f.company_key = ${query.companyId}
        WHERE f.origin_kind = 'devolucao' AND f.canonical_status = 'cancelada' AND r.event_type = 'finance.installment.cancelled'
     )
-    SELECT COALESCE(SUM(m.cents - CASE WHEN sold.other THEN m.ipi_st ELSE 0 END - m.cbs_ibs), 0)::text AS cents
+    SELECT SUM(m.cents - CASE WHEN sold.other THEN m.ipi_st ELSE 0 END - m.cbs_ibs)::text AS cents, SUM(m.cents - m.ipi_st - m.cbs_ibs)::text AS net, note.extras::text AS extras, (n.document_cents - note.ipi_st)::text AS note_cents
       FROM moves AS m
       JOIN public.fiscal_documents AS n ON n.id = m.note_id AND n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId}
       JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+     CROSS JOIN LATERAL (SELECT COALESCE(SUM(part.cents) FILTER (WHERE part.kind = 'extra'), 0) AS extras, COALESCE(SUM(part.cents) FILTER (WHERE part.kind = 'ipi_st'), 0) AS ipi_st
+        FROM public.fiscal_tax_calculations AS k CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(k.result -> 'items') AS i(item)
+       CROSS JOIN LATERAL (SELECT 'extra' AS kind, value::bigint AS cents FROM pg_catalog.jsonb_each_text(COALESCE(i.item -> 'allocated', '{}'::jsonb)) WHERE key <> 'discountCents'
+         UNION ALL SELECT 'ipi_st', (t.line ->> 'amountCents')::bigint FROM pg_catalog.jsonb_array_elements(COALESCE(i.item -> 'taxes', '[]'::jsonb)) AS t(line)
+          WHERE t.line ->> 'taxKind' IN ('ipi', 'icms_st') AND (t.line ->> 'informative') IS DISTINCT FROM 'true') AS part
+       WHERE k.id = n.calculation_id AND ${mine('k', query)}) AS note
      CROSS JOIN LATERAL (SELECT COALESCE(bool_or(v.taxes_on_top_cents > 0 OR EXISTS (SELECT 1 FROM public.fin_documents AS x WHERE ${mine('x', query)} AND x.status = 'ativo' AND x.idempotency_key = 'venda-tributos:' || v.id::text)), FALSE) AS other
         FROM public.sales_documents AS v WHERE ${mine('v', query)} AND (v.id::text = lower(o.origin_id)
           OR v.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))) AS sold
@@ -278,13 +323,18 @@ async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): 
                         OR s.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id)))
          OR EXISTS (SELECT 1 FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
                       AND (p.id::text = lower(o.origin_id)
-                        OR p.id IN (SELECT l.pos_sale_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))))`);
-  return big(row.cents);
+                        OR p.id IN (SELECT l.pos_sale_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))))
+     GROUP BY n.id, n.document_cents, note.extras, note.ipi_st`)).rows as Row[];
+  return rows.reduce<{ cents: bigint; goodsCents: bigint }>((sum, row) => {
+    // PEND-218: a mercadoria que voltou é o valor da nota sem tributo e sem o frete e as despesas dela (na nota desfeita em parte, a mesma proporção).
+    const [net, note] = [big(row.net), big(row.note_cents)];
+    return { cents: sum.cents + big(row.cents), goodsCents: sum.goodsCents + net - (note === 0n ? 0n : divideRoundHalfEven(net * big(row.extras), note)) };
+  }, { cents: 0n, goodsCents: 0n });
 }
 
 async function sales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
-  const returned = await returnedByNotes(tx, query);
+  const { cents: returned } = await returnedByNotes(tx, query);
   return {
     devolucoesCents: safe(returned), faturamentoLiquidoCents: safe(facts.salesCents + facts.posCents - returned),
     faturamentoCents: safe(facts.salesCents + facts.posCents), totalCobradoCents: safe(facts.chargedCents), vendas: safe(facts.salesCount + facts.posCount),
@@ -443,10 +493,12 @@ async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direc
 /** Indicadores: a fórmula fechada refeita com os números brutos daqui (nunca com os relatórios que o indicador usa). */
 async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
-  const revenue = facts.salesCents + facts.posCents - await returnedByNotes(tx, query);
+  const returned = await returnedByNotes(tx, query);
+  const revenue = facts.salesCents + facts.posCents - returned.cents;
+  const goods = await goodsSold(tx, query, facts.posCents) - returned.goodsCents;
   const position = query.to < query.today ? query.to : query.today;
-  // Pago até o dia = baixas − estornos até o dia, por parcela.
-  const due = await one(tx, sql`
+  // Pago até o dia = baixas − estornos até o dia, por parcela; somado por vencimento.
+  const due = (await tx.execute(sql`
     WITH open_items AS (
       SELECT i.amount_cents, i.due_date,
              (SELECT COALESCE(SUM(CASE s.kind WHEN 'baixa' THEN s.principal_cents ELSE -s.principal_cents END), 0) FROM public.fin_settlements AS s
@@ -456,13 +508,16 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
        WHERE ${mine('i', query)} AND d.direction = 'receber' AND d.status <> 'cancelado' AND i.status NOT IN ('cancelada', 'renegociada')
          AND ${onDays('i.due_date', query)}
     )
-    SELECT COALESCE(SUM(amount_cents), 0)::text AS total,
-           COALESCE(SUM(GREATEST(amount_cents - paid, 0)) FILTER (WHERE due_date < ${position}::date), 0)::text AS overdue
-      FROM open_items`);
+    SELECT due_date::text AS due_date, SUM(amount_cents)::text AS total, SUM(GREATEST(amount_cents - paid, 0))::text AS open FROM open_items GROUP BY due_date`)).rows as Row[];
+  // PEND-217: o dia até quando se paga sem atraso, vencimento por vencimento (o relatório usa um corte só).
+  const payableUntil = (dueDate: string): string => position >= OVERDUE_BANKING_DAY_SINCE ? nextBankingDay(dueDate) : dueDate;
+  const total = due.reduce((sum, row) => sum + big(row.total), 0n);
+  const overdue = due.reduce((sum, row) => payableUntil(String(row.due_date)) < position ? sum + big(row.open) : sum, 0n);
   return {
     ticket_medio: ratio(revenue, facts.salesCount + facts.posCount),
     margem_bruta_gerencial_bp: revenue > 0n ? ratioBp(safe(revenue - await cogsBySaleDay(tx, query)), safe(revenue)) : null,
-    inadimplencia_bp: ratioBp(safe(big(due.overdue)), safe(big(due.total))),
+    margem_mercadoria_bp: goods > 0n ? ratioBp(safe(goods - await cogsBySaleDay(tx, query, ['inventory.cogs.posted'])), safe(goods)) : null,
+    inadimplencia_bp: ratioBp(safe(overdue), safe(total)),
     pmr_dias: await averageDays(tx, query, 'receber'),
     pmp_dias: await averageDays(tx, query, 'pagar'),
   };
@@ -606,6 +661,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       totals: [
         cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS} − ${RETURNS}`),
         { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas, notas de devolução e eventos contábeis do estoque' },
+        { total: 'margem_mercadoria_bp', unit: 'pontos_base', label: 'Margem da mercadoria', source: 'itens vendidos que não são serviço, notas de devolução e eventos contábeis do estoque' },
         { total: 'inadimplencia_bp', unit: 'pontos_base', label: 'Inadimplência', source: 'parcelas a receber, baixas e estornos' },
         { total: 'pmr_dias', unit: 'dias', label: 'Prazo médio de recebimento', source: SETTLED },
         { total: 'pmp_dias', unit: 'dias', label: 'Prazo médio de pagamento', source: SETTLED },

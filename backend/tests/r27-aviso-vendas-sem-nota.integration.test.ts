@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { posMirrorMarker } from '../api/src/commissions/pos-commission.bridge.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { SaleNoteMarkService, postgresSaleNoteMarks } from '../api/src/fiscal/alerts/sale-note-marks.js';
 import { postgresSalesWithoutDocument } from '../api/src/fiscal/alerts/sales-without-document.js';
 import { postgresYearEndPending, readYearEndPending, yearEndWindow } from '../api/src/fiscal/alerts/year-end-pending.js';
 import { PostgresFiscalDocumentRepository } from '../api/src/fiscal/issuance/fiscal-document.repository.js';
@@ -18,6 +19,7 @@ import { syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { SaleNoteMarkContext, SaleNoteMarkInput } from '../api/src/fiscal/alerts/sale-note-marks.js';
 import type { YearEndFilter, YearEndQuery } from '../api/src/fiscal/alerts/year-end-pending.js';
 import type { FiscalDocumentRow } from '../api/src/fiscal/issuance/index.js';
 
@@ -165,16 +167,22 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     return id;
   }
 
-  async function posSale(company: Company, input: { number: number; unit?: string; status?: string; owner?: string }): Promise<{ saleId: string; posId: string }> {
+  /** `waiting`: a venda só está no caixa (ainda não chegou em Vendas), feita às 14:32 de 20/12 em São Paulo; o vendedor é quem abriu o turno. */
+  async function posSale(company: Company, input: { number: number; unit?: string; status?: string; owner?: string; waiting?: boolean }): Promise<{ saleId: string; posId: string }> {
     const [posId, terminal, register] = [randomUUID(), randomUUID(), randomUUID()];
     await scoped(company, input.unit ? [input.unit] : []);
     await admin.query("INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $5, 'teste:aviso', 'teste:aviso')",
       [terminal, company.tenantId, company.companyId, input.unit ?? null, `AV${terminal.slice(0, 8).toUpperCase()}`]);
-    await admin.query("INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, business_unit_id, terminal_id, operator, status, initial_amount_cents, opened_at) VALUES ($1, $2, $3, $4, $5, 'Operadora SINTETICO', 'fechado', 0, now())",
-      [register, company.tenantId, company.companyId, input.unit ?? null, terminal]);
-    await admin.query("INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status, business_unit_id) VALUES ($1, $2, $3, $4, 0, 10000, 10000, $5, $6)",
-      [posId, company.tenantId, company.companyId, register, input.status ?? 'concluida', input.unit ?? null]);
-    return { saleId: await sale(company, { number: input.number, origin: 'pdv', notes: posMirrorMarker(posId), ...(input.owner ? { owner: input.owner } : {}) }), posId };
+    await admin.query("INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, business_unit_id, terminal_id, operator, status, initial_amount_cents, opened_at, created_by) VALUES ($1, $2, $3, $4, $5, 'Operadora SINTETICO', 'fechado', 0, now(), $6)",
+      [register, company.tenantId, company.companyId, input.unit ?? null, terminal, input.owner ?? OWNER]);
+    await admin.query("INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status, business_unit_id, client_id, created_at) VALUES ($1, $2, $3, $4, 0, 10000, 10000, $5, $6, $7, '2026-12-20T17:32:00Z')",
+      [posId, company.tenantId, company.companyId, register, input.status ?? 'concluida', input.unit ?? null, input.waiting ? company.customerId : null]);
+    if (!input.waiting) return { saleId: await sale(company, { number: input.number, origin: 'pdv', notes: posMirrorMarker(posId), ...(input.owner ? { owner: input.owner } : {}) }), posId };
+    for (const [item, cents] of [[company.product, 7_500], [company.service, 2_500]] as const) {
+      await admin.query("INSERT INTO public.pos_sale_items (id, tenant_id, company_id, sale_id, product_id, name, unit_price_cents, quantity, discount_cents) VALUES ($1, $2, $3, $4, $5, 'Item SINTETICO', $6, 1, 0)",
+        [randomUUID(), company.tenantId, company.companyId, posId, item, cents]);
+    }
+    return { saleId: '', posId };
   }
 
   async function serviceOrderSale(company: Company, input: { number: number; unit?: string }): Promise<string> {
@@ -198,8 +206,8 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
 
   afterAll(async () => {
     // Uma transação só, com os gatilhos de volta no fim: se algo não puder ser apagado, desfaz tudo e o teste falha.
-    const byCompany = ['fiscal_document_origins', 'fiscal_document_events', 'fiscal_documents', 'fiscal_tax_calculations', 'sales_contract_billings', 'sales_contracts', 'sales_document_installments', 'sales_document_items',
-      'sales_documents', 'service_orders', 'pos_sales', 'pos_cash_registers', 'pos_terminals', 'fiscal_profile_versions', 'business_units', 'catalog_items', 'parties', 'company_establishments'];
+    const byCompany = ['fiscal_sale_note_marks', 'fiscal_document_origins', 'fiscal_document_events', 'fiscal_documents', 'fiscal_tax_calculations', 'sales_contract_billings', 'sales_contracts', 'sales_document_installments', 'sales_document_items',
+      'sales_documents', 'service_orders', 'pos_sale_items', 'pos_sales', 'pos_cash_registers', 'pos_terminals', 'fiscal_profile_versions', 'business_units', 'catalog_items', 'parties', 'company_establishments'];
     const byTenant = ['audit_trail', 'companies'];
     try {
       const companies = await admin.query<{ id: string; tenant_id: string }>('SELECT id::text AS id, tenant_id::text AS tenant_id FROM companies WHERE tenant_id::text = ANY ($1)', [tenants]);
@@ -377,6 +385,99 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     expect(pages.map((page) => page.summary.sem_nota.count)).toEqual([5, 5, 5, 5]);
     const after = await admin.query('SELECT md5(string_agg(d::text, $2 ORDER BY d.id)) AS hash FROM public.sales_documents AS d WHERE d.company_id = $1', [company.companyId, '|']);
     expect(after.rows).toEqual(before.rows);
+  });
+
+  const marks = () => new SaleNoteMarkService(postgresSaleNoteMarks(database), { now: () => new Date('2026-12-26T15:00:00.000Z') });
+  const context = (company: { tenantId: string; companyId: string }, units: readonly string[] | null = null): SaleNoteMarkContext<DatabaseTransaction> => ({ scope: company, actorId: OWNER, businessUnitIds: units, audit: async () => undefined });
+  const outside = (source: 'vendas' | 'caixa', saleId: string): SaleNoteMarkInput => ({ source, saleId, kind: 'outro_sistema', reason: 'Nota do sistema antigo SINTETICO', documentNumber: '4512' });
+  const general = async (company: Company, extra: { owner?: string; businessUnitIds?: readonly string[] } = {}) => (await postgresSalesWithoutDocument(database).list(company, { limit: 50, ...extra })).items;
+
+  it('PEND-226: a venda marcada sai dos dois avisos e vem à parte; desfeita, volta; o histórico fica com quem e por quê', async () => {
+    const company = await createCompany(tenants[0]);
+    const marked = await sale(company, { number: 1 });
+    await sale(company, { number: 2 });
+    const mark = await marks().mark(context(company), outside('vendas', marked));
+    expect(mark).toMatchObject({ salesDocumentId: marked, posSaleId: null, createdBy: OWNER, createdAt: '2026-12-26T15:00:00.000Z', undoneAt: null });
+    const page = await list(company);
+    expect(page).toMatchObject({ summary: { sem_nota: { count: 1, cents: 10_000 } }, marked: { count: 1, cents: 10_000 }, items: [{ number: '2' }] });
+    expect(page.items[0]).not.toHaveProperty('mark');
+    expect((await list(company, { situation: 'marcada' })).items).toEqual([expect.objectContaining({
+      number: '1', situation: 'sem_nota', mark: { id: mark.id, kind: 'outro_sistema', reason: 'Nota do sistema antigo SINTETICO', documentNumber: '4512', accessKey: null, createdBy: OWNER, createdAt: '2026-12-26T15:00:00.000Z' },
+    })]);
+    expect((await general(company)).map((item) => item.number)).toEqual(['2']);
+    await expect(marks().mark(context(company), outside('vendas', marked))).rejects.toMatchObject({ statusCode: 409, code: 'SALE_NOTE_MARK_ALREADY_MARKED' });
+    expect(await marks().undo(context(company), mark.id, 'Marquei a venda errada')).toMatchObject({ undoneBy: OWNER, undoneReason: 'Marquei a venda errada' });
+    await expect(marks().undo(context(company), mark.id, 'Desfazer de novo')).rejects.toMatchObject({ statusCode: 409, code: 'SALE_NOTE_MARK_ALREADY_UNDONE' });
+    expect(await numbers(company, 'pendentes')).toEqual([1, 2]);
+    expect((await general(company)).map((item) => item.number)).toEqual(['2', '1']);
+    await marks().mark(context(company), { source: 'vendas', saleId: marked, kind: 'dispensada', reason: 'Conferido com o contador' });
+    expect((await marks().history(context(company), { source: 'vendas', saleId: marked })).map((item) => [item.kind, item.undoneAt === null]).sort()).toEqual([['dispensada', true], ['outro_sistema', false]]);
+  });
+
+  it('PEND-226: duas pessoas marcam a mesma venda ao mesmo tempo: uma marcação só', async () => {
+    const company = await createCompany(tenants[0]);
+    const id = await sale(company, { number: 1 });
+    const results = await Promise.allSettled([marks().mark(context(company), outside('vendas', id)), marks().mark(context(company), outside('vendas', id))]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await list(company)).marked.count).toBe(1);
+  });
+
+  it('PEND-226: só venda confirmada da própria empresa; o banco não deixa apagar nem mudar a marcação', async () => {
+    const company = await createCompany(tenants[0]);
+    const stranger = await createCompany(tenants[1]);
+    const id = await sale(company, { number: 1 });
+    for (const [who, target] of [[stranger, id], [company, await sale(company, { number: 2, status: 'cancelada' })], [company, await sale(company, { number: 3, demo: true })], [company, randomUUID()]] as const) {
+      await expect(marks().mark(context(who), outside('vendas', target))).rejects.toMatchObject({ statusCode: 404, code: 'SALE_NOTE_MARK_SALE_NOT_FOUND' });
+    }
+    const mark = await marks().mark(context(company), outside('vendas', id));
+    await expect(marks().undo(context(stranger), mark.id, 'De outra empresa')).rejects.toMatchObject({ statusCode: 404 });
+    await scoped(company);
+    for (const statement of ['DELETE FROM public.fiscal_sale_note_marks WHERE id = $1', "UPDATE public.fiscal_sale_note_marks SET reason = 'Outro motivo' WHERE id = $1"]) await expect(admin.query(statement, [mark.id])).rejects.toMatchObject({ code: '23514' });
+    await expect(database.withTenantScope(company, (tx) => tx.execute(sql`UPDATE public.fiscal_sale_note_marks SET reason = 'Outro motivo' WHERE id = ${mark.id}::uuid`))).rejects.toThrow();
+    // Escopo de outra empresa não grava aqui (RLS).
+    await expect(database.withTenantScope(stranger, (tx) => tx.execute(sql`INSERT INTO public.fiscal_sale_note_marks (tenant_id, company_id, sales_document_id, kind, reason, created_by)
+      VALUES (${company.tenantId}, ${company.companyId}, ${id}::uuid, 'dispensada', 'Tentativa SINTETICA', 'x')`))).rejects.toThrow();
+  });
+
+  it('PEND-226: a venda do caixa que ainda não chegou em Vendas entra nos dois avisos, por dono e por unidade, e a marcação dela vale também depois que ela chega', async () => {
+    const company = await createCompany(tenants[0]);
+    const [u1, u2] = [await unit(company, 'W1'), await unit(company, 'W2')];
+    const waiting = await posSale(company, { number: 0, waiting: true, unit: u1, owner: SELLER });
+    await posSale(company, { number: 0, waiting: true, status: 'cancelada', unit: u1 });
+    const expected = { saleId: waiting.posId, number: 'do caixa às 14:32', origin: 'pdv', factDate: '2026-12-20', totalCents: 10_000, missingCents: 10_000, partyName: 'Cliente Aviso SINTETICO', situation: 'sem_nota', missing: ['produto', 'servico'], inSales: false };
+    expect((await list(company)).items).toEqual([expected]);
+    expect(await general(company)).toEqual([{ saleId: waiting.posId, number: 'do caixa às 14:32', issueDate: '2026-12-20', totalCents: 10_000, partyName: 'Cliente Aviso SINTETICO', ownerId: SELLER, inSales: false }]);
+    expect((await list(company, { businessUnitIds: [u1], owner: SELLER })).items).toEqual([expected]);
+    for (const hidden of [{ businessUnitIds: [u2] }, { businessUnitIds: [u1], owner: 'outra-pessoa' }]) {
+      expect((await list(company, hidden)).summary.sem_nota.count, JSON.stringify(hidden)).toBe(0);
+      expect(await general(company, hidden), JSON.stringify(hidden)).toEqual([]);
+    }
+    await expect(marks().mark(context(company, [u2]), outside('caixa', waiting.posId))).rejects.toMatchObject({ statusCode: 404 });
+    const mark = await marks().mark(context(company), outside('caixa', waiting.posId));
+    expect(await list(company)).toMatchObject({ items: [], marked: { count: 1, cents: 10_000 } });
+    expect(await general(company)).toEqual([]);
+    const arrived = await sale(company, { number: 9, origin: 'pdv', notes: posMirrorMarker(waiting.posId) });
+    expect(await list(company, { situation: 'marcada' })).toMatchObject({ marked: { count: 1 }, items: [{ saleId: arrived, number: '9', mark: { id: mark.id } }] });
+    expect(await general(company)).toEqual([]);
+    await expect(marks().mark(context(company), outside('vendas', arrived))).rejects.toMatchObject({ statusCode: 409 });
+    await marks().undo(context(company), mark.id, 'A nota sai por aqui');
+    expect(await numbers(company, 'pendentes')).toEqual([9]);
+  });
+
+  it('PEND-226: nota pelo caixa tira a venda que ainda não chegou em Vendas; a nota em processamento vale mais que a marcação', async () => {
+    const company = await createCompany(tenants[0]);
+    const noted = await posSale(company, { number: 0, waiting: true });
+    expect((await list(company)).items).toHaveLength(1);
+    await note(company, { kind: 'pdv', originId: noted.posId, type: 'nfce' });
+    // A NFC-e cobre os produtos: falta a nota dos 25,00 de serviço.
+    expect(await list(company)).toMatchObject({ summary: { sem_nota: { count: 1, cents: 2_500 } }, items: [{ saleId: noted.posId, missing: ['servico'], missingCents: 2_500 }] });
+    await note(company, { kind: 'pdv', originId: noted.posId, type: 'nfse_nacional' });
+    expect((await list(company)).items).toEqual([]);
+    expect(await general(company)).toEqual([]);
+    const sending = await sale(company, { number: 1 });
+    await marks().mark(context(company), outside('vendas', sending));
+    await note(company, { originId: sending, status: 'enviando' });
+    expect(await list(company, { situation: 'em_processamento' })).toMatchObject({ marked: { count: 0 }, items: [{ number: '1', situation: 'em_processamento' }] });
   });
 
   it('a virada usa o fuso gravado na empresa: a de Manaus ainda está em 31/12 quando a de São Paulo já travou', async () => {

@@ -23,6 +23,7 @@ import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { financeWorkerJobHealth, resetFinanceWorkerHealth } from '../api/src/scheduler/finance-worker.runtime.js';
 import { ReportsWorkerRuntime } from '../api/src/scheduler/reports-worker.runtime.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../api/src/scheduling/index.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -34,6 +35,8 @@ import type { LedgerSqlClient, StockMovementRequest } from '../api/src/inventory
 import type { RawTotals, ReportCheck, ReportsReconciliationReport, ReportsReconciliationRuntime } from '../api/src/reports/reconciliation/index.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+
+await awayFromMidnight();
 
 /*
  * F6-H1 no Postgres REAL (banco descartável, todas as migrações; leituras como dz23_app com RLS forçado): a rotina

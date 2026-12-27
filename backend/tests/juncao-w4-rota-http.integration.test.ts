@@ -400,7 +400,7 @@ describeWithDatabase('JUNCAO-W4: rotas HTTP da onda 4 no PostgreSQL', () => {
 
     const detail = await get(`/api/reports/exports/${exportId}`);
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().data.export).toMatchObject({ status: 'pronto', format: 'xlsx', rowCount: 8 });
+    expect(detail.json().data.export).toMatchObject({ status: 'pronto', format: 'xlsx', rowCount: 9 }); // PEND-218: +1, a linha da margem sem CBS e IBS.
     const download = await get(`/api/reports/exports/${exportId}/download`);
     expect(download.statusCode, download.body).toBe(302);
     expect(download.headers.location).toMatch(new RegExp(`/tenants/${A.tenantId}/companies/${A.companyId}/reports/exports/${exportId}\\.xlsx$`, 'u'));

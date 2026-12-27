@@ -1,11 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { GOODS_MARGIN_NOTE } from '../shared/src/report-metric-texts.js';
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { INDICATORS_METRICS } from '../api/src/reports/catalog/metrics/indicadores.metrics.js';
 import { validateCatalog } from '../api/src/reports/catalog/validate-catalog.js';
 import { assertLibrary, metricLookupOf, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
 import {
-  KPI_KEYS, KPIS_REPORT_KEY, createKpisReport, hundredthsToDays, hundredthsToMilli, kpisAccess, kpisReport,
+  KPI_KEYS, KPIS_REPORT_KEY, createKpisReport, hundredthsToDays, hundredthsToMilli, kpiSourceFailure, kpisAccess, kpisReport,
 } from '../api/src/reports/library/kpis.report.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -54,21 +55,21 @@ const ESTOQUE_SEM_CUSTO = access([view('reports'), view('inventory'), view('sale
 
 const inScenario = (period: Period) => period.from === '2026-12-01';
 
-type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'bothSettlements' | 'units', number>;
+type Calls = Record<'sales' | 'cmv' | 'goods' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'bothSettlements' | 'units', number>;
 
 function scenario(overrides: Partial<{
   faturamentoCents: number; devolucoesCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
   units: string[]; turnover: { turns: string | null; coverageDays: string | null } | null; recurringCents: number;
   dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
-  advanceCents: number;
+  advanceCents: number; goodsRevenueCents: number; goodsCostCents: number;
 }> = {}): { sources: KpiSources; calls: Calls; queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> } {
-  const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
+  const calls: Calls = { sales: 0, cmv: 0, goods: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
   const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
   const o = {
     faturamentoCents: 62000, devolucoesCents: 0, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
     turnover: { turns: '0.28', coverageDays: '150.82' } as { turns: string | null; coverageDays: string | null } | null, recurringCents: 71333,
     dueCents: 100000, overdueOpenCents: 15000, receivable: [{ days: 10, valueCents: 30000 }, { days: 40, valueCents: 70000 }],
-    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, ...overrides,
+    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, goodsRevenueCents: 10000, goodsCostCents: 6000, ...overrides,
   };
   const finance: KpisReader = {
     async receivables(_tx, query) {
@@ -101,6 +102,10 @@ function scenario(overrides: Partial<{
     async cmv(_ctx, period) {
       calls.cmv += 1;
       return { totals: { cmvCents: inScenario(period) ? o.cmvCents : 0 }, partial: false, restricted: [] };
+    },
+    async goods(_ctx, period) {
+      calls.goods += 1;
+      return inScenario(period) ? { revenueCents: o.goodsRevenueCents, costCents: o.goodsCostCents } : { revenueCents: 0, costCents: 0 };
     },
     async contracts(_ctx, period) {
       calls.contracts += 1;
@@ -158,7 +163,7 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(() => assertLibrary([report])).not.toThrow();
     expect(() => assertLibrary([report, kpisReport])).toThrow(/REPORT_LIBRARY_DUPLICATE/u);
     expect(validateCatalog(CATALOG)).toEqual([]);
-    expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
+    expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'margem_mercadoria_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
       'contratos_receita_recorrente_mensal']);
   });
 
@@ -183,6 +188,37 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     const none = await execute(scenario({ devolucoesCents: 62000 }).sources);
     expect(none.totals.margem_bruta_gerencial_bp).toBeNull();
     expect(rowOf(none.rows, 'margem_bruta_gerencial_bp').situacao).toBe('sem_base');
+  });
+
+  it('PEND-218: a margem da mercadoria sai ao lado da gerencial, que não muda: 10000 de mercadoria com custo 6000 → 40 %, mesmo com serviço na receita', async () => {
+    // A mesma empresa: 10000 de mercadoria (custo 6000) e 10000 de serviço. A gerencial soma o serviço e dá 70 %.
+    const result = await execute(scenario({ faturamentoCents: 20000, cmvCents: 6000 }).sources);
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: 7000, margem_mercadoria_bp: 4000 });
+    expect(rowOf(result.rows, 'margem_mercadoria_bp')).toMatchObject({ rotulo: 'Margem da mercadoria', valorPontosBase: 4000, situacao: 'calculado', metricas: ['margem_mercadoria_bp', 'vendas_itens_faturamento', 'devolucoes_vendas', 'cmv'] });
+    expect(result.metricBases.margem_mercadoria_bp).toBe('composta');
+    expect(result.limitations).toContain(GOODS_MARGIN_NOTE);
+  });
+
+  it('PEND-218: só serviço, ou só devolução, não tem margem de mercadoria (sem base, nunca 0); custo maior que a venda fica negativo', async () => {
+    for (const goodsRevenueCents of [0, -500]) expect(rowOf((await execute(scenario({ goodsRevenueCents }).sources)).rows, 'margem_mercadoria_bp')).toMatchObject({ valorPontosBase: null, situacao: 'sem_base' });
+    expect((await execute(scenario({ goodsRevenueCents: 5000 }).sources)).totals.margem_mercadoria_bp).toBe(-2000);
+  });
+
+  it('PEND-218: segue o acesso da margem gerencial, e a fonte que a pessoa não vê nem é lida; fonte que falha não derruba as outras', async () => {
+    const hidden = scenario();
+    const financeiro = await execute(hidden.sources, {}, { access: FINANCEIRO });
+    expect(rowOf(financeiro.rows, 'margem_mercadoria_bp')).toMatchObject({ situacao: 'sem_acesso', fontesSemAcesso: ['inventory'] });
+    const partial = scenario({ units: [UNIT_1] });
+    expect(rowOf((await execute(partial.sources, {}, { access: GERENTE, units: [] })).rows, 'margem_mercadoria_bp').situacao).toBe('parcial_pelo_acesso');
+    expect([hidden.calls.goods, partial.calls.goods]).toEqual([0, 0]);
+    const report = vi.spyOn(kpiSourceFailure, 'report').mockImplementation(() => undefined);
+    const { sources } = scenario();
+    const failed = await execute({ ...sources, goods: async () => { throw new Error('SINTETICO'); } });
+    expect(failed.totals).toMatchObject({ margem_bruta_gerencial_bp: 9468, margem_mercadoria_bp: null, ticket_medio: 31000 });
+    expect(rowOf(failed.rows, 'margem_mercadoria_bp').situacao).toBe('indisponivel');
+    expect(failed.limitations.join(' ')).toMatch(/Margem da mercadoria indisponível/u);
+    expect(report).toHaveBeenCalledTimes(1);
+    report.mockRestore();
   });
 
   it('inadimplência → 1500 bp (15000 em aberto vencido ÷ 100000 com vencimento no período), posição no fim do período', async () => {

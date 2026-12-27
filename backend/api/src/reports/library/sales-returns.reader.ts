@@ -56,7 +56,7 @@ const uuidOf = (value: SQL): SQL => sql`(CASE WHEN ${value} ~ ${ID} THEN pg_cata
 const TAX_OF = sql`CASE WHEN c.system_key IN ('cbs_ibs_cobrados', 'cbs_ibs_recolhidos') THEN 'cbs_ibs' WHEN c.system_key IN ('ipi_st_cobrados', 'ipi_st_recolhidos') THEN 'ipi_st' END`;
 
 /** Linhas (nota, dia, tributo, valor) do financeiro: as que a DRE por competência deduz. */
-function ledgerLines(scope: SalesScope, { from, to }: { from: string; to: string }): SQL {
+export function ledgerLines(scope: SalesScope, { from, to }: { from: string; to: string }): SQL {
   const entry = sql`e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.basis = 'competencia' AND e.entry_date BETWEEN ${from}::date AND ${to}::date`;
   return sql`
     SELECT st.source_ref AS note_ref, e.entry_date AS day, ${TAX_OF} AS tax, -e.amount_cents AS cents
@@ -103,7 +103,7 @@ function noteLines(scope: SalesScope, { from, to }: { from: string; to: string }
  * F6-H2: cada chave calculada (texto → uuid) sai de uma subconsulta com `OFFSET 0`, ANTES de ser comparada. Com RLS, o Postgres não leva
  * função de texto para dentro do índice: com a conta escrita na junção, ele varria as vendas de todas as empresas.
  */
-function resolved(lines: SQL, query: SalesReturnsQuery): SQL {
+export function resolved(lines: SQL, query: SalesReturnsQuery): SQL {
   const { scope, sales, pos } = query;
   const posRules = pos === null ? sql`FALSE` : sql`(p.id IS NOT NULL OR ${pos.complete}) AND (p.id IS NULL OR (p.status = 'concluida' AND p.deleted_at IS NULL AND ${unitFilter(sql`p.business_unit_id`, pos)}))
     ${pos.ownerId === null ? sql`` : sql` AND r.created_by = ${pos.ownerId}`}`;

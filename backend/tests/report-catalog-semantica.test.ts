@@ -40,7 +40,7 @@ describe('F6-C6: semântica do catálogo inteiro (GOAL §9)', () => {
   it('o catálogo inteiro passa no validateCatalog, com as métricas novas dos indicadores', () => {
     expect(validateCatalog(CATALOG)).toEqual([]);
     for (const metric of INDICATORS_METRICS) expect(CATALOG.filter((item) => item.key === metric.key)).toHaveLength(1);
-    expect(INDICATORS_METRICS.map((metric) => metric.key)).toEqual(['margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias']);
+    expect(INDICATORS_METRICS.map((metric) => metric.key)).toEqual(['margem_bruta_gerencial_bp', 'margem_mercadoria_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias']);
   });
 
   it('faturamento, receita, recebido, lucro/resultado, margem, saldo e CMV são chaves e rótulos distintos, cada um com a sua base', () => {

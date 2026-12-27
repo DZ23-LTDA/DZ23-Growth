@@ -33,7 +33,6 @@ const FIXED_ZONE_ALLOWED: Readonly<Record<string, string>> = {
   // --- regra de OUTRO fuso: fiscal ---
   'api/src/fiscal/archive/archive.repository.ts': 'guarda do XML: prazo legal por dia civil de Brasília (mudar poderia liberar a exclusão antes)',
   'api/src/fiscal/archive/archive.service.ts': 'guarda do XML: prazo legal por dia civil de Brasília (mudar poderia liberar a exclusão antes)',
-  'api/src/fiscal/delivery/batch-export.service.ts': 'fiscal: mês máximo do pacote da contabilidade no calendário da SEFAZ (Brasília)',
   'api/src/fiscal/delivery/delivery-message.ts': 'a mensagem escreve "horário de Brasília" ao lado da hora',
   'api/src/fiscal/events/void-numbers-rules.ts': 'fiscal: cronograma da SEFAZ, em horário de Brasília',
   'api/src/fiscal/manifest/mdfe-events.service.ts': 'fiscal: leiaute do MDF-e (dtEnc)',

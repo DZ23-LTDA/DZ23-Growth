@@ -164,13 +164,13 @@ describe('R27-AVISO: rota', () => {
     const { app, get } = await fixture();
     const operation = JSON.parse(JSON.stringify(app.swagger())).paths[URL_PATH].get;
     expect(operation.parameters.map((item: { name: string; in: string; required?: boolean }) => [item.name, item.in, item.required ?? false])).toEqual([['situation', 'query', false], ['limit', 'query', false], ['offset', 'query', false]]);
-    expect(operation.parameters[0].schema.enum).toEqual(['pendentes', 'sem_nota', 'rejeitada', 'nota_de_teste', 'em_processamento', 'sem_configuracao']);
+    expect(operation.parameters[0].schema.enum).toEqual(['pendentes', 'sem_nota', 'rejeitada', 'nota_de_teste', 'em_processamento', 'sem_configuracao', 'marcada']); // PEND-226: filtro novo
     expect(operation.parameters[1].schema).toMatchObject({ type: 'integer', minimum: 1, maximum: 100, default: 50 });
     const schema = operation.responses['200'].content['application/json'].schema.properties.data;
     const body = data(await get('dono-1'));
     expect(Object.keys(body).sort()).toEqual([...schema.required].sort());
     expect(Object.keys(body).sort()).toEqual(Object.keys(schema.properties).sort());
-    expect(Object.keys(body.items[0]!).sort()).toEqual(Object.keys(schema.properties.items.items.properties).sort());
+    expect(Object.keys(body.items[0]!).sort()).toEqual([...schema.properties.items.items.required].sort()); // PEND-226: inSales e mark só vêm quando existem
     expect(Object.keys(body.summary).sort()).toEqual(Object.keys(schema.properties.summary.properties).sort());
     expect(body.items.some((item) => typeof item.totalCents === 'number' && item.missing.length > 0)).toBe(true);
   });

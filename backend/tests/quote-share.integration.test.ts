@@ -12,6 +12,7 @@ import { DrizzleQuoteShareLinks, postgresQuoteSeller } from '../api/src/sales/qu
 import { QuoteShareService, SimulatedQuoteEmailSender, hashQuoteToken } from '../api/src/sales/quote-share.service.js';
 import { postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { businessToday } from '../shared/src/business-date.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -21,6 +22,8 @@ import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { QuoteShareContext } from '../api/src/sales/quote-share.service.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
+
+await awayFromMidnight();
 
 /*
  * F2-C9 no Postgres real (migração 20261202001900_f2_link_de_orcamento.sql), banco descartável

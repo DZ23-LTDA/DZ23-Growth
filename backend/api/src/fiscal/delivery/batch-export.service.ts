@@ -16,6 +16,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
+import { businessDateOf } from '../../../../shared/src/business-date.js';
 import { buildContentDisposition } from '../../storage/index.js';
 import {
   DEFAULT_EXPORT_DOWNLOAD_TTL_SECONDS,
@@ -61,7 +62,6 @@ const DIRECTORY = { xml_autorizado: 'emitidas', xml_evento: 'eventos', xml_receb
 const NOTICE = 'Este pacote reúne arquivos de um ambiente de simulação ou homologação: sem valor fiscal. Não entregue à contabilidade como nota válida.\r\n';
 
 const sha256Hex = (body: Uint8Array | Buffer) => createHash('sha256').update(body).digest('hex');
-const brasiliaMonth = (now: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(now).slice(0, 7);
 
 export function toExportView(row: FiscalBatchExportRow): FiscalBatchExport {
   const { tenantId: _tenant, companyId: _company, ownerScope: _owner, objectKey: _key, ...view } = row;
@@ -79,12 +79,16 @@ export class FiscalBatchExportService<Tx = unknown> {
     ctx: FiscalDeliveryContext, input: { establishmentId: string; competence: string; environment?: FiscalEnvironment },
   ): Promise<{ export: FiscalBatchExport; replay: boolean }> {
     const environment = input.environment ?? 'producao';
-    if (!COMPETENCE.test(input.competence) || input.competence > brasiliaMonth(this.deps.clock.now())) throw new FiscalDeliveryError('FISCAL_EXPORT_COMPETENCE_INVALID');
+    if (!COMPETENCE.test(input.competence)) throw new FiscalDeliveryError('FISCAL_EXPORT_COMPETENCE_INVALID');
     if (!ENVIRONMENTS.includes(environment)) throw new FiscalDeliveryError('FISCAL_EXPORT_COMPETENCE_INVALID');
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const ownerScope = ctx.ownOnly ? ctx.actorId : null;
     return this.deps.backend.transaction(scope, async (tx) => {
-      if (!(await this.repository.establishment(tx, scope, input.establishmentId))) throw new FiscalDeliveryError('FISCAL_EXPORT_ESTABLISHMENT_NOT_FOUND');
+      const establishment = await this.repository.establishment(tx, scope, input.establishmentId);
+      if (!establishment) throw new FiscalDeliveryError('FISCAL_EXPORT_ESTABLISHMENT_NOT_FOUND');
+      // PEND-214: o mês começa no fuso do estabelecimento, o mesmo do dia gravado nas notas dele.
+      const currentMonth = businessDateOf(this.deps.clock.now(), establishment.timeZone).slice(0, 7);
+      if (input.competence > currentMonth) throw new FiscalDeliveryError('FISCAL_EXPORT_COMPETENCE_INVALID');
       const key = { establishmentId: input.establishmentId, competence: input.competence, environment, ownerScope };
       const active = await this.repository.findActiveExport(tx, scope, key);
       if (active) return { export: toExportView(active), replay: true };

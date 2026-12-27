@@ -95,9 +95,9 @@ async function fixture() {
 const data = (response: { body: string }) => JSON.parse(response.body).data;
 
 describe('F4-PEND-SRV item 5: rotas do sino', () => {
-  it('as duas rotas estão registradas e no fragmento f4-sino-fiscal (e só elas)', async () => {
+  it('as rotas estão registradas e no fragmento f4-sino-fiscal (e só elas)', async () => {
     const { app } = await fixture();
-    const registered = app.routePolicyInventory.filter((route) => route.path.startsWith('/api/fiscal/v2/alerts') || route.path === '/api/fiscal/v2/received/alerts')
+    const registered = app.routePolicyInventory.filter((route) => route.path.startsWith('/api/fiscal/v2/alerts') || route.path.startsWith('/api/fiscal/v2/sale-note-marks') || route.path === '/api/fiscal/v2/received/alerts')
       .filter((route) => route.method !== 'HEAD').map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(fiscalBellRouteAccess.routes).sort());
   });

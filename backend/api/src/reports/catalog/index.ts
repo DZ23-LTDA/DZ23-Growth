@@ -4,6 +4,7 @@ import { CONSTRUTOR_METRICS } from './metrics/construtor.metrics.js';
 import { CONTRACTS_METRICS } from './metrics/contratos.metrics.js';
 import { INVENTORY_METRICS } from './metrics/estoque.metrics.js';
 import { FINANCE_METRICS } from './metrics/financeiro.metrics.js';
+import { TAX_AND_COMMISSION_METRICS } from './metrics/impostos-comissao.metrics.js';
 import { INDICATORS_METRICS } from './metrics/indicadores.metrics.js';
 import { CUSTOMER_HEALTH_METRICS, INICIO_METRICS } from './metrics/inicio.metrics.js';
 import { STOCK_MOVEMENTS_METRICS } from './metrics/movimentacoes-estoque.metrics.js';
@@ -25,6 +26,7 @@ export const METRIC_CATALOG: readonly MetricDefinition[] = Object.freeze<MetricD
   ...CONTRACTS_METRICS,
   ...FINANCE_METRICS,
   ...SALES_METRICS,
+  ...TAX_AND_COMMISSION_METRICS,
   ...INVENTORY_METRICS,
   ...STOCK_MOVEMENTS_METRICS,
   ...INDICATORS_METRICS,

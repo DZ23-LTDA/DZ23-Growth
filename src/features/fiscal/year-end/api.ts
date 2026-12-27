@@ -7,12 +7,25 @@ import { api } from "@/lib/api";
 import { unwrap } from "../api";
 
 export type YearEndSituation = "sem_nota" | "rejeitada" | "nota_de_teste" | "em_processamento" | "sem_configuracao";
-export type YearEndFilter = "pendentes" | YearEndSituation;
+export type YearEndFilter = "pendentes" | YearEndSituation | "marcada";
 export type YearEndPhase = "antes_da_virada" | "travada" | "liberada";
 
 export interface YearEndSum {
   count: number;
   cents: number;
+}
+
+/** PEND-226: a venda não vai ter nota pelo DZ23. */
+export type SaleNoteMarkKind = "outro_sistema" | "dispensada";
+
+export interface YearEndSaleMark {
+  id: string;
+  kind: SaleNoteMarkKind;
+  reason: string;
+  documentNumber: string | null;
+  accessKey: string | null;
+  createdByName: string | null;
+  createdAt: string;
 }
 
 export interface YearEndSale {
@@ -29,6 +42,10 @@ export interface YearEndSale {
   partyName: string | null;
   situation: YearEndSituation;
   missing: Array<"produto" | "servico">;
+  /** `false`: venda do caixa que ainda não chegou em Vendas; `number` diz a hora. */
+  inSales?: false;
+  /** Só no filtro `marcada`. */
+  mark?: YearEndSaleMark;
 }
 
 export interface YearEndPending {
@@ -44,6 +61,8 @@ export interface YearEndPending {
   notify: boolean;
   pending: YearEndSum;
   summary: Record<YearEndSituation, YearEndSum>;
+  /** Marcadas como nota por outro sistema ou dispensadas; fora das outras contas. */
+  marked: YearEndSum;
   situation: YearEndFilter;
   total: number;
   limit: number;
@@ -58,5 +77,36 @@ export interface YearEndParams {
 }
 
 export async function getYearEndPending(params: YearEndParams): Promise<YearEndPending> {
-  return unwrap<YearEndPending>(await api.get("/api/fiscal/v2/alerts/year-end-pending", { query: { ...params }, skipGlobalErrorHandler: true }));
+  const data = unwrap<Omit<YearEndPending, "marked"> & { marked?: YearEndSum }>(await api.get("/api/fiscal/v2/alerts/year-end-pending", { query: { ...params }, skipGlobalErrorHandler: true }));
+  // A tela pode chegar antes do servidor numa atualização: sem a conta das marcadas, vale zero.
+  return { ...data, marked: data.marked ?? { count: 0, cents: 0 } };
+}
+
+export interface MarkSaleInput {
+  source: "vendas" | "caixa";
+  saleId: string;
+  kind: SaleNoteMarkKind;
+  reason: string;
+  documentNumber?: string;
+  accessKey?: string;
+}
+
+/** Uma marcação da venda, a que vale ou uma já desfeita. */
+export interface SaleNoteMark extends YearEndSaleMark {
+  undoneByName: string | null;
+  undoneAt: string | null;
+  undoneReason: string | null;
+}
+
+/** As marcações da venda, da mais nova para a mais velha. */
+export async function listSaleNoteMarks(saleId: string): Promise<SaleNoteMark[]> {
+  return unwrap<{ marks: SaleNoteMark[] }>(await api.get("/api/fiscal/v2/sale-note-marks", { query: { source: "vendas", saleId }, skipGlobalErrorHandler: true })).marks;
+}
+
+export async function markSaleWithoutNote(input: MarkSaleInput): Promise<void> {
+  await api.post("/api/fiscal/v2/sale-note-marks", input, { skipGlobalErrorHandler: true });
+}
+
+export async function undoSaleNoteMark(input: { id: string; reason: string }): Promise<void> {
+  await api.post(`/api/fiscal/v2/sale-note-marks/${encodeURIComponent(input.id)}/undo`, { reason: input.reason }, { skipGlobalErrorHandler: true });
 }

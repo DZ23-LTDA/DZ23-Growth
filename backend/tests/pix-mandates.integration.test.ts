@@ -18,6 +18,7 @@ import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.
 import { createPaymentProviderRouter } from '../api/src/payments/payment-router.js';
 import { createPixProvider } from '../api/src/payments/pix-bcb/index.js';
 import { startPixBcbSimulator, type PixBcbSimulator } from '../scripts/simuladores/pix-bcb-simulador.js';
+import { awayFromMidnight } from './helpers/away-from-midnight.js';
 import { validEnv } from './helpers/env.js';
 import { ledgerFixture, titleDraft } from './helpers/finance-ledger-contract.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -30,6 +31,8 @@ import type { MandateContext } from '../api/src/payments/mandates/index.js';
 import type { PaymentWebhookEvent } from '../api/src/payments/payment-provider.port.js';
 import type { PixBcbAdapter } from '../api/src/payments/pix-bcb/index.js';
 import type { FinanceLedgerHarness } from './helpers/finance-ledger-contract.js';
+
+await awayFromMidnight();
 
 /*
  * F3-E6 no Postgres real (migração 20261203001300_f3_pix_automatico.sql), banco descartável dz23_f3_e6, como

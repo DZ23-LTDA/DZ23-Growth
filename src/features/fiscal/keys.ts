@@ -18,6 +18,8 @@ export const fiscalKeys = {
   salesWithoutDocument: (companyId: string, from: string | null) => ["fiscal", companyId, "sales-without-document", from] as const,
   // R27-AVISO: vendas de antes da virada ainda sem nota (sino, faixa e lista).
   yearEndPending: (companyId: string, params: YearEndParams) => ["fiscal", companyId, "year-end-pending", params] as const,
+  // PEND-226: as marcações "sem nota por aqui" de uma venda.
+  saleNoteMarks: (companyId: string, saleId: string) => ["fiscal", companyId, "sale-note-marks", saleId] as const,
   // R27: clientes sem tipo de comprador (sino, faixa e lista).
   buyersToIdentifyAll: (companyId: string) => ["fiscal", companyId, "buyers-to-identify"] as const,
   buyersToIdentify: (companyId: string, params: BuyersParams) => ["fiscal", companyId, "buyers-to-identify", params] as const,

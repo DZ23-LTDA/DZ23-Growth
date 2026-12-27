@@ -217,6 +217,23 @@ describe('F4-G2: exportação por competência', () => {
     expect(await codeOf(env.exporter.getExport(env.ctx(), '99999999-9999-4999-8999-999999999999'))).toEqual({ code: 'FISCAL_EXPORT_NOT_FOUND', status: 404 });
   });
 
+  it.each([
+    // Noronha está uma hora à frente de Brasília; Manaus, uma atrás. 1º de janeiro de 2027 na virada de cada lugar.
+    ['America/Noronha', '2027-01-01T02:30:00.000Z', '2027-01', null],
+    ['America/Noronha', '2027-01-01T01:59:59.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Sao_Paulo', '2027-01-01T02:30:00.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Sao_Paulo', '2027-01-01T03:00:00.000Z', '2027-01', null],
+    ['America/Manaus', '2027-01-01T03:30:00.000Z', '2027-01', 'FISCAL_EXPORT_COMPETENCE_INVALID'],
+    ['America/Manaus', '2027-01-01T04:00:00.000Z', '2027-01', null],
+    ['America/Manaus', '2027-01-01T03:30:00.000Z', '2026-12', null],
+  ])('PEND-214: o mês só começa quando começa no fuso do estabelecimento (%s, %s, %s)', async (timeZone, at, competence, refusal) => {
+    const env = await deliveryEnv({ environment: 'producao', timeZone });
+    env.clock.at = new Date(at);
+    const failure = await codeOf(env.exporter.requestExport(env.ctx(), { establishmentId: SINTETICO_EST, competence }));
+    expect(failure?.code ?? null).toBe(refusal);
+    expect((await env.exporter.listExports(env.ctx())).items).toHaveLength(refusal ? 0 : 1);
+  });
+
   it('a empresa B nunca vê nem baixa exportação da A', async () => {
     const env = await deliveryEnv({ environment: 'producao' });
     await env.issue();

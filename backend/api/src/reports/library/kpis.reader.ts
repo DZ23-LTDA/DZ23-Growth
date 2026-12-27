@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 
+import { overdueThrough } from './overdue-rule.js';
+
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 
@@ -30,14 +32,14 @@ export interface KpisReceivablesQuery {
   companyId: string;
   from: BusinessDate;
   to: BusinessDate;
-  /** Dia da posição: o fim do período, ou hoje se o período ainda não acabou. Vencido = vencimento antes deste dia. */
+  /** Dia da posição: o fim do período, ou hoje se o período ainda não acabou. O que já venceu nele: `overdueThrough`. */
   positionDate: BusinessDate;
 }
 
 export interface KpisReceivablesFacts {
   /** Σ valor das parcelas a receber com vencimento no período (sem canceladas e renegociadas). */
   dueCents: number;
-  /** Σ do que ainda estava em aberto no dia da posição, das parcelas acima vencidas antes dele. */
+  /** Σ do que ainda estava em aberto no dia da posição, das parcelas acima já vencidas nele. */
   overdueOpenCents: number;
 }
 
@@ -161,7 +163,7 @@ export const postgresKpisReader: KpisReader = Object.freeze<KpisReader>({
          GROUP BY s.installment_id
       )
       SELECT COALESCE(pg_catalog.sum(due.amount_cents), 0)::bigint::text AS due_cents,
-             COALESCE(pg_catalog.sum(CASE WHEN due.due_date < ${query.positionDate}::date
+             COALESCE(pg_catalog.sum(CASE WHEN due.due_date <= ${overdueThrough(query.positionDate)}::date
                THEN GREATEST(due.amount_cents - COALESCE(paid.cents, 0), 0) ELSE 0 END), 0)::bigint::text AS overdue_open_cents
         FROM due LEFT JOIN paid ON paid.installment_id = due.id`));
     return { dueCents: safeInt(row?.due_cents ?? '0', 'due_cents'), overdueOpenCents: safeInt(row?.overdue_open_cents ?? '0', 'overdue_open_cents') };

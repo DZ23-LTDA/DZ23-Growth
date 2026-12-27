@@ -5,14 +5,17 @@ import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 
 import { fiscalErrorInfo } from "../api";
+import { dateTimeBr } from "../detail/labels";
 import { brl, dateBr } from "../format";
 import { SALES_PATH } from "../paths";
 import { useYearEndPending } from "./hooks";
-import { YEAR_END_SITUATION_LABELS } from "./texts";
+import { SaleNoteMarkDialog } from "./SaleNoteMarkDialog";
+import { MARK_KIND_LABELS, YEAR_END_SITUATION_LABELS } from "./texts";
 
 import type { YearEndFilter, YearEndSale, YearEndSituation } from "./api";
 
@@ -30,24 +33,30 @@ const NEXT_STEP: Record<YearEndSituation, string> = {
 };
 
 const LOCKED_STEP = "Emissão travada por enquanto. Fale com o contador.";
+/** A venda que só está no caixa não tem tela em Vendas: não há o que abrir ainda. */
+const WAITING_STEP = "A venda está no caixa e ainda não chegou em Vendas. Confira o caixa.";
 const NEEDS_ISSUE: readonly YearEndSituation[] = ["sem_nota", "rejeitada", "nota_de_teste"];
 
 const missingText = (sale: YearEndSale): string => (sale.missing.length > 1 ? "Produtos e serviços" : sale.missing[0] === "servico" ? "Serviços" : "Produtos");
 
 /**
  * R27-AVISO (R-27-33) — as vendas de antes da virada que ainda estão sem nota, com o filtro de situação e a página do servidor.
- * Tabela em tela larga; cartões em 390 px. A tela não soma nem decide nada.
+ * Tabela em tela larga; cartões em 390 px. A tela não soma nem decide nada. PEND-226: quem tem "aprovar" em Notas fiscais marca a venda
+ * que não vai ter nota pelo DZ23 e desfaz; o filtro das marcadas mostra quem, quando e por quê.
  */
 export function YearEndSalesList() {
   const { can } = useAccess();
   const wide = useWideLayout();
   const [situation, setSituation] = useState<YearEndFilter>("pendentes");
   const [page, setPage] = useState(1);
+  const [chosen, setChosen] = useState<YearEndSale | null>(null);
+  const zone = useCompanyZone();
   const query = useYearEndPending({ situation, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, { enabled: true });
   const canOpen = can("sales", "view");
+  const canMark = can("fiscal", "approve");
   const data = query.data;
 
-  const number = (sale: YearEndSale) => (canOpen ? (
+  const number = (sale: YearEndSale) => (canOpen && sale.inSales !== false ? (
     <Link
       to={`${SALES_PATH}?documento=${encodeURIComponent(sale.saleId)}`}
       aria-label={`Abrir a venda ${sale.number}`}
@@ -58,12 +67,31 @@ export function YearEndSalesList() {
   ) : <span className="font-medium">{sale.number}</span>);
   const origin = (sale: YearEndSale) => ORIGIN_LABELS[sale.origin];
   const client = (sale: YearEndSale) => sale.partyName ?? "Cliente sem nome";
-  const status = (sale: YearEndSale) => (
-    <>
+  const step = (sale: YearEndSale) => {
+    if (sale.inSales === false) return WAITING_STEP;
+    return data?.phase === "travada" && NEEDS_ISSUE.includes(sale.situation) ? LOCKED_STEP : NEXT_STEP[sale.situation];
+  };
+  const status = (sale: YearEndSale) => (sale.mark ? (
+    <div className="max-w-md space-y-1 break-words">
+      <p className="font-medium">{MARK_KIND_LABELS[sale.mark.kind]}</p>
+      <p className="text-xs">{sale.mark.reason}</p>
+      {sale.mark.documentNumber ? <p className="text-xs">{`Número da nota: ${sale.mark.documentNumber}`}</p> : null}
+      {sale.mark.accessKey ? <p className="break-all text-xs">{`Chave: ${sale.mark.accessKey}`}</p> : null}
+      <p className="text-xs text-muted-foreground">{`Marcada por ${sale.mark.createdByName ?? "pessoa sem nome cadastrado"} em ${dateTimeBr(sale.mark.createdAt, zone)}`}</p>
+      {markButton(sale)}
+    </div>
+  ) : (
+    <div className="space-y-1">
       <p className="font-medium">{YEAR_END_SITUATION_LABELS[sale.situation]}</p>
-      <p className="text-xs text-muted-foreground">{data?.phase === "travada" && NEEDS_ISSUE.includes(sale.situation) ? LOCKED_STEP : NEXT_STEP[sale.situation]}</p>
-    </>
-  );
+      <p className="text-xs text-muted-foreground">{step(sale)}</p>
+      {sale.situation === "em_processamento" ? null : markButton(sale)}
+    </div>
+  ));
+  const markButton = (sale: YearEndSale) => (canMark ? (
+    <Button type="button" size="sm" variant="outline" aria-label={sale.mark ? `Desfazer a marcação da venda ${sale.number}` : `Marcar que a venda ${sale.number} não vai ter nota aqui`} onClick={() => setChosen(sale)}>
+      {sale.mark ? "Desfazer" : "Não vai ter nota aqui"}
+    </Button>
+  ) : null);
 
   const body = () => {
     if (query.isPending) return <ScreenState kind="loading" title="Carregando as vendas sem nota…" />;
@@ -132,6 +160,7 @@ export function YearEndSalesList() {
         <NativeSelect value={situation} onChange={(event) => { setSituation(event.target.value as YearEndFilter); setPage(1); }}>
           <option value="pendentes">Todas que precisam de nota</option>
           {SITUATIONS.map((item) => <option key={item} value={item}>{YEAR_END_SITUATION_LABELS[item]}{data ? ` (${data.summary[item].count})` : ""}</option>)}
+          <option value="marcada">{`Nota por outro sistema ou dispensada${data ? ` (${data.marked.count})` : ""}`}</option>
         </NativeSelect>
       </Field>
       {body()}
@@ -142,6 +171,7 @@ export function YearEndSalesList() {
           <Button type="button" size="sm" variant="outline" disabled={page >= lastPage} onClick={() => setPage((current) => current + 1)}>Próxima</Button>
         </nav>
       ) : null}
+      {chosen ? <SaleNoteMarkDialog sale={chosen} onClose={() => setChosen(null)} /> : null}
     </div>
   );
 }

@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 import type { FakeAccessOptions } from "@/test/access";
-import { apiError, apiMock, routeApi } from "@/test/parties";
+import { expectNoAxeViolations } from "@/test/axe";
+import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
 
 import { makeIssued, makePreview } from "@/features/fiscal/issue/issue-test-support";
 import { callsTo, newServer, salesRoutes, type FakeSalesServer } from "./g5-fake-server";
@@ -250,5 +251,151 @@ describe("SalesDocumentDetail — emitir nota (F4-I3)", () => {
     const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
     const items = await within(dialog).findByRole("list", { name: "Itens da nota" });
     expect(within(items).getByText("Arroz 5 kg")).toBeInTheDocument();
+  });
+});
+
+describe("SalesDocumentDetail — venda sem nota por aqui (PEND-226)", () => {
+  const MARKS = "GET /api/fiscal/v2/sale-note-marks";
+  const BUTTON = "Esta venda não vai ter nota por aqui";
+  const mark = (extra: Record<string, unknown> = {}) => ({
+    id: "m-1", salesDocumentId: "doc-venda-1", posSaleId: null, kind: "outro_sistema", reason: "Emitida no sistema antigo", documentNumber: "987", accessKey: null,
+    createdBy: "u1", createdByName: "Ana SINTETICA", createdAt: "2026-12-26T15:00:00.000Z", undoneBy: null, undoneByName: null, undoneAt: null, undoneReason: null, ...extra,
+  });
+  const marks = (list: () => unknown[]) => server.overrides.set(MARKS, () => ({ success: true, data: { marks: list() } }));
+  const open = async (id = "doc-venda-1", number = 40) => {
+    renderDetail(id);
+    return screen.findByRole("dialog", { name: `Venda nº ${number}` });
+  };
+
+  it("marca com o porquê e o motivo; a tela passa a dizer quem marcou, quando e por quê", async () => {
+    let saved: unknown[] = [];
+    marks(() => saved);
+    server.overrides.set("POST /api/fiscal/v2/sale-note-marks", () => { saved = [mark()]; return { success: true, data: { mark: mark() } }; });
+    const user = userEvent.setup();
+    const panel = await open();
+    await user.click(await within(panel).findByRole("button", { name: BUTTON }));
+    const dialog = await screen.findByRole("dialog", { name: "A venda 40 não vai ter nota pelo DZ23" });
+    await user.click(within(dialog).getByRole("button", { name: "Marcar a venda" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Escolha por que a venda não vai ter nota pelo DZ23.");
+    await user.selectOptions(within(dialog).getByLabelText("Por que não vai ter nota"), "outro_sistema");
+    await user.type(within(dialog).getByLabelText("Número da nota (opcional)"), "987");
+    await user.type(within(dialog).getByLabelText("Motivo"), "Emitida no sistema antigo");
+    await user.click(within(dialog).getByRole("button", { name: "Marcar a venda" }));
+    const section = await within(panel).findByRole("group", { name: "Venda sem nota por aqui" });
+    expect(section).toHaveTextContent(/Nota emitida por outro sistema.*Emitida no sistema antigo.*Número da nota: 987.*Marcada por Ana SINTETICA em 26\/12\/2026/u);
+    expect(within(panel).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+    expect(callsTo(server, "GET", /sale-note-marks$/u)[0]?.query).toEqual({ source: "vendas", saleId: "doc-venda-1" });
+    expect(callsTo(server, "POST", /sale-note-marks$/u).map((call) => call.body)).toEqual([{ source: "vendas", saleId: "doc-venda-1", kind: "outro_sistema", reason: "Emitida no sistema antigo", documentNumber: "987" }]);
+  });
+
+  it("desfaz com motivo: o botão de marcar volta e a marcação desfeita fica no histórico", async () => {
+    let saved = [mark()];
+    marks(() => saved);
+    server.overrides.set("POST /api/fiscal/v2/sale-note-marks/m-1/undo", () => {
+      saved = [mark({ undoneBy: "u2", undoneByName: "Bia SINTETICA", undoneAt: "2026-12-26T16:00:00.000Z", undoneReason: "A nota sai por aqui" })];
+      return { success: true, data: { mark: saved[0] } };
+    });
+    const user = userEvent.setup();
+    const panel = await open();
+    await user.click(await within(panel).findByRole("button", { name: "Desfazer a marcação" }));
+    const dialog = await screen.findByRole("dialog", { name: "Desfazer a marcação da venda 40" });
+    await user.type(within(dialog).getByLabelText("Motivo"), "A nota sai por aqui");
+    await user.click(within(dialog).getByRole("button", { name: "Desfazer a marcação" }));
+    expect(await within(panel).findByRole("button", { name: BUTTON })).toBeInTheDocument();
+    expect(callsTo(server, "POST", /\/undo$/u).map((call) => call.body)).toEqual([{ reason: "A nota sai por aqui" }]);
+    await user.click(within(panel).getByText("Marcações desfeitas (1)"));
+    expect(within(panel).getByRole("list", { name: "Marcações desfeitas" })).toHaveTextContent(/Emitida no sistema antigo.*Desfeita por Bia SINTETICA em 26\/12\/2026.*A nota sai por aqui/u);
+  });
+
+  it("outra pessoa marcou antes: a recusa do servidor aparece e a tela mostra a marcação que está valendo", async () => {
+    let saved: unknown[] = [];
+    marks(() => saved);
+    server.overrides.set("POST /api/fiscal/v2/sale-note-marks", () => { saved = [mark()]; throw apiError(409, "SALE_NOTE_MARK_ALREADY_MARKED", "Esta venda já está marcada. Atualize a lista; para mudar, desfaça a marcação e marque de novo."); });
+    const user = userEvent.setup();
+    const panel = await open();
+    await user.click(await within(panel).findByRole("button", { name: BUTTON }));
+    const dialog = await screen.findByRole("dialog", { name: /A venda 40/u });
+    await user.selectOptions(within(dialog).getByLabelText("Por que não vai ter nota"), "dispensada");
+    await user.type(within(dialog).getByLabelText("Motivo"), "Conferido com o contador");
+    await user.click(within(dialog).getByRole("button", { name: "Marcar a venda" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Esta venda já está marcada.");
+    await user.click(within(dialog).getByRole("button", { name: "Voltar" }));
+    expect(await within(panel).findByRole("button", { name: "Desfazer a marcação" })).toBeInTheDocument();
+  });
+
+  it("permissão: quem só vê notas lê a marcação sem botão; quem não vê notas nem consulta; quem só vê os próprios registros não vê nada", async () => {
+    marks(() => [mark()]);
+    accessState.options = { denyActions: [["fiscal", "approve"]] };
+    const first = renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    expect(await within(panel).findByRole("group", { name: "Venda sem nota por aqui" })).toHaveTextContent("Emitida no sistema antigo");
+    expect(within(panel).queryByRole("button", { name: "Desfazer a marcação" })).not.toBeInTheDocument();
+    marks(() => []);
+    first.unmount();
+    const second = renderDetail("doc-venda-1");
+    await waitFor(() => expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+    second.unmount();
+
+    accessState.options = { deny: ["fiscal"] };
+    const third = renderDetail("doc-venda-1");
+    await within(await screen.findByRole("dialog", { name: "Venda nº 40" })).findByText("Arroz 5 kg");
+    expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(2);
+    third.unmount();
+
+    accessState.options = {};
+    server.overrides.set(MARKS, () => { throw apiError(403, "ACCESS_OWN_ONLY", "Você só vê os seus registros."); });
+    const own = await open();
+    await waitFor(() => expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(3));
+    await within(own).findByRole("button", { name: "Emitir nota" });
+    expect(within(own).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+    expect(within(own).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("não oferece marcar com nota valendo, em processamento, venda cancelada ou orçamento; com nota só de teste, oferece", async () => {
+    server.docs.push(makeSale({ id: "venda-cancelada", number: 41, status: "cancelada" }));
+    for (const note of [{ legallyValid: true, environment: "producao" as const }, { status: "processando" as const }]) {
+      server.fiscalDocuments = [makeIssued({ origin: { kind: "venda", id: "doc-venda-1" }, ...note })];
+      const { unmount } = renderDetail("doc-venda-1");
+      const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+      await within(panel).findByRole("group", { name: "Nota fiscal ligada" });
+      expect(within(panel).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+      unmount();
+    }
+    const before = callsTo(server, "GET", /sale-note-marks$/u).length;
+    for (const [id, name] of [["venda-cancelada", "Venda nº 41"], ["doc-orc-1", "Orçamento nº 12"]] as const) {
+      const { unmount } = renderDetail(id);
+      await within(await screen.findByRole("dialog", { name })).findByText("Arroz 5 kg");
+      unmount();
+    }
+    expect(callsTo(server, "GET", /sale-note-marks$/u)).toHaveLength(before);
+    server.fiscalDocuments = [makeIssued({ origin: { kind: "venda", id: "doc-venda-1" } })];
+    expect(await within(await open()).findByRole("button", { name: BUTTON })).toBeInTheDocument();
+  });
+
+  it("falha ao ler a marcação: diz o que houve e tenta de novo, sem oferecer marcar às cegas", async () => {
+    let fail = true;
+    server.overrides.set(MARKS, () => { if (fail) throw apiError(500, "INTERNAL_ERROR", "Falha SINTETICA."); return { success: true, data: { marks: [] } }; });
+    const user = userEvent.setup();
+    const panel = await open();
+    const retry = await within(panel).findByRole("button", { name: "Tentar de novo" });
+    expect(panel).toHaveTextContent("Não foi possível ver se a venda está marcada como sem nota por aqui.");
+    expect(within(panel).queryByRole("button", { name: BUTTON })).not.toBeInTheDocument();
+    fail = false;
+    await user.click(retry);
+    expect(await within(panel).findByRole("button", { name: BUTTON })).toBeInTheDocument();
+  });
+
+  it("sem violações de acessibilidade, marcada e com histórico, em tela larga e em 390 px", async () => {
+    marks(() => [mark(), mark({ id: "m-0", undoneBy: "u2", undoneByName: null, undoneAt: "2026-12-25T16:00:00.000Z", undoneReason: "Engano SINTETICO" })]);
+    for (const width of [1280, 390]) {
+      setViewport(width);
+      const { unmount } = renderDetail("doc-venda-1");
+      const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+      await within(panel).findByRole("group", { name: "Venda sem nota por aqui" });
+      await expectNoAxeViolations(panel);
+      unmount();
+    }
+    setViewport(1280);
   });
 });

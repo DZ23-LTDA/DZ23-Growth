@@ -5,6 +5,7 @@
  */
 const AREAS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Vendas', ['sales_documents', 'sales_document_items']],
+  ['Comissões', ['commission_entries']],
   ['Contratos', ['sales_contracts', 'sales_contract_items', 'sales_contract_adjustments', 'sales_contract_billings']],
   ['Caixa (PDV)', ['pos_sales', 'pos_sale_items', 'pos_cash_registers']],
   ['Contas a receber e a pagar', ['fin_documents', 'fin_installments', 'fin_settlements', 'fin_allocations']],
@@ -15,7 +16,7 @@ const AREAS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Conta do preço e dos impostos', ['fiscal_price_compositions', 'fiscal_price_composition_lines', 'fiscal_tax_calculations']],
   ['Estoque', ['inventory_stock_movements', 'inventory_item_stock', 'inventory_locations', 'inventory_lots']],
   ['Compras', ['purchase_orders', 'purchase_order_lines', 'purchase_receipts', 'purchase_receipt_lines', 'purchase_returns', 'purchase_return_lines']],
-  ['Produtos e serviços', ['catalog_items']],
+  ['Produtos e serviços', ['catalog_items', 'catalog_item_variants']],
   ['Clientes e fornecedores', ['parties', 'party_contacts']],
   ['Funil de vendas', ['crm_opportunities', 'crm_stages']],
   ['Atendimento', ['inbox_contacts', 'inbox_conversations']],

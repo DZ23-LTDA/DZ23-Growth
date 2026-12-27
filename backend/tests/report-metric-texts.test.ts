@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
-  CARD_BALANCE_NOTE, CARD_NOTE, MARGIN_NOTE, METRIC_NOTICES, METRIC_PERIOD_KEYS, metricPeriodText, OFFLINE_NOTE, PMR_CARD_NOTE,
+  CARD_BALANCE_NOTE, CARD_NOTE, GOODS_MARGIN_NOTE, MARGIN_NOTE, METRIC_NOTICES, METRIC_PERIOD_KEYS, metricPeriodText, OFFLINE_NOTE, PMR_CARD_NOTE,
 } from '../shared/src/report-metric-texts.js';
 import { REPORT_DATASETS } from '../api/src/reports/builder/datasets/index.js';
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
@@ -61,9 +61,11 @@ const DATES: ReadonlyArray<readonly [keys: string, columns: readonly string[], t
   // A origem destas não repete a coluna da data: ela está na métrica de que saem.
   ['vendas_quantidade', [], SALE],
   ['ticket_medio', [], NET],
-  ['total_cobrado', ['sales_documents.issue_date', 'pos_sales.business_date'], SALE],
+  ['total_cobrado impostos_cobrados_cliente', ['sales_documents.issue_date', 'pos_sales.business_date'], SALE],
+  ['comissoes_previstas', ['commission_entries.sale_issue_date'], /data da venda.*gerou a comissão/isu],
   ['compras_recebido_liquido', [], /entrada da mercadoria.*devolução ao fornecedor/isu],
   ['margem_bruta_gerencial_bp', ['sales_documents.issue_date', 'pos_sales.business_date', 'inventory_stock_movements.created_at'], /cada parte usa a sua data.*dia da venda/isu],
+  ['margem_mercadoria_bp', ['sales_documents.issue_date', 'pos_sales.business_date', 'inventory_stock_movements.created_at'], /cada parte usa a sua data.*dia da venda/isu],
   ['compras_em_aberto contratos_receita_recorrente_mensal contratos_ativos estoque_custo_medio_exibido', [], END],
   ['open_deals receivables_open tasks_open automations_configured saude_cliente_pontuacao operacional_clientes_cadastrados operacional_oportunidades_abertas '
     + 'operacional_funil_aberto operacional_tarefas_abertas operacional_tarefas_atrasadas operacional_produtos_ativos operacional_conversas_pendentes '
@@ -121,11 +123,14 @@ describe('F6-FIX-TEXTOS: avisos que a pessoa precisa para não decidir errado', 
 
   it('margem: o aviso de serviço e frete está na métrica e entre os avisos que a tela mostra abertos', () => {
     expect(metricOf('margem_bruta_gerencial_bp').limitations[0]).toBe(MARGIN_NOTE);
-    expect(METRIC_NOTICES).toEqual({ margem_bruta_gerencial_bp: MARGIN_NOTE });
+    expect(metricOf('margem_mercadoria_bp').limitations[0]).toBe(GOODS_MARGIN_NOTE);
+    expect(METRIC_NOTICES).toEqual({ margem_bruta_gerencial_bp: MARGIN_NOTE, margem_mercadoria_bp: GOODS_MARGIN_NOTE });
+    expect(MARGIN_NOTE).toMatch(/Margem da mercadoria/u);
   });
 
   it.each([
-    ['inadimplencia_bp', /sem passar para o próximo dia útil/u],
+    ['inadimplencia_bp', /só conta como vencida depois do próximo dia útil/u],
+    ['inadimplencia_bp', /as de antes continuam como foram fechadas/u],
     ['faturamento', /impostos.*taxa do cartão não são descontados/u],
     ['faturamento_liquido_devolucoes', /impostos.*continuam dentro/u],
     ['faturamento_liquido_devolucoes', /Nota de devolução cancelada deixa de descontar a partir do dia do cancelamento/u],
@@ -143,6 +148,7 @@ describe('F6-FIX-TEXTOS: avisos que a pessoa precisa para não decidir errado', 
     ['contratos_cancelados', /pelo dia do encerramento/u],
     ['movimentacoes_estoque_total', /movimentos antigos sem depósito/u],
     ['margem_bruta_gerencial_bp', /cancelada em outro período/u],
+    ['margem_mercadoria_bp', /ainda não conferida por contador/u],
     ['contacts_created', /importado/u],
   ] as const)('%s: %s', (key, text) => {
     expect(limitationsOf(key)).toMatch(text);

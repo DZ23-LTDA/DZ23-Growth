@@ -150,13 +150,14 @@ export function makeModels(branch: BusinessBranch | null = "comercio", subtype: 
 
 /** Resposta do servidor FALSO para as vendas de antes da virada: o resumo sai das vendas, como no Postgres. */
 export function makeYearEnd({ sales, ...overrides }: Partial<YearEndPending> & { sales: YearEndSale[] }): YearEndPending {
-  const sum = (situations: readonly YearEndSituation[]) => sales.filter((sale) => situations.includes(sale.situation))
-    .reduce((total, sale) => ({ count: total.count + 1, cents: total.cents + sale.missingCents }), { count: 0, cents: 0 });
+  const total = (rows: readonly YearEndSale[]) => rows.reduce((total, sale) => ({ count: total.count + 1, cents: total.cents + sale.missingCents }), { count: 0, cents: 0 });
+  const sum = (situations: readonly YearEndSituation[]) => total(sales.filter((sale) => !sale.mark && situations.includes(sale.situation)));
   const pending = sum(["sem_nota", "rejeitada", "nota_de_teste"]);
   return {
     from: "2026-01-01", startsOn: "2027-01-01", deadline: "2026-12-31", showFrom: "2026-12-01", today: "2026-12-22", phase: "antes_da_virada", issuesNotes: true, notify: pending.count > 0,
     pending,
     summary: { sem_nota: sum(["sem_nota"]), rejeitada: sum(["rejeitada"]), nota_de_teste: sum(["nota_de_teste"]), em_processamento: sum(["em_processamento"]), sem_configuracao: sum(["sem_configuracao"]) },
+    marked: total(sales.filter((sale) => sale.mark)),
     situation: "pendentes", total: pending.count, limit: 50, offset: 0, items: sales, ...overrides,
   };
 }
@@ -179,7 +180,10 @@ function yearEndPage(data: YearEndPending, query: Record<string, unknown> | unde
   const situation = String(query?.situation ?? "pendentes");
   const offset = Number(query?.offset ?? 0);
   const limit = Number(query?.limit ?? 50);
-  const matching = data.items.filter((sale) => (situation === "pendentes" ? ["sem_nota", "rejeitada", "nota_de_teste"].includes(sale.situation) : sale.situation === situation));
+  const matching = data.items.filter((sale) => {
+    if (situation === "marcada" || sale.mark) return situation === "marcada" && sale.mark !== undefined;
+    return situation === "pendentes" ? ["sem_nota", "rejeitada", "nota_de_teste"].includes(sale.situation) : sale.situation === situation;
+  });
   return { ...data, situation: situation as YearEndPending["situation"], total: matching.length, limit, offset, items: matching.slice(offset, offset + limit) };
 }
 

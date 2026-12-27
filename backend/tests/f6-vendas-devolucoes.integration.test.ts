@@ -22,6 +22,7 @@ import { runDefinition } from '../api/src/reports/builder/run-definition.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
 import { cmvBySaleDay } from '../api/src/reports/library/cmv.reader.js';
 import { cmvReport } from '../api/src/reports/library/cmv.report.js';
+import { postgresGoodsMargin } from '../api/src/reports/library/goods-margin.reader.js';
 import { createKpisReport, kpiSourceFailure, kpisReport, postgresKpiSources } from '../api/src/reports/library/kpis.report.js';
 import { salesReport } from '../api/src/reports/library/sales.report.js';
 import { REPORT_CHECKS } from '../api/src/reports/reconciliation/index.js';
@@ -89,6 +90,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let olderReturn = '';
   /** R27-B6: venda com imposto somado por fora, a nota dela e a devolução inteira; devolve a nota de devolução. */
   let soldWithTaxesAndReturned: () => Promise<string>;
+  /** PEND-218: um dia com mercadoria, serviço, frete, custo de ordem de serviço e devolução com frete na nota. */
+  let mixedDay: (day: string) => Promise<void>;
   const party = { ana: randomUUID(), bia: randomUUID() };
   const seller = randomUUID();
   const sold: Record<'aberta' | 'novembro' | 'cancelada', string> = { aberta: randomUUID(), novembro: randomUUID(), cancelada: randomUUID() };
@@ -262,6 +265,22 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
         taxed = false;
       }
     };
+    mixedDay = async (on) => {
+      const service = await createCatalogProduct(admin, A, { name: 'Montagem', type: 'servico' });
+      const id = randomUUID();
+      const line = (item: string, cents: number, allocated: number) => ({ id: randomUUID(), item_id: item, description: 'Item SINTETICO', line_cents: cents, allocated_cents: allocated });
+      // Vendas: 1.000,00 de produto e 500,00 de serviço, com 150,00 de desconto, 30,00 de frete e 20,00 de outros custos.
+      const mixed = { ...venda(id, 50, on, 0, 'u-ana'), freight_cents: 3_000, other_cents: 2_000, lines: [line(product, 100_000, 10_000), line(service, 50_000, 5_000)] };
+      // Caixa: 100,00 de produto e 50,00 de serviço, com 10,00 de desconto na venda (6,67 e 3,33).
+      const till = { ...caixa(on, 14_000), discount_cents: 1_000, lines: [[product, 10_000], [service, 5_000]].map(([item, cents]) => ({ id: randomUUID(), product_id: String(item), name: 'Item SINTETICO', quantity: '1.000',
+        unit_price_cents: Number(cents), discount_cents: 0, created_at: `${on}T15:00:00Z` })) };
+      await gravarVendas(admin, A, { caixa: [till], vendas: [mixed] }, [unit]);
+      await move(on, { kind: 'sale_output', qtyMilli: 5_000 });
+      await move(on, { kind: 'service_order_consume', qtyMilli: 1_000 });
+      const back = await giveBack(await note({ kind: 'venda', sale: id }), on);
+      await untriggered('fiscal_tax_calculations', `UPDATE public.fiscal_tax_calculations SET result = result || '{"items":[{"itemId":"1","allocated":{"freightCents":1500,"insuranceCents":0,"otherCents":500,"discountCents":0},"taxes":[]}]}'::jsonb
+        WHERE id = (SELECT calculation_id FROM public.fiscal_documents WHERE id = $1)`, [back]);
+    };
     const aberta = await note({ kind: 'venda', sale: sold.aberta });
     returned = await giveBack(aberta, '2026-12-15');
     olderReturn = await giveBack(aberta, '2026-12-20');
@@ -367,7 +386,9 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(result.reconciliation.find((line) => line.label.startsWith('Devoluções'))).toMatchObject({ reportCents: 40_000, sourceCents: 40_000 });
     for (const period of [NOVEMBER, DECEMBER]) {
       const kpis = (await open(kpisReport, period)).totals;
-      expect(await raw('indicadores', period)).toMatchObject({ ticket_medio: kpis.ticket_medio, margem_bruta_gerencial_bp: kpis.margem_bruta_gerencial_bp });
+      expect(await raw('indicadores', period)).toMatchObject({ ticket_medio: kpis.ticket_medio, margem_bruta_gerencial_bp: kpis.margem_bruta_gerencial_bp, margem_mercadoria_bp: kpis.margem_mercadoria_bp });
+      // Aqui tudo é mercadoria, sem frete: as duas margens são o mesmo número.
+      expect(kpis.margem_mercadoria_bp).toBe(kpis.margem_bruta_gerencial_bp);
       const { ticketMedioCents: _ticket, ...sales } = (await open(salesReport, period)).totals;
       expect(await raw('vendas', period)).toEqual(sales);
     }
@@ -385,7 +406,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   it('A2: vendas ou CMV que falham (erro ou tempo-limite) deixam só ticket e margem sem valor, com o motivo; os outros indicadores ficam', async () => {
     const report = vi.spyOn(kpiSourceFailure, 'report').mockImplementation(() => undefined);
     const whole = (await open(kpisReport, DECEMBER)).totals;
-    const others = ({ ticket_medio: _ticket, margem_bruta_gerencial_bp: _margin, ...rest }: typeof whole) => rest;
+    const others = ({ ticket_medio: _ticket, margem_bruta_gerencial_bp: _margin, margem_mercadoria_bp: _goods, ...rest }: typeof whole) => rest;
     const sources = postgresKpiSources();
     const broken = async (ctx: { tx: DatabaseTransaction }): Promise<never> => { await ctx.tx.execute(sql`SELECT 1 / 0`); throw new Error('inalcançável'); };
     const slow = async (ctx: { tx: DatabaseTransaction }): Promise<never> => {
@@ -396,7 +417,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     for (const [source, failure, message, ticket] of [['sales', broken, /soma das vendas falhou/u, null], ['sales', slow, /soma das vendas passou do tempo-limite\. Escolha um período menor/u, null],
       ['cmv', broken, /soma do CMV falhou/u, 17_500], ['cmv', slow, /soma do CMV passou do tempo-limite/u, 17_500]] as const) {
       const result = await open(createKpisReport({ sources: { ...sources, [source]: failure } }), DECEMBER);
-      expect(result.totals, `${source} ${message}`).toEqual({ ...whole, ticket_medio: ticket, margem_bruta_gerencial_bp: null });
+      expect(result.totals, `${source} ${message}`).toEqual({ ...whole, ticket_medio: ticket, margem_bruta_gerencial_bp: null, margem_mercadoria_bp: ticket === null ? null : whole.margem_mercadoria_bp });
       expect(others(result.totals)).toEqual(others(whole));
       expect(result.rows.find((row) => row.indicador === 'margem_bruta_gerencial_bp')?.situacao).toBe('indisponivel');
       expect(result.limitations.join(' ')).toMatch(message);
@@ -511,5 +532,20 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       seen.add(now);
     }
     expect(seen.size).toBeGreaterThanOrEqual(5);
+  });
+
+  it('PEND-218: a margem da mercadoria tira serviço, frete, outros custos e o material de ordem de serviço; a gerencial não muda; a conferência chega ao mesmo número', async () => {
+    const on = '2027-01-02';
+    await mixedDay(on);
+    const day = { from: on, to: on };
+    // Mercadoria: 900,00 + 93,33 − 80,00 devolvidos (100,00 da nota menos 20,00 de frete e despesas) = 913,33; custo de 5 mesas = 500,00.
+    // Gerencial: 1.400,00 + 140,00 − 100,00 = 1.440,00; custo com a ordem de serviço = 600,00.
+    const totals = (await open(kpisReport, day)).totals;
+    expect(totals).toMatchObject({ margem_mercadoria_bp: 4_526, margem_bruta_gerencial_bp: 5_833 });
+    expect(await raw('indicadores', day)).toMatchObject({ margem_mercadoria_bp: 4_526, margem_bruta_gerencial_bp: 5_833 });
+    const { revenueCents, costCents } = await database.withTenantScope({ ...A, businessUnitIds: [unit] }, (tx) => postgresGoodsMargin(tx, { scope: A, period: day, start: new Date(`${on}T03:00:00Z`), end: new Date('2027-01-03T03:00:00Z'), businessUnitIds: [unit] }));
+    expect({ revenueCents, costCents }).toEqual({ revenueCents: 91_333, costCents: 50_000 });
+    // Dezembro já tem venda com imposto por fora, nota cancelada e crédito usado em parte: os dois caminhos continuam iguais.
+    expect((await raw('indicadores', DECEMBER)).margem_mercadoria_bp).toBe((await open(kpisReport, DECEMBER)).totals.margem_mercadoria_bp);
   });
 });
