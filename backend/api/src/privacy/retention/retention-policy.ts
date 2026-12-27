@@ -168,7 +168,7 @@ export const RETENTION_POLICIES: readonly RetentionPolicy[] = Object.freeze([
     afterPeriod: 'eliminar_arquivo', valueOrigin: 'proposta_tecnica', aValidar: true,
   },
   {
-    // SEG-13: o que a pessoa exclui no dia a dia. A rotina `lgpd-expurgo-guarda` só conta (deleted-records.ts).
+    // SEG-13: o que a pessoa exclui no dia a dia. A rotina `lgpd-expurgo-guarda` elimina só no modo real (deleted-records.ts).
     policyClass: 'registro_excluido', classNumber: 21, version: 1,
     title: 'Registro excluído sem obrigação de guarda (tarefa, conversa, artigo, agenda, automação)',
     referenceFact: 'data_da_exclusao',

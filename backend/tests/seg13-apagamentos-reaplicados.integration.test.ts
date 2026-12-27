@@ -1,0 +1,300 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Client } from 'pg';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { ERASURE_REPLAY_ACTOR } from '../api/src/privacy/retention/erasure-replay.js';
+import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
+import { eraseConversations } from '../api/src/privacy/subject-requests/party-conversations.eraser.js';
+import { withCopies } from '../api/src/privacy/subject-requests/party-conversations.finder.js';
+import { runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
+import { validEnv } from './helpers/env.js';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
+
+import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
+
+/*
+ * SEG-13 no Postgres real: o que foi apagado depois de uma cópia de segurança não volta com ela. O registro dos apagamentos fica fora do
+ * banco, sem dado pessoal; depois de restaurar, o comando refaz cada apagamento pelo caminho original, confere um por um e só então libera.
+ * Aqui "restaurar a cópia" é pôr de volta, numa transação, as linhas da empresa como estavam (inclusive o registro interno, que também volta
+ * no tempo). Dados SINTETICOS.
+ */
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+const tenantId = randomUUID();
+const A = { tenantId, companyId: randomUUID() };
+const TRACES = /marina|98877-?6655|988776655|segredo|tarefa excluida|rg-da-pessoa/iu;
+/** De quem depende para quem é dependido: a ordem de apagar; ao contrário, a de gravar. */
+const TABLES = ['public.privacy_erase_suspensions', 'public.privacy_erase_doubts', 'public.privacy_erase_jobs', 'public.privacy_retention_records', 'public.privacy_subject_requests', 'public.inbox_channel_outbox', 'public.inbox_messages',
+  'public.inbox_conversations', 'public.inbox_contacts', 'public.inbox_queues', 'public.sofia_conversation_log', 'public.workspace_activity_events', 'public.workspace_records', 'public.tenant_assets',
+  'public.party_contacts', 'public.parties', 'dz23_private.privacy_erasures'];
+
+describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópia', () => {
+  const admin = new Client({ connectionString: process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL });
+  const env = validEnv({ DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL, DATABASE_MIGRATION_URL: process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL, DATABASE_POOL_MAX: '4', DATABASE_STATEMENT_TIMEOUT: '10000' });
+  let database: DatabaseService;
+  let folder: string;
+  let log: string;
+  let removed: string[];
+  /** Arquivo que o armazenamento não apaga. */
+  let stuckFile: string | undefined;
+  let ids: Record<'marina' | 'rosa' | 'conversation' | 'rosaConversation' | 'thread' | 'task' | 'kept' | 'chatFile' | 'looseFile', string>;
+
+  const actAs = () => admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [A.tenantId, A.companyId]);
+
+  /** Os serviços de verdade, com o armazenamento trocado por um que só anota. */
+  const tools = (own: DatabaseService): ReplayTools => {
+    const markDeleted = async (id: string, forgetName: boolean) => {
+      if (id === stuckFile) throw new Error('armazenamento fora do ar');
+      removed.push(id);
+      await admin.query(`UPDATE public.tenant_assets SET status = 'deleted', deleted_at = COALESCE(deleted_at, now())${forgetName ? ", filename = 'arquivo-apagado', object_key = 'apagado/' || id::text" : ''} WHERE id = $1`, [id]);
+    };
+    const jobs = () => new PrivacyEraseJobs(own, { memoryEnabled: () => false, forgetMemory: async () => false, removeFile: async ({ assetId }) => markDeleted(assetId, true) });
+    return {
+      jobs, audit: async () => undefined,
+      removeAsset: async (_scope, id, forgetName) => markDeleted(id, forgetName),
+      removeDocument: async () => undefined,
+      subjects: (pending) => new PrivacySubjectsService<unknown>(drizzlePrivacySubjectsStore(own) as never, undefined, [], [partyConversationsEraser(pending)], pending),
+    };
+  };
+  /** O comando como quem opera o roda: o código de saída e a resposta. */
+  const run = async (...argv: string[]): Promise<{ code: number; answer: Record<string, unknown> }> => {
+    const lines: string[] = [];
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((spy) => spy.mockImplementation((line: unknown) => { lines.push(String(line)); }));
+    try {
+      const code = await runPrivacyErasuresCommand(env, [argv[0]!, '--arquivo', log, ...argv.slice(1)], tools);
+      return { code, answer: JSON.parse(lines.at(-1)!) as Record<string, unknown> };
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  };
+
+  async function snapshot(): Promise<Map<string, unknown[]>> {
+    await actAs();
+    const copy = new Map<string, unknown[]>();
+    for (const table of TABLES) copy.set(table, (await admin.query(`SELECT to_jsonb(t) AS row FROM ${table} AS t WHERE tenant_id::text = $1`, [tenantId])).rows.map((row) => row.row));
+    return copy;
+  }
+  async function restore(copy: ReadonlyMap<string, unknown[]>): Promise<void> {
+    await admin.query('BEGIN');
+    try {
+      await actAs();
+      for (const table of TABLES) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+      for (const table of TABLES) await admin.query(`DELETE FROM ${table} WHERE tenant_id::text = $1`, [tenantId]);
+      for (const table of [...TABLES].reverse()) {
+        const { rows } = await admin.query("SELECT pg_catalog.string_agg(pg_catalog.quote_ident(attname), ', ' ORDER BY attnum) AS list FROM pg_catalog.pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''", [table]);
+        await admin.query(`INSERT INTO ${table} (${rows[0].list}) SELECT ${rows[0].list} FROM pg_catalog.jsonb_populate_recordset(NULL::${table}, $1::jsonb)`, [JSON.stringify(copy.get(table) ?? [])]);
+      }
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of TABLES) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  }
+  /** O que a empresa guarda, fora a trilha dos próprios pedidos, como texto. */
+  const stored = async () => [...await snapshot()].filter(([table]) => !table.includes('privacy_')).flatMap(([table, rows]) => rows
+    // O excluído no dia a dia continua marcado no banco até o prazo dele; o que importa aqui é ele não estar mais disponível.
+    .filter((row) => (row as { id: string; deleted_at?: string | null }).deleted_at == null || table === 'public.parties').map((row) => `${table} ${JSON.stringify(row)}`));
+  /** Quantas linhas ficaram em cada tabela. O histórico de atividade fica de fora: refazer também é uma atividade. */
+  const counts = async () => Object.fromEntries((await stored()).map((row) => row.split(' ')[0]!).filter((table) => table !== 'public.workspace_activity_events').sort()
+    .map((table, _index, all) => [table, all.filter((other) => other === table).length]));
+  const traces = async () => (await stored()).filter((row) => TRACES.test(row) && !row.includes('workspace_activity_events'));
+
+  async function person(name: string, phone: string): Promise<string> {
+    const id = randomUUID();
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, phone, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pf', ARRAY['customer'], $4, $5, 'dona', 'dona', 'dona')`, [id, A.tenantId, A.companyId, name, phone]);
+    return id;
+  }
+  async function file(filename: string): Promise<string> {
+    const id = randomUUID();
+    await admin.query(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at, completed_at)
+      VALUES ($1, $2, $3, 'attachment', $4, $5, 'application/pdf', 10, $6, 'ready', 'dona', now(), now())`, [id, A.tenantId, A.companyId, `chave/${id}`, filename, 'a'.repeat(64)]);
+    return id;
+  }
+  async function record(resource: string, data: Record<string, unknown>): Promise<string> {
+    const id = randomUUID();
+    await admin.query("INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, $4, $5::jsonb, 'dona', 'dona')", [id, A.tenantId, A.companyId, resource, JSON.stringify(data)]);
+    return id;
+  }
+  async function conversation(queue: string, phone: string, name: string, body: string, asset?: string): Promise<string> {
+    const [contact, talk, own] = [randomUUID(), randomUUID(), [A.tenantId, A.companyId]];
+    await admin.query("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, phone) VALUES ($1, $2, $3, 'meta_whatsapp', $4, $5, $4)", [contact, ...own, phone, name]);
+    await admin.query("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, $7)", [talk, ...own, contact, queue, phone, name]);
+    await admin.query("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, kind, body, idempotency_key, media_asset_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $4, $8)",
+      [...own, talk, `wamid.${talk}`, ...(asset ? ['outbound', 'document'] : ['inbound', 'text']), body, asset ?? null]);
+    return talk;
+  }
+
+  async function eraseDayToDay(): Promise<void> {
+    // Pelo papel da aplicação, como a exclusão do dia a dia.
+    await database.withTenantScope(A, async (tx) => {
+      const { sql } = await import('drizzle-orm');
+      await tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now(), updated_by = 'dona' WHERE id = ${ids.task}::uuid`);
+      await tx.execute(sql`UPDATE public.tenant_assets SET status = 'deleted', deleted_at = now() WHERE id = ${ids.looseFile}::uuid`);
+    });
+  }
+  async function eraseMarina(): Promise<void> {
+    const kit = tools(database);
+    const service = kit.subjects(kit.jobs(A));
+    const context = { scope: A, actorId: 'dona', authorizeParty: () => undefined, audit: kit.audit };
+    const { request } = await service.open(context, { requesterName: 'Titular', channel: 'email', type: 'anonimizacao', partyId: ids.marina });
+    await expect(service.anonymize(context, ids.marina, { requestId: request.id, confirm: true })).resolves.toMatchObject({ request: { status: 'concluido' } });
+    await actAs();
+  }
+  const soon = () => new Date(Date.now() + 60_000).toISOString();
+  const past = '2026-01-01T00:00:00-03:00';
+
+  beforeAll(async () => {
+    await admin.connect();
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino', 'active')", [tenantId, `seg13-${tenantId}`]);
+    await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa', 'active')", [A.companyId, tenantId, `seg13-${A.companyId}`]);
+    database = new DatabaseService(ConfigService.fromEnv(env));
+  }, 60_000);
+
+  beforeEach(async () => {
+    await deleteLegalHolds(admin, [A]);
+    await restore(new Map());
+    // O registro interno é de todas as empresas; o de outros testes neste banco sairia no mesmo arquivo.
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE dz23_private.privacy_erasures DISABLE TRIGGER USER');
+    await admin.query('DELETE FROM dz23_private.privacy_erasures');
+    await admin.query('ALTER TABLE dz23_private.privacy_erasures ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+    if (folder) await rm(folder, { recursive: true, force: true });
+    folder = await mkdtemp(join(tmpdir(), 'dz23-apagamentos-'));
+    log = join(folder, 'apagamentos.jsonl');
+    [removed, stuckFile] = [[], undefined];
+    await actAs();
+    const queue = randomUUID();
+    await admin.query("INSERT INTO public.inbox_queues (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Fila')", [queue, A.tenantId, A.companyId]);
+    const chatFile = await file('contrato-marina.pdf');
+    ids = {
+      chatFile, looseFile: await file('rg-da-pessoa.pdf'), marina: await person('Marina Alves', '(11) 98877-6655'), rosa: await person('Rosa Lima', '(11) 97766-5544'),
+      conversation: await conversation(queue, '5511988776655', 'Marina Alves', 'segredo', chatFile), rosaConversation: await conversation(queue, '5511977665544', 'Rosa Lima', 'recado da Rosa'),
+      thread: await record('whatsapp', { recordType: 'inbox_thread', customer: 'Marina Alves', contactWaId: '5511988776655', provider: 'meta_whatsapp', messages: [{ id: 'wamid.sofia', body: 'segredo' }] }),
+      task: await record('tasks', { title: 'tarefa excluida' }), kept: await record('tasks', { title: 'tarefa que fica' }),
+    };
+    await admin.query("INSERT INTO public.sofia_conversation_log (tenant_id, company_id, project, contact_wa_id, direction, message_id) VALUES ($1, $2, 'p', '5511988776655', 'in', $3)", [tenantId, A.companyId, `wamid.${tenantId}`]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await deleteLegalHolds(admin, [A]);
+    await restore(new Map());
+    await admin.query('DELETE FROM public.companies WHERE tenant_id::text = $1', [tenantId]).catch(() => undefined);
+    if (folder) await rm(folder, { recursive: true, force: true });
+    await database.shutdown();
+    await admin.end();
+  });
+
+  it('apagar, restaurar a cópia antiga, ver que voltou, refazer e ver que sumiu', async () => {
+    const copy = await snapshot();
+    expect(await traces()).not.toEqual([]);
+    await eraseMarina();
+    await eraseDayToDay();
+    expect(await traces()).toEqual([]);
+    const after = await counts();
+    expect(await run('exportar')).toMatchObject({ code: 0, answer: { total: expect.any(Number) } });
+    const text = await readFile(log, 'utf8');
+    expect(text).not.toMatch(TRACES);
+    const kinds = text.trim().split('\n').map((line) => (JSON.parse(line) as { kind: string }).kind);
+    expect(new Set(kinds)).toEqual(new Set(['registro', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular']));
+    expect(await run('conferir')).toMatchObject({ code: 0, answer: { aindaGuardados: [] } });
+
+    await restore(copy);
+    expect(await traces()).not.toEqual([]);
+    // A cópia não pode passar por cima do registro, e a conferência mostra o que voltou sem mudar nada.
+    expect(await run('exportar')).toMatchObject({ code: 1, answer: { code: 'ERASURE_DATABASE_BEHIND' } });
+    const check = await run('conferir');
+    expect(check.code).toBe(2);
+    expect((check.answer.aindaGuardados as unknown[]).length).toBe(kinds.length);
+    expect(await readFile(log, 'utf8')).toBe(text);
+
+    const redone = await run('reaplicar', '--parou-em', past);
+    expect(redone).toMatchObject({ code: 0, answer: { liberado: true, total: kinds.length, vieramDeVolta: kinds.length, refeitos: kinds.length, pendentes: [], tarefasPorTerminar: 0 } });
+    expect(await traces()).toEqual([]);
+    expect(await counts()).toEqual(after);
+    // Quem não pediu nada fica como estava.
+    expect((await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1', [ids.rosaConversation])).rows).toEqual([{ body: 'recado da Rosa' }]);
+    expect((await admin.query('SELECT anonymized_at FROM public.parties WHERE id = $1', [ids.rosa])).rows).toEqual([{ anonymized_at: null }]);
+    expect((await admin.query('SELECT deleted_at FROM public.workspace_records WHERE id = $1', [ids.kept])).rows).toEqual([{ deleted_at: null }]);
+    expect((await admin.query('SELECT updated_by FROM public.workspace_records WHERE id = $1', [ids.task])).rows).toEqual([{ updated_by: ERASURE_REPLAY_ACTOR }]);
+    expect(removed).toEqual(expect.arrayContaining([ids.chatFile, ids.looseFile]));
+    // Repetir não muda nada, e o registro volta a andar de onde parou.
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0, answer: { vieramDeVolta: 0 } });
+    expect(await run('exportar')).toMatchObject({ code: 0, answer: { exportados: 0, total: kinds.length } });
+  }, 60_000);
+
+  it('a conversa apagada sozinha some de novo, e o cadastro da pessoa fica como estava', async () => {
+    const copy = await snapshot();
+    const erased = async () => (await admin.query('SELECT body FROM public.inbox_messages WHERE conversation_id = $1', [ids.rosaConversation])).rows.map((row) => row.body);
+    await database.withTenantScope(A, async (tx) => {
+      await eraseConversations(tx, tools(database).jobs(A), { scope: A, targets: await withCopies(tx, A, [ids.rosaConversation]), actorId: 'dona', requestId: null });
+    });
+    await actAs();
+    const after = await erased();
+    expect(after).not.toEqual(['recado da Rosa']);
+    await run('exportar');
+    await restore(copy);
+    await actAs();
+    expect(await erased()).toEqual(['recado da Rosa']);
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0, answer: { liberado: true, vieramDeVolta: 1, refeitos: 1, pendentes: [], tarefasPorTerminar: 0 } });
+    await actAs();
+    expect(await erased()).toEqual(after);
+    expect((await admin.query('SELECT name, anonymized_at FROM public.parties WHERE id = $1', [ids.rosa])).rows).toEqual([{ name: 'Rosa Lima', anonymized_at: null }]);
+  }, 60_000);
+
+  it('não libera quando um apagamento não dá para refazer; resolvido, repetir o comando libera', async () => {
+    const copy = await snapshot();
+    await eraseMarina();
+    await eraseDayToDay();
+    await run('exportar');
+    await restore(copy);
+    // A cópia trouxe um processo aberto da pessoa, e o armazenamento está fora do ar para um arquivo.
+    await actAs();
+    await admin.query("INSERT INTO public.privacy_legal_holds (tenant_id, company_id, party_id, reason, created_by, updated_by) VALUES ($1, $2, $3, 'processo_judicial', 'dona', 'dona')", [A.tenantId, A.companyId, ids.marina]);
+    stuckFile = ids.looseFile;
+    const refused = await run('reaplicar', '--parou-em', past);
+    expect(refused).toMatchObject({ code: 2, answer: { liberado: false } });
+    expect(refused.answer.pendentes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'titular', subjectId: ids.marina, reason: expect.stringContaining('PRIVACY_LEGAL_HOLD') }), expect.objectContaining({ kind: 'arquivo', subjectId: ids.looseFile, reason: 'Error' }),
+    ]));
+    expect(JSON.stringify(refused.answer)).not.toMatch(TRACES);
+    await admin.query("UPDATE public.privacy_legal_holds SET released_at = now(), released_by = 'dona' WHERE party_id = $1", [ids.marina]);
+    stuckFile = undefined;
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 0, answer: { liberado: true, pendentes: [] } });
+    expect(await traces()).toEqual([]);
+  }, 60_000);
+
+  it('não libera com o registro atrasado, incompleto ou ausente', async () => {
+    const copy = await snapshot();
+    await eraseDayToDay();
+    await run('exportar');
+    await restore(copy);
+    const late = await run('reaplicar', '--parou-em', soon());
+    expect(late).toMatchObject({ code: 2, answer: { liberado: false, pendentes: [], janela: expect.stringContaining('--janela-conferida') } });
+    expect(await run('reaplicar', '--parou-em', soon(), '--janela-conferida', 'Operadora')).toMatchObject({ code: 0, answer: { liberado: true, janelaConferidaPor: 'Operadora' } });
+    const lines = (await readFile(log, 'utf8')).split('\n');
+    await writeFile(log, `${lines[0]}\n`);
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_BROKEN' } });
+    log = join(folder, 'outro.jsonl');
+    expect(await run('reaplicar', '--parou-em', past)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_MISSING' } });
+  }, 60_000);
+
+  it('o registro interno só recebe linha nova, e a aplicação não o lê nem escreve', async () => {
+    await eraseDayToDay();
+    for (const statement of ['DELETE FROM dz23_private.privacy_erasures', 'UPDATE dz23_private.privacy_erasures SET erased_at = now()', 'TRUNCATE dz23_private.privacy_erasures']) {
+      await expect(admin.query(statement)).rejects.toThrow();
+    }
+    for (const statement of ['SELECT 1 FROM dz23_private.privacy_erasures', 'DELETE FROM dz23_private.privacy_erasures']) {
+      await expect(database.withTenantScope(A, (tx) => tx.execute(statement as never))).rejects.toMatchObject({ cause: { code: '42501' } });
+    }
+  });
+});

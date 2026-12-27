@@ -81,6 +81,7 @@ describe('CLI scripts', () => {
       'platform:owner:upsert',
       'platform:owner:upsert:dry-run',
       'platform:owner:access-review',
+      'privacy:erasures',
       'platform:owner:verify',
       'platform:owner:verify:dry-run',
       'test-user:upsert',

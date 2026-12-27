@@ -1,6 +1,6 @@
 /*
  * Telefone escrito por gente (cadastro, contato, processo, chat) e endereço que vem do canal, numa leitura só. É a mesma regra do banco
- * (dz23_private.phone_keys, migração 20261229000250) e as duas passam pela mesma tabela de casos (backend/tests/helpers/casos-de-telefone.ts).
+ * (dz23_private.phone_keys, migração 20261229000640) e as duas passam pela mesma tabela de casos (backend/tests/helpers/casos-de-telefone.ts).
  *
  * Cada número vira uma chave:
  *  - completa: 55 + DDD + número, sempre com o nono dígito do celular; de outro país, só com o "+" na frente, os dígitos com o código dele;
@@ -22,8 +22,8 @@ const MAX_GROUPS = 15;
 /** Os grupos de dígitos separados por um espaço: o país (55), o 0 com ou sem operadora, o DDD e o número. */
 const BRAZILIAN = /^((?:00 ?)?55 ?)?(?:0 ?(?:[1-9][0-9] ?)?)?(1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9]) ?(9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$/u;
 const WITHOUT_AREA_CODE = /^(?:9 ?[0-9]{4} ?[0-9]{4}|[2-9][0-9]{3} ?[0-9]{4})$/u;
-/** O que pode ser o código de um país escrito antes do número. */
-const COUNTRY_CODE = /^[1-9][0-9]{0,2}$/u;
+/** O que pode ser o código de um país escrito antes do número, com ou sem zeros na frente. */
+const COUNTRY_CODE = /^0*[1-9][0-9]{0,2}$/u;
 
 const onlyDigits = (text: string): string => text.replaceAll(' ', '');
 const withNinthDigit = (local: string): string => (/^[6-9]\d{7}$/u.test(local) ? `9${local}` : local);

@@ -1,6 +1,7 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DrizzleCrmRepository } from '../crm/crm.repository.js';
+import { formerOwnersOf } from '../omnichannel/number-changed.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzleContractsRepository } from '../recurring-contracts/contracts.repository.js';
 import { decidePartyView, partyDocumentSearchPolicy, partyListScope } from '../routes/parties/party-access.js';
@@ -30,6 +31,8 @@ export type CommercialContextReaders = {
   catalog?: { list(scope: Scope, query: CatalogListQuery): Promise<CatalogListResult> };
   opportunities?: { listOpportunities(scope: Scope, query: CrmOpportunityQuery): Promise<CrmOpportunityPage> };
   contracts?: { list(scope: Scope, query?: ContractQuery): Promise<RecurringContractSummary[]> };
+  /** Os cadastros que já tiveram este número do canal: ele mudou de dono. */
+  formerOwners?(scope: Scope, contactId: string): Promise<readonly string[]>;
 };
 
 export type CommercialContextItem = {
@@ -168,5 +171,6 @@ export function postgresCommercialContextReaders(database: DatabaseService): Com
     catalog: new DrizzleCatalogRepository(database),
     opportunities: new DrizzleCrmRepository(database),
     contracts: new DrizzleContractsRepository(database),
+    formerOwners: (scope, contactId) => formerOwnersOf(database, scope, contactId),
   };
 }

@@ -7,7 +7,7 @@
  *   - arquivo original do extrato (classe 3) → eliminado: o DZ23 nunca guardou o conteúdo do OFX/CSV, só o nome e o
  *     SHA-256; o nome (pode identificar alguém) vira um rótulo e o hash fica;
  *   - aviso do provedor (classe 4, 180 dias técnico): o corpo bruto NUNCA é gravado (só `payload_sha256`): só contado;
- *   - registro excluído no dia a dia (classe 21, 90 dias a validar): só contado, nos dois modos (deleted-records.ts);
+ *   - registro excluído no dia a dia (classe 21, 90 dias a validar) → eliminado, em lotes, pela função própria (deleted-records.ts);
  *   - razão (classe 2) e trilha de auditoria: NUNCA apagados — o razão vencido é só contado (eliminação por período
  *     inteiro e por empresa fica para a decisão da dona + contador).
  * Trava (guarda estendida): título em aberto, cobrança viva, parcelamento em aberto, pagamento sem título pendente,
@@ -27,13 +27,13 @@ import { sql } from 'drizzle-orm';
 
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
-import { countDeletedRecords } from './deleted-records.js';
+import { purgeDeletedRecords } from './deleted-records.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
-import type { DeletedRecordCounts } from './deleted-records.js';
+import type { DeletedRecordCounts, DeletedRecordsBatch } from './deleted-records.js';
 
 export const PRIVACY_PURGE_JOB = 'lgpd-expurgo-guarda';
 export const PRIVACY_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
@@ -86,8 +86,8 @@ export interface PrivacyPurgeCounts {
 export interface PrivacyPurgeRuntime<Tx = unknown> {
   transaction<T>(scope: PrivacyPurgeScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   purgeBatch(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<PrivacyPurgeCounts>;
-  /** Excluídos no dia a dia que passaram do prazo: só conta, em qualquer modo. */
-  countDeletedRecords(tx: Tx, scope: PrivacyPurgeScope, businessDate: string): Promise<DeletedRecordCounts>;
+  /** Um lote dos excluídos no dia a dia que passaram do prazo: simular só conta. */
+  purgeDeletedRecords(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<DeletedRecordsBatch>;
   /** Trilha como sistema, na transação do lote (falha desfaz o lote). */
   audit(scope: PrivacyPurgeScope, event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void>;
 }
@@ -101,7 +101,7 @@ export interface PrivacyPurgeReport {
   held: number;
   remaining: number;
   ledgerPendingDecision: number;
-  /** Registros excluídos no dia a dia que passaram do prazo. Nunca eliminados por esta rotina. */
+  /** Registros excluídos no dia a dia que passaram do prazo; `eliminated` só no modo real. */
   deletedRecords: DeletedRecordCounts;
 }
 
@@ -121,7 +121,7 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
   const limit = options.limit ?? PRIVACY_PURGE_BATCH;
   const maxBatches = mode === 'simular' ? 1 : options.maxBatches ?? PRIVACY_PURGE_MAX_BATCHES;
   const report: PrivacyPurgeReport = { mode, batches: 0, eliminated: 0, wouldEliminate: 0, held: 0, remaining: 0, ledgerPendingDecision: 0,
-    deletedRecords: { expired: 0, held: 0 } };
+    deletedRecords: { expired: 0, held: 0, eliminated: 0 } };
   while (report.batches < maxBatches) {
     await checkpoint();
     const counts = await runtime.transaction(scope, async (tx) => {
@@ -137,7 +137,6 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
           actorId: PRIVACY_PURGE_ACTOR,
         }, tx);
       }
-      if (report.batches === 0) report.deletedRecords = await runtime.countDeletedRecords(tx, scope, result.businessDate);
       return result;
     });
     report.batches += 1;
@@ -148,7 +147,33 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
     report.ledgerPendingDecision = counts.ledgerPendingDecision;
     if (mode === 'simular' || counts.remaining <= 0 || eliminatedOf(counts) === 0) break;
   }
+  await purgeDeleted(runtime, scope, mode, checkpoint, { limit, maxBatches }, report);
   return report;
+}
+
+/** Os excluídos no dia a dia, em lotes próprios: cada um na sua transação, com a trilha (só contagens). */
+async function purgeDeleted<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, checkpoint: () => Promise<void>,
+  { limit, maxBatches }: { limit: number; maxBatches: number }, report: PrivacyPurgeReport): Promise<void> {
+  for (let batches = 0; batches < maxBatches; batches += 1) {
+    await checkpoint();
+    const batch = await runtime.transaction(scope, async (tx) => {
+      const result = await runtime.purgeDeletedRecords(tx, scope, mode, limit);
+      if (result.eliminated > 0) {
+        await runtime.audit(scope, {
+          action: 'privacy.retention.purge',
+          resource: 'privacy_requests',
+          recordId: result.runId,
+          summary: `Eliminação definitiva: ${result.eliminated} registro(s) excluído(s) que passaram do prazo de guarda; ${result.remaining} para o próximo lote.`,
+          after: { ...result },
+          actorKind: 'system',
+          actorId: PRIVACY_PURGE_ACTOR,
+        }, tx);
+      }
+      return result;
+    });
+    report.deletedRecords = { expired: batch.expired - batch.eliminated, held: batch.held, eliminated: report.deletedRecords.eliminated + batch.eliminated };
+    if (batch.eliminated === 0 || batch.remaining === 0) break;
+  }
 }
 
 function countsOf(raw: unknown): PrivacyPurgeCounts {
@@ -164,7 +189,7 @@ export function postgresPrivacyPurgeRuntime(database: DatabaseService,
       const result = await tx.execute(sql`SELECT dz23_private.privacy_purge_expired(${scope.tenantId}, ${scope.companyId}, ${mode}, ${limit}) AS counts`);
       return countsOf((result.rows[0] as { counts: unknown }).counts);
     },
-    countDeletedRecords,
+    purgeDeletedRecords,
     audit,
   };
 }
@@ -202,7 +227,7 @@ export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { r
         held: report.held, remaining: report.remaining, ledgerPendingDecision: report.ledgerPendingDecision,
         deletedRecords: report.deletedRecords,
       }, mode === 'real' ? 'expurgo ao fim da guarda' : 'expurgo ao fim da guarda (simulação)');
-      return { processed: report.eliminated, failed: 0 };
+      return { processed: report.eliminated + report.deletedRecords.eliminated, failed: 0 };
     },
   };
 }

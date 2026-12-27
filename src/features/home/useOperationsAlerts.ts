@@ -56,6 +56,7 @@ export function useOperationsAlerts(options: { enabled: boolean }): OperationsAl
       : null,
     offlinePending: canPos && pos.data ? pos.data.offlinePending.count : null,
     offlineApprovals: canPos && pos.data ? pos.data.offlineApprovals?.count ?? null : null,
+    offlineUnusual: canPos && pos.data ? pos.data.offlineUnusual?.count ?? null : null,
   });
 
   const failed = [

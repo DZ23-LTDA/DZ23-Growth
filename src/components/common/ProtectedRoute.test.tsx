@@ -59,6 +59,19 @@ describe("ProtectedRoute", () => {
     });
   });
 
+  it("servidor fora na abertura: a sessão salva continua e a tela oferece tentar de novo", () => {
+    act(() => useAuthStore.setState({ sessionId: "sessao-1" }));
+    renderProtectedRoute({ ...authValue, serverUnavailable: true });
+    expect(screen.getByText("O sistema não respondeu")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+    expect(screen.queryByText("login")).toBeNull();
+  });
+
+  it("sem sessão salva, vai para a entrada mesmo com o servidor fora", () => {
+    renderProtectedRoute({ ...authValue, serverUnavailable: true });
+    expect(screen.getByText("login")).toBeInTheDocument();
+  });
+
   it("allows a protected route while AuthContext is catching up to a persisted session", () => {
     act(() => {
       useAuthStore.getState().setSession({

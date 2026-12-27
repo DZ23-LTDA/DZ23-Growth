@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { normalizeBrazilPhone } from '../../dunning/channels/channel.port.js';
+import { isArchivedAddress } from '../../omnichannel/previous-owner.js';
 
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 
@@ -62,7 +63,8 @@ export async function inboxConversationLinks(tx: DatabaseTransaction, scope: { t
      WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
      ORDER BY c.id`)).map((row) => ({ row, trusted: row.channel !== 'web_chat',
     // No chat do site a pessoa digita o telefone como quiser: só serve de candidato.
-    phone: row.channel === 'web_chat' ? normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null) : channelPhone(row.external_id, row.phone) }));
+    // Número que mudou de dono: a conversa antiga não é de quem o usa hoje.
+    phone: isArchivedAddress(row.external_id) ? null : row.channel === 'web_chat' ? normalizeBrazilPhone(typeof row.phone === 'string' ? row.phone : null) : channelPhone(row.external_id, row.phone) }));
 
   const tails = [...new Set(conversations.flatMap(({ phone }) => (phone === null ? [] : [phone.slice(-8)])))];
   const partiesByPhone = new Map<string, Map<string, boolean>>();

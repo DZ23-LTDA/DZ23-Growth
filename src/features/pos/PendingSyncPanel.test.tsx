@@ -53,6 +53,29 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     await expectNoAxeViolations(container);
   });
 
+  it("SEG-13: a venda fora do normal aparece com o motivo em português para quem aprova vendas, sem botão de decisão", async () => {
+    server = newPosFake({ offlineSales: [
+      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", operatorName: "Bia SINTETICO", conflicts: [{ kind: "fora_do_normal", reasons: ["valor_alto", "aparelho_parado", "motivo_novo"] }] }),
+      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000302", state: "aceita", conflicts: [] }),
+    ] });
+    installPosFake(mockedApi, server);
+    const { container } = renderPos(<PendingSyncPanel />);
+    const region = await screen.findByRole("region", { name: "Vendas fora do normal" });
+    expect(within(region).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(region).getByText("Fora do normal: valor muito acima do costume; aparelho estava parado há dias; venda diferente do costume.")).toBeInTheDocument();
+    expect(within(region).getByText(/por Bia SINTETICO/u)).toBeInTheDocument();
+    expect(within(region).queryByRole("button")).toBeNull();
+    await expectNoAxeViolations(container);
+  });
+
+  it("SEG-13: quem não aprova vendas não pede nem vê a lista de fora do normal", async () => {
+    mocks.access.options = { denyActions: [["sales", "approve"]] };
+    renderPos(<PendingSyncPanel />);
+    await screen.findByRole("list", { name: "Vendas que chegaram da fila" });
+    expect(screen.queryByRole("region", { name: "Vendas fora do normal" })).toBeNull();
+    expect(mockedApi.get.mock.calls.some(([, options]) => (options as { query?: { unusual?: string } } | undefined)?.query?.unusual !== undefined)).toBe(false);
+  });
+
   it("FIX-F6-FINAL: a venda que ainda está na fila reabre o comprovante guardado no aparelho", async () => {
     const user = userEvent.setup();
     mocks.service!.posService.offline.deviceReceipt.mockResolvedValue({ ...makeReceipt({ client: null }), pendingSend: true });

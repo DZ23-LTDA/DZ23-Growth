@@ -1,0 +1,49 @@
+#!/bin/bash
+# Leva para fora do servidor o registro dos apagamentos (docs/security/politica-de-retencao.md, "Cópias de segurança").
+# Uso: dz23-registro-apagamentos [--primeira-vez]. O registro tem só identificador, resumo e hora; nenhum dado pessoal.
+# Se o banco for uma cópia restaurada, a exportação recusa e nada aqui é trocado: siga docs/disaster-recovery-runbook.md.
+set -Eeuo pipefail
+umask 077
+
+dir=/var/lib/dz23-registro-apagamentos
+log=apagamentos.jsonl
+head=$log.cabeca.json
+uploader=${R2_UPLOADER:-/data/platform/shared/backup-jobs/r2put.py}
+[[ $EUID -eq 0 && -d "$dir" && ! -L "$dir" && $(stat -c '%u:%a' "$dir") == 0:700 ]]
+
+exec 9>/run/lock/dz23-registro-apagamentos.lock
+flock -n 9 || exit 0
+
+# Pasta vazia é servidor novo ou disco perdido: começar do zero esconderia o que já foi apagado.
+if [[ ! -f "$dir/$log" && "${1:-}" != --primeira-vez ]]; then
+  echo 'FALHA: falta o registro anterior. Traga a cópia dele, ou rode uma vez com --primeira-vez se ele nunca existiu.' >&2
+  exit 1
+fi
+
+mapfile -t containers < <(docker ps --filter 'label=coolify.resourceName=dz23-api-production' --format '{{.ID}}')
+(( ${#containers[@]} == 1 ))
+api=${containers[0]}
+work=$(docker exec "$api" mktemp -d /tmp/registro-apagamentos.XXXXXX)
+trap 'docker exec "$api" rm -rf -- "$work" >/dev/null 2>&1 || true' EXIT
+
+for file in "$log" "$head"; do
+  if [[ -f "$dir/$file" ]]; then
+    docker exec -i "$api" sh -c 'cat > "$1"' sh "$work/$file" < "$dir/$file"
+  fi
+done
+docker exec "$api" node dist/scripts/privacy-erasures.js exportar --arquivo "$work/$log"
+for file in "$log" "$head"; do
+  docker exec "$api" cat "$work/$file" > "$dir/.$file.novo"
+done
+# Primeiro as linhas, depois a cabeça: uma queda no meio deixa linhas a mais, nunca a menos.
+for file in "$log" "$head"; do
+  sync "$dir/.$file.novo"
+  mv -f -- "$dir/.$file.novo" "$dir/$file"
+done
+
+# Uma pasta por dia fora do servidor: a de hoje é trocada a cada rodada, as anteriores ficam.
+day=$(date -u +%F)
+for file in "$log" "$head"; do
+  python3 "$uploader" "$dir/$file" "registro-de-apagamentos/$day/$file"
+done
+echo 'DZ23_REGISTRO_APAGAMENTOS=PASS'

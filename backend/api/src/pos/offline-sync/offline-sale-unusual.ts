@@ -1,0 +1,62 @@
+import { CLOCK_TOLERANCE_MS, OFFLINE_QUEUE_MAX_AGE_MS } from './offline-sync.types.js';
+
+import type { OfflineConflict, OfflineSaleInput, OfflineUnusualReason, PosDeviceRow } from './offline-sync.types.js';
+
+/**
+ * SEG-13: o que, numa venda feita sem internet, merece um aviso ao dono. É aviso, não trava: a venda entra (ou é recusada) pelas
+ * mesmas regras de sempre. Os motivos ficam na própria venda e na trilha.
+ */
+/** Quantas vendas do mesmo aparelho em 24 horas já pedem um aviso (um por dia, não um por venda). */
+export const UNUSUAL_SALES_PER_DAY = 100;
+/** Muito acima do costume: tantas vezes a média das vendas recentes, e nunca abaixo de um piso. */
+export const UNUSUAL_AVERAGE_TIMES = 10;
+export const UNUSUAL_MIN_CENTS = 50_000;
+/** Empresa ainda sem costume (poucas vendas): vale um valor fixo. */
+export const UNUSUAL_HISTORY = 20;
+export const UNUSUAL_NEW_COMPANY_CENTS = 500_000;
+/** Aparelho sem falar com o sistema por tanto tempo (fim de semana prolongado não conta). */
+export const UNUSUAL_IDLE_MS = 5 * 24 * 60 * 60_000;
+
+/** O costume da empresa e do aparelho, lido antes de gravar a venda. */
+export interface OfflineSaleHabits {
+  /** Vendas deste aparelho que chegaram nas últimas 24 horas. */
+  receivedToday: number;
+  /** Já houve aviso de muitas vendas deste aparelho nas últimas 24 horas. */
+  warnedToday: boolean;
+  /** Vendas recentes da empresa que entraram na média. */
+  recentSales: number;
+  averageCents: number;
+}
+
+export function unusualReasons(input: {
+  sale: OfflineSaleInput;
+  soldAt: string;
+  now: Date;
+  device: PosDeviceRow | null;
+  window: { openedAt: string; closedAt: string | null } | null;
+  habits: OfflineSaleHabits;
+  withoutLicense: boolean;
+}): OfflineUnusualReason[] {
+  const { habits, device, window } = input;
+  const now = input.now.getTime();
+  const soldAt = Date.parse(input.soldAt);
+  const total = input.sale.payments.reduce((sum, payment) => sum + payment.amountCents, 0) - input.sale.changeCents;
+  const usual = habits.recentSales >= UNUSUAL_HISTORY ? Math.max(habits.averageCents * UNUSUAL_AVERAGE_TIMES, UNUSUAL_MIN_CENTS) : UNUSUAL_NEW_COMPANY_CENTS;
+  const reasons: OfflineUnusualReason[] = [];
+  if (habits.receivedToday + 1 >= UNUSUAL_SALES_PER_DAY && !habits.warnedToday) reasons.push('muitas_vendas');
+  if (total >= usual) reasons.push('valor_alto');
+  if (soldAt > now + CLOCK_TOLERANCE_MS) reasons.push('data_no_futuro');
+  else if (now - soldAt > OFFLINE_QUEUE_MAX_AGE_MS) reasons.push('venda_antiga');
+  if (window && (soldAt < Date.parse(window.openedAt) - CLOCK_TOLERANCE_MS || (window.closedAt !== null && soldAt > Date.parse(window.closedAt) + CLOCK_TOLERANCE_MS))) {
+    reasons.push('fora_do_turno');
+  }
+  if (!device || !device.active) reasons.push('aparelho_nao_liberado');
+  else if (now - Date.parse(device.lastHeartbeatAt ?? device.createdAt) > UNUSUAL_IDLE_MS) reasons.push('aparelho_parado');
+  if (input.withoutLicense) reasons.push('sem_assinatura');
+  return reasons;
+}
+
+/** O aviso é para quem responde pelas vendas da empresa; as outras pessoas veem só o que precisam resolver. */
+export function visibleConflicts(conflicts: OfflineConflict[], canSeeUnusual: boolean): OfflineConflict[] {
+  return canSeeUnusual ? conflicts : conflicts.filter((conflict) => conflict.kind !== 'fora_do_normal');
+}

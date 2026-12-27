@@ -173,6 +173,25 @@ test('systemd orders and bounds the daily backup chain', async () => {
   assert.match(verifierTimer, /OnCalendar=\*-\*-\* 06:00:00/u);
 });
 
+test('the erasure log leaves the server every five minutes and never restarts silently', async () => {
+  const [script, service, timer] = await Promise.all([
+    read('ops/backup/dz23-registro-apagamentos'),
+    read('ops/systemd/dz23-registro-apagamentos.service'),
+    read('ops/systemd/dz23-registro-apagamentos.timer'),
+  ]);
+
+  assert.match(script, /set -Eeuo pipefail/u);
+  assert.match(script, /flock -n 9/u);
+  assert.match(script, /! -f "\$dir\/\$log" && "\$\{1:-\}" != --primeira-vez/u);
+  assert.match(script, /privacy-erasures\.js exportar --arquivo/u);
+  assert.match(script, /registro-de-apagamentos\/\$day\/\$file/u);
+  assert.ok(script.indexOf('exportar --arquivo') < script.indexOf('mv -f --'));
+  assert.match(service, /EnvironmentFile=\/etc\/dz23-backup\/r2\.env/u);
+  assert.match(service, /StateDirectoryMode=0700/u);
+  assert.match(service, /ProtectSystem=strict/u);
+  assert.match(timer, /OnCalendar=\*:0\/5/u);
+});
+
 test('the coordinator creates one bounded and exact offsite recovery unit', async () => {
   const script = await read('ops/backup/dz23-coordinated-backup');
 
@@ -221,6 +240,7 @@ test('tracked backup programs contain no embedded credential values', async () =
     'ops/backup/dz23-verify-current-local-backups',
     'ops/backup/dz23-verify-current-restore-rehearsal',
     'ops/backup/dz23-coordinated-backup',
+    'ops/backup/dz23-registro-apagamentos',
     'ops/backup/dz23-backup-legacy137-capsule-restic',
     'ops/backup/dz23-verify-legacy137-capsule-restic',
     'ops/backup/dz23-legacy137-capsule-manifest.py',

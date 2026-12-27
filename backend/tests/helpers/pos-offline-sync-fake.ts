@@ -108,12 +108,20 @@ export function fakeOfflineSync(options: {
       return true;
     },
     listOfflineSales: async (_tx, _scope, query) => [...offline.values()]
-      .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId)
+      .filter((row) => (query.approval ? row.approval?.state === query.approval : true) && (query.unusualSince ? row.receivedAt >= query.unusualSince && row.conflicts.some((item) => item.kind === 'fora_do_normal') : true) && (query.state ? row.state === query.state : true) && (query.ownerId === null || row.shiftOwnerId === query.ownerId)
         && (!query.cursor || row.receivedAt < query.cursor.receivedAt || (row.receivedAt === query.cursor.receivedAt && row.id < query.cursor.id)))
       .sort((left, right) => (left.receivedAt === right.receivedAt ? (left.id < right.id ? 1 : -1) : left.receivedAt < right.receivedAt ? 1 : -1))
       .slice(0, query.limit),
     shiftWindow: async () => ({ ...window }),
     countReceivedSince: async (_tx, _scope, deviceId, since) => [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since).length,
+    habits: async (_tx, _scope, deviceId, since) => {
+      const own = [...offline.values()].filter((row) => row.deviceId === deviceId.toLowerCase() && row.receivedAt > since);
+      const total = [...env.sales.values()].reduce((sum, sale) => sum + sale.totalCents, 0);
+      return {
+        receivedToday: own.length, warnedToday: own.some((row) => row.conflicts.some((item) => item.kind === 'fora_do_normal' && item.reasons.includes('muitas_vendas'))),
+        recentSales: env.sales.size, averageCents: env.sales.size > 0 ? Math.trunc(total / env.sales.size) : 0,
+      };
+    },
     setSoldAt: async (_tx, _scope, saleId, at) => { soldAt.set(saleId, at); log.push('setSoldAt'); },
     insertLateSyncEvent: async (_tx, _scope, input) => { events.push(input); log.push('event:venda_apos_fechamento'); },
     markItemsStocked: async (_tx, _scope, saleId) => { stocked.push(saleId); log.push('markItemsStocked'); },

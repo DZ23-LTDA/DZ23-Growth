@@ -121,7 +121,19 @@ export interface OutboundMessageEnqueuer {
   }): Promise<InboxMessage>;
 }
 
+/** O que aconteceu quando a equipe disse que o número mudou de dono. */
+export interface NumberChange {
+  /** Conversas que viraram histórico do dono anterior. */
+  conversations: number;
+  /** Mensagens que ainda não tinham saído e não saem mais. */
+  unsentMessages: number;
+  /** Cadastros do dono anterior que ainda têm o número. */
+  partiesWithNumber: Array<{ id: string; name: string }>;
+}
+
 export interface OmnichannelRepository extends OutboundMessageEnqueuer {
+  /** Separa do número tudo o que era do dono anterior; a próxima mensagem abre uma conversa nova. */
+  numberChanged(input: { scope: InboxScope; conversationId: string; actorId: string; now: Date }): Promise<NumberChange>;
   ingest(input: {
     scope: InboxScope;
     channel: ChannelKind;

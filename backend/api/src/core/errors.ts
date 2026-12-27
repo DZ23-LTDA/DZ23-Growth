@@ -14,9 +14,9 @@ export type NormalizedError = {
   headers?: Record<string, string>;
 };
 
-/** Código numérico (operação abortada, por exemplo) não é do Fastify nem do domínio: segue como erro comum. */
+/** Código que não é texto (o número da operação abortada, por exemplo) não é do Fastify nem do domínio: segue como erro comum. */
 function isFastifyError(error: unknown): error is FastifyError {
-  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code !== 'number';
+  return typeof error === 'object' && error !== null && 'code' in error && (typeof error.code === 'string' || error.code === undefined);
 }
 
 function hasStatusCode(error: unknown): error is { statusCode: number; message?: string; code?: string } {

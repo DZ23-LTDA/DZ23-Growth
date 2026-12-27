@@ -407,7 +407,8 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
     if (path === "/api/pos/v2/tef/connection") return ok({ connection: fake.tefConnection });
     if (path === "/api/pos/v2/tef/transactions") return ok({ items: fake.tef.filter((tx) => (!query.shiftId || tx.shiftId === query.shiftId) && (!query.status || tx.status === query.status)) });
     if (path === "/api/pos/v2/offline-sales") {
-      const matched = fake.offlineSales.filter((sale) => !query.approval || sale.approval?.state === query.approval);
+      const matched = fake.offlineSales.filter((sale) => (!query.approval || sale.approval?.state === query.approval)
+        && (query.unusual !== "true" || sale.conflicts.some((conflict) => conflict.kind === "fora_do_normal")));
       const start = Number(query.cursor ?? 0);
       const end = start + Number(query.limit);
       return ok({ items: matched.slice(start, end), nextCursor: end < matched.length ? String(end) : null });

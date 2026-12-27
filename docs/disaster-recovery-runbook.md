@@ -72,10 +72,46 @@ Minimum pass criteria:
 
 - DZ23 dump restores with exit code `0`;
 - restored DZ23 migration count matches the backup line being claimed;
+- erasures are reapplied with exit code `0` (next section);
 - temporary restore containers are removed after validation.
 
 Do not treat an old successful restore as current for a later schema-changing
 release. A new migration requires a fresh backup or a documented launch risk.
+
+## Reapply Erasures Before Opening
+
+A backup brings back what was erased after it was taken. No restored database
+may serve users until the erasure log has been reapplied and verified.
+
+1. Keep the system closed: no public traffic, no workers. Write down the time
+   the old system stopped accepting writes (ISO 8601 with offset).
+2. Stop `dz23-registro-apagamentos.timer`. Fetch the most recent off-server
+   copy of `apagamentos.jsonl` and `apagamentos.jsonl.cabeca.json` (prefix
+   `registro-de-apagamentos/<date>/`) into one directory. Never start a new
+   log over a restored database.
+3. Restore the database, apply migrations, and prefer rebuilding the vector
+   index from source data over restoring it.
+4. With the API environment (database, storage, Sofia memory) and
+   `DATABASE_MIGRATION_URL`, run in the API image:
+
+```bash
+npm run privacy:erasures -- conferir --arquivo <path>/apagamentos.jsonl
+npm run privacy:erasures -- reaplicar --arquivo <path>/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
+```
+
+5. Open the system only on exit code `0`. Exit code `2` lists what is still
+   stored and why; `1` means the log is missing, broken or the run failed.
+   Resolve and repeat: the command is safe to run again.
+6. When the log ends before the stop time, the command refuses. Check the
+   erasure requests of that interval by other means, redo them, and repeat with
+   `--janela-conferida "<operator name>"`.
+7. Run `privacy:erasures -- exportar` once by hand, then start the timer again.
+
+Installation: `ops/backup/dz23-registro-apagamentos` goes to
+`/usr/local/sbin/`, the units to `/etc/systemd/system/`, and the first run is
+`systemctl start` after one manual `dz23-registro-apagamentos --primeira-vez`.
+A failed run stays visible in `systemctl --failed`; the log must not be older
+than the accepted window.
 
 ## Volume and Object Restore Evidence
 

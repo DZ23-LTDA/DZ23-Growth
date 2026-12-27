@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { keepSessionIf } from './keep-session-if.js';
+
 import type {
   AuthSession,
   CreateSessionInput,
@@ -56,15 +58,17 @@ export class SessionsService implements SessionRepository {
 
   /** `options.reasonCode` só vai para a auditoria (ex.: SESSION_COMPANY_SWITCH, F1-E1). */
   async createSession(input: CreateSessionInput, options: { reasonCode?: string } = {}): Promise<AuthSession> {
-    const session = await (await this.repository()).createSession(input);
-    await this.recordAudit({
-      action: 'session_created',
-      status: 'success',
-      session,
-      ...(options.reasonCode ? { reasonCode: options.reasonCode } : {}),
+    const repository = await this.repository();
+    const session = await repository.createSession(input);
+    return keepSessionIf(repository, session.id, async () => {
+      await this.recordAudit({
+        action: 'session_created',
+        status: 'success',
+        session,
+        ...(options.reasonCode ? { reasonCode: options.reasonCode } : {}),
+      });
+      return session;
     });
-
-    return session;
   }
 
   async getSessionById(sessionId: string): Promise<AuthSession | undefined> {

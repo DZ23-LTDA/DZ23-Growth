@@ -1,4 +1,5 @@
 import type { DatabaseTransaction } from '../../database/index.js';
+import type { OfflineSaleHabits } from './offline-sale-unusual.js';
 import type { PosSaleV2CancelPreview, PosSaleV2Input, PosSaleV2ItemInput, SaleV2Backend, SaleV2Scope } from '../sales-v2/index.js';
 
 /**
@@ -39,7 +40,13 @@ export type OfflineConflict =
   | { kind: 'catalogo_ausente'; productIds: string[] }
   | { kind: 'relogio_divergente'; declaredSoldAt: string; businessSoldAt: string }
   /** FIX-O14C: o cliente informado não existe mais nesta empresa; a venda entrou sem cliente (sem guardar o texto digitado). */
-  | { kind: 'cliente_removido' };
+  | { kind: 'cliente_removido' }
+  /** SEG-13: a venda fugiu do costume; é aviso para quem responde pelas vendas da empresa, e não muda a venda. */
+  | { kind: 'fora_do_normal'; reasons: OfflineUnusualReason[] };
+
+export type OfflineUnusualReason = 'muitas_vendas' | 'valor_alto' | 'data_no_futuro' | 'venda_antiga' | 'fora_do_turno' | 'aparelho_nao_liberado' | 'aparelho_parado' | 'sem_assinatura';
+/** Por quantos dias a venda fora do normal fica no sino e na lista própria (na venda e na trilha fica sempre). */
+export const OFFLINE_UNUSUAL_DAYS = 7;
 
 /** Linha da venda offline: o nome gravado no aparelho serve para o item que saiu do catálogo (ADR-0008 §2.8). */
 export type OfflineSaleItemInput = PosSaleV2ItemInput & { name?: string | undefined };
@@ -128,7 +135,7 @@ export interface OfflineSaleView extends Omit<OfflineSaleRow, 'shiftOwnerId'> {
   productIds: string[];
 }
 
-export interface OfflineSaleListQuery { ownerId: string | null; state?: OfflineSaleState; approval?: OfflineApprovalState; limit: number; cursor?: { receivedAt: string; id: string } | null }
+export interface OfflineSaleListQuery { ownerId: string | null; state?: OfflineSaleState; approval?: OfflineApprovalState; unusualSince?: string; limit: number; cursor?: { receivedAt: string; id: string } | null }
 
 /** O que a sincronização lê e grava além da venda v2 (D3). Tudo na transação de quem chama; nenhuma conexão própria. */
 export interface OfflineSyncRepository<Tx> {
@@ -151,6 +158,8 @@ export interface OfflineSyncRepository<Tx> {
   shiftWindow(tx: Tx, scope: SaleV2Scope, shiftId: string): Promise<{ openedAt: string; closedAt: string | null } | null>;
   /** Quantas vendas deste aparelho chegaram depois de `since` (qualquer desfecho). */
   countReceivedSince(tx: Tx, scope: SaleV2Scope, deviceId: string, since: string): Promise<number>;
+  /** SEG-13: o costume do aparelho (desde `since`) e da empresa, para o aviso de venda fora do normal. */
+  habits(tx: Tx, scope: SaleV2Scope, deviceId: string, since: string): Promise<OfflineSaleHabits>;
   setSoldAt(tx: Tx, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void>;
   /** Evento só-inserção `venda_apos_fechamento` no turno original (o fechamento gravado não muda). */
   insertLateSyncEvent(tx: Tx, scope: SaleV2Scope, input: { registerId: string; saleId: string; payload: Record<string, unknown>; actorId: string }): Promise<void>;

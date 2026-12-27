@@ -27,6 +27,14 @@ describe("alertas do sino da F5 (F5-H3)", () => {
     expect(buildOperationsAlerts({ ...NONE, offlineApprovals: 1 }).map((item) => item.title)).toEqual(["1 venda offline precisa de aprovação do gerente"]);
   });
 
+  it("SEG-13: venda sem internet fora do normal vira aviso para quem responde pelas vendas", () => {
+    const [alert, ...others] = buildOperationsAlerts({ ...NONE, offlineUnusual: 3 });
+    expect(others).toEqual([]);
+    expect(alert).toMatchObject({ id: "vendas-fora-do-normal", title: "3 vendas sem internet fora do normal", to: "/dashboard/caixa", actionLabel: "Conferir as vendas" });
+    expect(buildOperationsAlerts({ ...NONE, offlineUnusual: 1 })[0]?.title).toBe("1 venda sem internet fora do normal");
+    expect(buildOperationsAlerts({ ...NONE, offlineUnusual: 0 })).toEqual([]);
+  });
+
   it("os sete avisos, na ordem do sino, com texto no plural certo, o que fazer e o lugar onde se resolve", () => {
     const alerts = buildOperationsAlerts({
       belowMinimum: 7,

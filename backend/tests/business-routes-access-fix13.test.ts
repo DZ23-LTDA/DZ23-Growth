@@ -253,6 +253,7 @@ const inboxRoutes: Route[] = [
   { method: 'DELETE', url: `/api/inbox/macros/${id}`, target: ['inbox', 'delete'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/intelligence`, payload: { text: 'Cliente pediu orçamento.' }, target: ['inbox', 'view'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/surveys`, payload: { kind: 'csat', score: 5 }, target: ['inbox', 'edit'] },
+  { method: 'POST', url: `/api/inbox/conversations/${id}/number-changed`, target: ['inbox', 'edit'] },
   { method: 'POST', url: '/api/inbox/conversations', payload: { queueId: id, customerName: 'Cliente', channel: 'web_chat' }, target: ['inbox', 'create'] },
   { method: 'PATCH', url: `/api/inbox/conversations/${id}`, payload: { expectedVersion: 1, status: 'pending' }, target: ['inbox', 'edit'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/messages/${other}/resend`, target: ['inbox', 'create'] },

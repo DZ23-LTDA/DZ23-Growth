@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { SaleV2Scope } from '../sales-v2/sale-v2.types.js';
+import type { OfflineSaleHabits } from './offline-sale-unusual.js';
 import type {
   NewOfflineSale,
   OfflineApprovalState,
@@ -199,6 +200,9 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
     const conditions = [sql`o.tenant_id = ${scope.tenantId}`, sql`o.company_id = ${scope.companyId}`, unitFilter(sql.raw('o.business_unit_id'), scope)];
     if (query.state) conditions.push(sql`o.state = ${query.state}`);
     if (query.approval) conditions.push(sql`o.approval_state = ${query.approval}`);
+    if (query.unusualSince) {
+      conditions.push(sql`o.conflicts @> '[{"kind":"fora_do_normal"}]'::jsonb`, sql`o.received_at >= ${query.unusualSince}::timestamptz`);
+    }
     if (query.ownerId !== null) conditions.push(sql`r.created_by = ${query.ownerId}`);
     if (query.cursor) conditions.push(sql`(o.received_at, o.id) < (${query.cursor.receivedAt}::timestamptz, ${query.cursor.id}::uuid)`);
     const result = await tx.execute(sql`${OFFLINE_SELECT} WHERE ${sql.join(conditions, sql` AND `)}
@@ -220,6 +224,21 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
       WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.device_id = ${deviceId.toLowerCase()}::uuid
         AND o.received_at > ${since}::timestamptz`);
     return Number((result.rows[0] as { total: number | string }).total);
+  }
+
+  async habits(tx: DatabaseTransaction, scope: SaleV2Scope, deviceId: string, since: string): Promise<OfflineSaleHabits> {
+    const device = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS received,
+        COALESCE(pg_catalog.bool_or(o.conflicts @> '[{"kind":"fora_do_normal","reasons":["muitas_vendas"]}]'::jsonb), false) AS warned
+      FROM public.pos_offline_sales AS o
+      WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.device_id = ${deviceId.toLowerCase()}::uuid
+        AND o.received_at > ${since}::timestamptz`);
+    const recent = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS total, COALESCE(pg_catalog.trunc(pg_catalog.avg(s.total_cents)), 0)::bigint::text AS average
+      FROM (SELECT p.total_cents FROM public.pos_sales AS p
+             WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.status = 'concluida'
+             ORDER BY p.created_at DESC, p.id LIMIT 200) AS s`);
+    const own = device.rows[0] as { received: number | string; warned: boolean };
+    const company = recent.rows[0] as { total: number | string; average: string };
+    return { receivedToday: Number(own.received), warnedToday: own.warned === true, recentSales: Number(company.total), averageCents: safeInt(company.average) };
   }
 
   async setSoldAt(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void> {

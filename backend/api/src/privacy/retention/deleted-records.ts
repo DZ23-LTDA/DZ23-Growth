@@ -1,7 +1,5 @@
 import { sql } from 'drizzle-orm';
 
-import { retentionTermOf } from './retention-policy.js';
-
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { WorkspaceRecordResource } from '../../workspace-records/index.js';
 
@@ -13,25 +11,28 @@ export const DELETED_RECORD_RESOURCES = [
   'tasks', 'projects', 'calendar', 'whatsapp', 'automations', 'agents', 'knowledge', 'reports',
 ] as const satisfies readonly WorkspaceRecordResource[];
 
+export type DeletedRecordsMode = 'simular' | 'real';
+
 export interface DeletedRecordCounts {
-  /** Passou do prazo e nada o segura: é o que sairia de vez. */
+  /** Passou do prazo e nada o segura: é o que sai de vez no modo real. */
   expired: number;
   /** Passou do prazo, mas há processo aberto na empresa. O registro não diz de quem é, então qualquer processo o segura. */
   held: number;
+  /** Eliminados neste lote (sempre 0 no modo simular). */
+  eliminated: number;
+}
+export interface DeletedRecordsBatch extends DeletedRecordCounts {
+  runId: string;
+  /** Vencidos que ficaram para o próximo lote. */
+  remaining: number;
 }
 
-/** Conta, sem alterar nada, os excluídos que passaram do prazo da classe 21 (dia da exclusão no fuso da empresa). */
-export async function countDeletedRecords(tx: DatabaseTransaction, scope: { tenantId: string; companyId: string }, businessDate: string): Promise<DeletedRecordCounts> {
-  const days = retentionTermOf('registro_excluido', 'dias');
-  const result = await tx.execute(sql`
-    SELECT count(*)::int AS total,
-           EXISTS (SELECT 1 FROM public.privacy_legal_holds AS h
-                    WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.released_at IS NULL) AS held
-      FROM public.workspace_records AS r
-      JOIN public.companies AS c ON c.tenant_id = ${scope.tenantId} AND c.id::text = ${scope.companyId}
-     WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId}
-       AND r.resource IN (${sql.join(DELETED_RECORD_RESOURCES.map((resource) => sql`${resource}`), sql`, `)})
-       AND (r.deleted_at AT TIME ZONE c.timezone)::date + ${days}::int < ${businessDate}::date`);
-  const row = result.rows[0] as { total: number; held: boolean };
-  return row.held ? { expired: 0, held: row.total } : { expired: row.total, held: 0 };
+/**
+ * Um lote da classe 21 (dia da exclusão no fuso da empresa), na função `dz23_private.privacy_purge_deleted_records` (migração 20261229000620):
+ * a lista do que pode sair, o prazo da matriz, o processo aberto e o vínculo com venda ou financeiro são conferidos lá dentro.
+ */
+export async function purgeDeletedRecords(tx: DatabaseTransaction, scope: { tenantId: string; companyId: string }, mode: DeletedRecordsMode, limit: number): Promise<DeletedRecordsBatch> {
+  const result = await tx.execute(sql`SELECT dz23_private.privacy_purge_deleted_records(${scope.tenantId}, ${scope.companyId}, ${mode}, ${limit}) AS counts`);
+  const { counts } = result.rows[0] as { counts: unknown };
+  return (typeof counts === 'string' ? JSON.parse(counts) : counts) as DeletedRecordsBatch;
 }

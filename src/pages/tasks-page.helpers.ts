@@ -38,7 +38,8 @@ export function getTaskDetailLines(task: Task, zone: InstantZone): string[] {
   lines.push(`${task.dueAt ? formatDayOrInstant(task.dueAt, zone, "completo") : "Sem prazo"} · ${owner || "Sem responsavel"}`);
 
   if (task.contactName || task.contactWaId) {
-    lines.push(`Contato: ${task.contactName ?? task.contactWaId}`);
+    const number = task.contactWaId?.startsWith("anterior:") ? "número que mudou de dono" : task.contactWaId;
+    lines.push(`Contato: ${task.contactName ?? number}`);
   }
 
   if (task.nextAction) {

@@ -14,21 +14,32 @@ import { workerAuditRequest } from '../../scheduler/operations-worker.runtime.js
 import { StorageService } from '../../storage/index.js';
 import { PRIVACY_ERASE_SYSTEM_ACTOR, PrivacyEraseJobs } from './erase-jobs.js';
 
+import type { DatabaseService } from '../../database/index.js';
+import type { EraseJobsOptions } from './erase-jobs.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 
 export const PRIVACY_ERASE_JOB = 'apagamento-titular';
 export const PRIVACY_ERASE_EVERY_MS = 5 * 60_000;
 
-export function defaultPrivacyEraseJobs(ctx: FinanceJobContext): PrivacyEraseJobs {
-  const config = ConfigService.fromEnv();
-  const assets = new AssetService(new DrizzleAssetRepository(ctx.database), new StorageService(config));
-  assets.storageQuota = planStorageQuota(new BillingService(new BillingRepositoryFactory(config, ctx.database, {
+/** Os arquivos com a cota do plano, montados com o ambiente do processo. */
+export function privacyEraseAssets(database: DatabaseService, config: ConfigService): AssetService {
+  const assets = new AssetService(new DrizzleAssetRepository(database), new StorageService(config));
+  assets.storageQuota = planStorageQuota(new BillingService(new BillingRepositoryFactory(config, database, {
     fallbackRepository: new InMemoryBillingRepository({ plans: createBillingPlansFromEnv(config.env) }),
   })).limits);
-  const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
+  return assets;
+}
+
+/** A trilha do que roda sem uma pessoa na sessão. */
+export function defaultPrivacyEraseAudit(database: DatabaseService, config: ConfigService, actorId: string): NonNullable<EraseJobsOptions['audit']> {
+  const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
   const systemRequest = workerAuditRequest(`worker:${PRIVACY_ERASE_JOB}`);
-  return new PrivacyEraseJobs(ctx.database, conversationErasePorts({ aiMemory: createQdrantMemoryService(config), assets }), {
-    audit: (event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, actorKind: 'system', actorId: PRIVACY_ERASE_SYSTEM_ACTOR }, tx),
+  return (event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, actorKind: 'system', actorId }, tx);
+}
+
+export function defaultPrivacyEraseJobs(ctx: Pick<FinanceJobContext, 'database' | 'scope'> & { logger: Pick<FinanceJobContext['logger'], 'error'> }, config: ConfigService = ConfigService.fromEnv()): PrivacyEraseJobs {
+  return new PrivacyEraseJobs(ctx.database, conversationErasePorts({ aiMemory: createQdrantMemoryService(config), assets: privacyEraseAssets(ctx.database, config) }), {
+    audit: defaultPrivacyEraseAudit(ctx.database, config, PRIVACY_ERASE_SYSTEM_ACTOR),
     onError: (failure) => ctx.logger.error({ ...failure, job: PRIVACY_ERASE_JOB, companyId: ctx.scope.companyId }, 'privacy_erase_unavailable'),
   });
 }
@@ -45,4 +56,4 @@ export function createPrivacyEraseJob(build: (ctx: FinanceJobContext) => Pick<Pr
   };
 }
 
-export const privacyEraseOperationsJob: FinanceJob = createPrivacyEraseJob(defaultPrivacyEraseJobs);
+export const privacyEraseOperationsJob: FinanceJob = createPrivacyEraseJob((ctx) => defaultPrivacyEraseJobs(ctx));

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repository.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { numberAlreadyChanged, numberRequired, numbersOf } from './number-changed.js';
+import { NUMBER_CHANGED_ACTION, archivedAddress, isArchivedAddress } from './previous-owner.js';
 import type { OmnichannelRepository, CanonicalChannelContact, CanonicalChannelConversation, CanonicalChannelMessage, ChannelOutboxLease, ChannelOutboxRecord, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 
 export class InMemoryOmnichannelRepository implements OmnichannelRepository, OutboundDispatchLeaseStore {
@@ -45,6 +47,30 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     return structuredClone({ ...input.conversation, recipient: recipient(contact), providerConversationId: input.providerConversationId });
   }
 
+  async numberChanged({ scope, conversationId, actorId, now }: Parameters<OmnichannelRepository['numberChanged']>[0]) {
+    const scoped = <T extends { tenantId: string; companyId: string }>(value: T) => value.tenantId === scope.tenantId && value.companyId === scope.companyId;
+    const conversation = this.conversations.find((value) => scoped(value) && value.id === conversationId);
+    const contact = conversation && this.contacts.find((value) => scoped(value) && value.id === conversation.contactId);
+    if (isArchivedAddress(contact?.externalId)) throw numberAlreadyChanged();
+    const numbers = contact === undefined || contact.channel === 'web_chat' ? [] : numbersOf(contact.externalId, contact.phone);
+    if (numbers.length === 0) throw numberRequired();
+    const changeId = randomUUID();
+    const contacts = this.contacts.filter((value) => scoped(value) && value.channel !== 'web_chat' && numbersOf(value.externalId, value.phone).some((key) => numbers.includes(key)));
+    const conversations = this.conversations.filter((value) => scoped(value) && contacts.some((item) => item.id === value.contactId));
+    for (const item of contacts) Object.assign(item, { externalId: archivedAddress(changeId, item.id), phone: item.phone ?? `+${numbers[0]!}` });
+    for (const item of conversations) {
+      item.providerConversationId = archivedAddress(changeId, item.id);
+      const shown = this.inbox?.conversations.find((value) => scoped(value) && value.id === item.id);
+      if (shown) Object.assign(shown, { status: 'resolved', resolvedAt: shown.resolvedAt ?? now, version: shown.version + 1, updatedAt: now });
+    }
+    const messages = this.messages.filter((value) => scoped(value) && conversations.some((item) => item.id === value.conversationId));
+    const unsent = this.outbox.filter((value) => scoped(value) && value.effect === 'outbound_send' && value.status === 'pending' && messages.some((item) => item.id === value.messageId));
+    for (const item of unsent) Object.assign(item, { status: 'dead_letter', reasonCode: 'INBOX_NUMBER_CHANGED' });
+    this.inbox?.audit.push({ ...scope, id: randomUUID(), conversationId, actorId, action: NUMBER_CHANGED_ACTION, createdAt: now,
+      metadata: { changeId, partyIds: [], conversations: conversations.length, records: 0, unsent: unsent.length } });
+    return { conversations: conversations.length, unsentMessages: unsent.length, partiesWithNumber: [] };
+  }
+
   async findConversationRecipient(scope: Parameters<OmnichannelRepository['findConversationRecipient']>[0], conversationId: string) {
     const conversation = this.conversations.find((value) => value.tenantId === scope.tenantId
       && value.companyId === scope.companyId && value.id === conversationId);
@@ -76,6 +102,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const conversation = this.conversations.find((value) => scoped(value) && value.id === input.message.conversationId);
     const contact = conversation && this.contacts.find((value) => scoped(value) && value.id === conversation.contactId && value.channel === conversation.channel);
     if (!conversation || !contact) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
+    if (isArchivedAddress(contact.externalId)) throw numberAlreadyChanged();
     const existing = this.inbox?.messages.find((value) => scoped(value) && value.conversationId === input.message.conversationId && value.idempotencyKey === input.message.idempotencyKey);
     if (existing) {
       if (existing.body !== input.message.body || existing.direction !== 'outbound'
@@ -109,7 +136,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const conversation = message && this.conversations.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === message.conversationId);
     const contact = conversation && this.contacts.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === conversation.contactId && value.channel === conversation.channel);
     const canonical = message && this.messages.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId);
-    return message && conversation && contact ? { scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
+    return message && conversation && contact && !isArchivedAddress(contact.externalId) ? { scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
   }
 
   async recordOutboundDispatch(input: Parameters<OmnichannelRepository['recordOutboundDispatch']>[0]) {
@@ -366,6 +393,6 @@ function recipient(value: CanonicalChannelContact) {
     externalId: value.externalId,
     displayName: value.displayName,
     ...(value.email ? { email: value.email } : {}),
-    ...(value.phone ? { phone: value.phone } : {}),
+    ...(value.phone && !isArchivedAddress(value.externalId) ? { phone: value.phone } : {}),
   };
 }

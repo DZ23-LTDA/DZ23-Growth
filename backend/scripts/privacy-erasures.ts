@@ -1,0 +1,109 @@
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { Client } from 'pg';
+
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { ErasureLogError, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
+import { defaultReplayTools, exportErasures, replayErasures, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
+
+import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
+
+/*
+ * O registro dos apagamentos fora do banco, para uma cópia de segurança restaurada não trazer de volta o que foi apagado
+ * (docs/security/politica-de-retencao.md, "Cópias de segurança"; docs/disaster-recovery-runbook.md).
+ *
+ *   npm run privacy:erasures -- exportar --arquivo <caminho>
+ *     acrescenta ao arquivo o que foi apagado desde a última vez; roda a cada 5 minutos e o arquivo fica fora do servidor do banco
+ *   npm run privacy:erasures -- conferir --arquivo <caminho>
+ *     confere o arquivo e diz o que a base ainda guarda do que já foi apagado; não muda nada
+ *   npm run privacy:erasures -- reaplicar --arquivo <caminho> --parou-em <data e hora em que o sistema parou de gravar> [--janela-conferida "<nome>"]
+ *     depois de restaurar uma cópia e aplicar as migrações, com o sistema fechado ao público: refaz os apagamentos e confere um a um
+ *
+ * Código de saída: 0, pode liberar; 2, NÃO libere (a resposta diz o que falta); 1, erro ou arquivo incompleto: também não libere.
+ * `--janela-conferida`: quem opera declara que conferiu, por fora, os pedidos feitos entre a última exportação e a parada.
+ *
+ * Usa DATABASE_MIGRATION_URL e, para reaplicar, também o ambiente normal da API (banco, arquivos e memória da Sofia).
+ */
+type Command = { action: 'exportar' | 'conferir' | 'reaplicar'; path: string; stoppedAt?: Date; windowCheckedBy?: string };
+
+export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2), tools?: (database: DatabaseService) => ReplayTools): Promise<number> {
+  const command = readCommand(argv);
+  if (!command) {
+    return failure('PRIVACY_ERASURES_USAGE', 'Uso: exportar|conferir|reaplicar --arquivo <caminho>; reaplicar pede também --parou-em <data e hora ISO com fuso> e aceita --janela-conferida "<nome, com 3 a 60 letras>".');
+  }
+  const url = env.DATABASE_MIGRATION_URL?.trim();
+  if (!url) return failure('DATABASE_MIGRATION_URL_REQUIRED', 'Rode no ambiente da API, com DATABASE_MIGRATION_URL.');
+  const admin = new Client({ connectionString: url, application_name: 'dz23-privacy-erasures' });
+  let database: DatabaseService | undefined;
+  try {
+    await admin.connect();
+    if (command.action === 'exportar') {
+      const { added, head } = await exportErasures(admin, command.path);
+      return answer(0, { exportados: added, total: head.count, em: head.exportedAt });
+    }
+    const { entries, head } = await readErasureLog(command.path);
+    if (!head) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Sem ele não dá para saber o que a cópia trouxe de volta: não libere o sistema.');
+    if (command.action === 'conferir') {
+      const stored = await storedErasures(admin, entries);
+      return answer(stored.length === 0 ? 0 : 2, { total: entries.length, exportadoEm: head.exportedAt, aindaGuardados: stored.map(({ kind, companyId, subjectId }) => ({ kind, companyId, subjectId })) });
+    }
+    const config = ConfigService.fromEnv(env);
+    database = new DatabaseService(config);
+    // Sem banco os serviços cairiam na versão em memória, que aqui não faria nada.
+    if ((await database.health()).status !== 'connected') return failure('DATABASE_UNAVAILABLE', 'O banco da API não respondeu. Nada foi refeito.');
+    const report = await replayErasures(admin, database, tools?.(database) ?? defaultReplayTools(database, config, (event) => console.error(JSON.stringify(event))), entries);
+    const uncovered = Date.parse(head.exportedAt) < command.stoppedAt!.getTime() && !command.windowCheckedBy;
+    const released = report.pending.length === 0 && report.unfinishedJobs === 0 && !uncovered;
+    return answer(released ? 0 : 2, {
+      liberado: released, total: report.total, vieramDeVolta: report.restored, refeitos: report.redone, pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs,
+      ...(uncovered ? { janela: `O registro vai até ${head.exportedAt} e o sistema parou em ${command.stoppedAt!.toISOString()}. Confira os apagamentos desse intervalo e repita com --janela-conferida "<seu nome>".` } : {}),
+      ...(command.windowCheckedBy ? { janelaConferidaPor: command.windowCheckedBy } : {}),
+    });
+  } catch (error) {
+    if (error instanceof ErasureLogError) return failure(error.code, error.message);
+    const code = (error as { code?: unknown }).code;
+    if (code === '42P01') return failure('PRIVACY_ERASURES_MIGRATION_REQUIRED', 'A cópia é de antes do registro de apagamentos. Aplique as migrações e repita.');
+    return failure('PRIVACY_ERASURES_FAILED', `Não concluído (${typeof code === 'string' ? code : error instanceof Error ? error.name : 'erro'}). Não libere o sistema; corrija e repita.`);
+  } finally {
+    await admin.end().catch(() => undefined);
+    await database?.shutdown();
+  }
+}
+
+function readCommand([action, ...rest]: string[]): Command | null {
+  if (action !== 'exportar' && action !== 'conferir' && action !== 'reaplicar') return null;
+  const options = new Map<string, string>();
+  for (let index = 0; index < rest.length; index += 2) {
+    const [flag, value] = [rest[index]!, rest[index + 1]?.trim()];
+    if (!value || !['--arquivo', '--parou-em', '--janela-conferida'].includes(flag) || options.has(flag)) return null;
+    options.set(flag, value);
+  }
+  const path = options.get('--arquivo');
+  if (!path) return null;
+  if (action !== 'reaplicar') return options.size === 1 ? { action, path } : null;
+  const stopped = options.get('--parou-em') ?? '';
+  const name = options.get('--janela-conferida');
+  // Com fuso: sem ele a hora do servidor decidiria até onde o registro precisa ir.
+  if (!/T.*(Z|[+-]\d{2}:\d{2})$/u.test(stopped) || Number.isNaN(Date.parse(stopped)) || (name !== undefined && (name.length < 3 || name.length > 60))) return null;
+  return { action, path, stoppedAt: new Date(stopped), ...(name ? { windowCheckedBy: name } : {}) };
+}
+
+function answer(code: number, value: Record<string, unknown>): number {
+  console.log(JSON.stringify({ success: code === 0, ...value }, null, 2));
+  return code;
+}
+
+function failure(code: string, message: string): 1 {
+  console.error(JSON.stringify({ success: false, code, message }, null, 2));
+  return 1;
+}
+
+const isDirectExecution = process.argv[1]
+  ? fileURLToPath(import.meta.url) === resolve(process.argv[1])
+  : false;
+
+if (isDirectExecution) {
+  process.exit(await runPrivacyErasuresCommand());
+}

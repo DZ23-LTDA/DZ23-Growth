@@ -25,6 +25,7 @@ import {
   contestOfflineSale,
   listOfflineApprovals,
   listOfflineSales,
+  listOfflineUnusual,
   listShiftSales,
   listTefTransactions,
   listTerminals,
@@ -191,6 +192,18 @@ export function useOfflineApprovals(enabled: boolean) {
   return useInfiniteQuery({
     queryKey: posKeys.offlineApprovals(companyId),
     queryFn: ({ pageParam }) => listOfflineApprovals(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled,
+    retry: false,
+  });
+}
+
+export function useOfflineUnusual(enabled: boolean) {
+  const companyId = usePosCompanyId();
+  return useInfiniteQuery({
+    queryKey: posKeys.offlineUnusual(companyId),
+    queryFn: ({ pageParam }) => listOfflineUnusual(pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     enabled,

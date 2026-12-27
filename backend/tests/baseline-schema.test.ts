@@ -227,6 +227,9 @@ const FORWARD_MIGRATIONS = [
   '20261229000400_f4_numero_da_transacao_no_evento.sql', // cursor-eventos.integration.test.ts
   '20261229000600_seg_hora_do_ultimo_codigo.sql', // account-access-ownership.integration.test.ts
   '20261229000610_seg_guarda_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000620_seg_eliminacao_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000630_seg_registro_de_apagamentos.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000640_seg_processo_guarda_emails.sql', // SEG-13: seg13-migracoes-fecho.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

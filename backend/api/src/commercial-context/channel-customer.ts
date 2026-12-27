@@ -44,7 +44,9 @@ export async function findCustomerByChannelPhone(readers: CommercialContextReade
     pageSize: MAX_CANDIDATES,
   });
   if (page.total > page.items.length) return null;
-  const owners = page.items.filter((party) => [party.phone, party.mobile].some((phone) => internationalNumber(phone) === target));
+  // O número mudou de dono: o cadastro de quem o tinha pode ainda trazê-lo, mas não é mais quem escreve.
+  const former = (await readers.formerOwners?.(input.scope, target)) ?? [];
+  const owners = page.items.filter((party) => !former.includes(party.id.toLowerCase()) && [party.phone, party.mobile].some((phone) => internationalNumber(phone) === target));
   const [owner] = owners;
   if (owners.length !== 1 || !owner?.active || owner.anonymizedAt) return null;
   return decidePartyView(input.actorId, input.access, owner).allowed ? owner : null;

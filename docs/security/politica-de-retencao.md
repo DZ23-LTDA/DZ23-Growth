@@ -20,12 +20,15 @@ O lugar único dos prazos é `backend/api/src/privacy/retention/retention-policy
 | Registro técnico e de acesso | 6 meses | apaga |
 | Trilha de auditoria | o maior prazo dos documentos auditados | não apaga |
 | Arquivo de relatório exportado | 7 dias | apaga |
-| Tarefa, projeto, agenda, conversa, artigo, automação, assistente e relatório que a pessoa excluiu | 90 dias depois da exclusão (proposta) | hoje só conta; vai apagar de vez quando o prazo for confirmado |
+| Tarefa, projeto, agenda, conversa, artigo, automação, assistente e relatório que a pessoa excluiu | 90 dias depois da exclusão (proposta) | hoje só conta; apaga de vez, em lotes, quando o prazo for confirmado na configuração |
 
 Título em aberto, cobrança viva, parcelamento, contrato vivo ou processo suspendem o prazo: nada vence enquanto durarem.
 
 O que foi excluído e está ligado a nota, financeiro, contrato, compra, estoque, venda, documento ou cadastro não entra nos 90 dias: segue o prazo
 da sua linha. Processo aberto na empresa suspende os 90 dias de tudo, porque o registro excluído não diz de quem é.
+
+Apagar de vez já está pronto e vem desligado: só funciona com `PRIVACY_PURGE_MODE=real` e `PRIVACY_RETENTION_MATRIX_RATIFIED=true`, as duas
+juntas. Ligado, sai só o que venceu, um lote por vez, e fica a prova de cada item: identificador, prazo e data, sem nome nem conteúdo.
 
 ## O que acontece quando alguém exclui
 
@@ -72,6 +75,23 @@ ele; antes de seguir, a tela mostra o que fica de fora. A resposta ao titular s�
 saiu da caixa de entrada, do histórico e da memória da Sofia. Ela também diz quantas ficaram guardadas, quantos telefones ficaram sem procurar
 e por quê, se o cadastro não tinha telefone ou e-mail e se a memória da Sofia estava desligada. Arquivo usado também em outra conversa continua nela.
 
+### Quando o número de telefone muda de dono
+
+A operadora pode passar o número de um cliente para outra pessoa. Quando a equipe souber disso, abra a conversa e escolha **Este número mudou de
+dono**. O histórico até ali fica separado, só para consulta, ligado ao cliente antigo. A próxima mensagem do número abre uma conversa nova, vazia, e
+a Sofia não usa nela nada do dono anterior: nem mensagens, nem cadastro, nem memória. O que ainda não tinha saído para o número é cancelado.
+
+Quem pode: quem edita conversas e vê todas elas. A troca fica na trilha, sem o número. Não dá para desfazer.
+
+O que o sistema não faz sozinho:
+
+- não descobre a troca: depende de a equipe avisar. Mensagem do novo dono que chegou antes do aviso fica no histórico antigo;
+- não muda o cadastro. Enquanto o número estiver na ficha do cliente antigo, cobranças e avisos continuam indo para ele. A tela mostra em
+  quais fichas o número está: tire de lá;
+- se a pessoa nova já estava cadastrada com o número antes do aviso, a Sofia também não a reconhece por ele.
+
+No pedido do cliente antigo, as conversas separadas dele são encontradas. Conversa nova no mesmo número entra na lista do que falta decidir.
+
 ### Processo em andamento com o cliente
 
 A conversa e os documentos podem ser prova (LGPD art. 16, I, e art. 7º, VI), e depois de apagados não voltam. Por isso, registre o
@@ -88,7 +108,8 @@ conversa e está na memória da Sofia segue a pessoa da conversa; sem achar de q
 
 O processo guarda os telefones que a pessoa tinha ao ser registrado e os que ela vier a ter até ele acabar. Corrigir o telefone do
 cadastro continua livre, e as conversas do número antigo continuam guardadas. Encerrado o processo ou anonimizada a pessoa, esses
-telefones são apagados. Se o telefone mudou antes do registro, informe o número antigo ao registrar o processo.
+telefones são apagados. Se o telefone mudou antes do registro, informe o número antigo ao registrar o processo. Com os e-mails é igual: trocar
+o e-mail do cadastro não solta a conversa ligada ao antigo.
 
 A conversa segue todas as pessoas que ela alcança: a que a equipe ligou a ela, a dona do número, quem tem o número num contato, quem o tem
 guardado num processo e quem tem o e-mail informado nela. Basta uma delas ter processo aberto para a conversa, os arquivos e a memória dela ficarem. No pedido de outra pessoa,
@@ -121,8 +142,27 @@ desligada depois, com o apagamento em andamento, o pedido continua Incompleto e 
 
 ## Cópias de segurança
 
-O que foi excluído continua nas cópias antigas até elas vencerem. Não se apaga um registro de dentro de uma cópia. Ao
-restaurar uma cópia, as exclusões e anonimizações feitas depois dela precisam ser refeitas antes de liberar o acesso.
+O que foi excluído continua nas cópias antigas até elas vencerem. Não se apaga um registro de dentro de uma cópia. Por isso o sistema
+anota cada apagamento num registro que fica fora do banco, e uma cópia restaurada só pode ser liberada depois de refazer todos.
+
+**O que é anotado.** Que tipo de coisa foi apagada, de que empresa, o identificador dela, um resumo que não volta ao original e a hora. Nenhum
+nome, telefone, e-mail ou texto. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
+
+**Onde fica.** No banco e num arquivo à parte, que a rotina `dz23-registro-apagamentos` leva a cada 5 minutos para fora do servidor. As
+linhas são encadeadas: linha tirada, trocada ou cortada aparece na conferência.
+
+**Ao restaurar.** Com o sistema fechado ao público, rode `npm run privacy:erasures -- reaplicar`. Ele refaz pelo mesmo caminho do apagamento
+original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não alcança a hora em que o sistema
+parou: o comando recusa e diz o que falta. O passo a passo está em `docs/disaster-recovery-runbook.md`.
+
+O que continua dependendo de alguém:
+
+- os minutos entre a última saída do registro e a parada. O comando não libera sozinho: alguém confere os pedidos desse intervalo e se identifica;
+- mensagem tirada de uma conversa sem excluir a conversa não entra no registro;
+- apagamento feito antes desta versão não está no registro;
+- se a memória da Sofia também veio de uma cópia, reconstrua o índice em vez de usar o antigo;
+- o encadeamento mostra perda e estrago, mas não impede quem consiga reescrever o arquivo inteiro. Guarde-o onde quem opera o banco não escreve.
+
 O prazo das cópias locais é definido em `DZ23_BACKUP_RETENTION_DAYS` (em dias). O valor 0 desliga a limpeza automática: defina
 o prazo antes de usar em produção.
 
@@ -130,7 +170,7 @@ o prazo antes de usar em produção.
 
 1. Os prazos da primeira tabela e o destino da nota fiscal depois do prazo (contador).
 2. Prazo para apagar de vez o que foi excluído no dia a dia (tarefas, conversas, artigos e afins). Proposta: 90 dias. A rotina diária já conta
-   quantos passaram do prazo, mas não apaga nenhum. Apagar de vez será ligado depois da confirmação.
+   quantos passaram do prazo, mas não apaga nenhum. Apagar de vez está pronto e desligado; a confirmação liga.
 3. Prazo das cópias de segurança. Proposta: 7 diárias, 8 semanais e 12 mensais.
 4. Prazo de inatividade para anonimizar cadastro sem nenhum vínculo.
 5. Se o processo segura todos os dados da pessoa ou só os ligados a ele, e por quanto tempo depois de encerrado (advogado e contador).

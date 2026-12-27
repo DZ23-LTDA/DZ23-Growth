@@ -50,6 +50,7 @@ function Harness() {
     signOut,
     user,
     session,
+    serverUnavailable,
   } = useAuth();
   return (
     <>
@@ -82,6 +83,7 @@ function Harness() {
       </button>
       <output data-testid="user">{user?.email ?? "none"}</output>
       <output data-testid="token">{session?.accessToken ?? "none"}</output>
+      <output data-testid="server">{serverUnavailable ? "fora" : "ok"}</output>
     </>
   );
 }
@@ -165,6 +167,17 @@ describe("AuthProvider bootstrap race", () => {
     cleanup();
     localStorage.clear();
     useAuthStore.getState().clear();
+  });
+
+  it.each([
+    ["servidor fora", new ApiError({ code: "server", message: "x", httpStatus: 503 }), "fora", "old-session"],
+    ["sessão recusada", new ApiError({ code: "unauthorized", message: "x", httpStatus: 401 }), "ok", null],
+  ])("%s na abertura: só a recusa apaga a sessão salva", async (_case, error, server, sessionId) => {
+    useAuthStore.setState({ sessionId: "old-session" });
+    refreshMock.mockRejectedValue(error);
+    renderProvider();
+    await waitFor(() => expect(useAuthStore.getState().sessionId).toBe(sessionId));
+    await waitFor(() => expect(screen.getByTestId("server")).toHaveTextContent(server));
   });
 
   it("does not let a late bootstrap success overwrite a manual login", async () => {

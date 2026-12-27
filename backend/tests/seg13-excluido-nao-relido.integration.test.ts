@@ -4,7 +4,8 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { Argon2PasswordVerifier } from '../api/src/auth/index.js';
-import { countDeletedRecords } from '../api/src/privacy/retention/deleted-records.js';
+import { purgeDeletedRecords } from '../api/src/privacy/retention/deleted-records.js';
+import { postgresPrivacyPurgeRuntime, privacyPurgeModeOf, runPrivacyPurge } from '../api/src/privacy/retention/retention-purge.job.js';
 import { workspaceRecordResources } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
@@ -132,14 +133,85 @@ describeWithDatabase('registro excluído', () => {
     expect((await db.query('SELECT count(*)::int AS n FROM workspace_records WHERE company_id = $1 AND deleted_at IS NULL', [companyId])).rows[0]).toEqual({ n: 0 });
   }, 120_000);
 
-  it('a rotina de guarda conta o que passou de 90 dias, deixa de fora o que a lei manda guardar, espera o processo e não apaga nada', async () => {
-    const due = (day: string) => context.database.withTenantScope({ tenantId, companyId }, (tx) => countDeletedRecords(tx, { tenantId, companyId }, day));
-    await db.query("UPDATE workspace_records SET deleted_at = '2026-09-01T15:00:00Z' WHERE company_id = $1", [companyId]);
-    expect(await due('2026-11-30')).toEqual({ expired: 0, held: 0 });
-    expect(await due('2026-12-01')).toEqual({ expired: 8, held: 0 });
-    await db.query(`INSERT INTO privacy_legal_holds (tenant_id, company_id, source, source_id, reason, created_by, updated_by)
-      VALUES ($1, $2, 'fin_statement_import', $3, 'processo_judicial', $4, $4)`, [tenantId, companyId, randomUUID(), userId]);
-    expect(await due('2026-12-01')).toEqual({ expired: 0, held: 8 });
-    expect((await db.query('SELECT count(*)::int AS n FROM workspace_records WHERE company_id = $1', [companyId])).rows[0]).toEqual({ n: workspaceRecordResources.length });
+  const DELETABLE = ['tasks', 'projects', 'calendar', 'whatsapp', 'automations', 'agents', 'knowledge', 'reports'];
+  const ACTIVITY_NAME = "SELECT count(*)::int AS n FROM workspace_activity_events WHERE company_id = $1 AND resource = ANY ($2) AND snapshot::text LIKE '%' || $3 || '%'";
+  const purge = async (mode: 'simular' | 'real', limit = 100) => {
+    const audits: unknown[] = [];
+    const runtime = postgresPrivacyPurgeRuntime(context.database, async (_scope, event) => { audits.push(event); });
+    const { deletedRecords } = await runPrivacyPurge(runtime, { tenantId, companyId }, mode, async () => undefined, { limit });
+    return { deletedRecords, audits };
+  };
+  const left = async () => (await db.query('SELECT resource FROM workspace_records WHERE company_id = $1 ORDER BY resource', [companyId])).rows.map((row: { resource: string }) => row.resource);
+
+  it('a eliminação definitiva espera a confirmação: sem ela só conta; no 90º dia ainda não venceu', async () => {
+    await db.query("UPDATE workspace_records SET deleted_at = now() - interval '90 days' WHERE company_id = $1", [companyId]);
+    expect((await purge('simular')).deletedRecords).toEqual({ expired: 0, held: 0, eliminated: 0 });
+    await db.query("UPDATE workspace_records SET deleted_at = now() - interval '92 days' WHERE company_id = $1", [companyId]);
+    const before = await left();
+    // Pedir o modo real sem a confirmação dos prazos dá a simulação.
+    const { mode } = privacyPurgeModeOf({ PRIVACY_PURGE_MODE: 'real', PRIVACY_RETENTION_MATRIX_RATIFIED: false });
+    expect(await purge(mode)).toEqual({ deletedRecords: { expired: 8, held: 0, eliminated: 0 }, audits: [] });
+    expect(await left()).toEqual(before);
+    expect(before).toHaveLength(workspaceRecordResources.length);
+  });
+
+  it('confirmada, espera o processo aberto; encerrado, elimina em lotes só o vencido que nenhuma lei manda guardar, com prova sem dado pessoal', async () => {
+    const { mode } = privacyPurgeModeOf({ PRIVACY_PURGE_MODE: 'real', PRIVACY_RETENTION_MATRIX_RATIFIED: true });
+    const hold = (await db.query(`INSERT INTO privacy_legal_holds (tenant_id, company_id, source, source_id, reason, created_by, updated_by)
+      VALUES ($1, $2, 'fin_statement_import', $3, 'processo_judicial', $4, $4) RETURNING id`, [tenantId, companyId, randomUUID(), userId])).rows[0] as { id: string };
+    expect(await purge(mode)).toEqual({ deletedRecords: { expired: 0, held: 8, eliminated: 0 }, audits: [] });
+    expect(await left()).toHaveLength(workspaceRecordResources.length);
+    await db.query('UPDATE privacy_legal_holds SET released_at = now(), released_by = $2, updated_by = $2 WHERE id = $1', [hold.id, userId]);
+
+    // Fica: um excluído há pouco e um que ninguém excluiu.
+    const [recent, living] = [randomUUID(), randomUUID()];
+    for (const [id, deletedAt] of [[recent, new Date()], [living, null]] as const) {
+      await db.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, deleted_at) VALUES ($1, $2, $3, 'tasks', '{\"title\": \"fica\"}', $4, $4, $5)",
+        [id, tenantId, companyId, userId, deletedAt]);
+    }
+    expect((await db.query(ACTIVITY_NAME, [companyId, DELETABLE, word])).rows[0].n).toBeGreaterThan(0);
+
+    const { deletedRecords, audits } = await purge(mode, 3);
+    expect(deletedRecords).toEqual({ expired: 0, held: 0, eliminated: 8 });
+    expect(audits).toHaveLength(3);
+    expect(JSON.stringify(audits)).not.toContain(word);
+    expect(await left()).toEqual([...workspaceRecordResources.filter((resource) => !DELETABLE.includes(resource)), 'tasks', 'tasks'].sort());
+    const events = (await db.query("SELECT source_id, policy_class, action FROM privacy_purge_events WHERE company_id = $1 AND source = 'workspace_record'", [companyId])).rows as Array<{ source_id: string }>;
+    expect(events.map((event) => event.source_id).sort()).toEqual(DELETABLE.map((resource) => records[resource]!).sort());
+    // O histórico diz que houve um registro, sem o nome dele.
+    expect((await db.query(ACTIVITY_NAME, [companyId, DELETABLE, word])).rows[0]).toEqual({ n: 0 });
+    const timeline = await call('GET', '/api/operational-intelligence/timeline?limit=100');
+    expect(timeline.statusCode, timeline.body).toBe(200);
+    expect(timeline.body).not.toContain(word);
+    expect((await purge(mode)).deletedRecords).toEqual({ expired: 0, held: 0, eliminated: 0 });
+  });
+
+  it('registro excluído que o financeiro ou uma venda ainda cita não sai, mesmo vencido', async () => {
+    // Só a citação importa aqui: a venda não existe, e tudo é desfeito no fim.
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      await client.query('ALTER TABLE pos_finance_ledger_entries DISABLE TRIGGER USER, DROP CONSTRAINT pos_finance_ledger_entries_sale_id_fkey');
+      await client.query('ALTER TABLE sales_receivable_links DISABLE TRIGGER USER, DROP CONSTRAINT sales_receivable_links_sale_fkey, DROP CONSTRAINT sales_receivable_links_fin_installment_required');
+      const [byCashier, bySale, free] = [randomUUID(), randomUUID(), randomUUID()];
+      for (const id of [byCashier, bySale, free]) {
+        await client.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, deleted_at) VALUES ($1, $2, $3, 'tasks', '{}', $4, $4, now() - interval '200 days')", [id, tenantId, companyId, userId]);
+      }
+      await client.query(`INSERT INTO pos_finance_ledger_entries (id, tenant_id, company_id, sale_id, workspace_record_id, movement_type, payment_index, payment_method, amount, amount_cents, status, effect_key)
+        VALUES (gen_random_uuid(), $1, $2, gen_random_uuid(), $3, 'pos_sale', 0, 'pix', 10, 1000, 'paid', 'efeito-teste')`, [tenantId, companyId, byCashier]);
+      await client.query("INSERT INTO sales_receivable_links (tenant_id, company_id, sale_id, installment, workspace_record_id, effect_key, created_by) VALUES ($1, $2, gen_random_uuid(), 1, $3, 'efeito-teste', 'dona')", [tenantId, companyId, bySale]);
+      const { counts } = (await client.query("SELECT dz23_private.privacy_purge_deleted_records($1, $2, 'real', 100) AS counts", [tenantId, companyId])).rows[0] as { counts: unknown };
+      expect(counts).toMatchObject({ expired: 1, eliminated: 1, remaining: 0 });
+      expect((await client.query('SELECT id::text AS id FROM workspace_records WHERE id = ANY ($1::uuid[]) ORDER BY id', [[byCashier, bySale, free]])).rows.map((row) => row.id)).toEqual([byCashier, bySale].sort());
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('a eliminação só vale para a empresa da transação', async () => {
+    const other = { tenantId, companyId: randomUUID() };
+    await expect(context.database.withTenantScope(other, (tx) => purgeDeletedRecords(tx, { tenantId, companyId }, 'real', 10))).rejects.toThrow();
   });
 });

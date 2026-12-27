@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   PRIVACY_PURGE_BATCH,
@@ -46,7 +46,7 @@ function fakeRuntime(script: PrivacyPurgeCounts[]) {
       if (!next) throw new Error('sem roteiro');
       return next;
     },
-    countDeletedRecords: async () => ({ expired: 3, held: 0 }),
+    purgeDeletedRecords: async () => ({ runId: 'run-d', expired: 0, held: 0, eliminated: 0, remaining: 0 }),
     audit: async (_scope, event) => { audits.push(event); },
   };
   return { runtime, calls, audits };
@@ -71,15 +71,43 @@ describe('F3-EXPURGO: modo', () => {
 });
 
 describe('SEG-13: registro excluído no dia a dia', () => {
-  it('entra na contagem uma vez por rodada e nunca é eliminado, nem no modo real', async () => {
-    for (const mode of ['simular', 'real'] as const) {
-      const { runtime } = fakeRuntime([counts(mode, mode === 'real' ? 1 : 0, mode === 'real' ? 1 : 0), counts(mode, 1, 0)]);
-      const count = vi.fn(runtime.countDeletedRecords);
-      const report = await runPrivacyPurge({ ...runtime, countDeletedRecords: count }, scope, mode, async () => undefined);
-      expect(count.mock.calls).toEqual([['tx', scope, '2026-12-09']]);
-      expect(report.deletedRecords).toEqual({ expired: 3, held: 0 });
-      expect(report.eliminated).toBe(mode === 'real' ? 2 : 0);
-    }
+  const batches = (script: Array<[expired: number, eliminated: number]>, held = 0) => {
+    const asked: Array<{ mode: PrivacyPurgeMode; limit: number }> = [];
+    const run = async (_tx: string, _scope: unknown, mode: PrivacyPurgeMode, limit: number) => {
+      asked.push({ mode, limit });
+      const [expired, eliminated] = script.shift()!;
+      return { runId: `run-${asked.length}`, expired, held, eliminated, remaining: mode === 'real' ? expired - eliminated : 0 };
+    };
+    return { asked, run };
+  };
+
+  it('simular: uma contagem, nada eliminado, nenhuma trilha', async () => {
+    const { runtime, audits } = fakeRuntime([counts('simular', 0, 0)]);
+    const { asked, run } = batches([[3, 0]]);
+    const report = await runPrivacyPurge({ ...runtime, purgeDeletedRecords: run }, scope, 'simular', async () => undefined);
+    expect(asked).toEqual([{ mode: 'simular', limit: PRIVACY_PURGE_BATCH }]);
+    expect(report.deletedRecords).toEqual({ expired: 3, held: 0, eliminated: 0 });
+    expect(audits).toEqual([]);
+  });
+
+  it('real: lotes até acabar, com uma trilha por lote que só tem contagens', async () => {
+    const { runtime, audits } = fakeRuntime([counts('real', 0, 0)]);
+    const { asked, run } = batches([[5, 2], [3, 2], [1, 1]]);
+    const report = await runPrivacyPurge({ ...runtime, purgeDeletedRecords: run }, scope, 'real', async () => undefined, { limit: 2 });
+    expect(asked).toHaveLength(3);
+    expect(report.deletedRecords).toEqual({ expired: 0, held: 0, eliminated: 5 });
+    expect(audits.map((event) => [event.action, event.recordId, event.actorKind])).toEqual([1, 2, 3].map((n) => ['privacy.retention.purge', `run-${n}`, 'system']));
+    expect(audits[0]!.after).toEqual({ runId: 'run-1', expired: 5, held: 0, eliminated: 2, remaining: 3 });
+  });
+
+  it('real: para no teto de lotes e quando um processo segura tudo', async () => {
+    const capped = batches([[9, 1], [8, 1], [7, 1]]);
+    await runPrivacyPurge({ ...fakeRuntime([counts('real', 0, 0)]).runtime, purgeDeletedRecords: capped.run }, scope, 'real', async () => undefined, { limit: 1, maxBatches: 2 });
+    expect(capped.asked).toHaveLength(2);
+    const waiting = batches([[0, 0]], 4);
+    const report = await runPrivacyPurge({ ...fakeRuntime([counts('real', 0, 0)]).runtime, purgeDeletedRecords: waiting.run }, scope, 'real', async () => undefined);
+    expect(waiting.asked).toHaveLength(1);
+    expect(report.deletedRecords).toEqual({ expired: 0, held: 4, eliminated: 0 });
   });
 
   it('só entra o que nenhuma lei manda guardar', () => {
@@ -106,7 +134,8 @@ describe('F3-EXPURGO: rodada por empresa', () => {
     let checkpoints = 0;
     const report = await runPrivacyPurge(runtime, scope, 'real', async () => { checkpoints += 1; }, { limit: 2 });
     expect(calls).toEqual([{ mode: 'real', limit: 2 }, { mode: 'real', limit: 2 }]);
-    expect(checkpoints).toBe(2);
+    // Dois lotes da guarda e a conferência dos excluídos no dia a dia.
+    expect(checkpoints).toBe(3);
     expect(report).toMatchObject({ mode: 'real', batches: 2, eliminated: 4 });
     expect(audits).toHaveLength(2);
     expect(audits[0]).toMatchObject({ action: 'privacy.retention.purge', resource: 'privacy_requests', actorKind: 'system' });

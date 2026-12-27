@@ -30,6 +30,8 @@ type CanonicalConversation = {
   resolutionDueAt?: string;
   createdAt: string;
   updatedAt: string;
+  /** O número desta conversa mudou de dono: ela é só histórico. */
+  numberChanged?: boolean;
   recipient?: { externalId: string; displayName: string; phone?: string; email?: string };
   providerConversationId?: string;
   messages?: CanonicalMessage[];
@@ -67,6 +69,11 @@ export type InboxIntelligence = {
   summary: string; suggestedReply: string; action: "suggest" | "handoff"; approvalRequired: boolean;
   reasonCode: string; contextStatus: "available" | "unavailable";
   contextReferences: Array<{ domain: string; recordId: string; label: string }>;
+};
+export type NumberChangeResult = {
+  conversations: number; unsentMessages: number;
+  /** Quantos cadastros ainda têm o número; quais, só para quem vê todos os cadastros. */
+  partiesWithNumber: number; parties?: Array<{ id: string; name: string }>;
 };
 export type InboxQuality = {
   volume: number; resolved: number; firstResponseAverageMinutes?: number; resolutionAverageMinutes?: number;
@@ -128,8 +135,9 @@ const thread = (value: CanonicalConversation): InboxThread => ({
   priority: priorityToUi(value.priority),
   status: statusToUi(value.status),
   assignee: value.assigneeActorId ?? null,
+  ...(value.numberChanged ? { numberChanged: true } : {}),
   tags: [
-    ...(value.recipient?.phone ? [`wa:${value.recipient.phone}`] : []),
+    ...(value.recipient?.phone && !value.numberChanged ? [`wa:${value.recipient.phone}`] : []),
     ...(value.channel === "meta_whatsapp" || value.channel === "evolution" ? [`provider:${value.channel}`] : []),
   ],
   unread: value.unreadCount > 0,
@@ -384,6 +392,10 @@ export const InboxApiClient = {
       { ...options, headers: { "Idempotency-Key": idempotencyKey } },
     );
     return result.data;
+  },
+  /** A equipe disse que o número mudou de dono: o histórico fica separado e a próxima mensagem abre uma conversa nova. */
+  async numberChanged(conversationId: string) {
+    return (await api.post<Envelope<NumberChangeResult>>(`/api/inbox/conversations/${encodeURIComponent(conversationId)}/number-changed${companyQuery()}`, {}, options)).data;
   },
   async sendWhatsAppText(input: {
     to: string;

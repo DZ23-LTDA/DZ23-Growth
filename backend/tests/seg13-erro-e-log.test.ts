@@ -107,6 +107,27 @@ describe('SEG-13: resposta ao cliente', () => {
     expect(text()).not.toMatch(/%40/u);
   });
 
+  it('código de biblioteca, da rede ou do certificado fica no log; o do produto chega à tela', async () => {
+    const { stream, text } = capture();
+    const app = Fastify({ logger: { ...createLoggerOptions(env), stream } });
+    app.decorate('config', { get: () => 'production' } as never);
+    await registerErrorHandlerPlugin(app);
+    let code: unknown;
+    app.get('/', async () => { throw Object.assign(new Error('x'), { statusCode: 502, code }); });
+    const answer = async (value: unknown) => { code = value; return (await app.inject({ method: 'GET', url: '/' })).json().error.code; };
+    try {
+      for (const internal of ['ABORT_ERR', 'FST_ERR_REP_ALREADY_SENT', 'HPE_INVALID_CONSTANT', 'NR_CLOSED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+        'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED', 'INVALID_CA', 'HOSTNAME_MISMATCH', 'ECONNREFUSED', '57P01', 'UND_ERR_SOCKET']) {
+        expect(await answer(internal), internal).toBe('INTERNAL_SERVER_ERROR');
+        expect(text(), internal).toContain(internal);
+      }
+      for (const product of ['PROVIDER_DOWN', 'EMAIL_PROVIDER_UNAVAILABLE', 'CERTIFICATE_INVALID', 'CERTIFICATE_REMOVAL_UNAVAILABLE', 'DEPLOYMENT_PLAN_STALE', 'DEPENDENCY_MISSING', 'AUTH_TEMPORARILY_UNAVAILABLE']) {
+        expect(await answer(product), product).toBe(product);
+      }
+      for (const odd of [20, true, { a: 1 }, null]) expect(await answer(odd), String(odd)).toBe('HTTP_ERROR');
+    } finally { await app.close(); }
+  });
+
   it('mensagem de negócio comum chega inteira à tela', async () => {
     const app = Fastify();
     await registerErrorHandlerPlugin(app);

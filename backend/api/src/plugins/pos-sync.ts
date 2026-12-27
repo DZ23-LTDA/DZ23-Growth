@@ -87,7 +87,7 @@ const contestBody = z.object({ reason: z.string().max(500) }).strict();
 const idParams = z.object({ id: UUID }).strict();
 const devicesQuery = z.object({ terminalId: UUID }).strict();
 const listQuery = z.object({
-  state: z.enum(['aceita', 'pendencia_estoque', 'recusada']).optional(), approval: z.enum(['pendente', 'aprovada', 'contestada']).optional(),
+  state: z.enum(['aceita', 'pendencia_estoque', 'recusada']).optional(), approval: z.enum(['pendente', 'aprovada', 'contestada']).optional(), unusual: z.enum(['true']).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(400).optional(),
 }).strict();
 
@@ -289,12 +289,12 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.get('/api/pos/v2/offline-sales', {
-    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, approval? (pendente | aprovada | contestada), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu; com approval, quem aprova as vendas da empresa inteira vê as de todos os turnos. Exige caixa: ver.', read, false),
+    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, approval? (pendente | aprovada | contestada), unusual? (true: só as fora do normal dos últimos 7 dias, para quem aprova as vendas da empresa inteira), limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu; com approval ou unusual, quem aprova as vendas da empresa inteira vê as de todos os turnos. conflicts traz { kind: fora_do_normal, reasons } só para quem aprova as vendas da empresa inteira. Exige caixa: ver.', read, false),
     preValidation: accessFirst(view),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     return successResponse(await service.listOfflineSales(contextOf(request), {
-      ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), ...(query.limit ? { limit: query.limit } : {}), ...(query.cursor ? { cursor: query.cursor } : {}),
+      ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), ...(query.unusual ? { unusual: true } : {}), ...(query.limit ? { limit: query.limit } : {}), ...(query.cursor ? { cursor: query.cursor } : {}),
     }), request.id);
   });
 

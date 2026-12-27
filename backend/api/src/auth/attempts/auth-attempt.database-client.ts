@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray } from 'drizzle-orm';
+import { and, eq, gte } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 import { authLoginAttempts } from './auth-attempt.schema.js';
@@ -72,7 +72,8 @@ export class DrizzleAuthAttemptPersistenceClient implements AuthAttemptPersisten
         .from(authLoginAttempts)
         .where(and(
           eq(authLoginAttempts.emailHash, input.emailHash),
-          inArray(authLoginAttempts.status, ['failed', 'denied']),
+          // Só o erro da pessoa conta: a recusa durante o bloqueio não o prolonga.
+          eq(authLoginAttempts.status, 'failed'),
           gte(authLoginAttempts.createdAt, input.since),
         ))
         .execute()
