@@ -177,10 +177,11 @@ mesmo para quem refizer o resumo do arquivo. Quem tem acesso total ao servidor t
 **Por quanto tempo.** Enquanto existir alguma cópia de segurança que possa trazer o dado de volta. Vencida a última cópia anterior a um
 apagamento, a linha dele não serve mais. A eliminação das linhas vencidas entra quando o prazo das cópias for confirmado (item 3 de "A confirmar").
 
-**Ao restaurar.** Com o sistema fechado ao público, rode `npm run privacy:erasures -- reaplicar`. Ele refaz pelo mesmo caminho do apagamento
+**Ao restaurar.** Com o sistema fechado ao público, rode `privacy-erasures.js restaurado` e depois `reaplicar`. Ele refaz pelo mesmo caminho do apagamento
 original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não foi
 encerrado com o sistema parado: o comando recusa e diz o que falta. Até ele liberar, o banco não exporta nem encerra registro, e a
-Administração Master mostra um alerta. Toda restauração, inteira ou parcial, começa por `privacy:erasures -- restaurado`. A data sozinha não prova nada, e data no futuro é recusada. O passo a passo está em `docs/disaster-recovery-runbook.md`.
+Administração Master mostra um alerta. Toda restauração, inteira ou parcial, começa pelo comando `restaurado`: a parcial, a
+imagem do disco e a cópia inteira de antes da migração `20261229000710` não se reconhecem sozinhas. A data sozinha não prova nada, e data no futuro é recusada. O passo a passo está em `docs/disaster-recovery-runbook.md`.
 
 O registro diz de que sistema é. O comando só refaz a partir do registro deste sistema e com tudo o que o banco já conhece; se não for assim, recusa
 antes de gravar qualquer coisa. O que só o banco sabe entra no registro quando quem opera confirma por escrito.

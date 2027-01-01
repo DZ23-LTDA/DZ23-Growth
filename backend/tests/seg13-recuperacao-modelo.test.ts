@@ -91,7 +91,7 @@ function connect(state: State): void {
     if (text.includes('SET replay_log_hash = NULL WHERE')) { bank.replayHash = null; return rows(); }
     if (text.includes('setval')) { bank.last = Math.max(bank.last, Number(values[0])); return rows(); }
     if (text.includes('max(sequence)')) return rows({ last: String(Math.max(0, ...bank.erasures.map((row) => row.sequence))) });
-    if (text.startsWith('SELECT kind')) return rows(...bank.erasures.map(({ subjectId, erasedAt }) => ({ kind: 'registro', ...scope, subjectId, digest: erasureDigest({ kind: 'registro', ...scope, subjectId }), erasedAt: new Date(erasedAt) })));
+    if (text.startsWith('SELECT kind')) return rows(...bank.erasures.map(({ subjectId, erasedAt, sequence }) => ({ sequence: String(sequence), kind: 'registro', ...scope, subjectId, digest: erasureDigest({ kind: 'registro', ...scope, subjectId }), erasedAt: new Date(erasedAt) })));
     if (text.startsWith('INSERT INTO dz23_private.privacy_erasures')) { (values[3] as string[]).forEach((subject, index) => note(subject, (values[5] as string[])[index]!)); return rows(); }
     if (text.startsWith('UPDATE public.workspace_records')) { bank.deleted[Number(String(values[2]).at(-1))] = true; note(String(values[2]), String(values[3])); return rows(); }
     if (text.includes('FROM public.workspace_records')) return rows(...(values[2] as string[]).filter((subject) => !bank.deleted[Number(subject.at(-1))]).map((subject) => ({ id: subject })));
@@ -151,6 +151,8 @@ async function step(before: State, command: string, { minutes, noticed }: Option
     const lastExport = state.registry.head === null ? 'nunca' : (JSON.parse(state.registry.head) as { exportedAt: string }).exportedAt;
     const flags: Record<string, string[]> = { exportar: ['exportar'], encerrar: ['exportar', '--encerrar'], 'primeira-vez': ['exportar', '--primeira-vez', FIRST_TIME_PHRASE], retomar: ['exportar', '--retomar', FIRST_TIME_PHRASE],
       reaplicar: ['reaplicar', '--parou-em', stop], acrescentar: ['reaplicar', '--parou-em', stop, '--acrescentar', ADD_PHRASE],
+      // A hora do encerramento do registro, dita como se fosse a da parada.
+      antes: ['reaplicar', '--parou-em', lastExport, '--acrescentar', ADD_PHRASE],
       // O banco que exportou estava no ar naquela hora: a parada não foi antes dela.
       conferida: ['reaplicar', '--parou-em', lastExport > stop && lastExport !== 'nunca' ? lastExport : stop, '--acrescentar', ADD_PHRASE, '--janela-conferida', 'Operadora', '--ultima-exportacao', lastExport] };
     const [action, ...more] = flags[name!]!;
@@ -236,7 +238,7 @@ function story(options: Options = NORMAL) {
     bank: () => index(last.state.banks, last.state.bank), registry: () => index(last.state.registries, last.state.registry),
     /** Põe na mesa um registro que não é o deste ponto da história. */
     bring: (registry: Registry) => { last.state.registries.push(registry); return last.state.registries.length - 1; },
-    current: () => copy(last.state.registry),
+    current: () => copy(last.state.registry), lastWrite: () => last.state.lastWrite,
     wait: (minutes: number) => { last.state.now += minutes * 60_000; },
   };
 }
@@ -282,7 +284,7 @@ describe('SEG-13: só é liberado o banco em que todo apagamento conhecido até 
     const foreign = { ...empty, head: empty.head!.replaceAll('a'.repeat(64), 'b'.repeat(64)) };
     // A cópia que não conhece nenhum apagamento só se defende do registro alheio pela identidade.
     const knows = ['exportar', 'apagar', 'exportar'];
-    for (const [registry, first, says] of [[foreign, ['exportar'], 'outro sistema'], [foreign, knows, 'outro sistema'], [empty, knows, 'mais antigo que a cópia']] as const) {
+    for (const [registry, first, says] of [[foreign, ['exportar'], 'outro sistema'], [foreign, knows, 'outro sistema'], [empty, knows, 'sabe mais que este registro']] as const) {
       const mine = story();
       await mine.go(...first);
       const old = mine.bank();
@@ -291,6 +293,25 @@ describe('SEG-13: só é liberado o banco em que todo apagamento conhecido até 
       expect(await mine.go(`reaplicar ${mine.bring(registry)}`)).toMatchObject({ code: 2, ...REFUSED });
       expect(said.at(-1)).toContain(says);
     }
+  });
+
+  it('hora da parada anterior a um apagamento que o banco conhece: recusada com a hora dele, mesmo juntando os dois; com a verdadeira, segue', async () => {
+    const told = story();
+    await told.go('exportar', 'apagar', 'encerrar');
+    const early = told.registry();
+    await told.go('apagar');
+    const [old, known] = [told.bank(), new Date(told.lastWrite()).toISOString()];
+    await told.go('apagar', `restaurar ${old}`);
+    expect(await told.go(`antes ${early}`)).toMatchObject({ code: 2, ...REFUSED });
+    expect(said.at(-1)).toContain(known);
+    // O que a resposta diz que vai entrar: número, tipo e data, sem o identificador de ninguém.
+    expect(await told.go(`reaplicar ${early}`)).toMatchObject({ code: 2, ...REFUSED });
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ soNoBanco: { total: 1, registros: [{ numero: 2, tipo: 'registro', em: known }] } });
+    expect(said.at(-1)).not.toContain(id(1));
+    expect(await told.go(`acrescentar ${early}`)).toMatchObject({ code: 2, ...REFUSED });
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ estado: 'conferindo', acrescentados: { total: 1, registros: [{ numero: 2, tipo: 'registro', em: known }] } });
+    // Com os dois já juntos no arquivo, a hora errada continua recusada.
+    expect(await told.go(`antes ${told.registry()}`)).toMatchObject({ code: 2, ...REFUSED });
   });
 
   it('registro com data no futuro: recusado', async () => {
