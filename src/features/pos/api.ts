@@ -263,7 +263,9 @@ export type OfflineConflict =
   | { kind: "estoque"; productIds: string[] }
   | { kind: "catalogo_ausente"; productIds: string[] }
   | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string }
-  | { kind: "cliente_removido" };
+  | { kind: "cliente_removido" }
+  /** SEG-13: aviso de venda fora do costume; o servidor só manda a quem aprova as vendas da empresa. */
+  | { kind: "fora_do_normal"; reasons: string[] };
 
 /** SEG-13: aprovação da venda que ficou abaixo da alçada de desconto (diffCents = quanto abaixo do catálogo). */
 export interface OfflineSaleApproval {
@@ -518,7 +520,7 @@ export interface OfflineSalesPage {
 
 const OFFLINE_SALES_PAGE = 100;
 
-async function offlineSalesPage(filter: { approval?: "pendente" }, cursor: string | null): Promise<OfflineSalesPage> {
+async function offlineSalesPage(filter: { approval?: "pendente"; unusual?: "true" }, cursor: string | null): Promise<OfflineSalesPage> {
   const query = { ...filter, limit: OFFLINE_SALES_PAGE, ...(cursor ? { cursor } : {}) };
   const data = await call<{ items?: OfflineSaleView[]; nextCursor?: string | null }>(() => api.get("/api/pos/v2/offline-sales", { query, ...quiet }));
   return { items: Array.isArray(data?.items) ? data.items : [], nextCursor: typeof data?.nextCursor === "string" && data.nextCursor ? data.nextCursor : null };
@@ -531,6 +533,11 @@ export async function listOfflineSales(cursor: string | null = null): Promise<Of
 /** Vendas abaixo da alçada à espera de aprovação (só para quem pode aprovar vendas). */
 export async function listOfflineApprovals(cursor: string | null = null): Promise<OfflineSalesPage> {
   return offlineSalesPage({ approval: "pendente" }, cursor);
+}
+
+/** SEG-13: vendas sem internet fora do normal dos últimos 7 dias (só para quem pode aprovar vendas). */
+export async function listOfflineUnusual(cursor: string | null = null): Promise<OfflineSalesPage> {
+  return offlineSalesPage({ unusual: "true" }, cursor);
 }
 
 export async function approveOfflineSale(id: string): Promise<OfflineSaleView> {

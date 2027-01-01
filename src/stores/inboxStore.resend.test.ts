@@ -46,6 +46,13 @@ describe("inbox store resend (F0-D8d)", () => {
     expect(first![2]).toBe(`ui-resend-${original.id}`);
   });
 
+  it("conversa de número que mudou de dono não reenvia nada", async () => {
+    useInboxStore.setState({ threads: [{ ...structuredClone(thread), numberChanged: true }] });
+    expect(await useInboxStore.getState().resendMessage(thread.id, original.id)).toBe(false);
+    expect(useInboxStore.getState().error).toBe("O número desta conversa mudou de dono. Para falar com quem usa o número hoje, abra uma conversa nova.");
+    expect(resendMessage).not.toHaveBeenCalled();
+  });
+
   it("o reenvio mantém tipo e mídia da original e fica ligado a ela; não reenvia de novo", async () => {
     resendMessage.mockResolvedValueOnce(saved);
     await useInboxStore.getState().resendMessage(thread.id, original.id);

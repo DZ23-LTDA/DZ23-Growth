@@ -64,6 +64,11 @@ export class PostgresPosOverviewReader implements PosOverviewReader {
         SELECT pg_catalog.count(*)::text AS approval_count
           FROM public.pos_offline_sales AS o
          WHERE o.tenant_id = ${tenantId} AND o.company_id = ${companyId} AND o.approval_state = 'pendente' AND ${unitFilter(sql`o.business_unit_id`, scope)}`) : null;
+      const unusual = query.approvals ? await tx.execute(sql`
+        SELECT pg_catalog.count(*)::text AS unusual_count
+          FROM public.pos_offline_sales AS o
+         WHERE o.tenant_id = ${tenantId} AND o.company_id = ${companyId} AND o.received_at >= ${query.approvals.unusualSince}::timestamptz
+           AND o.conflicts @> '[{"kind":"fora_do_normal"}]'::jsonb AND ${unitFilter(sql`o.business_unit_id`, scope)}`) : null;
       const count = (counts.rows[0] ?? {}) as Record<string, unknown>;
       return {
         openCount: safeInt(count.open_count ?? 0),
@@ -74,6 +79,7 @@ export class PostgresPosOverviewReader implements PosOverviewReader {
         })),
         offlinePendingCount: safeInt(((offline.rows[0] ?? {}) as Record<string, unknown>).offline_pending_count ?? 0),
         ...(approvals ? { offlineApprovalCount: safeInt(((approvals.rows[0] ?? {}) as Record<string, unknown>).approval_count ?? 0) } : {}),
+        ...(unusual ? { offlineUnusualCount: safeInt(((unusual.rows[0] ?? {}) as Record<string, unknown>).unusual_count ?? 0) } : {}),
       };
     });
   }

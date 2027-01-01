@@ -121,6 +121,20 @@ describe('F3-FIX16 A1: cancelar pagamento agendado no parceiro', () => {
     expect((await world.service.get(world.context('aprovador2'), id)).items[0]!.status).toBe('agendado');
   });
 
+  it('o motivo do parceiro chega sem endereço, marcação, segredo nem dado pessoal; sem sobra útil, vale a frase do DZ23', async () => {
+    const partner = new CancellablePartner();
+    const world = await batchWorld({ partner });
+    const { id, item } = await scheduled(world);
+    const cancel = async (said: string) => {
+      partner.cancelFailure = new PaymentProviderError('PAYMENT_PROVIDER_REJECTED', 422, 'O parceiro recusou o pedido.', said);
+      return (await errorOf(world.service.cancelScheduledItem(world.context('aprovador2'), id, item.line, { reason: 'Nota de crédito' }))).message;
+    };
+    const message = await cancel('Pagamento em processamento. <b>Veja</b> https://parceiro.example/x?t=1 ou fale com maria@banco.com.br, CPF 529.982.247-25, telefone 11987654321, access_token=abc123');
+    expect(message).toContain('Pagamento em processamento.');
+    expect(message).not.toMatch(/parceiro\.example|<b>|maria@|529\.982|987654321|abc123/u);
+    expect(await cancel('<img src=x>')).toBe('O parceiro não cancelou o pagamento. Nada mudou no DZ23; o pagamento continua agendado lá.');
+  });
+
   it('sem resposta do parceiro e sem como conferir → 502 "sem confirmação"; nada muda; tentar de novo depois funciona', async () => {
     const partner = new CancellablePartner();
     const world = await batchWorld({ partner });

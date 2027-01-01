@@ -29,8 +29,8 @@ export type SecondFactorRequestOpening = 'opened' | 'already_open' | 'recently_r
 
 export interface SecondFactorRequestRepository {
   open(input: { userId: string; origin: SecondFactorRequestOrigin }): Promise<SecondFactorRequestOpening>;
-  /** A pessoa mostrou que controla o segundo fator, ou ele mudou: o pedido aberto deixa de valer. */
-  cancelOpen(userId: string): Promise<boolean>;
+  /** A pessoa mostrou que controla o segundo fator, ou ele mudou: o pedido aberto (com `before`, só se feito antes) deixa de valer. */
+  cancelOpen(userId: string, before?: Date): Promise<boolean>;
   /** Só os que ainda valem, do mais antigo para o mais novo. */
   listOpen(platformActorId: string, page: { limit: number; offset: number }): Promise<SecondFactorRequest[]>;
   findOpen(platformActorId: string, id: string): Promise<SecondFactorRequest | undefined>;
@@ -80,8 +80,9 @@ export class InMemorySecondFactorRequestRepository implements SecondFactorReques
     return 'opened';
   }
 
-  async cancelOpen(userId: string): Promise<boolean> {
-    const open = this.requests.find((request) => request.userId === userId && request.status === 'open');
+  async cancelOpen(userId: string, before?: Date): Promise<boolean> {
+    const open = this.requests.find((request) => request.userId === userId && request.status === 'open'
+      && (!before || Date.parse(request.createdAt) < before.getTime()));
     if (open) Object.assign(open, { status: 'cancelled', resolvedAt: Date.now() });
     return open !== undefined;
   }
@@ -145,11 +146,13 @@ export class PostgresSecondFactorRequestRepository implements SecondFactorReques
     });
   }
 
-  async cancelOpen(userId: string): Promise<boolean> {
+  async cancelOpen(userId: string, before?: Date): Promise<boolean> {
+    const limit = before?.toISOString() ?? null;
     const result = await this.database.withCredentialUserId(userId, (transaction) => transaction.execute(sql`
       UPDATE public.auth_second_factor_requests
          SET status = 'cancelled', resolved_at = now(), resolved_by = user_id::text
        WHERE user_id = ${userId}::uuid AND status = 'open'
+         AND (${limit}::timestamptz IS NULL OR created_at < ${limit}::timestamptz)
       RETURNING id
     `));
     return result.rows.length > 0;

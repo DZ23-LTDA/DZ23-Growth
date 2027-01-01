@@ -170,7 +170,7 @@ describe('canonical Inbox routes', () => {
       const routes = context.app.routePolicyRegistry
         .list()
         .filter((item) => item.path.startsWith('/api/inbox/'));
-      expect(routes).toHaveLength(37);
+      expect(routes).toHaveLength(40);
       expect(routes.every((item) => item.mode === 'permission')).toBe(true);
     } finally {
       await context.close();

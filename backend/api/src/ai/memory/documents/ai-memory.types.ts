@@ -30,4 +30,6 @@ export type AiMemorySearchResult = {
   score: number;
   content: string;
   metadata: AiMemoryMetadata;
+  /** A chave com que o item foi gravado; o `id` pode ser só o do ponto no índice. */
+  documentKey?: string;
 };

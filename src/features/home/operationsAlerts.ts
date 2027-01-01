@@ -8,7 +8,7 @@ import { STALE_NOTE_DAYS } from "./stale-note-days";
 export interface OperationsAlert {
   /** Estável entre leituras: o mesmo aviso nunca aparece duas vezes. */
   id: string;
-  kind: "estoque-minimo" | "lotes-vencendo" | "pedidos-aprovacao" | "notas-sem-entrada" | "custo-subiu" | "turno-longo" | "vendas-offline" | "vendas-offline-aprovacao";
+  kind: "estoque-minimo" | "lotes-vencendo" | "pedidos-aprovacao" | "notas-sem-entrada" | "custo-subiu" | "turno-longo" | "vendas-offline" | "vendas-offline-aprovacao" | "vendas-fora-do-normal" | "numero-mudou-de-dono";
   title: string;
   detail: string;
   to: string;
@@ -30,6 +30,10 @@ export interface OperationsAlertInput {
   offlinePending: number | null;
   /** Vendas offline abaixo da alçada de desconto (contador do servidor); só para quem pode aprovar vendas. */
   offlineApprovals?: number | null;
+  /** Vendas offline fora do normal dos últimos 7 dias (contador do servidor); só para quem pode aprovar vendas. */
+  offlineUnusual?: number | null;
+  /** Números que mudaram de dono nos últimos 7 dias (contador do servidor); só para quem aprova no atendimento. */
+  numberChanges?: number | null;
   /** Alertas de alta do custo de compra (lista do servidor) e a mensagem do mais novo. */
   costAlerts: { count: number; first: string | null } | null;
 }
@@ -39,7 +43,7 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 /** Os avisos que valem agora, na ordem: estoque, compras, custo, caixa. */
 export function buildOperationsAlerts(input: OperationsAlertInput): OperationsAlert[] {
   const alerts: OperationsAlert[] = [];
-  const { belowMinimum, expiringLots, pendingApproval, staleNotes, longShifts, offlinePending, offlineApprovals = null, costAlerts } = input;
+  const { belowMinimum, expiringLots, pendingApproval, staleNotes, longShifts, offlinePending, offlineApprovals = null, offlineUnusual = null, numberChanges = null, costAlerts } = input;
 
   if (belowMinimum !== null && belowMinimum > 0) {
     alerts.push({
@@ -105,6 +109,22 @@ export function buildOperationsAlerts(input: OperationsAlertInput): OperationsAl
       title: plural(offlineApprovals, "venda offline precisa de aprovação do gerente", "vendas offline precisam de aprovação do gerente"),
       detail: "O preço ficou abaixo do desconto permitido. Confira e aprove ou conteste.",
       to: "/dashboard/caixa", actionLabel: "Ver as vendas",
+    });
+  }
+  if (offlineUnusual !== null && offlineUnusual > 0) {
+    alerts.push({
+      id: "vendas-fora-do-normal", kind: "vendas-fora-do-normal",
+      title: plural(offlineUnusual, "venda sem internet fora do normal", "vendas sem internet fora do normal"),
+      detail: "Quantidade, valor, data ou aparelho diferente do costume nos últimos 7 dias. Confira com quem estava no caixa.",
+      to: "/dashboard/caixa", actionLabel: "Conferir as vendas",
+    });
+  }
+  if (numberChanges !== null && numberChanges > 0) {
+    alerts.push({
+      id: "numero-mudou-de-dono", kind: "numero-mudou-de-dono",
+      title: plural(numberChanges, "número de telefone mudou de dono", "números de telefone mudaram de dono"),
+      detail: "A equipe separou o histórico nos últimos 7 dias. Confira; se foi engano, abra a conversa antiga e desfaça em até 30 dias.",
+      to: "/dashboard/mensagens", actionLabel: "Ver as conversas",
     });
   }
   return alerts;

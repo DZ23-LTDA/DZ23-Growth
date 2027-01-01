@@ -165,7 +165,7 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
   const app = context.app as unknown as Record<string, object>;
   const services = [
     app.inventoryStock!, app.inbox!, app.pos!, app.workspaceRecords!, app.documents!, app.companySettings!,
-    app.evolutionTenantInstances!, app.omnichannelOutbox!, FiscalFocusService.prototype,
+    app.evolutionTenantInstances!, app.omnichannelOutbox!, app.omnichannel, FiscalFocusService.prototype,
     // F2-F2: os orçamentos do PDV chegam ao domínio de vendas pela fachada.
     app.posQuotes!,
   ].flatMap((service) => countCalls(service));
@@ -253,6 +253,9 @@ const inboxRoutes: Route[] = [
   { method: 'DELETE', url: `/api/inbox/macros/${id}`, target: ['inbox', 'delete'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/intelligence`, payload: { text: 'Cliente pediu orçamento.' }, target: ['inbox', 'view'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/surveys`, payload: { kind: 'csat', score: 5 }, target: ['inbox', 'edit'] },
+  { method: 'POST', url: `/api/inbox/conversations/${id}/number-changed`, target: ['inbox', 'edit'] },
+  { method: 'POST', url: `/api/inbox/conversations/${id}/number-changed/undo`, target: ['inbox', 'edit'] },
+  { method: 'GET', url: '/api/inbox/number-changes', target: ['inbox', 'approve'] },
   { method: 'POST', url: '/api/inbox/conversations', payload: { queueId: id, customerName: 'Cliente', channel: 'web_chat' }, target: ['inbox', 'create'] },
   { method: 'PATCH', url: `/api/inbox/conversations/${id}`, payload: { expectedVersion: 1, status: 'pending' }, target: ['inbox', 'edit'] },
   { method: 'POST', url: `/api/inbox/conversations/${id}/messages/${other}/resend`, target: ['inbox', 'create'] },

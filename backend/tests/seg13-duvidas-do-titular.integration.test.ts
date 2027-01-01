@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Client } from 'pg';
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { QdrantMemoryService, memoryOwner } from '../api/src/ai/memory/index.js';
@@ -18,6 +18,7 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 
 import type { EraseDoubt, PrivacyContext, SubjectRequest } from '../api/src/privacy/subject-requests/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
@@ -126,13 +127,13 @@ describeWithDatabase('SEG-13: dúvidas do pedido do titular', () => {
   afterEach(() => { index.down = false; profile(true); });
 
   afterAll(async () => {
-    await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
-    for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_legal_holds', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations',
+    const holdsLeft = await deleteLegalHolds(admin, [A]).then(() => null, (error: unknown) => error);
+    for (const table of ['privacy_erase_suspensions', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations',
       'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'party_contacts', 'workspace_activity_events', 'workspace_records']) await q(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [A.tenantId]).catch(() => undefined);
-    await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard').catch(() => undefined);
     await cleanupEstoqueTenant(admin, A.tenantId, [A.companyId]).catch(() => undefined);
     await http?.close().catch(() => undefined);
     await admin.end();
+    expect(holdsLeft, 'a limpeza dos processos falhou').toBeNull();
   }, 120_000);
 
   it.each([
@@ -360,11 +361,20 @@ describeWithDatabase('SEG-13: dúvidas do pedido do titular', () => {
     const person = await party(phone);
     const message = `wamid.solta.${phone}`;
     await q("INSERT INTO public.sofia_human_queue (tenant_id, company_id, project, contact_wa_id, contact_name, message_id, message_text, reason) VALUES ($1, NULL, 'p', $2, 'Titular', $3, $4, 'error')", [A.tenantId, `55${phone}`, message, TEXT]);
+    // O arquivo que veio nesta mensagem, por um contato que o canal não identifica pelo telefone.
+    const file = randomUUID();
+    await q(`INSERT INTO public.tenant_assets (id, tenant_id, company_id, purpose, object_key, filename, mime_type, size_bytes, sha256, status, created_by, created_at)
+      VALUES ($1, $2, $3, 'attachment', $4, 'foto.png', 'image/png', 1, repeat('a', 64), 'ready', 'sistema:sofia', now())`, [file, A.tenantId, A.companyId, `chave/${file}`]);
+    await q("INSERT INTO public.sofia_media_files (id, tenant_id, company_id, provider, message_id, contact_wa_id, created_at, keep_until) VALUES ($1, $2, $3, 'p', $4, 'sem-telefone', now(), now() + interval '1 day')", [file, A.tenantId, A.companyId, message]);
+    const remove = vi.spyOn(http.app.assets, 'remove').mockResolvedValue({} as never);
+    onTestFinished(() => { remove.mockRestore(); });
     const request = await anonymize(person);
     const [item] = await listed(request.id);
     expect(item).toMatchObject({ kind: 'registro', reason: 'sem_empresa', count: 1 });
+    expect(remove).not.toHaveBeenCalled();
     expect((await decide(request.id, item!.id, { decision: 'apagar' })).data).toMatchObject({ request: { status: 'concluido' } });
     expect(await q('SELECT contact_name, message_text FROM public.sofia_human_queue WHERE tenant_id = $1 AND (message_id = $2 OR message_text = $3)', [A.tenantId, message, TEXT])).toEqual([]);
+    expect(remove.mock.calls.map(([input]) => input.id)).toEqual([file]);
   });
 
   it('a mensagem que ficou no banco impede o pedido de dizer que apagou', async () => {

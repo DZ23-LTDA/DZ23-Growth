@@ -143,12 +143,12 @@ export async function batchWorld(options: { partner?: FakePartner | null; now?: 
   const titles = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties, now, audit: async () => undefined }));
   const backend: InMemoryPaymentBatchesBackend = inMemoryPaymentBatchesBackend({ ledger, setup, parties, now });
   const partner = options.partner === undefined ? new FakePartner() : options.partner;
-  const audits: Array<{ action: string; actorId?: string; tx: unknown }> = [];
+  const audits: Array<{ action: string; actorId?: string; after?: unknown; tx: unknown }> = [];
   const service = new PaymentBatchesService({
     backend,
     partner: fakePartnerResolver(partner),
     systemAudit: async (event: AuditEvent, tx) => {
-      audits.push({ action: event.action, ...(event.actorId ? { actorId: event.actorId } : {}), tx });
+      audits.push({ action: event.action, ...(event.actorId ? { actorId: event.actorId } : {}), ...(event.after === undefined ? {} : { after: event.after }), tx });
     },
     now,
   });
@@ -167,7 +167,7 @@ export async function batchWorld(options: { partner?: FakePartner | null; now?: 
     return {
       scope, actorId, access,
       audit: async (event) => {
-        audits.push({ action: event.action, actorId, tx: undefined });
+        audits.push({ action: event.action, actorId, ...(event.after === undefined ? {} : { after: event.after }), tx: undefined });
       },
     };
   }

@@ -21,12 +21,13 @@ da frente: barra pedido malicioso e excesso antes de chegar ao servidor.
 
    ```
    TRUST_PROXY_HOPS=1
-   TRUST_PROXY_ADDRESSES=10.0.2.19,fd87:e96:4930::13
+   TRUST_PROXY_ADDRESSES=192.0.2.19,2001:db8::13
    TRUST_CDN_CLIENT_HEADER=cf-connecting-ip
    TRUST_CDN_RANGES=103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,104.16.0.0/13,104.24.0.0/14,108.162.192.0/18,131.0.72.0/22,141.101.64.0/18,162.158.0.0/15,172.64.0.0/13,173.245.48.0/20,188.114.96.0/20,190.93.240.0/20,197.234.240.0/22,198.41.128.0/17,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32
    ```
 
-   - `TRUST_PROXY_ADDRESSES`: os endereços do Traefik na rede da API. Confira de novo sempre que o proxy ou a rede forem recriados.
+   - `TRUST_PROXY_ADDRESSES`: os endereços do Traefik na rede da API. Os do exemplo são reservados para documentação: troque pelos do seu
+     servidor. Confira de novo sempre que o proxy ou a rede forem recriados.
    - `TRUST_CDN_RANGES`: a lista publicada em <https://www.cloudflare.com/ips/>, conferida em 26/12/2026. Confira a página antes de ligar e
      sempre que o provedor avisar mudança. Outro provedor: as faixas e o cabeçalho dele.
    - A API só lê o cabeçalho quando o pedido vem do proxy configurado e de uma dessas faixas. Sem a camada ligada, deixe as faixas vazias.
@@ -36,17 +37,6 @@ da frente: barra pedido malicioso e excesso antes de chegar ao servidor.
    empresa no provedor chega ao servidor, e não qualquer um que use a rede dele.
 8. **No servidor, em toda implantação:** conferir a hora sincronizada. `timedatectl` precisa mostrar `System clock synchronized: yes` e
    `NTP service: active`. Sem isso, os avisos da Stripe podem ser recusados e a retomada de uma renovação interrompida pode não acontecer.
-
-## Renovação da assinatura: o que o suporte precisa saber
-
-Depois de um estorno total, o servidor desliga a renovação na Stripe; se o cliente paga de novo, ele religa. O cancelamento pedido pelo
-cliente no portal da Stripe é respeitado. Se a Stripe parar de responder no meio do desligamento, o servidor reconhece a própria parada pelo
-horário, com 60 segundos de tolerância. Dois efeitos possíveis, os dois raros:
-
-- **Hora do servidor mais de 60 segundos errada e parada interrompida:** quem paga continua com a renovação desligada e perde o acesso no fim
-  do período, sem aviso. Correção: acertar a hora e religar a renovação no painel da Stripe.
-- **Parada interrompida, cliente que retoma e cancela de novo no portal em menos de 60 segundos e depois paga:** o cancelamento dele é
-  desfeito e o próximo ciclo pode ser cobrado, sem aviso. Correção: o suporte cancela a renovação no painel da Stripe e estorna a cobrança.
 
 ## Conferir
 

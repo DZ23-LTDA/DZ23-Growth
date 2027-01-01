@@ -15,7 +15,7 @@ import { useDecideEraseDoubt, useEraseDoubts } from "./hooks";
 
 const REASONS: Record<EraseDoubt["reason"], string> = {
   outro_cadastro: "O número ou a conversa também está em outro cadastro.",
-  numero_parecido: "O número é parecido com o do cadastro, mas não é igual (falta o DDD ou há dígitos a mais).",
+  numero_parecido: "O número é parecido com o do cadastro (falta o DDD ou há dígitos a mais) ou já mudou de dono: pode ser de outra pessoa.",
   numero_digitado: "O número ou o e-mail foi só digitado no chat do site ou informado por uma integração.",
   numero_informado: "Conversa do número que você informou.",
   guarda: "Outra pessoa desta conversa tem ou teve processo aberto.",

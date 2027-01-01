@@ -3,6 +3,8 @@ import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
 import { inboxAuditEvents, inboxConversations, inboxMessages } from '../inbox/inbox.schema.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { archiveNumber, listNumberChanges, numberAlreadyChanged, undoNumberChange } from './number-changed.js';
+import { archivedAddressSql, isArchivedAddress } from './previous-owner.js';
 import type { OmnichannelRepository, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 import { inboxChannelDeliveryEvents, inboxChannelOutbox, inboxContacts } from './omnichannel.schema.js';
 
@@ -75,6 +77,25 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
     });
   }
 
+  async numberChanged(input: Parameters<OmnichannelRepository['numberChanged']>[0]) {
+    return this.database.withTenantScope(input.scope, (tx) => archiveNumber(tx, input.scope, input));
+  }
+
+  async undoNumberChange(input: Parameters<OmnichannelRepository['undoNumberChange']>[0]) {
+    const undo = () => this.database.withTenantScope(input.scope, (tx) => undoNumberChange(tx, input.scope, input));
+    try {
+      return await undo();
+    } catch (error) {
+      // Uma mensagem nova abriu contato ou conversa neste instante: de novo, já contando com ela.
+      if ((error as { cause?: { code?: unknown } }).cause?.code !== '23505') throw error;
+      return undo();
+    }
+  }
+
+  async listNumberChanges(input: Parameters<OmnichannelRepository['listNumberChanges']>[0]) {
+    return this.database.withTenantScope(input.scope, (tx) => listNumberChanges(tx, input.scope, input.now));
+  }
+
   async findConversationRecipient(scope: Parameters<OmnichannelRepository['findConversationRecipient']>[0], conversationId: string) {
     return this.database.withTenantScope(scope, async (tx) => {
       const rows = await tx.select({ conversation: inboxConversations, contact: inboxContacts })
@@ -129,11 +150,12 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
       )).limit(1);
       const conversation = conversations[0];
       if (!conversation?.contactId) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
-      const recipients = await tx.select({ id: inboxContacts.id }).from(inboxContacts).where(and(
+      const recipients = await tx.select({ id: inboxContacts.id, externalId: inboxContacts.externalId }).from(inboxContacts).where(and(
         eq(inboxContacts.tenantId, input.message.tenantId), eq(inboxContacts.companyId, input.message.companyId),
         eq(inboxContacts.id, conversation.contactId), eq(inboxContacts.channel, conversation.channel),
       )).limit(1);
       if (!recipients[0]) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
+      if (isArchivedAddress(recipients[0].externalId)) throw numberAlreadyChanged();
       const existing = await tx.select().from(inboxMessages).where(and(
         eq(inboxMessages.tenantId, input.message.tenantId), eq(inboxMessages.companyId, input.message.companyId),
         eq(inboxMessages.conversationId, input.message.conversationId), eq(inboxMessages.idempotencyKey, input.message.idempotencyKey),
@@ -191,6 +213,7 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
         WHERE outbox.tenant_id = ${input.scope.tenantId} AND outbox.company_id = ${input.scope.companyId}
           AND outbox.id = ${input.id} AND outbox.message_id = ${input.messageId}
           AND outbox.effect = 'outbound_send' AND message.direction = 'outbound'
+          AND NOT ${archivedAddressSql(sql`contact.external_id`)}
         LIMIT 1`);
       const row = result.rows[0] as undefined | { body: string; kind: 'text' | 'audio' | 'image' | 'document'; media_asset_id: string | null; provider_message_id: string | null; channel: Parameters<OmnichannelRepository['updateDelivery']>[0]['channel']; external_id: string; display_name: string; email: string | null; phone: string | null };
       return row ? { scope: input.scope, channel: row.channel, kind: row.kind, body: row.body,
@@ -568,7 +591,8 @@ function contact(row: typeof inboxContacts.$inferSelect) {
     externalId: row.externalId,
     displayName: row.displayName,
     ...(row.email ? { email: row.email } : {}),
-    ...(row.phone ? { phone: row.phone } : {}),
+    // Número que mudou de dono: a conversa antiga não aparece mais como se fosse dele.
+    ...(row.phone && !isArchivedAddress(row.externalId) ? { phone: row.phone } : {}),
   };
 }
 

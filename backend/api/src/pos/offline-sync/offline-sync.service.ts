@@ -22,10 +22,12 @@ import {
   OFFLINE_QUEUE_MAX_AGE_MS,
   OFFLINE_QUEUE_MAX_SALES,
   OFFLINE_REFUSAL_MESSAGES,
+  OFFLINE_UNUSUAL_DAYS,
   OfflineSyncError,
   isOfflineSaleWithinTolerance,
 } from './offline-sync.types.js';
 import { requiredApproval } from './offline-sale-approval.js';
+import { unusualReasons, visibleConflicts } from './offline-sale-unusual.js';
 
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
@@ -141,6 +143,8 @@ interface Envelope {
   fingerprint: string;
   soldAt: string;
   payload: Record<string, unknown>;
+  /** SEG-13: aviso para o dono (vazio = venda dentro do costume). */
+  unusual: OfflineConflict[];
 }
 
 export class OfflineSyncService<Tx = unknown> {
@@ -258,7 +262,7 @@ export class OfflineSyncService<Tx = unknown> {
     if (Number.isNaN(soldAtMs)) throw new OfflineSyncError('POS_OFFLINE_INVALID', 'Data da venda offline (soldAt): use data e hora ISO com fuso.');
     const rawEnvelope: Envelope = {
       deviceId: lower(deviceId), clientSaleId: lower(input.clientSaleId), fingerprint: saleV2Fingerprint(input), soldAt: new Date(soldAtMs).toISOString(),
-      payload: storedPayload(input),
+      payload: storedPayload(input), unusual: [],
     };
     const key = deriveSaleIdempotencyKey(input.deviceId, input.clientSaleId);
     const { repository: offline } = this.backend;
@@ -279,17 +283,19 @@ export class OfflineSyncService<Tx = unknown> {
       // FIX-O13C (H-01): o cliente é o id de uma pessoa desta empresa (sem cliente = consumidor final).
       const client = normalizedClientId(input.clientId);
       const clientKnown = client === null || (isUuid(client) && await repository.partyExists(tx, ctx.scope, client));
-      return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown };
+      const habits = await offline.habits(tx, ctx.scope, rawEnvelope.deviceId, new Date(this.now().getTime() - OFFLINE_QUEUE_MAX_AGE_MS).toISOString());
+      return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits };
     });
 
     // Repetição do mesmo aparelho e venda: a mesma resposta (mesmo conteúdo) ou a recusa da segunda versão (a primeira vale).
     if (read.existing) return this.replayOf(read.existing, rawEnvelope.fingerprint);
-    const { settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown } = read;
+    const { settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits } = read;
     // FIX-O15C (R4-B-03, LGPD): em QUALQUER desfecho (aceita, recusada, vínculo com a venda online) o corpo guardado só leva o id de uma
     // pessoa DESTA empresa (minúsculo) ou nulo; o texto digitado (nome, CPF, id de outra empresa) nunca chega ao banco nem às listas.
     const declaredClient = normalizedClientId(input.clientId);
     const clientDropped = declaredClient !== null && !clientKnown;
-    const envelope = { ...rawEnvelope, payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null } };
+    const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined });
+    const envelope: Envelope = { ...rawEnvelope, unusual: reasons.length > 0 ? [{ kind: 'fora_do_normal', reasons }] : [], payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null } };
     const unitOf = device?.businessUnitId ?? null;
     const refuse = (code: string, message?: string, where: { terminalId?: string | null; shift?: SaleV2ShiftRow | null } = {}) =>
       this.refuse(ctx, envelope, code, message ?? OFFLINE_REFUSAL_MESSAGES[code] ?? 'A venda offline foi recusada pelo servidor.', {
@@ -337,6 +343,7 @@ export class OfflineSyncService<Tx = unknown> {
     const businessSoldAt = this.businessSoldAt(envelope.soldAt, window);
     if (businessSoldAt !== envelope.soldAt) conflicts.push({ kind: 'relogio_divergente', declaredSoldAt: envelope.soldAt, businessSoldAt });
     if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
+    conflicts.push(...envelope.unusual);
     // Quem pode aprovar e vendeu no próprio turno não espera, como na venda com internet. Quem só envia a fila de outra pessoa não a dispensa.
     const approver = ctx.canApproveDiscount === true && shift.createdBy === ctx.actorId;
     const approval = approver ? null : requiredApproval(catalog.lines, maxDiscountBp);
@@ -491,7 +498,19 @@ export class OfflineSyncService<Tx = unknown> {
         after: { saleId: prepared.saleId, diferencaCents: prepared.approval.diffCents, operador: shift.operator, operadorDoTurno: shift.createdBy, aparelho: envelope.deviceId },
       });
     }
-    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts, approval: prepared.approval };
+    await this.auditUnusual(ctx, tx, row, envelope);
+    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts: visibleConflicts(conflicts, false), approval: prepared.approval };
+  }
+
+  /** SEG-13: a venda fora do normal fica na trilha, sem dado de cliente. */
+  private async auditUnusual(ctx: SaleV2ActorContext, tx: Tx, row: OfflineSaleRow, envelope: Envelope): Promise<void> {
+    const [notice] = envelope.unusual;
+    if (notice?.kind !== 'fora_do_normal') return;
+    await this.audit(ctx, tx, {
+      action: 'pos.offline_sale.unusual', resource: 'pos_offline_sales', recordId: row.id,
+      summary: 'Venda sem internet marcada como fora do normal, para o dono conferir; a venda não mudou',
+      after: { motivos: notice.reasons, situacao: row.state, saleId: row.saleId, aparelho: envelope.deviceId, operadorDoTurno: row.shiftOwnerId, vendidaEm: envelope.soldAt },
+    });
   }
 
   /** A venda já existe (online que deu timeout, ou a outra aba gravou primeiro): só a linha offline, apontando para ela. */
@@ -519,11 +538,12 @@ export class OfflineSyncService<Tx = unknown> {
       const { inserted, row } = await this.backend.repository.insertOfflineSale(tx, ctx.scope, {
         deviceId: envelope.deviceId, clientSaleId: envelope.clientSaleId, terminalId: where.terminalId, shiftId: where.shiftId, businessUnitId: where.businessUnitId,
         saleId: null, fingerprint: envelope.fingerprint, soldAt: envelope.soldAt, state: 'recusada', reasonCode: code, reasonMessage: message.slice(0, 500),
-        conflicts: [], lateSync: false, payload: envelope.payload, approval: null, actorId: ctx.actorId, shiftOwnerId: where.shiftOwnerId,
+        conflicts: envelope.unusual, lateSync: false, payload: envelope.payload, approval: null, actorId: ctx.actorId, shiftOwnerId: where.shiftOwnerId,
       });
       if (!inserted) return this.replayOf(row, envelope.fingerprint);
       await this.audit(ctx, tx, { action: 'pos.offline_sale.rejected', resource: 'pos_offline_sales', recordId: row.id,
         summary: `Venda offline recusada e guardada no servidor (${code})`, after: { aparelho: envelope.deviceId, venda: envelope.clientSaleId, motivo: code, vendidaEm: envelope.soldAt } });
+      await this.auditUnusual(ctx, tx, row, envelope);
       return this.resultOf(row);
     });
   }
@@ -540,7 +560,7 @@ export class OfflineSyncService<Tx = unknown> {
 
   private resultOf(row: OfflineSaleRow): OfflineSubmitResult {
     return {
-      offlineSaleId: row.id, state: row.state, saleId: row.saleId, replayed: false, lateSync: row.lateSync, conflicts: row.conflicts, approval: row.approval,
+      offlineSaleId: row.id, state: row.state, saleId: row.saleId, replayed: false, lateSync: row.lateSync, conflicts: visibleConflicts(row.conflicts, false), approval: row.approval,
       ...(row.reasonCode ? { reason: { code: row.reasonCode, message: row.reasonMessage ?? OFFLINE_REFUSAL_MESSAGES[row.reasonCode] ?? 'Venda offline recusada.' } } : {}),
     };
   }
@@ -558,24 +578,27 @@ export class OfflineSyncService<Tx = unknown> {
    * Pendências do caixa
    * ---------------------------------------------------------------------------------------- */
 
-  async listOfflineSales(ctx: SaleV2ActorContext, query: { state?: OfflineSaleState; approval?: OfflineApprovalState; limit?: number; cursor?: string }): Promise<{ items: OfflineSaleView[]; nextCursor: string | null }> {
+  async listOfflineSales(ctx: SaleV2ActorContext, query: { state?: OfflineSaleState; approval?: OfflineApprovalState; unusual?: boolean; limit?: number; cursor?: string }): Promise<{ items: OfflineSaleView[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(Math.trunc(query.limit ?? 50), 1), 200);
     const cursor = decodeCursor(query.cursor);
+    // SEG-13: a lista própria do aviso é só de quem o recebe.
+    if (query.unusual && ctx.canApproveCompanySales !== true) throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', { resource: 'sales', action: 'approve' }));
+    const unusualSince = query.unusual ? new Date(this.now().getTime() - OFFLINE_UNUSUAL_DAYS * 24 * 60 * 60_000).toISOString() : null;
     // SEG-13: a fila de aprovação é da empresa para quem aprova as vendas dela, mesmo que no caixa a pessoa só veja os próprios turnos.
-    const ownerOnly = ctx.ownerOnly && !(query.approval !== undefined && ctx.canApproveCompanySales === true);
+    const ownerOnly = ctx.ownerOnly && !((query.approval !== undefined || query.unusual) && ctx.canApproveCompanySales === true);
     const rows = await this.run(ctx.scope, (tx) => this.backend.repository.listOfflineSales(tx, ctx.scope, {
-      ownerId: ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), limit: limit + 1, cursor,
+      ownerId: ownerOnly ? ctx.actorId : null, ...(query.state ? { state: query.state } : {}), ...(query.approval ? { approval: query.approval } : {}), ...(unusualSince ? { unusualSince } : {}), limit: limit + 1, cursor,
     }));
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
-    return { items: page.map(viewOf), nextCursor: rows.length > limit && last ? encodeCursor(last.receivedAt, last.id) : null };
+    return { items: page.map((row) => viewOf(row, ctx)), nextCursor: rows.length > limit && last ? encodeCursor(last.receivedAt, last.id) : null };
   }
 
   async resolvePreview(ctx: SaleV2ActorContext, offlineSaleId: string): Promise<OfflineResolvePreview> {
     const row = await this.run(ctx.scope, (tx) => this.readOwned(tx, ctx, offlineSaleId, 'none'));
     const open = row.state === 'pendencia_estoque' && row.resolvedAt === null && row.saleId !== null;
     const cancelPreview = open ? await this.sales.cancelPreview(ctx, row.saleId!) : null;
-    return { offlineSale: viewOf(row), stockNowPreviewHash: open ? stockNowHash(row) : null, cancelPreview };
+    return { offlineSale: viewOf(row, ctx), stockNowPreviewHash: open ? stockNowHash(row) : null, cancelPreview };
   }
 
   /**
@@ -617,7 +640,7 @@ export class OfflineSyncService<Tx = unknown> {
         summary: 'Pendência de estoque da venda offline resolvida: baixa feita pelo custo médio do momento', before: { state: row.state },
         after: { state: 'aceita', resolucao: 'baixada', saleId: sale.id } });
       const updated = await this.backend.repository.offlineSaleById(tx, ctx.scope, row.id, 'none');
-      return viewOf(updated ?? row);
+      return viewOf(updated ?? row, ctx);
     });
   }
 
@@ -644,7 +667,7 @@ export class OfflineSyncService<Tx = unknown> {
         before: { aprovacao: 'pendente' },
         after: { aprovacao: state, diferencaCents: row.approval.diffCents, operador: row.operatorName, operadorDoTurno: row.shiftOwnerId, aparelho: row.deviceId, saleId: row.saleId },
       });
-      return viewOf(await this.backend.repository.offlineSaleById(tx, ctx.scope, row.id, 'none') ?? row);
+      return viewOf(await this.backend.repository.offlineSaleById(tx, ctx.scope, row.id, 'none') ?? row, ctx);
     });
   }
 
@@ -665,7 +688,7 @@ export class OfflineSyncService<Tx = unknown> {
           after: { resolucao: 'estornada', saleId: locked.saleId } });
       }
       const updated = await this.backend.repository.offlineSaleById(tx, ctx.scope, locked.id, 'none');
-      return viewOf(updated ?? locked);
+      return viewOf(updated ?? locked, ctx);
     });
   }
 
@@ -772,14 +795,14 @@ function storedPayload(input: OfflineSaleInput): Record<string, unknown> {
   };
 }
 
-function viewOf(row: OfflineSaleRow): OfflineSaleView {
+function viewOf(row: OfflineSaleRow, ctx: SaleV2ActorContext): OfflineSaleView {
   const { shiftOwnerId: _owner, ...visible } = row;
   const items = Array.isArray(row.payload.items) ? (row.payload.items as Array<{ productId?: unknown }>) : [];
   // FIX-O15C (R4-B-03): linha antiga (gravada antes da correção) pode ter o texto digitado no cliente: a lista só devolve id (UUID).
   const rawClient = row.payload.clientId;
   const client = typeof rawClient === 'string' && isUuid(rawClient.trim()) ? rawClient.trim().toLowerCase() : null;
   const payload = 'clientId' in row.payload ? { ...row.payload, clientId: client } : row.payload;
-  return { ...visible, payload, productIds: [...new Set(items.map((item) => (typeof item.productId === 'string' ? lower(item.productId) : '')).filter((id) => id.length > 0))] };
+  return { ...visible, conflicts: visibleConflicts(row.conflicts, ctx.canApproveCompanySales === true), payload, productIds: [...new Set(items.map((item) => (typeof item.productId === 'string' ? lower(item.productId) : '')).filter((id) => id.length > 0))] };
 }
 
 /** Prévia de "baixar agora": o que a pessoa decide (a linha, o estado, a venda e as quantidades); o custo fica fora (estimado). */

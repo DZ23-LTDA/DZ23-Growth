@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repository.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { UNDO_CHANGED_AGAIN, UNDO_DAYS, UNDO_EXPIRED, UNDO_NOT_CHANGED, archivedPhone, numberAlreadyChanged, numberRequired, numbersOf, undoUnavailable } from './number-changed.js';
+import { NUMBER_CHANGED_ACTION, NUMBER_CHANGE_UNDONE_ACTION, archivedAddress, changeIdOf, isArchivedAddress } from './previous-owner.js';
 import type { OmnichannelRepository, CanonicalChannelContact, CanonicalChannelConversation, CanonicalChannelMessage, ChannelOutboxLease, ChannelOutboxRecord, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
+
+const DAY_MS = 24 * 60 * 60_000;
 
 export class InMemoryOmnichannelRepository implements OmnichannelRepository, OutboundDispatchLeaseStore {
   readonly contacts: CanonicalChannelContact[] = [];
@@ -9,6 +13,8 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
   readonly messages: CanonicalChannelMessage[] = [];
   readonly outbox: ChannelOutboxRecord[] = [];
   readonly deliveryEvents: Array<{ tenantId: string; companyId: string; channel: string; providerMessageId: string; status: string }> = [];
+
+  private readonly numberChanges = new Map<string, { scope: { tenantId: string; companyId: string }; at: Date; from: Date; conversationId: string; actorId: string; numbers: string[]; count: number; undo: (now: Date) => void }>();
 
   constructor(private readonly inbox?: InMemoryInboxRepository) {}
 
@@ -45,6 +51,76 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     return structuredClone({ ...input.conversation, recipient: recipient(contact), providerConversationId: input.providerConversationId });
   }
 
+  async numberChanged({ scope, conversationId, actorId, now }: Parameters<OmnichannelRepository['numberChanged']>[0]) {
+    const scoped = <T extends { tenantId: string; companyId: string }>(value: T) => value.tenantId === scope.tenantId && value.companyId === scope.companyId;
+    const conversation = this.conversations.find((value) => scoped(value) && value.id === conversationId);
+    const contact = conversation && this.contacts.find((value) => scoped(value) && value.id === conversation.contactId);
+    if (isArchivedAddress(contact?.externalId)) throw numberAlreadyChanged();
+    const numbers = contact === undefined || contact.channel === 'web_chat' ? [] : numbersOf(contact.externalId, contact.phone);
+    if (numbers.length === 0) throw numberRequired();
+    const changeId = randomUUID();
+    const contacts = this.contacts.filter((value) => scoped(value) && value.channel !== 'web_chat' && !isArchivedAddress(value.externalId) && numbersOf(value.externalId, value.phone).some((key) => numbers.includes(key)));
+    const conversations = this.conversations.filter((value) => scoped(value) && contacts.some((item) => item.id === value.contactId));
+    const shownOf = (id: string) => this.inbox?.conversations.find((value) => scoped(value) && value.id === id);
+    const before = {
+      contacts: contacts.map((item) => ({ item, externalId: item.externalId, phone: item.phone })),
+      conversations: conversations.map((item) => ({ item, address: item.providerConversationId, status: shownOf(item.id)?.status, resolvedAt: shownOf(item.id)?.resolvedAt })),
+    };
+    this.numberChanges.set(changeId, {
+      scope, at: now, conversationId, actorId, numbers, count: conversations.length,
+      from: conversations.reduce((first, item) => { const created = shownOf(item.id)?.createdAt; return created && created < first ? created : first; }, now),
+      undo: (at) => {
+        for (const old of before.contacts) {
+          const active = this.contacts.find((value) => scoped(value) && value.channel === old.item.channel && value.externalId === old.externalId);
+          if (active) {
+            for (const value of this.conversations) if (scoped(value) && value.contactId === old.item.id) value.contactId = active.id;
+            this.contacts.splice(this.contacts.indexOf(old.item), 1);
+          } else Object.assign(old.item, { externalId: old.externalId, phone: old.phone });
+        }
+        for (const old of before.conversations) {
+          if (this.conversations.some((value) => scoped(value) && value.channel === old.item.channel && value.providerConversationId === old.address)) continue;
+          old.item.providerConversationId = old.address;
+          const shown = shownOf(old.item.id);
+          if (shown) Object.assign(shown, { status: old.status, resolvedAt: old.resolvedAt, version: shown.version + 1, updatedAt: at });
+        }
+      },
+    });
+    for (const item of contacts) Object.assign(item, { externalId: archivedAddress(changeId, item.id), phone: archivedPhone(item.externalId, item.phone, numbers) });
+    for (const item of conversations) {
+      item.providerConversationId = archivedAddress(changeId, item.id);
+      const shown = this.inbox?.conversations.find((value) => scoped(value) && value.id === item.id);
+      if (shown) Object.assign(shown, { status: 'resolved', resolvedAt: shown.resolvedAt ?? now, version: shown.version + 1, updatedAt: now });
+    }
+    const messages = this.messages.filter((value) => scoped(value) && conversations.some((item) => item.id === value.conversationId));
+    const unsent = this.outbox.filter((value) => scoped(value) && value.effect === 'outbound_send' && value.status === 'pending' && messages.some((item) => item.id === value.messageId));
+    for (const item of unsent) Object.assign(item, { status: 'dead_letter', reasonCode: 'INBOX_NUMBER_CHANGED' });
+    this.inbox?.audit.push({ ...scope, id: randomUUID(), conversationId, actorId, action: NUMBER_CHANGED_ACTION, createdAt: now,
+      metadata: { changeId, partyIds: [], conversations: conversations.length, records: 0, unsent: unsent.length } });
+    return { conversations: conversations.length, unsentMessages: unsent.length, partiesWithNumber: [], undoUntil: new Date(now.getTime() + UNDO_DAYS * DAY_MS).toISOString() };
+  }
+
+  async undoNumberChange({ scope, conversationId, actorId, now }: Parameters<OmnichannelRepository['undoNumberChange']>[0]) {
+    const scoped = (value: { tenantId: string; companyId: string }) => value.tenantId === scope.tenantId && value.companyId === scope.companyId;
+    const conversation = this.conversations.find((value) => scoped(value) && value.id === conversationId);
+    const changeId = changeIdOf(this.contacts.find((value) => scoped(value) && value.id === conversation?.contactId)?.externalId);
+    const change = changeId === undefined ? undefined : this.numberChanges.get(changeId);
+    if (changeId === undefined || !change) throw undoUnavailable(UNDO_NOT_CHANGED);
+    if (now.getTime() > change.at.getTime() + UNDO_DAYS * DAY_MS) throw undoUnavailable(UNDO_EXPIRED);
+    if ([...this.numberChanges.values()].some((other) => scoped(other.scope) && other.at > change.at && other.numbers.some((number) => change.numbers.includes(number)))) throw undoUnavailable(UNDO_CHANGED_AGAIN);
+    change.undo(now);
+    this.numberChanges.delete(changeId);
+    this.inbox?.audit.push({ ...scope, id: randomUUID(), conversationId, actorId, action: NUMBER_CHANGE_UNDONE_ACTION, createdAt: now, metadata: { changeId, conversations: change.count, records: 0 } });
+    return { conversations: change.count };
+  }
+
+  async listNumberChanges({ scope, now }: Parameters<OmnichannelRepository['listNumberChanges']>[0]) {
+    const items = [...this.numberChanges].filter(([, change]) => change.scope.tenantId === scope.tenantId && change.scope.companyId === scope.companyId && now.getTime() <= change.at.getTime() + UNDO_DAYS * DAY_MS)
+      .sort(([, left], [, right]) => right.at.getTime() - left.at.getTime())
+      .map(([id, change]) => ({ id, conversationId: change.conversationId, changedBy: change.actorId, changedAt: change.at.toISOString(), periodFrom: change.from.toISOString(),
+        undoUntil: new Date(change.at.getTime() + UNDO_DAYS * DAY_MS).toISOString(), conversations: change.count, canUndo: true }));
+    return { recent: items.filter((item) => now.getTime() - Date.parse(item.changedAt) <= 7 * DAY_MS).length, items };
+  }
+
   async findConversationRecipient(scope: Parameters<OmnichannelRepository['findConversationRecipient']>[0], conversationId: string) {
     const conversation = this.conversations.find((value) => value.tenantId === scope.tenantId
       && value.companyId === scope.companyId && value.id === conversationId);
@@ -76,6 +152,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const conversation = this.conversations.find((value) => scoped(value) && value.id === input.message.conversationId);
     const contact = conversation && this.contacts.find((value) => scoped(value) && value.id === conversation.contactId && value.channel === conversation.channel);
     if (!conversation || !contact) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
+    if (isArchivedAddress(contact.externalId)) throw numberAlreadyChanged();
     const existing = this.inbox?.messages.find((value) => scoped(value) && value.conversationId === input.message.conversationId && value.idempotencyKey === input.message.idempotencyKey);
     if (existing) {
       if (existing.body !== input.message.body || existing.direction !== 'outbound'
@@ -109,7 +186,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const conversation = message && this.conversations.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === message.conversationId);
     const contact = conversation && this.contacts.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === conversation.contactId && value.channel === conversation.channel);
     const canonical = message && this.messages.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId);
-    return message && conversation && contact ? { scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
+    return message && conversation && contact && !isArchivedAddress(contact.externalId) ? { scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
   }
 
   async recordOutboundDispatch(input: Parameters<OmnichannelRepository['recordOutboundDispatch']>[0]) {
@@ -366,6 +443,6 @@ function recipient(value: CanonicalChannelContact) {
     externalId: value.externalId,
     displayName: value.displayName,
     ...(value.email ? { email: value.email } : {}),
-    ...(value.phone ? { phone: value.phone } : {}),
+    ...(value.phone && !isArchivedAddress(value.externalId) ? { phone: value.phone } : {}),
   };
 }

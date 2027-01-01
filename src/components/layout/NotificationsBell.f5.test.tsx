@@ -92,6 +92,20 @@ describe("sino — avisos de estoque, compras e caixa (F5-H3)", () => {
     expect(within(menu).getByRole("menuitem", { name: "Preferências de notificação" })).toHaveAttribute("href", NOTIFICATIONS_ROUTE);
   });
 
+  it("SEG-13: quem aprova atendimento é avisado do número que mudou de dono; os outros nem pedem a leitura", async () => {
+    const user = userEvent.setup();
+    serve({ numberChanges: 1 });
+    const { unmount } = mount();
+    const menu = await openMenu(user);
+    expect(await within(menu).findByRole("menuitem", { name: /1 número de telefone mudou de dono/u })).toHaveAttribute("href", "/dashboard/mensagens");
+    unmount();
+    accessState.options = { deny: [...NO_FISCAL], denyActions: [["inbox", "approve"]] };
+    serve({ numberChanges: 1 });
+    mount();
+    expect(await within(await openMenu(user)).findByText("Nenhum aviso agora.")).toBeInTheDocument();
+    expect(paths()).not.toContain("/api/inbox/number-changes");
+  });
+
   it("reabrir o sino não repete os avisos", async () => {
     const user = userEvent.setup();
     serve({ belowMinimum: 2 });

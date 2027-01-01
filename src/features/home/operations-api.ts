@@ -121,6 +121,8 @@ export interface PosOverviewDto {
   offlinePending: { count: number };
   /** Vendas offline abaixo da alçada à espera de aprovação; o servidor só manda a quem pode aprovar vendas. */
   offlineApprovals?: { count: number };
+  /** Vendas offline fora do normal dos últimos 7 dias; o servidor só manda a quem pode aprovar vendas. */
+  offlineUnusual?: { count: number };
 }
 
 /** Turnos abertos, abertos há mais de 14 h e vendas offline com pendência (`GET /api/pos/v2/overview`, contados no servidor). */
@@ -140,6 +142,7 @@ export async function getPosOverview(): Promise<PosOverviewDto> {
     },
     offlinePending: { count: serverCount(data?.offlinePending?.count, "vendas offline pendentes") },
     ...(data?.offlineApprovals ? { offlineApprovals: { count: serverCount(data.offlineApprovals.count, "vendas offline a aprovar") } } : {}),
+    ...(data?.offlineUnusual ? { offlineUnusual: { count: serverCount(data.offlineUnusual.count, "vendas offline fora do normal") } } : {}),
   };
 }
 
@@ -156,4 +159,13 @@ export async function getServiceOrdersOpenedOn(day: string): Promise<number> {
 /** Contadores por situação (sem filtro de data); `aguardando_aceite` é o que o cartão e o sino mostram. */
 export async function getServiceOrderCounts(): Promise<ServiceOrderList["counts"]> {
   return (await listServiceOrders({ limit: 1, offset: 0 })).counts;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Atendimento
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Números que a equipe disse que mudaram de dono nos últimos 7 dias, e ainda não desfeitos. */
+export async function getRecentNumberChanges(): Promise<number> {
+  return serverCount(unwrapData<{ recent?: unknown }>(await api.get("/api/inbox/number-changes", QUIET))?.recent, "números que mudaram de dono");
 }

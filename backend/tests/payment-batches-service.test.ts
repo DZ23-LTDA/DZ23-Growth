@@ -257,6 +257,28 @@ describe('F3-E8: envio e eventos do parceiro', () => {
     expect(reuse.detail.batch.status).toBe('rascunho');
   });
 
+  it('o motivo do aviso do parceiro entra no item e na trilha sem endereço, marcação nem dado pessoal', async () => {
+    const world = await batchWorld();
+    const { id } = await approvedBatch(world, [100_000, 200_000], { methods: ['pix_chave', 'pix_chave'] });
+    const sent = await world.service.send(world.context('aprovador1'), id);
+    const fail = (index: number, eventId: string, failureReason: string) => world.service.apply(undefined, world.scope, {
+      eventId, type: 'payment.failed', providerPaymentId: sent.detail.items[index]!.providerPaymentId!, occurredAt: '2026-12-10 09:00:00', failureReason,
+    });
+    await fail(0, 'evt-1', 'Conta encerrada de <b>ana@banco.com.br</b>, CPF 529.982.247-25. Veja https://parceiro.example/x');
+    await fail(1, 'evt-2', '<img src=x>');
+    // Falha avisada depois da baixa: o motivo vai só para a trilha.
+    const paid = await approvedBatch(world, [300_000], { methods: ['pix_chave'] });
+    const paidItem = (await world.service.send(world.context('aprovador1'), paid.id)).detail.items[0]!;
+    const late = { providerPaymentId: paidItem.providerPaymentId!, occurredAt: '2026-12-10 09:00:00' };
+    await world.service.apply(undefined, world.scope, { eventId: 'evt-3', type: 'payment.executed', ...late });
+    await world.service.apply(undefined, world.scope, { eventId: 'evt-4', type: 'payment.failed', ...late, failureReason: 'Estorno pedido por ana@banco.com.br' });
+    expect(world.audits.find((entry) => entry.action === 'payment.batch.item_reverted')).toMatchObject({ after: { reason: expect.stringContaining('Estorno pedido por') } });
+    const after = await world.service.get(world.context('aprovador1'), id);
+    expect(after.items[0]!.failureReason).toContain('Conta encerrada de');
+    expect(after.items[1]!.failureReason).toBe('O parceiro informou que o pagamento falhou.');
+    expect(JSON.stringify([after.items, world.audits])).not.toMatch(/ana@|529\.982|parceiro\.example|<b>|<img/u);
+  });
+
   it('PAYMENT_CANCEL_UNCONFIRMED = precisa de humano: item a conferir, lote para e avisa; nada mais sai até resolver', async () => {
     const world = await batchWorld();
     const { id, detail } = await approvedBatch(world, [100_000, 200_000, 300_000], { methods: ['pix_chave', 'pix_chave', 'pix_chave'] });

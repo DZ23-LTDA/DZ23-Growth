@@ -20,9 +20,11 @@ export function accountChangesFor(app: FastifyInstance): AccountChangeService {
     accountFlows: app.accountFlows,
     audit: app.authSessionAudit,
     apiKeys: app.developerApiKeys,
+    access: () => app.access,
     secondFactor: {
       isEnabled: (userId) => totpServiceFor(app).isEnabled(userId),
       confirmedAt: (userId) => totpServiceFor(app).confirmedAt(userId),
+      lastUsedAt: (userId) => totpServiceFor(app).lastUsedAt(userId),
       reset: (userId) => totpServiceFor(app).reset(userId),
       cancelPendingLogins: (userId) => totpServiceFor(app).cancelPendingLogins(userId),
     },

@@ -8,7 +8,7 @@ import { useCompanyZone } from "@/contexts/company-zone";
 import { FieldError } from "@/features/catalog/fields";
 import { formatDateBR } from "@/features/parties/format";
 
-import { changedHolds, LEGAL_HOLD_LABELS, privacyErrorMessage, type HoldSummary, type SubjectRequest } from "./api";
+import { changedHolds, LEGAL_HOLD_LABELS, privacyErrorMessage, type HoldSummary, type ResumedRequest, type SubjectRequest } from "./api";
 import { announceResumed } from "./announce-resumed";
 import { useDecideLegalHold } from "./hooks";
 
@@ -17,7 +17,7 @@ import { useDecideLegalHold } from "./hooks";
  * administra a empresa, os processos e a decisão de seguir mesmo assim (motivo obrigatório, guardado no histórico). A decisão vale
  * só para os processos mostrados: se a lista mudou, a nova aparece e a pessoa decide de novo.
  */
-export function LegalHoldNotice({ request, canApprove, onResumed }: { request: SubjectRequest; canApprove: boolean; onResumed?: () => void }) {
+export function LegalHoldNotice({ request, canApprove, onResumed }: { request: SubjectRequest; canApprove: boolean; onResumed?: (result: ResumedRequest) => void }) {
   const zone = useCompanyZone();
   const fieldId = useId();
   const errorId = `${fieldId}-erro`;
@@ -50,7 +50,7 @@ export function LegalHoldNotice({ request, canApprove, onResumed }: { request: S
       return;
     }
     decide.mutate({ requestId: request.id, reason, holdIds: holds.map((item) => item.id) }, {
-      onSuccess: (result) => { announceResumed(result); setShown(null); setReason(""); onResumed?.(); },
+      onSuccess: (result) => { announceResumed(result); setShown(null); setReason(""); onResumed?.(result); },
       onError: (failure) => {
         const current = changedHolds(failure);
         if (current) setShown(current);

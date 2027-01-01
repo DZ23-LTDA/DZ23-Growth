@@ -27,6 +27,19 @@ export class AccessContextError extends Error {
   }
 }
 
+/** O perfil não pôde ser lido: não é recusa nem libera, é para tentar de novo. */
+export class AccessCheckUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = 'AUTH_TEMPORARILY_UNAVAILABLE';
+  readonly expose = true;
+  readonly responseHeaders = { 'Retry-After': '30' };
+
+  constructor(cause: unknown) {
+    super('Não foi possível conferir o seu acesso agora. Tente de novo em instantes.', { cause });
+    this.name = 'AccessCheckUnavailableError';
+  }
+}
+
 export class AccessService {
   /** Cache por requisição: o perfil é lido uma vez, mesmo com várias checagens. */
   private readonly perRequest = new WeakMap<object, Promise<EffectiveAccess>>();
@@ -53,7 +66,8 @@ export class AccessService {
     if (!request.authenticated || !actorId || !membership?.companyId || !membership.tenantId) {
       return Promise.reject(new AccessContextError());
     }
-    const pending = this.effectiveFor(membership.tenantId, membership.companyId, actorId, rolesFromMembership(membership));
+    const pending = this.effectiveFor(membership.tenantId, membership.companyId, actorId, rolesFromMembership(membership))
+      .catch((error: unknown) => { throw new AccessCheckUnavailableError(error); });
     this.perRequest.set(request, pending);
     pending.catch(() => this.perRequest.delete(request));
     return pending;

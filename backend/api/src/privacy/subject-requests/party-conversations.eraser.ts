@@ -4,6 +4,7 @@ import { channelPhones, comparePhones } from '../../../../shared/src/phone-numbe
 import { insertEraseDoubts, openEraseDoubts } from './erase-doubts.store.js';
 import { inList, mayHavePhone, messagesOfRecord } from './legal-hold-reach.js';
 import { conversationsOfParty } from './party-conversations.finder.js';
+import { sofiaMediaOf, sofiaMediaOfMessages } from './sofia-media.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -62,7 +63,7 @@ export async function eraseMessageBatch(tx: DatabaseTransaction, scope: SubjectS
       SET body = ${ERASED_MESSAGE_BODY}, mentions = '[]'::jsonb, media_asset_id = NULL, kind = 'text', provider_message_id = NULL, idempotency_key = 'anonimizado:' || id::text,
           delivery_status = CASE WHEN delivery_status = 'queued' THEN 'failed' ELSE delivery_status END
     WHERE ${owned(scope)} AND id = ANY (${ids})`);
-  return { count: batch.length, messageIds, fileIds: [...new Set(batch.map((row) => row.file).filter((id): id is string => typeof id === 'string'))] };
+  return { count: batch.length, messageIds, fileIds: [...new Set([...batch.map((row) => row.file).filter((id): id is string => typeof id === 'string'), ...await sofiaMediaOfMessages(tx, scope, messageIds)])] };
 }
 
 /** Linhas da Sofia (registro de mensagens, fila humana e avaliações) sem contato nem conteúdo. A linha sem empresa só entra por decisão. */
@@ -73,6 +74,12 @@ export async function eraseSofiaRows(tx: DatabaseTransaction, scope: SubjectScop
   await tx.execute(sql`UPDATE public.sofia_human_queue SET contact_wa_id = 'anonimizado', contact_name = NULL, message_id = 'anonimizado:' || id::text, message_text = NULL,
       status = CASE WHEN status IN ('pending', 'assigned') THEN 'dismissed' ELSE status END, updated_at = pg_catalog.now() WHERE ${rows}`);
   await tx.execute(sql`UPDATE public.sofia_response_evaluations SET contact_id = NULL, note = NULL, message_id = 'anonimizado:' || id::text, updated_at = pg_catalog.now() WHERE ${rows}`);
+  await forgetNumberChanges(tx, scope, ids);
+}
+
+/** A troca de número que cita alguma destas linhas não guarda mais o endereço de antes, e não pode ser desfeita. */
+async function forgetNumberChanges(tx: DatabaseTransaction, scope: SubjectScope, ids: readonly string[]): Promise<void> {
+  if (ids.length > 0) await tx.execute(sql`UPDATE public.inbox_number_changes SET restore = NULL WHERE ${owned(scope)} AND undone_at IS NULL AND restore IS NOT NULL AND row_ids && ${uuids(ids)}`);
 }
 
 interface SofiaRow { id: string; messageId: string; keys: string[]; loose: boolean }
@@ -140,6 +147,7 @@ export async function erasePlaces(tx: DatabaseTransaction, scope: SubjectScope, 
                             WHERE kept.key = ANY (${`{${KEPT_FIELDS.join(',')}}`}::text[])), '{}'::jsonb) || '{"erased": true}'::jsonb,
           deleted_at = COALESCE(w.deleted_at, pg_catalog.now()), updated_by = ${actorId}, updated_at = pg_catalog.now()
     WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.id = ANY (${uuids(places.recordIds)})`);
+  await forgetNumberChanges(tx, scope, [...places.conversationIds, ...places.recordIds]);
   if (places.recordIds.length > 0) {
     await tx.execute(sql`SELECT dz23_private.privacy_purge_conversation_activity(${scope.tenantId}, ${scope.companyId}, ${uuids(places.recordIds)})`);
   }
@@ -181,11 +189,15 @@ export async function eraseConversations(
   // 4. O que falta fica guardado para depois do COMMIT: os outros lotes, a memória, os arquivos e a conferência.
   if (input.requestId !== null) await insertEraseDoubts(tx, scope, { requestId: input.requestId, partyId: targets.customerId ?? '', doubts });
   const memoryIds = new Set([...allMessages, ...certain.filter((row) => !row.loose).map((row) => row.messageId)]);
+  // O arquivo que o cliente mandou à Sofia segue a mensagem dele; sem conversa guardada, o número de quem mandou.
+  const media = (await sofiaMediaOf(tx, scope, { messageIds: [...memoryIds], phones: [...targets.phones] })).filter((file) => !staying.has(file.messageId)).map((file) => file.id);
+  await forgetNumberChanges(tx, scope, media);
+  const fileIds = [...new Set([...batch.fileIds, ...media])];
   const jobId = await jobs.create(tx, {
-    scope, requestId: input.requestId, messageIds: [...memoryIds], ...(targets.customerId ? { customerId: targets.customerId } : {}), partyIds: targets.partyIds ?? [], fileIds: batch.fileIds, actorId: input.actorId,
+    scope, requestId: input.requestId, messageIds: [...memoryIds], ...(targets.customerId ? { customerId: targets.customerId } : {}), partyIds: targets.partyIds ?? [], fileIds, actorId: input.actorId,
     ...mine, erased: targets.erased, hasDoubts: input.requestId !== null && doubts.length > 0,
   });
-  return { conversations: targets.erased, messages: allMessages.size, records: targets.recordIds.length, files: batch.fileIds.length, doubtful: doubts.length, memoryChecked: jobs.memoryEnabled(), jobId };
+  return { conversations: targets.erased, messages: allMessages.size, records: targets.recordIds.length, files: fileIds.length, doubtful: doubts.length, memoryChecked: jobs.memoryEnabled(), jobId };
 }
 
 /** O passo das conversas no pedido do titular; roda antes de o cadastro perder os telefones. */

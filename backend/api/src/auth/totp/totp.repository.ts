@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { TotpError } from './totp.types.js';
-import { TOTP_CHALLENGE_MAX_ATTEMPTS } from './totp.js';
+import { TOTP_CHALLENGE_MAX_ATTEMPTS, TOTP_PERIOD_SECONDS, TOTP_WINDOW_STEPS } from './totp.js';
 
 import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
@@ -38,6 +38,7 @@ export class InMemoryTotpRepository implements TotpRepository {
       confirmedAt: null,
       recoveryCodesHash: [],
       lastUsedStep: null,
+      lastUsedAt: null,
       failedAttempts: current?.failedAttempts ?? 0,
       lockedUntil: current?.lockedUntil ?? null,
     });
@@ -53,6 +54,7 @@ export class InMemoryTotpRepository implements TotpRepository {
       confirmedAt: new Date(input.now),
       recoveryCodesHash: [...input.recoveryCodesHash],
       lastUsedStep: input.step,
+      lastUsedAt: new Date(Date.now()),
     });
     return true;
   }
@@ -71,6 +73,7 @@ export class InMemoryTotpRepository implements TotpRepository {
     const current = this.records.get(userId);
     if (!current || (current.lastUsedStep !== null && current.lastUsedStep >= step)) return false;
     current.lastUsedStep = step;
+    current.lastUsedAt = new Date(Date.now());
     return true;
   }
 
@@ -79,6 +82,7 @@ export class InMemoryTotpRepository implements TotpRepository {
     if (!current || !current.recoveryCodesHash.includes(codeHash)) return false;
     await afterWrite?.();
     current.recoveryCodesHash = current.recoveryCodesHash.filter((item) => item !== codeHash);
+    current.lastUsedAt = new Date(Date.now());
     return true;
   }
 
@@ -176,7 +180,7 @@ export class PostgresTotpRepository implements TotpRepository {
   async find(userId: string): Promise<TotpRecord | null> {
     const rows = await this.run(userId, sql`
       SELECT user_id::text AS user_id, secret_encrypted, confirmed_at, recovery_codes_hash,
-             last_used_step, failed_attempts, locked_until
+             last_used_step, last_used_at, failed_attempts, locked_until
         FROM public.user_totp
        WHERE user_id = ${userId}::uuid
     `);
@@ -192,6 +196,7 @@ export class PostgresTotpRepository implements TotpRepository {
          SET secret_encrypted = EXCLUDED.secret_encrypted,
              recovery_codes_hash = '{}'::text[],
              last_used_step = NULL,
+             last_used_at = NULL,
              updated_at = EXCLUDED.updated_at
        WHERE current.confirmed_at IS NULL
       RETURNING user_id
@@ -205,6 +210,7 @@ export class PostgresTotpRepository implements TotpRepository {
          SET confirmed_at = ${input.now.toISOString()}::timestamptz,
              recovery_codes_hash = ${textArrayLiteral(input.recoveryCodesHash)}::text[],
              last_used_step = ${input.step}::bigint,
+             last_used_at = clock_timestamp(),
              updated_at = ${input.now.toISOString()}::timestamptz
        WHERE user_id = ${userId}::uuid AND confirmed_at IS NULL
       RETURNING user_id
@@ -228,7 +234,7 @@ export class PostgresTotpRepository implements TotpRepository {
   async advanceStep(userId: string, step: number): Promise<boolean> {
     const rows = await this.run(userId, sql`
       UPDATE public.user_totp
-         SET last_used_step = ${step}::bigint, updated_at = now()
+         SET last_used_step = ${step}::bigint, last_used_at = clock_timestamp(), updated_at = now()
        WHERE user_id = ${userId}::uuid AND (last_used_step IS NULL OR last_used_step < ${step}::bigint)
       RETURNING user_id
     `);
@@ -238,7 +244,8 @@ export class PostgresTotpRepository implements TotpRepository {
   async consumeRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<boolean> {
     const rows = await this.runWith(userId, afterWrite, sql`
       UPDATE public.user_totp
-         SET recovery_codes_hash = pg_catalog.array_remove(recovery_codes_hash, ${codeHash}::text), updated_at = now()
+         SET recovery_codes_hash = pg_catalog.array_remove(recovery_codes_hash, ${codeHash}::text),
+             last_used_at = clock_timestamp(), updated_at = now()
        WHERE user_id = ${userId}::uuid AND ${codeHash}::text = ANY (recovery_codes_hash)
       RETURNING user_id
     `);
@@ -424,12 +431,15 @@ function unavailable(cause?: unknown): TotpError {
 
 function toRecord(row: Row): TotpRecord {
   const secret = row.secret_encrypted;
+  const lastUsedStep = row.last_used_step === null || row.last_used_step === undefined ? null : Number(row.last_used_step);
   return {
     userId: String(row.user_id),
     secretEncrypted: Buffer.isBuffer(secret) ? secret : Buffer.from(String(secret ?? ''), 'utf8'),
     confirmedAt: toDate(row.confirmed_at),
     recoveryCodesHash: Array.isArray(row.recovery_codes_hash) ? row.recovery_codes_hash.map(String) : [],
-    lastUsedStep: row.last_used_step === null || row.last_used_step === undefined ? null : Number(row.last_used_step),
+    lastUsedStep,
+    // Código usado antes de existir a coluna do horário: vale o último instante em que ele ainda era aceito.
+    lastUsedAt: toDate(row.last_used_at) ?? (lastUsedStep === null ? null : new Date((lastUsedStep + 1 + TOTP_WINDOW_STEPS) * TOTP_PERIOD_SECONDS * 1000)),
     failedAttempts: Number(row.failed_attempts ?? 0),
     lockedUntil: toDate(row.locked_until),
   };

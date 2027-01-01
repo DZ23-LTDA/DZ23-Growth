@@ -225,6 +225,18 @@ const FORWARD_MIGRATIONS = [
   '20261229000320_billing_limites_e_pausa_da_geracao.sql', // billing-movements-trial.integration.test.ts
   '20261229000330_billing_avisos_pendentes_na_administracao.sql', // billing-movements-trial.integration.test.ts
   '20261229000400_f4_numero_da_transacao_no_evento.sql', // cursor-eventos.integration.test.ts
+  '20261229000600_seg_hora_do_ultimo_codigo.sql', // account-access-ownership.integration.test.ts
+  '20261229000610_seg_guarda_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000620_seg_eliminacao_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000630_seg_registro_de_apagamentos.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000640_seg_processo_guarda_emails.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000650_seg_apagamento_sem_empresa.sql', // SEG-13: seg13-migracoes-fecho.test.ts
+  '20261229000660_seg_origem_do_registro.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000670_seg_confirmacao_da_eliminacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000680_seg_troca_de_numero_desfeita.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000690_seg_registro_de_apagamentos_sequencia.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000700_seg_midia_da_sofia.sql', // SEG-13: seg13-midia-da-sofia.integration.test.ts
+  '20261229000710_seg_estado_da_recuperacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

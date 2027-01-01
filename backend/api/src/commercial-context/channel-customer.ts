@@ -8,7 +8,7 @@ import type { CommercialContextReaders } from './commercial-context.js';
 const MAX_CANDIDATES = 50;
 
 /** Número internacional só com dígitos; celular do Brasil sempre com o nono dígito. */
-function internationalNumber(value: string | null | undefined): string | null {
+export function internationalNumber(value: string | null | undefined): string | null {
   const text = value?.trim() ?? '';
   let digits = text.replace(/\D/gu, '');
   if (text.startsWith('00')) digits = digits.slice(2);
@@ -44,7 +44,9 @@ export async function findCustomerByChannelPhone(readers: CommercialContextReade
     pageSize: MAX_CANDIDATES,
   });
   if (page.total > page.items.length) return null;
-  const owners = page.items.filter((party) => [party.phone, party.mobile].some((phone) => internationalNumber(phone) === target));
+  // O número mudou de dono: o cadastro de quem o tinha pode ainda trazê-lo, mas não é mais quem escreve.
+  const former = new Set(((await readers.formerOwners?.(input.scope, target)) ?? []).map((id) => id.toLowerCase()));
+  const owners = page.items.filter((party) => !former.has(party.id.toLowerCase()) && [party.phone, party.mobile].some((phone) => internationalNumber(phone) === target));
   const [owner] = owners;
   if (owners.length !== 1 || !owner?.active || owner.anonymizedAt) return null;
   return decidePartyView(input.actorId, input.access, owner).allowed ? owner : null;

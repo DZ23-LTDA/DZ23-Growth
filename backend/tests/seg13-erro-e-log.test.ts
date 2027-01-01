@@ -50,6 +50,23 @@ describe('SEG-13: log', () => {
     }
   });
 
+  it('telefone sem pontuação, do WhatsApp ou depois do nome do campo, não fica no log; número que não é telefone fica', () => {
+    const phones = [
+      'contactWaId 5511987654321', 'telefone 11987654321', 'Telefone: 1133334444', 'phone=5521987654321', '"customerPhone":"21987654321"', 'WhatsApp do cliente: 011987654321',
+      'waId=5511987654321', 'celular (11987654321)', 'mensagem para 5511987654321 recusada', 'fone 2133334444',
+      'tel 11987654321', 'Tel.: 1133334444', 'para 551133334444 recusada', '551187654321@s.whatsapp.net',
+    ];
+    const { stream, text } = capture();
+    const logger = pino(createLoggerOptions(env), stream);
+    for (const line of phones) logger.warn({ erro: new Error(line), motivo: line, contactWaId: '5511987654321' }, line);
+    expect(text()).not.toMatch(/987654321|87654321|33334444/u);
+
+    const kept = ['pedido 11987654321', 'hotel 11987654321', 'pedido 1133334444', 'durou 1790000000000 ms', 'phone_number_id 109876543210987', 'nota 35261211222333000181550010000000011000000015', 'lote 5511987654321987'];
+    const second = capture();
+    for (const line of kept) pino(createLoggerOptions(env), second.stream).warn(line);
+    for (const line of kept) expect(second.text()).toContain(line);
+  });
+
   it('campo sensível em qualquer profundidade é trocado; o que serve ao diagnóstico fica', () => {
     const { stream, text } = capture();
     const logger = pino(createLoggerOptions(env), stream);
@@ -89,6 +106,27 @@ describe('SEG-13: resposta ao cliente', () => {
     } finally { await app.close(); }
     expectClean(text());
     expect(text()).not.toMatch(/%40/u);
+  });
+
+  it('código de biblioteca, da rede ou do certificado fica no log; o do produto chega à tela', async () => {
+    const { stream, text } = capture();
+    const app = Fastify({ logger: { ...createLoggerOptions(env), stream } });
+    app.decorate('config', { get: () => 'production' } as never);
+    await registerErrorHandlerPlugin(app);
+    let code: unknown;
+    app.get('/', async () => { throw Object.assign(new Error('x'), { statusCode: 502, code }); });
+    const answer = async (value: unknown) => { code = value; return (await app.inject({ method: 'GET', url: '/' })).json().error.code; };
+    try {
+      for (const internal of ['ABORT_ERR', 'FST_ERR_REP_ALREADY_SENT', 'HPE_INVALID_CONSTANT', 'NR_CLOSED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+        'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED', 'INVALID_CA', 'HOSTNAME_MISMATCH', 'ECONNREFUSED', '57P01', 'UND_ERR_SOCKET']) {
+        expect(await answer(internal), internal).toBe('INTERNAL_SERVER_ERROR');
+        expect(text(), internal).toContain(internal);
+      }
+      for (const product of ['PROVIDER_DOWN', 'EMAIL_PROVIDER_UNAVAILABLE', 'CERTIFICATE_INVALID', 'CERTIFICATE_REMOVAL_UNAVAILABLE', 'DEPLOYMENT_PLAN_STALE', 'DEPENDENCY_MISSING', 'AUTH_TEMPORARILY_UNAVAILABLE']) {
+        expect(await answer(product), product).toBe(product);
+      }
+      for (const odd of [20, true, { a: 1 }, null]) expect(await answer(odd), String(odd)).toBe('HTTP_ERROR');
+    } finally { await app.close(); }
   });
 
   it('mensagem de negócio comum chega inteira à tela', async () => {

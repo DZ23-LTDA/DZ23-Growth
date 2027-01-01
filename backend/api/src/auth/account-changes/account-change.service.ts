@@ -16,6 +16,10 @@ import { DrizzleAuthSessionAuditRepository } from '../session-audit/auth-session
 import { DrizzleSessionPersistenceClient } from '../sessions/session.database-client.js';
 import { DrizzleSessionRepository } from '../sessions/session.persistence.js';
 import { PostgresTotpRepository } from '../totp/totp.repository.js';
+import { decideAccess } from '../../access-control/access-policy.js';
+import { DatabaseAccessRepository } from '../../access-control/access.repository.js';
+import { AccessCheckUnavailableError, AccessService, rolesFromMembership } from '../../access-control/access.service.js';
+import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { databaseInTransaction } from '../../database/transaction/database-in-transaction.js';
 import { DeveloperApiKeyService } from '../../developer/developer-api-key.service.js';
 import { DrizzleDeveloperApiKeyRepository } from '../../developer/drizzle-developer-api-key.repository.js';
@@ -69,6 +73,7 @@ export type AccountChangeRejection =
   | 'request_unavailable'
   | 'request_recently_refused'
   | 'request_outdated'
+  | 'request_answered'
   | 'own_request'
   | 'company_membership_not_found'
   | 'company_membership_inactive'
@@ -106,7 +111,9 @@ export type AccountChangeDependencies = {
   membership: MembershipService;
   accountFlows: AccountFlowService;
   audit: Pick<AuthSessionAuditRepository, 'record'>;
-  apiKeys: Pick<DeveloperApiKeyService, 'suspendAllCreatedBy' | 'revokeCreatedBy'>;
+  apiKeys: DeveloperApiKeyService;
+  /** Permissões finas, sem banco (testes e desenvolvimento). */
+  access(): AccessService;
   /** Verificação em duas etapas e pedidos guardados fora do banco (testes e desenvolvimento). */
   secondFactor: SecondFactorPort;
   secondFactorRequests: SecondFactorRequestRepository;
@@ -116,6 +123,8 @@ type SecondFactorPort = {
   isEnabled(userId: string): Promise<boolean>;
   /** Quando foi ligado; undefined: desligado. */
   confirmedAt(userId: string): Promise<Date | undefined>;
+  /** Último código aceito; undefined: nenhum. */
+  lastUsedAt(userId: string): Promise<Date | undefined>;
   /** Desliga sem código. */
   reset(userId: string): Promise<void>;
   /** Encerra os logins que esperam o código. */
@@ -131,13 +140,15 @@ type AccountPorts = {
   membership: MembershipService;
   links: Pick<AccountFlowRepository, 'acceptTeamInvitation' | 'consumePasswordResetToken' | 'revokePendingPasswordResetTokensForUser'>;
   audit: Pick<AuthSessionAuditRepository, 'record'>;
-  apiKeys: Pick<DeveloperApiKeyService, 'suspendAllCreatedBy' | 'revokeCreatedBy'>;
+  apiKeys: DeveloperApiKeyService;
   secondFactor: SecondFactorPort;
   requests: SecondFactorRequestRepository;
   /** false: não havia nenhuma. */
   removePasskeys(userId: string): Promise<boolean>;
   /** Põe na fila o e-mail que avisa a pessoa da mudança. */
   notify(userId: string): Promise<void>;
+  /** Põe mais uma pessoa na fila desta mudança. */
+  lock(userId: string): Promise<void>;
   /** Banco preso à transação; ausente em memória. */
   database?: DatabaseService;
 };
@@ -335,6 +346,38 @@ export class AccountChangeService {
   }
 
   /**
+   * Permissões finas (perfil de acesso): a mudança e o fim das sessões e das chaves de API de quem ela atinge valem
+   * juntos. `candidates` entra na fila antes da mudança; `endAccess` recebe quem foi atingido de fato, lido depois
+   * dela. Quem faz a mudança continua na sessão do pedido; as outras sessões dessa pessoa caem.
+   */
+  async changeAccess<T>(input: {
+    tenantId: string;
+    companyId: string;
+    actorId: string;
+    requestId: string;
+    actorSessionId?: string | undefined;
+    candidates: string[];
+    change(database: DatabaseService | undefined, endAccess: (userIds: string[]) => Promise<void>): Promise<T>;
+  }): Promise<T> {
+    const { tenantId, companyId, actorId, requestId } = input;
+    const ended = new Map<string, AuthSession[]>();
+    const kept = (userId: string) => (userId === actorId && input.actorSessionId ? { keepSessionId: input.actorSessionId } : {});
+    const result = await this.runAll(input.candidates, (ports) => input.change(ports.database, async (userIds) => {
+      for (const userId of [...new Set(userIds)].sort()) {
+        if (!input.candidates.includes(userId)) await ports.lock(userId);
+        if (await ports.apiKeys.revokeCreatedBy({ tenantId, companyId, userId, actorId, requestId }) > 0) {
+          await recordRemoved(ports, userId, ['API_KEYS_SUSPENDED']);
+        }
+        ended.set(userId, await revokeSessions(ports, userId, { tenantId, ...kept(userId) }));
+      }
+    }));
+    for (const [userId, revoked] of ended) {
+      await this.dependencies.sessions.completeUserRevocation({ userId, tenantId, revoked, ...kept(userId), reasonCode: 'ACCESS_PROFILE_CHANGED' });
+    }
+    return result;
+  }
+
+  /**
    * Ligar segundo fator ou chave de acesso: na fila da pessoa, com o e-mail comprovado e a sessão do pedido ainda
    * ativa. `work` recebe o banco preso à transação (em memória, undefined) e, para o segundo fator, o cancelamento do
    * pedido aberto: vale junto com a credencial ou nada vale.
@@ -352,6 +395,27 @@ export class AccountChangeService {
   }
 
   /**
+   * Criar, mudar, renovar ou religar chave de API: na fila da pessoa, a mesma de quem muda o acesso dela, com a sessão do pedido ainda
+   * ativa e a permissão lida de novo ali dentro. A chave só nasce para quem administra naquele instante.
+   */
+  async changeApiKeys<T>(
+    input: { actorId: string; sessionId?: string | undefined; tenantId: string; companyId: string },
+    work: (apiKeys: DeveloperApiKeyService) => Promise<T>,
+  ): Promise<T> {
+    const { actorId, sessionId, tenantId, companyId } = input;
+    return this.run(actorId, async (ports) => {
+      if (sessionId && !(await ports.sessions.listActiveSessionsByUser(actorId)).some((session) => session.id === sessionId)) {
+        throw new AccountChangeRejected('session_ended');
+      }
+      const target = { resource: 'settings', action: 'edit' } as const;
+      const access = await currentAccess(ports, this.dependencies.access, { actorId, tenantId, companyId });
+      const decision = access ? decideAccess(actorId, access, target) : { allowed: false as const, code: 'ACCESS_ACTION_DENIED' as const };
+      if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
+      return work(ports.apiKeys);
+    });
+  }
+
+  /**
    * Quem não reconhece o segundo fator: registra o pedido (um aberto por pessoa) e avisa. Não libera nada. Depois de
    * uma recusa há um intervalo até o próximo.
    */
@@ -359,6 +423,9 @@ export class AccountChangeService {
     const { userId } = input;
     await this.run(userId, async (ports) => {
       if (!await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('request_unavailable');
+      // Um pedido que a pessoa já respondeu com o código não segura o novo.
+      const lastUsedAt = await ports.secondFactor.lastUsedAt(userId);
+      if (lastUsedAt) await cancelRequest(ports, userId, lastUsedAt);
       const opening = await ports.requests.open(input);
       if (opening === 'recently_refused') throw new AccountChangeRejected('request_recently_refused');
       if (opening === 'already_open') return;
@@ -390,7 +457,8 @@ export class AccountChangeService {
   /**
    * Decisão da administração master, nunca sobre o próprio pedido. Liberar desliga o segundo fator e aposenta também
    * a senha, as chaves de acesso e de API e as sessões: a pessoa volta pela recuperação do e-mail ou pelo Google. Se
-   * o segundo fator foi ligado depois do pedido, o pedido não vale para ele.
+   * o segundo fator foi ligado depois do pedido, o pedido não vale para ele. Se a pessoa usou o código depois do pedido,
+   * ela controla o segundo fator: o pedido é cancelado aqui, mesmo que o cancelamento na entrada não tenha sido gravado.
    */
   async resolveSecondFactorRequest(input: { id: string; platformActorId: string } & SecondFactorRequestResolution): Promise<void> {
     const request = await (await this.requests()).findOpen(input.platformActorId, input.id);
@@ -398,10 +466,15 @@ export class AccountChangeService {
     const { userId } = request;
     if (userId === input.platformActorId) throw new AccountChangeRejected('own_request');
     const release = input.decision === 'release';
-    const revoked = await this.run(userId, async (ports) => {
+    const outcome = await this.run(userId, async (ports) => {
       if (release) {
         const confirmedAt = await ports.secondFactor.confirmedAt(userId);
         if (!confirmedAt || confirmedAt.getTime() > Date.parse(request.createdAt)) throw new AccountChangeRejected('request_outdated');
+        const lastUsedAt = await ports.secondFactor.lastUsedAt(userId);
+        if (lastUsedAt && lastUsedAt.getTime() > Date.parse(request.createdAt)) {
+          await cancelRequest(ports, userId, lastUsedAt);
+          return 'answered' as const;
+        }
       }
       if (!await ports.requests.close(input)) throw new AccountChangeRejected('request_unavailable');
       await ports.audit.record({
@@ -414,7 +487,8 @@ export class AccountChangeService {
       }
       return retireAccess(ports, userId);
     });
-    if (revoked) await this.dependencies.sessions.completeUserRevocation({ userId, revoked, reasonCode: 'SECOND_FACTOR_RELEASED' });
+    if (outcome === 'answered') throw new AccountChangeRejected('request_answered');
+    if (outcome) await this.dependencies.sessions.completeUserRevocation({ userId, revoked: outcome, reasonCode: 'SECOND_FACTOR_RELEASED' });
   }
 
   /**
@@ -461,13 +535,22 @@ export class AccountChangeService {
     return undefined;
   }
 
-  private async run<T>(userId: string, work: (ports: AccountPorts) => Promise<T>): Promise<T> {
+  private run<T>(userId: string, work: (ports: AccountPorts) => Promise<T>): Promise<T> {
+    return this.runAll([userId], work);
+  }
+
+  /** Várias pessoas numa mudança só: as travas são pegas sempre na mesma ordem. */
+  private async runAll<T>(userIds: string[], work: (ports: AccountPorts) => Promise<T>): Promise<T> {
     const { config, database } = this.dependencies;
+    const ordered = [...new Set(userIds)].sort();
     const health = await this.transactionHealth();
-    if (!health) return this.inMemory(userId, work);
+    if (!health) return this.inMemory(ordered, work);
 
     return database.getClient().transaction(async (transaction) => {
-      await transaction.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`dz23:account:${userId}`}, 0))`);
+      const lock = async (userId: string) => {
+        await transaction.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`dz23:account:${userId}`}, 0))`);
+      };
+      for (const userId of ordered) await lock(userId);
       const bound = databaseInTransaction(database, transaction, health);
       const totp = new PostgresTotpRepository(bound);
       const users = new UsersService(new DrizzleUserRepository(new DrizzleUserPersistenceClient(bound)));
@@ -483,6 +566,7 @@ export class AccountChangeService {
         secondFactor: {
           isEnabled: async (id) => Boolean((await totp.find(id))?.confirmedAt),
           confirmedAt: async (id) => (await totp.find(id))?.confirmedAt ?? undefined,
+          lastUsedAt: async (id) => (await totp.find(id))?.lastUsedAt ?? undefined,
           reset: (id) => totp.remove(id),
           cancelPendingLogins: (id) => totp.cancelChallenges(id),
         },
@@ -498,20 +582,23 @@ export class AccountChangeService {
             id: randomUUID(), recipientEmail: user.email, deliveryKind: 'security_notice', expiresAt: new Date(Date.now() + NOTICE_TTL_MS),
           });
         },
+        lock,
         database: bound,
       });
     });
   }
 
-  private async inMemory<T>(userId: string, work: (ports: AccountPorts) => Promise<T>): Promise<T> {
+  private async inMemory<T>([userId, ...others]: string[], work: (ports: AccountPorts) => Promise<T>): Promise<T> {
     const { credentials, sessions, users, membership, accountFlows, audit, apiKeys, secondFactor, secondFactorRequests } = this.dependencies;
+    const ports = async (): Promise<AccountPorts> => ({
+      // As sessões vão direto no repositório: o histórico é gravado uma vez só, em completeUserRevocation.
+      credentials, sessions: await sessions.repository(), users, membership, links: await accountFlows.repository(), audit, apiKeys, secondFactor,
+      requests: secondFactorRequests, removePasskeys: async () => false, notify: async () => undefined, lock: async () => undefined,
+    });
+    if (userId === undefined) return work(await ports());
     const queue = queues.get(credentials) ?? new Map<string, Promise<unknown>>();
     queues.set(credentials, queue);
-    // As sessões vão direto no repositório: o histórico é gravado uma vez só, em completeUserRevocation.
-    const turn = (queue.get(userId) ?? Promise.resolve()).then(async () => work({
-      credentials, sessions: await sessions.repository(), users, membership, links: await accountFlows.repository(), audit, apiKeys, secondFactor,
-      requests: secondFactorRequests, removePasskeys: async () => false, notify: async () => undefined,
-    }));
+    const turn = (queue.get(userId) ?? Promise.resolve()).then(async () => (others.length > 0 ? this.inMemory(others, work) : work(await ports())));
     const settled = turn.catch(() => undefined);
     queue.set(userId, settled);
     try {
@@ -519,6 +606,22 @@ export class AccountChangeService {
     } finally {
       if (queue.get(userId) === settled) queue.delete(userId);
     }
+  }
+}
+
+/** O acesso da pessoa como está agora, lido na transação da mudança. null: sem vínculo ativo. */
+async function currentAccess(ports: AccountPorts, inMemory: () => AccessService, input: { actorId: string; tenantId: string; companyId: string }) {
+  const { actorId, tenantId, companyId } = input;
+  const context = createTenantContext({
+    identity: { tenantId, companyId, actorId }, scope: 'actor', source: 'authenticated_actor', policy: { allowedCompanyIds: [companyId] },
+  });
+  try {
+    const resolution = await ports.membership.resolveMembership(context, { actorId, tenantId, companyId });
+    if (!resolution.success) return null;
+    const access = ports.database ? new AccessService(new DatabaseAccessRepository(ports.database)) : inMemory();
+    return await access.effectiveFor(tenantId, companyId, actorId, rolesFromMembership(resolution.context));
+  } catch (error) {
+    throw new AccessCheckUnavailableError(error);
   }
 }
 
@@ -550,8 +653,9 @@ export function invitationContext(target: { tenantId: string; companyId: string 
   });
 }
 
-async function cancelRequest(ports: AccountPorts, userId: string): Promise<void> {
-  if (!await ports.requests.cancelOpen(userId)) return;
+/** `before`: só o pedido feito antes dessa hora. */
+async function cancelRequest(ports: AccountPorts, userId: string, before?: Date): Promise<void> {
+  if (!await ports.requests.cancelOpen(userId, before)) return;
   await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_CANCELLED' });
 }
 

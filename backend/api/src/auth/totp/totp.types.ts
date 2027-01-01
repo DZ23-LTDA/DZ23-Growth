@@ -27,6 +27,8 @@ export type TotpRecord = {
   recoveryCodesHash: string[];
   /** Último passo TOTP aceito: o mesmo código não entra duas vezes. */
   lastUsedStep: number | null;
+  /** Quando a pessoa mostrou pela última vez que controla o segundo fator, com o aplicativo ou com um código de recuperação. */
+  lastUsedAt: Date | null;
   failedAttempts: number;
   lockedUntil: Date | null;
 };

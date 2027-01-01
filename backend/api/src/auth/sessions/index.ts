@@ -1,5 +1,6 @@
 export * from './company-switch.js';
 export * from './in-memory-session.repository.js';
+export * from './keep-session-if.js';
 export * from './session.database-client.js';
 export * from './session.factory.js';
 export * from './session.persistence.js';

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { guardSofiaOutput } from '../ai/sofia/enterprise/sofia-output-guard.js';
 import { zonedDate } from './dashboard-commercial.source.js';
 
 import type {
@@ -167,14 +168,21 @@ export class DashboardInsightService {
         continue;
       }
 
+      const headline = safeText(parsed.headline);
+      if (!headline) {
+        lastReason = 'SOFIA_OUTPUT_INVALID';
+        this.onAttemptRejected({ attempt, reason: lastReason });
+        continue;
+      }
+
       const insight: DashboardInsight = {
         contractVersion: CONTRACT_VERSION,
         status: 'available',
-        headline: parsed.headline,
+        headline,
         // O backend escreve o número e o rótulo; o modelo só escolheu a chave.
-        highlights: parsed.highlights.map((pick) => renderHighlight(facts.factsByKey.get(pick.chave)!, pick.comentario)),
-        risks: parsed.risks,
-        suggestedActions: parsed.suggestedActions,
+        highlights: parsed.highlights.map((pick) => renderHighlight(facts.factsByKey.get(pick.chave)!, pick.comentario && safeText(pick.comentario))),
+        risks: parsed.risks.map(safeText).filter(Boolean),
+        suggestedActions: parsed.suggestedActions.map((action) => ({ ...action, label: safeText(action.label) })).filter((action) => action.label),
         basedOn: basedOn(summary, facts),
         provider: generated.provider,
         model: generated.model ?? null,
@@ -217,6 +225,11 @@ export class DashboardInsightService {
       generatedAt: this.now().toISOString(),
     };
   }
+}
+
+/** A mesma guarda de saída do chat. O painel não autoriza endereço nem contato no texto: o link vem de `href`, já conferido. */
+function safeText(text: string): string {
+  return guardSofiaOutput(text, { platformUrls: [], ownText: '' });
 }
 
 function renderHighlight(fact: Fact, comentario?: string): string {

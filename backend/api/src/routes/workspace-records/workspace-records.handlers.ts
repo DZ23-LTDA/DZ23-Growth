@@ -14,7 +14,7 @@ import {
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
 import { conversationErasePorts } from '../../composition/sofia/sofia-forget.executor.js';
-import { PrivacyEraseJobs, assertConversationRecordFree, erasedByRequest, loosensConversation } from '../../privacy/subject-requests/index.js';
+import { PrivacyEraseJobs, assertConversationRecordFree, sofiaMediaOfMessages, erasedByRequest, loosensConversation } from '../../privacy/subject-requests/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
@@ -363,7 +363,11 @@ export async function handleUpdateWorkspaceRecord(
       },
       afterWrite: async (updated, current, transaction) => {
         // R-SEG-19: a mensagem que sai da conversa não volta, e o vínculo com a pessoa é o que a protege.
-        if (resource === 'whatsapp' && loosensConversation(current, updated)) await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+        if (resource === 'whatsapp' && loosensConversation(current, updated)) {
+          const partyIds = await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+          const kept = new Set(messageIdsOf(updated));
+          await queueConversationErase(app, transaction as DatabaseTransaction | undefined, scope, { messageIds: messageIdsOf(current).filter((messageId) => !kept.has(messageId)), partyIds, actorId: actor.id, memory: false });
+        }
         await audit.write([recordAuditEvent('update', resource, updated, current)], transaction);
       },
     });
@@ -438,8 +442,11 @@ export async function handleDeleteWorkspaceRecord(
     // F1-D3: record.delete na mesma transação da exclusão.
     afterWrite: async (current, transaction) => {
       if (resource === 'whatsapp') {
-        await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
-        memoryQueued = await queueLongConversationMemory(app, transaction as DatabaseTransaction | undefined, scope, current, actor.id);
+        const partyIds = await assertConversationRecordFree(app, transaction as DatabaseTransaction | undefined, scope, current);
+        const messageIds = messageIdsOf(current);
+        const memory = messageIds.length > MEMORY_NOW;
+        const queued = await queueConversationErase(app, transaction as DatabaseTransaction | undefined, scope, { messageIds, partyIds, actorId: actor.id, memory });
+        memoryQueued = queued && memory;
       }
       await audit.write([recordAuditEvent('delete', resource, undefined, current)], transaction);
     },
@@ -465,11 +472,15 @@ const concurrentChange = () => new WorkspaceRecordRouteError('CONCURRENT_UPDATE'
 
 /** Mensagens que a exclusão ainda apaga da memória na hora; acima disso, a fila do apagamento faz por partes. */
 const MEMORY_NOW = 500;
-async function queueLongConversationMemory(app: FastifyInstance, transaction: DatabaseTransaction | undefined, scope: { tenantId: string; companyId: string }, record: WorkspaceRecordData, actorId: string): Promise<boolean> {
-  const messageIds = (Array.isArray(record.messages) ? record.messages as WorkspaceRecordData[] : []).map((message) => message.id).filter((messageId): messageId is string => typeof messageId === 'string');
-  if (transaction === undefined || messageIds.length <= MEMORY_NOW) return false;
-  const partyIds = [record.customerId, record.clientId].filter((partyId): partyId is string => typeof partyId === 'string' && partyId !== '');
-  return await new PrivacyEraseJobs(app.database, conversationErasePorts(app)).create(transaction, { scope, requestId: null, messageIds, partyIds, fileIds: [], actorId }) !== null;
+const messageIdsOf = (record: WorkspaceRecordData): string[] => (Array.isArray(record.messages) ? record.messages as Array<{ id?: unknown } | null> : [])
+  .map((message) => message?.id).filter((messageId): messageId is string => typeof messageId === 'string' && messageId !== '');
+/** O que sai depois, pela fila, na mesma transação: os arquivos que o cliente mandou nestas mensagens e, na conversa longa, a memória delas. */
+async function queueConversationErase(app: FastifyInstance, transaction: DatabaseTransaction | undefined, scope: { tenantId: string; companyId: string },
+  { messageIds, partyIds, actorId, memory }: { messageIds: string[]; partyIds: string[]; actorId: string; memory: boolean }): Promise<boolean> {
+  if (transaction === undefined || messageIds.length === 0) return false;
+  const fileIds = await sofiaMediaOfMessages(transaction, scope, messageIds);
+  if (!memory && fileIds.length === 0) return false;
+  return await new PrivacyEraseJobs(app.database, conversationErasePorts(app)).create(transaction, { scope, requestId: null, messageIds: memory ? messageIds : [], partyIds, fileIds, actorId }) !== null;
 }
 
 /** SEG-13: a exclusão ou a edição já valeu; índice fora do ar vira aviso, e a Sofia confere o registro antes de usar o item. */

@@ -106,6 +106,11 @@ export class TotpService {
     return (await this.repository.find(userId))?.confirmedAt ?? undefined;
   }
 
+  /** Último código aceito, do aplicativo ou de recuperação; undefined: nenhum. */
+  async lastUsedAt(userId: string): Promise<Date | undefined> {
+    return (await this.repository.find(userId))?.lastUsedAt ?? undefined;
+  }
+
   /** Tira o 2FA sem código: só quando a administração master libera o pedido de quem não o reconhece. */
   async reset(userId: string): Promise<void> {
     await this.repository.remove(userId);

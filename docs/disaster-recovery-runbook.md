@@ -39,7 +39,7 @@ runbooks into one operator path. All evidence must be collected without secrets.
 
 | Component | Recovery source | Non-destructive evidence | Recovery note |
 | --- | --- | --- | --- |
-| PostgreSQL DZ23 | `/home/ubuntu/dz23-backups/<timestamp>/dz23-postgres.dump.gz` | `SHA256SUMS`, `gzip -t`, isolated restore, table/migration counts | Restore to isolated Postgres first; production restore requires incident approval. |
+| PostgreSQL DZ23 | `<pasta-das-copias>/<timestamp>/dz23-postgres.dump.gz` | `SHA256SUMS`, `gzip -t`, isolated restore, table/migration counts | Restore to isolated Postgres first; production restore requires incident approval. |
 | Redis | Coolify/container volume or rebuild from transient state | container status, volume/path inventory | Treat as cache/queue unless operations documents durable job requirements. |
 | MinIO | MinIO/S3 volume or object backup | container status, volume/path, isolated copy or bucket/object counts without contents | Never print access key, secret key, bucket policy or object payload. |
 | Qdrant | Qdrant volume backup or rebuild from source data | container status, volume/path, isolated copy or rebuild plan/RTO | If rebuild-only, record expected rebuild duration and source of truth. |
@@ -51,8 +51,8 @@ runbooks into one operator path. All evidence must be collected without secrets.
 Use read-only backup checks before every release claim:
 
 ```bash
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); echo \"latest=\$latest\"; cd \"\$latest\" && sha256sum -c SHA256SUMS"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); for f in \"\$latest\"/*.dump.gz; do gzip -t \"\$f\" && echo \"gzip_ok \$(basename \"\$f\")\"; done"
 ```
 
 Expected result:
@@ -72,10 +72,129 @@ Minimum pass criteria:
 
 - DZ23 dump restores with exit code `0`;
 - restored DZ23 migration count matches the backup line being claimed;
+- os apagamentos foram refeitos com código de saída `0` (seção seguinte);
 - temporary restore containers are removed after validation.
 
 Do not treat an old successful restore as current for a later schema-changing
 release. A new migration requires a fresh backup or a documented launch risk.
+
+## Refazer os apagamentos antes de abrir
+
+Uma cópia de segurança traz de volta o que foi apagado depois dela. Nenhum banco
+restaurado atende ninguém antes de os apagamentos serem refeitos e conferidos.
+
+O próprio banco guarda em que ponto está, e só `reaplicar` muda isso:
+
+| Estado | O que quer dizer | O que funciona |
+| --- | --- | --- |
+| `restaurado` | veio de uma cópia, ou quem opera avisou | `conferir` e `reaplicar` |
+| `conferindo` | os apagamentos estão sendo refeitos | `conferir` e `reaplicar` |
+| `liberado` | em uso; tudo o que se conhecia até a parada foi refeito | tudo |
+
+O estado não fecha o sistema: quem o mantém fechado é este guia. Enquanto não for
+`liberado`, a Administração Master mostra um alerta que não sai, a API repete
+`database_recovery_open` no registro a cada 10 minutos, `production:check` recusa a
+publicação, e `exportar` recusa em todas as formas.
+
+**Toda restauração, inteira ou parcial, começa por `restaurado`.** Por quê: só a cópia
+inteira em outro banco se reconhece sozinha; as outras devolvem o dado apagado num
+banco que continuaria `liberado`.
+
+Antes de uma parada planejada, inclusive para trocar o servidor do banco, promover uma
+réplica, usar `pg_upgrade` ou restaurar só uma parte: feche o sistema (público e
+rotinas), anote a hora, desligue o `dz23-registro-apagamentos.timer` e só depois rode
+`dz23-registro-apagamentos --encerrar`, com o banco e o contêiner da API ainda no ar.
+Isso prova que o registro vai até a hora anotada. Só então pare a API. O timer ligado depois
+disso tira o encerramento.
+
+Os comandos rodam na imagem da API, com o ambiente dela (banco, armazenamento, memória
+da Sofia), a `DATABASE_MIGRATION_URL` e a mesma `PRIVACY_ERASURE_LOG_KEY` do sistema
+que exportou (ela fica no cofre). A API não precisa estar no ar.
+
+1. Deixe tudo parado: público, rotinas, API e o timer. `--parou-em` é a hora anotada
+   antes de encerrar; se o servidor caiu, a hora da queda (ISO 8601, com o fuso).
+2. Traga a cópia mais nova, guardada fora do servidor, de `apagamentos.jsonl` e
+   `apagamentos.jsonl.cabeca.json` (pasta `registro-de-apagamentos/<dia>/`), as duas
+   para o mesmo lugar. O registro certo é o último antes da parada, não o do dia da
+   cópia do banco.
+3. Restaure. Se for o banco inteiro, aplique as migrações; prefira reconstruir o índice
+   da Sofia a partir dos dados em vez de restaurar o antigo. Em seguida, sempre:
+
+```bash
+npm run privacy:erasures -- restaurado
+npm run privacy:erasures -- conferir --arquivo <pasta>/apagamentos.jsonl
+npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
+```
+
+   `conferir` sai com `2` até o banco ser liberado: ele mostra o que voltou.
+4. `reaplicar` saiu com `0`: o banco está liberado. Suba a API e rode
+   `dz23-registro-apagamentos` uma vez à mão; depois ligue as rotinas e o timer, e por
+   último abra ao público. O código `1` diz que o registro falta, está estragado ou a
+   execução falhou; o `2`, o que ainda falta. Resolva pela tabela e repita o comando:
+   ele pode ser rodado de novo.
+
+| O que `reaplicar` disse | O que fazer |
+| --- | --- |
+| o registro não foi encerrado na parada (o servidor caiu, por exemplo) | veja "Sem o encerramento" |
+| o banco sabe mais que este registro | procure um mais novo; se este é o último, repita com `--acrescentar "não existe registro mais novo"`: o que só o banco sabe entra no registro e é conferido junto |
+| o registro é de outro sistema, ou não diz de qual é | traga o arquivo certo |
+| não há registro neste caminho | procure nas cópias de fora; se ele não existe, veja "Sem registro nenhum" |
+| processo aberto segura um dado (`pendentes`) | suba só a API, encerre o processo no cadastro do cliente, pare a API e repita |
+
+**Só a API** quer dizer: sem acesso do público, sem rotinas e sem timer, usada por quem
+está cuidando da recuperação. É o único caso em que ela sobe antes de `liberado`.
+
+**Sem o encerramento.** Rode o `reaplicar` do passo 3: ele refaz o que o registro tem e
+para em `conferindo`. Confira por outro meio (e-mails, atendimentos) os pedidos feitos
+depois da última exportação. Se houver algum, suba só a API, refaça cada um e pare a API.
+Repita com `--janela-conferida "<nome de quem conferiu>"`. Se a última exportação for de
+mais de uma hora antes da parada, o comando pede também
+`--ultima-exportacao "<hora do registro>"`: procure antes um registro mais novo. A hora
+que vale é a do banco; quem decide é o número do último apagamento, não a data.
+
+**Banco em uso que ficou `restaurado`** sem ter voltado de cópia (réplica promovida,
+`pg_upgrade`, troca de servidor, ou `restaurado` digitado por engano): nada voltou, e um
+comando resolve, com o último registro exportado e a hora de agora. Se o comando pedir,
+junte `--ultima-exportacao "<hora do registro>"`.
+
+```bash
+npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --parou-em <hora de agora> --janela-conferida "<seu nome>" --acrescentar "não existe registro mais novo"
+```
+
+**Sem registro nenhum.** O mesmo comando, com `--ultima-exportacao "nunca"`, começa um
+registro com o que o banco sabe. Num banco que voltou de cópia, faça antes a conferência
+de "Sem o encerramento", desde a data da cópia: o que foi apagado depois dela só existe
+nesses pedidos.
+
+Cópia que não conhece nenhum apagamento (tirada antes do primeiro): de dentro dela não
+dá para saber que faltou algo, e `conferir` com um registro daquele dia não mostra nada
+guardado. Só o registro da parada libera.
+
+Banco em uso cuja rotina ficou parada mais de uma hora: `exportar` e `--encerrar`
+recusam, porque o arquivo pode ser uma cópia antiga. Procure o mais novo. Se for esse
+mesmo, rode `dz23-registro-apagamentos --retomar "este banco está em uso e não veio de
+uma cópia"`; para encerrar, rode `--encerrar` depois.
+
+O registro é assinado com `PRIVACY_ERASURE_LOG_KEY`, que só existe no ambiente da
+API e no cofre. Linha a menos, número, data ou encerramento mudados à mão são
+recusados mesmo com a cabeça refeita. Limite: quem é root no servidor em uso tem o
+arquivo e a chave; contra ele valem as cópias de fora, uma pasta por dia. Para
+trocar a chave, guarde o arquivo atual e comece outro com
+`--primeira-vez "este banco está em uso e não veio de uma cópia"`, nunca sobre uma
+cópia restaurada. Ao ligar a chave pela
+primeira vez, faça o mesmo: registro sem assinatura não é aceito com ela.
+
+O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
+Só o root no servidor (pasta 0700, arquivos 0600) e quem cuida das cópias podem
+lê-lo, só para refazer apagamentos, enquanto existir uma cópia que possa trazer o
+dado de volta.
+
+Instalação: `ops/backup/dz23-registro-apagamentos` vai para `/usr/local/sbin/`, as
+unidades de `ops/systemd/` para `/etc/systemd/system/`. No arquivo de ambiente da
+unidade, defina `R2_UPLOADER` (o programa que envia a cópia para fora) e
+`DZ23_API_CONTAINER_FILTER` (como achar o contêiner da API, no formato de
+`docker ps --filter`). Rode uma vez à mão com `--primeira-vez` e a frase
+acima, e depois ligue o timer. Uma rodada que falhou aparece em `systemctl --failed`.
 
 ## Volume and Object Restore Evidence
 

@@ -14,7 +14,7 @@ describe('endereço do cliente atrás da camada de proteção', () => {
     expect(ler('203.0.113.7', '177.10.10.7')).toBe('177.10.10.7');
     expect(ler('::ffff:203.0.113.7', '2804:14c:1:2::9')).toBe('2804:14c:1:2::9');
     expect(ler('2001:db8:cd::1', '177.10.10.7')).toBe('177.10.10.7');
-    for (const ip of ['198.51.100.9', '10.0.2.19', '2001:db8:ce::1', '127.0.0.1', '']) expect(ler(ip, '177.10.10.7'), ip).toBeUndefined();
+    for (const ip of ['198.51.100.9', '192.0.2.19', '2001:db8:ce::1', '127.0.0.1', '']) expect(ler(ip, '177.10.10.7'), ip).toBeUndefined();
   });
 
   it('cabeçalho ausente, repetido ou que não é um endereço só: fica o endereço de quem conectou', () => {
@@ -35,12 +35,12 @@ describe('limite de uso e entrada usam o mesmo endereço', () => {
     method: 'POST', url: '/api/auth/login', remoteAddress, headers, payload: { email: 'ninguem@example.invalid', password: 'senha-de-teste' },
   })).statusCode;
   const abrir = async () => {
-    context = await buildTestApp({ RATE_LIMIT_MAX: '1', TRUST_PROXY_HOPS: '1', TRUST_PROXY_ADDRESSES: '10.0.2.19', TRUST_CDN_RANGES: '203.0.113.0/24' });
+    context = await buildTestApp({ RATE_LIMIT_MAX: '1', TRUST_PROXY_HOPS: '1', TRUST_PROXY_ADDRESSES: '192.0.2.19', TRUST_CDN_RANGES: '203.0.113.0/24' });
   };
 
   it('dois clientes pela mesma borda não dividem o limite; o mesmo cliente por outra borda, sim', async () => {
     await abrir();
-    const via = (borda: string, cliente: string) => entrar('10.0.2.19', { 'x-forwarded-for': borda, 'cf-connecting-ip': cliente });
+    const via = (borda: string, cliente: string) => entrar('192.0.2.19', { 'x-forwarded-for': borda, 'cf-connecting-ip': cliente });
     expect(await via('203.0.113.7', '177.10.10.7')).toBe(401);
     expect(await via('203.0.113.7', '177.10.10.8')).toBe(401);
     expect(await via('203.0.113.99', '177.10.10.7')).toBe(429);
@@ -52,8 +52,8 @@ describe('limite de uso e entrada usam o mesmo endereço', () => {
     expect(await entrar('198.51.100.9', { 'x-forwarded-for': '203.0.113.7', 'cf-connecting-ip': '177.10.10.1' })).toBe(401);
     expect(await entrar('198.51.100.9', { 'x-forwarded-for': '203.0.113.7', 'cf-connecting-ip': '177.10.10.2' })).toBe(429);
     // Pelo proxy, mas sem a proteção na frente.
-    expect(await entrar('10.0.2.19', { 'x-forwarded-for': '198.51.100.10', 'cf-connecting-ip': '177.10.10.3' })).toBe(401);
-    expect(await entrar('10.0.2.19', { 'x-forwarded-for': '198.51.100.10', 'cf-connecting-ip': '177.10.10.4' })).toBe(429);
+    expect(await entrar('192.0.2.19', { 'x-forwarded-for': '198.51.100.10', 'cf-connecting-ip': '177.10.10.3' })).toBe(401);
+    expect(await entrar('192.0.2.19', { 'x-forwarded-for': '198.51.100.10', 'cf-connecting-ip': '177.10.10.4' })).toBe(429);
   });
 });
 
@@ -67,8 +67,8 @@ describe('aviso ao subir', () => {
     const falta = avisos({ NODE_ENV: 'production', TRUST_PROXY_HOPS: 0, TRUST_PROXY_ADDRESSES: [] });
     expect(falta).toHaveLength(1);
     expect(falta[0]).toMatchObject([{ event: 'trust_proxy_missing' }, expect.stringContaining('TRUST_PROXY_HOPS')]);
-    expect(avisos({ NODE_ENV: 'production', TRUST_PROXY_HOPS: 0, TRUST_PROXY_ADDRESSES: ['10.0.2.19'] })).toHaveLength(1);
-    expect(avisos({ NODE_ENV: 'production', TRUST_PROXY_HOPS: 1, TRUST_PROXY_ADDRESSES: ['10.0.2.19'] })).toEqual([]);
+    expect(avisos({ NODE_ENV: 'production', TRUST_PROXY_HOPS: 0, TRUST_PROXY_ADDRESSES: ['192.0.2.19'] })).toHaveLength(1);
+    expect(avisos({ NODE_ENV: 'production', TRUST_PROXY_HOPS: 1, TRUST_PROXY_ADDRESSES: ['192.0.2.19'] })).toEqual([]);
     expect(avisos({ NODE_ENV: 'development', TRUST_PROXY_HOPS: 0, TRUST_PROXY_ADDRESSES: [] })).toEqual([]);
   });
 });

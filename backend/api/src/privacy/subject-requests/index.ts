@@ -3,6 +3,7 @@ export * from './erase-doubts.js';
 export * from './erase-jobs.js';
 export * from './legal-holds.js';
 export * from './legal-hold-guard.js';
+export { sofiaMediaOfMessages } from './sofia-media.js';
 export * from './legal-hold-reach.js';
 export * from './party-anonymizer.js';
 export * from './party-conversations.eraser.js';

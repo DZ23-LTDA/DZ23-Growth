@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Send, Sparkles, MoreVertical, UserPlus, CheckCircle2, MailOpen,
-  X, Plus, StickyNote, Zap, FileText, Image as ImageIcon, Volume2, AlertTriangle, RotateCcw,
+  X, Plus, PhoneOff, StickyNote, Zap, FileText, Image as ImageIcon, Volume2, AlertTriangle, RotateCcw,
 } from "lucide-react";
 import { formatInstant, type InstantZone } from "@/lib/instante";
 import { useCompanyZone } from "@/contexts/company-zone";
@@ -21,6 +21,7 @@ import {
   Popover, PopoverTrigger, PopoverContent,
 } from "@/components/ui/popover";
 import { useInboxStore, type InboxThread, type InboxPriority } from "@/stores/inboxStore";
+import { NumberChangedDialog, NumberChangedNotice } from "@/components/inbox/NumberChangedDialog";
 import { useTeamStore } from "@/stores/teamStore";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -144,6 +145,7 @@ export function ConversationPanel({ thread }: Props) {
   const [sending, setSending] = useState(false);
   const [operationPending, setOperationPending] = useState(false);
   const [resendingId, setResendingId] = useState<string | null>(null);
+  const [numberDialogOpen, setNumberDialogOpen] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   // F0-D8f: o temporizador do destaque é limpo ao desmontar (e ao destacar outra mensagem).
   const highlightTimer = useRef<number | undefined>(undefined);
@@ -273,7 +275,7 @@ export function ConversationPanel({ thread }: Props) {
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
-              {thread.status === "Resolvida" ? (
+              {thread.numberChanged ? null : thread.status === "Resolvida" ? (
                 <DropdownMenuItem disabled={operationPending} onClick={() => void persistAction(() => reopen(thread.id), "Conversa reaberta")}>
                   Reabrir conversa
                 </DropdownMenuItem>
@@ -285,10 +287,17 @@ export function ConversationPanel({ thread }: Props) {
               <DropdownMenuItem disabled={operationPending} onClick={() => void persistAction(() => markUnread(thread.id, true), "Marcada como não lida")}>
                 <MailOpen className="mr-2 h-4 w-4" /> Marcar como não lida
               </DropdownMenuItem>
+              {thread.channel === "WhatsApp" && !thread.numberChanged && can("inbox", "edit") && (
+                <DropdownMenuItem disabled={operationPending} onSelect={() => setNumberDialogOpen(true)}>
+                  <PhoneOff className="mr-2 h-4 w-4" /> Este número mudou de dono
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </header>
+
+      <NumberChangedDialog key={thread.id} thread={thread} open={numberDialogOpen} onOpenChange={setNumberDialogOpen} />
 
       {/* Tags */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2">
@@ -412,8 +421,8 @@ export function ConversationPanel({ thread }: Props) {
                       {m.author === "agent" && m.deliveryStatus === "uncertain" && !resentOriginals.has(m.id) && (
                         <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-background/90 px-2 py-1.5 text-xs text-foreground">
                           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-                          <span>Envio incerto — confira com o cliente antes de reenviar</span>
-                          <Button
+                          <span>{thread.numberChanged ? "Envio incerto" : "Envio incerto — confira com o cliente antes de reenviar"}</span>
+                          {!thread.numberChanged && <Button
                             type="button"
                             size="sm"
                             variant="outline"
@@ -423,7 +432,7 @@ export function ConversationPanel({ thread }: Props) {
                             onClick={() => void resendUncertain(m.id)}
                           >
                             <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" /> Reenviar
-                          </Button>
+                          </Button>}
                         </div>
                       )}
                     </div>
@@ -434,6 +443,9 @@ export function ConversationPanel({ thread }: Props) {
             </div>
           </ScrollArea>
 
+          {thread.numberChanged ? (
+            <NumberChangedNotice key={thread.id} threadId={thread.id} canUndo={can("inbox", "edit")} />
+          ) : (
           <div className="border-t border-border p-3">
             <Textarea
               value={reply}
@@ -522,6 +534,7 @@ export function ConversationPanel({ thread }: Props) {
               </div>
             </div>
           </div>
+          )}
         </TabsContent>
 
         <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden">

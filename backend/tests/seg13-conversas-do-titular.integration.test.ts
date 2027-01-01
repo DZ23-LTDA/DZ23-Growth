@@ -18,6 +18,7 @@ import { MemoryIndex } from './helpers/ai-memory-index.js';
 import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLegalHolds } from './helpers/legal-hold-cleanup.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { StorageService } from '../api/src/storage/index.js';
@@ -55,13 +56,7 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
   const actAs = async (scope: Scope) => { await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [scope.tenantId, scope.companyId]); };
 
   async function cleanup(): Promise<void> {
-    // Processo registrado não se apaga pelo sistema; aqui é o fim do teste.
-    await admin.query('ALTER TABLE public.privacy_legal_holds DISABLE TRIGGER trg_privacy_legal_holds_guard');
-    for (const scope of [B, A]) {
-      await actAs(scope);
-      await admin.query('DELETE FROM public.privacy_legal_holds WHERE tenant_id = $1', [tenantId]);
-    }
-    await admin.query('ALTER TABLE public.privacy_legal_holds ENABLE TRIGGER trg_privacy_legal_holds_guard');
+    await deleteLegalHolds(admin, [B, A]);
     for (const scope of [B, A]) for (const table of ['privacy_erase_suspensions', 'fin_dda_boletos', 'privacy_erase_doubts', 'privacy_erase_jobs', 'privacy_retention_records', 'privacy_subject_requests', 'party_contacts', 'party_addresses', 'parties', 'document_sequences', 'inbox_channel_outbox',
       'inbox_channel_delivery_events', 'inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues', 'sofia_human_queue', 'sofia_conversation_log',
       'sofia_response_evaluations', 'workspace_activity_events', 'workspace_records']) {
@@ -197,6 +192,12 @@ describeWithDatabase('SEG-13: conversas do titular no PostgreSQL', () => {
 
   /** O que sobrou da pessoa. */
   const leftOver = (rows: string[]) => rows.filter((row) => TRACES.test(row));
+
+  it('limpeza interrompida no meio deixa a guarda dos processos ligada', async () => {
+    await expect(deleteLegalHolds(admin, [B, A], async () => { throw new Error('interrompida'); })).rejects.toThrow('interrompida');
+    const { rows } = await admin.query("SELECT tgenabled FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.privacy_legal_holds'::regclass AND tgname = 'trg_privacy_legal_holds_guard'");
+    expect(rows).toEqual([{ tgenabled: 'O' }]);
+  });
 
   it('o pedido do titular não deixa mensagem, nome, telefone, arquivo nem memória; a contagem do atendimento continua', async () => {
     expect(await stored(A)).toMatch(TRACES);

@@ -1,0 +1,65 @@
+#!/bin/bash
+# Leva para fora do servidor o registro dos apagamentos (docs/security/politica-de-retencao.md, "Cópias de segurança").
+# Uso: dz23-registro-apagamentos [--primeira-vez "<frase>" | --retomar "<frase>" | --encerrar]. --retomar: a rotina ficou parada mais de uma hora. A frase, que o comando confere, diz que o banco
+# está em uso e não veio de uma cópia. --encerrar é a última exportação antes de uma parada, com o sistema fechado e o
+# timer desligado (docs/disaster-recovery-runbook.md). O registro tem só identificador, resumo e hora: dado pseudonimizado, lido só pelo root.
+# Se o banco for uma cópia restaurada, a exportação recusa e nada aqui é trocado: siga docs/disaster-recovery-runbook.md.
+set -Eeuo pipefail
+umask 077
+
+dir=/var/lib/dz23-registro-apagamentos
+log=apagamentos.jsonl
+head=$log.cabeca.json
+uploader=${R2_UPLOADER:-}
+# Como achar o contêiner da API, no formato de `docker ps --filter`.
+api_filter=${DZ23_API_CONTAINER_FILTER:-}
+
+# O serviço só guarda no registro do sistema o que sai aqui: toda parada diz qual conferência falhou.
+fail() { trap - ERR; echo "FALHA: $1" >&2; exit 1; }
+trap 'fail "o comando da linha $LINENO não terminou. Nada mais foi feito nesta rodada."' ERR
+case "${1:-}" in '') closing=(); first=() ;; --primeira-vez) closing=(); first=(--primeira-vez "${2:-sem frase}") ;; --retomar) closing=(); first=(--retomar "${2:-sem frase}") ;; --encerrar) closing=(--encerrar); first=() ;; *) fail "opção desconhecida: use --primeira-vez, --retomar ou --encerrar." ;; esac
+[[ $EUID -eq 0 ]] || fail "rode como root."
+[[ -d "$dir" && ! -L "$dir" ]] || fail "a pasta $dir não existe ou é um atalho."
+[[ $(stat -c '%u:%a' "$dir") == 0:700 ]] || fail "a pasta $dir tem de ser do root, com permissão 0700."
+
+[[ -n "$uploader" && -f "$uploader" ]] || fail "falta dizer, em R2_UPLOADER, o programa que envia a cópia para fora."
+[[ -n "$api_filter" ]] || fail "falta dizer, em DZ23_API_CONTAINER_FILTER, como achar o contêiner da API."
+
+exec 9>/run/lock/dz23-registro-apagamentos.lock
+if ! flock -n 9; then
+  (( ${#closing[@]} == 0 )) || fail "outra exportação está em curso. Espere ela acabar e repita."
+  exit 0
+fi
+
+# Pasta vazia é servidor novo ou disco perdido: começar do zero esconderia o que já foi apagado.
+if [[ ! -f "$dir/$log" && "${1:-}" != --primeira-vez ]]; then
+  fail "falta o registro anterior. Traga a cópia dele, ou rode uma vez com --primeira-vez \"<frase>\" se ele nunca existiu."
+fi
+
+mapfile -t containers < <(docker ps --filter "$api_filter" --format '{{.ID}}')
+(( ${#containers[@]} == 1 )) || fail "esperava 1 contêiner da API no ar e achei ${#containers[@]}."
+api=${containers[0]}
+work=$(docker exec "$api" mktemp -d /tmp/registro-apagamentos.XXXXXX)
+trap 'docker exec "$api" rm -rf -- "$work" >/dev/null 2>&1 || true' EXIT
+
+for file in "$log" "$head"; do
+  if [[ -f "$dir/$file" ]]; then
+    docker exec -i "$api" sh -c 'cat > "$1"' sh "$work/$file" < "$dir/$file"
+  fi
+done
+docker exec "$api" node dist/scripts/privacy-erasures.js exportar --arquivo "$work/$log" "${closing[@]}" "${first[@]}"
+for file in "$log" "$head"; do
+  docker exec "$api" cat "$work/$file" > "$dir/.$file.novo"
+done
+# Primeiro as linhas, depois a cabeça: uma queda no meio deixa linhas a mais, nunca a menos.
+for file in "$log" "$head"; do
+  sync "$dir/.$file.novo"
+  mv -f -- "$dir/.$file.novo" "$dir/$file"
+done
+
+# Uma pasta por dia fora do servidor: a de hoje é trocada a cada rodada, as anteriores ficam.
+day=$(date -u +%F)
+for file in "$log" "$head"; do
+  python3 "$uploader" "$dir/$file" "registro-de-apagamentos/$day/$file"
+done
+echo 'DZ23_REGISTRO_APAGAMENTOS=PASS'

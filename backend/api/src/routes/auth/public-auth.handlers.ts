@@ -19,6 +19,7 @@ import {
   reissueSessionForCompany,
   resolveCompanySwitchTarget,
   issueLoginSession,
+  keepSessionIf,
   accountChangesFor,
   AccountChangeRejected,
 } from '../../auth/index.js';
@@ -153,14 +154,16 @@ export async function handlePublicGoogleAuth(
   );
 }
 
-async function authenticateGoogleCredential(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<{
+type PublicGoogleSignIn = {
   result: Extract<LoginResult, { success: true }>;
   session: TokenPair;
   onboarding: { onboardingRequired: boolean; nextRoute: '/onboarding' | null };
-} | { totpRequired: PublicAuthTotpRequiredResult }> {
+} | { totpRequired: PublicAuthTotpRequiredResult };
+
+async function authenticateGoogleCredential(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<PublicGoogleSignIn> {
   const { credential, invitationToken } = publicGoogleAuthSchema.parse(request.body);
   const clientId = googleAuthClientId(app);
   if (!clientId) throw new PublicAuthError('GOOGLE_AUTH_NOT_CONFIGURED', 'Entrar com Google não está configurado.');
@@ -176,6 +179,19 @@ async function authenticateGoogleCredential(
     throw authTemporarilyUnavailableError();
   }
 
+  try {
+    return await signInWithGoogleIdentity(request, app, identity, invitationToken);
+  } catch (error) {
+    return loginUnavailable(app, error);
+  }
+}
+
+async function signInWithGoogleIdentity(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  identity: Awaited<ReturnType<typeof verifyGoogleIdToken>>,
+  invitationToken: string | undefined,
+): Promise<PublicGoogleSignIn> {
   const linkedRows = await app.database.withFederatedSubject(identity.subject, (database) =>
     database.select().from(googleAuthIdentities)
       .where(eq(googleAuthIdentities.subject, identity.subject)).limit(1).execute(),
@@ -229,7 +245,7 @@ async function authenticateGoogleCredential(
   }
 
   const credentialMark = await accountChangesFor(app).credentialMark(user.id);
-  const result = await executeLogin(new AuthenticateUserUseCase({
+  const result = await executeLogin(app, new AuthenticateUserUseCase({
     analytics: app.analytics,
     users: app.users,
     membership: app.membership,
@@ -248,14 +264,17 @@ async function authenticateGoogleCredential(
   const totpRequired = await startTotpChallengeIfRequired(app, result, 'google', credentialMark);
   if (totpRequired) return { totpRequired };
   if (!result.session.issued) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
-  await assertCredentialUnchanged(app, { userId: user.id, sessionId: result.session.sessionId, credential: credentialMark });
-  await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'google'));
-  const onboarding = await resolveProfileOnboarding(app, {
-    tenantId: result.membership.tenantId,
-    companyIds: result.membership.companyIds,
-    effectiveRole: result.membership.effectiveRole,
+  const session = result.session;
+  const onboarding = await finishLoginOrRevoke(app, session.sessionId, async () => {
+    await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: credentialMark });
+    await auditLoginOrRevoke(request, app, loginAuditInput(result, session.sessionId, 'google'));
+    return resolveProfileOnboarding(app, {
+      tenantId: result.membership.tenantId,
+      companyIds: result.membership.companyIds,
+      effectiveRole: result.membership.effectiveRole,
+    });
   });
-  return { result, session: result.session, onboarding };
+  return { result, session, onboarding };
 }
 
 export type PublicAuthLogoutResult = {
@@ -547,7 +566,7 @@ async function secondFactorRequestProof(
   return userId ? { userId, origin: 'password_reset' } : undefined;
 }
 
-/** O código já valeu: se o pedido aberto não puder ser cancelado agora, fica o registro e a resposta segue. */
+/** O código já valeu e a resposta segue. Se o cancelamento falhar agora, a hora do código já impede a liberação do pedido. */
 async function cancelRequestAfterCode(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
   await accountChangesFor(app).cancelSecondFactorRequest(userId).catch((error: unknown) => {
     request.log.error({ event: 'auth_second_factor_request_cancel_failed', userId, err: error }, 'pedido de segundo fator continuou aberto');
@@ -766,7 +785,7 @@ export async function handlePublicAuthLogin(
     authProvider: createPublicLoginAuthProvider(app, body.invitationToken),
     secondFactor: totpSecondFactorGate(app),
   });
-  const result = await executeLogin(useCase,
+  const result = await executeLogin(app, useCase,
     {
       email: body.email,
       password: body.password,
@@ -794,13 +813,15 @@ export async function handlePublicAuthLogin(
   if (!result.session.issued) {
     throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
   }
-  // F1-D3: sem o auth.login na trilha, a sessão é revogada e o login falha (antes do cookie).
-  await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'password'));
-
-  const onboarding = await resolveProfileOnboarding(app, {
-    tenantId: result.membership.tenantId,
-    companyIds: result.membership.companyIds,
-    effectiveRole: result.membership.effectiveRole,
+  const { sessionId } = result.session;
+  const onboarding = await finishLoginOrRevoke(app, sessionId, async () => {
+    // F1-D3: sem o auth.login na trilha, a sessão é revogada e o login falha (antes do cookie).
+    await auditLoginOrRevoke(request, app, loginAuditInput(result, sessionId, 'password'));
+    return resolveProfileOnboarding(app, {
+      tenantId: result.membership.tenantId,
+      companyIds: result.membership.companyIds,
+      effectiveRole: result.membership.effectiveRole,
+    });
   });
   setAuthRefreshCookie(reply, app.config, result.session.refreshToken);
   return successResponse(toPublicLoginResult(result, result.session, onboarding), request.id);
@@ -828,7 +849,7 @@ export async function handlePublicAuthLoginTotp(
   await cancelRequestAfterCode(request, app, context.user.userId);
 
   // O usuário pode ter sido desativado nos minutos entre a senha e o código.
-  const user = await app.users.getUserById(context.user.userId);
+  const user = await app.users.getUserById(context.user.userId).catch((error: unknown) => loginUnavailable(app, error));
   if (!user || user.status !== 'active') {
     throw new PublicAuthError('LOGIN_USER_INACTIVE', 'A conta não está ativa.');
   }
@@ -845,11 +866,10 @@ export async function handlePublicAuthLoginTotp(
     allowedRoles: context.allowedRoles,
     metadata: context.metadata,
     authenticationMethods: [context.method === 'google' ? 'fed' : 'pwd', 'otp'],
-  });
+  }).catch((error: unknown) => loginUnavailable(app, error));
   if (!session.issued) {
     throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
   }
-  await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
 
   const result: Extract<LoginResult, { success: true }> = {
     success: true,
@@ -862,14 +882,17 @@ export async function handlePublicAuthLoginTotp(
     },
     session,
   };
-  await auditLoginOrRevoke(request, app, {
-    ...loginAuditInput(result, session.sessionId, context.method),
-    secondFactor: completed.method,
-  });
-  const onboarding = await resolveProfileOnboarding(app, {
-    tenantId: context.tenantId,
-    companyIds: context.companyIds,
-    effectiveRole: context.effectiveRole,
+  const onboarding = await finishLoginOrRevoke(app, session.sessionId, async () => {
+    await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
+    await auditLoginOrRevoke(request, app, {
+      ...loginAuditInput(result, session.sessionId, context.method),
+      secondFactor: completed.method,
+    });
+    return resolveProfileOnboarding(app, {
+      tenantId: context.tenantId,
+      companyIds: context.companyIds,
+      effectiveRole: context.effectiveRole,
+    });
   });
   request.log.info(
     { event: 'auth_totp_login_completed', userId: context.user.userId, method: completed.method },
@@ -1898,6 +1921,7 @@ async function withAttemptsAvailable<T>(run: () => Promise<T>): Promise<T> {
  * emissão da sessão, e aqui ela vira 503 estável em vez de 500.
  */
 async function executeLogin(
+  app: FastifyInstance,
   useCase: AuthenticateUserUseCase,
   ...args: Parameters<AuthenticateUserUseCase['execute']>
 ): Promise<LoginResult> {
@@ -1905,7 +1929,24 @@ async function executeLogin(
     return await useCase.execute(...args);
   } catch (error) {
     if (error instanceof AuthAttemptsUnavailableError) throw authTemporarilyUnavailableError();
-    throw error;
+    return loginUnavailable(app, error);
+  }
+}
+
+/** Leitura ou gravação que não terminou no meio da entrada: ninguém entra e nada diz que a senha está errada; o motivo fica no log. */
+function loginUnavailable(app: FastifyInstance, error: unknown): never {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  if (typeof status === 'number') throw error;
+  app.log.error({ event: 'auth_login_unavailable', err: error }, 'a entrada parou no meio: leitura ou gravação indisponível');
+  throw authTemporarilyUnavailableError();
+}
+
+/** O que falta depois que a sessão nasceu. Se não terminar, a pessoa não recebe o token: a sessão é encerrada. */
+async function finishLoginOrRevoke<T>(app: FastifyInstance, sessionId: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await keepSessionIf(app.sessions, sessionId, work);
+  } catch (error) {
+    return loginUnavailable(app, error);
   }
 }
 

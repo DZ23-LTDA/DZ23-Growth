@@ -88,6 +88,11 @@ describe('dashboard insight service', () => {
     expect(insight.reasonCode).toBe('SOFIA_OUTPUT_UNGROUNDED');
   });
 
+  it.each([{ href: '/dashboard/oportunidades' }, { label: null, href: '/dashboard/oportunidades' }, { label: 7, href: '/dashboard/oportunidades' }, null])('an action without a usable label (%j) leaves the summary unavailable, never an error', async (action) => {
+    const llm = stubLlm(() => JSON.stringify({ headline: 'As vendas cresceram', highlights: [], risks: [], suggestedActions: [action] }));
+    await expect(new DashboardInsightService(llm, now).generate(summaryFixture(), scope)).resolves.toMatchObject({ status: 'unavailable', reasonCode: 'SOFIA_OUTPUT_INVALID' });
+  });
+
   it('rejects output that is not the agreed JSON contract', async () => {
     const llm = stubLlm(() => 'Claro! Aqui vai um resumo bem completo do seu painel.');
 

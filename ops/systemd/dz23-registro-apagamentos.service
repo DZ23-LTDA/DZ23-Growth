@@ -1,0 +1,32 @@
+[Unit]
+Description=DZ23 registro dos apagamentos fora do servidor do banco
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/dz23-backup/r2.env
+ExecStart=/usr/local/sbin/dz23-registro-apagamentos
+User=root
+Group=root
+StateDirectory=dz23-registro-apagamentos
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/run/lock
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=4min
+CPUQuota=50%
+MemoryMax=256M
+Nice=10
+StandardOutput=journal
+StandardError=journal

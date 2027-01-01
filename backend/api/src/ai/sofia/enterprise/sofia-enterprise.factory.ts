@@ -24,6 +24,8 @@ import { TenantAwareSofiaLlmProvider } from './tenant-sofia-llm.provider.js';
 import { auditSinkOf } from '../../../audit-trail/audit-writer.js';
 import { SOFIA_CONTEXT_ACCESS, SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
 import { postgresCommercialContextReaders } from '../../../commercial-context/commercial-context.js';
+import { DrizzleSofiaMediaRegistry } from './multimodal/media-registry.js';
+import { isPreviousOwnerMessage } from '../../../omnichannel/previous-owner.js';
 import { financeReadBackendOf } from '../../../finance/finance-read-backend.js';
 import type { CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
 import type { SofiaContextAccessPort } from './sofia-enterprise.actions.js';
@@ -82,10 +84,12 @@ export function createSofiaEnterpriseService(app: FastifyInstance, overrides: So
         }),
         new MetaWhatsAppMediaFetcher(app.config, fetch),
       ]),
-      new SofiaStorageMediaStore(app.storage),
+      new SofiaStorageMediaStore(app.storage, app.hasDecorator('database') ? new DrizzleSofiaMediaRegistry(app.database) : undefined,
+        (event, error) => app.log.warn({ event, errorType: error instanceof Error ? error.name : typeof error }, 'Sofia inbound media was not stored')),
     ),
     // F1-FIX3 item 7: o contexto da Sofia só lê o que o acesso fixo de atendimento permite.
-    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, overrides.contextAccess ?? (async () => SOFIA_CONTEXT_ACCESS), () => auditSinkOf(app), overrides.commercial ?? postgresCommercialContextReaders(app.database), financeReadBackendOf(app)) : undefined,
+    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, overrides.contextAccess ?? (async () => SOFIA_CONTEXT_ACCESS), () => auditSinkOf(app), overrides.commercial ?? postgresCommercialContextReaders(app.database), financeReadBackendOf(app),
+      app.hasDecorator('database') ? (scope, messageId) => isPreviousOwnerMessage(app.database, scope, messageId) : undefined) : undefined,
     {
       ...(app.hasDecorator('billing')
         ? {

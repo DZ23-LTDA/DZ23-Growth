@@ -46,13 +46,13 @@ compartilhados.
 1. Confirmar backup mais recente:
 
 ```bash
-ssh dz23-prod "sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1"
+ssh <servidor> "sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1"
 ```
 
 2. Validar integridade sem restaurar:
 
 ```bash
-ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); cd \"\$latest\" && sha256sum -c SHA256SUMS && gzip -t dz23-postgres.dump.gz && gzip -t n8n-postgres.dump.gz"
+ssh <servidor> "latest=\$(sudo -n find <pasta-das-copias> -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-); cd \"\$latest\" && sha256sum -c SHA256SUMS && gzip -t dz23-postgres.dump.gz && gzip -t n8n-postgres.dump.gz"
 ```
 
 3. Para full DR, registrar restore isolado de:

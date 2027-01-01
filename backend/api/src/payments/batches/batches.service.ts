@@ -8,6 +8,7 @@ import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../partner/index.js';
+import { partnerText } from '../partner-text.js';
 import { ApprovalPolicyError, batchItemsHash, requiredApprovalsFor, validateApprovalPolicies } from './approval-policy.js';
 import { BatchRepositoryError } from './batches.repository.js';
 import { BATCH_PAYMENT_METHODS, checkPaymentTarget, isBoletoOverdue } from './payment-target.js';
@@ -647,7 +648,7 @@ export class PaymentBatchesService<Tx = unknown> {
           throw fail('PAYMENT_PARTNER_CANCEL_REFUSED', { providerStatus: 'pago' },
             'O parceiro não cancelou: este pagamento já foi pago no parceiro. Nada mudou no DZ23; se o título não valia mais, peça a devolução ao fornecedor.');
         } else if (failure?.code === 'PAYMENT_PROVIDER_REJECTED' || failure?.code === 'PAYMENT_PROVIDER_AUTH') {
-          const said = partnerReason(failure);
+          const said = partnerText(failure.providerMessage);
           throw fail('PAYMENT_PARTNER_CANCEL_REFUSED', { providerStatus: remote },
             `O parceiro não cancelou o pagamento${said ? `: ${said}` : '.'} Nada mudou no DZ23; o pagamento continua agendado lá.`);
         } else {
@@ -738,11 +739,11 @@ export class PaymentBatchesService<Tx = unknown> {
       if (item.status === 'pago') {
         await audit({ action: 'payment.batch.item_reverted', resource: 'fin_payment_batch_items', recordId: item.id,
           summary: `Lote nº ${batch.number}, linha ${item.line}: o parceiro informou falha/estorno de um pagamento já baixado. Estorne a baixa no Financeiro se for o caso.`.slice(0, 500),
-          after: { providerPaymentId: event.providerPaymentId, reason: event.failureReason ?? null, eventId: event.eventId } });
+          after: { providerPaymentId: event.providerPaymentId, reason: partnerText(event.failureReason, 300), eventId: event.eventId } });
         return;
       }
       if (item.status === 'falhou' || item.status === 'cancelado') return;
-      await this.failItem(tx, scope, batch, item, event.failureReason ?? 'O parceiro informou que o pagamento falhou.', BATCH_SYSTEM_ACTOR, audit,
+      await this.failItem(tx, scope, batch, item, partnerText(event.failureReason, 300) ?? 'O parceiro informou que o pagamento falhou.', BATCH_SYSTEM_ACTOR, audit,
         ['enviando', 'agendado', 'verificar']);
     }
     await this.finalize(tx, scope, batch.id, BATCH_SYSTEM_ACTOR, audit);
@@ -1062,12 +1063,6 @@ export function maskPixKey(key: string): string {
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value)) return `${value.slice(0, 4)}…${value.slice(-4)}`;
   const digits = value.replace(/\D/gu, '');
   return digits.length >= 4 ? `…${digits.slice(-4)}` : '…';
-}
-
-/** F3-FIX16: o motivo da recusa do parceiro, quando ele disse (texto curto, sem quebra de linha). */
-function partnerReason(error: PaymentProviderError): string | null {
-  const said = error.providerMessage;
-  return typeof said === 'string' && said.trim().length > 0 ? said.replace(/\s+/gu, ' ').trim().slice(0, 200) : null;
 }
 
 function requireText(value: unknown, label: string, max: number): string {

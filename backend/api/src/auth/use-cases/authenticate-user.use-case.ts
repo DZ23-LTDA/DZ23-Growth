@@ -11,7 +11,7 @@ import type { ActorRole } from '../../security/rbac/index.js';
 import type { UsersService } from '../../users/index.js';
 import type { CredentialsService } from '../credentials/index.js';
 import type { PasswordHash, PasswordVerifier } from '../password/index.js';
-import { SessionPolicy, hashSessionToken } from '../sessions/index.js';
+import { SessionPolicy, hashSessionToken, keepSessionIf } from '../sessions/index.js';
 import type { SessionRepository } from '../sessions/index.js';
 import type { AuthSessionMetadata } from '../sessions/index.js';
 import type { TokenIssuer } from '../tokens/index.js';
@@ -249,7 +249,9 @@ export class AuthenticateUserUseCase {
 
     // A senha conferida pode ter sido trocada enquanto a sessão nascia: nesse caso a sessão não vale.
     if (session.issued && this.dependencies.credentials && verifiedPasswordVersion !== undefined) {
-      const current = await this.dependencies.credentials.getByUserId(userValidation.context.userId);
+      const credentials = this.dependencies.credentials;
+      const readAgain = () => credentials.getByUserId(userValidation.context.userId);
+      const current = await (this.dependencies.sessionRepository ? keepSessionIf(this.dependencies.sessionRepository, session.sessionId, readAgain) : readAgain());
       if (current?.status !== 'active' || current.passwordVersion !== verifiedPasswordVersion) {
         await this.dependencies.sessionRepository?.revokeSession({ sessionId: session.sessionId });
         await this.record(email, scope, 'failed', 'LOGIN_PASSWORD_INVALID', true);
@@ -337,30 +339,33 @@ export async function issueLoginSession(
     metadata: input.metadata ?? {},
     expiresAt: policy.refreshTokenExpiresAt(now).toISOString(),
   });
-  const tokenResult = await dependencies.tokenIssuer.issueTokenPair({
-    session,
-    allowedRoles: input.allowedRoles,
-    issuedAt: now,
-    ...(input.authenticationMethods?.length
-      ? { authenticationMethods: input.authenticationMethods, authenticatedAt: now }
-      : {}),
+  return keepSessionIf(dependencies.sessionRepository, session.id, async () => {
+    const tokenResult = await dependencies.tokenIssuer.issueTokenPair({
+      session,
+      allowedRoles: input.allowedRoles,
+      issuedAt: now,
+      ...(input.authenticationMethods?.length
+        ? { authenticationMethods: input.authenticationMethods, authenticatedAt: now }
+        : {}),
+    });
+
+    if (!tokenResult.success) {
+      await dependencies.sessionRepository.revokeSession({ sessionId: session.id });
+      return {
+        issued: false,
+        reason: 'TOKENS_NOT_IMPLEMENTED',
+      };
+    }
+
+    await dependencies.sessionRepository.markRefreshRotated({
+      sessionId: session.id,
+      refreshTokenHash: hashSessionToken(tokenResult.tokens.refreshToken),
+      refreshTokenVersion: session.refreshTokenVersion + 1,
+      rotatedAt: now.toISOString(),
+    });
+
+    return tokenResult.tokens;
   });
-
-  if (!tokenResult.success) {
-    return {
-      issued: false,
-      reason: 'TOKENS_NOT_IMPLEMENTED',
-    };
-  }
-
-  await dependencies.sessionRepository.markRefreshRotated({
-    sessionId: session.id,
-    refreshTokenHash: hashSessionToken(tokenResult.tokens.refreshToken),
-    refreshTokenVersion: session.refreshTokenVersion + 1,
-    rotatedAt: now.toISOString(),
-  });
-
-  return tokenResult.tokens;
 }
 
 function loginScope(input: LoginScopeInput): LoginScopeInput {

@@ -28,6 +28,7 @@ type QdrantSearchPoint = {
   payload?: {
     content?: unknown;
     metadata?: unknown;
+    documentKey?: unknown;
   };
 };
 
@@ -203,6 +204,7 @@ export class QdrantHttpClientAdapter implements QdrantClientAdapter {
       score: point.score,
       content: typeof point.payload?.content === 'string' ? point.payload.content : '',
       metadata: isMetadata(point.payload?.metadata) ? point.payload.metadata : {},
+      ...(typeof point.payload?.documentKey === 'string' ? { documentKey: point.payload.documentKey } : {}),
     }));
   }
 

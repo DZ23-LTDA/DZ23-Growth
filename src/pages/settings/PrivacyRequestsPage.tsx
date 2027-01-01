@@ -23,6 +23,7 @@ import {
   isEraseRunning,
   isOpenRequest,
   statusLabel,
+  type ResumedRequest,
   type SubjectRequest,
   type SubjectRequestStatus,
   type SubjectRequestType,
@@ -50,6 +51,13 @@ const columnsFor = (zone: InstantZone): DataTableColumn<SubjectRequest>[] => [
 
 function Detail({ request, canApprove, onClose, onResumed, onChanged }: { request: SubjectRequest; canApprove: boolean; onClose: (outcome: CloseOutcome) => void; onResumed: () => void; onChanged: (request: SubjectRequest) => void }) {
   const companyZone = useCompanyZone();
+  const [blockedBy, setBlockedBy] = useState<string | undefined>();
+  // Decisão gravada: o detalhe só fecha se o pedido andou; senão mostra o pedido de agora e o que ainda segura.
+  const afterDecision = (result: ResumedRequest) => {
+    if (!result.blockedBy && !result.request.legalHold) return onResumed();
+    setBlockedBy(result.blockedBy);
+    onChanged(result.request);
+  };
   return (
     <div className="space-y-4 text-sm">
       <dl className="grid gap-3 sm:grid-cols-2">
@@ -64,7 +72,12 @@ function Detail({ request, canApprove, onClose, onResumed, onChanged }: { reques
         {request.response ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Resposta</dt><dd className="whitespace-pre-wrap break-words text-foreground">{request.response}</dd></div> : null}
         {request.legalBasis ? <div className="sm:col-span-2"><dt className="text-muted-foreground">Base legal</dt><dd className="break-words text-foreground">{request.legalBasis}</dd></div> : null}
       </dl>
-      {request.legalHold ? <LegalHoldNotice request={request} canApprove={canApprove} onResumed={onResumed} /> : request.erasePending ? (
+      {blockedBy && isOpenRequest(request) ? (
+        <p role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-foreground">
+          <span className="font-medium">O pedido ainda não terminou.</span> <span>{blockedBy}</span>
+        </p>
+      ) : null}
+      {request.legalHold ? <LegalHoldNotice request={request} canApprove={canApprove} onResumed={afterDecision} /> : request.erasePending ? (
         <p className="rounded-md border border-warning/50 bg-warning/10 p-3 text-foreground">
           {ERASE_PENDING_TEXT} Para tentar agora, abra o cadastro da pessoa e use a aba Privacidade.
         </p>
@@ -257,7 +270,7 @@ export function PrivacyRequestsPage() {
 
       <SidePanel open={selected !== null} onOpenChange={(next) => { if (!next) setSelected(null); }} title={selected ? `Pedido ${selected.protocol}` : "Pedido"}>
         {selected ? (
-          <Detail request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} onResumed={() => setSelected(null)} onChanged={setSelected} />
+          <Detail key={selected.id} request={selected} canApprove={canApprove} onClose={(outcome) => setClosing({ request: selected, outcome })} onResumed={() => setSelected(null)} onChanged={setSelected} />
         ) : null}
       </SidePanel>
 

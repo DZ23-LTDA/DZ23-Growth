@@ -27,6 +27,8 @@ export const RETENTION_POLICY_CLASSES = [
   'ordem_servico',
   // FIX-GUARDA-19 (F6): classe 20, semeada pela 20261222000600_f6_guarda_classes_19_20.sql.
   'exportacao_relatorio',
+  // SEG-13: classe 21, semeada pela 20261229000610_seg_guarda_registro_excluido.sql.
+  'registro_excluido',
 ] as const;
 export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
 
@@ -164,6 +166,15 @@ export const RETENTION_POLICIES: readonly RetentionPolicy[] = Object.freeze([
     rule: 'dias', amount: 7, followsLinked: false, extendedHold: false,
     legalBasis: 'LGPD arts. 6º, III, e 16 — arquivo de exportação de relatório: 7 dias depois de gerado (proposta técnica, PEND-94, a validar), sem obrigação própria de guarda; depois o arquivo é apagado e ficam só o pedido e a trilha, sem o conteúdo',
     afterPeriod: 'eliminar_arquivo', valueOrigin: 'proposta_tecnica', aValidar: true,
+  },
+  {
+    // SEG-13: o que a pessoa exclui no dia a dia. A rotina `lgpd-expurgo-guarda` elimina só no modo real (deleted-records.ts).
+    policyClass: 'registro_excluido', classNumber: 21, version: 1,
+    title: 'Registro excluído sem obrigação de guarda (tarefa, conversa, artigo, agenda, automação)',
+    referenceFact: 'data_da_exclusao',
+    rule: 'dias', amount: 90, followsLinked: false, extendedHold: true,
+    legalBasis: 'LGPD arts. 15, I, e 16 — registro excluído sem obrigação própria de guarda: 90 dias depois da exclusão (proposta técnica, a validar); nota, financeiro, contrato, compra, estoque, venda e trilha seguem as suas classes; processo aberto suspende o prazo',
+    afterPeriod: 'eliminar', valueOrigin: 'proposta_tecnica', aValidar: true,
   },
 ].map((policy) => Object.freeze(policy as RetentionPolicy)));
 

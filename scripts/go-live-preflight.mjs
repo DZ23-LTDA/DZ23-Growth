@@ -59,7 +59,7 @@ const automatedGates = [
 const externalGates = [
   "Coolify deployment confirmation for API and frontend containers/images.",
   "Runtime migration order for 3980fa8+: deploy the target API image, then run db:migration:status, db:migration:run and db:migration:status inside the deployed API container before any traffic or smoke depends on pos_sale_integration_outbox.effect_key.",
-  "Runtime production:check inside the deployed API container.",
+  "Runtime production:check inside the deployed API container (refuses a restored database that was not released).",
   "Runtime db:migration:status inside the deployed API container.",
   "Authenticated smoke with secure AUTH_EMAIL and AUTH_PASSWORD or AUTH_PASSWORD_FILE.",
   "Real provider-side secret rotation and SECRET_ROTATION_ATTESTED_* only after rotation.",

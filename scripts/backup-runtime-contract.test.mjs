@@ -173,6 +173,37 @@ test('systemd orders and bounds the daily backup chain', async () => {
   assert.match(verifierTimer, /OnCalendar=\*-\*-\* 06:00:00/u);
 });
 
+test('the erasure log leaves the server every five minutes and never restarts silently', async () => {
+  const [script, service, timer] = await Promise.all([
+    read('ops/backup/dz23-registro-apagamentos'),
+    read('ops/systemd/dz23-registro-apagamentos.service'),
+    read('ops/systemd/dz23-registro-apagamentos.timer'),
+  ]);
+
+  assert.match(script, /set -Eeuo pipefail/u);
+  assert.match(script, /flock -n 9/u);
+  assert.match(script, /! -f "\$dir\/\$log" && "\$\{1:-\}" != --primeira-vez/u);
+  assert.match(script, /privacy-erasures\.js exportar --arquivo/u);
+  // Quem confere a frase é o comando: o roteiro só a repassa, e nunca junto com o encerramento.
+  assert.match(script, /--primeira-vez\) closing=\(\); first=\(--primeira-vez "\$\{2:-sem frase\}"\)/u);
+  assert.match(script, /--retomar\) closing=\(\); first=\(--retomar "\$\{2:-sem frase\}"\)/u);
+  assert.match(script, /--encerrar\) closing=\(--encerrar\); first=\(\)/u);
+  // O encerramento só vale se esta execução exportou de verdade: com outra em curso, recusa em vez de sair calada.
+  assert.match(script, /--encerrar\) closing=\(--encerrar\)/u);
+  assert.match(script, /exportar --arquivo "\$work\/\$log" "\$\{closing\[@\]\}" "\$\{first\[@\]\}"/u);
+  assert.match(script, /if ! flock -n 9; then\n\s+\(\( \$\{#closing\[@\]\} == 0 \)\) \|\| fail/u);
+  assert.match(script, /registro-de-apagamentos\/\$day\/\$file/u);
+  assert.ok(script.indexOf('exportar --arquivo') < script.indexOf('mv -f --'));
+  // Toda parada diz no registro do sistema qual conferência falhou.
+  assert.match(script, /trap 'fail "[^']*\$LINENO[^']*"' ERR/u);
+  for (const check of ['root', 'a pasta', '0700', 'contêiner', 'registro anterior']) assert.match(script, new RegExp(`fail "[^\n]*${check}`, 'u'));
+  assert.doesNotMatch(script, /^\s*(?:\[\[.*\]\]|\(\(.*\)\))\s*$/mu);
+  assert.match(service, /EnvironmentFile=\/etc\/dz23-backup\/r2\.env/u);
+  assert.match(service, /StateDirectoryMode=0700/u);
+  assert.match(service, /ProtectSystem=strict/u);
+  assert.match(timer, /OnCalendar=\*:0\/5/u);
+});
+
 test('the coordinator creates one bounded and exact offsite recovery unit', async () => {
   const script = await read('ops/backup/dz23-coordinated-backup');
 
@@ -221,6 +252,7 @@ test('tracked backup programs contain no embedded credential values', async () =
     'ops/backup/dz23-verify-current-local-backups',
     'ops/backup/dz23-verify-current-restore-rehearsal',
     'ops/backup/dz23-coordinated-backup',
+    'ops/backup/dz23-registro-apagamentos',
     'ops/backup/dz23-backup-legacy137-capsule-restic',
     'ops/backup/dz23-verify-legacy137-capsule-restic',
     'ops/backup/dz23-legacy137-capsule-manifest.py',

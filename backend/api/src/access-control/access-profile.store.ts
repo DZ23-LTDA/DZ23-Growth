@@ -43,11 +43,14 @@ export type ProfileDeleteResult = 'deleted' | 'not_found' | 'system' | 'in_use';
  */
 export type StoreAudit<R> = (result: R, transaction?: DatabaseTransaction) => Promise<void>;
 
+export type UpdateAudit = (updated: StoredAccessProfile, previous: StoredAccessProfile, transaction?: DatabaseTransaction) => Promise<void>;
+
 export interface AccessProfileStore {
   listProfiles(scope: AccessScope): Promise<ListedAccessProfile[]>;
   getProfile(scope: AccessScope, id: string): Promise<StoredAccessProfile | null>;
   createProfile(scope: AccessScope, input: AccessProfileInput, audit?: StoreAudit<StoredAccessProfile>): Promise<StoredAccessProfile>;
-  updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: StoreAudit<StoredAccessProfile>): Promise<ProfileMutationResult>;
+  /** `audit` recebe também o perfil como estava, lido com a linha travada. */
+  updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: UpdateAudit): Promise<ProfileMutationResult>;
   deleteProfile(scope: AccessScope, id: string, audit?: StoreAudit<'deleted'>): Promise<ProfileDeleteResult>;
   listMembers(scope: AccessScope): Promise<CompanyMemberAccess[]>;
   /**
@@ -145,13 +148,14 @@ export class DatabaseAccessProfileStore implements AccessProfileStore {
     });
   }
 
-  async updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: StoreAudit<StoredAccessProfile>): Promise<ProfileMutationResult> {
+  async updateProfile(scope: AccessScope, id: string, input: AccessProfileInput, audit?: UpdateAudit): Promise<ProfileMutationResult> {
     if (!uuidPattern.test(id)) return 'not_found';
     return this.database.withTenantScope(scope, async (transaction) => {
       const client = transaction as unknown as Client;
       const current = await selectProfile(transaction, scope, id, true);
       if (!current) return 'not_found';
       if (current.is_system) return 'system';
+      const previous = (await loadProfile(transaction, current))!;
       await nameConflictAware(() => client.execute(sql`
         UPDATE public.access_profiles SET name = ${input.name}, updated_at = pg_catalog.now()
          WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${id}::uuid
@@ -160,7 +164,7 @@ export class DatabaseAccessProfileStore implements AccessProfileStore {
       await client.execute(sql`DELETE FROM public.access_profile_scopes WHERE profile_id = ${id}::uuid`);
       await writeGrantsAndScopes(client, scope, id, input);
       const updated = (await loadProfile(transaction, { ...current, name: input.name }))!;
-      await audit?.(updated, transaction);
+      await audit?.(updated, previous, transaction);
       return updated;
     });
   }

@@ -27,6 +27,22 @@ describe("alertas do sino da F5 (F5-H3)", () => {
     expect(buildOperationsAlerts({ ...NONE, offlineApprovals: 1 }).map((item) => item.title)).toEqual(["1 venda offline precisa de aprovação do gerente"]);
   });
 
+  it("SEG-13: venda sem internet fora do normal vira aviso para quem responde pelas vendas", () => {
+    const [alert, ...others] = buildOperationsAlerts({ ...NONE, offlineUnusual: 3 });
+    expect(others).toEqual([]);
+    expect(alert).toMatchObject({ id: "vendas-fora-do-normal", title: "3 vendas sem internet fora do normal", to: "/dashboard/caixa", actionLabel: "Conferir as vendas" });
+    expect(buildOperationsAlerts({ ...NONE, offlineUnusual: 1 })[0]?.title).toBe("1 venda sem internet fora do normal");
+    expect(buildOperationsAlerts({ ...NONE, offlineUnusual: 0 })).toEqual([]);
+  });
+
+  it("SEG-13: número que mudou de dono avisa quem aprova, com o prazo para desfazer", () => {
+    const [alert, ...others] = buildOperationsAlerts({ ...NONE, numberChanges: 2 });
+    expect(others).toEqual([]);
+    expect(alert).toMatchObject({ id: "numero-mudou-de-dono", title: "2 números de telefone mudaram de dono", to: "/dashboard/mensagens", detail: expect.stringContaining("30 dias") });
+    expect(buildOperationsAlerts({ ...NONE, numberChanges: 1 })[0]?.title).toBe("1 número de telefone mudou de dono");
+    expect(buildOperationsAlerts({ ...NONE, numberChanges: 0 })).toEqual([]);
+  });
+
   it("os sete avisos, na ordem do sino, com texto no plural certo, o que fazer e o lugar onde se resolve", () => {
     const alerts = buildOperationsAlerts({
       belowMinimum: 7,

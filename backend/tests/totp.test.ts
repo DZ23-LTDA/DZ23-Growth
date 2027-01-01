@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   InMemoryTotpRepository,
+  PostgresTotpRepository,
   TotpError,
   TotpService,
   base32Decode,
@@ -351,5 +352,25 @@ describe('TotpService: desligar com código de recuperação numa operação só
     const { service } = await enabledUser();
     await expectTotpError(service.disable('user-1', 'zzzz9-zzzz9'), 'TOTP_CODE_INVALID');
     expect(await service.isEnabled('user-1')).toBe(true);
+  });
+});
+
+describe('hora do último código no Postgres', () => {
+  const find = async (row: Record<string, unknown>) => {
+    const database = { withCredentialUserId: async (_id: string, work: (tx: unknown) => Promise<unknown>) => work({ execute: async () => ({ rows: [row] }) }) };
+    return (await new PostgresTotpRepository(database as never).find('u1'))!.lastUsedAt;
+  };
+
+  it('linha antiga, só com o passo: vale o último instante em que o código era aceito, então nenhum uso fica antes de um pedido que ele respondeu', async () => {
+    const step = 60_000_000;
+    const code = totp(rfcSecret, at(step * 30));
+    const last = (await find({ last_used_step: String(step), last_used_at: null }))!.getTime();
+    expect(verifyTotp(rfcSecret, code, last - 1)).toBe(step);
+    expect(verifyTotp(rfcSecret, code, last)).not.toBe(step);
+  });
+
+  it('com o horário gravado, vale ele; sem nenhum uso, nada', async () => {
+    expect(await find({ last_used_step: '60000000', last_used_at: '2026-12-20T10:00:05.000Z' })).toEqual(new Date('2026-12-20T10:00:05.000Z'));
+    expect(await find({ last_used_step: null, last_used_at: null })).toBeNull();
   });
 });

@@ -194,6 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return null;
   });
   const [loading, setLoading] = useState(runtime.USE_REST_API && hasPersistedApiSession);
+  const [serverUnavailable, setServerUnavailable] = useState(false);
   // Uma vez por montagem: os pedidos da sessão salva saem já no primeiro render.
   useState(() => {
     if (runtime.USE_REST_API && persisted.sessionId) startSessionBootstrap(persisted.sessionId);
@@ -254,6 +255,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setUser(null);
             setSession(null);
           } else {
+            // A sessão não foi recusada, só não deu para conferir: nada de mandar a pessoa entrar de novo.
+            setServerUnavailable(true);
             useAuthStore.getState().markReady();
           }
         }
@@ -517,6 +520,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: runtime.USE_REST_API ? Boolean(user && session?.accessToken) : !!user,
       session,
       loading,
+      // Quem entrou depois da falha já foi atendido.
+      serverUnavailable: serverUnavailable && !session,
       signIn,
       signInWithPasskey,
       signInWithGoogleCredential,
@@ -534,6 +539,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       session,
       loading,
+      serverUnavailable,
       signIn,
       signInWithPasskey,
       signInWithGoogleCredential,

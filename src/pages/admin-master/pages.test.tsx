@@ -59,6 +59,20 @@ function daysFromNow(days: number): string {
 }
 describe("Admin Master pages", () => {
   it.each([
+    ["restaurado", /Crítico: o banco veio de uma cópia/u], ["conferindo", /Crítico: o banco veio de uma cópia/u], [null, /Não foi possível ver se o banco/u], ["liberado", null],
+  ])("mostra o alerta do banco enquanto ele não está liberado (%s)", async (databaseRecovery, text) => {
+    repoMock.getOverview.mockResolvedValueOnce({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], databaseRecovery,
+    });
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+    expect(screen.queryAllByRole("alert")).toHaveLength(text === null ? 0 : 1);
+    if (text) expect(screen.getByRole("alert")).toHaveTextContent(text);
+    expect(screen.queryByRole("button", { name: /fechar|dispensar/iu })).not.toBeInTheDocument();
+  });
+
+  it.each([
     [true, /Há contas da administração master sem conferência/u],
     [null, /Não foi possível ver se há contas/u],
     [false, null],

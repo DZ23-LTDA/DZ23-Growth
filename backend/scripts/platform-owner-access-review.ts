@@ -15,6 +15,8 @@ import {
   SessionRepositoryFactory,
   SessionsService,
 } from '../api/src/auth/index.js';
+import { DatabaseAccessRepository } from '../api/src/access-control/access.repository.js';
+import { AccessService } from '../api/src/access-control/access.service.js';
 import { EMAIL_PROOF_RECORDED, EMAIL_PROOF_REVIEW_PENDING, UNDECIDED_REVIEW_SQL } from '../api/src/auth/session-audit/email-proof-review.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
@@ -121,7 +123,8 @@ async function retireAccess(env: NodeJS.ProcessEnv, userId: string): Promise<voi
       membership: new MembershipService(new MembershipRepositoryFactory(config, database)),
       accountFlows: new AccountFlowService(new AccountFlowRepositoryFactory(config, database)),
       apiKeys: new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
-      secondFactor: { isEnabled: unused, confirmedAt: unused, reset: unused, cancelPendingLogins: unused },
+      access: () => new AccessService(new DatabaseAccessRepository(database)),
+      secondFactor: { isEnabled: unused, confirmedAt: unused, lastUsedAt: unused, reset: unused, cancelPendingLogins: unused },
       secondFactorRequests: new InMemorySecondFactorRequestRepository(),
     }).retireAllAccess(userId);
   } finally {

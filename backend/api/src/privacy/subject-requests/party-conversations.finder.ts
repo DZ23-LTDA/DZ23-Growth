@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { channelPhones, comparePhones, isUnreadablePhone, readPhones } from '../../../../shared/src/phone-numbers.js';
+import { archivedAddressSql, isArchivedAddress, previousOwnersSql } from '../../omnichannel/previous-owner.js';
 import { emailsIn, hasEmail, heldAmong, inList, lockPeopleForErase, mayHavePhone, messagesOfRecord, reachOf } from './legal-hold-reach.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -23,7 +24,9 @@ interface Place {
   email: unknown;
   customer: unknown;
   client: unknown;
-  /** Número só digitado: não prova de quem é a conversa. */
+  /** De quem era a conversa, quando o número mudou de dono. */
+  owners: string[];
+  /** Número só digitado, ou que mudou de dono: não prova de quem é a conversa. */
   declared: boolean;
   keys: string[];
   messageIds: string[];
@@ -58,6 +61,15 @@ const rowsOf = (result: unknown): Row[] => ((result as { rows?: Row[] }).rows ??
 const lower = (value: unknown): string => String(value ?? '').toLowerCase();
 const provenKeys = (place: Place): string[] => (place.declared ? [] : place.keys.filter((key) => !isUnreadablePhone(key) && key.length > 9));
 
+const isLinked = (place: Place, partyId: string): boolean => [lower(place.customer), lower(place.client), ...place.owners].includes(lower(partyId));
+
+/** Os números que já foram da pessoa e mudaram de dono: quem escreve por eles hoje pode ser outro, mesmo que o cadastro ainda os traga. */
+async function formerNumbersOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<string[]> {
+  return rowsOf(await tx.execute(sql`
+    SELECT i.phone FROM public.inbox_contacts AS i WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}
+       AND ${archivedAddressSql(sql`i.external_id`)} AND ${lower(partyId)} = ANY (${previousOwnersSql(scope, sql`i.external_id`)})`)).flatMap((row) => readPhones(row.phone));
+}
+
 /** Os números da pessoa: do cadastro, dos contatos e os que um processo dela guarda. */
 async function phonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<string[]> {
   const rows = rowsOf(await tx.execute(sql`
@@ -73,11 +85,14 @@ async function phonesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: s
   return [...new Set(rows.flatMap((row) => (row.ready === true ? [String(row.phone)] : readPhones(row.phone))))].sort();
 }
 
-/** Os e-mails da pessoa: do cadastro e dos contatos. */
+/** Os e-mails da pessoa: do cadastro, dos contatos e os que um processo dela guarda. */
 async function emailsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<string[]> {
   const rows = rowsOf(await tx.execute(sql`
     SELECT email FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id::text = ${partyId} AND anonymized_at IS NULL
-    UNION SELECT email FROM public.party_contacts WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND party_id::text = ${partyId} AND deleted_at IS NULL`));
+    UNION SELECT email FROM public.party_contacts WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND party_id::text = ${partyId} AND deleted_at IS NULL
+    UNION SELECT mail.value FROM public.privacy_legal_hold_links AS mail
+      JOIN public.privacy_legal_hold_links AS who ON who.tenant_id = mail.tenant_id AND who.company_id = mail.company_id AND who.hold_id = mail.hold_id AND who.kind = 'party' AND who.value = ${partyId}
+     WHERE mail.tenant_id = ${scope.tenantId} AND mail.company_id = ${scope.companyId} AND mail.kind = 'email'`));
   return emailsIn(rows.map((row) => row.email));
 }
 
@@ -93,26 +108,27 @@ export async function unreadablePhonesOf(tx: DatabaseTransaction, scope: Subject
 async function placesWith(tx: DatabaseTransaction, scope: SubjectScope, find: Search): Promise<Place[]> {
   const messages = inList(find.messageIds);
   const byMessage = (condition: SQL): SQL => (find.messageIds.length === 0 ? sql`false` : condition);
+  const wasOf = (address: SQL): SQL => (find.partyId === undefined ? sql`false` : sql`(${archivedAddressSql(address)} AND ${lower(find.partyId)} = ANY (${previousOwnersSql(scope, address)}))`);
   const conversations = rowsOf(await tx.execute(sql`
-    SELECT c.id::text AS id, c.channel = 'web_chat' AS declared, i.external_id AS contact, i.phone, i.email,
+    SELECT c.id::text AS id, c.channel = 'web_chat' AS declared, i.external_id AS contact, i.phone, i.email, ${previousOwnersSql(scope, sql`i.external_id`)} AS owners,
            ARRAY(SELECT m.provider_message_id FROM public.inbox_messages AS m WHERE m.tenant_id = c.tenant_id AND m.company_id = c.company_id AND m.conversation_id = c.id AND m.provider_message_id IS NOT NULL) AS messages
       FROM public.inbox_conversations AS c LEFT JOIN public.inbox_contacts AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.contact_id
      WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
        AND (${mayHavePhone(sql`i.external_id`, find.keys)} OR ${mayHavePhone(sql`i.phone`, find.keys)}
-            OR ${hasEmail(sql`i.email`, find.emails)} OR ${hasEmail(sql`i.external_id`, find.emails)}
+            OR ${wasOf(sql`i.external_id`)} OR ${hasEmail(sql`i.email`, find.emails)} OR ${hasEmail(sql`i.external_id`, find.emails)}
             OR ${byMessage(sql`c.id IN (SELECT m.conversation_id FROM public.inbox_messages AS m WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.provider_message_id IN ${messages})`)})
      ORDER BY c.id FOR UPDATE OF c`));
   const linked = find.partyId === undefined ? sql`false`
     : sql`(w.resource = 'whatsapp' AND ${lower(find.partyId)} IN (pg_catalog.lower(COALESCE(w.data ->> 'customerId', '')), pg_catalog.lower(COALESCE(w.data ->> 'clientId', ''))))`;
   const records = rowsOf(await tx.execute(sql`
-    SELECT w.id::text AS id, COALESCE(w.data ->> 'provider' IN ('public_api', 'web_chat'), false) AS declared, w.data ->> 'contactWaId' AS contact, NULL AS phone, NULL AS email,
+    SELECT w.id::text AS id, COALESCE(w.data ->> 'provider' IN ('public_api', 'web_chat'), false) AS declared, w.data ->> 'contactWaId' AS contact, w.data ->> 'previousContactWaId' AS phone, NULL AS email, ${previousOwnersSql(scope, sql`(w.data ->> 'contactWaId')`)} AS owners,
            w.data ->> 'customerId' AS customer, w.data ->> 'clientId' AS client, ${messagesOfRecord} AS messages
       FROM public.workspace_records AS w
      WHERE w.tenant_id = ${scope.tenantId} AND w.company_id = ${scope.companyId} AND w.resource IN ('whatsapp', 'tasks')
-       AND (${linked} OR ${mayHavePhone(sql`w.data ->> 'contactWaId'`, find.keys)} OR ${hasEmail(sql`w.data ->> 'contactWaId'`, find.emails)} OR ${byMessage(sql`EXISTS (SELECT 1 FROM pg_catalog.unnest(${messagesOfRecord}) AS found(id) WHERE found.id IN ${messages})`)})
+       AND (${linked} OR ${wasOf(sql`(w.data ->> 'contactWaId')`)} OR ${mayHavePhone(sql`w.data ->> 'contactWaId'`, find.keys)} OR ${mayHavePhone(sql`w.data ->> 'previousContactWaId'`, find.keys)} OR ${hasEmail(sql`w.data ->> 'contactWaId'`, find.emails)} OR ${byMessage(sql`EXISTS (SELECT 1 FROM pg_catalog.unnest(${messagesOfRecord}) AS found(id) WHERE found.id IN ${messages})`)})
      ORDER BY w.id FOR UPDATE`));
   return [...conversations.map((row) => ({ row, record: false })), ...records.map((row) => ({ row, record: true }))].map(({ row, record }) => ({
-    id: String(row.id), record, contact: row.contact, phone: row.phone, email: row.email, customer: row.customer, client: row.client, declared: row.declared === true,
+    id: String(row.id), record, contact: row.contact, phone: row.phone, email: row.email, customer: row.customer, client: row.client, owners: row.owners as string[], declared: row.declared === true || isArchivedAddress(row.contact),
     // No chat do site o endereço é do visitante; o telefone é o que ele digitou.
     keys: [...new Set([...(record || row.declared !== true ? channelPhones(row.contact) : []), ...readPhones(row.phone)])], messageIds: row.messages as string[],
   }));
@@ -146,7 +162,7 @@ async function unitsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: st
     const wanted = new Set(find.messageIds);
     const found = (await placesWith(tx, scope, find)).filter((place) => {
       if (places.has(place.id)) return false;
-      if (first && (lower(place.customer) === lower(partyId) || lower(place.client) === lower(partyId))) return true;
+      if (first && isLinked(place, partyId)) return true;
       if (first && emailsIn([place.email, place.contact]).some((email) => emails.includes(email))) return true;
       const match = comparePhones(place.keys, find.keys);
       return match === 'same' || (first && match === 'maybe') || place.messageIds.some((id) => wanted.has(id));
@@ -161,9 +177,14 @@ async function unitsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: st
   const everyone = [...new Set(units.flatMap((unit) => unit.others))];
   const held = await heldAmong(tx, scope, everyone);
   const living = await livingAmong(tx, scope, everyone);
+  const former = await formerNumbersOf(tx, scope, partyId);
+  const current = phones.filter((key) => !former.includes(key));
   return units.map((unit): Unit => {
-    const matches = (declared: boolean) => comparePhones(unit.places.filter((place) => place.declared === declared).flatMap((place) => place.keys), phones);
-    const linked = unit.places.some((place) => lower(place.customer) === lower(partyId) || lower(place.client) === lower(partyId));
+    const matches = (declared: boolean) => {
+      const keys = unit.places.filter((place) => place.declared === declared).flatMap((place) => place.keys);
+      return comparePhones(keys, current) === 'no' && comparePhones(keys, former) !== 'no' ? 'maybe' : comparePhones(keys, current);
+    };
+    const linked = unit.places.some((place) => isLinked(place, partyId));
     const reason = unit.others.some((other) => held.has(other)) ? 'guarda' : unit.others.some((other) => living.has(other)) ? 'outro_cadastro'
       : linked || matches(false) === 'same' ? null : matches(false) === 'maybe' ? 'numero_parecido' : 'numero_digitado';
     return { ...unit, reason };
@@ -197,7 +218,8 @@ export async function conversationsOfParty(tx: DatabaseTransaction, scope: Subje
   const owners = await reachOf(tx, scope, complete.map((key) => ({ id: key, contact: `+${key}` })));
   const [living, held] = [await livingAmong(tx, scope, [...new Set([...owners.values()].flatMap((people) => [...people]))]), await heldAmong(tx, scope, [...owners.values()].flatMap((people) => [...people]).filter((id) => id !== lower(partyId)))];
   const staying = new Set(doubtful.flatMap((unit) => unit.places.flatMap(provenKeys)));
-  const own = complete.filter((key) => ![...(owners.get(key) ?? [])].some((other) => other !== lower(partyId) && (living.has(other) || held.has(other))));
+  const former = await formerNumbersOf(tx, scope, partyId);
+  const own = complete.filter((key) => !former.includes(key) && ![...(owners.get(key) ?? [])].some((other) => other !== lower(partyId) && (living.has(other) || held.has(other))));
   return {
     conversationIds: erased.flatMap((unit) => idsOf(unit.places, false)), recordIds: erased.flatMap((unit) => idsOf(unit.places, true)), erased: erased.length,
     phones: new Set([...own, ...erased.flatMap((unit) => unit.places.flatMap(provenKeys))].filter((key) => !staying.has(key))), allPhones, emails,

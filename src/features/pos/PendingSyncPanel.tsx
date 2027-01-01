@@ -9,7 +9,7 @@ import { useAccess } from "@/features/access/useAccess";
 
 import { posErrorInfo, type OfflineConflict, type OfflineSaleApproval, type OfflineSaleView } from "./api";
 import { formatCents, formatDateTimeBR, plural } from "./format";
-import { useDecideOfflineApproval, useLocalQueue, useOfflineApprovals, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow, type ReceiptSource } from "./hooks";
+import { useDecideOfflineApproval, useLocalQueue, useOfflineApprovals, useOfflineResolvePreview, useOfflineSales, useOfflineUnusual, useReverseOfflineSale, useStockNow, useSyncNow, type ReceiptSource } from "./hooks";
 import { isUnsyncedRejected, type QueuedSale, type QueueState } from "./offline/offline-queue";
 import { ReasonDialog } from "./ReasonDialog";
 
@@ -38,6 +38,23 @@ function approvalText(approval: OfflineSaleApproval): string {
   return `${APPROVAL_LABEL[approval.state]}: ${formatCents(approval.diffCents)} abaixo do catálogo.${reason}`;
 }
 
+/** SEG-13: por que a venda sem internet chamou a atenção. Motivo que esta tela ainda não conhece vira um texto geral. */
+const UNUSUAL_LABEL: Record<string, string> = {
+  muitas_vendas: "muitas vendas do mesmo aparelho em um dia",
+  soma_do_dia: "soma das vendas do aparelho em um dia muito acima do costume",
+  valor_alto: "valor muito acima do costume",
+  data_no_futuro: "data da venda no futuro",
+  venda_antiga: "chegou mais de um dia depois de feita",
+  fora_do_turno: "data fora do horário do turno",
+  aparelho_nao_liberado: "aparelho não registrado ou desativado",
+  aparelho_parado: "aparelho estava parado há dias",
+  sem_assinatura: "chegou com a assinatura vencida",
+};
+
+function unusualText(reasons: string[]): string {
+  return `Fora do normal: ${[...new Set(reasons.map((reason) => UNUSUAL_LABEL[reason] ?? "venda diferente do costume"))].join("; ")}.`;
+}
+
 function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
   switch (conflict.kind) {
     case "preco":
@@ -50,6 +67,8 @@ function conflictText(conflict: OfflineConflict, zone: InstantZone): string {
       return `Relógio do aparelho fora do turno: a venda ficou com a data ${formatDateTimeBR(conflict.businessSoldAt, zone)}.`;
     case "cliente_removido":
       return "O cliente informado não existe mais nesta empresa: a venda entrou sem cliente (o dinheiro já tinha sido recebido).";
+    case "fora_do_normal":
+      return unusualText(conflict.reasons);
   }
 }
 
@@ -140,6 +159,7 @@ export function PendingSyncPanel() {
       </section>
 
       {canApprove ? <OfflineApprovals /> : null}
+      {canApprove ? <OfflineUnusual /> : null}
 
       <section aria-label="Pendências no servidor" className="space-y-2">
         <h2 className="text-base font-semibold">Vendas que chegaram da fila</h2>
@@ -240,6 +260,32 @@ function OfflineApprovals() {
           onConfirm={(reason) => send(contested, reason)}
         />
       ) : null}
+    </section>
+  );
+}
+
+/** SEG-13: só aparece quando há aviso. Nada para decidir aqui: a venda não muda; a pessoa confere com quem estava no caixa. */
+function OfflineUnusual() {
+  const companyZone = useCompanyZone();
+  const unusual = useOfflineUnusual(true);
+  const items = unusual.data?.pages.flatMap((page) => page.items) ?? [];
+  if (!unusual.isError && items.length === 0) return null;
+  return (
+    <section aria-label="Vendas fora do normal" className="space-y-2">
+      <h2 className="text-base font-semibold">Vendas fora do normal</h2>
+      <p className="text-xs text-muted-foreground">Vendas sem internet dos últimos 7 dias que fogem do costume. É só um aviso: a venda não mudou. Confira com quem estava no caixa.</p>
+      {unusual.isError ? <p role="alert" className="text-sm text-destructive">{posErrorInfo(unusual.error).message}</p> : null}
+      <ul aria-label="Vendas fora do normal" className="space-y-2">
+        {items.map((sale) => (
+          <li key={sale.id} className="space-y-1 rounded-md border p-2 text-sm">
+            <p>{`Vendida em ${formatDateTimeBR(sale.soldAt, companyZone)} por ${sale.operatorName ?? "operador não informado"} · aparelho ${sale.deviceId.slice(0, 8)} · ${SERVER_LABEL[sale.state]}`}</p>
+            {sale.conflicts.map((conflict, index) => (conflict.kind === "fora_do_normal"
+              ? <p key={index} className="text-amber-800">{conflictText(conflict, companyZone)}</p>
+              : null))}
+          </li>
+        ))}
+      </ul>
+      <MoreButton label="Mostrar mais vendas fora do normal" list={unusual} />
     </section>
   );
 }

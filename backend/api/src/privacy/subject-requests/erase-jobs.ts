@@ -159,6 +159,11 @@ export class PrivacyEraseJobs implements PendingErases<unknown> {
     return this.runWhere(scope, sql`next_attempt_at <= ${options.now.toISOString()}::timestamptz`, options.checkpoint ? { checkpoint: options.checkpoint } : {});
   }
 
+  /** Todas as que faltam, sem esperar a hora de cada uma: quem restaurou uma cópia está esperando. */
+  async runPending(scope: SubjectScope): Promise<EraseRound> {
+    return this.runWhere(scope, sql`true`, {});
+  }
+
   private async runWhere(scope: SubjectScope, condition: SQL, limits: { until?: number; checkpoint?: () => Promise<void> }): Promise<EraseRound> {
     const ids = (await this.database.withTenantScope(scope, (tx) => tx.execute(sql`
       SELECT id::text AS id FROM public.privacy_erase_jobs WHERE ${owned(scope)} AND status = 'incompleto' AND ${condition} ORDER BY next_attempt_at, id LIMIT ${MAX_PER_ROUND}`))).rows.map((row) => String(row.id));

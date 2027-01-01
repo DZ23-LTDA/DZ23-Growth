@@ -39,7 +39,7 @@ export class InMemoryAuthAttemptRepository implements AuthAttemptRepository {
   async countRecentFailures(input: { email: string; since: Date }): Promise<number> {
     return this.attempts.filter((attempt) => (
       attempt.email === input.email
-      && (attempt.status === 'failed' || attempt.status === 'denied')
+      && attempt.status === 'failed'
       && new Date(attempt.attemptedAt) >= input.since
     )).length;
   }

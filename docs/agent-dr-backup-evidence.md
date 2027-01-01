@@ -72,7 +72,7 @@ No destructive restore was executed in this pass.
 ## 2026-08-03 Fresh PostgreSQL Backup And Isolated Restore
 
 - Created a new post-release backup set at
-  `/home/ubuntu/dz23-backups/20260803T021738Z` without exposing database
+  `<pasta-das-copias>/20260803T021738Z` without exposing database
   credentials or connection strings.
 - `SHA256SUMS` verified `dz23-postgres.dump.gz`,
   `n8n-postgres.dump.gz` and `README.txt` successfully; both compressed dumps
@@ -117,7 +117,7 @@ and WhatsApp business cycles required by the final go-live gate.
   It was therefore rejected as insufficiently current for the final release
   line rather than being presented as passing evidence.
 - Created a new immutable backup set at
-  `/home/ubuntu/dz23-backups/20260812T012448Z` from the active DZ23 and n8n
+  `<pasta-das-copias>/20260812T012448Z` from the active DZ23 and n8n
   PostgreSQL containers. The set contains custom-format compressed dumps, the
   required non-login RLS roles, sanitized release metadata and checksums; no
   credentials, database URLs or record payloads were printed or copied into
@@ -174,7 +174,7 @@ go-live responsibilities.
   permission denial as checksum corruption. The existing private backup passed
   all checksums and both gzip validations after the correction.
 - Created the immutable post-release set
-  `/home/ubuntu/dz23-backups/20260813T043433Z` after migration
+  `<pasta-das-copias>/20260813T043433Z` after migration
   `20260813120000_google_auth_identities.sql` reached production. Checksums and
   gzip validation passed for both PostgreSQL dumps and the role/metadata files.
 - Restored DZ23 into a unique temporary PostgreSQL container with no published

@@ -77,7 +77,8 @@ describe('OperationalIntelligenceService', () => {
 
   it('keeps timeline tenant-scoped and combines workspace with Sofia activity', async () => {
     const service = new OperationalIntelligenceService(databaseWith({
-      activity: [{ id: 'event-1', resource: 'tasks', recordId: 'task-1', action: 'updated', actorId: 'user-1', snapshot: { name: 'Maria', status: 'active' }, occurredAt: new Date('2026-07-27T10:00:00Z') }],
+      records: [{ id: '9c123da0-8552-4f2e-97fb-d7ed0d37c455', resource: 'tasks', data: { name: 'Maria' }, updatedAt: new Date('2026-07-27T10:00:00Z') }],
+      activity: [{ id: 'event-1', resource: 'tasks', recordId: '9c123da0-8552-4f2e-97fb-d7ed0d37c455', action: 'updated', actorId: 'user-1', snapshot: { name: 'Maria', status: 'active' }, occurredAt: new Date('2026-07-27T10:00:00Z') }],
       operations: [{ id: 'operation-1', toolName: 'send_message', status: 'completed', requestedBy: 'user-1', createdAt: new Date('2026-07-27T11:00:00Z') }],
     }) as never);
 

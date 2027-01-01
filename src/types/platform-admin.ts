@@ -302,6 +302,8 @@ export interface PlatformSecurityAlert {
 }
 
 export interface PlatformOverview {
+  /** Banco restaurado de uma cópia: só "liberado" pode atender. null: não deu para consultar. */
+  databaseRecovery?: "restaurado" | "conferindo" | "liberado" | null;
   /** Há conta da administração master sem conferência? null: não deu para consultar. */
   accessReviewPending?: boolean | null;
   /** Avisos da Stripe sem conclusão; null: não foi possível consultar. */

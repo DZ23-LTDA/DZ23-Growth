@@ -1,13 +1,11 @@
 import { decideAccess } from '../../../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../../../access-control/require-access.js';
-import { findCustomerByChannelPhone } from '../../../commercial-context/channel-customer.js';
-import { searchCommercialContext } from '../../../commercial-context/commercial-context.js';
 
 import type { EffectiveAccess } from '../../../access-control/access.types.js';
-import type { CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
-import type { WorkspaceRecordData, WorkspaceRecordResource, WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
+import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../workspace-records/index.js';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
 import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
+import type { SofiaReading } from './sofia-reading.js';
 
 /**
  * SEG-13: contexto da Sofia num canal SEM pessoa logada (WhatsApp, API pública).
@@ -53,22 +51,20 @@ export type ChannelContextInput = {
   access: EffectiveAccess;
   actorId: string;
   contactId: string | undefined;
-  records: WorkspaceRecordsRepository | undefined;
-  commercial: CommercialContextReaders | undefined;
+  reading: SofiaReading;
 };
 
 type Source = (input: ChannelContextInput) => Promise<ChannelContextEntry[]>;
 
 const products: Source = async (input) => {
-  if (!input.commercial) return [];
-  const found = await searchCommercialContext(input.commercial, { scope: scopeOf(input), actorId: input.actorId, access: input.access, kinds: ['products'], query: input.query, limit: LIMIT });
+  const found = await input.reading.searchCommercial({ scope: scopeOf(input), actorId: input.actorId, access: input.access, kinds: ['products'], query: input.query, limit: LIMIT });
   return found.map((item) => ({ kind: 'products', id: item.id, summary: { label: item.label, ...pick(item.summary, ['type', 'unit', 'salePriceCents', 'description']) } }));
 };
 
 const ownCustomer: Source = async (input) => {
   const contactId = authenticatedContact(input.route, input.contactId);
-  if (!contactId || !input.commercial) return [];
-  const party = await findCustomerByChannelPhone(input.commercial, { scope: scopeOf(input), actorId: input.actorId, access: input.access, contactId });
+  if (!contactId) return [];
+  const party = await input.reading.customerOfNumber({ scope: scopeOf(input), actorId: input.actorId, access: input.access, contactId });
   return party ? [{ kind: 'customers', id: party.id, summary: { label: party.tradeName ?? party.name, name: party.name } }] : [];
 };
 
@@ -128,8 +124,7 @@ async function visibleRecords(
   resource: WorkspaceRecordResource,
   filter: { q?: string; recordTypes?: string[]; fields?: Record<string, string> },
 ): Promise<WorkspaceRecordData[]> {
-  if (!input.records) return [];
-  const result = await input.records.list({ ...scopeOf(input), resource, ...filter, page: 1, pageSize: LIMIT });
+  const result = await input.reading.list({ ...scopeOf(input), resource, ...filter, page: 1, pageSize: LIMIT });
   return result.items.filter((record) => decideAccess(input.actorId, input.access, workspaceAccessTarget(resource, record, 'view')).allowed).slice(0, LIMIT);
 }
 

@@ -162,7 +162,8 @@ describeWithDatabase('SEG-13: acesso com o banco fora no meio do pedido', () => 
   it('perfil de acesso que não pôde ser lido é erro, não "você não vê"', async () => {
     expect((await get('/__test/ve-tudo')).statusCode).toBe(200);
     const response = await without('access_profiles', () => get('/__test/ve-tudo'));
-    expect(response.statusCode, response.body).toBe(500);
+    expect(response.statusCode, response.body).toBe(503);
+    expect(response.json().error.message).toMatch(/tente de novo/iu);
     expect(response.body).not.toContain('veTudo');
   });
 

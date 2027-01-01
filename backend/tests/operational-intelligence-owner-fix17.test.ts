@@ -4,6 +4,7 @@ import { agentToolOperations } from '../api/src/agent-executions/agent-execution
 import { sofiaConversationLog } from '../api/src/ai/sofia/orchestrator/sofia-orchestrator.schema.js';
 import { documentAuditEvents, tenantDocuments } from '../api/src/documents/document.schema.js';
 import { OperationalIntelligenceService, operationalVisibilityFor } from '../api/src/operational-intelligence/index.js';
+import { workspaceActivityEvents } from '../api/src/operational-intelligence/operational-intelligence.schema.js';
 import { workspaceRecords } from '../api/src/workspace-records/workspace-records.schema.js';
 
 import type { AccessResource, EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -93,6 +94,20 @@ describe('F1-FIX17 item 3: inteligência operacional filtra conversas, documento
     expect(captured.some((entry) => entry.table === sofiaConversationLog)).toBe(false);
     const byId = await service.timeline(scope, 100, { resource: 'conversations', recordId: conversationId }, visibility);
     expect(byId.map((event) => event.recordId)).toEqual([conversationId]);
+  });
+
+  it('atividade de registro excluído ou que não existe mais aparece sem o título; a do registro vivo, com ele', async () => {
+    const [alive, removed, gone] = ['1c123da0-8552-4f2e-97fb-d7ed0d37c455', '2c123da0-8552-4f2e-97fb-d7ed0d37c455', '3c123da0-8552-4f2e-97fb-d7ed0d37c455'];
+    const activity = (recordId: string, minute: number, action: string, title: string) => ({
+      id: `a-${recordId.slice(0, 2)}-${action}`, resource: 'tasks', recordId, action, actorId: me, snapshot: { title, status: 'open' }, occurredAt: at(minute),
+    });
+    const service = new OperationalIntelligenceService(fakeDatabase(new Map<unknown, Array<Record<string, unknown>>>([
+      [workspaceActivityEvents, [activity(alive, 1, 'created', 'Tarefa viva'), activity(removed, 2, 'created', 'Ligar para Marina'), activity(removed, 3, 'deleted', 'Ligar para Marina'), activity(gone, 4, 'updated', 'Cobrar Rosa')]],
+      [workspaceRecords, [{ id: alive, resource: 'tasks', data: { ownerId: me }, deletedAt: null }, { id: removed, resource: 'tasks', data: { ownerId: me }, deletedAt: at(3) }]],
+    ])));
+    const events = await service.timeline(scope, 100, {}, operationalVisibilityFor(me, access([['tasks', false]])));
+    expect(events.map((event) => event.title).sort()).toEqual(['Registro excluído', 'Registro excluído', 'Registro excluído', 'Tarefa viva']);
+    expect(JSON.stringify(events)).not.toMatch(/Marina|Rosa/u);
   });
 
   it('sem ver conversas, a consulta de conversas nem roda', async () => {

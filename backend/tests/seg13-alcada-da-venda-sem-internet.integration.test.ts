@@ -7,6 +7,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { OfflineSyncService, postgresOfflineSyncBackend } from '../api/src/pos/offline-sync/index.js';
 import { PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
+import { PosOverviewService, PostgresPosOverviewReader } from '../api/src/pos/overview/index.js';
 import { ShiftService, postgresShiftBackend } from '../api/src/pos/shifts/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -161,5 +162,27 @@ describeWithDatabase('SEG-13: aprovação da venda sem internet no PostgreSQL', 
     await adminCompanyScope(admin, A);
     expect((await admin.query('SELECT state, resolution, approval_state, approval_diff_cents::int AS diff, approval_decided_by FROM public.pos_offline_sales WHERE id = $1', [id])).rows)
       .toEqual([{ state: 'aceita', resolution: 'baixada', approval_state: 'aprovada', diff: 9_999, approval_decided_by: 'dono-1' }]);
+  });
+
+  it('venda fora do normal entra igual, com o motivo gravado, e só quem aprova vendas daquela empresa a vê na lista e na contagem', async () => {
+    const overview = new PosOverviewService({ reader: new PostgresPosOverviewReader(database) });
+    const count = async (scope: EstoqueScope, approvals: boolean) => (await overview.overview({ ...scope, businessUnitIds: [] }, { ownerId: null, approvals })).offlineUnusual?.count;
+    const before = await count(A, true);
+    expect(before).toBeTypeOf('number');
+    await send(9_000);
+    expect(await count(A, true)).toBe(before);
+    const high = await send(600_000);
+    expect(high.saleId).toEqual(expect.any(String));
+    await adminCompanyScope(admin, A);
+    await admin.query("UPDATE public.pos_devices SET last_heartbeat_at = now() - interval '6 days' WHERE tenant_id = $1", [A.tenantId]);
+    const idle = await send(9_000);
+    const list = async (scope: EstoqueScope) => (await sync.listOfflineSales(approver('dono-1', scope), { unusual: true })).items;
+    const mine = await list(A);
+    const reasons = (id: string) => mine.find((item) => item.id === id)?.conflicts.find((conflict) => conflict.kind === 'fora_do_normal')?.reasons;
+    expect(reasons(high.offlineSaleId)).toEqual(['valor_alto']);
+    expect(reasons(idle.offlineSaleId)).toEqual(['aparelho_parado']);
+    expect(await list(B)).toEqual([]);
+    expect([await count(A, true), await count(A, false), await count(B, true)]).toEqual([before! + 2, undefined, 0]);
+    await expect(sync.listOfflineSales(ctx('caixa-1'), { unusual: true })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
   });
 });

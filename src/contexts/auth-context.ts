@@ -7,6 +7,8 @@ export interface AuthContextValue {
   session: Session | null;
   isAuthenticated: boolean;
   loading: boolean;
+  /** Há uma sessão salva, mas o servidor não respondeu na abertura: ela continua valendo e dá para tentar de novo. */
+  serverUnavailable?: boolean;
   signIn: (email: string, password: string, tenantSlug?: string, invitationToken?: string) => Promise<User>;
   signInWithPasskey: (email: string) => Promise<User>;
   signInWithGoogleCredential: (credential: string, invitationToken?: string) => Promise<User>;

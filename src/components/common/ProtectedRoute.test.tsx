@@ -59,6 +59,32 @@ describe("ProtectedRoute", () => {
     });
   });
 
+  it("servidor fora na abertura: a sessão salva continua e a tela oferece tentar de novo", () => {
+    act(() => useAuthStore.setState({ sessionId: "sessao-1" }));
+    renderProtectedRoute({ ...authValue, serverUnavailable: true });
+    expect(screen.getByText("O sistema não respondeu")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+    expect(screen.queryByText("login")).toBeNull();
+  });
+
+  it("sessão renovada, mas os dados da pessoa não vieram: mostra o aviso, não um painel vazio", () => {
+    act(() => useAuthStore.setState({ sessionId: "sessao-1", accessToken: "token-novo", expiresAt: new Date(Date.now() + 60_000).toISOString() }));
+    renderProtectedRoute({ ...authValue, serverUnavailable: true });
+    expect(screen.getByText("O sistema não respondeu")).toBeInTheDocument();
+    expect(screen.queryByText("dashboard")).toBeNull();
+  });
+
+  it("quem já entrou continua na tela, mesmo com o aviso de antes", () => {
+    act(() => useAuthStore.setState({ sessionId: "sessao-1", accessToken: "token-novo" }));
+    renderProtectedRoute({ ...authValue, isAuthenticated: true, serverUnavailable: true });
+    expect(screen.getByText("dashboard")).toBeInTheDocument();
+  });
+
+  it("sem sessão salva, vai para a entrada mesmo com o servidor fora", () => {
+    renderProtectedRoute({ ...authValue, serverUnavailable: true });
+    expect(screen.getByText("login")).toBeInTheDocument();
+  });
+
   it("allows a protected route while AuthContext is catching up to a persisted session", () => {
     act(() => {
       useAuthStore.getState().setSession({

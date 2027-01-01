@@ -1,16 +1,18 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DrizzleCrmRepository } from '../crm/crm.repository.js';
+import { formerOwnersOf } from '../omnichannel/number-changed.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzleContractsRepository } from '../recurring-contracts/contracts.repository.js';
 import { decidePartyView, partyDocumentSearchPolicy, partyListScope } from '../routes/parties/party-access.js';
 import { salesListScope } from '../sales/sales-access.js';
+import { internationalNumber } from './channel-customer.js';
 
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { CatalogListQuery, CatalogListResult } from '../catalog/catalog.types.js';
 import type { CrmOpportunityPage, CrmOpportunityQuery } from '../crm/crm.types.js';
 import type { DatabaseService } from '../database/index.js';
-import type { PartyListQuery, PartyListResult } from '../parties/parties.types.js';
+import type { Party, PartyListQuery, PartyListResult } from '../parties/parties.types.js';
 import type { ContractQuery } from '../recurring-contracts/contracts.repository.js';
 import type { RecurringContractSummary } from '../recurring-contracts/contracts.types.js';
 
@@ -30,6 +32,8 @@ export type CommercialContextReaders = {
   catalog?: { list(scope: Scope, query: CatalogListQuery): Promise<CatalogListResult> };
   opportunities?: { listOpportunities(scope: Scope, query: CrmOpportunityQuery): Promise<CrmOpportunityPage> };
   contracts?: { list(scope: Scope, query?: ContractQuery): Promise<RecurringContractSummary[]> };
+  /** Os cadastros que já tiveram este número do canal: ele mudou de dono. */
+  formerOwners?(scope: Scope, contactId: string): Promise<readonly string[]>;
 };
 
 export type CommercialContextItem = {
@@ -82,6 +86,25 @@ export async function searchCommercialContext(readers: CommercialContextReaders,
   return items;
 }
 
+/** SEG-13: o número que mudou de dono pode ainda estar na ficha de quem o tinha, mas não é mais dele. */
+async function phonesOf(readers: CommercialContextReaders, scope: Scope, party: Pick<Party, 'id' | 'phone' | 'mobile'>): Promise<{ current: string[]; former: string[] }> {
+  const current: string[] = [];
+  const former: string[] = [];
+  for (const phone of [party.phone, party.mobile]) {
+    if (!phone) continue;
+    const number = internationalNumber(phone);
+    const owners = number && readers.formerOwners ? await readers.formerOwners(scope, number) : [];
+    (owners.some((id) => id.toLowerCase() === party.id.toLowerCase()) ? former : current).push(phone);
+  }
+  return { current, former };
+}
+
+/** A pergunta foi pelo número: oito dígitos no fim, com ou sem código do país. */
+function isSearchFor(search: string, phone: string): boolean {
+  const digits = search.replace(/\D/gu, '');
+  return !/\p{L}/u.test(search) && digits.length >= 4 && phone.replace(/\D/gu, '').includes(digits.slice(-8));
+}
+
 type KindInput = { scope: Scope; actorId: string; access: EffectiveAccess; search: string; limit: number };
 
 async function readKind(readers: CommercialContextReaders, kind: CommercialContextKind, input: KindInput): Promise<CommercialContextItem[]> {
@@ -97,13 +120,17 @@ async function readKind(readers: CommercialContextReaders, kind: CommercialConte
       documentSearch: partyDocumentSearchPolicy(actorId, access),
       page: 1, pageSize: limit,
     });
-    return result.items
-      .filter((party) => party.roles.includes('customer') && !party.anonymizedAt && decidePartyView(actorId, access, party).allowed)
-      .slice(0, limit)
-      .map((party) => ({
+    const visible = result.items.filter((party) => party.roles.includes('customer') && !party.anonymizedAt && decidePartyView(actorId, access, party).allowed).slice(0, limit);
+    const items: CommercialContextItem[] = [];
+    for (const party of visible) {
+      const { current, former } = await phonesOf(readers, scope, party);
+      if (former.some((phone) => isSearchFor(search, phone))) continue;
+      items.push({
         kind, id: party.id, label: party.tradeName ?? party.name,
-        summary: dropUndefined({ name: party.name, tradeName: party.tradeName, email: party.email, phone: party.phone ?? party.mobile, tags: party.tags, creditStatus: party.creditStatus }),
-      }));
+        summary: dropUndefined({ name: party.name, tradeName: party.tradeName, email: party.email, phone: former.length > 0 ? current[0] : party.phone ?? party.mobile, tags: party.tags, creditStatus: party.creditStatus }),
+      });
+    }
+    return items;
   }
   if (kind === 'opportunities') {
     if (!readers.opportunities) return [];
@@ -168,5 +195,6 @@ export function postgresCommercialContextReaders(database: DatabaseService): Com
     catalog: new DrizzleCatalogRepository(database),
     opportunities: new DrizzleCrmRepository(database),
     contracts: new DrizzleContractsRepository(database),
+    formerOwners: (scope, contactId) => formerOwnersOf(database, scope, contactId),
   };
 }

@@ -51,6 +51,8 @@ export interface FakeOperations {
   pos: PosOverviewDto;
   osCounts: Record<ServiceOrderStatus, number>;
   osToday: number;
+  /** `GET /api/inbox/number-changes` → trocas de dono de número nos últimos dias (SEG-13). */
+  numberChanges: number;
   /** Chamadas feitas, na ordem. */
   calls: Array<{ path: string; query: Record<string, unknown> }>;
   /** `GET <caminho>` → erro lançado (a chave é o caminho sem a consulta). */
@@ -75,6 +77,7 @@ export function newOperations(partial: Partial<FakeOperations> = {}): FakeOperat
     pos: POS_EMPTY,
     osCounts: { aberta: 0, agendada: 0, em_execucao: 0, aguardando_aceite: 0, concluida: 0, faturada: 0, cancelada: 0 },
     osToday: 0,
+    numberChanges: 0,
     calls: [],
     failures: new Map(),
     ...partial,
@@ -118,6 +121,8 @@ export function operationsRoutes(fake: FakeOperations): ApiRoutes {
           return ok({ items: fake.costAlerts, count: fake.costCount ?? fake.costAlerts.length, costVisible: fake.costVisible });
         case "/api/pos/v2/overview":
           return ok(fake.pos);
+        case "/api/inbox/number-changes":
+          return ok({ recent: fake.numberChanges, items: [] });
         case "/api/service-orders":
           return ok({ orders: [], total: query.from === undefined ? 0 : fake.osToday, counts: fake.osCounts });
         default:

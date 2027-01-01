@@ -109,6 +109,12 @@ const overviewSchema = {
       additionalProperties: false,
       properties: { count: { type: 'integer', minimum: 0 } },
     },
+    offlineUnusual: {
+      type: 'object',
+      required: ['count'],
+      additionalProperties: false,
+      properties: { count: { type: 'integer', minimum: 0 } },
+    },
   },
 } as const;
 
@@ -118,7 +124,7 @@ const schema = {
   summary: 'Visão do caixa para o Início e o sino (turnos abertos, turnos longos, vendas offline pendentes)',
   description: 'Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, '
     + 'terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque '
-    + 'ou recusada, ainda sem resolver. Para quem pode aprovar as vendas da empresa inteira, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
+    + 'ou recusada, ainda sem resolver. Para quem pode aprovar as vendas da empresa inteira, offlineApprovals { count } traz as vendas offline abaixo da alçada à espera de aprovação e offlineUnusual { count }, as fora do normal dos últimos 7 dias. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
   response: {
     200: {
       description: 'Números do caixa',

@@ -7,8 +7,12 @@ function routeKey(url: string): string {
   return url.split('?')[0] ?? url;
 }
 
-/** Códigos do PostgreSQL (SQLSTATE), da rede e do Node: servem ao log, não a quem usa o sistema. Os do produto têm outro formato. */
-const INTERNAL_CODE = /^(?:(?=[A-Z]*\d)[0-9A-Z]{5}|E[A-Z]+|(?:EAI|CERT|(?:UND_)?ERR)_[A-Z0-9_]+)$/u;
+/** Códigos do PostgreSQL (SQLSTATE), da rede, do Node, do Fastify e das bibliotecas: servem ao log, não a quem usa o sistema. Os do produto têm outro formato. */
+const INTERNAL_CODE = new RegExp(`^(?:${[
+  '(?=[A-Z]*\\d)[0-9A-Z]{5}', 'E[A-Z]+', '(?:EAI|CERT|(?:UND_)?ERR|FST|HPE|NR|AVV|DEP)_[A-Z0-9_]+', '[A-Z]+_ERR',
+  // Certificado que a conexão segura não aceitou (nomes do OpenSSL).
+  'UNABLE_TO_[A-Z_]+', '(?:DEPTH_ZERO_)?SELF_SIGNED_CERT[A-Z_]*', '(?:CRL|INVALID|PATH_LENGTH|HOSTNAME)_[A-Z_]*(?:CRL|CA|PURPOSE|EXCEEDED|MISMATCH|EXPIRED|YET_VALID)', 'OUT_OF_MEM',
+].join('|')})$`, 'u');
 
 export async function registerErrorHandlerPlugin(app: FastifyInstance): Promise<void> {
   // Per app instance, not per module. As module state this map accumulated the

@@ -9,15 +9,15 @@ import { buildTestApp } from './helpers/app.js';
 describe('API foundation', () => {
   it('trusts only explicitly allowlisted direct proxy addresses and rejects public or forwarded hops', () => {
     expect(buildTrustProxyPolicy(0)).toBe(false);
-    expect(() => buildTrustProxyPolicy(2, ['10.0.2.19'])).toThrow('TRUST_PROXY_SINGLE_HOP_REQUIRED');
+    expect(() => buildTrustProxyPolicy(2, ['192.0.2.19'])).toThrow('TRUST_PROXY_SINGLE_HOP_REQUIRED');
     expect(() => buildTrustProxyPolicy(1)).toThrow('TRUST_PROXY_ADDRESS_ALLOWLIST_REQUIRED');
-    const policy = buildTrustProxyPolicy(1, ['10.0.2.19', 'fd87:e96:4930::13']);
+    const policy = buildTrustProxyPolicy(1, ['192.0.2.19', '2001:db8::13']);
     expect(policy).not.toBe(false);
     if (policy === false) throw new Error('TRUST_PROXY_POLICY_REQUIRED');
-    expect(policy('10.0.2.19', 0)).toBe(true);
-    expect(policy('::ffff:10.0.2.19', 0)).toBe(true);
-    expect(policy('fd87:e96:4930::13', 0)).toBe(true);
-    expect(policy('10.0.2.20', 0)).toBe(false);
+    expect(policy('192.0.2.19', 0)).toBe(true);
+    expect(policy('::ffff:192.0.2.19', 0)).toBe(true);
+    expect(policy('2001:db8::13', 0)).toBe(true);
+    expect(policy('192.0.2.20', 0)).toBe(false);
     expect(policy('172.18.0.2', 0)).toBe(false);
     expect(policy('203.0.113.10', 0)).toBe(false);
     expect(policy('172.18.0.2', 1)).toBe(false);
