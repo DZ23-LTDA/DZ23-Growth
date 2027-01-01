@@ -202,7 +202,8 @@ describe("IbsCbsByDocument — IBS/CBS destacados por nota emitida (F4-I6)", () 
 describe("IbsCbsByDocument — o dia de hoje é o de Brasília (F4-H2 TELAS)", () => {
   const originalTz = process.env.TZ;
   beforeEach(() => {
-    server = withReforma(newFake({ documents: [AUTORIZADA] }));
+    // A nota é do mês simulado abaixo, não do mês em que o teste roda.
+    server = withReforma(newFake({ documents: [{ ...AUTORIZADA, factDate: "2026-12-01" }] }));
     for (const fn of Object.values(mockedApi)) fn.mockReset();
     routeApi(mockedApi, reformaRoutes(server));
     mocks.access.options = {};
