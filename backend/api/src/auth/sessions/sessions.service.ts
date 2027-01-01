@@ -377,7 +377,9 @@ export class SessionsService implements SessionRepository {
   async detectRefreshReuse(input: {
     sessionId: string;
     refreshTokenHash: string;
-    audit?: RefreshTokenRotationInput['audit'];
+    /** Resposta que ESTE pedido produz; só o mesmo pedido, do mesmo aparelho, chega ao mesmo valor. */
+    newRefreshTokenHash?: string;
+    issuedForSession?: boolean;
   }): Promise<RefreshTokenReuseDetectionResult> {
     const currentHash = await this.getRefreshTokenHash(input.sessionId);
     if (!currentHash) {
@@ -389,7 +391,7 @@ export class SessionsService implements SessionRepository {
 
     if (currentHash !== input.refreshTokenHash) {
       const previousHash = await this.getPreviousRefreshTokenHash(input.sessionId);
-      if (previousHash !== input.refreshTokenHash) {
+      if (previousHash !== input.refreshTokenHash && !input.issuedForSession) {
         return {
           reused: false,
           code: 'REFRESH_TOKEN_INVALID',
@@ -397,12 +399,8 @@ export class SessionsService implements SessionRepository {
       }
 
       const session = await this.getSessionById(input.sessionId);
-      if (isRefreshRotationGraceEligible(session, input.audit)) {
-        return {
-          reused: false,
-          grace: true,
-          ...(session ? { session } : {}),
-        };
+      if (session && previousHash === input.refreshTokenHash && isSameRotationRepeated(session, currentHash, input.newRefreshTokenHash)) {
+        return { reused: false, repeated: true, session };
       }
 
       const revoked = await this.revokeSession({ sessionId: input.sessionId });
@@ -425,10 +423,12 @@ export class SessionsService implements SessionRepository {
       ...(input.audit ? { audit: input.audit } : {}),
     });
     const currentHash = hashSessionToken(input.refreshToken);
+    const newRefreshTokenHash = hashSessionToken(input.newRefreshToken);
     const reuse = await this.detectRefreshReuse({
       sessionId: input.sessionId,
       refreshTokenHash: currentHash,
-      ...(input.audit ? { audit: input.audit } : {}),
+      newRefreshTokenHash,
+      ...(input.issuedForSession ? { issuedForSession: true } : {}),
     });
 
     if (reuse.reused) {
@@ -483,34 +483,23 @@ export class SessionsService implements SessionRepository {
       return failure(validation.code, validation.message);
     }
 
-    let rotated = await this.markRefreshRotated({
+    if (reuse.repeated && reuse.session) return this.repeatRotation(input, reuse.session);
+
+    const rotated = await this.markRefreshRotated({
       sessionId: input.sessionId,
-      refreshTokenHash: hashSessionToken(input.newRefreshToken),
+      refreshTokenHash: newRefreshTokenHash,
       expectedRefreshTokenHash: currentHash,
       refreshTokenVersion: validation.session.refreshTokenVersion + 1,
       rotatedAt: input.rotatedAt ?? new Date().toISOString(),
     });
 
-    // If two browser reload requests raced, the first update may have won
-    // between detectRefreshReuse() and the conditional UPDATE. Re-read the
-    // session and allow the same short, fingerprint-bound grace path once
-    // more instead of revoking a healthy session.
-    if (!rotated && input.audit) {
+    // Dois envios do mesmo pedido ao mesmo tempo: o outro gravou entre a leitura e a troca condicional.
+    if (!rotated) {
       const latest = await this.getSessionById(input.sessionId);
       const latestHash = await this.getRefreshTokenHash(input.sessionId);
       const latestPreviousHash = await this.getPreviousRefreshTokenHash(input.sessionId);
-      if (
-        latestHash
-        && latestPreviousHash === currentHash
-        && isRefreshRotationGraceEligible(latest, input.audit)
-      ) {
-        rotated = await this.markRefreshRotated({
-          sessionId: input.sessionId,
-          refreshTokenHash: hashSessionToken(input.newRefreshToken),
-          expectedRefreshTokenHash: latestHash,
-          refreshTokenVersion: (latest?.refreshTokenVersion ?? validation.session.refreshTokenVersion) + 1,
-          rotatedAt: input.rotatedAt ?? new Date().toISOString(),
-        });
+      if (latest && latestPreviousHash === currentHash && isSameRotationRepeated(latest, latestHash, newRefreshTokenHash)) {
+        return this.repeatRotation(input, latest);
       }
     }
 
@@ -540,6 +529,23 @@ export class SessionsService implements SessionRepository {
       session: rotated,
       refreshToken: input.newRefreshToken,
       refreshTokenVersion: rotated.refreshTokenVersion,
+    };
+  }
+
+  /** Nada é gravado: a geração, o horário da troca e a validade da sessão continuam os mesmos. */
+  private async repeatRotation(input: RefreshTokenRotationInput, session: AuthSession): Promise<RefreshTokenRotationResult> {
+    await this.recordAudit({
+      action: 'refresh_rotated',
+      status: 'success',
+      session,
+      reasonCode: 'REFRESH_RESPONSE_REPEATED',
+      ...(input.audit ? { audit: input.audit } : {}),
+    });
+    return {
+      success: true,
+      session,
+      refreshToken: input.newRefreshToken,
+      refreshTokenVersion: session.refreshTokenVersion,
     };
   }
 
@@ -627,28 +633,20 @@ export class SessionsService implements SessionRepository {
   }
 }
 
-const REFRESH_ROTATION_GRACE_MS = 10_000;
+/**
+ * Tempo para o mesmo pedido buscar de novo a resposta que o navegador não recebeu (a página saiu, a rede falhou).
+ * Cobre as novas tentativas do navegador (até 2 s de espera) e algumas trocas de página seguidas.
+ */
+export const REFRESH_REPEAT_WINDOW_MS = 10_000;
 
-function isRefreshRotationGraceEligible(
-  session: AuthSession | undefined,
-  audit: RefreshTokenRotationInput['audit'] | undefined,
-): boolean {
-  if (
-    !session
-    || session.status !== 'active'
-    || !audit?.ipHash
-    || !audit.userAgentHash
-    || session.metadata.ipHash !== audit.ipHash
-    || session.metadata.userAgentHash !== audit.userAgentHash
-    || !session.refreshRotatedAt
-  ) {
-    return false;
-  }
-
-  const rotatedAt = Date.parse(session.refreshRotatedAt);
-  if (!Number.isFinite(rotatedAt)) return false;
-  const elapsed = Date.now() - rotatedAt;
-  return elapsed >= 0 && elapsed <= REFRESH_ROTATION_GRACE_MS;
+/**
+ * Só é o mesmo pedido se ele produz exatamente a renovação que já está valendo (`JwtTokenIssuer.issueRefreshToken`).
+ * Assim a janela nunca abre um segundo ramo: quem não repete o pedido inteiro produz outro valor e é reuso.
+ */
+function isSameRotationRepeated(session: AuthSession, currentHash: string | undefined, newHash: string | undefined): boolean {
+  if (session.status !== 'active' || !newHash || currentHash !== newHash || !session.refreshRotatedAt) return false;
+  // `Math.abs`: o horário é de quem gravou, que pode ser outro servidor.
+  return Math.abs(Date.now() - Date.parse(session.refreshRotatedAt)) <= REFRESH_REPEAT_WINDOW_MS;
 }
 
 export function hashSessionToken(token: string): string {

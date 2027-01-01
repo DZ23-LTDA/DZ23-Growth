@@ -7,6 +7,7 @@ import {
   buildPublicCheckoutRequest,
   canStartCheckout,
   checkoutErrorMessage,
+  isAlreadyCustomerError,
 } from "./checkout-page.helpers";
 import type { BillingPlanDto } from "@/services/billing/billing-api-client";
 
@@ -169,6 +170,14 @@ describe("checkoutErrorMessage", () => {
     expect(checkoutErrorMessage(error)).toBe(
       "Este e-mail já possui acesso ao DZ23. Entre com sua conta ou use recuperar senha antes de alterar o plano.",
     );
+  });
+
+  it("cada recusa do servidor aparece com o próprio texto; só a de quem já tem conta manda entrar", () => {
+    const recusa = (serverCode: string, message: string) => new ApiError({ code: "conflict", httpStatus: 409, message, details: { serverCode } });
+    const pago = recusa("BILLING_CHECKOUT_ALREADY_PAID", "Esta contratação já foi concluída e a conta está sendo criada.");
+    const cliente = recusa("BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED", "x");
+    expect([checkoutErrorMessage(pago), isAlreadyCustomerError(pago)]).toEqual(["Esta contratação já foi concluída e a conta está sendo criada.", false]);
+    expect([checkoutErrorMessage(cliente), isAlreadyCustomerError(cliente)]).toEqual([expect.stringContaining("Este e-mail já possui acesso ao DZ23"), true]);
   });
 
   it("maps unavailable checkout to automatic checkout retry guidance", () => {

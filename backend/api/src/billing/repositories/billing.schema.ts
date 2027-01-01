@@ -106,6 +106,7 @@ export const subscriptions = pgTable('subscriptions', {
   gracePeriodEndsAt: timestamp('grace_period_ends_at', { withTimezone: true }),
   // F0-D6d (migração 20261128180000): event.created do último evento de assinatura aplicado.
   lastStripeEventAt: timestamp('last_stripe_event_at', { withTimezone: true }),
+  paidUntil: timestamp('paid_until', { withTimezone: true }),
   metadata: jsonb('metadata').notNull().default({}),
   createdBy: text('created_by'),
   updatedBy: text('updated_by'),
@@ -213,6 +214,8 @@ export const webhookEvents = pgTable('webhook_events', {
   payloadHash: text('payload_hash').notNull(),
   errorCode: text('error_code'),
   processedAt: timestamp('processed_at', { withTimezone: true }),
+  checkoutSessionId: text('checkout_session_id'),
+  resolution: text('resolution'),
   createdBy: text('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),

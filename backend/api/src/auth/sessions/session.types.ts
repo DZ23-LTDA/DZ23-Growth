@@ -143,6 +143,8 @@ export type RefreshTokenRotationInput = {
   sessionId: string;
   refreshToken: string;
   newRefreshToken: string;
+  /** O selo da renovação apresentada confere com esta sessão: ela foi emitida aqui, mesmo que já não seja a atual nem a anterior. */
+  issuedForSession?: boolean;
   /** Session validated by the public handler in this same request. */
   validatedSession?: AuthSession;
   rotatedAt?: string;
@@ -168,8 +170,8 @@ export type RefreshTokenRotationResult =
 
 export type RefreshTokenReuseDetectionResult = {
   reused: boolean;
-  /** A browser reload may replay a request whose response was aborted locally. */
-  grace?: boolean;
+  /** O mesmo pedido chegou de novo, em seguida: devolve a mesma resposta, sem gerar outra renovação. */
+  repeated?: boolean;
   code?: 'REFRESH_TOKEN_REUSED' | 'REFRESH_TOKEN_INVALID';
   session?: AuthSession;
 };

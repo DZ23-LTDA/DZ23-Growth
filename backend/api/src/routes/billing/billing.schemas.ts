@@ -50,7 +50,14 @@ export const createPortalSessionSchema = z.object({
   returnUrl: z.string().url(),
 }).strict();
 
-export const changePlanSchema = createCheckoutSessionSchema;
+const planChangeScope = { tenantId: z.string().trim().min(1), companyId: z.string().trim().min(1) };
+export const planChangePreviewSchema = z.object({ ...planChangeScope, planCode: billingPlanCodeSchema, interval: billingIntervalSchema }).strict();
+/** Confirma o valor que a prévia mostrou: centavos cobrados agora e o instante do cálculo. */
+export const changePlanSchema = planChangePreviewSchema.extend({
+  amountNowCents: z.number().int().min(0),
+  prorationDate: z.number().int().positive().optional(),
+}).strict();
+export const planChangeUndoSchema = z.object(planChangeScope).strict();
 
 export const reconcilePaymentSchema = z.object({
   tenantId: z.string().trim().min(1),
@@ -71,7 +78,7 @@ export class BillingCycleInvalidError extends Error {
   readonly code = 'BILLING_CYCLE_INVALID';
   readonly statusCode = 400;
   constructor() {
-    super('Billing cycle is invalid.');
+    super('Ciclo de cobrança inválido: escolha mensal, semestral ou anual.');
     this.name = 'BillingCycleInvalidError';
   }
 }
@@ -98,7 +105,7 @@ export class ConsentRequiredError extends Error {
   readonly code = 'CONSENT_REQUIRED';
   readonly statusCode = 400;
   constructor() {
-    super('Accepting the current Terms of Use and Privacy Policy is required.');
+    super('Aceite os Termos de Uso e a Política de Privacidade atuais para continuar.');
     this.name = 'ConsentRequiredError';
   }
 }

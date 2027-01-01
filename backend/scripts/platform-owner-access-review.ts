@@ -49,7 +49,7 @@ const ACCOUNTS = `
   SELECT account.id, account.name, account.email, account.status,
          (SELECT max(invitation.consumed_at) FROM public.auth_team_invitations invitation WHERE invitation.user_id::text = account.id::text) AS "ultimoConvite",
          EXISTS (SELECT 1 FROM public.user_totp totp WHERE totp.user_id::text = account.id::text AND totp.confirmed_at IS NOT NULL) AS "segundoFator",
-         (SELECT coalesce(json_agg(json_build_object('nome', passkey.name, 'criadaEm', passkey.created_at, 'usadaEm', passkey.last_used_at) ORDER BY passkey.created_at), '[]')
+         (SELECT coalesce(json_agg(json_build_object('nome', passkey.name, 'criadaEm', passkey.created_at, 'usadaEm', passkey.last_used_at, 'suspensaEm', passkey.suspended_at) ORDER BY passkey.created_at), '[]')
             FROM public.user_passkeys passkey WHERE passkey.user_id::text = account.id::text) AS chaves,
          (SELECT json_build_object('em', event.created_at, 'por', event.request_id)
             FROM public.auth_session_audit_events event
@@ -124,7 +124,7 @@ async function retireAccess(env: NodeJS.ProcessEnv, userId: string): Promise<voi
       accountFlows: new AccountFlowService(new AccountFlowRepositoryFactory(config, database)),
       apiKeys: new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
       access: () => new AccessService(new DatabaseAccessRepository(database)),
-      secondFactor: { isEnabled: unused, confirmedAt: unused, lastUsedAt: unused, reset: unused, cancelPendingLogins: unused },
+      secondFactor: { isEnabled: unused, newestMethodAt: unused, lastUsedAt: unused, reset: unused, cancelPendingLogins: unused },
       secondFactorRequests: new InMemorySecondFactorRequestRepository(),
     }).retireAllAccess(userId);
   } finally {

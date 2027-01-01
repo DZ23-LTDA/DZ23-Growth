@@ -5,7 +5,7 @@ import { JwtTokenIssuer } from '../api/src/auth/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { requireRecentStrongAuthentication } from '../api/src/security/index.js';
 import { createJwtAuthConfig } from '../api/src/security/index.js';
-import { issuePasskeyStepUpAccess } from '../api/src/plugins/public-passkeys.js';
+import { issueStepUpAccess } from '../api/src/routes/auth/index.js';
 import { validEnv } from './helpers/env.js';
 
 import type { AuthSession } from '../api/src/auth/index.js';
@@ -57,7 +57,7 @@ describe('strong authentication step-up', () => {
       authSessionAudit: { record: async (event: unknown) => { audit.push(event); } },
     } as unknown as FastifyInstance;
     const authContext = context({ sessionId: activeSession.id, authenticationMethods: [] });
-    const result = await issuePasskeyStepUpAccess(app, request(authContext));
+    const result = await issueStepUpAccess(app, request(authContext), ['webauthn']);
     expect(decodeJwt(result.accessToken)).toMatchObject({
       sub: activeSession.userId,
       tenantId: activeSession.tenantId,
@@ -76,7 +76,7 @@ describe('strong authentication step-up', () => {
       sessions: { getSessionById: async () => activeSession },
       authSessionAudit: { record: async () => undefined },
     } as unknown as FastifyInstance;
-    await expect(issuePasskeyStepUpAccess(app, request(context({ sessionId: activeSession.id })))).rejects.toMatchObject({
+    await expect(issueStepUpAccess(app, request(context({ sessionId: activeSession.id })), ['webauthn'])).rejects.toMatchObject({
       code: 'PASSKEY_SESSION_INVALID', statusCode: 409,
     });
   });

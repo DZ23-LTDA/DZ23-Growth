@@ -76,7 +76,10 @@ Configure values in Coolify only:
 - `APP_PUBLIC_URL=https://app.dz23.com.br`
 - `AUTH_PUBLIC_URL=https://auth.dz23.com.br`
 - `API_INTERNAL_URL`
-- `CORS_ORIGIN=https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,http://localhost:8080,http://localhost:5173`
+- `WEBAUTHN_ORIGIN=https://app.dz23.com.br`: endereço exato do site em que a chave de acesso funciona.
+- `WEBAUTHN_ADMIN_ORIGIN=https://adm.dz23.com.br`: endereço exato da Administração Master. Lista fechada: sem curinga, sem `localhost`; o pedido feito num endereço só se conclui nele.
+- `WEBAUTHN_RP_ID=dz23.com.br`: domínio comum aos dois. Trocar depois invalida todas as chaves cadastradas.
+- `CORS_ORIGIN=https://app.dz23.com.br,https://adm.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,http://localhost:8080,http://localhost:5173`
 - `DATABASE_URL`
 - `REDIS_URL`
 - `JWT_SECRET`

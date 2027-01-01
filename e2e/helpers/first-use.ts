@@ -1,5 +1,7 @@
 import { expect, type BrowserContext, type Page } from "@playwright/test";
 
+import { skipAccessKeyInvite } from "./access-key-invite";
+
 /*
  * Cadastro e login de VERDADE do primeiro uso (F1-J2), usados por `first-use.spec.ts` e `first-use-recargas.spec.ts`: teste
  * grátis do checkout público → Stripe de teste local → e-mail na caixa local → cria a senha → entra → configuração inicial.
@@ -109,6 +111,7 @@ export async function finishOnboarding(page: Page, branchTitle: string) {
   const ready = page.getByRole("region", { name: "Pronto" });
   await expect(ready).toContainText(branchTitle);
   await ready.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+  await skipAccessKeyInvite(page);
   await expect(page).toHaveURL(/\/dashboard$/u);
   await expect(page.getByText("Empresa não identificada")).toHaveCount(0);
 }

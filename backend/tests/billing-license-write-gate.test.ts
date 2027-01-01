@@ -101,6 +101,8 @@ const ABERTAS = [
   'POST /api/billing/reconcile',
   'POST /api/billing/subscriptions/cancel',
   'POST /api/billing/subscriptions/change-plan',
+  'POST /api/billing/subscriptions/plan-change/preview',
+  'POST /api/billing/subscriptions/plan-change/undo',
   'POST /api/billing/subscriptions/reactivate',
   'POST /api/commissions/payouts/:id/cancel',
   'POST /api/documents/:documentId/download-url',

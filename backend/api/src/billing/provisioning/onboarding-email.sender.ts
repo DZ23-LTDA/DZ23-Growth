@@ -15,24 +15,24 @@ export class ResendProvisioningEmailSender implements ProvisioningEmailSender, T
     companyName: string;
     setupUrl: string;
   }): Promise<EmailDelivery> {
-    return this.send(input.to, 'Seu acesso ao DZ23 esta pronto', [
-      `Ola, ${input.name}.`,
+    return this.send(input.to, 'Seu acesso ao DZ23 está pronto', [
+      `Olá, ${input.name}.`,
       '',
-      `Seu workspace ${input.companyName} foi criado com seguranca.`,
+      `Seu workspace ${input.companyName} foi criado com segurança.`,
       'Defina sua senha no link abaixo para fazer o primeiro login:',
       input.setupUrl,
       '',
-      'Se voce nao reconhece esta contratacao, ignore este e-mail.',
+      'Se você não reconhece esta contratação, ignore este e-mail.',
     ]);
   }
 
   /** Nada do que a pessoa digitou entra no texto (este e-mail vai para um endereço ainda não confirmado). */
   async sendTrialCode(input: { to: string; code: string }): Promise<EmailDelivery> {
-    return this.send(input.to, 'Codigo para comecar o teste do DZ23', [
-      `Seu codigo: ${input.code}`,
+    return this.send(input.to, 'Código para começar o teste do DZ23', [
+      `Seu código: ${input.code}`,
       '',
-      'Ele vale por 15 minutos e so pode ser usado uma vez.',
-      'Se voce nao pediu, ignore este e-mail. Nunca passe o codigo para outra pessoa.',
+      'Ele vale por 15 minutos e só pode ser usado uma vez.',
+      'Se você não pediu, ignore este e-mail. Nunca passe o código para outra pessoa.',
     ]);
   }
 

@@ -813,7 +813,7 @@ export function LandingPage() {
             <h2 className="text-4xl font-semibold tracking-[-0.035em] sm:text-5xl">Automação com controle humano.</h2>
             <div className="mt-8 space-y-6">
               {[
-                ["Login com passkeys", "Acesso resistente a phishing, usando biometria ou PIN do dispositivo."],
+                ["Entrada com chave de acesso", "Acesso resistente a phishing, usando biometria ou PIN do dispositivo."],
                 ["Dados da sua empresa isolados", "Cada organização opera em seu próprio contexto, com permissões e proteção de dados."],
                 ["Trilhas de auditoria completas", "Ações da Sofia e dos usuários ficam registradas para transparência e conformidade."],
                 ["Controles alinhados à LGPD", "Exportação, retenção e descarte são controlados dentro do painel."],

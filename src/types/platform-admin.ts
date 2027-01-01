@@ -301,6 +301,15 @@ export interface PlatformSecurityAlert {
   userId?: string;
 }
 
+/** Pagamentos cujo acesso não saiu. Ficam na lista até liberar ou encerrar. */
+export interface PlatformUnreleasedPayments {
+  items: Array<{ id: string; reason: string | null; receivedAt: string }>;
+  total: number;
+  page: number;
+  pageSize: number;
+}
+export type PlatformPaymentClosure = { outcome: "refunded" | "closed"; reason: string };
+
 export interface PlatformOverview {
   /** Banco restaurado de uma cópia: só "liberado" pode atender. null: não deu para consultar. */
   databaseRecovery?: "restaurado" | "conferindo" | "liberado" | null;
@@ -308,6 +317,14 @@ export interface PlatformOverview {
   accessReviewPending?: boolean | null;
   /** Avisos da Stripe sem conclusão; null: não foi possível consultar. */
   pendingBillingNotices?: Array<{ id: string; type: string; reason: string | null; receivedAt: string }> | null;
+  /** Quantos pagamentos da assinatura estão sem acesso e sem desfecho; null: não foi possível consultar. */
+  unreleasedPayments?: number | null;
+  /** Empresas com mais de uma assinatura cobrando na Stripe; null: não foi possível consultar. */
+  duplicateSubscriptions?: Array<{ companyId: string; companyName: string | null; stripeSubscriptionIds: string[] }> | null;
+  /** Empresas sem conferência de pagamento terminada há mais de 2 dias, e desde quando está a mais antiga. null: não deu para ver. */
+  paymentCheckDelay?: { companies: number; since: string | null } | null;
+  /** Empresas com tempo pago e assinatura encerrada ou em atraso na Stripe; null: não foi possível consultar. */
+  paidTimeLeft?: Array<{ companyId: string; companyName: string | null; stripeSubscriptionId: string | null; status: string; paidUntil: string }> | null;
   activeTenants: number;
   activeCompanies: number;
   activeUsers: number;

@@ -16,6 +16,7 @@ export const TOKEN_NAMES = [
   "muted-foreground",
   "primary",
   "primary-foreground",
+  "primary-hover",
   "success",
   "success-foreground",
   "warning",
@@ -40,6 +41,7 @@ const light: ThemeTokens = {
   "muted-foreground": "#636a72", // oklch(0.52 0.015 255)
   primary: "#2863ab", // oklch(0.5 0.13 255)
   "primary-foreground": "#fcfcfc", // oklch(0.99 0 0)
+  "primary-hover": "#1f4f8a", // afasta do texto do botão: o contraste sobe com o cursor em cima
   success: "#15803d", // mesmo verde de --color-bolten-green
   "success-foreground": "#fcfcfc",
   warning: "#b45309",
@@ -60,6 +62,7 @@ const dark: ThemeTokens = {
   "muted-foreground": "#9aa4b1",
   primary: "#6ea8f5",
   "primary-foreground": "#0b1220",
+  "primary-hover": "#8abaf8",
   success: "#4ade80",
   "success-foreground": "#05240f",
   warning: "#fbbf24",

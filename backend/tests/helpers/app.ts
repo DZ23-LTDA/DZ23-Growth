@@ -498,8 +498,15 @@ const defaultUsersFallbackData: InMemoryUserRepositoryData = {
  */
 export const TEST_AUDIT_IP_SALT = 'sal-de-teste-ficticio-da-trilha-de-auditoria-0001';
 
+/** Endereços da chave de acesso: em produção o app não sobe sem eles. Para provar a recusa, passe `undefined`. */
+const TEST_PRODUCTION_PASSKEYS = {
+  WEBAUTHN_ORIGIN: 'https://app.dz23.com.br', WEBAUTHN_ADMIN_ORIGIN: 'https://adm.dz23.com.br', WEBAUTHN_RP_ID: 'dz23.com.br',
+};
+
 export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: BuildTestAppOptions = {}) {
-  const config = ConfigService.fromEnv(validEnv({ AUDIT_IP_SALT: TEST_AUDIT_IP_SALT, ...overrides }));
+  const config = ConfigService.fromEnv(validEnv({
+    AUDIT_IP_SALT: TEST_AUDIT_IP_SALT, ...(overrides.NODE_ENV === 'production' ? TEST_PRODUCTION_PASSKEYS : {}), ...overrides,
+  }));
   const database = new DatabaseService(config);
   const redis = new RedisService(config);
   const storage = options.storageService ?? new StorageService(config, new DisconnectedObjectStorageClient(), new DisconnectedSignedUrlService());

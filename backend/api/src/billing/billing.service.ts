@@ -1,11 +1,13 @@
 import { FeatureFlagService } from './plans/feature-flag.service.js';
 import { InvoiceService } from './invoices/invoice.service.js';
 import { LicenseService } from './licenses/license.service.js';
-import { StripeCheckoutService } from './checkout/stripe-checkout.service.js';
+import { type PublicCheckoutSteps, StripeCheckoutService } from './checkout/stripe-checkout.service.js';
 import { StripeCustomerService } from './customers/stripe-customer.service.js';
 import { StripePortalService } from './portal/stripe-portal.service.js';
 import { StripeWebhookService } from './webhooks/stripe-webhook.service.js';
 import { SubscriptionService } from './subscriptions/subscription.service.js';
+import { PlanChangeService } from './subscriptions/plan-change.service.js';
+import { PaymentCheckService } from './payments/payment-check.service.js';
 import { UnconfiguredBillingCheckoutGateway } from './billing.gateway.js';
 import { StripeConnectWebhookService } from './webhooks/stripe-connect-webhook.service.js';
 import { PlanLimitService } from './usage/plan-limit.service.js';
@@ -16,9 +18,11 @@ import type {
   PublicCheckoutSessionInput,
   PortalSessionInput,
 } from './billing.types.js';
+import type { PaymentCheckResult } from './payments/payment-check.service.js';
 import type { BillingProvisioningService } from './provisioning/index.js';
 import type { BillingRepository, SubscriptionLockKey } from './repositories/index.js';
 import type { BillingHealthStatus, BillingRepositoryFactory } from './repositories/index.js';
+import type { PaymentMovement } from './payment-movements.js';
 import type { BillingCheckoutGateway } from './billing.gateway.js';
 import type { AnalyticsService } from '../analytics/index.js';
 
@@ -34,11 +38,14 @@ export type BillingServiceOptions = {
 export class BillingService {
   readonly customers: StripeCustomerService;
   readonly subscriptions: SubscriptionService;
+  readonly planChanges: PlanChangeService;
   readonly licenses: LicenseService;
   readonly checkout: StripeCheckoutService;
   readonly portal: StripePortalService;
   readonly invoices: InvoiceService;
   readonly webhooks: StripeWebhookService;
+  readonly payments: PaymentCheckService;
+  readonly portalAllowsPlanChange: (() => Promise<boolean>) | undefined;
   readonly connectWebhooks: StripeConnectWebhookService;
   readonly features: FeatureFlagService;
   readonly limits: PlanLimitService;
@@ -53,9 +60,10 @@ export class BillingService {
     this.analytics = options.analytics;
     const gateway: BillingCheckoutGateway = options.checkoutGateway ?? options.stripeGateway ?? new UnconfiguredBillingCheckoutGateway();
     this.customers = new StripeCustomerService(this.repository);
-    this.subscriptions = new SubscriptionService(this.repository, gateway);
+    this.planChanges = new PlanChangeService(this.repository, gateway);
+    this.subscriptions = new SubscriptionService(this.repository, gateway, this.planChanges);
     this.licenses = new LicenseService(this.repository);
-    this.checkout = new StripeCheckoutService(this.repository, gateway);
+    this.checkout = new StripeCheckoutService(this.repository, gateway, this.planChanges);
     this.portal = new StripePortalService(this.repository, gateway);
     this.invoices = new InvoiceService(this.repository);
     this.webhooks = new StripeWebhookService(
@@ -67,16 +75,26 @@ export class BillingService {
         ? { tagSubscriptionScope: (input) => gateway.tagSubscriptionScope!(input) }
         : undefined,
       gateway.retrieveSubscriptionSnapshot
-        ? { retrieveSubscriptionSnapshot: (id) => gateway.retrieveSubscriptionSnapshot!(id) }
+        ? { retrieveSubscriptionSnapshot: (id, input) => gateway.retrieveSubscriptionSnapshot!(id, input) }
         : undefined,
       gateway.resolvePaymentSubscription
         ? {
           resolvePaymentSubscription: (payment) => gateway.resolvePaymentSubscription!(payment),
           ...(gateway.stopSubscriptionRenewal ? { stopSubscriptionRenewal: (id: string) => gateway.stopSubscriptionRenewal!(id) } : {}),
+          ...(gateway.listMissingReversals ? { listMissingReversals: (ids: readonly string[], known: readonly PaymentMovement[]) => gateway.listMissingReversals!(ids, known) } : {}),
           ...(gateway.resumeSubscriptionRenewal ? { resumeSubscriptionRenewal: (id: string) => gateway.resumeSubscriptionRenewal!(id) } : {}),
         }
         : undefined,
+      gateway.retrieveCheckoutEvent
+        ? {
+          retrieveCheckoutEvent: (id, sessionId) => gateway.retrieveCheckoutEvent!(id, sessionId),
+          ...(gateway.retrieveCheckoutSession ? { retrieveCheckoutSession: (sessionId: string, id: string) => gateway.retrieveCheckoutSession!(sessionId, id) } : {}),
+        }
+        : undefined,
+      gateway.planChange ? this.planChanges : undefined,
     );
+    this.portalAllowsPlanChange = gateway.portalAllowsPlanChange?.bind(gateway);
+    this.payments = new PaymentCheckService(this.repository, gateway, this.planChanges, this.webhooks);
     this.connectWebhooks = new StripeConnectWebhookService(
       this.repository,
       options.stripeConnectWebhookSecret,
@@ -120,8 +138,8 @@ export class BillingService {
     return result;
   }
 
-  async createPublicCheckoutSession(input: PublicCheckoutSessionInput) {
-    const result = await this.checkout.createPublicCheckoutSession(input);
+  async createPublicCheckoutSession(input: PublicCheckoutSessionInput, steps?: PublicCheckoutSteps) {
+    const result = await this.checkout.createPublicCheckoutSession(input, steps);
 
     // Ainda não existe tenant. A sessão de checkout é a identidade do fluxo, e
     // é a mesma chave que reaparece em tenant_provisioned — é assim que o funil
@@ -146,15 +164,9 @@ export class BillingService {
     return this.portal.createPortalSession(input);
   }
 
-  /**
-   * O pagamento é confirmado pelo webhook do Stripe (D10); não há cobrança Pix a consultar.
-   * O endpoint continua porque o botão "atualizar licença" usa a resposta para recarregar a licença.
-   */
-  async reconcilePayment(_input: { tenantId: string; companyId: string }): Promise<{
-    reconciled: boolean;
-    paymentStatus: 'paid' | 'pending' | 'expired' | 'not_found';
-  }> {
-    return { reconciled: false, paymentStatus: 'not_found' };
+  /** O aviso da Stripe confirma o pagamento; esta conferência é para quando ele demora ou se perde. */
+  reconcilePayment(input: { tenantId: string; companyId: string }, audit?: { requestId?: string; actorId?: string }): Promise<PaymentCheckResult> {
+    return this.payments.check({ tenantId: input.tenantId, companyId: input.companyId }, audit);
   }
 
   async health(): Promise<BillingHealthStatus | {
@@ -233,6 +245,10 @@ export class BillingRepositoryProxy implements BillingRepository {
     return (await this.repository()).getSubscriptionByStripeId(...args);
   }
 
+  async listSubscriptions(...args: Parameters<BillingRepository['listSubscriptions']>) {
+    return (await this.repository()).listSubscriptions(...args);
+  }
+
   async getSubscriptionById(...args: Parameters<BillingRepository['getSubscriptionById']>) {
     return (await this.repository()).getSubscriptionById(...args);
   }
@@ -251,6 +267,22 @@ export class BillingRepositoryProxy implements BillingRepository {
 
   async listPaymentMovements(...args: Parameters<BillingRepository['listPaymentMovements']>) {
     return (await this.repository()).listPaymentMovements(...args);
+  }
+
+  async getPlanIntent(...args: Parameters<BillingRepository['getPlanIntent']>) {
+    return (await this.repository()).getPlanIntent(...args);
+  }
+
+  async savePlanIntent(...args: Parameters<BillingRepository['savePlanIntent']>) {
+    return (await this.repository()).savePlanIntent(...args);
+  }
+
+  async markPaymentChecked(...args: Parameters<BillingRepository['markPaymentChecked']>) {
+    return (await this.repository()).markPaymentChecked(...args);
+  }
+
+  async recordPaymentRelease(...args: Parameters<BillingRepository['recordPaymentRelease']>) {
+    return (await this.repository()).recordPaymentRelease(...args);
   }
 
   async groupUsage(...args: Parameters<BillingRepository['groupUsage']>) {
@@ -297,6 +329,10 @@ export class BillingRepositoryProxy implements BillingRepository {
     return (await this.repository()).getLatestCheckoutEvent(...args);
   }
 
+  async getLatestPublicCheckout(...args: Parameters<BillingRepository['getLatestPublicCheckout']>) {
+    return (await this.repository()).getLatestPublicCheckout(...args);
+  }
+
   async getWebhookEvent(...args: Parameters<BillingRepository['getWebhookEvent']>) {
     return (await this.repository()).getWebhookEvent(...args);
   }
@@ -315,6 +351,10 @@ export class BillingRepositoryProxy implements BillingRepository {
 
   async releaseWebhookEventClaim(...args: Parameters<BillingRepository['releaseWebhookEventClaim']>) {
     return (await this.repository()).releaseWebhookEventClaim(...args);
+  }
+
+  async closeUnreleasedPayment(...args: Parameters<BillingRepository['closeUnreleasedPayment']>) {
+    return (await this.repository()).closeUnreleasedPayment(...args);
   }
 
   async consumeUsage(...args: Parameters<BillingRepository['consumeUsage']>) {

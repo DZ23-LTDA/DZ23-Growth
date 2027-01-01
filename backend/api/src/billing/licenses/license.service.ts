@@ -1,3 +1,5 @@
+import { hasPaidTime } from './subscription-selection.js';
+
 import type {
   BillingSubscription,
   LicenseStatus,
@@ -76,7 +78,8 @@ export class LicenseService {
       const until = ended ? Date.parse(ended) + PAYMENT_NOTICE_WAIT_MS : 0;
       return { allowed: false, ...(until > input.now.getTime() ? { waitingUntil: new Date(until).toISOString() } : {}) };
     }
-    const endsAt = license.status === 'grace_period' ? subscription?.gracePeriodEndsAt
+    const paidTime = subscription && hasPaidTime(subscription, input.now) && (subscription.status !== 'active' || subscription.cancelAtPeriodEnd);
+    const endsAt = paidTime ? subscription.paidUntil : license.status === 'grace_period' ? subscription?.gracePeriodEndsAt
       : license.status === 'trialing' ? subscription?.trialEndsAt
         : subscription?.cancelAtPeriodEnd ? subscription.currentPeriodEnd : undefined;
     return { allowed: true, ...(endsAt ? { endsAt } : {}) };
@@ -108,7 +111,9 @@ export class LicenseService {
 
     let result: LicenseValidationResult;
 
-    if (subscription.paymentReversedAt && subscription.status !== 'canceled') {
+    if (hasPaidTime(subscription, now)) {
+      result = allowed('active', 'BILLING_LICENSE_ACTIVE', { ...subscription, currentPeriodEnd: subscription.paidUntil! }, planCode);
+    } else if (subscription.paymentReversedAt && subscription.status !== 'canceled') {
       // O dinheiro voltou para o cliente. O status da Stripe segue 'active'; o acesso, não.
       result = denied('suspended', 'BILLING_LICENSE_PAYMENT_REVERSED', subscription, planCode);
     } else if (subscription.status === 'canceled') {
@@ -174,8 +179,13 @@ export class LicenseService {
   }
 }
 
-/** O instante em que esta assinatura, já sem acesso, deixou de dar acesso. */
+/** O instante em que esta assinatura, já sem acesso, deixou de dar acesso. O tempo pago que acabou depois da situação dela é que vale. */
 function lossInstant(subscription: BillingSubscription): string | undefined {
+  const lost = statusLossInstant(subscription);
+  return subscription.paidUntil && lost && Date.parse(subscription.paidUntil) > Date.parse(lost) ? subscription.paidUntil : lost;
+}
+
+function statusLossInstant(subscription: BillingSubscription): string | undefined {
   if (subscription.paymentReversedAt && subscription.status !== 'canceled') return subscription.paymentReversedAt;
   if (subscription.status === 'canceled') {
     // Cancelamento marcado para o fim do período: `canceledAt` é o dia do pedido, e o acesso seguiu até o fim.

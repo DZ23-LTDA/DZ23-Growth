@@ -109,6 +109,56 @@ export interface PausedGenerationDto {
   items: PausedGenerationItem[];
 }
 
+export interface BillingScope {
+  tenantId: string;
+  companyId: string;
+}
+
+export interface PlanChoiceDto {
+  planCode: SubscriptionPlanId;
+  interval: BillingCycle;
+}
+
+/** Plano que a Stripe cobra hoje e a troca marcada ou esperando pagamento. Valores em centavos. */
+export interface PlanChangeStatusDto {
+  changeable: boolean;
+  reason: string | null;
+  message: string | null;
+  current: PlanChoiceDto | null;
+  /** `waitsDispute`: a troca espera a contestação terminar. */
+  scheduled: (PlanChoiceDto & { effectiveAt: string; waitsDispute?: boolean }) | null;
+  pending: (PlanChoiceDto & { amountCents: number; expiresAt: string; payUrl: string | null }) | null;
+  /** Quando a assinatura termina, ou até quando vale o tempo pago da que já terminou; null: ela renova. */
+  endsAt: string | null;
+  /** Plano semestral ou anual que renova: quando e por quanto. Fica até a data; `subscriptionId` é a que se cancela para não renovar. */
+  renewal: (PlanChoiceDto & { subscriptionId: string; at: string; amountCents: number }) | null;
+  /** O que dá para contratar numa assinatura nova: qualquer plano, só o mensal (contestação em aberto) ou nada (a troca é na atual). */
+  subscribe: "any" | "monthly" | null;
+  /** Avisos prontos para mostrar: término marcado, contestação em aberto, mensalidade devolvida. */
+  notices: string[];
+}
+
+export interface PlanChangeQuoteDto extends PlanChoiceDto {
+  timing: "now" | "next_period";
+  amountNowCents: number;
+  /** O que sobra do período já pago; a Stripe abate das próximas cobranças. */
+  creditLeftCents: number;
+  recurringCents: number;
+  currency: string;
+  effectiveAt: string | null;
+  nextChargeAt: string | null;
+  prorationDate: number | null;
+  replacesScheduled: boolean;
+  /** Uso atual que não cabe no plano pedido. */
+  limits: Array<{ key: "users" | "companies"; used: number; limit: number }>;
+}
+
+export type PlanChangeResultDto = PlanChoiceDto & (
+  | { outcome: "applied" }
+  | { outcome: "scheduled"; effectiveAt: string }
+  | { outcome: "payment_required"; payUrl: string | null; amountCents: number; expiresAt: string }
+);
+
 interface ApiEnvelope<T> {
   success?: boolean;
   data?: T;
@@ -234,6 +284,48 @@ export const BillingApiClient = {
       { retry: false, skipAuth: true },
     );
     return unwrap(result);
+  },
+
+  async getPlanChange(): Promise<PlanChangeStatusDto> {
+    const result = await api.get<ApiEnvelope<PlanChangeStatusDto>>("/api/billing/subscriptions/plan-change", {
+      retry: false,
+      skipGlobalErrorHandler: true,
+    });
+    return unwrap(result);
+  },
+
+  /** Quanto paga agora e quanto passa a pagar, calculado pela Stripe. Não muda nada. */
+  async previewPlanChange(req: BillingScope & PlanChoiceDto): Promise<PlanChangeQuoteDto> {
+    const result = await api.post<ApiEnvelope<PlanChangeQuoteDto>>(
+      "/api/billing/subscriptions/plan-change/preview",
+      req,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+    return unwrap(result);
+  },
+
+  /** Confirma exatamente o valor mostrado na prévia. */
+  async changePlan(req: BillingScope & PlanChoiceDto & { amountNowCents: number; prorationDate?: number }): Promise<PlanChangeResultDto> {
+    const result = await api.post<ApiEnvelope<PlanChangeResultDto>>(
+      "/api/billing/subscriptions/change-plan",
+      req,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+    return unwrap(result);
+  },
+
+  async undoPlanChange(req: BillingScope): Promise<PlanChangeStatusDto> {
+    const result = await api.post<ApiEnvelope<PlanChangeStatusDto>>(
+      "/api/billing/subscriptions/plan-change/undo",
+      req,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+    return unwrap(result);
+  },
+
+  /** A assinatura para de renovar; o acesso segue até o fim do que já foi pago. */
+  async stopRenewal(req: BillingScope & { subscriptionId: string }): Promise<void> {
+    await api.post("/api/billing/subscriptions/cancel", { ...req, cancelAtPeriodEnd: true }, { retry: false, skipGlobalErrorHandler: true });
   },
 
   async createPortalSession(req: PortalSessionRequest): Promise<PortalSessionResponse> {

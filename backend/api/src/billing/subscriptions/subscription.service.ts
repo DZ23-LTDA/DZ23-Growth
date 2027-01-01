@@ -1,3 +1,5 @@
+import { hasPaidTime, subscriptionGrantsAccess } from '../licenses/subscription-selection.js';
+import { paymentReversedAt } from '../payment-movements.js';
 import { TERMINAL_SUBSCRIPTION_STATUSES } from '../subscription-marker.js';
 
 import type { BillingCheckoutGateway, ConfirmedCancellation } from '../billing.gateway.js';
@@ -7,8 +9,11 @@ import type { BillingSubscription } from '../billing.types.js';
 export type CancelSubscriptionResult = {
   canceled: true;
   subscriptionId: string;
+  /** Uma frase para quem pediu, na tela, na API ou numa IA. */
+  message: string;
   /** true: a cobrança parou e o acesso segue até accessEndsAt. false: encerrada agora. */
   cancelAtPeriodEnd: boolean;
+  /** Só quando a empresa tem acesso agora: estornada, vencida ou pausada não ganha data. */
   accessEndsAt?: string;
 };
 
@@ -16,11 +21,15 @@ export class SubscriptionService {
   constructor(
     private readonly repository: BillingRepository,
     private readonly gateway?: Pick<BillingCheckoutGateway, 'cancelSubscription'>,
+    private readonly company?: { stopOtherRenewals(scope: { tenantId: string; companyId: string }, except: string, asCustomer: boolean): Promise<void> },
   ) {}
 
   /**
    * Assinatura da Stripe: a Stripe cancela primeiro e o DZ23 só grava o que ela confirmou; sem confirmação, 503 e nada gravado. Repetir o
-   * pedido é seguro. Sem vínculo com a Stripe (teste, cortesia, plano criado pela administração) não há cobrança a parar: encerra só aqui.
+   * pedido é seguro. Sem vínculo com a Stripe (teste, cortesia, plano criado pela administração) não há cobrança a parar: no fim do período, os
+   * dias que restam continuam valendo; na hora, ou sem dias restantes, encerra só aqui.
+   *
+   * Cancelar vale para a empresa (R-SEG-27): a renovação das outras assinaturas dela para também.
    */
   async cancelSubscription(input: {
     tenantId: string;
@@ -36,20 +45,29 @@ export class SubscriptionService {
     const scope = { tenantId: input.tenantId, companyId: input.companyId };
     const cancel = async (): Promise<ConfirmedCancellation> => {
       const current = await this.requireSubscription(input);
-      const confirmed = stripeSubscriptionId
+      const localEnd = accessEnd(current, stripeSubscriptionId ? paymentReversedAt(await this.repository.listPaymentMovements(stripeSubscriptionId)) : undefined);
+      // Para terminar, a descida marcada sai da Stripe, mas continua gravada: caindo no meio, ou se a pessoa retomar no portal, ela volta.
+      const intent = stripeSubscriptionId ? await this.repository.getPlanIntent(stripeSubscriptionId) : undefined;
+      if (intent?.next && !intent.open) await this.repository.savePlanIntent({ ...intent, open: true });
+      const confirmed: ConfirmedCancellation = stripeSubscriptionId
         ? await this.cancelAtProvider(stripeSubscriptionId, input.cancelAtPeriodEnd === true)
-        : { ended: true };
+        : { ended: input.cancelAtPeriodEnd !== true || !localEnd };
+      if (confirmed.ended && intent) await this.repository.savePlanIntent({ stripeSubscriptionId: intent.stripeSubscriptionId, open: false });
       // Encerrada aqui não volta, e a data do encerramento é a primeira.
-      if (TERMINAL_SUBSCRIPTION_STATUSES.has(current.status)) return { ended: true };
+      const before = confirmed.before ? { before: true as const } : {};
+      if (TERMINAL_SUBSCRIPTION_STATUSES.has(current.status)) return { ended: true, ...before, ...(localEnd ? { endsAt: localEnd } : {}) };
       const saved = await this.repository.updateSubscriptionStatus({
         ...scope,
         subscriptionId: input.subscriptionId,
         status: confirmed.ended ? 'canceled' : current.status,
         cancelAtPeriodEnd: !confirmed.ended,
+        ...(input.cancelAtPeriodEnd === true ? {} : { waivePaidTime: true }),
       });
       if (!saved) throw subscriptionNotFound();
-      const endsAt = confirmed.endsAt ?? current.currentPeriodEnd;
-      return { ended: confirmed.ended, ...(endsAt ? { endsAt } : {}) };
+      // Em atraso vale o fim da tolerância, se vier antes do término na Stripe; em dia, a data que ela confirmou.
+      const late = current.status === 'past_due' || current.status === 'unpaid' || hasPaidTime(current, new Date());
+      const endsAt = localEnd && confirmed.endsAt && (!late || confirmed.endsAt < localEnd) ? confirmed.endsAt : localEnd;
+      return { ended: confirmed.ended, ...before, ...(endsAt ? { endsAt } : {}) };
     };
     const result = stripeSubscriptionId
       ? await this.repository.withSubscriptionLock({ ...scope, stripeSubscriptionId }, cancel)
@@ -72,9 +90,19 @@ export class SubscriptionService {
       createdAt: new Date().toISOString(),
     });
 
+    if (stripeSubscriptionId) {
+      try {
+        // Esta já tinha terminado: o pedido não fica escrito nela, e sim nas que ainda podem cobrar.
+        await this.company?.stopOtherRenewals(scope, stripeSubscriptionId, result.before === true);
+      } catch (error) {
+        throw new BillingSubscriptionError('BILLING_CANCEL_NOT_CONFIRMED',
+          'Esta assinatura vai terminar, mas falta o provedor de pagamento confirmar a parada da sua outra assinatura. Tente de novo em alguns minutos.', 503, error);
+      }
+    }
     return {
       canceled: true,
       subscriptionId: input.subscriptionId,
+      message: cancellationMessage(result),
       cancelAtPeriodEnd: !result.ended,
       ...(!result.ended && result.endsAt ? { accessEndsAt: result.endsAt } : {}),
     };
@@ -104,7 +132,7 @@ export class SubscriptionService {
     await this.requireSubscription(input);
     throw new BillingSubscriptionError(
       'BILLING_SUBSCRIPTION_REACTIVATION_REQUIRES_CHECKOUT',
-      'Subscriptions are not reactivated locally: pay or resume it in the Stripe billing portal, or start a new checkout if it has ended.',
+      'A assinatura não é reativada por aqui. Pague ou retome a assinatura no portal de pagamento; se ela já terminou, contrate de novo.',
       409,
     );
   }
@@ -118,23 +146,38 @@ export class SubscriptionService {
   }
 }
 
+export const dayInBrazil = (instant: string): string => new Date(instant).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+
+function cancellationMessage({ ended, endsAt }: ConfirmedCancellation): string {
+  if (!ended) return endsAt ? `Sua assinatura termina em ${dayInBrazil(endsAt)}. Até lá o acesso continua, e nada mais será cobrado.`
+    : 'Sua assinatura termina no fim do período. Nada mais será cobrado.';
+  return endsAt ? `Sua assinatura já terminou e não cobra mais. O acesso pago continua até ${dayInBrazil(endsAt)}.` : 'Sua assinatura foi encerrada. Nada mais será cobrado.';
+}
+
+/** Até quando a empresa tem acesso hoje, pela mesma regra da licença; undefined = já está sem acesso. */
+function accessEnd(subscription: BillingSubscription, reversedAt: string | undefined): string | undefined {
+  if (!subscriptionGrantsAccess({ ...subscription, ...(reversedAt ? { paymentReversedAt: reversedAt } : {}) }, new Date())) return undefined;
+  if (hasPaidTime(subscription, new Date())) return subscription.paidUntil;
+  if (subscription.status === 'active') return subscription.currentPeriodEnd;
+  return subscription.status === 'trialing' ? subscription.trialEndsAt : subscription.gracePeriodEndsAt;
+}
+
 export class BillingSubscriptionError extends Error {
-  constructor(readonly code: string, message: string, readonly statusCode = 404) {
-    super(message);
+  constructor(readonly code: string, message: string, readonly statusCode = 404, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'BillingSubscriptionError';
   }
 }
 
 function subscriptionNotFound(): BillingSubscriptionError {
-  return new BillingSubscriptionError('BILLING_SUBSCRIPTION_NOT_FOUND', 'Subscription was not found.');
+  return new BillingSubscriptionError('BILLING_SUBSCRIPTION_NOT_FOUND', 'Assinatura não encontrada.');
 }
 
 function cancelNotConfirmed(cause?: unknown): BillingSubscriptionError {
-  const error = new BillingSubscriptionError(
+  return new BillingSubscriptionError(
     'BILLING_CANCEL_NOT_CONFIRMED',
-    'The payment provider did not confirm the cancellation. Nothing was changed here; try again.',
+    'O provedor de pagamento não confirmou o cancelamento. Nada mudou aqui; tente de novo em alguns minutos.',
     503,
+    cause,
   );
-  if (cause !== undefined) error.cause = cause;
-  return error;
 }

@@ -36,6 +36,19 @@ import { createJwtAuthConfig } from '../../security/index.js';
 import { COMPANY_ROLE_PERMISSIONS, membershipRoleToActorRole } from '../../security/rbac/index.js';
 import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, PublicAuthError, authTemporarilyUnavailableError } from './public-auth.errors.js';
 import {
+  assertCurrentPassword,
+  enteredRecently,
+  identityConfirmedUntil,
+  identityOptions,
+  assertPasswordWithinLimit,
+  issueStepUpAccess,
+  publicTotpError,
+  reauthenticationFor,
+  requestDevice,
+  requireExistingMethodConfirmation,
+  requireMethodChangeConfirmation,
+} from './identity-confirmation.js';
+import {
   publicAuthLoginSchema,
   publicAuthLoginTotpSchema,
   publicAuthTotpCodeSchema,
@@ -54,6 +67,7 @@ import {
   publicAuthSessionRenameSchema,
   publicAuthSessionCompanySchema,
   publicSecondFactorRequestSchema,
+  stepUpPasswordSchema,
   publicClaimAcceptSchema,
   publicClaimTokenParamsSchema,
   publicTeamInvitationAcceptSchema,
@@ -73,9 +87,11 @@ import type {
   LoginResult,
   SecondFactorGate,
   SecondFactorRequestOrigin,
+  SecurityNoticeEvent,
   TokenPair,
 } from '../../auth/index.js';
 import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
+import type { IdentityOptions, IdentityReauthentication } from './identity-confirmation.js';
 import type { AuditActorKind } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { MembershipContext } from '../../membership/index.js';
@@ -179,11 +195,7 @@ async function authenticateGoogleCredential(
     throw authTemporarilyUnavailableError();
   }
 
-  try {
-    return await signInWithGoogleIdentity(request, app, identity, invitationToken);
-  } catch (error) {
-    return loginUnavailable(app, error);
-  }
+  return withLoginAvailable(app, () => signInWithGoogleIdentity(request, app, identity, invitationToken));
 }
 
 async function signInWithGoogleIdentity(
@@ -242,6 +254,12 @@ async function signInWithGoogleIdentity(
   });
   if (!confirmed || confirmed.userId !== user.id || confirmed.email !== identity.email) {
     throw new PublicAuthError('GOOGLE_IDENTITY_CONFLICT', 'Não foi possível vincular esta identidade Google com segurança.');
+  }
+  if (!linked) {
+    // O vínculo já está gravado: sem o aviso, a entrada segue e a falha fica no registro.
+    await accountChangesFor(app).noticeGoogleLinked(user.id, requestDevice(request).device).catch((error: unknown) => {
+      request.log.error({ event: 'auth_google_linked_notice_failed', err: error, userId: user!.id }, 'aviso do vínculo com o Google não entrou na fila');
+    });
   }
 
   const credentialMark = await accountChangesFor(app).credentialMark(user.id);
@@ -398,6 +416,7 @@ export async function handlePublicPasswordChange(
     throw new PublicAuthError('AUTH_PASSWORD_REUSE_DENIED', 'A nova senha deve ser diferente da senha atual.');
   }
 
+  await requireExistingMethodConfirmation(app, request);
   const passwordVerifier = new Argon2PasswordVerifier();
   const verification = await app.credentials.verifyPassword({
     userId: actor.id,
@@ -514,7 +533,7 @@ export async function handlePublicPasswordResetConfirm(
   const body = publicAuthPasswordResetConfirmSchema.parse(request.body);
   let result;
   try {
-    result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app));
+    result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app), requestDevice(request).device);
   } catch (error) {
     throw publicTotpError(error);
   }
@@ -828,6 +847,88 @@ export async function handlePublicAuthLogin(
 }
 
 /**
+ * Sessão de um login que já provou tudo: nasce, é conferida de novo contra a credencial e a chave de acesso usadas, vai
+ * para a trilha e só então sai no cookie.
+ */
+export async function finishLogin(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  reply: FastifyReply,
+  context: TotpLoginContext,
+  proof: { authenticationMethods: string[]; secondFactor?: LoginAuditInput['secondFactor'] },
+): Promise<SuccessResponse<PublicAuthLoginResult>> {
+  // O usuário pode ter sido desativado nos minutos entre um passo e outro.
+  const user = await app.users.getUserById(context.user.userId).catch((error: unknown) => loginUnavailable(app, error));
+  if (!user || user.status !== 'active') {
+    throw new PublicAuthError('LOGIN_USER_INACTIVE', 'A conta não está ativa.');
+  }
+
+  const session = await issueLoginSession({
+    sessionRepository: app.sessions,
+    tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
+  }, {
+    userId: context.user.userId,
+    tenantId: context.tenantId,
+    companyIds: context.companyIds,
+    allowedBusinessUnitIds: context.allowedBusinessUnitIds,
+    role: context.role,
+    allowedRoles: context.allowedRoles,
+    metadata: context.metadata,
+    authenticationMethods: proof.authenticationMethods,
+  }).catch((error: unknown) => loginUnavailable(app, error));
+  if (!session.issued) {
+    throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  }
+
+  const result: Extract<LoginResult, { success: true }> = {
+    success: true,
+    user: context.user,
+    membership: {
+      tenantId: context.tenantId,
+      companyIds: context.companyIds,
+      allowedBusinessUnitIds: context.allowedBusinessUnitIds,
+      effectiveRole: context.effectiveRole,
+    },
+    session,
+  };
+  const onboarding = await finishLoginOrRevoke(app, session.sessionId, async () => {
+    await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
+    if (context.passkey) await assertPasskeyKept(request, app, context, session.sessionId);
+    await auditLoginOrRevoke(request, app, {
+      ...loginAuditInput(result, session.sessionId, context.method),
+      ...(proof.secondFactor ? { secondFactor: proof.secondFactor } : {}),
+    });
+    return resolveProfileOnboarding(app, {
+      tenantId: context.tenantId,
+      companyIds: context.companyIds,
+      effectiveRole: context.effectiveRole,
+    });
+  });
+  setAuthRefreshCookie(reply, app.config, session.refreshToken);
+  return successResponse(toPublicLoginResult(result, session, onboarding), request.id);
+}
+
+/** Chave de acesso retirada ou suspensa enquanto o login terminava: a sessão que nasceu não vale. */
+async function assertPasskeyKept(request: FastifyRequest, app: FastifyInstance, context: TotpLoginContext, sessionId: string): Promise<void> {
+  const { userId } = context.user;
+  if (!(await app.passkeys.listActive(userId)).some((passkey) => passkey.id === context.passkey?.id)) {
+    await app.sessions.revokeSession({ sessionId }, { reasonCode: 'CREDENTIAL_CHANGED' });
+    throw new PublicAuthError('TOTP_CHALLENGE_INVALID', 'Os dados de acesso desta conta mudaram agora. Entre de novo.');
+  }
+  await app.authSessionAudit.record({
+    action: 'passkey_authenticated',
+    status: 'success',
+    userId,
+    tenantId: context.tenantId,
+    ...(context.companyIds[0] ? { companyId: context.companyIds[0] } : {}),
+    sessionId,
+    requestId: request.id,
+    ...(context.metadata.ipHash ? { ipHash: context.metadata.ipHash } : {}),
+    ...(context.metadata.userAgentHash ? { userAgentHash: context.metadata.userAgentHash } : {}),
+  });
+}
+
+/**
  * F1-E3: `POST /api/auth/login/totp`. Confere o código (do aplicativo ou de recuperação) contra o
  * desafio criado no login e só então emite a sessão, com o mesmo cookie do login e `amr` com o
  * segundo fator. 5 erros matam o desafio; o código de recuperação usado sai da lista.
@@ -847,76 +948,113 @@ export async function handlePublicAuthLoginTotp(
   }
   const context = completed.context;
   await cancelRequestAfterCode(request, app, context.user.userId);
-
-  // O usuário pode ter sido desativado nos minutos entre a senha e o código.
-  const user = await app.users.getUserById(context.user.userId).catch((error: unknown) => loginUnavailable(app, error));
-  if (!user || user.status !== 'active') {
-    throw new PublicAuthError('LOGIN_USER_INACTIVE', 'A conta não está ativa.');
-  }
-
-  const session = await issueLoginSession({
-    sessionRepository: app.sessions,
-    tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
-  }, {
-    userId: context.user.userId,
-    tenantId: context.tenantId,
-    companyIds: context.companyIds,
-    allowedBusinessUnitIds: context.allowedBusinessUnitIds,
-    role: context.role,
-    allowedRoles: context.allowedRoles,
-    metadata: context.metadata,
-    authenticationMethods: [context.method === 'google' ? 'fed' : 'pwd', 'otp'],
-  }).catch((error: unknown) => loginUnavailable(app, error));
-  if (!session.issued) {
-    throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
-  }
-
-  const result: Extract<LoginResult, { success: true }> = {
-    success: true,
-    user: context.user,
-    membership: {
-      tenantId: context.tenantId,
-      companyIds: context.companyIds,
-      allowedBusinessUnitIds: context.allowedBusinessUnitIds,
-      effectiveRole: context.effectiveRole,
-    },
-    session,
-  };
-  const onboarding = await finishLoginOrRevoke(app, session.sessionId, async () => {
-    await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
-    await auditLoginOrRevoke(request, app, {
-      ...loginAuditInput(result, session.sessionId, context.method),
-      secondFactor: completed.method,
-    });
-    return resolveProfileOnboarding(app, {
-      tenantId: context.tenantId,
-      companyIds: context.companyIds,
-      effectiveRole: context.effectiveRole,
-    });
+  const response = await finishLogin(request, app, reply, context, {
+    authenticationMethods: [FIRST_STEP_MARK[context.method], completed.method === 'totp' ? 'otp' : 'recovery'],
+    secondFactor: completed.method,
   });
   request.log.info(
     { event: 'auth_totp_login_completed', userId: context.user.userId, method: completed.method },
     'login concluído com o segundo fator',
   );
-  setAuthRefreshCookie(reply, app.config, session.refreshToken);
-  return successResponse(toPublicLoginResult(result, session, onboarding), request.id);
+  return response;
 }
 
-/**
- * F1-FIX3 item 4: como a pessoa se reautentica para LIGAR o 2FA. `password`: conta com senha digita
- * a senha atual. `recent_login`: conta sem senha (só Google) vale o login feito há menos de
- * {@link TOTP_RECENT_LOGIN_MAX_AGE_MS} (a sessão é a do login; a troca de empresa herda o início).
- */
-export type TotpReauthentication = 'password' | 'recent_login';
-export const TOTP_RECENT_LOGIN_MAX_AGE_MS = 5 * 60 * 1000;
+/** A chave de acesso só chega ao código quando não conferiu a pessoa: aí ela prova a posse (`hwk`), não `webauthn`. */
+const FIRST_STEP_MARK: Readonly<Record<TotpLoginContext['method'], string>> = { password: 'pwd', google: 'fed', passkey: 'hwk' };
+
+/** `GET /api/auth/step-up`: a confirmação desta sessão e os métodos que a pessoa tem. */
+export async function handleStepUpStatus(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<IdentityOptions & { confirmed: boolean; confirmedUntil: string | null }>> {
+  const actor = requireAuthentication(request);
+  const until = identityConfirmedUntil(request);
+  return successResponse({ confirmed: until !== undefined, confirmedUntil: until?.toISOString() ?? null, ...(await identityOptions(app, actor.id)) }, request.id);
+}
+
+/** `POST /api/auth/step-up/code`: código do aplicativo ou de recuperação, com a mesma trava e o mesmo gasto do login. */
+export async function handleStepUpCode(request: FastifyRequest, app: FastifyInstance) {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  const body = publicAuthTotpCodeSchema.parse(request.body);
+  let method;
+  try {
+    method = await totpServiceFor(app).verifyCode(actor.id, body.code, {
+      accountCodesAlone: true,
+      recoveryUsed: totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação para confirmar quem é'),
+    });
+  } catch (error) {
+    if (error instanceof TotpError && error.code === 'TOTP_CODE_INVALID') {
+      request.log.warn({ event: 'auth_step_up_rejected', userId: actor.id }, 'código da confirmação de identidade recusado');
+    }
+    throw publicTotpError(error);
+  }
+  await cancelRequestAfterCode(request, app, actor.id);
+  return successResponse(await confirmIdentity(request, app, method === 'totp' ? 'otp' : 'recovery'), request.id);
+}
+
+/** `POST /api/auth/step-up/password`: serve só para cadastrar o primeiro método; não libera ação sensível. */
+export async function handleStepUpPassword(request: FastifyRequest, app: FastifyInstance) {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  const body = stepUpPasswordSchema.parse(request.body);
+  const user = await app.users.getUserById(actor.id);
+  if (!user) throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated user was not found.');
+  await assertPasswordWithinLimit(app, user, body.currentPassword);
+  return successResponse(await confirmIdentity(request, app, 'pwd'), request.id);
+}
+
+const CONFIRMATION_LABELS = {
+  webauthn: 'com chave de acesso', otp: 'com o código do aplicativo autenticador', recovery: 'com um código de recuperação', pwd: 'com a senha',
+} as const;
+
+/** Trilha primeiro: sem o registro, a confirmação não sai. */
+export async function confirmIdentity(request: FastifyRequest, app: FastifyInstance, mark: keyof typeof CONFIRMATION_LABELS) {
+  await totpAuditWriter(request, app, 'auth.step_up', `Confirmou a identidade ${CONFIRMATION_LABELS[mark]}`)();
+  return issueStepUpAccess(app, request, [mark]);
+}
+
+/** `GET /api/auth/recovery-codes`: quantos valem; os códigos nunca voltam. */
+export async function handleRecoveryCodesStatus(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<{ remaining: number; generatedAt: string | null }>> {
+  const actor = requireAuthentication(request);
+  try {
+    const { remaining, generatedAt } = await totpServiceFor(app).recoveryCodes(actor.id);
+    return successResponse({ remaining, generatedAt: generatedAt?.toISOString() ?? null }, request.id);
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+}
+
+/** `POST /api/auth/recovery-codes`: 10 códigos novos, mostrados só agora; os anteriores deixam de valer. */
+export async function handleRecoveryCodesGenerate(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<{ recoveryCodes: string[] }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  await assertEmailProven(app, actor.id);
+  await requireMethodChangeConfirmation(app, request);
+  try {
+    const { recoveryCodes } = await accountChangesFor(app).replaceRecoveryCodes(
+      { userId: actor.id, sessionId: request.authContext?.sessionId ?? '', ...requestDevice(request) },
+      async (database) => {
+        const generated = await totpServiceWithin(app, database).generateAccountCodes(actor.id);
+        await totpAuditWriter(request, app, 'auth.recovery_codes.generate', 'Gerou códigos de recuperação da conta')(database?.getClient() as DatabaseTransaction | undefined);
+        return generated;
+      },
+    );
+    request.log.info({ event: 'auth_recovery_codes_generated', userId: actor.id }, 'códigos de recuperação gerados');
+    return successResponse({ recoveryCodes }, request.id);
+  } catch (error) {
+    if (error instanceof AccountChangeRejected) throw enrollmentRejected(error);
+    throw publicTotpError(error);
+  }
+}
 
 /** F1-E3: `GET /api/auth/totp/status`. */
 export async function handlePublicAuthTotpStatus(
   request: FastifyRequest,
   app: FastifyInstance,
-): Promise<SuccessResponse<TotpStatus & { reauthentication: TotpReauthentication }>> {
+): Promise<SuccessResponse<TotpStatus & { reauthentication: IdentityReauthentication }>> {
   const actor = requireAuthentication(request);
-  const reauthentication = await totpReauthenticationFor(app, actor.id);
+  const reauthentication = await reauthenticationFor(app, actor.id);
   try {
     return successResponse({ ...(await totpServiceFor(app).status(actor.id)), reauthentication }, request.id);
   } catch (error) {
@@ -934,6 +1072,7 @@ export async function handlePublicAuthTotpSetup(
   const body = publicAuthTotpSetupSchema.parse(request.body ?? {});
   await assertEmailProven(app, actor.id);
   await assertTotpSetupReauthentication(request, app, actor.id, body.currentPassword);
+  await assertOtherMethodConfirmed(request, app, actor.id);
   const user = await app.users.getUserById(actor.id);
   try {
     const result = await totpServiceFor(app).beginSetup(actor.id, user?.email ?? actor.id);
@@ -953,10 +1092,11 @@ export async function handlePublicAuthTotpConfirm(
   const actor = requireAuthentication(request);
   const body = publicAuthTotpCodeSchema.parse(request.body);
   await assertEmailProven(app, actor.id);
+  await assertOtherMethodConfirmed(request, app, actor.id);
   try {
     // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga. O código errado volta
     // como valor: lançar aqui dentro desfaria também a contagem de erros.
-    const confirmed = await enrollCredential(request, app, async (database, cancelOpenRequest) => {
+    const confirmed = await enrollCredential(request, app, 'second_factor_enabled', async (database, cancelOpenRequest) => {
       try {
         const result = await totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
           enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
@@ -992,25 +1132,47 @@ export async function handlePublicAuthTotpDisable(
   const actor = requireAuthentication(request);
   const body = publicAuthTotpDisableSchema.parse(request.body ?? {});
   try {
-    // F1-D3: auth.totp.disable na mesma transação que desliga (e recovery_used se o código for de recuperação).
-    await totpServiceFor(app).disable(actor.id, body.code, {
-      disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
-      recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
+    // F1-D3: auth.totp.disable na mesma transação que desliga (e recovery_used se o código for de recuperação). O código
+    // errado volta como valor: lançar aqui dentro desfaria também a contagem de erros.
+    const refused = await accountChangesFor(app).disableSecondFactor({ userId: actor.id, ...requestDevice(request) }, async (database, cancelOpenRequest) => {
+      try {
+        await totpServiceWithin(app, database).disable(actor.id, body.code, {
+          disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
+          recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
+        });
+        await cancelOpenRequest();
+        return undefined;
+      } catch (error) {
+        if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
+        throw error;
+      }
     });
-    await cancelRequestAfterCode(request, app, actor.id);
+    if (refused) throw refused;
     request.log.info({ event: 'auth_totp_disabled', userId: actor.id }, '2FA desligado');
     return successResponse({ enabled: false }, request.id);
   } catch (error) {
+    if (error instanceof AccountChangeRejected) {
+      throw lastSignInMethod('Você só entra com chave de acesso. Crie uma senha antes de desligar a verificação em duas etapas.');
+    }
     throw publicTotpError(error);
   }
 }
 
+export function lastSignInMethod(message: string): PublicAuthError {
+  return new PublicAuthError('AUTH_LAST_SIGN_IN_METHOD', message);
+}
+
 /** Ligar segundo fator ou chave de acesso só depois de comprovar o e-mail da conta. */
 export async function assertEmailProven(app: FastifyInstance, userId: string): Promise<void> {
+  if (!(await isEmailProven(app, userId))) throw emailProofRequired();
+}
+
+/** O e-mail da conta já foi comprovado? Falha ao ler: 503, nunca um palpite. */
+export async function isEmailProven(app: FastifyInstance, userId: string): Promise<boolean> {
   const credential = await app.credentials.getByUserId(userId).catch(() => {
     throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
   });
-  if (credential?.emailVerified === false) throw emailProofRequired();
+  return credential?.emailVerified !== false;
 }
 
 function emailProofRequired(): PublicAuthError {
@@ -1024,16 +1186,23 @@ function emailProofRequired(): PublicAuthError {
 export async function enrollCredential<T>(
   request: FastifyRequest,
   app: FastifyInstance,
+  event: SecurityNoticeEvent,
   work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const actor = requireAuthentication(request);
   try {
-    return await accountChangesFor(app).enrollCredential({ userId: actor.id, sessionId: request.authContext?.sessionId ?? '' }, work);
+    return await accountChangesFor(app).enrollCredential({
+      userId: actor.id, sessionId: request.authContext?.sessionId ?? '', notice: { event, ...requestDevice(request) },
+    }, work);
   } catch (error) {
     if (!(error instanceof AccountChangeRejected)) throw error;
-    if (error.reason === 'email_unproven') throw emailProofRequired();
-    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+    throw enrollmentRejected(error);
   }
+}
+
+function enrollmentRejected(error: AccountChangeRejected): PublicAuthError {
+  if (error.reason === 'email_unproven') return emailProofRequired();
+  return new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
 }
 
 /** A conta ou a senha mudou entre a conferência e a sessão nascer: a sessão é encerrada e a pessoa entra de novo. */
@@ -1045,16 +1214,6 @@ export async function assertCredentialUnchanged(
   throw new PublicAuthError('TOTP_CHALLENGE_INVALID', 'Os dados de acesso desta conta mudaram agora. Entre de novo.');
 }
 
-/** A conta tem senha? Sem credencial = só Google. Falha ao ler: 503 (nunca libera sem senha). */
-async function totpReauthenticationFor(app: FastifyInstance, userId: string): Promise<TotpReauthentication> {
-  try {
-    const credential = await app.credentials.getByUserId(userId);
-    // Senha aposentada quando o e-mail foi comprovado: a conta entra só com o Google até criar outra.
-    return credential && credential.status !== 'revoked' ? 'password' : 'recent_login';
-  } catch {
-    throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
-  }
-}
 
 /**
  * F1-FIX1 + F1-FIX3 item 4: reautenticação para LIGAR o 2FA. Conta com senha: a senha atual (sem
@@ -1068,36 +1227,24 @@ async function assertTotpSetupReauthentication(
   userId: string,
   currentPassword: string | undefined,
 ): Promise<void> {
-  if (await totpReauthenticationFor(app, userId) === 'password') {
+  if (await reauthenticationFor(app, userId) === 'password') {
     await assertCurrentPassword(app, userId, currentPassword ?? '');
     return;
   }
-  const sessionId = request.authContext?.sessionId;
-  const session = sessionId ? await app.sessions.getSessionById(sessionId) : undefined;
-  const startedAt = session ? Date.parse(session.createdAt) : Number.NaN;
-  const now = Date.now();
-  if (!session || session.status !== 'active' || session.userId !== userId
-    || !Number.isFinite(startedAt) || startedAt > now || now - startedAt > TOTP_RECENT_LOGIN_MAX_AGE_MS) {
+  if (!await enteredRecently(app, request)) {
     throw new PublicAuthError(
       'AUTH_REAUTH_REQUIRED',
       'Para sua segurança, saia e entre de novo com o Google; depois ligue a verificação em até 5 minutos.',
+      undefined,
+      { reauthentication: 'recent_login' },
     );
   }
 }
 
-/** F1-FIX1: reautenticação das rotas do 2FA (mesma conferência da troca de senha). */
-async function assertCurrentPassword(app: FastifyInstance, userId: string, password: string): Promise<void> {
-  const verification = await app.credentials.verifyPassword({
-    userId,
-    password,
-    passwordVerifier: new Argon2PasswordVerifier(),
-  });
-  if (!verification.valid) {
-    if (verification.code === 'CREDENTIALS_UNAVAILABLE') {
-      throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
-    }
-    throw new PublicAuthError('AUTH_PASSWORD_CURRENT_INVALID', 'A senha atual não confere.');
-  }
+/** Quem já tem chave de acesso ou códigos confirma com eles antes de ligar o 2FA. Com o 2FA já ligado, o serviço recusa. */
+async function assertOtherMethodConfirmed(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
+  const { methods } = await identityOptions(app, userId);
+  if (methods.length > 0 && !methods.includes('totp')) await requireMethodChangeConfirmation(app, request);
 }
 
 function totpSecondFactorGate(app: FastifyInstance): SecondFactorGate {
@@ -1121,47 +1268,35 @@ async function startTotpChallengeIfRequired(
   credential?: string,
 ): Promise<PublicAuthTotpRequiredResult | null> {
   if (result.session.issued || result.session.reason !== 'SECOND_FACTOR_REQUIRED') return null;
-  const pending = result.pendingSession;
-  if (!pending) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
-  const mark = pending.credential ?? credential;
+  const context = loginChallengeContext(result, method, credential);
   try {
-    const challenge = await totpServiceFor(app).startChallenge(pending.userId, {
-      method,
-      user: result.user,
-      tenantId: pending.tenantId,
-      companyIds: pending.companyIds,
-      allowedBusinessUnitIds: pending.allowedBusinessUnitIds,
-      role: pending.role,
-      allowedRoles: pending.allowedRoles,
-      effectiveRole: result.membership.effectiveRole,
-      ...(mark ? { credential: mark } : {}),
-      metadata: pending.metadata,
-    });
-    return { status: 'totp_required', ...challenge };
+    return { status: 'totp_required', ...(await totpServiceFor(app).startChallenge(context.user.userId, context)) };
   } catch (error) {
     throw publicTotpError(error);
   }
 }
 
-/** Mensagens já escritas para o usuário; nenhum código, segredo ou desafio vai junto. */
-function publicTotpError(error: unknown): unknown {
-  if (!(error instanceof TotpError)) return error;
-  if (error.code === 'TOTP_UNAVAILABLE') {
-    return new PublicAuthError('TOTP_UNAVAILABLE', error.message, 503, {}, {
-      expose: true,
-      responseHeaders: { 'Retry-After': '30' },
-    });
-  }
-  if (error.code === 'TOTP_LOCKED') {
-    const retryAfter = Number(error.details.retryAfterSeconds ?? 900);
-    return new PublicAuthError('TOTP_LOCKED', error.message, 429, { retryAfterSeconds: retryAfter }, {
-      responseHeaders: { 'Retry-After': String(retryAfter) },
-    });
-  }
-  if (error.code === 'TOTP_CODE_INVALID' && typeof error.details.remainingAttempts === 'number') {
-    return new PublicAuthError(error.code, error.message, undefined, { remainingAttempts: error.details.remainingAttempts });
-  }
-  return new PublicAuthError(error.code, error.message);
+/** O que o passo seguinte do login precisa para abrir a sessão. */
+export function loginChallengeContext(
+  result: Extract<LoginResult, { success: true }>,
+  method: TotpLoginContext['method'],
+  credential?: string,
+): TotpLoginContext {
+  const pending = result.pendingSession;
+  if (!pending) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  const mark = pending.credential ?? credential;
+  return {
+    method,
+    user: result.user,
+    tenantId: pending.tenantId,
+    companyIds: pending.companyIds,
+    allowedBusinessUnitIds: pending.allowedBusinessUnitIds,
+    role: pending.role,
+    allowedRoles: pending.allowedRoles,
+    effectiveRole: result.membership.effectiveRole,
+    ...(mark ? { credential: mark } : {}),
+    metadata: pending.metadata,
+  };
 }
 
 export async function handlePublicAuthRefresh(
@@ -1189,9 +1324,16 @@ export async function handlePublicAuthRefresh(
   }
 
   const tokenIssuer = new JwtTokenIssuer(createJwtAuthConfig(app.config));
+  const device = {
+    ipHash: hashAuthAttemptValue(request.ip),
+    ...(typeof request.headers['user-agent'] === 'string'
+      ? { userAgentHash: hashAuthAttemptValue(request.headers['user-agent']) }
+      : {}),
+  };
   const tokenResult = await tokenIssuer.issueTokenPair({
     session: validation.session,
     allowedRoles: [validation.session.role],
+    renewal: { presentedToken: refreshToken, ...(body.attemptId ? { attemptId: body.attemptId } : {}), ...device },
   });
 
   if (!tokenResult.success) {
@@ -1203,14 +1345,9 @@ export async function handlePublicAuthRefresh(
     sessionId: body.sessionId,
     refreshToken,
     newRefreshToken: tokenResult.tokens.refreshToken,
+    issuedForSession: tokenIssuer.isRefreshTokenOf(body.sessionId, refreshToken),
     validatedSession: validation.session,
-    audit: {
-      requestId: request.id,
-      ipHash: hashAuthAttemptValue(request.ip),
-      ...(typeof request.headers['user-agent'] === 'string'
-        ? { userAgentHash: hashAuthAttemptValue(request.headers['user-agent']) }
-        : {}),
-    },
+    audit: { requestId: request.id, ...device },
   }).catch(unavailable);
 
   if (!rotation.success) {
@@ -1243,19 +1380,26 @@ export async function handlePublicAuthLogout(
   assertAllowedAuthOrigin(request, app.config);
   const body = publicAuthLogoutSchema.parse(request.body);
   const refreshToken = readAuthRefreshCookie(request, app.config);
-  clearAuthRefreshCookie(reply, app.config);
+  // Encerrar todas pode parar no pedido de confirmação: aí a sessão atual, e o cookie dela, continuam.
+  if (!body.revokeAllDevices) clearAuthRefreshCookie(reply, app.config);
 
   const session = await app.sessions.getSessionById(body.sessionId);
   if (!session) {
     throw new PublicAuthError('AUTH_LOGOUT_SESSION_NOT_FOUND', 'Logout session was not found.');
   }
 
-  const currentRefreshHash = await app.sessions.getRefreshTokenHash(session.id);
-  if (!refreshToken || !currentRefreshHash || hashSessionToken(refreshToken) !== currentRefreshHash) {
+  // Também o cookie imediatamente anterior desta sessão: a renovação pode ter valido sem a resposta chegar ao navegador.
+  const known = await Promise.all([app.sessions.getRefreshTokenHash(session.id), app.sessions.getPreviousRefreshTokenHash(session.id)]);
+  if (!refreshToken || !known.includes(hashSessionToken(refreshToken))) {
     throw new PublicAuthError(
       'AUTH_LOGOUT_SESSION_MISMATCH',
       'Logout session does not match refresh credential.',
     );
+  }
+  if (body.revokeAllDevices) {
+    if (requireAuthentication(request).id !== session.userId) throw new PublicAuthError('AUTH_LOGOUT_SESSION_MISMATCH', 'Logout session does not match the user.');
+    await requireMethodChangeConfirmation(app, request);
+    clearAuthRefreshCookie(reply, app.config);
   }
 
   const wasActive = session.status !== 'revoked';
@@ -1425,7 +1569,7 @@ type LoginAuditInput = {
   companyIds: readonly string[];
   effectiveRole: string;
   method: 'password' | 'google' | 'passkey';
-  secondFactor?: 'totp' | 'recovery_code';
+  secondFactor?: 'totp' | 'recovery_code' | 'password';
 };
 
 const LOGIN_METHOD_LABELS: Readonly<Record<LoginAuditInput['method'], string>> = {
@@ -1453,7 +1597,7 @@ function loginAuditInput(
   };
 }
 
-export async function auditLoginOrRevoke(request: FastifyRequest, app: FastifyInstance, input: LoginAuditInput): Promise<void> {
+async function auditLoginOrRevoke(request: FastifyRequest, app: FastifyInstance, input: LoginAuditInput): Promise<void> {
   const sink = auditSinkOf(app);
   if (!sink) return;
   const companyId = input.companyIds[0];
@@ -1469,7 +1613,7 @@ export async function auditLoginOrRevoke(request: FastifyRequest, app: FastifyIn
       scope: { tenantId: input.tenantId, companyId },
       actorId: input.userId,
       actorKind: actorKindForRoles([input.effectiveRole]),
-      summary: `Entrou no sistema ${LOGIN_METHOD_LABELS[input.method]}${input.secondFactor ? ' e a verificação em duas etapas' : ''}`,
+      summary: `Entrou no sistema ${LOGIN_METHOD_LABELS[input.method]}${input.secondFactor ? (input.secondFactor === 'password' ? ' e a senha' : ' e a verificação em duas etapas') : ''}`,
       after: { method: input.method, ...(input.secondFactor ? { secondFactor: input.secondFactor } : {}) },
     });
   } catch (error) {
@@ -1833,6 +1977,7 @@ export async function handlePublicAuthOtherSessionsRevoke(
   if (!tenantId) {
     throw new PublicAuthError('AUTH_SESSION_FORBIDDEN', 'Authenticated tenant context is invalid.');
   }
+  await requireMethodChangeConfirmation(app, request);
   const result = await app.sessions.revokeOtherUserSessions({
     userId: actor.id,
     currentSessionId,
@@ -1920,7 +2065,7 @@ async function withAttemptsAvailable<T>(run: () => Promise<T>): Promise<T> {
  * nenhum login segue: nem com credencial válida. A falha acontece antes da
  * emissão da sessão, e aqui ela vira 503 estável em vez de 500.
  */
-async function executeLogin(
+export async function executeLogin(
   app: FastifyInstance,
   useCase: AuthenticateUserUseCase,
   ...args: Parameters<AuthenticateUserUseCase['execute']>
@@ -1943,14 +2088,19 @@ function loginUnavailable(app: FastifyInstance, error: unknown): never {
 
 /** O que falta depois que a sessão nasceu. Se não terminar, a pessoa não recebe o token: a sessão é encerrada. */
 async function finishLoginOrRevoke<T>(app: FastifyInstance, sessionId: string, work: () => Promise<T>): Promise<T> {
+  return withLoginAvailable(app, () => keepSessionIf(app.sessions, sessionId, work));
+}
+
+/** Passo da entrada: recusa com motivo segue como está; leitura ou gravação que não terminou vira 503. */
+export async function withLoginAvailable<T>(app: FastifyInstance, step: () => Promise<T>): Promise<T> {
   try {
-    return await keepSessionIf(app.sessions, sessionId, work);
+    return await step();
   } catch (error) {
     return loginUnavailable(app, error);
   }
 }
 
-function publicLoginError(result: Extract<LoginResult, { success: false }>): PublicAuthError {
+export function publicLoginError(result: Extract<LoginResult, { success: false }>): PublicAuthError {
   if (result.code === 'LOGIN_BRUTE_FORCE_BLOCKED') {
     return new PublicAuthError('LOGIN_BRUTE_FORCE_BLOCKED', 'Too many login attempts.');
   }
@@ -2020,7 +2170,7 @@ async function resolveOwnedPublicSession(
   return { currentSessionId: authContext.sessionId, session };
 }
 
-function createPublicLoginAuthProvider(app: FastifyInstance, invitationToken?: string): AuthProvider {
+export function createPublicLoginAuthProvider(app: FastifyInstance, invitationToken?: string): AuthProvider {
   return {
     // O login só chama aqui depois de conferir a senha ou a identidade do Google.
     async resolveTenantId(input) {

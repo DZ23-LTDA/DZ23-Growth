@@ -2,6 +2,7 @@ import { createContext } from "react";
 
 import type {
   BillingPlanDto,
+  BillingScope,
   FeatureCheckDto,
   LicenseRuntimeStatus,
   LicenseStatusDto,
@@ -34,8 +35,8 @@ export interface SubscriptionContextValue {
   reconcilePayment: () => Promise<PaymentReconciliationResponse>;
   createPortalSession: () => Promise<PortalSessionResponse>;
   buildPreview: (toPlanId: SubscriptionPlanId, cycle: BillingCycle) => UpgradePreview;
-  changePlan: (toPlanId: SubscriptionPlanId, cycle: BillingCycle) => Promise<void>;
-  changing: boolean;
+  /** Empresa dona da assinatura, para os pedidos de cobrança. */
+  billingScope: BillingScope;
 }
 
 export const SubscriptionContext = createContext<SubscriptionContextValue | null>(null);

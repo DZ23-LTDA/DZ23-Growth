@@ -5,6 +5,7 @@ import { useId, useRef, useState } from "react";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { keepOpenForWindowAbove } from "@/components/ui/window-above";
+import { useReturnFocus } from "@/components/ui/window-focus";
 import { DialogOverlay } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useCompanyZone } from "@/contexts/company-zone";
@@ -41,6 +42,7 @@ function whatsappHref(doc: ShareQuoteDialogProps["document"], url: string): stri
  */
 export function ShareQuoteDialog({ document: doc, partyName, open, onOpenChange }: ShareQuoteDialogProps) {
   const baseId = useId();
+  const returnFocus = useReturnFocus();
   const companyZone = useCompanyZone();
   const share = useShareQuote();
   const revoke = useRevokeQuoteShare();
@@ -126,6 +128,7 @@ export function ShareQuoteDialog({ document: doc, partyName, open, onOpenChange 
       <DialogPrimitive.Portal>
         <DialogOverlay />
         <DialogPrimitive.Content
+          {...returnFocus}
           onInteractOutside={keepOpenForWindowAbove}
           aria-describedby={`${baseId}-descricao`}
           className="fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-lg border border-border bg-background p-5 shadow-lg"

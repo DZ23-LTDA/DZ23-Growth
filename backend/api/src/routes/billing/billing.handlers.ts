@@ -1,5 +1,7 @@
 import { successResponse } from '../../core/responses.js';
-import { requirePermission } from '../../security/index.js';
+import { createTenantContextFromRequest } from '../../composition/index.js';
+import { requireAuthentication, requirePermission } from '../../security/index.js';
+import { countUsersTowardLimit } from '../../billing/index.js';
 import { stripeProviderEnvironment } from '../../billing/provider-environment.js';
 import { PLAN_PRICES_CENTS } from '../../../../shared/src/plan-matrix.js';
 import {
@@ -9,6 +11,8 @@ import {
   createPublicCheckoutSessionSchema,
   createPortalSessionSchema,
   normalizeCheckoutBody,
+  planChangePreviewSchema,
+  planChangeUndoSchema,
   reconcilePaymentSchema,
   requireCheckoutConsent,
   subscriptionActionSchema,
@@ -19,7 +23,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
 import type {
   BillingPlan,
+  CancelSubscriptionResult,
   CheckoutSessionResult,
+  PlanChangeQuote,
+  PlanChangeResult,
+  PlanChangeStatus,
   PortalSessionResult,
   StripeConnectWebhookResult,
   StripeWebhookResult,
@@ -42,7 +50,7 @@ export async function handleListBillingPlans(
     );
     throw new BillingRouteValidationError(
       'BILLING_PLANS_UNAVAILABLE',
-      'Billing plans are unavailable right now.',
+      'Os planos estão fora do ar no momento. Tente de novo em instantes.',
       503,
       { cause },
     );
@@ -92,25 +100,14 @@ export async function handleCreatePublicCheckoutSession(
   };
   // `provider` só aceita 'stripe' (D10); não muda o gateway.
   const { provider: _provider, consents: _consents, trial, document, trialVerification, ...checkoutBody } = body;
-  if (trial === false) {
-    await app.billingProvisioning.ensurePublicCheckoutAllowed({ ...checkoutBody, ...consent });
-    const paid = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent });
-    return successResponse(await app.billing.createPublicCheckoutSession(paid), request.id);
-  }
-
-  // A identidade é conferida e reservada ANTES de existir sessão de teste na Stripe.
-  const claims = app.billingProvisioning.trialClaims;
-  const trialClaimId = await claims.reserve({ ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip });
-  try {
-    const input = { ...checkoutBody, ...consent, trialClaimId };
-    await app.billingProvisioning.ensurePublicCheckoutAllowed(input);
-    const session = await app.billing.createPublicCheckoutSession(app.billingProvisioning.preparePublicCheckout(input));
-    await claims.bindCheckout(trialClaimId, session.checkoutSessionId);
-    return successResponse(session, request.id);
-  } catch (error) {
-    await claims.release(trialClaimId);
-    throw error;
-  }
+  const start = trial === false ? undefined : app.billingProvisioning.trialClaims.begin({
+    ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip,
+  });
+  const input = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent, ...(start ? { trialClaimId: start.id } : {}) });
+  return successResponse(await app.billing.createPublicCheckoutSession(input, {
+    assertAllowed: () => app.billingProvisioning.ensurePublicCheckoutAllowed(input),
+    ...(start ? { trial: start } : {}),
+  }), request.id);
 }
 
 /** Manda o código que confirma o e-mail. A resposta não diz se a pessoa já é cliente. */
@@ -140,27 +137,49 @@ export async function handleCreateBillingPortal(
   }), request.id);
 }
 
-export async function handleChangeBillingPlan(
+/** Plano atual, troca marcada, troca esperando pagamento e se dá para trocar agora. */
+export async function handlePlanChangeStatus(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<PlanChangeStatus>> {
+  requireAuthentication(request);
+  const scope = { tenantId: request.membershipContext?.tenantId ?? '', companyId: request.membershipContext?.companyId ?? '' };
+  requirePermission(request, 'billing:manage', { ...scope, scope: 'company' });
+  return successResponse(await app.billing.planChanges.status(scope), request.id);
+}
+
+/** Quanto paga agora, quanto passa a pagar e o que já passa do limite do plano pedido. Não muda nada. */
+export async function handlePreviewPlanChange(
   request: FastifyRequest,
   app: FastifyInstance,
-): Promise<SuccessResponse<CheckoutSessionResult>> {
-  const body = changePlanSchema.parse(normalizeCheckoutBody(request.body));
-  requirePermission(request, 'billing:manage', {
-    tenantId: body.tenantId,
-    companyId: body.companyId,
-    scope: 'company',
-  });
+): Promise<SuccessResponse<PlanChangeQuote & { limits: Awaited<ReturnType<typeof app.billing.limits.overPlan>> }>> {
+  const body = planChangePreviewSchema.parse(normalizeCheckoutBody(request.body));
+  const scope = { tenantId: body.tenantId, companyId: body.companyId };
+  requirePermission(request, 'billing:manage', { ...scope, scope: 'company' });
+  const context = createTenantContextFromRequest(request);
+  const [quote, members, companies] = await Promise.all([
+    app.billing.planChanges.preview(body),
+    app.membership.listCompanyMembers(context, scope),
+    app.companies.listCompaniesForTenant(context),
+  ]);
+  const limits = await app.billing.limits.overPlan({ ...scope, planCode: body.planCode }, { users: countUsersTowardLimit(members), companies: companies.length });
+  return successResponse({ ...quote, limits }, request.id);
+}
 
-  return successResponse(await app.billing.checkout.changePlan({
-    ...body,
-    audit: auditFromRequest(request, body.tenantId, body.companyId),
+export async function handleChangeBillingPlan(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<PlanChangeResult>> {
+  const { prorationDate, ...body } = changePlanSchema.parse(normalizeCheckoutBody(request.body));
+  requirePermission(request, 'billing:manage', { tenantId: body.tenantId, companyId: body.companyId, scope: 'company' });
+  return successResponse(await app.billing.planChanges.change({
+    ...body, ...(prorationDate === undefined ? {} : { prorationDate }), audit: auditFromRequest(request, body.tenantId, body.companyId),
   }), request.id);
 }
 
+export async function handleUndoPlanChange(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<PlanChangeStatus>> {
+  const body = planChangeUndoSchema.parse(request.body);
+  requirePermission(request, 'billing:manage', { ...body, scope: 'company' });
+  return successResponse(await app.billing.planChanges.undo({ ...body, audit: auditFromRequest(request, body.tenantId, body.companyId) }), request.id);
+}
 export async function handleCancelSubscription(
   request: FastifyRequest,
   app: FastifyInstance,
-): Promise<SuccessResponse<{ canceled: true; subscriptionId: string }>> {
+): Promise<SuccessResponse<CancelSubscriptionResult>> {
   const body = cancelSubscriptionSchema.parse(request.body);
   requirePermission(request, 'billing:manage', {
     tenantId: body.tenantId,
@@ -202,7 +221,7 @@ export async function handleReconcileBillingPayment(
     companyId: body.companyId,
     scope: 'company',
   });
-  return successResponse(await app.billing.reconcilePayment(body), request.id);
+  return successResponse(await app.billing.reconcilePayment(body, { requestId: request.id, ...(request.actor?.id ? { actorId: request.actor.id } : {}) }), request.id);
 }
 
 export async function handleStripeWebhook(
@@ -255,7 +274,7 @@ function validateReturnUrl(url: string, allowedOrigins: ReadonlySet<string>): vo
   if (!allowedOrigins.has(actualOrigin)) {
     throw new BillingRouteValidationError(
       'BILLING_RETURN_URL_NOT_ALLOWED',
-      'Billing return URL is not allowed.',
+      'O endereço de volta do pagamento não é permitido.',
     );
   }
 }

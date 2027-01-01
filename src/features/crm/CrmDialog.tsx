@@ -1,9 +1,10 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { keepOpenForWindowAbove } from "@/components/ui/window-above";
+import { useReturnFocus } from "@/components/ui/window-focus";
 import { cn } from "@/lib/utils";
 
 export interface CrmDialogProps {
@@ -22,7 +23,7 @@ export interface CrmDialogProps {
  * Em telefone ocupa a largura (menos a margem) e rola por dentro.
  */
 export function CrmDialog({ open, onOpenChange, title, description, children, footer, className }: CrmDialogProps) {
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const returnFocus = useReturnFocus();
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPortal>
@@ -30,18 +31,7 @@ export function CrmDialog({ open, onOpenChange, title, description, children, fo
         <DialogPrimitive.Content
           onInteractOutside={keepOpenForWindowAbove}
           aria-describedby={undefined}
-          onOpenAutoFocus={() => {
-            const active = document.activeElement;
-            returnFocusRef.current = active instanceof HTMLElement ? active : null;
-          }}
-          onCloseAutoFocus={(event) => {
-            const target = returnFocusRef.current;
-            returnFocusRef.current = null;
-            if (target && target.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
-          }}
+          {...returnFocus}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-background shadow-lg data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 motion-reduce:animate-none",
             className,

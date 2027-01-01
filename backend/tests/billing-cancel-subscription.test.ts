@@ -101,6 +101,9 @@ describe('cancelar a assinatura pela API', () => {
     const t = await abrir();
     const resposta = await t.cancelar();
     expect(resposta).toMatchObject({ status: 200, body: { data: { canceled: true, cancelAtPeriodEnd: true, accessEndsAt: new Date(FIM * 1000).toISOString() } } });
+    // A mesma frase serve à tela, à API e às IAs.
+    const dia = new Date(FIM * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    expect(resposta.body.data?.message).toBe(`Sua assinatura termina em ${dia}. Até lá o acesso continua, e nada mais será cobrado.`);
     expect(sub).toMatchObject({ status: 'active', cancel_at_period_end: true });
     expect(stripe.cancel).not.toHaveBeenCalled();
     expect(await t.local()).toMatchObject({ status: 'active', cancelAtPeriodEnd: true });
@@ -209,11 +212,58 @@ describe('cancelar a assinatura pela API', () => {
     expect(await t.local()).toMatchObject({ status: 'active', cancelAtPeriodEnd: false });
   });
 
-  it.each([true, false])('sem vínculo com a Stripe (fim do período: %s): encerra só no DZ23', async (cancelAtPeriodEnd) => {
+  it('sem vínculo com a Stripe, na hora: encerra só no DZ23', async () => {
     const t = await abrir({ semVinculo: true });
-    expect(await t.cancelar({ cancelAtPeriodEnd })).toMatchObject({ status: 200, body: { data: { canceled: true, cancelAtPeriodEnd: false } } });
+    expect(await t.cancelar({ cancelAtPeriodEnd: false })).toMatchObject({ status: 200, body: { data: { canceled: true, cancelAtPeriodEnd: false } } });
     expect((await t.local()).status).toBe('canceled');
     expect(stripe.retrieve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cortesia', {}, 'currentPeriodEnd'],
+    ['teste', { status: 'trialing', trialEndsAt: new Date(Date.now() + 9 * DIA).toISOString() }, 'trialEndsAt'],
+  ] as const)('sem vínculo com a Stripe (%s), no fim do período: os dias restantes continuam valendo', async (_qual, extra, campo) => {
+    const t = await abrir({ semVinculo: true, extra });
+    const antes = await t.local();
+    expect(await t.cancelar()).toMatchObject({ status: 200, body: { data: { cancelAtPeriodEnd: true, accessEndsAt: antes[campo] } } });
+    expect(await t.local()).toMatchObject({ status: antes.status, cancelAtPeriodEnd: true });
+    expect(await t.acesso()).toBe(true);
+    vi.useFakeTimers({ now: Date.parse(antes[campo]!) + HORA, toFake: ['Date'] });
+    expect(await t.acesso()).toBe(false);
+  });
+
+  it('sem vínculo com a Stripe e sem dias restantes: encerra', async () => {
+    const t = await abrir({ semVinculo: true, extra: { currentPeriodEnd: new Date(Date.now() - DIA).toISOString() } });
+    expect((await t.cancelar()).body.data).toEqual({ canceled: true, subscriptionId: t.subscription.id, message: 'Sua assinatura foi encerrada. Nada mais será cobrado.', cancelAtPeriodEnd: false });
+    expect((await t.local()).status).toBe('canceled');
+  });
+
+  it.each([
+    ['pausada', { status: 'paused' }],
+    ['não paga', { status: 'unpaid' }],
+    ['em atraso vencido', { status: 'past_due', gracePeriodEndsAt: new Date(Date.now() - HORA).toISOString() }],
+  ] as const)('%s: o cancelamento não promete data a quem já está sem acesso', async (_qual, extra) => {
+    const t = await abrir({ extra });
+    sub.status = extra.status;
+    const { status, body } = await t.cancelar();
+    expect([status, body.data?.cancelAtPeriodEnd]).toEqual([200, true]);
+    expect(body.data).not.toHaveProperty('accessEndsAt');
+    expect(await t.acesso()).toBe(false);
+  });
+
+  it('com o pagamento estornado também não promete data', async () => {
+    const t = await abrir();
+    expect(await t.entregar(estorno({ at: Date.now() - HORA }))).toBe(200);
+    const { status, body } = await t.cancelar();
+    expect(status).toBe(200);
+    expect(body.data).not.toHaveProperty('accessEndsAt');
+  });
+
+  it('em atraso dentro da tolerância: a data é a do fim da tolerância', async () => {
+    const gracePeriodEndsAt = new Date(Date.now() + 3 * DIA).toISOString();
+    const t = await abrir({ extra: { status: 'past_due', gracePeriodEndsAt } });
+    sub.status = 'past_due';
+    expect((await t.cancelar()).body.data).toMatchObject({ cancelAtPeriodEnd: true, accessEndsAt: gracePeriodEndsAt });
   });
 });
 

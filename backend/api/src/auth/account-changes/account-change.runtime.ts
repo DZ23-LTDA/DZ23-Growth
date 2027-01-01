@@ -23,7 +23,7 @@ export function accountChangesFor(app: FastifyInstance): AccountChangeService {
     access: () => app.access,
     secondFactor: {
       isEnabled: (userId) => totpServiceFor(app).isEnabled(userId),
-      confirmedAt: (userId) => totpServiceFor(app).confirmedAt(userId),
+      newestMethodAt: (userId) => totpServiceFor(app).newestMethodAt(userId),
       lastUsedAt: (userId) => totpServiceFor(app).lastUsedAt(userId),
       reset: (userId) => totpServiceFor(app).reset(userId),
       cancelPendingLogins: (userId) => totpServiceFor(app).cancelPendingLogins(userId),

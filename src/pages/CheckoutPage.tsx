@@ -25,6 +25,7 @@ import {
   buildPublicCheckoutRequest,
   canStartCheckout,
   checkoutErrorMessage,
+  isAlreadyCustomerError,
 } from "./checkout-page.helpers";
 
 const VALID_PLANS: SubscriptionPlanId[] = ["starter", "professional", "business", "enterprise"];
@@ -103,6 +104,7 @@ export function CheckoutPage() {
   const [billingPlans, setBillingPlans] = useState<BillingPlanDto[] | null>(null);
   const backendPlan = billingPlans?.find((item) => item.code === planId);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [alreadyCustomer, setAlreadyCustomer] = useState(false);
   const [ownerName, setOwnerName] = useState("");
   const [ownerEmail, setOwnerEmail] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -210,6 +212,7 @@ export function CheckoutPage() {
   /** Confere o formulário; devolve false com a mensagem já na tela. */
   function publicFormReady(withTrial: boolean): boolean {
     setErrorMsg(null);
+    setAlreadyCustomer(false);
     if (!parsedCycle) {
       setStatus("invalid_cycle");
       return false;
@@ -281,6 +284,7 @@ export function CheckoutPage() {
       setErrorMsg(raw === "CHECKOUT_UNAVAILABLE"
         ? "Ativação automática indisponível no momento. Tente novamente em instantes."
         : raw);
+      setAlreadyCustomer(isAlreadyCustomerError(error));
       startedRef.current = false;
       setStatus("idle");
     }
@@ -358,7 +362,15 @@ export function CheckoutPage() {
                 className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{errorMsg}</span>
+                <span>
+                  {errorMsg}
+                  {alreadyCustomer ? (
+                    <span className="mt-2 flex flex-wrap gap-4 font-medium">
+                      <Link to="/auth/login" className="underline">Entrar</Link>
+                      <Link to="/auth/forgot-password" className="underline">Recuperar senha</Link>
+                    </span>
+                  ) : null}
+                </span>
               </div>
             ) : null}
             <div className="space-y-1.5">

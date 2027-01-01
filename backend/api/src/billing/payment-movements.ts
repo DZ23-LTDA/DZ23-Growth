@@ -24,20 +24,33 @@ export type PaymentMovement = {
   invoiceId?: string;
   /** Fim do período da fatura. */
   periodEnd?: string;
+  /** Motivo da fatura na Stripe. Na devolução e na contestação, só quando o pagamento era a diferença de uma troca (`PLAN_DIFFERENCE`). */
   billingReason?: string;
+  /** Diferença de uma troca devolvida ou contestada: até quando ia o período que já estava pago antes dela. */
+  previousPeriodEnd?: string;
+  /** Contestação: quando o banco tirou o dinheiro. O tempo entre isto e a vitória é o que a pessoa pode ter ficado sem plano. */
+  openedAt?: string;
   /** Instante do fato na Stripe (pagamento: paid_at; demais: event.created). */
   occurredAt: string;
   stripeEventId: string;
 };
 
+/** Motivo que a Stripe dá à fatura da diferença de uma troca de plano. */
+export const PLAN_DIFFERENCE = 'subscription_update';
+
 /**
  * O fato novo substitui o guardado? Só o mais recente; no mesmo segundo (resolução da Stripe) vence o encerramento da
- * contestação, depois o que bloqueia e, entre iguais, o maior valor. A mesma regra está no SQL de billing.database-client.ts (recordPaymentMovement).
+ * contestação, depois o que bloqueia e, entre iguais, o maior valor. Contestação já encerrada guarda o instante em que terminou: outro aviso
+ * dela, com o mesmo desfecho, não o adia. Achada já encerrada pela conferência, ela entra com a data da abertura até chegar o aviso de verdade. A mesma regra está no SQL de billing.database-client.ts (recordPaymentMovement).
  */
 export function movementReplaces(existing: PaymentMovement | undefined, incoming: PaymentMovement): boolean {
   if (!existing) return true;
   const left = Date.parse(existing.occurredAt);
   const right = Date.parse(incoming.occurredAt);
+  if (left !== right && existing.settled && incoming.settled && existing.blocks === incoming.blocks) {
+    const opened = incoming.openedAt ? Date.parse(incoming.openedAt) : Infinity;
+    return right > opened && (left <= opened || right < left);
+  }
   if (left !== right) return right > left;
   if (Boolean(existing.settled) !== Boolean(incoming.settled)) return Boolean(incoming.settled);
   if (existing.blocks !== incoming.blocks) return incoming.blocks;
@@ -50,22 +63,42 @@ export function movementReplaces(existing: PaymentMovement | undefined, incoming
  *  - estorno parcial não bloqueia (abatimento combinado); total ou contestação aberta/perdida, sim;
  *  - estorno de um período que já tinha acabado quando ele aconteceu é acerto do passado: não tira o mês pago em curso;
  *  - um pagamento de OUTRA fatura sustenta o acesso se foi feito DEPOIS do estorno ou se cobre um período que termina depois
- *    (a fatura estornada já tinha sido substituída). Ele tem de ser a mensalidade do ciclo ou cobrir o valor devolvido (uma
- *    fatura avulsa de centavos não sustenta) e não pode estar, ele mesmo, estornado ou contestado.
+ *    (a fatura estornada já tinha sido substituída; a diferença de uma troca não, porque abateu o próprio dinheiro estornado). Ele tem de ser
+ *    a mensalidade do ciclo ou cobrir o valor devolvido (uma fatura avulsa de centavos não sustenta) e não pode estar, ele mesmo, estornado ou
+ *    contestado;
+ *  - a mesma fatura devolvida e também contestada é um dinheiro só: vale o primeiro instante em que ele voltou;
+ *  - devolvida só a diferença de uma troca, a mensalidade continua paga: o plano volta ao que ela paga (planEntitlement), e o acesso fica
+ *    enquanto houver período pago sem ela.
  */
 export function paymentReversedAt(movements: readonly PaymentMovement[]): string | undefined {
+  return standingReversals(movements).map((item) => item.occurredAt).sort().at(-1);
+}
+
+/**
+ * O dinheiro que sustentava o acesso saiu de vez (estorno total ou contestação perdida): a renovação para. Contestação ainda aberta não basta.
+ * Sai de todos os fatos, e não do último aviso: assim a ordem de chegada não muda se a próxima renovação cobra.
+ */
+export function paymentLostForGood(movements: readonly PaymentMovement[]): boolean {
+  return standingReversals(movements).some((item) => item.kind === 'refund' || item.settled === true);
+}
+
+function standingReversals(movements: readonly PaymentMovement[]): PaymentMovement[] {
   const payments = movements.filter((item) => item.kind === 'payment' && item.amountCents > 0);
-  const standing = movements.filter((item) => {
+  const reversed = (invoiceId: string) => movements.some((other) => other.kind !== 'payment' && other.blocks && other.invoiceId === invoiceId);
+  return movements.filter((item) => {
     if (item.kind === 'payment' || !item.blocks) return false;
-    const at = Date.parse(item.occurredAt);
-    if (item.periodEnd && Date.parse(item.periodEnd) <= at) return false;
+    const at = Math.min(...movements.flatMap((other) => (other === item || (other.kind !== 'payment' && other.blocks && other.invoiceId && other.invoiceId === item.invoiceId)
+      ? [Date.parse(other.occurredAt)] : [])));
+    const later = (instant: string | undefined) => instant !== undefined && Date.parse(instant) > at;
+    if (item.periodEnd && !later(item.periodEnd)) return false;
+    if (item.billingReason === PLAN_DIFFERENCE && (later(item.previousPeriodEnd)
+      || payments.some((payment) => payment.billingReason !== PLAN_DIFFERENCE && later(payment.periodEnd) && !reversed(payment.reference)))) return false;
     return !payments.some((payment) =>
       payment.reference !== item.invoiceId
-      && (Date.parse(payment.occurredAt) > at || coversLaterPeriod(payment, item))
+      && (Date.parse(payment.occurredAt) > at || (payment.billingReason !== PLAN_DIFFERENCE && coversLaterPeriod(payment, item)))
       && (payment.billingReason === 'subscription_cycle' || payment.amountCents >= item.chargeAmountCents)
-      && !movements.some((other) => other.kind !== 'payment' && other.blocks && other.invoiceId === payment.reference));
+      && !reversed(payment.reference));
   });
-  return standing.map((item) => item.occurredAt).sort().at(-1);
 }
 
 function coversLaterPeriod(payment: PaymentMovement, reversed: PaymentMovement): boolean {

@@ -141,6 +141,7 @@ const auth = {
   loading: false,
   signIn: never,
   signInWithPasskey: never,
+  signInWithPasskeyStep: never,
   signInWithGoogleCredential: never,
   signInWithTotp: never,
   signUp: never,

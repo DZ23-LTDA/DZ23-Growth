@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 
-import { cscOf, maskedFill, openRoute, type F4Company } from "./f4-aceite";
+import { confirmIfAsked } from "./confirmacao";
+import { cscOf, maskedFill, openRoute, user, type F4Company } from "./f4-aceite";
 
 /**
  * F4-J2 — configuração fiscal PELA TELA (Configurações › Fiscal e Integrações), reaproveitável pela M9. Cada passo é a tela
@@ -85,6 +86,8 @@ export async function connectSecrets(page: Page, company: F4Company, options: { 
   await maskedFill(certificate.getByLabel("Senha do certificado"), company.certificatePassword);
   await certificate.getByRole("button", { name: "Enviar certificado" }).click();
   const certificateSection = page.locator("#certificado");
+  // Enviar certificado pede a confirmação de identidade; confirmada, o mesmo envio continua, sem escolher o arquivo de novo.
+  await confirmIfAsked(page, user(company, "dono"), certificateSection.getByText("Titular", { exact: true }));
   await expect(certificateSection.getByText("Titular", { exact: true })).toBeVisible();
   await expect(certificateSection).toContainText(company.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/u, "$1.$2.$3/$4-$5"));
   if (options.csc !== false) {

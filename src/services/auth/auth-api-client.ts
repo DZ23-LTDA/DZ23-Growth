@@ -1,5 +1,7 @@
+import type { PasskeySummary } from "./passkey-api-client";
 import { api, ApiError } from "@/lib/api";
 import { runtime } from "@/config/runtime";
+import { currentRefreshAttempt, refreshAttemptAnswered } from "./refresh-attempt";
 import { TotpRequiredError, isTotpChallenge } from "./totp-api-client";
 
 export interface ApiEnvelope<T> {
@@ -91,6 +93,13 @@ export interface SecurityEvent {
   deviceHint?: string | null;
 }
 
+/** Revisão das chaves de acesso logo depois de redefinir a senha. O bilhete vale pouco, uma vez, e só fica na memória da página. */
+export interface PasskeyReview {
+  ticket: string;
+  expiresAt: string;
+  passkeys: PasskeySummary[];
+}
+
 export interface TokenPairResponse {
   accessToken: string;
   expiresAt: string;
@@ -113,6 +122,10 @@ const refreshRequests = new Map<string, Promise<TokenPairResponse>>();
 /** F2-FIX14: espera máxima antes da única nova tentativa de um refresh com 429. */
 export const REFRESH_RETRY_AFTER_CAP_MS = 10_000;
 const REFRESH_RETRY_DEFAULT_MS = 1_000;
+/** Renovação sem resposta: esperas antes de mandar o mesmo pedido de novo (dentro da janela em que o servidor o repete). */
+export const REFRESH_LOST_RETRY_MS = [500, 1_500] as const;
+
+const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 function isRateLimited(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "rate_limited";
@@ -125,14 +138,40 @@ function refreshRetryDelayMs(error: ApiError): number {
 }
 
 async function requestRefresh(input: RefreshRequest): Promise<TokenPairResponse> {
+  const post = (body: RefreshRequest & { attemptId?: string }) => api.post<unknown>("/api/auth/refresh", body, {
+    skipAuth: true,
+    skipTenant: true,
+    skipGlobalErrorHandler: true,
+    retry: false,
+    // A troca do cookie termina mesmo se a página sair no meio.
+    keepalive: true,
+  });
+  const send = async () => {
+    const attemptId = currentRefreshAttempt();
+    try {
+      const raw = await post({ ...input, attemptId }).catch((error: unknown) => {
+        // Durante a atualização, uma API anterior recusa o campo que não conhece antes de tocar na sessão: vale o pedido de antes,
+        // só desta vez. A que conhece o campo nunca responde assim.
+        if (!(error instanceof ApiError) || error.httpStatus !== 400) throw error;
+        return post(input);
+      });
+      refreshAttemptAnswered(attemptId);
+      return unwrapEnvelope<TokenPairResponse>(raw);
+    } catch (error) {
+      if (error instanceof ApiError && (error.code === "unauthorized" || error.code === "forbidden")) refreshAttemptAnswered(attemptId);
+      throw error;
+    }
+  };
   const once = async () => {
-    const raw = await api.post<unknown>("/api/auth/refresh", input, {
-      skipAuth: true,
-      skipTenant: true,
-      skipGlobalErrorHandler: true,
-      retry: false,
-    });
-    return unwrapEnvelope<TokenPairResponse>(raw);
+    for (const delayMs of REFRESH_LOST_RETRY_MS) {
+      try {
+        return await send();
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== "network") throw error;
+        await wait(delayMs);
+      }
+    }
+    return send();
   };
   // F2-FIX14: 429 no refresh (limite por sessão/IP) não é sessão vencida. Espera o Retry-After (até
   // 10 s) e tenta de novo UMA vez; se continuar 429, devolve o erro "rate_limited" — quem chama não
@@ -142,7 +181,7 @@ async function requestRefresh(input: RefreshRequest): Promise<TokenPairResponse>
       return await once();
     } catch (error) {
       if (!isRateLimited(error)) throw error;
-      await new Promise<void>((resolve) => setTimeout(resolve, refreshRetryDelayMs(error)));
+      await wait(refreshRetryDelayMs(error));
       return once();
     }
   };
@@ -242,14 +281,15 @@ export const AuthApiClient = {
     });
   },
 
-  async confirmPasswordReset(input: PasswordResetConfirmRequest): Promise<{ suspendedApiKeys: SuspendedApiKey[] }> {
+  async confirmPasswordReset(input: PasswordResetConfirmRequest): Promise<{ suspendedApiKeys: SuspendedApiKey[]; passkeyReview?: PasskeyReview }> {
     const raw = await api.post<unknown>("/api/auth/password/reset/confirm", input, {
       skipAuth: true,
       skipTenant: true,
       skipGlobalErrorHandler: true,
       retry: false,
     });
-    return { suspendedApiKeys: unwrapEnvelope<{ suspendedApiKeys?: SuspendedApiKey[] }>(raw).suspendedApiKeys ?? [] };
+    const { suspendedApiKeys = [], passkeyReview } = unwrapEnvelope<{ suspendedApiKeys?: SuspendedApiKey[]; passkeyReview?: PasskeyReview }>(raw);
+    return { suspendedApiKeys, ...(passkeyReview ? { passkeyReview } : {}) };
   },
 
   async changePassword(input: PasswordChangeRequest): Promise<{ revokedOtherSessions: number }> {

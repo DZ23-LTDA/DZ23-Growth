@@ -197,12 +197,26 @@ describe("CheckoutPage public checkout", () => {
       const aviso = await screen.findByRole("alert");
       expect(aviso).toHaveTextContent(/não está disponível para estes dados.*contratar agora, sem teste/u);
       expect(aviso).not.toHaveTextContent(/já (existe|possui|usou|foi)|cadastrad/iu);
+      expect(screen.queryByRole("link", { name: "Entrar" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Contratar agora, sem teste" }));
       await waitFor(() => expect(assignMock).toHaveBeenCalledWith("https://checkout.stripe.example/pago"));
       const pedido = vi.mocked(repoMock.createPublicSession).mock.calls[1]![0];
       expect(pedido).toMatchObject({ trial: false });
       expect(pedido).not.toHaveProperty("document");
       expect(pedido).not.toHaveProperty("trialVerification");
+    });
+
+    it("quem já é cliente e confirmou o e-mail lê que já tem acesso, com os caminhos para entrar", async () => {
+      listPlansMock.mockResolvedValue(planos);
+      vi.mocked(repoMock.createPublicSession).mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "x", details: { serverCode: "BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED" },
+      }));
+      renderCheckout("/checkout?plan=starter&cycle=monthly");
+      await comecarTeste(await fillPublicCheckoutForm());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Este e-mail já possui acesso ao DZ23/u);
+      expect(screen.getByRole("link", { name: "Entrar" })).toHaveAttribute("href", "/auth/login");
+      expect(screen.getByRole("link", { name: "Recuperar senha" })).toHaveAttribute("href", "/auth/forgot-password");
     });
 
     it("sem documento não pede código; contratar sem teste não exige documento", async () => {

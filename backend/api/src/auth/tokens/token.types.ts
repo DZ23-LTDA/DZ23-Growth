@@ -39,6 +39,16 @@ export type TokenIssueInput = {
   issuedAt?: Date;
   authenticationMethods?: string[];
   authenticatedAt?: Date;
+  renewal?: RefreshRenewal;
+};
+
+/** O pedido que está sendo atendido. Com `attemptId` e aparelho, a renovação nova é sempre a mesma para o mesmo pedido. */
+export type RefreshRenewal = {
+  presentedToken: string;
+  /** Segredo sorteado pelo navegador para o pedido; não viaja no cookie. */
+  attemptId?: string;
+  ipHash?: string;
+  userAgentHash?: string;
 };
 
 export type TokenIssueResult =
@@ -65,5 +75,7 @@ export type TokenClaimsBuilder = {
 export type TokenIssuer = TokenClaimsBuilder & {
   issueAccessToken(input: TokenIssueInput): Promise<string>;
   issueRefreshToken(input: TokenIssueInput): string;
+  /** A renovação foi emitida aqui para esta sessão (não diz se ainda vale). */
+  isRefreshTokenOf(sessionId: string, refreshToken: string): boolean;
   issueTokenPair(input: TokenIssueInput): Promise<TokenIssueResult>;
 };

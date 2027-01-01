@@ -10,9 +10,11 @@ import type { BillingSubscription } from '../billing.types.js';
  *
  * `subscriptionGrantsAccess` repete só os ramos que LIBERAM em LicenseService.validateLicense;
  * subscription-selection-b4.test.ts confere os dois juntos para não divergirem.
+ * O tempo pago vem antes: só a assinatura que carrega o da empresa inteira o tem gravado (R-SEG-25).
  * Assinatura apagada (deletedAt) sai uma vez só, em selectLicenseSubscription (F0-G2).
  */
 export function subscriptionGrantsAccess(subscription: BillingSubscription, now: Date): boolean {
+  if (hasPaidTime(subscription, now)) return true;
   // O dinheiro voltou (estorno total ou contestação): a Stripe pode seguir dizendo 'active'.
   if (subscription.paymentReversedAt) return false;
   const notAfter = (value: string | undefined) => value !== undefined && now <= new Date(value);
@@ -29,13 +31,17 @@ export function subscriptionGrantsAccess(subscription: BillingSubscription, now:
   }
 }
 
+/** Há tempo pago por faturas que valem (R-SEG-24)? Então há acesso, também com a assinatura encerrada ou em atraso na Stripe. */
+export const hasPaidTime = (subscription: BillingSubscription, now: Date): boolean =>
+  subscription.paidUntil !== undefined && now < new Date(subscription.paidUntil);
+
 export function selectLicenseSubscription(
   subscriptions: readonly BillingSubscription[],
   now: Date = new Date(),
 ): BillingSubscription | undefined {
   const live = subscriptions.filter((subscription) => !subscription.deletedAt);
   const newestFirst = [...live].sort((left, right) => compareCreatedDesc(left, right));
-  return newestFirst.find((subscription) => subscriptionGrantsAccess(subscription, now)) ?? newestFirst[0];
+  return newestFirst.find((subscription) => hasPaidTime(subscription, now)) ?? newestFirst.find((subscription) => subscriptionGrantsAccess(subscription, now)) ?? newestFirst[0];
 }
 
 function compareCreatedDesc(left: BillingSubscription, right: BillingSubscription): number {

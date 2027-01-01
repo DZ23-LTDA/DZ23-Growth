@@ -224,7 +224,15 @@ const FORWARD_MIGRATIONS = [
   '20261229000310_billing_movimentos_e_teste_gratis.sql', // billing-movements-trial.integration.test.ts
   '20261229000320_billing_limites_e_pausa_da_geracao.sql', // billing-movements-trial.integration.test.ts
   '20261229000330_billing_avisos_pendentes_na_administracao.sql', // billing-movements-trial.integration.test.ts
+  '20261229000340_billing_pagamento_sem_acesso_e_assinatura_dupla.sql', // billing-movements-trial.integration.test.ts
+  '20261229000350_billing_desfecho_do_pagamento_e_conferencia.sql', // billing-movements-trial.integration.test.ts
+  '20261229000360_billing_intencao_do_plano_e_conferencia.sql', // billing-movements-trial.integration.test.ts
+  '20261229000370_billing_tempo_pago_e_conferencia_diaria.sql', // billing-movements-trial.integration.test.ts
+  '20261229000380_billing_abertura_da_contestacao.sql', // billing-movements-trial.integration.test.ts
   '20261229000400_f4_numero_da_transacao_no_evento.sql', // cursor-eventos.integration.test.ts
+  '20261229000500_chave_de_acesso_e_codigos_da_conta.sql', // CHAVE-1: chave-de-acesso-migration.test.ts, chave-de-acesso.integration.test.ts
+  '20261229000510_chave_de_acesso_suspensa_e_aviso.sql', // CHAVE-1: chave-de-acesso-migration.test.ts, chave-de-acesso-recuperacao.integration.test.ts
+  '20261229000520_chave_de_acesso_suspensao_no_banco.sql', // CHAVE-1: chave-de-acesso-migration.test.ts, chave-de-acesso-recuperacao.integration.test.ts
   '20261229000600_seg_hora_do_ultimo_codigo.sql', // account-access-ownership.integration.test.ts
   '20261229000610_seg_guarda_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
   '20261229000620_seg_eliminacao_registro_excluido.sql', // SEG-13: seg13-migracoes-fecho.test.ts
@@ -237,6 +245,10 @@ const FORWARD_MIGRATIONS = [
   '20261229000690_seg_registro_de_apagamentos_sequencia.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
   '20261229000700_seg_midia_da_sofia.sql', // SEG-13: seg13-midia-da-sofia.integration.test.ts
   '20261229000710_seg_estado_da_recuperacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
+  '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts, juncao-seg-2.integration.test.ts
+  '20261229000810_billing_conferencia_parada.sql', // billing-movements-trial.integration.test.ts
+  '20261229000820_billing_checkout_publico_unico.sql', // billing-movements-trial.integration.test.ts
+  '20261229000830_billing_inicio_da_conferencia.sql', // billing-movements-trial.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

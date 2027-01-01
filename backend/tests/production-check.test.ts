@@ -34,7 +34,10 @@ function productionEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     SECRET_ROTATION_FINGERPRINT_KEY: 'dz23-production-check-rotation-hmac-key-strong',
     ROTATION_VERIFIER_DATABASE_ROLE: 'dz23_rotation_verifier',
     ROTATION_VERIFIER_PUBLIC_KEYS_JSON: '{"oci-kms/rotation-verifier":"dz23-production-check-verifier-public-key"}',
-    CORS_ORIGIN: 'https://app.dz23.com.br',
+    CORS_ORIGIN: 'https://app.dz23.com.br,https://adm.dz23.com.br',
+    WEBAUTHN_ORIGIN: 'https://app.dz23.com.br',
+    WEBAUTHN_ADMIN_ORIGIN: 'https://adm.dz23.com.br',
+    WEBAUTHN_RP_ID: 'dz23.com.br',
     LOG_LEVEL: 'info',
     ...overrides,
   });
@@ -98,6 +101,21 @@ describe('production deploy readiness check', () => {
         args: ['dist/scripts/check-production-image.js'],
       },
     ]);
+  });
+
+  it.each([
+    ['sem o endereço da Administração Master', { WEBAUTHN_ADMIN_ORIGIN: undefined }, 'WEBAUTHN_ADMIN_ORIGIN'],
+    ['sem o endereço do site', { WEBAUTHN_ORIGIN: undefined }, 'WEBAUTHN_ORIGIN'],
+    ['sem o domínio', { WEBAUTHN_RP_ID: undefined }, 'WEBAUTHN_RP_ID'],
+    ['curinga', { WEBAUTHN_ORIGIN: 'https://*.dz23.com.br' }, 'WEBAUTHN_ORIGIN', 'WEBAUTHN_ORIGIN_INVALID'],
+    ['localhost', { WEBAUTHN_ADMIN_ORIGIN: 'http://localhost:5173' }, 'WEBAUTHN_ADMIN_ORIGIN', 'WEBAUTHN_ADMIN_ORIGIN_INVALID'],
+    ['domínio que muitos dividem', { WEBAUTHN_RP_ID: 'com.br' }, 'WEBAUTHN_RP_ID', 'WEBAUTHN_RP_ID_TOO_BROAD'],
+    ['endereço fora do domínio', { WEBAUTHN_ADMIN_ORIGIN: 'https://adm.outro.com.br' }, 'WEBAUTHN_ADMIN_ORIGIN', 'WEBAUTHN_RP_ID_ORIGIN_MISMATCH'],
+    ['endereço que não pode chamar a API', { CORS_ORIGIN: 'https://app.dz23.com.br' }, 'CORS_ORIGIN', 'PASSKEY_ORIGIN_NOT_IN_CORS'],
+  ] as Array<[string, NodeJS.ProcessEnv, string, string?]>)('chave de acesso: não libera a subida com %s', async (_name, overrides, target, code) => {
+    const result = await runProductionCheck({ env: productionEnv(overrides), runCommand: successfulCommand });
+    expect(result.ok).toBe(false);
+    expect(result.issues).toEqual(expect.arrayContaining([expect.objectContaining({ target, ...(code ? { code } : {}) })]));
   });
 
   it('blocks go-live when the persistent rotation ledger key is required but missing', async () => {

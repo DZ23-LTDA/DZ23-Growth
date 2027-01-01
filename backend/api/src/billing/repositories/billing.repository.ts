@@ -9,6 +9,7 @@ import type {
   SubscriptionStatus,
 } from '../billing.types.js';
 import type { PaymentMovement } from '../payment-movements.js';
+import type { PlanIntent } from '../subscriptions/plan-entitlement.js';
 
 export type BillingEventRecord = {
   id: string;
@@ -21,6 +22,8 @@ export type BillingEventRecord = {
   createdAt: string;
 };
 
+export type OpenedCheckout = { checkoutSessionId: string; createdAt: string };
+
 export type WebhookEventRecord = {
   id: string;
   stripeEventId: string;
@@ -30,7 +33,15 @@ export type WebhookEventRecord = {
   errorCode?: string;
   processedAt?: string;
   createdAt: string;
+  /** Checkout: a sessão, que a Stripe continua mostrando depois que o aviso some. */
+  checkoutSessionId?: string;
+  /** Pagamento sem acesso encerrado pela administração master, com motivo. */
+  resolution?: PaymentClosure;
 };
+export type PaymentClosure = 'refunded' | 'closed';
+/** Quem liberou ou encerrou um pagamento sem acesso. Vale também sem empresa, e é gravada na transação do efeito. */
+export type PaymentReleaseTrail = BillingEventRecord & { eventType: 'payment_release_started' | 'payment_release_requested' };
+export type ClosePaymentInput = { stripeEventId: string; resolution: PaymentClosure; reason: string; actorId: string; trail: PaymentReleaseTrail };
 
 /**
  * Consumo de cota num contador de uso (usage_counters), por empresa e período.
@@ -110,10 +121,15 @@ export type SubscriptionTombstone = {
  */
 export type WebhookEventClaimInput = {
   stripeEventId: string;
+  checkoutSessionId?: string;
   eventType: string;
   payloadHash: string;
   now: Date;
   staleAfterSeconds: number;
+  /** Só a administração master, ao liberar de novo: reserva também o evento que falhou. */
+  retryFailed?: boolean;
+  /** Gravada junto com a reserva. */
+  trail?: PaymentReleaseTrail;
 };
 /** F0-D6g: quem reserva recebe um `token` (claim_token); concluir e liberar conferem o token. */
 export type WebhookEventClaim = { claimed: true; token: string } | { claimed: false; existing?: WebhookEventRecord };
@@ -121,6 +137,8 @@ export type WebhookEventClaim = { claimed: true; token: string } | { claimed: fa
 export type WebhookEventCompletion = {
   token: string;
   record: WebhookEventRecord & { status: 'received' | 'processed' | 'failed' };
+  /** Gravada junto com a conclusão. */
+  trail?: PaymentReleaseTrail;
 };
 export type SubscriptionStatusUpdate = {
   tenantId: string;
@@ -129,6 +147,8 @@ export type SubscriptionStatusUpdate = {
   status: SubscriptionStatus;
   /** Ausente: fica como está. */
   cancelAtPeriodEnd?: boolean;
+  /** A pessoa encerrou na hora: o tempo pago que faltava foi dispensado. */
+  waivePaidTime?: boolean;
 };
 
 /**
@@ -142,7 +162,7 @@ export class BillingSubscriptionStripeIdConflictError extends Error {
   readonly statusCode = 409;
 
   constructor() {
-    super('Stripe subscription is already linked to another subscription.');
+    super('Esta assinatura da Stripe já está ligada a outra assinatura.');
     this.name = 'BillingSubscriptionStripeIdConflictError';
   }
 }
@@ -158,6 +178,8 @@ export interface BillingRepository {
   saveCustomer(customer: BillingCustomer): Promise<BillingCustomer>;
   getActiveSubscription(input: LicenseValidationInput): Promise<BillingSubscription | undefined>;
   getSubscriptionByStripeId(stripeSubscriptionId: string): Promise<BillingSubscription | undefined>;
+  /** Todas as assinaturas da empresa, também as encerradas, da mais nova para a mais antiga. */
+  listSubscriptions(input: { tenantId: string; companyId: string }): Promise<BillingSubscription[]>;
   /** F0-D6f: assinatura local pelo id, no escopo da empresa. */
   getSubscriptionById(input: { tenantId: string; companyId: string; subscriptionId: string }): Promise<BillingSubscription | undefined>;
   /**
@@ -169,6 +191,11 @@ export interface BillingRepository {
   /** Guarda o fato mais recente de uma fatura, cobrança ou contestação (regra em payment-movements.ts). Atômico. */
   recordPaymentMovement(movement: PaymentMovement): Promise<void>;
   listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]>;
+  /** O que a pessoa pediu para o plano dela (plan-entitlement.ts). Quem grava segura a trava da assinatura. */
+  getPlanIntent(stripeSubscriptionId: string): Promise<PlanIntent | undefined>;
+  savePlanIntent(intent: PlanIntent): Promise<void>;
+  /** A rotina conferiu esta empresa agora, com ou sem sucesso: ela vai para o fim da fila. */
+  markPaymentChecked(input: { tenantId: string; companyId: string; confirmed?: boolean }): Promise<void>;
   /** Empresas do mesmo grupo (inquilino) que têm assinatura própria; a empresa adicional sem assinatura usa a delas. */
   listSubscribedCompanyIds(input: { tenantId: string; companyId: string }): Promise<string[]>;
   /** Vagas que as outras empresas cobertas pela mesma assinatura (`payerCompanyId`) já ocupam, além das da empresa do escopo. */
@@ -180,8 +207,12 @@ export interface BillingRepository {
   hasFeature(tenantId: string, companyId: string | undefined, featureKey: string): Promise<boolean>;
   listFeatures(tenantId: string, companyId?: string): Promise<FeatureFlag[]>;
   recordBillingEvent(event: BillingEventRecord): Promise<BillingEventRecord>;
+  /** Trilha de um pedido de liberar que não mudou nada (recusado ou interrompido). */
+  recordPaymentRelease(trail: PaymentReleaseTrail): Promise<void>;
   getCheckoutEvent(checkoutSessionId: string): Promise<BillingEventRecord | undefined>;
   getLatestCheckoutEvent(tenantId: string, companyId: string): Promise<BillingEventRecord | undefined>;
+  /** O último checkout aberto pelo site com este e-mail, antes de existir empresa. */
+  getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined>;
   getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined>;
   recordWebhookEvent(event: WebhookEventRecord): Promise<WebhookEventRecord>;
   claimWebhookEvent(input: WebhookEventClaimInput): Promise<WebhookEventClaim>;
@@ -192,6 +223,8 @@ export interface BillingRepository {
   completeWebhookEvent(input: WebhookEventCompletion): Promise<boolean>;
   /** Libera a reserva (deste token) de um evento ainda não concluído (falha que a Stripe vai reenviar). */
   releaseWebhookEventClaim(stripeEventId: string, token: string): Promise<void>;
+  /** Registra o desfecho de um checkout pago sem acesso (e dos avisos repetidos da mesma sessão). false: já tinha desfecho ou já foi liberado. */
+  closeUnreleasedPayment(input: ClosePaymentInput): Promise<boolean>;
   consumeUsage(input: UsageConsumptionInput): Promise<UsageConsumptionResult>;
   /** Devolve `amount` ao contador; nunca abaixo de zero. */
   releaseUsage(input: UsageCounterKey & { amount: number }): Promise<{ quantity: number }>;

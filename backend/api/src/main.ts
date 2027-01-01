@@ -20,6 +20,7 @@ import {
   SessionRepositoryFactory,
   SessionsService,
 } from './auth/index.js';
+import { warnPortalPlanChange } from './billing/webhooks/webhook-endpoint-check.js';
 import {
   CompaniesService,
   CompanyPolicy,
@@ -86,6 +87,9 @@ try {
   });
   logStartup(app.log, config.env);
   warnMissingTrustProxy(app.log, config.env);
+  if (config.env.NODE_ENV === 'production') {
+    void warnPortalPlanChange(app.billing.portalAllowsPlanChange, (event, message) => app.log.warn({ event }, message));
+  }
   void warnUntilReleased(app.log, database);
 } catch (error) {
   // F0-G3 item 4: o erro vai em `err`, pelo serializador único (sem consulta nem parâmetros).

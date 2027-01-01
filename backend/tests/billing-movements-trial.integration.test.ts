@@ -1,34 +1,45 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { SignJWT } from 'jose';
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DrizzleTrialClaimRepository, PlanLimitService, SubscriptionService } from '../api/src/billing/index.js';
 import { PostgresGenerationPauses } from '../api/src/billing/generation-gate/postgres-generation-gate.js';
 import { DrizzleBillingPersistenceClient } from '../api/src/billing/repositories/billing.database-client.js';
 import { DrizzleBillingRepository } from '../api/src/billing/repositories/billing.persistence.js';
-import { listPendingBillingNotices } from '../api/src/billing/webhooks/pending-billing-notices.js';
+import { StripeCheckoutService } from '../api/src/billing/checkout/stripe-checkout.service.js';
+import { listCompaniesForPaymentCheck, workerPaymentCheck } from '../api/src/billing/payments/payment-check.job.js';
+import { listDuplicateSubscriptions, listPaidTimeLeft, listPendingBillingNotices, listUnreleasedPayments, readPaymentCheckDelay } from '../api/src/billing/webhooks/pending-billing-notices.js';
+import { StripeNodeBillingGateway } from '../api/src/billing/stripe-node.gateway.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { PLAN_LIMITS } from '../shared/src/plan-matrix.js';
+import { PLAN_LIMITS, PLAN_PRICES_CENTS } from '../shared/src/plan-matrix.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, accessTestMemberData, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { ensureBillingPlansAsMigrator } from './helpers/billing-plans-migrator.js';
 import { DIA, HORA, avisar, estorno as avisoDeEstorno, faturaPaga, segBilling } from './helpers/billing-stripe-events.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { PRECOS_ENV, StripePlanFake } from './helpers/stripe-plan-fake.js';
 
-import type { PaymentMovement } from '../api/src/billing/payment-movements.js';
+import { movementReplaces, type PaymentMovement } from '../api/src/billing/payment-movements.js';
+import type { BillingRepository, PaymentReleaseTrail } from '../api/src/billing/repositories/billing.repository.js';
+
+const lugar = vi.hoisted(() => ({ client: undefined as unknown }));
+vi.mock('stripe', () => ({ default: vi.fn(function StripeMock() { return lugar.client; }) }));
 
 /** Movimentos de pagamento, testes grátis usados e empresas com assinatura no Postgres real (papel dz23_app, RLS). */
 const appUrl = process.env.RLS_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.RLS_MIGRATION_DATABASE_INTEGRATION_URL;
-const describeWithDatabase = describeWithIntegrationDatabase(['RLS_DATABASE_INTEGRATION_URL', 'RLS_MIGRATION_DATABASE_INTEGRATION_URL']);
+const schedulerUrl = process.env.RLS_SCHEDULER_DATABASE_INTEGRATION_URL;
+const describeWithDatabase = describeWithIntegrationDatabase(['RLS_DATABASE_INTEGRATION_URL', 'RLS_MIGRATION_DATABASE_INTEGRATION_URL', 'RLS_SCHEDULER_DATABASE_INTEGRATION_URL']);
 const DAY = 86_400_000;
 const hmac = (value: string) => createHash('sha256').update(`${run}:${value}`).digest('hex');
 const run = randomUUID().slice(0, 8);
+const now0 = Date.now();
 
 describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
   let context: Awaited<ReturnType<typeof buildTestApp>>;
@@ -47,7 +58,7 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
   };
 
   beforeAll(async () => {
-    context = await buildTestApp({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' });
+    context = await buildTestApp({ DATABASE_URL: appUrl, DATABASE_SCHEDULER_URL: schedulerUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' });
     repository = new DrizzleBillingRepository(new DrizzleBillingPersistenceClient(context.database));
     claims = new DrizzleTrialClaimRepository(context.database);
     await admin.connect();
@@ -196,12 +207,23 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     const pedido = await pedir('e1', 'doc-2');
     for (let i = 0; i < 5; i += 1) expect(await claims.reserve({ ...pedido, codeHash: hmac('errado') })).toBe('invalid');
     expect(await claims.reserve(pedido)).toBe('invalid');
+    // Só conferir: o certo não gasta nada, o errado gasta; na última tentativa ainda dá para reservar.
+    const conferido = await pedir('e6', 'doc-6');
+    for (let i = 0; i < 4; i += 1) expect(await claims.confirm({ ...conferido, codeHash: hmac('errado') })).toBe(false);
+    for (let i = 0; i < 3; i += 1) expect(await claims.confirm(conferido)).toBe(true);
+    expect(await claims.confirm({ ...conferido, emailHmac: hmac('outro') })).toBe(false);
+    expect(await claims.reserve(conferido)).toBe('reserved');
+    expect(await claims.confirm(conferido)).toBe(false);
+    const esgotado = await pedir('e7', 'doc-7');
+    for (let i = 0; i < 5; i += 1) expect(await claims.confirm({ ...esgotado, codeHash: hmac('errado') })).toBe(false);
+    expect(await claims.confirm(esgotado)).toBe(false);
 
     const bom = await pedir('e1', 'doc-2');
     expect(await claims.reserve(bom)).toBe('reserved');
     expect(await claims.reserve(bom)).toBe('invalid');
     const checkoutSessionId = `cs_${run}`;
-    await claims.bindCheckout({ id: bom.id, checkoutSessionId });
+    expect(await claims.bindCheckout({ id: bom.id, checkoutSessionId })).toBe(true);
+    expect(await claims.heldCheckouts(hmac('e1'))).toEqual([checkoutSessionId]);
     expect(await claims.grant({ id: bom.id, checkoutSessionId: 'cs_outra', now: new Date() })).toBe(false);
     expect(await claims.grant({ id: bom.id, checkoutSessionId, now: new Date() })).toBe(true);
     expect(await claims.grant({ id: bom.id, checkoutSessionId, now: new Date() })).toBe(true);
@@ -213,8 +235,11 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
   it('refazer o pedido troca a reserva: o checkout antigo não dá mais teste', async () => {
     const primeiro = await pedir('e4', 'doc-4');
     await claims.reserve(primeiro);
-    await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_a_${run}` });
+    expect(await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_a_${run}` })).toBe(true);
     expect(await claims.reserve(await pedir('e4', 'doc-4'))).toBe('reserved');
+    // A reserva que perdeu o lugar não se liga a sessão nenhuma, e quem chamou fica sabendo.
+    expect(await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_b_${run}` })).toBe(false);
+    expect(await claims.heldCheckouts(hmac('e4'))).toEqual([]);
     expect(await claims.grant({ id: primeiro.id, checkoutSessionId: `cs_a_${run}`, now: new Date() })).toBe(false);
   });
 
@@ -277,7 +302,9 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     expect(await privilegios('dz23_app', 'billing_payment_movements')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     expect(await privilegios('dz23_app', 'billing_trial_claims')).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
     expect(await privilegios('dz23_app', 'billing_generation_pauses')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
-    for (const table of ['billing_payment_movements', 'billing_trial_claims', 'billing_generation_pauses']) {
+    expect(await privilegios('dz23_app', 'billing_plan_intents')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(await privilegios('dz23_app', 'billing_payment_checks')).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    for (const table of ['billing_payment_movements', 'billing_trial_claims', 'billing_generation_pauses', 'billing_plan_intents', 'billing_payment_checks']) {
       expect(await privilegios('dz23_scheduler', table)).toBeNull();
       expect((await admin.query('SELECT relrowsecurity AND relforcerowsecurity AS ok FROM pg_class WHERE oid = $1::regclass', [`public.${table}`])).rows[0].ok).toBe(true);
     }
@@ -376,18 +403,675 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
       await parado(`evt_novo_${run}`, 0);
       expect((await pendentes()).map((item) => item.id)).toEqual([`evt_velho_${run}`]);
       expect((await context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT id FROM public.webhook_events'))).rows).toEqual([]);
-      const concluidos = await context.database.withPlatformScope('master', (tx) => tx.execute("SELECT id FROM public.webhook_events WHERE status <> 'received'"));
+      const concluidos = await context.database.withPlatformScope('master', (tx) => tx.execute("SELECT id FROM public.webhook_events WHERE status <> 'received' AND NOT (status = 'failed' AND event_type = 'checkout.session.completed')"));
       expect(concluidos.rows).toEqual([]);
     } finally {
       await s.close();
     }
   }, 60_000);
 
-  it('a migração dos avisos pendentes desce e sobe de novo', async () => {
+  describe('pagamento sem acesso', () => {
+    const sessao = `cs_falhou_${run}`;
+    const reserva = (id: string, checkoutSessionId?: string) => ({
+      stripeEventId: `${id}_${run}`, eventType: 'checkout.session.completed', payloadHash: 'x', now: new Date(), staleAfterSeconds: 600, ...(checkoutSessionId ? { checkoutSessionId } : {}),
+    });
+    const concluir = async (stripeEventId: string, token: string, status: 'failed' | 'processed' = 'failed') => repository.completeWebhookEvent({ token, record: {
+      id: randomUUID(), stripeEventId, eventType: 'checkout.session.completed', payloadHash: 'x', status, ...(status === 'failed' ? { errorCode: 'FALHA_DE_TESTE' } : {}),
+      processedAt: new Date().toISOString(), createdAt: new Date().toISOString(),
+    } });
+    const falhar = async (id: string, checkoutSessionId?: string) => {
+      const input = reserva(id, checkoutSessionId);
+      const claim = await repository.claimWebhookEvent(input);
+      expect(claim.claimed && await concluir(input.stripeEventId, claim.token)).toBe(true);
+      return input.stripeEventId;
+    };
+    const pagina = (page = 1, pageSize = 100) => listUnreleasedPayments(context.database, 'master', { page, pageSize });
+    const minhas = async () => (await pagina()).items.filter((item) => item.id.endsWith(run)).map((item) => item.id);
+    const envelhecer = (id: string, dias: number) => admin.query('UPDATE public.webhook_events SET created_at = now() - make_interval(days => $2) WHERE stripe_event_id = $1', [id, dias]);
+
+    const trilha = (stripeEventId: string, outcome: string): PaymentReleaseTrail => ({
+      id: randomUUID(), tenantId: 'unknown', eventType: 'payment_release_requested', status: 'recorded', metadata: { stripeEventId, outcome }, createdAt: new Date().toISOString(),
+    });
+    const trilhas = async (stripeEventId: string) => (await admin.query(
+      "SELECT tenant_id, company_id, metadata ->> 'outcome' AS outcome FROM public.billing_events WHERE event_type LIKE 'payment_release_%' AND metadata ->> 'stripeEventId' = $1 ORDER BY created_at, id", [stripeEventId])).rows;
+
+    beforeEach(() => admin.query("DELETE FROM public.webhook_events WHERE event_type = 'checkout.session.completed'"));
+
+    it('só um pedido por vez reserva para liberar de novo; liberado, sai da lista', async () => {
+      const id = await falhar('evt_a', sessao);
+      expect((await pagina()).items).toMatchObject([{ id, reason: 'FALHA_DE_TESTE' }]);
+      expect(await repository.getWebhookEvent(id)).toMatchObject({ checkoutSessionId: sessao });
+      expect(await repository.claimWebhookEvent(reserva('evt_a'))).toMatchObject({ claimed: false, existing: { status: 'failed' } });
+      const juntas = await Promise.all([1, 2, 3].map(() => repository.claimWebhookEvent({ ...reserva('evt_a'), retryFailed: true })));
+      const ganhou = juntas.filter((item) => item.claimed);
+      expect(ganhou).toHaveLength(1);
+      expect(ganhou[0]!.claimed && await concluir(id, ganhou[0]!.token, 'processed')).toBe(true);
+      expect(await repository.getWebhookEvent(id)).toMatchObject({ checkoutSessionId: sessao, status: 'processed' });
+      expect(await minhas()).toEqual([]);
+    });
+
+    it('fica na lista sem prazo, do mais antigo ao mais novo, com o total em qualquer página', async () => {
+      const ids = [];
+      for (const [nome, dias] of [['evt_b', 5], ['evt_c', 400], ['evt_d', 40]] as const) {
+        ids.push(await falhar(nome));
+        await envelhecer(ids.at(-1)!, dias);
+      }
+      expect(await minhas()).toEqual([ids[1], ids[2], ids[0]]);
+      expect(await pagina(2, 2)).toMatchObject({ items: [{ id: ids[0] }], total: 3 });
+      expect(await pagina(9, 2)).toEqual({ items: [], total: 3, page: 9, pageSize: 2 });
+    });
+
+    it('a mesma sessão aparece uma vez, e nenhuma se outro aviso dela liberou; o de outra conta não entra', async () => {
+      const primeiro = await falhar('evt_e', sessao);
+      await envelhecer(primeiro, 2);
+      await falhar('evt_f', sessao);
+      expect(await minhas()).toEqual([primeiro]);
+      const outra = await falhar('evt_g');
+      await admin.query("UPDATE public.webhook_events SET error_code = 'STRIPE_WEBHOOK_OTHER_ACCOUNT' WHERE stripe_event_id = $1", [outra]);
+      const terceiro = await repository.claimWebhookEvent(reserva('evt_h', sessao));
+      expect(terceiro.claimed && await concluir(`evt_h_${run}`, terceiro.token, 'processed')).toBe(true);
+      expect(await pagina()).toMatchObject({ items: [], total: 0 });
+    });
+
+    it('encerrar grava desfecho, motivo, quem e quando, para a sessão toda, uma vez só', async () => {
+      const [um, dois] = [await falhar('evt_i', sessao), await falhar('evt_j', sessao)];
+      const encerrar = () => repository.closeUnreleasedPayment({ stripeEventId: um, resolution: 'closed', reason: 'cliente desistiu', actorId: 'master', trail: trilha(um, 'closed') });
+      expect((await Promise.all([encerrar(), encerrar()])).filter(Boolean)).toHaveLength(1);
+      expect(await minhas()).toEqual([]);
+      for (const id of [um, dois]) expect(await repository.getWebhookEvent(id)).toMatchObject({ resolution: 'closed' });
+      const { rows } = await admin.query('SELECT resolution_reason, resolved_by, resolved_at IS NOT NULL AS quando FROM public.webhook_events WHERE stripe_event_id = $1', [um]);
+      expect(rows).toEqual([{ resolution_reason: 'cliente desistiu', resolved_by: 'master', quando: true }]);
+      await admin.query('BEGIN');
+      const down = readFileSync(path.resolve(__dirname, '../api/src/database/migration/scripts/down/20261229000350_billing_desfecho_do_pagamento_e_conferencia.sql'), 'utf8');
+      await expect(admin.query(down)).rejects.toThrow(/DOWN_HAS_RESOLUTIONS/u);
+      await admin.query('ROLLBACK');
+    });
+
+    it('encerrado sem sessão guardada sai da lista; parado em "recebido" aparece depois de uma hora; liberado não encerra; encerrado não é reservado', async () => {
+      const encerrar = (id: string) => repository.closeUnreleasedPayment({ stripeEventId: id, resolution: 'closed', reason: 'motivo', actorId: 'master', trail: trilha(id, 'closed') });
+      const semSessao = await falhar('evt_l');
+      expect([await encerrar(semSessao), await minhas()]).toEqual([true, []]);
+      expect(await repository.claimWebhookEvent({ ...reserva('evt_l'), retryFailed: true })).toMatchObject({ claimed: false, existing: { resolution: 'closed' } });
+      const parado = reserva('evt_m');
+      await repository.claimWebhookEvent(parado);
+      expect(await minhas()).toEqual([]);
+      await envelhecer(parado.stripeEventId, 1);
+      expect(await minhas()).toEqual([parado.stripeEventId]);
+      const pago = await repository.claimWebhookEvent(reserva('evt_n'));
+      expect(pago.claimed && await concluir(`evt_n_${run}`, pago.token, 'processed')).toBe(true);
+      expect(await encerrar(`evt_n_${run}`)).toBe(false);
+      expect(await repository.getWebhookEvent(`evt_n_${run}`)).not.toHaveProperty('resolution');
+      expect(await trilhas(`evt_n_${run}`)).toEqual([]);
+    });
+
+    it('a trilha entra junto com o efeito, também sem empresa; sem ela, nada muda', async () => {
+      const id = await falhar('evt_o');
+      const recusada = { ...trilha(id, 'closed'), metadata: { stripeEventId: id } };
+      const encerrar = (trail: PaymentReleaseTrail) => repository.closeUnreleasedPayment({ stripeEventId: id, resolution: 'closed', reason: 'motivo', actorId: 'master', trail });
+      await expect(encerrar(recusada)).rejects.toThrow();
+      expect(await repository.getWebhookEvent(id)).not.toHaveProperty('resolution');
+      await expect(repository.claimWebhookEvent({ ...reserva('evt_o'), retryFailed: true, trail: recusada })).rejects.toThrow();
+      expect(await repository.getWebhookEvent(id)).toMatchObject({ status: 'failed' });
+      const claim = await repository.claimWebhookEvent({ ...reserva('evt_o'), retryFailed: true, trail: { ...trilha(id, 'started'), eventType: 'payment_release_started' } });
+      const record = { id: randomUUID(), stripeEventId: id, eventType: 'checkout.session.completed', payloadHash: 'x', status: 'failed' as const, createdAt: new Date().toISOString() };
+      await expect(repository.completeWebhookEvent({ token: claim.claimed ? claim.token : '', record: { ...record, status: 'processed' }, trail: recusada })).rejects.toThrow();
+      expect(await repository.getWebhookEvent(id)).toMatchObject({ status: 'received' });
+      expect(await repository.completeWebhookEvent({ token: claim.claimed ? claim.token : '', record, trail: trilha(id, 'FALHA_DE_TESTE') })).toBe(true);
+      expect(await encerrar(trilha(id, 'closed'))).toBe(true);
+      expect(await trilhas(id)).toEqual(['started', 'FALHA_DE_TESTE', 'closed'].map((outcome) => ({ tenant_id: 'unknown', company_id: null, outcome })));
+    });
+
+    it('fora do escopo da administração, nem lista nem encerra', async () => {
+      const id = await falhar('evt_k');
+      expect((await context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT id FROM public.webhook_events'))).rows).toEqual([]);
+      await expect(context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT * FROM public.billing_unreleased_payments(10, 0)'))).rejects.toThrow();
+      await expect(context.database.withTenantScope(grupo, (tx) => tx.execute("SELECT public.billing_close_unreleased_payment('x', 'closed', 'motivo')"))).rejects.toThrow();
+      expect(await minhas()).toEqual([id]);
+    });
+  });
+
+  it('a rotina recebe só as empresas com pagamento a conferir, e só o agendador pode perguntar', async () => {
+    const empresa = (nome: string) => ({ tenantId: `conf-t-${run}`, companyId: `conf-${nome}-${run}` });
+    const evento = async (nome: string, eventType: string, dias: number, metadata: object = {}) => {
+      const id = randomUUID();
+      await repository.recordBillingEvent({ id, ...empresa(nome), eventType: eventType as never, status: 'recorded', metadata: metadata as never, createdAt: new Date().toISOString() });
+      await admin.query('UPDATE public.billing_events SET created_at = now() - make_interval(days => $2) WHERE id = $1', [id, dias]);
+    };
+    await evento('checkout', 'checkout_session_created', 1);
+    await evento('antigo', 'checkout_session_created', 5);
+    await evento('troca', 'plan_changed', 1, { outcome: 'payment_required' });
+    await evento('trocou', 'plan_changed', 1, { outcome: 'applied' });
+    await evento('pago', 'checkout_session_created', 1);
+    const now = new Date().toISOString();
+    const planId = (await repository.getPlanByCode('starter'))!.id;
+    for (const [nome, fim] of [['pago', 20], ['vencida', -1], ['abandonada', -30]] as const) {
+      const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa(nome), status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+      await repository.saveSubscription({
+        id: randomUUID(), ...empresa(nome), billingCustomerId: customer.id, planId, stripeSubscriptionId: `sub_conf_${nome}_${run}`, status: 'active', interval: 'monthly',
+        currentPeriodStart: new Date(Date.now() - 40 * DAY).toISOString(), currentPeriodEnd: new Date(Date.now() + fim * DAY).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+      });
+    }
+    const lista = (await listCompaniesForPaymentCheck(context.database.getSchedulerClient(), 1000)).filter((item) => item.tenantId === `conf-t-${run}`);
+    // Toda assinatura que cobra entra uma vez por dia, para achar a devolução cujo aviso se perdeu.
+    expect(lista.map((item) => item.companyId).toSorted()).toEqual(['abandonada', 'checkout', 'pago', 'troca', 'vencida'].map((nome) => empresa(nome).companyId));
+    for (const nome of ['abandonada', 'pago', 'vencida']) await repository.markPaymentChecked(empresa(nome));
+    const depois = (await listCompaniesForPaymentCheck(context.database.getSchedulerClient(), 1000)).filter((item) => item.tenantId === `conf-t-${run}`);
+    expect(depois.map((item) => item.companyId).toSorted()).toEqual(['checkout', 'troca', 'vencida'].map((nome) => empresa(nome).companyId));
+    await expect(context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT * FROM dz23_private.list_companies_for_payment_check(10)'))).rejects.toThrow();
+  });
+
+  it('a fila da rotina reveza: um motivo de cada vez, e quem foi conferido vai para o fim', async () => {
+    const empresa = (n: number) => ({ tenantId: `fila-t-${run}`, companyId: `fila-${n}-${run}` });
+    const now = new Date().toISOString();
+    const planId = (await repository.getPlanByCode('starter'))!.id;
+    for (const n of [1, 2, 3]) await repository.recordBillingEvent({ id: randomUUID(), ...empresa(n), eventType: 'checkout_session_created', status: 'recorded', metadata: {}, createdAt: new Date(Date.now() - n * HORA).toISOString() });
+    const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa(4), status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+    const assinatura = {
+      id: randomUUID(), ...empresa(4), billingCustomerId: customer.id, planId, stripeSubscriptionId: `sub_fila_${run}`, status: 'active' as const, interval: 'monthly' as const,
+      currentPeriodStart: now, currentPeriodEnd: new Date(Date.now() + 25 * DAY).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+    };
+    await repository.saveSubscription(assinatura);
+    const fila = async (limite = 1_000) => (await listCompaniesForPaymentCheck(context.database.getSchedulerClient(), limite)).filter((item) => item.tenantId === `fila-t-${run}`).map((item) => item.companyId);
+    // Conferida hoje: a vez diária dela já passou.
+    await repository.markPaymentChecked(empresa(4));
+    expect(await fila()).toEqual([3, 2, 1].map((n) => empresa(n).companyId));
+    await repository.savePlanIntent({ stripeSubscriptionId: `sub_fila_${run}`, next: { priceId: 'price_starter_monthly', interval: 'monthly', markedAt: now }, open: true });
+    // A troca pela metade entra na vez, mesmo com mais checkouts abandonados do que cabem numa rodada.
+    expect((await fila()).slice(0, 2)).toContain(empresa(4).companyId);
+    await repository.markPaymentChecked(empresa(3));
+    expect((await fila()).filter((id) => id !== empresa(4).companyId)).toEqual([2, 1, 3].map((n) => empresa(n).companyId));
+    await repository.markPaymentChecked(empresa(2));
+    await repository.markPaymentChecked(empresa(1));
+    expect((await fila()).filter((id) => id !== empresa(4).companyId)).toEqual([3, 2, 1].map((n) => empresa(n).companyId));
+    await repository.savePlanIntent({ stripeSubscriptionId: `sub_fila_${run}`, open: false });
+    expect(await fila()).not.toContain(empresa(4).companyId);
+    // Assinatura encerrada não tem pedido a terminar.
+    await repository.savePlanIntent({ stripeSubscriptionId: `sub_fila_${run}`, open: true });
+    expect(await fila()).toContain(empresa(4).companyId);
+    await repository.saveSubscription({ ...assinatura, status: 'canceled', canceledAt: now });
+    expect(await fila()).not.toContain(empresa(4).companyId);
+  });
+
+  it('tempo pago com a assinatura parada: aparece para a administração, dá a vez diária, e só ela vê', async () => {
+    const empresa = { tenantId: `pago-t-${run}`, companyId: `pago-c-${run}` };
+    const now = new Date().toISOString();
+    const paidUntil = new Date(Date.now() + 90 * DAY).toISOString();
+    const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa, status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+    const encerrada = {
+      id: randomUUID(), ...empresa, billingCustomerId: customer.id, planId: (await repository.getPlanByCode('starter'))!.id, stripeSubscriptionId: `sub_pago_${run}`, status: 'canceled' as const, interval: 'yearly' as const,
+      currentPeriodStart: now, currentPeriodEnd: now, canceledAt: now, cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+    };
+    const vista = async () => (await listPaidTimeLeft(context.database, 'master')).filter((item) => item.companyId === empresa.companyId);
+    const naFila = async () => (await listCompaniesForPaymentCheck(context.database.getSchedulerClient(), 1000)).some((item) => item.companyId === empresa.companyId);
+    await repository.saveSubscription(encerrada);
+    expect([await vista(), await naFila()]).toEqual([[], false]);
+    // Contestação em aberto na que terminou: ainda pode ser ganha, então continua sendo conferida.
+    await repository.recordPaymentMovement({ ...estorno({ stripeSubscriptionId: encerrada.stripeSubscriptionId, reference: `dp_pago_${run}`, billingReason: 'subscription_update' }), kind: 'dispute' });
+    expect(await naFila()).toBe(true);
+    await repository.saveSubscription({ ...encerrada, paidUntil });
+    expect((await repository.getActiveSubscription(empresa))?.paidUntil).toBe(paidUntil);
+    expect(await vista()).toEqual([{ companyId: empresa.companyId, companyName: null, stripeSubscriptionId: encerrada.stripeSubscriptionId, status: 'canceled', paidUntil }]);
+    await repository.markPaymentChecked(empresa);
+    expect(await naFila()).toBe(false);
+    await expect(context.database.withTenantScope(empresa, (tx) => tx.execute('SELECT * FROM public.billing_paid_time_left()'))).rejects.toThrow();
+    // Em dia, ou com o tempo acabado, sai da lista.
+    await repository.saveSubscription({ ...encerrada, paidUntil: new Date(Date.now() - HORA).toISOString() });
+    expect(await vista()).toEqual([]);
+  });
+
+  it('conferência diária parada há mais de 2 dias: aparece para a administração com a data; a que não terminou não conta como feita', async () => {
+    const empresa = { tenantId: `parada-t-${run}`, companyId: `parada-c-${run}` };
+    const now = new Date().toISOString();
+    const ha = (dias: number) => new Date(Date.now() - dias * DAY).toISOString();
+    const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa, status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+    const assinatura = {
+      id: randomUUID(), ...empresa, billingCustomerId: customer.id, planId: (await repository.getPlanByCode('starter'))!.id, stripeSubscriptionId: `sub_parada_${run}`, status: 'active' as const, interval: 'yearly' as const,
+      currentPeriodStart: now, currentPeriodEnd: new Date(Date.now() + 90 * DAY).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+    };
+    await repository.saveSubscription(assinatura);
+    // Outros arquivos dividem o banco: a empresa daqui é a mais antiga de todas, e a conta é a diferença.
+    const nasceu = async (quando: string) => {
+      await admin.query('BEGIN');
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [empresa.tenantId, empresa.companyId]);
+      const { rowCount } = await admin.query('UPDATE public.subscriptions SET created_at = $2 WHERE stripe_subscription_id = $1', [assinatura.stripeSubscriptionId, quando]);
+      await admin.query('COMMIT');
+      expect(rowCount).toBe(1);
+    };
+    const conferida = (quando: string | null) => admin.query('UPDATE public.billing_payment_checks SET confirmed_at = $2 WHERE company_id = $1', [empresa.companyId, quando]);
+    const visto = () => readPaymentCheckDelay(context.database, 'master');
+    const outras = (await visto()).companies;
+    // Contratada hoje: ainda está no prazo.
+    expect((await visto()).companies).toBe(outras);
+    // Assinatura antiga e ainda sem conferência: o prazo começa na publicação da rotina, que foi agora.
+    await nasceu(ha(4_000));
+    expect((await visto()).companies).toBe(outras);
+    // Publicada há muito tempo e a rotina nunca conferiu: aparece, desde a publicação. Vale só nesta transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query("UPDATE public.schema_migrations SET applied_at = $1 WHERE filename = '20261229000810_billing_conferencia_parada.sql'", [ha(3_000)]);
+      await admin.query("SELECT set_config('dz23.platform_actor_id', 'master', true)");
+      const { rows: [row] } = await admin.query('SELECT companies, since FROM public.billing_payment_check_delay(2)');
+      expect(row.companies).toBeGreaterThan(outras);
+      expect(Math.round((Date.now() - new Date(row.since).getTime()) / DAY)).toBe(3_000);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    // Conferida uma vez, há muito tempo: aparece com a data da última conferência.
+    await repository.markPaymentChecked({ ...empresa, confirmed: true });
+    await conferida(ha(4_000));
+    expect(await visto()).toEqual({ companies: outras + 1, since: expect.any(String) });
+    expect(Math.round((Date.now() - Date.parse((await visto()).since!)) / DAY)).toBe(4_000);
+    // A vez passou, mas a Stripe não respondeu: continua sem conferência.
+    await repository.markPaymentChecked({ ...empresa, confirmed: false });
+    expect((await visto()).companies).toBe(outras + 1);
+    await repository.markPaymentChecked({ ...empresa, confirmed: true });
+    expect((await visto()).companies).toBe(outras);
+    await repository.markPaymentChecked({ ...empresa, confirmed: false });
+    expect((await visto()).companies).toBe(outras);
+    await conferida(ha(1.9));
+    expect((await visto()).companies).toBe(outras);
+    await conferida(ha(2.1));
+    expect((await visto()).companies).toBe(outras + 1);
+    // Encerrada, sem tempo pago, não há o que conferir.
+    await repository.saveSubscription({ ...assinatura, status: 'canceled', canceledAt: now });
+    expect((await visto()).companies).toBe(outras);
+    await expect(context.database.withTenantScope(empresa, (tx) => tx.execute('SELECT * FROM public.billing_payment_check_delay(2)'))).rejects.toThrow();
+  });
+
+  it('a migração da conferência parada desce e sobe de novo', async () => {
     const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
-    const nome = '20261229000330_billing_avisos_pendentes_na_administracao.sql';
+    const nome = '20261229000810_billing_conferencia_parada.sql';
     const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
-    const tem = async () => (await admin.query("SELECT count(*)::int AS n FROM pg_policy WHERE polname = 'webhook_events_platform_pending_select'")).rows[0].n;
+    const tem = async () => (await admin.query("SELECT to_regprocedure('public.billing_payment_check_delay(integer)') IS NOT NULL AS f, (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'public.billing_payment_checks'::regclass AND attname = 'confirmed_at' AND NOT attisdropped) AS c")).rows[0];
+    await admin.query('BEGIN');
+    try {
+      expect(await tem()).toEqual({ f: true, c: 1 });
+      // Com uma empresa sem conferência, o down recusa: o alerta aberto sumiria.
+      const escopo = (tenant: string, company: string) => admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenant, company]);
+      const conferida = (quando: string) => admin.query(`UPDATE public.billing_payment_checks SET confirmed_at = ${quando} WHERE company_id = $1`, [`parada-c-${run}`]);
+      await escopo(`parada-t-${run}`, `parada-c-${run}`);
+      expect((await admin.query("UPDATE public.subscriptions SET status = 'active' WHERE stripe_subscription_id = $1", [`sub_parada_${run}`])).rowCount).toBe(1);
+      expect((await conferida("now() - interval '3 days'")).rowCount).toBe(1);
+      await escopo('', '');
+      await admin.query('SAVEPOINT s');
+      await expect(admin.query(down)).rejects.toThrow(/DOWN_IN_USE/u);
+      await admin.query('ROLLBACK TO SAVEPOINT s');
+      await conferida('now()');
+      await admin.query(down);
+      expect(await tem()).toEqual({ f: false, c: 0 });
+      await admin.query(up);
+      expect(await tem()).toEqual({ f: true, c: 1 });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('contratar pelo site: acha só o último checkout do mesmo e-mail, sem mostrar quem contratou', async () => {
+    const email = `site-${run}@loja.com.br`;
+    const abrir = (ownerEmail: string, checkoutSessionId: string, createdAt: number) => repository.recordBillingEvent({
+      id: randomUUID(), tenantId: 'public_checkout', eventType: 'public_checkout_session_created', status: 'recorded',
+      metadata: { ownerEmail, checkoutSessionId, ownerName: 'Pessoa Teste' }, createdAt: new Date(createdAt).toISOString(),
+    });
+    expect(await repository.getLatestPublicCheckout(email)).toBeUndefined();
+    await abrir(email, `cs_site_2_${run}`, now0 + 1);
+    await abrir(email, `cs_site_1_${run}`, now0);
+    await abrir(`outro-${email}`, `cs_site_3_${run}`, now0 + 2);
+    expect(await repository.getLatestPublicCheckout(email)).toEqual({ checkoutSessionId: `cs_site_2_${run}`, createdAt: new Date(now0 + 1).toISOString() });
+    const { rows } = await admin.query(`SELECT has_function_privilege('dz23_app', f, 'EXECUTE') AS app, proacl::text LIKE '{=X%' OR proacl::text LIKE '%,=X%' AS todos,
+      prosecdef, proconfig FROM (SELECT 'public.get_latest_public_billing_checkout(text)'::regprocedure AS f) x JOIN pg_proc ON pg_proc.oid = f`);
+    expect(rows).toEqual([{ app: true, todos: false, prosecdef: true, proconfig: ['search_path=pg_catalog'] }]);
+  });
+
+  it('contratar pelo site: com a trava no banco, pedidos simultâneos do mesmo e-mail deixam um checkout vivo', async () => {
+    const stripe = new StripePlanFake();
+    lugar.client = stripe.client;
+    const checkout = new StripeCheckoutService(repository, new StripeNodeBillingGateway({ secretKey: 'sk_test_redacted', repository: {
+      getPlanByCode: async (code) => ({ ...(await repository.getPlanByCode(code))!, stripeMonthlyPriceId: 'price_starter_monthly' }),
+    } as BillingRepository }));
+    const aceite = new Date().toISOString();
+    const contratar = (slug: string) => checkout.createPublicCheckoutSession({
+      ownerEmail: `junto-${run}@loja.com.br`, ownerName: 'Pessoa Teste', companyName: 'Empresa Teste', tenantSlug: slug, companySlug: slug, planCode: 'starter', interval: 'monthly',
+      successUrl: 'https://app.dz23.com.br/ok', cancelUrl: 'https://app.dz23.com.br/nao', termsAcceptedAt: aceite, termsVersion: '1', privacyAcceptedAt: aceite, privacyVersion: '1',
+    });
+    await Promise.all([contratar('a'), contratar('b'), contratar('c'), contratar('d')]);
+    const abertas = [...stripe.sessoes.values()].filter((sessao) => sessao.status === 'open').map((sessao) => sessao.id);
+    expect(stripe.sessoes.size).toBe(4);
+    expect(abertas).toEqual([(await repository.getLatestPublicCheckout(`junto-${run}@loja.com.br`))!.checkoutSessionId]);
+  });
+
+  it('a migração do checkout do site desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000820_billing_checkout_publico_unico.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const tem = async () => (await admin.query("SELECT to_regprocedure('public.get_latest_public_billing_checkout(text)') IS NOT NULL AS f, to_regclass('public.idx_billing_events_public_checkout_email') IS NOT NULL AS i")).rows[0];
+    await admin.query('BEGIN');
+    try {
+      await admin.query(down);
+      expect(await tem()).toEqual({ f: false, i: false });
+      await admin.query(up);
+      expect(await tem()).toEqual({ f: true, i: true });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('a migração do tempo pago desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000370_billing_tempo_pago_e_conferencia_diaria.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const tem = async () => (await admin.query("SELECT to_regprocedure('public.billing_paid_time_left()') IS NOT NULL AS f, (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'public.subscriptions'::regclass AND attname = 'paid_until' AND NOT attisdropped) AS c")).rows[0];
+    await admin.query('BEGIN');
+    try {
+      expect(await tem()).toEqual({ f: true, c: 1 });
+      const escopo = (tenant: string, company: string) => admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenant, company]);
+      const pagar = (ate: string) => admin.query(`UPDATE public.subscriptions SET paid_until = ${ate} WHERE stripe_subscription_id = $1`, [`sub_pago_${run}`]);
+      // Com alguém usando tempo pago, o down recusa, mesmo sem dizer a empresa.
+      await escopo(`pago-t-${run}`, `pago-c-${run}`);
+      expect((await pagar("now() + interval '1 day'")).rowCount).toBe(1);
+      await escopo('', '');
+      await admin.query('SAVEPOINT s');
+      await expect(admin.query(down)).rejects.toThrow(/DOWN_IN_USE/u);
+      await admin.query('ROLLBACK TO SAVEPOINT s');
+      await escopo(`pago-t-${run}`, `pago-c-${run}`);
+      await pagar('NULL');
+      await escopo('', '');
+      await admin.query(down);
+      expect(await tem()).toEqual({ f: false, c: 0 });
+      await admin.query('SELECT * FROM dz23_private.list_companies_for_payment_check(10)');
+      await admin.query(up);
+      expect(await tem()).toEqual({ f: true, c: 1 });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('contestação encerrada guarda quando abriu e quando terminou: outro aviso do mesmo desfecho não adia, na ordem que for; o desfecho contrário vale', async () => {
+    const id = `sub_aberta_${run}`;
+    const fato = (extra: Partial<PaymentMovement> = {}) => estorno({
+      kind: 'dispute', stripeSubscriptionId: id, reference: `dp_aberta_${run}`, blocks: false, settled: true, openedAt: '2026-12-01T10:00:00.000Z', occurredAt: '2026-12-20T10:00:00.000Z', stripeEventId: 'evt_g', ...extra,
+    });
+    const depois = fato({ occurredAt: '2026-12-22T10:00:00.000Z', stripeEventId: 'evt_h' });
+    const guardado = async () => await repository.listPaymentMovements(id);
+    for (const aviso of [depois, fato(), depois]) {
+      const antes = (await guardado())[0];
+      await repository.recordPaymentMovement(aviso);
+      // O banco e a memória decidem igual.
+      expect(await guardado()).toEqual([movementReplaces(antes, aviso) ? aviso : antes]);
+    }
+    expect(await guardado()).toEqual([fato()]);
+    // Achada já ganha pela conferência, com a data da abertura: o aviso de verdade vale, e o de uma perda anterior chega tarde.
+    const achada = fato({ reference: `dp_achada_${run}`, occurredAt: '2026-12-01T10:00:00.000Z', stripeEventId: 'evt_dz23' });
+    const real = { ...achada, occurredAt: '2026-12-20T10:00:00.000Z', stripeEventId: 'evt_j' };
+    for (const aviso of [achada, real, { ...achada, blocks: true, occurredAt: '2026-12-10T10:00:00.000Z', stripeEventId: 'evt_k' }, achada]) await repository.recordPaymentMovement(aviso);
+    expect((await guardado()).filter((item) => item.reference === achada.reference)).toEqual([real]);
+    const perdida = fato({ blocks: true, occurredAt: '2026-12-23T10:00:00.000Z', stripeEventId: 'evt_i' });
+    await repository.recordPaymentMovement(perdida);
+    expect((await guardado()).filter((item) => item.reference === perdida.reference)).toEqual([perdida]);
+  });
+
+  it('a migração da abertura da contestação: o down recusa com data guardada; sem nenhuma, desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000380_billing_abertura_da_contestacao.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const tem = async () => (await admin.query("SELECT count(*)::int AS n FROM pg_attribute WHERE attrelid = 'public.billing_payment_movements'::regclass AND attname = 'opened_at' AND NOT attisdropped")).rows[0].n;
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SAVEPOINT s');
+      await expect(admin.query(down)).rejects.toThrow(/DOWN_IN_USE/u);
+      await admin.query('ROLLBACK TO SAVEPOINT s');
+      expect(await tem()).toBe(1);
+      await admin.query('UPDATE public.billing_payment_movements SET opened_at = NULL');
+      await admin.query(down);
+      expect(await tem()).toBe(0);
+      await admin.query(up);
+      expect(await tem()).toBe(1);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('a intenção e a diferença devolvida voltam como foram gravadas; outra chave não vê', async () => {
+    const id = `sub_int_${run}`;
+    expect(await repository.getPlanIntent(id)).toBeUndefined();
+    const cheia = {
+      stripeSubscriptionId: id, next: { priceId: 'price_a', interval: 'sixMonth' as const, markedAt: '2026-12-20T10:00:00.000Z' }, now: { priceId: 'price_b', requestedAt: '2026-12-20T11:00:00.000Z' },
+      open: true,
+    };
+    await repository.savePlanIntent(cheia);
+    expect(await repository.getPlanIntent(id)).toEqual(cheia);
+    await repository.savePlanIntent({ stripeSubscriptionId: id, open: false });
+    expect(await repository.getPlanIntent(id)).toEqual({ stripeSubscriptionId: id, open: false });
+    expect((await context.database.withTenantScope(grupo, (tx) => tx.execute('SELECT 1 FROM public.billing_plan_intents'))).rows).toEqual([]);
+    const devolvida = estorno({ stripeSubscriptionId: id, reference: `ch_int_${run}`, billingReason: 'subscription_update', previousPeriodEnd: '2027-01-10T00:00:00.000Z', periodEnd: '2027-12-20T00:00:00.000Z' });
+    await repository.recordPaymentMovement(devolvida);
+    expect(await repository.listPaymentMovements(id)).toEqual([devolvida]);
+  });
+
+  describe('com a Stripe simulada', () => {
+    let stripe: StripePlanFake;
+    const configuracao = { ...PRECOS_ENV, STRIPE_SECRET_KEY: 'sk_test_redacted' };
+    const cobranca = (repo: DrizzleBillingRepository) => segBilling({
+      repository: repo, semAssinatura: true, precos: PRECOS_ENV, gateway: (r) => new StripeNodeBillingGateway({ secretKey: 'sk_test_redacted', repository: r }),
+    }).billing;
+    const contratar = (billing: ReturnType<typeof cobranca>, scope: { tenantId: string; companyId: string }) => billing.createCheckoutSession({
+      ...scope, planCode: 'business', interval: 'monthly', successUrl: 'http://localhost:5173/ok', cancelUrl: 'http://localhost:5173/nao',
+    });
+    const nova = () => ({ tenantId: `sim-t-${randomUUID()}`, companyId: `sim-c-${randomUUID()}` });
+
+    beforeAll(async () => {
+      await ensureBillingPlansAsMigrator(migrationUrl!, ['starter', 'business']);
+      await admin.query("UPDATE public.plans SET stripe_price_monthly_id = 'price_' || code || '_monthly', stripe_price_yearly_id = 'price_' || code || '_yearly' WHERE code IN ('starter', 'business')");
+    });
+    beforeEach(() => { stripe = new StripePlanFake(randomInt(1e12)); lugar.client = stripe.client; });
+
+    it('duas pessoas da mesma empresa contratando em servidores diferentes: uma sessão aberta', async () => {
+      const outroServidor = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' })));
+      try {
+        const servidores = [cobranca(repository), cobranca(new DrizzleBillingRepository(new DrizzleBillingPersistenceClient(outroServidor)))];
+        const empresa = nova();
+        const pedidos = await Promise.allSettled([0, 1, 0, 1].map((n) => contratar(servidores[n]!, empresa)));
+        expect(pedidos.map((pedido) => pedido.status)).toEqual(Array(4).fill('fulfilled'));
+        expect([...stripe.sessoes.values()].filter((sessao) => sessao.status === 'open')).toHaveLength(1);
+      } finally {
+        await outroServidor.shutdown();
+      }
+    }, 60_000);
+
+    /** Pagou, e gravar a assinatura falhou de vez: o acesso não saiu. */
+    const pagoSemAcesso = async () => {
+      const empresa = nova();
+      let falhar = true;
+      const repo = new DrizzleBillingRepository(new DrizzleBillingPersistenceClient(context.database));
+      const gravar = repo.saveSubscription.bind(repo);
+      vi.spyOn(repo, 'saveSubscription').mockImplementation(async (item) => {
+        if (falhar) throw Object.assign(new Error('falha de teste'), { code: 'FALHA_DE_TESTE', statusCode: 409 });
+        return gravar(item);
+      });
+      const billing = cobranca(repo);
+      const { app, close } = await buildTestApp(configuracao, { billing });
+      const { checkoutSessionId } = await contratar(billing, empresa);
+      const customer = `cus_${randomUUID()}`;
+      const { data } = stripe.pagarCheckout(checkoutSessionId) as { data: { object: Record<string, unknown> } };
+      Object.assign(stripe.sessoes.get(checkoutSessionId)!, { customer });
+      const id = `evt_sim${randomUUID().replaceAll('-', '')}`;
+      expect((await avisar(app, stripe.evento('checkout.session.completed', { ...data.object, customer }, Date.now() - HORA, id))).json()).toMatchObject({ data: { processed: false } });
+      falhar = false;
+      const pedir = async (url: string, payload: object = {}) => {
+        const now = Math.floor(Date.now() / 1000);
+        const token = await new SignJWT({ tenantId: 'tenant_1', role: 'platform_owner', allowedRoles: ['platform_owner'], allowedCompanyIds: [], isPlatformActor: true, amr: ['webauthn'], auth_time: now })
+          .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject('platform_owner-1').setIssuedAt(now).setExpirationTime(now + 3_600)
+          .sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+        const response = await app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${token}` }, payload });
+        return { status: response.statusCode, code: (response.json() as { error?: { code: string } }).error?.code };
+      };
+      return {
+        empresa, billing, close, assinatura: stripe.assinaturas.get(`sub_${checkoutSessionId}`)!,
+        encerrar: () => pedir(`/api/platform/unreleased-payments/${id}/close`, { outcome: 'closed', reason: 'cliente desistiu' }),
+        liberar: () => pedir(`/api/platform/webhooks/${id}/retry`),
+        trilha: async () => (await admin.query("SELECT tenant_id, company_id, metadata ->> 'outcome' AS outcome, metadata ->> 'actorId' AS quem FROM public.billing_events WHERE event_type = 'payment_release_requested' AND metadata ->> 'stripeEventId' = $1 ORDER BY created_at", [id])).rows,
+      };
+    };
+
+    it('encerrar pela tela: responde 200 e a trilha diz quem; de novo, já encerrado', async () => {
+      const t = await pagoSemAcesso();
+      try {
+        expect(await t.encerrar()).toEqual({ status: 409, code: 'BILLING_CLOSE_STILL_CHARGING' });
+        t.assinatura.cancel_at_period_end = true;
+        expect(await t.encerrar()).toEqual({ status: 200, code: undefined });
+        expect(await t.trilha()).toEqual([{ tenant_id: t.empresa.tenantId, company_id: t.empresa.companyId, outcome: 'closed', quem: 'platform_owner-1' }]);
+        expect(await t.encerrar()).toEqual({ status: 409, code: 'BILLING_RELEASE_ALREADY_CLOSED' });
+      } finally { await t.close(); }
+    }, 60_000);
+
+    it('liberar: a recusa diz o motivo e fica na trilha; liberado, o acesso sai', async () => {
+      const t = await pagoSemAcesso();
+      try {
+        t.assinatura.status = 'canceled';
+        expect(await t.liberar()).toEqual({ status: 409, code: 'BILLING_RELEASE_SUBSCRIPTION_ENDED' });
+        t.assinatura.status = 'active';
+        expect(await t.liberar()).toEqual({ status: 200, code: undefined });
+        expect(await repository.getActiveSubscription(t.empresa)).toMatchObject({ status: 'active' });
+        expect((await t.trilha()).map((item) => item.outcome)).toEqual(['BILLING_RELEASE_SUBSCRIPTION_ENDED', 'released']);
+      } finally { await t.close(); }
+    }, 60_000);
+
+    it('aviso, "Conferir pagamento" e rotina juntos: um acesso, e nenhuma resposta de banco fora', async () => {
+      for (let rodada = 0; rodada < 4; rodada += 1) {
+        const t = await pagoSemAcesso();
+        try {
+          const respostas = await Promise.all([t.liberar(), t.billing.reconcilePayment(t.empresa).catch((error: { code: string }) => error.code), t.billing.reconcilePayment(t.empresa).catch((error: { code: string }) => error.code)]);
+          expect(JSON.stringify(respostas)).not.toMatch(/BILLING_UNAVAILABLE/u);
+          expect(await repository.getActiveSubscription(t.empresa)).toMatchObject({ status: 'active' });
+          await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [t.empresa.tenantId, t.empresa.companyId]);
+          expect((await admin.query('SELECT count(*)::int AS n FROM public.subscriptions WHERE company_id = $1', [t.empresa.companyId])).rows).toEqual([{ n: 1 }]);
+        } finally { await t.close(); }
+      }
+    }, 90_000);
+
+    it('contestação ganha com um mensal contratado no meio, em dois servidores ao mesmo tempo: o plano longo volta, e uma assinatura só cobra', async () => {
+      const outroServidor = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' })));
+      const servidores = [repository, new DrizzleBillingRepository(new DrizzleBillingPersistenceClient(outroServidor))].map((repo) => cobranca(repo));
+      const apps = await Promise.all(servidores.map((billing) => buildTestApp(configuracao, { billing })));
+      try {
+        for (let rodada = 0; rodada < 4; rodada += 1) {
+          const empresa = nova();
+          const longo = `sub_sim_${randomUUID()}`;
+          const inicio = Math.floor((Date.now() - 5 * DAY) / 1000);
+          const assinatura = stripe.criar({ id: longo, price: 'price_business_yearly', inicio });
+          const now = new Date().toISOString();
+          const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa, status: 'active', stripeCustomerId: `cus_${randomUUID()}`, metadata: {}, createdAt: now, updatedAt: now });
+          await repository.saveSubscription({
+            id: randomUUID(), ...empresa, billingCustomerId: customer.id, planId: (await repository.getPlanByCode('business'))!.id, stripeSubscriptionId: longo, status: 'active', interval: 'yearly',
+            currentPeriodStart: new Date(inicio * 1000).toISOString(), currentPeriodEnd: new Date(assinatura.items.data[0]!.current_period_end * 1000).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+          });
+          const paga = (id: string) => stripe.evento('invoice.paid', { ...stripe.faturas.get(id)!, object: 'invoice', status_transitions: { paid_at: Math.floor(Date.now() / 1000) } });
+          /** Reenvia enquanto a resposta não for 200, como a Stripe. */
+          const entregar = async (servidor: number, aviso: Record<string, unknown>) => {
+            let resposta = '';
+            for (let vez = 0; vez < 100; vez += 1) {
+              const { statusCode, body } = await avisar(apps[servidor]!.app, aviso);
+              if (statusCode === 200) return;
+              resposta = `${statusCode} ${body}`;
+              // Vez ocupada ou Stripe ainda sem confirmar: reenvia. Falha do banco, não.
+              expect(resposta).not.toMatch(/BILLING_UNAVAILABLE/u);
+              await new Promise((seguir) => setTimeout(seguir, 100));
+            }
+            throw new Error(`aviso ${String(aviso.type)} recusado: ${resposta}`);
+          };
+          const primeira = assinatura.latest_invoice!;
+          await entregar(0, paga(primeira));
+          await entregar(0, stripe.contestar(primeira, 'charge.dispute.created', 'needs_response'));
+          const { checkoutSessionId } = await servidores[1]!.createCheckoutSession({ ...empresa, planCode: 'starter', interval: 'monthly', successUrl: 'http://localhost:5173/ok', cancelUrl: 'http://localhost:5173/nao' });
+          const pago = stripe.pagarCheckout(checkoutSessionId) as { data: { object: Record<string, unknown> } };
+          pago.data.object.customer = customer.stripeCustomerId;
+          Object.assign(stripe.sessoes.get(checkoutSessionId)!, { customer: customer.stripeCustomerId });
+          await entregar(1, pago);
+          const mensal = stripe.assinaturas.get(`sub_${checkoutSessionId}`)!;
+          expect(await repository.getActiveSubscription(empresa)).toMatchObject({ stripeSubscriptionId: mensal.id, interval: 'monthly' });
+          const ganha = stripe.contestar(primeira, 'charge.dispute.closed', 'won');
+          const conferir = (servidor: number) => servidores[servidor]!.reconcilePayment(empresa).catch((error: { statusCode?: number }) => { if (error.statusCode !== 503 && error.statusCode !== 409) throw error; });
+          await Promise.all([entregar(0, ganha), entregar(1, ganha), entregar(1, paga(mensal.latest_invoice!)), conferir(0), conferir(1)]);
+          await conferir(0);
+          expect(await repository.getActiveSubscription(empresa)).toMatchObject({ stripeSubscriptionId: longo, interval: 'yearly', paidUntil: expect.any(String), cancelAtPeriodEnd: false });
+          expect([assinatura.cancel_at_period_end, mensal.cancel_at_period_end]).toEqual([false, true]);
+          expect((await repository.listSubscriptions(empresa)).filter((item) => item.paidUntil)).toHaveLength(1);
+        }
+      } finally {
+        for (const { close } of apps) await close();
+        await outroServidor.shutdown();
+      }
+    }, 120_000);
+    it('a rotina do worker termina a descida que ficou pela metade e guarda quando conferiu', async () => {
+      const empresa = nova();
+      const id = `sub_sim_${randomUUID()}`;
+      const inicio = Math.floor((Date.now() - 5 * DAY) / 1000);
+      const assinatura = stripe.criar({ id, price: 'price_business_monthly', inicio });
+      const now = new Date().toISOString();
+      const customer = await repository.saveCustomer({ id: randomUUID(), ...empresa, status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+      await repository.saveSubscription({
+        id: randomUUID(), ...empresa, billingCustomerId: customer.id, planId: (await repository.getPlanByCode('business'))!.id, stripeSubscriptionId: id, status: 'active', interval: 'monthly',
+        currentPeriodStart: new Date(inicio * 1000).toISOString(), currentPeriodEnd: new Date(assinatura.items.data[0]!.current_period_end * 1000).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+      });
+      await repository.savePlanIntent({ stripeSubscriptionId: id, next: { priceId: 'price_starter_monthly', interval: 'monthly', markedAt: now }, now: { priceId: 'price_enterprise_monthly', requestedAt: new Date(Date.now() - HORA).toISOString() }, open: true });
+      const conferir = workerPaymentCheck(ConfigService.fromEnv(validEnv(configuracao)), context.database, () => {});
+      expect((await conferir!()).companies).toBeGreaterThan(0);
+      expect(await repository.getPlanIntent(id)).toMatchObject({ next: { priceId: 'price_starter_monthly' }, open: false });
+      expect((await admin.query('SELECT count(*)::int AS n FROM public.billing_payment_checks WHERE company_id = $1', [empresa.companyId])).rows).toEqual([{ n: 1 }]);
+      stripe.virarPeriodo(id);
+      expect(stripe.pagas().at(-1)).toEqual({ motivo: 'subscription_cycle', cents: PLAN_PRICES_CENTS.starter.monthly });
+      expect(workerPaymentCheck(ConfigService.fromEnv(validEnv({})), context.database, () => {})).toBeUndefined();
+    }, 60_000);
+  });
+
+  it('a migração da intenção: o down recusa com pedido em curso ou diferença devolvida; vazia, desce e sobe de novo', async () => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const nome = '20261229000360_billing_intencao_do_plano_e_conferencia.sql';
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const recusa = async (motivo: RegExp) => { await admin.query('SAVEPOINT s'); await expect(admin.query(down)).rejects.toThrow(motivo); await admin.query('ROLLBACK TO SAVEPOINT s'); };
+    await admin.query('BEGIN');
+    try {
+      await admin.query("INSERT INTO public.billing_plan_intents (stripe_subscription_id, open) VALUES ('sub_down', true)");
+      await recusa(/DOWN_HAS_INTENTS/u);
+      await admin.query('DELETE FROM public.billing_plan_intents');
+      await recusa(/DOWN_HAS_DIFFERENCES/u);
+      await admin.query('UPDATE public.billing_payment_movements SET previous_period_end = NULL');
+      await admin.query(down);
+      expect((await admin.query("SELECT to_regclass('public.billing_plan_intents') AS a, to_regclass('public.billing_payment_checks') AS b")).rows).toEqual([{ a: null, b: null }]);
+      await admin.query('SELECT * FROM dz23_private.list_companies_for_payment_check(10)');
+      await admin.query(up);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('duas assinaturas cobrando na mesma empresa aparecem para a administração, e só para ela', async () => {
+    const dupla = { tenantId: `mov-d-${run}`, companyId: `mov-e-${run}` };
+    const now = new Date().toISOString();
+    const customer = await repository.saveCustomer({ id: randomUUID(), ...dupla, status: 'active', metadata: {}, createdAt: now, updatedAt: now });
+    const planId = (await repository.getPlanByCode('starter'))!.id;
+    const [um, dois] = ['1', '2'].map((n) => ({
+      id: randomUUID(), ...dupla, billingCustomerId: customer.id, planId, stripeSubscriptionId: `sub_dup${n}_${run}`, status: 'active' as const, interval: 'monthly' as const,
+      currentPeriodStart: now, currentPeriodEnd: new Date(Date.now() + 25 * DAY).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
+    }));
+    const vistas = async () => (await listDuplicateSubscriptions(context.database, 'master')).filter((item) => item.companyId === dupla.companyId);
+    await repository.saveSubscription(um!);
+    expect(await vistas()).toEqual([]);
+    await repository.saveSubscription(dois!);
+    const [achada] = await vistas();
+    expect(achada?.stripeSubscriptionIds.toSorted()).toEqual([um!.stripeSubscriptionId, dois!.stripeSubscriptionId]);
+    await expect(context.database.withTenantScope(dupla, (tx) => tx.execute('SELECT * FROM public.billing_duplicate_subscriptions()'))).rejects.toThrow();
+    // Com o término marcado numa delas, não há mais cobrança em dobro.
+    await repository.saveSubscription({ ...dois!, cancelAtPeriodEnd: true });
+    expect(await vistas()).toEqual([]);
+  });
+
+  it.each([
+    ['20261229000330_billing_avisos_pendentes_na_administracao.sql', 'webhook_events_platform_pending_select'],
+    ['20261229000340_billing_pagamento_sem_acesso_e_assinatura_dupla.sql', 'webhook_events_platform_failed_checkout_select'],
+  ])('a migração %s desce e sobe de novo', async (nome, politica) => {
+    const scripts = path.resolve(__dirname, '../api/src/database/migration/scripts');
+    const [up, down] = [readFileSync(path.join(scripts, nome), 'utf8'), readFileSync(path.join(scripts, 'down', nome), 'utf8')];
+    const tem = async () => (await admin.query('SELECT count(*)::int AS n FROM pg_policy WHERE polname = $1', [politica])).rows[0].n;
     await admin.query('BEGIN');
     try {
       await admin.query(down);

@@ -26,6 +26,8 @@ import type {
   PlanFeature,
 } from '../billing.types.js';
 import type { PaymentMovement } from '../payment-movements.js';
+import type { PlanIntent } from '../subscriptions/plan-entitlement.js';
+import type { BillingInterval } from '../billing.types.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -42,6 +44,10 @@ import type {
   GroupUsageInput,
   UsageConsumptionResult,
   UsageCounterKey,
+  ClosePaymentInput,
+  PaymentClosure,
+  OpenedCheckout,
+  PaymentReleaseTrail,
   WebhookEventClaim,
   WebhookEventClaimInput,
   WebhookEventCompletion,
@@ -60,7 +66,7 @@ type ExecuteRows<TRow> = {
 };
 
 type SelectQueryBuilder<TRow> = ExecuteRows<TRow> & {
-  orderBy(condition: unknown): ExecuteRows<TRow>;
+  orderBy(condition: unknown): ExecuteRows<TRow> & { limit(count: number): ExecuteRows<TRow> };
 };
 
 type SelectFromBuilder<TRow> = {
@@ -348,21 +354,34 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
     }), input.now);
   }
 
+  async listSubscriptions(input: { tenantId: string; companyId: string }): Promise<BillingSubscription[]> {
+    const rows = await this.database.withTenantScope(input, (transaction) => this.client(transaction).select()
+      .from(subscriptions)
+      .where(and(eq(subscriptions.tenantId, input.tenantId), eq(subscriptions.companyId, input.companyId), isNull(subscriptions.deletedAt)))
+      .orderBy(desc(subscriptions.createdAt))
+      .execute() as Promise<SubscriptionRow[]>);
+    return rows.map(subscriptionFromRow);
+  }
+
   /** Numa instrução só; a regra de substituição é a de movementReplaces. */
   async recordPaymentMovement(movement: PaymentMovement): Promise<void> {
     await this.withTombstoneKey(movement.stripeSubscriptionId, (transaction) => transaction.execute(sql`
       INSERT INTO public.billing_payment_movements AS movement
         (kind, reference, stripe_subscription_id, blocks, amount_cents, charge_amount_cents, invoice_id, period_end,
-          billing_reason, occurred_at, stripe_event_id, settled)
+          billing_reason, previous_period_end, opened_at, occurred_at, stripe_event_id, settled)
       VALUES (${movement.kind}, ${movement.reference}, ${movement.stripeSubscriptionId}, ${movement.blocks},
         ${movement.amountCents}::bigint, ${movement.chargeAmountCents}::bigint, ${movement.invoiceId ?? null},
-        ${movement.periodEnd ?? null}::timestamptz, ${movement.billingReason ?? null}, ${movement.occurredAt}::timestamptz,
+        ${movement.periodEnd ?? null}::timestamptz, ${movement.billingReason ?? null},
+        ${movement.previousPeriodEnd ?? null}::timestamptz, ${movement.openedAt ?? null}::timestamptz, ${movement.occurredAt}::timestamptz,
         ${movement.stripeEventId}, ${movement.settled ?? false})
       ON CONFLICT (kind, reference) DO UPDATE
         SET blocks = EXCLUDED.blocks, settled = EXCLUDED.settled, amount_cents = EXCLUDED.amount_cents, charge_amount_cents = EXCLUDED.charge_amount_cents,
             invoice_id = EXCLUDED.invoice_id, period_end = EXCLUDED.period_end, billing_reason = EXCLUDED.billing_reason,
+            previous_period_end = EXCLUDED.previous_period_end, opened_at = EXCLUDED.opened_at,
             occurred_at = EXCLUDED.occurred_at, stripe_event_id = EXCLUDED.stripe_event_id, updated_at = now()
-        WHERE movement.occurred_at < EXCLUDED.occurred_at
+        WHERE CASE WHEN movement.settled AND EXCLUDED.settled AND movement.blocks = EXCLUDED.blocks
+            THEN EXCLUDED.occurred_at > EXCLUDED.opened_at AND (movement.occurred_at <= EXCLUDED.opened_at OR EXCLUDED.occurred_at < movement.occurred_at)
+            ELSE movement.occurred_at < EXCLUDED.occurred_at END
           OR (movement.occurred_at = EXCLUDED.occurred_at
             AND (EXCLUDED.settled AND NOT movement.settled
               OR EXCLUDED.settled = movement.settled
@@ -376,6 +395,50 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
       SELECT * FROM public.billing_payment_movements WHERE stripe_subscription_id = ${stripeSubscriptionId}
     `));
     return result.rows.map((row) => paymentMovementFromRow(row as PaymentMovementRow));
+  }
+
+  async getPlanIntent(stripeSubscriptionId: string): Promise<PlanIntent | undefined> {
+    const result = await this.withTombstoneKey(stripeSubscriptionId, (transaction) => transaction.execute(sql`
+      SELECT * FROM public.billing_plan_intents WHERE stripe_subscription_id = ${stripeSubscriptionId}
+    `));
+    const row = result.rows[0] as PlanIntentRow | undefined;
+    if (!row) return undefined;
+    const iso = (value: Date | string) => new Date(value).toISOString();
+    return {
+      stripeSubscriptionId,
+      ...(row.next_price_id && row.next_interval && row.next_marked_at
+        ? { next: { priceId: row.next_price_id, interval: row.next_interval, markedAt: iso(row.next_marked_at) } }
+        : {}),
+      ...(row.now_price_id && row.now_requested_at ? { now: { priceId: row.now_price_id, requestedAt: iso(row.now_requested_at) } } : {}),
+      open: row.open,
+    };
+  }
+
+  async savePlanIntent(intent: PlanIntent): Promise<void> {
+    const { next, now } = intent;
+    await this.withTombstoneKey(intent.stripeSubscriptionId, (transaction) => transaction.execute(sql`
+      INSERT INTO public.billing_plan_intents
+        (stripe_subscription_id, next_price_id, next_interval, next_marked_at, now_price_id, now_requested_at, open)
+      VALUES (${intent.stripeSubscriptionId}, ${next?.priceId ?? null}, ${next?.interval ?? null}, ${next?.markedAt ?? null}::timestamptz,
+        ${now?.priceId ?? null}, ${now?.requestedAt ?? null}::timestamptz, ${intent.open})
+      ON CONFLICT (stripe_subscription_id) DO UPDATE
+        SET next_price_id = EXCLUDED.next_price_id, next_interval = EXCLUDED.next_interval, next_marked_at = EXCLUDED.next_marked_at,
+            now_price_id = EXCLUDED.now_price_id, now_requested_at = EXCLUDED.now_requested_at,
+            open = EXCLUDED.open, updated_at = now()
+    `));
+  }
+
+  async markPaymentChecked({ confirmed = true, ...scope }: { tenantId: string; companyId: string; confirmed?: boolean }): Promise<void> {
+    await this.database.withTenantScope(scope, (transaction) => transaction.execute(sql`
+      INSERT INTO public.billing_payment_checks AS checks (tenant_id, company_id, checked_at, confirmed_at)
+      VALUES (${scope.tenantId}, ${scope.companyId}, now(), CASE WHEN ${confirmed}::boolean THEN now() END)
+      ON CONFLICT (tenant_id, company_id) DO UPDATE
+         SET checked_at = EXCLUDED.checked_at, confirmed_at = COALESCE(EXCLUDED.confirmed_at, checks.confirmed_at)
+    `));
+  }
+
+  async recordPaymentRelease(trail: PaymentReleaseTrail): Promise<void> {
+    await this.database.withRlsContext({ keys: {} }, (transaction) => recordReleaseTrail(transaction, trail));
   }
 
   /** Só os ids das empresas do grupo com assinatura (a função confere o inquilino da transação). */
@@ -694,6 +757,7 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
             cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
             gracePeriodEndsAt: subscription.gracePeriodEndsAt ? new Date(subscription.gracePeriodEndsAt) : null,
             // F0-D6e: nunca zera nem volta (GREATEST ignora nulo): o campo ausente mantém o atual.
+            paidUntil: subscription.paidUntil ? new Date(subscription.paidUntil) : null,
             lastStripeEventAt: sql`GREATEST(${subscriptions.lastStripeEventAt}, excluded.last_stripe_event_at)`,
             updatedAt: now,
             deletedAt: null,
@@ -718,6 +782,7 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
         .set({
           status: input.status,
           ...(input.cancelAtPeriodEnd === undefined ? {} : { cancelAtPeriodEnd: input.cancelAtPeriodEnd }),
+          ...(input.waivePaidTime ? { paidUntil: null } : {}),
           updatedAt: now,
           ...(input.status === 'canceled' ? { canceledAt: now } : {}),
         })
@@ -981,10 +1046,10 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
           eq(billingEvents.eventType, 'checkout_session_created'),
           eq(billingEvents.tenantId, tenantId),
           eq(billingEvents.companyId, companyId),
-          sql`${billingEvents.createdAt} > now() - interval '48 hours'`,
           isNull(billingEvents.deletedAt),
         ))
         .orderBy(desc(billingEvents.createdAt))
+        .limit(1)
         .execute() as Promise<Array<{
           id: string;
           tenantId: string;
@@ -1007,6 +1072,14 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
       metadata: row.metadata,
       createdAt: row.createdAt.toISOString(),
     } : undefined;
+  }
+
+  async getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined> {
+    const result = await this.database.getClient().execute(sql`
+      SELECT checkout_session_id, created_at FROM public.get_latest_public_billing_checkout(${ownerEmail})
+    `);
+    const row = result.rows[0] as { checkout_session_id: string; created_at: Date | string } | undefined;
+    return row ? { checkoutSessionId: row.checkout_session_id, createdAt: new Date(row.created_at).toISOString() } : undefined;
   }
 
   async getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined> {
@@ -1039,18 +1112,22 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
     const token = randomUUID();
     return this.database.withWebhookEventId(input.stripeEventId, async (transaction) => {
       const claimed = await transaction.execute(sql`
-        INSERT INTO public.webhook_events (id, stripe_event_id, event_type, status, payload_hash, created_at, claimed_at, claim_token)
+        INSERT INTO public.webhook_events (id, stripe_event_id, event_type, status, payload_hash, created_at, claimed_at, claim_token, checkout_session_id)
         VALUES (gen_random_uuid(), ${input.stripeEventId}, ${input.eventType}, 'received', ${input.payloadHash},
-          ${input.now.toISOString()}::timestamptz, ${input.now.toISOString()}::timestamptz, ${token}::uuid)
+          ${input.now.toISOString()}::timestamptz, ${input.now.toISOString()}::timestamptz, ${token}::uuid, ${input.checkoutSessionId ?? null})
         ON CONFLICT (stripe_event_id) DO UPDATE
           SET claimed_at = EXCLUDED.claimed_at, claim_token = EXCLUDED.claim_token,
-              event_type = EXCLUDED.event_type, payload_hash = EXCLUDED.payload_hash
-          WHERE public.webhook_events.status = 'received'
+              event_type = EXCLUDED.event_type, payload_hash = EXCLUDED.payload_hash, status = 'received',
+              checkout_session_id = COALESCE(public.webhook_events.checkout_session_id, EXCLUDED.checkout_session_id)
+          WHERE public.webhook_events.resolution IS NULL AND ((public.webhook_events.status = 'failed' AND ${input.retryFailed === true}::boolean) OR (public.webhook_events.status = 'received'
             AND (public.webhook_events.claimed_at IS NULL
-              OR public.webhook_events.claimed_at <= ${input.now.toISOString()}::timestamptz - make_interval(secs => ${input.staleAfterSeconds}::double precision))
+              OR public.webhook_events.claimed_at <= ${input.now.toISOString()}::timestamptz - make_interval(secs => ${input.staleAfterSeconds}::double precision))))
         RETURNING id
       `);
-      if (claimed.rows.length > 0) return { claimed: true, token };
+      if (claimed.rows.length > 0) {
+        if (input.trail) await recordReleaseTrail(transaction, input.trail);
+        return { claimed: true, token };
+      }
       const rows = await this.client(transaction).select()
         .from(webhookEvents)
         .where(eq(webhookEvents.stripeEventId, input.stripeEventId))
@@ -1071,15 +1148,18 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
   /** F0-D6g: conclui só a reserva deste token (outra que retomou o evento vencido não é tocada). */
   async completeWebhookEvent(input: WebhookEventCompletion): Promise<boolean> {
     const { record } = input;
-    const result = await this.database.withWebhookEventId(record.stripeEventId, (transaction) => transaction.execute(sql`
+    return this.database.withWebhookEventId(record.stripeEventId, async (transaction) => {
+      const result = await transaction.execute(sql`
       UPDATE public.webhook_events
         SET status = ${record.status}, event_type = ${record.eventType}, payload_hash = ${record.payloadHash},
             error_code = ${record.errorCode ?? null}, processed_at = ${record.processedAt ?? null}::timestamptz,
             claimed_at = NULL, claim_token = NULL
       WHERE stripe_event_id = ${record.stripeEventId} AND status = 'received' AND claim_token = ${input.token}::uuid
       RETURNING id
-    `));
-    return result.rows.length > 0;
+      `);
+      if (result.rows.length > 0 && input.trail) await recordReleaseTrail(transaction, input.trail);
+      return result.rows.length > 0;
+    });
   }
 
   async releaseWebhookEventClaim(stripeEventId: string, token: string): Promise<void> {
@@ -1087,6 +1167,18 @@ export class DrizzleBillingPersistenceClient implements BillingRepository {
       UPDATE public.webhook_events SET claimed_at = NULL, claim_token = NULL
       WHERE stripe_event_id = ${stripeEventId} AND status = 'received' AND claim_token = ${token}::uuid
     `));
+  }
+
+  /** A função do banco só aceita o escopo de plataforma e grava nas linhas da mesma sessão que ainda não têm desfecho. */
+  async closeUnreleasedPayment(input: ClosePaymentInput): Promise<boolean> {
+    return this.database.withPlatformScope(input.actorId, async (transaction) => {
+      const result = await transaction.execute(sql`
+        SELECT public.billing_close_unreleased_payment(${input.stripeEventId}, ${input.resolution}, ${input.reason}) AS closed
+      `);
+      const closed = (result.rows[0] as { closed?: unknown } | undefined)?.closed === true;
+      if (closed) await recordReleaseTrail(transaction, input.trail);
+      return closed;
+    });
   }
 
   async recordWebhookEvent(event: WebhookEventRecord): Promise<WebhookEventRecord> {
@@ -1216,10 +1308,28 @@ function subscriptionFromRow(row: SubscriptionRow): BillingSubscription {
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
     ...(row.gracePeriodEndsAt ? { gracePeriodEndsAt: row.gracePeriodEndsAt.toISOString() } : {}),
     ...(row.lastStripeEventAt ? { lastStripeEventAt: row.lastStripeEventAt.toISOString() } : {}),
+    ...(row.paidUntil ? { paidUntil: row.paidUntil.toISOString() } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...(row.deletedAt ? { deletedAt: row.deletedAt.toISOString() } : {}),
   };
+}
+
+type PlanIntentRow = {
+  next_price_id: string | null;
+  next_interval: BillingInterval | null;
+  next_marked_at: Date | string | null;
+  now_price_id: string | null;
+  now_requested_at: Date | string | null;
+  open: boolean;
+};
+
+/** Na transação de quem chama. A função aceita também o pagamento que ainda não tem empresa. */
+async function recordReleaseTrail(transaction: DatabaseTransaction, trail: PaymentReleaseTrail): Promise<void> {
+  await transaction.execute(sql`
+    SELECT public.record_billing_payment_release(${trail.id}::uuid, ${trail.tenantId}, ${trail.companyId ?? null}, ${trail.eventType},
+      ${JSON.stringify(trail.metadata)}::jsonb, ${trail.createdAt}::timestamptz)
+  `);
 }
 
 type PaymentMovementRow = {
@@ -1233,6 +1343,8 @@ type PaymentMovementRow = {
   invoice_id: string | null;
   period_end: Date | string | null;
   billing_reason: string | null;
+  previous_period_end: Date | string | null;
+  opened_at: Date | string | null;
   occurred_at: Date | string;
   stripe_event_id: string;
 };
@@ -1249,6 +1361,8 @@ function paymentMovementFromRow(row: PaymentMovementRow): PaymentMovement {
     ...(row.invoice_id ? { invoiceId: row.invoice_id } : {}),
     ...(row.period_end ? { periodEnd: new Date(row.period_end).toISOString() } : {}),
     ...(row.billing_reason ? { billingReason: row.billing_reason } : {}),
+    ...(row.previous_period_end ? { previousPeriodEnd: new Date(row.previous_period_end).toISOString() } : {}),
+    ...(row.opened_at ? { openedAt: new Date(row.opened_at).toISOString() } : {}),
     occurredAt: new Date(row.occurred_at).toISOString(),
     stripeEventId: row.stripe_event_id,
   };
@@ -1271,6 +1385,7 @@ function subscriptionToRow(subscription: BillingSubscription, now: Date): Record
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     gracePeriodEndsAt: subscription.gracePeriodEndsAt ? new Date(subscription.gracePeriodEndsAt) : null,
     lastStripeEventAt: subscription.lastStripeEventAt ? new Date(subscription.lastStripeEventAt) : null,
+    paidUntil: subscription.paidUntil ? new Date(subscription.paidUntil) : null,
     createdAt: new Date(subscription.createdAt),
     updatedAt: now,
   };
@@ -1327,6 +1442,8 @@ function webhookEventFromRow(row: {
   errorCode?: string | null;
   processedAt?: Date | null;
   createdAt: Date;
+  checkoutSessionId?: string | null;
+  resolution?: string | null;
 }): WebhookEventRecord {
   return {
     id: row.id,
@@ -1337,6 +1454,8 @@ function webhookEventFromRow(row: {
     ...(row.errorCode ? { errorCode: row.errorCode } : {}),
     ...(row.processedAt ? { processedAt: row.processedAt.toISOString() } : {}),
     createdAt: row.createdAt.toISOString(),
+    ...(row.checkoutSessionId ? { checkoutSessionId: row.checkoutSessionId } : {}),
+    ...(row.resolution ? { resolution: row.resolution as PaymentClosure } : {}),
   };
 }
 

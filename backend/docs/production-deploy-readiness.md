@@ -75,6 +75,7 @@ as a runtime environment variable. Do not use manual labels such as
 - `JWT_ALLOWED_ALGORITHMS`
 - `JWT_CLOCK_TOLERANCE_SECONDS`
 - `CORS_ORIGIN`
+- `WEBAUTHN_ORIGIN`, `WEBAUTHN_ADMIN_ORIGIN` and `WEBAUTHN_RP_ID`: exact https origins of the site and of the platform admin, both listed in `CORS_ORIGIN`, under one registrable domain. The production check blocks wildcards, shared suffixes and `localhost`.
 - `CORS_ORIGINS` deployment checklist alias for future multi-origin support; the current backend runtime uses `CORS_ORIGIN`.
 - `INTERNAL_SERVICE_TOKEN` with a strong non-placeholder value
 - `INTERNAL_SERVICE_NAME`

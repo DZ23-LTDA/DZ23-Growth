@@ -1,5 +1,33 @@
-export { PublicAuthError, type PublicAuthErrorCode } from './public-auth.errors.js';
+export { authTemporarilyUnavailableError, PublicAuthError, type PublicAuthErrorCode } from './public-auth.errors.js';
 export {
+  issueStepUpAccess,
+  passkeyOriginOf,
+  requestAuditMetadata,
+  requestDevice,
+  requireIdentityConfirmation,
+  requireMethodChangeConfirmation,
+  requireSuspendedPasskeyConfirmation,
+} from './identity-confirmation.js';
+export {
+  handlePasskeyLogin,
+  handlePasskeyLoginPassword,
+  handlePasskeyLoginTenant,
+  handlePasskeyAfterPassword,
+  handlePasskeyPasswordFirst,
+  passkeyRefused,
+  passkeyVerificationRequired,
+} from './passkey-login.handlers.js';
+export {
+  assertEmailProven,
+  isEmailProven,
+  confirmIdentity,
+  enrollCredential,
+  handleRecoveryCodesGenerate,
+  handleRecoveryCodesStatus,
+  handleStepUpCode,
+  handleStepUpPassword,
+  handleStepUpStatus,
+  lastSignInMethod,
   handlePublicAuthRegister,
   handlePublicAuthMe,
   handlePublicAuthLogout,
@@ -28,6 +56,7 @@ export {
   handlePublicAuthTotpConfirm,
   handlePublicAuthTotpDisable,
   handlePublicSecondFactorRequest,
+  withLoginAvailable,
   type PublicAuthTotpRequiredResult,
   type PublicAuthCompanySummary,
   type PublicAuthSessionCompanyResult,

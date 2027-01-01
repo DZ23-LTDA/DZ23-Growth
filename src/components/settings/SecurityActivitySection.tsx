@@ -17,10 +17,10 @@ const ACTION_LABELS: Record<SecurityEvent["action"], string> = {
   session_revoke_all_requested: "Outras sessões encerradas",
   refresh_reused: "Tentativa de reutilizar acesso",
   refresh_failed: "Renovação de acesso falhou",
-  passkey_registered: "Passkey cadastrada",
-  passkey_authenticated: "Entrada com passkey",
-  passkey_authentication_failed: "Tentativa com passkey falhou",
-  passkey_removed: "Passkey removida",
+  passkey_registered: "Chave de acesso criada",
+  passkey_authenticated: "Entrada com chave de acesso",
+  passkey_authentication_failed: "Tentativa com chave de acesso falhou",
+  passkey_removed: "Chave de acesso removida",
   credential_removed: "Dado de acesso retirado",
   second_factor_request: "Pedido sobre a verificação em duas etapas",
 };
@@ -29,7 +29,11 @@ const ACTION_LABELS: Record<SecurityEvent["action"], string> = {
 const REASON_LABELS: Record<string, string> = {
   PASSWORD_REPLACED: "Senha trocada",
   PASSWORD_BEFORE_EMAIL_PROOF: "Senha anterior à confirmação do e-mail retirada",
-  PASSKEYS_BEFORE_EMAIL_PROOF: "Passkeys anteriores à confirmação do e-mail retiradas",
+  PASSKEYS_BEFORE_EMAIL_PROOF: "Chaves de acesso anteriores à confirmação do e-mail retiradas",
+  PASSKEYS_SUSPENDED: "Chaves de acesso suspensas ao redefinir a senha",
+  PASSKEY_REACTIVATED: "Chave de acesso reativada",
+  PASSKEY_REMOVED: "Chave de acesso removida",
+  RECOVERY_CODES_REPLACED: "Códigos de recuperação trocados",
   API_KEYS_SUSPENDED: "Chaves de API suspensas",
   RECOVERY_CODE_USED: "Código de recuperação usado",
   SECOND_FACTOR_RELEASED: "Verificação em duas etapas desligada pela administração do DZ23",
@@ -38,7 +42,7 @@ const REASON_LABELS: Record<string, string> = {
   SECOND_FACTOR_REQUEST_REFUSED: "Pedido de revisão recusado",
   SECOND_FACTOR_REQUEST_CANCELLED: "Pedido de revisão cancelado",
   PASSWORD_RETIRED: "Senha retirada",
-  PASSKEYS_RETIRED: "Passkeys retiradas",
+  PASSKEYS_RETIRED: "Chaves de acesso retiradas",
   SECURITY_UPDATE: "Encerrada por atualização de segurança",
 };
 
@@ -72,7 +76,7 @@ export function SecurityActivitySection() {
   return (
     <SettingsSection
       title="Atividade de segurança"
-      description="Entradas, passkeys e encerramentos registrados somente para sua conta nesta empresa."
+      description="Entradas, chaves de acesso e encerramentos registrados somente para sua conta nesta empresa."
       action={(
         <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
           <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Atualizar
@@ -82,7 +86,7 @@ export function SecurityActivitySection() {
       {loading ? (
         <EmptyState title="Carregando atividade" description="Consultando os registros protegidos da sua conta." />
       ) : events.length === 0 ? (
-        <EmptyState title="Nenhuma atividade recente" description="Novos acessos e alterações de passkey aparecerão aqui." />
+        <EmptyState title="Nenhuma atividade recente" description="Novos acessos e alterações de chave de acesso aparecerão aqui." />
       ) : (
         <ul className="divide-y divide-border rounded-md border border-border">
           {events.slice(0, 12).map((event) => (

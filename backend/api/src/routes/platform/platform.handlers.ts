@@ -3,7 +3,7 @@ import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { sql } from 'drizzle-orm';
 
 import { hasPendingAccessReview } from '../../auth/session-audit/email-proof-review.js';
-import { listPendingBillingNotices } from '../../billing/webhooks/pending-billing-notices.js';
+import { listDuplicateSubscriptions, listPaidTimeLeft, listPendingBillingNotices, listUnreleasedPayments, readPaymentCheckDelay } from '../../billing/webhooks/pending-billing-notices.js';
 import { databaseRecovery } from '../../privacy/retention/recovery-state.js';
 import { successResponse } from '../../core/responses.js';
 import { createTenantContextFromRequest } from '../../composition/index.js';
@@ -20,7 +20,7 @@ import {
 } from '../../security/rotation-attestations/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { PendingBillingNotice } from '../../billing/webhooks/pending-billing-notices.js';
+import type { DuplicateSubscriptions, PaidTimeLeft, PaymentCheckDelay, PendingBillingNotice } from '../../billing/webhooks/pending-billing-notices.js';
 import type { SuccessResponse } from '../../core/responses.js';
 import type { AppEnv } from '../../config/env.js';
 import type { Company } from '../../companies/index.js';
@@ -212,12 +212,52 @@ async function pendingBillingNotices(request: FastifyRequest, app: FastifyInstan
   }
 }
 
+/** Quantos pagamentos estão sem acesso e sem desfecho. null: a consulta falhou. */
+async function unreleasedPayments(request: FastifyRequest, app: FastifyInstance): Promise<number | null> {
+  try {
+    return (await listUnreleasedPayments(app.database, requirePlatformActorId(request), { page: 1, pageSize: 1 })).total;
+  } catch (error) {
+    request.log.error({ event: 'platform_unreleased_payments_check_failed', err: error }, 'pagamentos sem acesso não consultados');
+    return null;
+  }
+}
+
+/** Empresas com mais de uma assinatura cobrando. null: a consulta falhou. */
+async function duplicateSubscriptions(request: FastifyRequest, app: FastifyInstance): Promise<DuplicateSubscriptions[] | null> {
+  try {
+    return await listDuplicateSubscriptions(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_duplicate_subscriptions_check_failed', err: error }, 'assinaturas em dobro não consultadas');
+    return null;
+  }
+}
+
+/** Empresas com tempo pago e assinatura encerrada ou em atraso. null: a consulta falhou. */
+async function paidTimeLeft(request: FastifyRequest, app: FastifyInstance): Promise<PaidTimeLeft[] | null> {
+  try {
+    return await listPaidTimeLeft(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_paid_time_left_check_failed', err: error }, 'tempo pago sem assinatura em dia não consultado');
+    return null;
+  }
+}
+
+/** Conferência diária da cobrança parada. null: a consulta falhou. */
+async function paymentCheckDelay(request: FastifyRequest, app: FastifyInstance): Promise<PaymentCheckDelay | null> {
+  try {
+    return await readPaymentCheckDelay(app.database, requirePlatformActorId(request));
+  } catch (error) {
+    request.log.error({ event: 'platform_payment_check_delay_failed', err: error }, 'atraso da conferência da cobrança não consultado');
+    return null;
+  }
+}
+
 export async function handlePlatformOverview(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformRead(request);
-  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices, recovery] = await Promise.all([
+  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices, duplicates, paidTime, unreleased, checkDelay, recovery] = await Promise.all([
     platformServices(app),
     platformWebhooks(app),
     platformBillingSummary(app),
@@ -225,6 +265,10 @@ export async function handlePlatformOverview(
     listVisibleUsers(request, app),
     pendingAccessReview(request, app),
     pendingBillingNotices(request, app),
+    duplicateSubscriptions(request, app),
+    paidTimeLeft(request, app),
+    unreleasedPayments(request, app),
+    paymentCheckDelay(request, app),
     databaseRecovery(app.database),
   ]);
 
@@ -232,6 +276,10 @@ export async function handlePlatformOverview(
     databaseRecovery: recovery,
     accessReviewPending,
     pendingBillingNotices: billingNotices,
+    duplicateSubscriptions: duplicates,
+    paidTimeLeft: paidTime,
+    unreleasedPayments: unreleased,
+    paymentCheckDelay: checkDelay,
     activeTenants: request.membershipContext ? 1 : 0,
     activeCompanies: companies.length,
     activeUsers: users.length,
@@ -549,12 +597,19 @@ function rotationScopeForIntegration(id: string): SecretRotationScope | null {
   return scopes[id] ?? null;
 }
 
-export function handlePlatformWebhookRetry(
+/** Aviso da Stripe (evt_…): libera de novo o checkout pago cujo acesso falhou. Os outros avisos são reenviados no provedor. */
+export async function handlePlatformWebhookRetry(
   request: FastifyRequest,
-): SuccessResponse<Record<string, unknown>> {
+  app: FastifyInstance,
+): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformAdmin(request);
+  const id = paramId(request);
+  if (/^evt_[A-Za-z0-9_]{1,200}$/u.test(id)) {
+    const { released, reasonCode } = await app.billing.webhooks.releaseCheckout(id, { requestId: request.id, actorId: requirePlatformActorId(request) });
+    return successResponse({ id, ok: released, retried: true, ...(reasonCode ? { reason: reasonCode } : {}) }, request.id);
+  }
   return successResponse({
-    id: paramId(request),
+    id,
     ok: false,
     retried: false,
     reason: 'Webhook replay requires persisted event selection.',

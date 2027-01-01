@@ -20,6 +20,7 @@ export class AuthPluginError extends Error {
     readonly code: AuthPluginErrorCode,
     message: string,
     readonly statusCode = code === 'AUTH_PERMISSION_DENIED' || code === 'AUTH_STEP_UP_REQUIRED' ? 403 : 401,
+    readonly details: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = 'AuthPluginError';

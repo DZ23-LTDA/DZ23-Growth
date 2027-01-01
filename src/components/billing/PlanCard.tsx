@@ -13,6 +13,8 @@ interface Props {
   isRecommended?: boolean;
   checkoutState?: CheckoutAvailability;
   unavailableReason?: string;
+  /** Texto do botão para quem já assina: troca o plano ou o ciclo da assinatura atual. */
+  changeLabel?: string;
   onSelect?: (planId: SubscriptionPlan["id"]) => void;
 }
 
@@ -45,6 +47,7 @@ export function PlanCard({
   isRecommended,
   checkoutState = "available",
   unavailableReason,
+  changeLabel,
   onSelect,
 }: Props) {
   const price = cycle === "yearly"
@@ -72,6 +75,8 @@ export function PlanCard({
   const disabled = isCurrent || !canActivatePlan;
   const ctaLabel = isCurrent
     ? "Seu plano atual"
+    : changeLabel && canActivatePlan
+      ? changeLabel
     : isStarterPlan
       ? plan.cta
       : isCheckoutPending

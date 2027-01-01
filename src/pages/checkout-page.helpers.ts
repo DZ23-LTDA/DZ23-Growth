@@ -120,12 +120,17 @@ const TRIAL_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   BILLING_TRIAL_VERIFICATION_UNAVAILABLE: "O teste grátis está indisponível no momento. Tente de novo em instantes ou contrate sem teste.",
 };
 
+export function isAlreadyCustomerError(error: unknown): boolean {
+  return error instanceof ApiError
+    && [error.details?.serverCode, error.details?.code].includes("BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED");
+}
+
 export function checkoutErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const trialMessage = TRIAL_ERROR_MESSAGES[String(error.details?.serverCode ?? "")];
     if (trialMessage) return trialMessage;
-    const backendCode = typeof error.details?.code === "string" ? error.details.code : undefined;
-    if (error.httpStatus === 409 || backendCode === "BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED") {
+    // Cada recusa do servidor já vem explicada; só a de quem já tem conta ganha o texto com o caminho para entrar.
+    if (isAlreadyCustomerError(error)) {
       return "Este e-mail já possui acesso ao DZ23. Entre com sua conta ou use recuperar senha antes de alterar o plano.";
     }
   }

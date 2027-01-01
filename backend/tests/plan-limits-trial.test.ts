@@ -120,7 +120,7 @@ describe('teste grátis de 14 dias sem cartão (D19)', () => {
         trial_period_days: 14,
         trial_settings: { end_behavior: { missing_payment_method: 'cancel' } },
       }),
-    }));
+    }), { timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
   });
 
   it('checkout de quem já é cliente não ganha outro teste grátis', async () => {

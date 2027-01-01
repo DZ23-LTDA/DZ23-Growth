@@ -12,6 +12,8 @@ export const userPasskeys = pgTable('user_passkeys', {
   name: text('name').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  /** Suspensa pela redefinição de senha: não entra nem confirma até a pessoa reativar com o aparelho. */
+  suspendedAt: timestamp('suspended_at', { withTimezone: true }),
 }, (table) => [
   uniqueIndex('uq_user_passkeys_credential').on(table.credentialId),
   index('idx_user_passkeys_user').on(table.userId, table.createdAt),
@@ -19,9 +21,14 @@ export const userPasskeys = pgTable('user_passkeys', {
 
 export const passkeyChallenges = pgTable('passkey_challenges', {
   id: uuid('id').primaryKey(),
-  userId: uuid('user_id').notNull(),
+  /** Vazio na entrada comum: a resposta é a mesma para todo e-mail e não procura a pessoa. */
+  userId: uuid('user_id'),
   challenge: text('challenge').notNull(),
   purpose: text('purpose').notNull(),
+  /** Quem pediu: a sessão, o bilhete da revisão ou o login que já provou a senha. Vazio na entrada comum e no próprio bilhete. */
+  sessionId: uuid('session_id'),
+  /** Endereço em que o desafio foi pedido; a resposta só vale no mesmo. */
+  origin: text('origin'),
   attempts: integer('attempts').notNull().default(0),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   consumedAt: timestamp('consumed_at', { withTimezone: true }),

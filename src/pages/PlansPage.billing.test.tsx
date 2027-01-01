@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { renderWithClient } from "@/features/catalog/test-utils";
 import { normalizeAuthSession } from "@/services/auth/auth-mappers";
 import type { User } from "@/types/auth";
 
@@ -29,15 +29,15 @@ beforeEach(() => { state.user = null; });
 describe("Planos: quem administra a cobrança", () => {
   it("quem criou a conta vê o portal e o cartão de geração pausada", () => {
     state.user = signedIn("tenant_owner", ["company:read", "billing:read", "billing:manage"]);
-    render(<MemoryRouter><PlansPage /></MemoryRouter>);
+    renderWithClient(<PlansPage />, "/planos");
     expect(screen.getByText("cartão de geração pausada")).toBeInTheDocument();
-    expect(screen.queryByText(/apenas para administradores/u)).toBeNull();
+    expect(screen.queryByText(/só para quem administra a assinatura/u)).toBeNull();
   });
 
   it("sem a permissão do servidor, não vê, seja qual for o papel", () => {
     state.user = signedIn("tenant_owner", ["company:read", "billing:read"]);
-    render(<MemoryRouter><PlansPage /></MemoryRouter>);
+    renderWithClient(<PlansPage />, "/planos");
     expect(screen.queryByText("cartão de geração pausada")).toBeNull();
-    expect(screen.getByText(/apenas para administradores/u)).toBeInTheDocument();
+    expect(screen.getByText(/só para quem administra a assinatura/u)).toBeInTheDocument();
   });
 });

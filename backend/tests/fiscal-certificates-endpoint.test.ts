@@ -15,6 +15,7 @@ import {
   sendAs,
 } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
+import { confirmedToken } from './helpers/identity-confirmation.js';
 import { gerarA1Sintetico } from './fixtures/certificados/a1-autoassinado-SINTETICO.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -174,7 +175,7 @@ describe('F4-D6: rotas', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/fiscal/v2/certificates',
-      headers: { authorization: `Bearer ${await accessTestToken('dono-1')}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${await confirmedToken(app, await accessTestToken('dono-1'))}`, 'content-type': 'application/json' },
       payload: JSON.stringify({ establishmentId: matriz.id, idempotencyKey: 'chave-endpoint-d6-0004', certificateBase64: 'A'.repeat(7_600_000), password: 'x' }),
     });
     expect(response.statusCode).toBe(413);

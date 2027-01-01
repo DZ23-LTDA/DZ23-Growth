@@ -10,6 +10,7 @@ import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-a
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
+import { confirmedToken, needsIdentityConfirmation } from './helpers/identity-confirmation.js';
 
 import type { BillingService } from '../api/src/billing/index.js';
 import type { FastifyInstance } from 'fastify';
@@ -188,10 +189,12 @@ type Route = {
 };
 
 async function send(app: FastifyInstance, actor: Member, route: Pick<Route, 'method' | 'url' | 'payload'>) {
+  const plain = await token(actor);
+  const authorization = `Bearer ${needsIdentityConfirmation(route.method, route.url) ? await confirmedToken(app, plain) : plain}`;
   return app.inject({
     method: route.method,
     url: route.url,
-    headers: { authorization: `Bearer ${await token(actor)}`, 'idempotency-key': `fix13-${randomUUID()}` },
+    headers: { authorization, 'idempotency-key': `fix13-${randomUUID()}` },
     ...(route.payload === undefined ? {} : { payload: route.payload }),
   });
 }

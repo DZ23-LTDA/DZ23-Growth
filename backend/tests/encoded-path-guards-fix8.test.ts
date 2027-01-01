@@ -5,6 +5,7 @@ import { buildTestApp } from './helpers/app.js';
 import { errorCode } from './helpers/access-members.js';
 import { segBilling } from './helpers/billing-stripe-events.js';
 import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
+import { confirmedToken } from './helpers/identity-confirmation.js';
 
 import { OMNICHANNEL_WORKER_SERVICE_NAME } from '../api/src/omnichannel/outbound-dispatch.service.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
@@ -133,8 +134,14 @@ describe('F1-FIX8 item 1: guarda da API de desenvolvedor decide pela rota que ca
   it('o dono continua criando a chave pelo caminho codificado (a guarda não bloqueia quem pode)', async () => {
     const context = await developerApp();
     try {
-      const headers = { authorization: `Bearer ${await token('dono-1')}` };
-      const response = await context.app.inject({ method: 'POST', url: '/api/%64eveloper/api-keys', headers, payload: developerMutations[0]!.payload });
+      const create = (accessToken: string) => context.app.inject({
+        method: 'POST', url: '/api/%64eveloper/api-keys', headers: { authorization: `Bearer ${accessToken}` }, payload: developerMutations[0]!.payload,
+      });
+      const plain = await token('dono-1');
+      const refused = await create(plain);
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(refused.body).toContain('AUTH_STEP_UP_REQUIRED');
+      const response = await create(await confirmedToken(context.app, plain));
       expect(response.statusCode, response.body).toBe(200);
     } finally {
       await context.close();

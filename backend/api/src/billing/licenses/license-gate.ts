@@ -23,6 +23,8 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/billing/checkout/session': COBRANCA,
   'POST /api/billing/portal/session': COBRANCA,
   'POST /api/billing/subscriptions/change-plan': COBRANCA,
+  'POST /api/billing/subscriptions/plan-change/preview': COBRANCA,
+  'POST /api/billing/subscriptions/plan-change/undo': COBRANCA,
   'POST /api/billing/subscriptions/cancel': COBRANCA,
   'POST /api/billing/subscriptions/reactivate': COBRANCA,
   'POST /api/billing/reconcile': COBRANCA,

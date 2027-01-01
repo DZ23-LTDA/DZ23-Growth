@@ -34,10 +34,14 @@ export function segBilling(input: {
   /** Parada e retomada do gateway de verdade no lugar das simuladas. */
   renovacao?: { stopSubscriptionRenewal(id: string): Promise<void>; resumeSubscriptionRenewal(id: string): Promise<boolean> }
     & Pick<BillingCheckoutGateway, 'cancelSubscription'>;
+  /** O gateway inteiro (o de verdade, com a Stripe simulada) no lugar do simulado. */
+  gateway?: (repository: BillingRepository) => BillingCheckoutGateway;
+  /** STRIPE_PRICE_* que ligam planos a preços. */
+  precos?: NodeJS.ProcessEnv;
   /** Outro repositório (Postgres) no lugar do de memória. */
   repository?: BillingRepository;
 } = {}): { billing: BillingService; repository: BillingRepository; subscription: BillingSubscription } {
-  const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
+  const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv(input.precos)).env);
   const scope = input.scope ?? { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
   const now = Date.now();
   const subscription: BillingSubscription = {
@@ -68,7 +72,7 @@ export function segBilling(input: {
     },
     ...(input.renovacao?.cancelSubscription ? { cancelSubscription: input.renovacao.cancelSubscription.bind(input.renovacao) } : {}),
   };
-  return { billing: new BillingService(repository, { stripeWebhookSecret: STRIPE_TEST_SECRET, checkoutGateway: gateway }), repository, subscription };
+  return { billing: new BillingService(repository, { stripeWebhookSecret: STRIPE_TEST_SECRET, checkoutGateway: input.gateway?.(repository) ?? gateway }), repository, subscription };
 }
 
 /** Entrega o aviso em POST /api/webhooks/stripe, assinado como a Stripe assina. `secret` errado = aviso que não veio da Stripe. */

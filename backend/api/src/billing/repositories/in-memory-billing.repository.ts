@@ -16,6 +16,7 @@ import type {
   PlanFeature,
 } from '../billing.types.js';
 import type { PaymentMovement } from '../payment-movements.js';
+import type { PlanIntent } from '../subscriptions/plan-entitlement.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -30,6 +31,9 @@ import type {
   UsageConsumptionInput,
   UsageConsumptionResult,
   UsageCounterKey,
+  ClosePaymentInput,
+  OpenedCheckout,
+  PaymentReleaseTrail,
   WebhookEventClaim,
   WebhookEventClaimInput,
   WebhookEventCompletion,
@@ -68,6 +72,7 @@ export class InMemoryBillingRepository implements BillingRepository {
   private readonly webhookClaimTokens = new Map<string, string>();
   private readonly tombstones = new Map<string, SubscriptionTombstone>();
   private readonly movements = new Map<string, PaymentMovement>();
+  private readonly planIntents = new Map<string, PlanIntent>();
 
   constructor(data: InMemoryBillingRepositoryData = {}) {
     for (const plan of data.plans ?? defaultPlans()) {
@@ -152,6 +157,12 @@ export class InMemoryBillingRepository implements BillingRepository {
       }), input.now);
   }
 
+  async listSubscriptions(input: { tenantId: string; companyId: string }): Promise<BillingSubscription[]> {
+    return [...this.subscriptions.values()]
+      .filter((item) => item.tenantId === input.tenantId && item.companyId === input.companyId && !item.deletedAt)
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+  }
+
   async recordPaymentMovement(movement: PaymentMovement): Promise<void> {
     const key = `${movement.kind}|${movement.reference}`;
     if (movementReplaces(this.movements.get(key), movement)) this.movements.set(key, movement);
@@ -159,6 +170,21 @@ export class InMemoryBillingRepository implements BillingRepository {
 
   async listPaymentMovements(stripeSubscriptionId: string): Promise<PaymentMovement[]> {
     return [...this.movements.values()].filter((item) => item.stripeSubscriptionId === stripeSubscriptionId);
+  }
+
+  async getPlanIntent(stripeSubscriptionId: string): Promise<PlanIntent | undefined> {
+    return this.planIntents.get(stripeSubscriptionId);
+  }
+
+  async savePlanIntent(intent: PlanIntent): Promise<void> {
+    this.planIntents.set(intent.stripeSubscriptionId, intent);
+  }
+
+  /** A fila da rotina é do banco (list_companies_for_payment_check); em memória não há rotina. */
+  async markPaymentChecked(): Promise<void> {}
+
+  async recordPaymentRelease(trail: PaymentReleaseTrail): Promise<void> {
+    await this.recordBillingEvent(trail);
   }
 
   /** Em memória não há empresas nem membros para contar; a soma do grupo é provada no Postgres. */
@@ -222,8 +248,10 @@ export class InMemoryBillingRepository implements BillingRepository {
     }
 
     const now = nowIso();
+    const { paidUntil, ...rest } = subscription;
     const updated = {
-      ...subscription,
+      ...rest,
+      ...(paidUntil && !input.waivePaidTime ? { paidUntil } : {}),
       status: input.status,
       ...(input.cancelAtPeriodEnd === undefined ? {} : { cancelAtPeriodEnd: input.cancelAtPeriodEnd }),
       ...(input.status === 'canceled' ? { canceledAt: now } : {}),
@@ -399,8 +427,15 @@ export class InMemoryBillingRepository implements BillingRepository {
       return [...this.events.values()]
         .filter((event) => event.eventType === 'checkout_session_created'
           && event.tenantId === tenantId && event.companyId === companyId)
-        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+        .reverse().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
     }
+
+  async getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined> {
+    const latest = [...this.events.values()]
+      .filter((event) => event.eventType === 'public_checkout_session_created' && event.metadata.ownerEmail === ownerEmail)
+      .reverse().sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    return latest && { checkoutSessionId: String(latest.metadata.checkoutSessionId), createdAt: latest.createdAt };
+  }
 
   async getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined> {
     return this.webhookEvents.get(stripeEventId);
@@ -419,8 +454,9 @@ export class InMemoryBillingRepository implements BillingRepository {
     if (reserved?.status !== 'received' || this.webhookClaimTokens.get(stripeEventId) !== input.token) {
       return false;
     }
+    if (input.trail) await this.recordPaymentRelease(input.trail);
     // F0-D6h: como o UPDATE do Postgres, a conclusão mantém o id e a criação da linha reservada.
-    this.webhookEvents.set(stripeEventId, { ...input.record, id: reserved.id, createdAt: reserved.createdAt });
+    this.webhookEvents.set(stripeEventId, { ...input.record, id: reserved.id, createdAt: reserved.createdAt, ...(reserved.checkoutSessionId ? { checkoutSessionId: reserved.checkoutSessionId } : {}) });
     this.clearClaim(stripeEventId);
     return true;
   }
@@ -433,7 +469,8 @@ export class InMemoryBillingRepository implements BillingRepository {
   /** F0-D6f: como o INSERT ... ON CONFLICT do Postgres; sem await no meio, atômico no Node. */
   async claimWebhookEvent(input: WebhookEventClaimInput): Promise<WebhookEventClaim> {
     const existing = this.webhookEvents.get(input.stripeEventId);
-    if (existing && existing.status !== 'received') return { claimed: false, existing };
+    if (existing && existing.status !== 'received' && !(input.retryFailed && existing.status === 'failed')) return { claimed: false, existing };
+    if (existing?.resolution) return { claimed: false, existing };
     const claimedAt = this.webhookClaims.get(input.stripeEventId);
     if (existing && claimedAt && claimedAt.getTime() > input.now.getTime() - input.staleAfterSeconds * 1000) {
       return { claimed: false, existing };
@@ -445,8 +482,10 @@ export class InMemoryBillingRepository implements BillingRepository {
       status: 'received',
       payloadHash: input.payloadHash,
       createdAt: existing?.createdAt ?? input.now.toISOString(),
+      ...(existing?.checkoutSessionId ?? input.checkoutSessionId ? { checkoutSessionId: existing?.checkoutSessionId ?? input.checkoutSessionId! } : {}),
     });
     const token = randomUUID();
+    if (input.trail) this.events.set(input.trail.id, input.trail);
     this.webhookClaims.set(input.stripeEventId, input.now);
     this.webhookClaimTokens.set(input.stripeEventId, token);
     return { claimed: true, token };
@@ -456,6 +495,17 @@ export class InMemoryBillingRepository implements BillingRepository {
     if (this.webhookEvents.get(stripeEventId)?.status === 'received' && this.webhookClaimTokens.get(stripeEventId) === token) {
       this.clearClaim(stripeEventId);
     }
+  }
+
+  async closeUnreleasedPayment(input: ClosePaymentInput): Promise<boolean> {
+    const event = this.webhookEvents.get(input.stripeEventId);
+    if (!event || event.status === 'processed' || event.resolution) return false;
+    await this.recordPaymentRelease(input.trail);
+    for (const item of this.webhookEvents.values()) {
+      const same = item === event || (event.checkoutSessionId !== undefined && item.checkoutSessionId === event.checkoutSessionId);
+      if (same && item.status !== 'processed' && !item.resolution) this.webhookEvents.set(item.stripeEventId, { ...item, resolution: input.resolution });
+    }
+    return true;
   }
 }
 

@@ -96,6 +96,22 @@
       "maxOccurrences": 1,
       "messageIncludes": "hashed insecurely",
       "rationale": "SHA-1 is required by the k-anonymity range protocol of the breached-password lookup: only its first 5 hex characters leave the server and the rest is compared in memory. The digest is never stored, logged or used to verify a login (account-security.test.ts proves it); passwords are stored with Argon2id."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/tests/helpers/virtual-authenticator.ts",
+      "primaryLocationLineHash": "9722384a93996a2a:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "Test-only: SHA-256 of the WebAuthn clientDataJSON, as the specification requires for the authenticator signature. The flow starts at a helper named passwordFirst, but what reaches the digest is the challenge the server returned after the password step, never the password. Nothing is stored; the application keeps passwords with Argon2id."
+    },
+    {
+      "ruleId": "js/file-access-to-http",
+      "uri": "e2e/sessao-permanece.spec.ts",
+      "primaryLocationLineHash": "f925b79f84977d8b:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Outbound network request depends on",
+      "rationale": "Test-only: the file is the run file written by e2e/stubs/f2-stack.mjs for a disposable database, and the request goes to the API that same stack starts on 127.0.0.1. The data sent is the generated password of a synthetic account, to prove that changing it ends the other sessions. No external host is contacted."
     }
   ]
 }

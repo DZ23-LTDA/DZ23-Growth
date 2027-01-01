@@ -7,9 +7,10 @@
  */
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { toast } from "sonner";
+import { toastFromApiError } from "@/lib/http/errorMapper";
 import {
   Activity, AlertTriangle, BadgeCheck, Bot, Boxes, Building2, Cog, Database,
   ExternalLink, FileWarning, Flag, Gauge, KeyRound, Layers3, Network,
@@ -36,6 +37,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import type { PlatformEvolutionInstance, PlatformIntegration, PlatformIntegrationId, PlatformIntegrationRequirement, PlatformSecretRotationPlan, PlatformSecretRotationStatus, PlatformSystemHealth } from "@/types/platform-admin";
 import { SecondFactorRequests } from "./SecondFactorRequests";
+import { UnreleasedPayments } from "./UnreleasedPayments";
 import { emptyRotationAttestationForm, parseRotationAttestationForm, type RotationAttestationForm } from "./rotation-attestation-form";
 
 const repo = getPlatformAdminRepository();
@@ -389,6 +391,76 @@ export function OverviewPage() {
                 <li key={notice.id} className="break-words">
                   <strong className="font-medium">{billingNoticeLabel(notice.type)}</strong>, recebido em {formatInstant(notice.receivedAt, companyZone, "completo")}.{" "}
                   {notice.reason === "STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION" ? "Não foi possível ligar a uma assinatura, e a Stripe não envia de novo sozinha." : "O processamento não terminou."} Código: <code>{notice.id}</code>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+      {o.unreleasedPayments === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há pagamentos sem acesso liberado</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {Boolean(o.unreleasedPayments) && <UnreleasedPayments />}
+      {o.duplicateSubscriptions === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há empresas pagando duas assinaturas</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.duplicateSubscriptions && o.duplicateSubscriptions.length > 0 && (
+        <Alert>
+          <Wallet className="h-4 w-4" />
+          <AlertTitle>Empresas com mais de uma assinatura cobrando</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>Combine com o cliente qual fica e cancele a outra no painel da Stripe, devolvendo o que for preciso. O DZ23 não cancela nenhuma sozinho.</p>
+            <ul className="space-y-1">
+              {o.duplicateSubscriptions.map((item) => (
+                <li key={item.companyId} className="break-words">
+                  <strong className="font-medium">{item.companyName ?? item.companyId}</strong>: {item.stripeSubscriptionIds.map((id, index) => <span key={id}>{index > 0 && ", "}<code>{id}</code></span>)}
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+      {o.paymentCheckDelay === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se a conferência diária dos pagamentos está em dia</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.paymentCheckDelay && o.paymentCheckDelay.companies > 0 && (
+        <Alert variant="destructive">
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>A conferência diária dos pagamentos está parada</AlertTitle>
+          <AlertDescription>
+            {o.paymentCheckDelay.companies === 1 ? "1 empresa está" : `${o.paymentCheckDelay.companies} empresas estão`} há mais de 2 dias sem conferência{o.paymentCheckDelay.since && <>, a mais antiga desde {formatInstant(o.paymentCheckDelay.since, companyZone, "data-hora")}</>}. Enquanto isso, um pagamento, uma devolução ou uma contestação cujo aviso se perdeu não aparece aqui. Peça a quem cuida do servidor para conferir se a rotina de contratos está rodando e se a Stripe está respondendo.
+          </AlertDescription>
+        </Alert>
+      )}
+      {o.paidTimeLeft === null && (
+        <Alert>
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>Não foi possível ver se há empresas com tempo pago e assinatura parada</AlertTitle>
+          <AlertDescription>Atualize a página. Se o aviso continuar, fale com quem cuida do servidor.</AlertDescription>
+        </Alert>
+      )}
+      {o.paidTimeLeft && o.paidTimeLeft.length > 0 && (
+        <Alert>
+          <Wallet className="h-4 w-4" />
+          <AlertTitle>Empresas com tempo pago e assinatura parada</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>O dinheiro voltou a valer, por exemplo numa contestação ganha, mas a assinatura terminou ou está em atraso na Stripe. O DZ23 mantém o acesso até a data abaixo, sem cobrar. Combine com o cliente a contratação para depois dela.</p>
+            <ul className="space-y-1">
+              {o.paidTimeLeft.map((item) => (
+                <li key={item.stripeSubscriptionId ?? item.companyId} className="break-words">
+                  <strong className="font-medium">{item.companyName ?? item.companyId}</strong>: acesso até {formatInstant(item.paidUntil, companyZone, "data")}{item.stripeSubscriptionId && <> (<code>{item.stripeSubscriptionId}</code>)</>}
                 </li>
               ))}
             </ul>

@@ -45,7 +45,7 @@ export class BillingProvisioningService {
   /** Só com e-mail confirmado e documento nunca usado existe teste grátis. */
   get trialClaims(): TrialClaimService {
     if (this.options.trialClaims) return this.options.trialClaims;
-    throw new BillingProvisioningError('BILLING_TRIAL_VERIFICATION_UNAVAILABLE', 'Trial verification is unavailable.', 503);
+    throw new BillingProvisioningError('BILLING_TRIAL_VERIFICATION_UNAVAILABLE', 'O teste grátis está fora do ar no momento. Tente de novo em instantes.', 503);
   }
 
   preparePublicCheckout(input: PublicCheckoutInput): PublicCheckoutSessionInput {
@@ -82,7 +82,7 @@ export class BillingProvisioningService {
     if (existingOnboarding) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Billing onboarding email already has a pending self-service onboarding.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -94,14 +94,14 @@ export class BillingProvisioningService {
     if (existingUser.status === 'pending') {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Billing onboarding email already has a pending self-service onboarding.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
 
     throw new BillingProvisioningError(
       'BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED',
-      'Billing onboarding email is already registered.',
+      'Este e-mail já possui acesso ao DZ23. Entre com a sua conta ou recupere a senha.',
       409,
     );
   }
@@ -115,7 +115,7 @@ export class BillingProvisioningService {
     if (ownerOnboarding && ownerOnboarding.checkoutSessionId !== input.checkoutSessionId) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Billing onboarding email already has a pending self-service onboarding.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -128,7 +128,7 @@ export class BillingProvisioningService {
     if (existingUser.status !== 'pending') {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED',
-        'Billing onboarding email is already registered.',
+        'Este e-mail já possui acesso ao DZ23. Entre com a sua conta ou recupere a senha.',
         409,
       );
     }
@@ -136,7 +136,7 @@ export class BillingProvisioningService {
     if (!existing && !ownerOnboarding) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Billing onboarding email already has a pending self-service onboarding.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -236,7 +236,7 @@ export class BillingProvisioningService {
 
     const plan = await this.options.billingRepository.getPlanByCode(input.planCode);
     if (!plan) {
-      throw new BillingProvisioningError('BILLING_PLAN_NOT_FOUND', 'Billing plan is not available.');
+      throw new BillingProvisioningError('BILLING_PLAN_NOT_FOUND', 'Este plano não está disponível.');
     }
 
     const customer = await this.options.billingRepository.saveCustomer({
@@ -407,10 +407,10 @@ export class BillingProvisioningService {
     const tokenHash = hashSetupToken(input.token);
     const record = await this.options.repository.getOnboardingBySetupTokenHash(tokenHash);
     if (!record?.userId || !record.tenantId || !record.companyId) {
-      throw new BillingProvisioningError('ONBOARDING_TOKEN_INVALID', 'Onboarding token is invalid.', 400);
+      throw new BillingProvisioningError('ONBOARDING_TOKEN_INVALID', 'Este link não é válido.', 400);
     }
     if (record.setupTokenConsumedAt) {
-      throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Onboarding token was already used.', 400);
+      throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Este link já foi usado. Entre com a sua conta ou recupere a senha.', 400);
     }
     if (!record.setupTokenExpiresAt || new Date(record.setupTokenExpiresAt).getTime() < Date.now()) {
       throw new BillingProvisioningError('ONBOARDING_TOKEN_EXPIRED', 'Onboarding token expired.', 400);
@@ -439,7 +439,7 @@ export class BillingProvisioningService {
           await repository.markOnboardingCompleted({ id, tenantId, companyId, consumedAt: new Date() });
         } catch (error) {
           if ((error as { code?: unknown } | undefined)?.code !== 'ONBOARDING_COMPLETE_FAILED') throw error;
-          throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Onboarding token was already used.', 400);
+          throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Este link já foi usado. Entre com a sua conta ou recupere a senha.', 400);
         }
         await repository.activateUser(userId);
       },
@@ -485,7 +485,7 @@ export class BillingProvisioningService {
     if (!record) {
       throw new BillingProvisioningError(
         'PROFILE_ONBOARDING_NOT_FOUND',
-        'Profile onboarding is not available for this company.',
+        'Esta empresa não tem cadastro de perfil para completar.',
         404,
       );
     }

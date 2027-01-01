@@ -138,13 +138,23 @@ describe('PasswordResetOutboxWorker', () => {
     for (const [dispatcher, expected] of [
       [{ dispatch, dispatchSecurityNotice }, 'sent'], [{ dispatch }, 'ignored'],
     ] as Array<[OutboxEmailDispatcher, string]>) {
-      const { db, updates } = fakeDatabase([row({ delivery_kind: 'security_notice' })]);
+      const { db, updates } = fakeDatabase([row({ delivery_kind: 'security_notice', created_at: new Date('2026-11-09T09:58:00.000Z'), notice_event: 'passkey_added', notice_device: 'Celular · Chrome · Android' })]);
       await new PasswordResetOutboxWorker(db as never, dispatcher, { issue }, silentLogger()).runOnce(new Date('2026-11-09T10:00:00.000Z'));
       expect(updates.at(-1)).toMatchObject({ state: expected });
     }
-    expect(dispatchSecurityNotice).toHaveBeenCalledExactlyOnceWith({ to: 'teste@dz23.com.br' });
+    expect(dispatchSecurityNotice).toHaveBeenCalledExactlyOnceWith({
+      to: 'teste@dz23.com.br', at: new Date('2026-11-09T09:58:00.000Z'), event: 'passkey_added', device: 'Celular · Chrome · Android',
+    });
     expect(issue).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('aviso de segurança: a falha do provedor agenda nova tentativa', async () => {
+    const { db, updates } = fakeDatabase([row({ delivery_kind: 'security_notice', attempt_count: 1 })]);
+    const dispatcher: OutboxEmailDispatcher = { dispatch: vi.fn(), dispatchSecurityNotice: async () => ({ status: 'failed', reasonCode: 'EMAIL_PROVIDER_FAILED' }) };
+    const now = new Date('2026-11-09T10:00:00.000Z');
+    await new PasswordResetOutboxWorker(db as never, dispatcher, { issue: vi.fn() }, silentLogger()).runOnce(now);
+    expect(updates.at(-1)).toMatchObject({ state: 'pending' });
   });
 
   it('agenda retry com backoff quando a falha é transitória', async () => {

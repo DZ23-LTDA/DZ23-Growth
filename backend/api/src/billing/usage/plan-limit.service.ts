@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { PLAN_LIMITS, SEAT_EXEMPT_ROLES, UNLIMITED, countsTowardUserLimit } from '../../../../shared/src/plan-matrix.js';
 import { LicenseService } from '../licenses/license.service.js';
+import { PLAN_CHANGE_RULES } from '../subscriptions/plan-change.policy.js';
 
 import type { PlanLimitKey } from '../../../../shared/src/plan-matrix.js';
+import type { BillingPlanCode } from '../billing.types.js';
 import type { BillingRepository } from '../repositories/index.js';
 import type { StorageForcedConfirm } from '../../storage/index.js';
 
@@ -125,6 +127,20 @@ export class PlanLimitService {
     // Num grupo com mais de uma assinatura, as adicionais pesam só na cota da empresa que as cobre.
     if (payer.companyId === scope.companyId && await this.licenses.coveringCompanyId(scope) !== scope.companyId) return 0;
     return this.repository.groupUsage({ tenantId: scope.tenantId, companyId: scope.companyId, payerCompanyId: payer.companyId, kind: key, exemptRoles: SEAT_EXEMPT_ROLES });
+  }
+
+  /**
+   * O que a empresa e o grupo já usam e não cabe no plano pedido (troca de plano). Só avisa: nada é apagado nem bloqueado aqui.
+   * `counted`: usuários desta empresa e empresas do grupo.
+   */
+  async overPlan(scope: Scope & { planCode: BillingPlanCode }, counted: { users: number; companies: number }): Promise<Array<{ key: 'users' | 'companies'; used: number; limit: number }>> {
+    const plan = await this.repository.getPlanByCode(scope.planCode);
+    const others = await this.usedByGroup(scope, scope, 'users');
+    return PLAN_CHANGE_RULES.warnedLimits.flatMap((key) => {
+      const limit = plan?.limits?.[key] ?? PLAN_LIMITS[scope.planCode][key];
+      const used = counted[key] + (key === 'users' ? others : 0);
+      return limit !== UNLIMITED && used > limit ? [{ key, used, limit }] : [];
+    });
   }
 
   /** Recursos contados (usuários, empresas, números): `current` é o que já existe. */

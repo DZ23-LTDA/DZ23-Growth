@@ -7,6 +7,7 @@ import type {
   PlanFeature,
 } from '../billing.types.js';
 import type { PaymentMovement } from '../payment-movements.js';
+import type { PlanIntent } from '../subscriptions/plan-entitlement.js';
 import type {
   BillingEventRecord,
   BillingRepository,
@@ -22,6 +23,9 @@ import type {
   GroupUsageInput,
   UsageConsumptionResult,
   UsageCounterKey,
+  ClosePaymentInput,
+  OpenedCheckout,
+  PaymentReleaseTrail,
   WebhookEventClaim,
   WebhookEventClaimInput,
   WebhookEventCompletion,
@@ -33,7 +37,7 @@ export class BillingUnavailableError extends Error {
   readonly code = 'BILLING_UNAVAILABLE';
   readonly statusCode = 503;
 
-  constructor(message = 'Billing repository is unavailable.') {
+  constructor(message = 'Não foi possível ler os dados da assinatura agora. Tente de novo em instantes.') {
     super(message);
     this.name = 'BillingUnavailableError';
   }
@@ -103,6 +107,14 @@ export class DrizzleBillingRepository implements BillingRepository {
   async saveCustomer(customer: BillingCustomer): Promise<BillingCustomer> {
     try {
       return await this.client.saveCustomer(customer);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async listSubscriptions(input: { tenantId: string; companyId: string }): Promise<BillingSubscription[]> {
+    try {
+      return await this.client.listSubscriptions(input);
     } catch (error) {
       throw normalizeBillingError(error);
     }
@@ -256,6 +268,38 @@ export class DrizzleBillingRepository implements BillingRepository {
     }
   }
 
+  async getPlanIntent(stripeSubscriptionId: string): Promise<PlanIntent | undefined> {
+    try {
+      return await this.client.getPlanIntent(stripeSubscriptionId);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async savePlanIntent(intent: PlanIntent): Promise<void> {
+    try {
+      return await this.client.savePlanIntent(intent);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async markPaymentChecked(input: { tenantId: string; companyId: string; confirmed?: boolean }): Promise<void> {
+    try {
+      return await this.client.markPaymentChecked(input);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async recordPaymentRelease(trail: PaymentReleaseTrail): Promise<void> {
+    try {
+      return await this.client.recordPaymentRelease(trail);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
   async groupUsage(input: GroupUsageInput): Promise<number> {
     try {
       return await this.client.groupUsage(input);
@@ -348,6 +392,14 @@ export class DrizzleBillingRepository implements BillingRepository {
     }
   }
 
+  async getLatestPublicCheckout(ownerEmail: string): Promise<OpenedCheckout | undefined> {
+    try {
+      return await this.client.getLatestPublicCheckout(ownerEmail);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
   async getWebhookEvent(stripeEventId: string): Promise<WebhookEventRecord | undefined> {
     try {
       return await this.client.getWebhookEvent(stripeEventId);
@@ -383,6 +435,14 @@ export class DrizzleBillingRepository implements BillingRepository {
   async releaseWebhookEventClaim(stripeEventId: string, token: string): Promise<void> {
     try {
       await this.client.releaseWebhookEventClaim(stripeEventId, token);
+    } catch (error) {
+      throw normalizeBillingError(error);
+    }
+  }
+
+  async closeUnreleasedPayment(input: ClosePaymentInput): Promise<boolean> {
+    try {
+      return await this.client.closeUnreleasedPayment(input);
     } catch (error) {
       throw normalizeBillingError(error);
     }

@@ -100,6 +100,7 @@ function repository(
     getCustomerByCompany: vi.fn(),
     saveCustomer: vi.fn(),
     getActiveSubscription: vi.fn(),
+    listSubscriptions: vi.fn(async () => []),
     getSubscriptionByStripeId: vi.fn(),
     // F0-D6f: cancelar/reativar acham a assinatura pelo id no escopo da empresa.
     getSubscriptionById: vi.fn(async (input: { tenantId: string; companyId: string; subscriptionId: string }) => (
@@ -116,6 +117,8 @@ function repository(
     listFeatures: vi.fn(),
     getWebhookEvent: vi.fn(),
     recordWebhookEvent: vi.fn(),
+    getLatestCheckoutEvent: vi.fn(async () => undefined),
+    withUsageLock: vi.fn(async (_key: unknown, fn: () => Promise<unknown>) => fn()),
   } as unknown as BillingRepository & {
     events: BillingEventRecord[];
     updateSubscriptionStatus: ReturnType<typeof vi.fn>;
@@ -160,7 +163,7 @@ describe('BillingService', () => {
     });
   });
 
-  it('reconciles a Stripe payment as not_found without calling the gateway or the repository (D10)', async () => {
+  it('reconciles as not_found, changing nothing, when there is neither a subscription nor a checkout', async () => {
     const repo = repository(undefined);
     const stripe = gateway();
     const service = new BillingService(repo, { stripeGateway: stripe });
@@ -422,7 +425,8 @@ describe('StripePortalService', () => {
 
 describe('SubscriptionService', () => {
   it('cancels a subscription and records an audit event', async () => {
-    const repo = repository(subscription());
+    const current = subscription();
+    const repo = repository(current);
     const result = await new SubscriptionService(repo).cancelSubscription({
       tenantId: 'tenant_1',
       companyId: 'company_1',
@@ -430,14 +434,14 @@ describe('SubscriptionService', () => {
       cancelAtPeriodEnd: true,
     });
 
-    // Sem vínculo com a Stripe: encerra na hora, só aqui.
-    expect(result).toEqual({ canceled: true, subscriptionId: 'sub_1', cancelAtPeriodEnd: false });
+    // Sem vínculo com a Stripe: os dias que restam continuam valendo.
+    expect(result).toEqual({ canceled: true, subscriptionId: 'sub_1', message: expect.stringMatching(/^Sua assinatura termina em /u), cancelAtPeriodEnd: true, accessEndsAt: current.currentPeriodEnd });
     expect(repo.updateSubscriptionStatus).toHaveBeenCalledWith({
       tenantId: 'tenant_1',
       companyId: 'company_1',
       subscriptionId: 'sub_1',
-      status: 'canceled',
-      cancelAtPeriodEnd: false,
+      status: 'active',
+      cancelAtPeriodEnd: true,
     });
     expect(repo.events).toHaveLength(1);
     expect(repo.events[0]).toMatchObject({
@@ -447,7 +451,7 @@ describe('SubscriptionService', () => {
       status: 'recorded',
       metadata: {
         subscriptionId: 'sub_1',
-        cancelAtPeriodEnd: false,
+        cancelAtPeriodEnd: true,
         requestedAtPeriodEnd: true,
         provider: 'none',
       },

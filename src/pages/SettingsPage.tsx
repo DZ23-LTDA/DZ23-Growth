@@ -27,6 +27,7 @@ import {
 import { useCompanyZone } from "@/contexts/company-zone";
 import { SessionsSection } from "@/components/settings/SessionsSection";
 import { PasskeysSection } from "@/components/settings/PasskeysSection";
+import { RecoveryCodesSection } from "@/components/settings/RecoveryCodesSection";
 import { SecurityActivitySection } from "@/components/settings/SecurityActivitySection";
 import { SecurityTotpCard } from "@/pages/settings/SecurityTotpCard";
 import { PrivacySection } from "@/components/settings/PrivacySection";
@@ -115,7 +116,7 @@ import { ACCESS_PROFILES_PATH, normalizeSettingsSection, visibleSettingsPageLink
 
 /*
  * F1-FIX4 item 3: `personal` marca as seções de cada pessoa (abertas a todo membro autenticado;
- * o servidor decide por usuário: perfil, senha, 2FA, sessões, passkeys, alertas do dispositivo).
+ * o servidor decide por usuário: perfil, senha, 2FA, sessões, chaves de acesso, alertas do dispositivo).
  * As demais são da EMPRESA e exigem settings.view (o mesmo que o servidor pede para ver configurações).
  */
 /** Fuso padrão até o servidor responder (o mesmo que a empresa nova recebe). */
@@ -1682,7 +1683,7 @@ function SegurancaSection() {
     { at: "Ontem 18:40", what: "Permissões alteradas em Equipe" },
     { at: "Sex 14:22", what: "Tentativa de login falhou" },
   ];
-  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard /><PasskeysSection /><SessionsSection /><SecurityActivitySection /></div>;
+  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard /><PasskeysSection /><RecoveryCodesSection /><SessionsSection /><SecurityActivitySection /></div>;
   return (
     <SettingsSection title="Segurança" description="Senha, sessões ativas e autenticação.">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-4">

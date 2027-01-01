@@ -11,8 +11,10 @@ import {
   TOTP_CHALLENGE_MAX_ATTEMPTS,
   verifyTotp,
 } from './totp.js';
+import { InMemoryAccountRecoveryCodesRepository } from './account-recovery-codes.repository.js';
 import { TotpError } from './totp.types.js';
 
+import type { AccountRecoveryCodesRecord, AccountRecoveryCodesRepository } from './account-recovery-codes.repository.js';
 import type { EncryptedCredentialEnvelope } from '../../integration-connections/integration-connection.types.js';
 import type {
   TotpAfterWrite,
@@ -32,6 +34,9 @@ import type {
  *   próprio `auth-totp-v1`, AAD amarrada ao usuário). Nenhuma chave nova no código.
  * - Códigos de recuperação só como HMAC-SHA-256 (chave derivada do mesmo segredo, rótulo próprio);
  *   cada um sai da lista ao ser usado.
+ * - CHAVE-1: os códigos de recuperação da conta (tabela própria, mesmo hash) não dependem do aplicativo e valem em todo
+ *   lugar em que um código de recuperação vale. Só uma lista vale por vez: gerar de novo, por qualquer caminho, invalida a
+ *   anterior; desligar o 2FA leva os códigos que sobraram para a conta.
  * - Limites: desafio de login morre em 5 erros ou 5 minutos; 10 erros seguidos do usuário (em
  *   qualquer desafio, confirmação ou desligamento) travam o 2FA por 15 minutos.
  * - Nada aqui escreve em log; erros não carregam código, segredo nem desafio.
@@ -48,6 +53,8 @@ export type TotpClock = { now(): Date };
 
 export type TotpServiceOptions = {
   repository: TotpRepository;
+  /** Códigos de recuperação da conta; sem repositório (testes), em memória. */
+  accountCodes?: AccountRecoveryCodesRepository;
   /** Segredo de onde saem as chaves (o JWT_SECRET da aplicação, como nas credenciais de integração). */
   secret: string;
   clock?: TotpClock;
@@ -59,8 +66,12 @@ export type TotpChallengeResult = {
   method: 'totp' | 'recovery_code';
 };
 
+/** Desafio de login ainda aberto. */
+export type OpenLoginChallenge = { id: string; userId: string; context: TotpLoginContext };
+
 export class TotpService {
   private readonly repository: TotpRepository;
+  private readonly accountCodes: AccountRecoveryCodesRepository;
   private readonly crypto: IntegrationCredentialCrypto;
   private readonly recoveryKey: Buffer;
   private readonly clock: TotpClock;
@@ -68,6 +79,7 @@ export class TotpService {
 
   constructor(private readonly options: TotpServiceOptions) {
     this.repository = options.repository;
+    this.accountCodes = options.accountCodes ?? new InMemoryAccountRecoveryCodesRepository();
     this.crypto = new IntegrationCredentialCrypto({ secret: options.secret, keyId: ENCRYPTION_KEY_ID });
     this.recoveryKey = Buffer.from(hkdfSync(
       'sha256',
@@ -81,8 +93,8 @@ export class TotpService {
   }
 
   /** O mesmo serviço (chaves e relógio) com outro repositório, para gravar numa transação já aberta. */
-  withRepository(repository: TotpRepository): TotpService {
-    return new TotpService({ ...this.options, repository });
+  withRepository(repository: TotpRepository, accountCodes: AccountRecoveryCodesRepository = this.accountCodes): TotpService {
+    return new TotpService({ ...this.options, repository, accountCodes });
   }
 
   async status(userId: string): Promise<TotpStatus> {
@@ -92,8 +104,26 @@ export class TotpService {
     return {
       enabled,
       pendingSetup: !enabled,
-      recoveryCodesRemaining: enabled ? record.recoveryCodesHash.length : 0,
+      recoveryCodesRemaining: enabled ? (await this.recoveryCodes(userId)).remaining : 0,
     };
+  }
+
+  /** Códigos de recuperação que ainda valem, os da conta e os gerados com o aplicativo. */
+  async recoveryCodes(userId: string): Promise<{ remaining: number; generatedAt: Date | null }> {
+    const [record, account] = await Promise.all([this.repository.find(userId), this.accountCodes.find(userId)]);
+    const fromTotp = record?.confirmedAt ? record.recoveryCodesHash.length : 0;
+    const remaining = fromTotp + (account?.codesHash.length ?? 0);
+    const generatedAt = account?.codesHash.length ? account.generatedAt : record?.confirmedAt ?? null;
+    return { remaining, generatedAt: remaining > 0 ? generatedAt : null };
+  }
+
+  /** Gera os 10 códigos da conta (mostrados só agora) e invalida todos os anteriores. Chame dentro da fila da pessoa. */
+  async generateAccountCodes(userId: string): Promise<{ recoveryCodes: string[]; replaced: boolean }> {
+    const previous = await this.recoveryCodes(userId);
+    const recoveryCodes = generateRecoveryCodes();
+    await this.repository.takeRecoveryCodes(userId);
+    await this.accountCodes.replace(userId, this.hashRecoveryCodes(recoveryCodes), this.clock.now());
+    return { recoveryCodes, replaced: previous.remaining > 0 };
   }
 
   async isEnabled(userId: string): Promise<boolean> {
@@ -101,19 +131,22 @@ export class TotpService {
     return Boolean(record?.confirmedAt);
   }
 
-  /** Quando o segundo fator foi ligado; undefined: desligado. */
-  async confirmedAt(userId: string): Promise<Date | undefined> {
-    return (await this.repository.find(userId))?.confirmedAt ?? undefined;
+  /** Quando nasceu o método mais novo entre o 2FA e os códigos que ainda valem; undefined: nenhum dos dois. */
+  async newestMethodAt(userId: string): Promise<Date | undefined> {
+    const { record, account } = await this.codeSources(userId);
+    return newestMethod(record, account);
   }
 
-  /** Último código aceito, do aplicativo ou de recuperação; undefined: nenhum. */
+  /** Último código aceito, do aplicativo ou de recuperação (os da conta também contam); undefined: nenhum. */
   async lastUsedAt(userId: string): Promise<Date | undefined> {
-    return (await this.repository.find(userId))?.lastUsedAt ?? undefined;
+    const [record, account] = await Promise.all([this.repository.find(userId), this.accountCodes.find(userId)]);
+    return latest([record?.lastUsedAt, account?.lastUsedAt]);
   }
 
-  /** Tira o 2FA sem código: só quando a administração master libera o pedido de quem não o reconhece. */
+  /** Tira o 2FA e os códigos de recuperação sem código: só quando a administração master libera o pedido de quem não o reconhece. */
   async reset(userId: string): Promise<void> {
     await this.repository.remove(userId);
+    await this.accountCodes.remove(userId);
   }
 
   /** Encerra os logins que esperam o código (a senha usada neles deixou de valer). */
@@ -148,37 +181,53 @@ export class TotpService {
 
     const recoveryCodes = generateRecoveryCodes();
     const confirmed = await this.repository.confirm(userId, {
-      recoveryCodesHash: recoveryCodes.map((item) => this.hashRecoveryCode(normalizeRecoveryCode(item)!)),
+      recoveryCodesHash: this.hashRecoveryCodes(recoveryCodes),
       step,
       now,
     }, audit.enabled);
     if (!confirmed) throw new TotpError('TOTP_ALREADY_ENABLED', 'A verificação em duas etapas já está ligada.');
     await this.repository.clearFailures(userId);
+    await this.accountCodes.remove(userId);
     return { recoveryCodes };
   }
 
-  /** Desliga com um código do aplicativo ou um código de recuperação. */
+  /** Desliga com um código do aplicativo ou um código de recuperação. Chame dentro da fila da pessoa. */
   async disable(userId: string, code: string, audit: TotpAudit = {}): Promise<void> {
     const record = await this.repository.find(userId);
     if (!record?.confirmedAt) throw new TotpError('TOTP_NOT_ENABLED', 'A verificação em duas etapas não está ligada.');
+    const account = await this.accountCodes.find(userId);
     this.assertNotLocked(record);
+    this.assertNotLocked(account);
     const now = this.clock.now();
     const step = verifyTotp(this.decrypt(record), code, now.getTime(), { afterStep: record.lastUsedStep });
     if (step !== null && (await this.repository.advanceStep(userId, step))) {
+      const codes = await this.repository.takeRecoveryCodes(userId);
+      await this.repository.remove(userId, audit.disabled);
+      await this.keepCodes(userId, codes, record.confirmedAt);
+      return;
+    }
+    const accountHash = step === null ? this.matchingRecoveryHash(account?.codesHash, code) : null;
+    if (accountHash !== null && await this.accountCodes.consume(userId, accountHash, audit.recoveryUsed)) {
       await this.repository.remove(userId, audit.disabled);
       return;
     }
     // F1-FIX7 item 7: com código de recuperação, gastar o código e desligar o 2FA (com as duas
     // auditorias) é uma transação só. Se algo falhar, o código continua valendo e o 2FA ligado.
-    const recoveryHash = step === null ? this.matchingRecoveryHash(record, code) : null;
+    const recoveryHash = step === null ? this.matchingRecoveryHash(record.recoveryCodesHash, code) : null;
     const removed = recoveryHash !== null && await this.repository.removeWithRecoveryCode(userId, recoveryHash, async (transaction) => {
       await audit.recoveryUsed?.(transaction);
       await audit.disabled?.(transaction);
     });
     if (!removed) {
-      await this.repository.registerFailure(userId, now, TOTP_LOCK_POLICY);
+      await this.registerFailure(userId, now);
       throw invalidCode();
     }
+    await this.keepCodes(userId, removed, record.confirmedAt);
+  }
+
+  /** Desligar o 2FA não tira a reserva da pessoa: os códigos que sobraram passam a ser da conta. */
+  private async keepCodes(userId: string, codesHash: string[], generatedAt: Date): Promise<void> {
+    if (codesHash.length > 0) await this.accountCodes.replace(userId, codesHash, generatedAt);
   }
 
   /**
@@ -200,85 +249,120 @@ export class TotpService {
   }
 
   async completeChallenge(challengeId: string, code: string, audit: TotpAudit = {}): Promise<TotpChallengeResult> {
-    const parsed = parseChallengeId(challengeId);
-    if (!parsed) throw invalidChallenge();
-    const now = this.clock.now();
-    const challenge = await this.repository.findChallenge(parsed.userId, hashToken(parsed.token));
-    if (
-      !challenge
-      || challenge.userId !== parsed.userId
-      || challenge.consumedAt
-      || challenge.expiresAt.getTime() <= now.getTime()
-      || challenge.attempts >= TOTP_CHALLENGE_MAX_ATTEMPTS
-    ) {
-      throw invalidChallenge();
-    }
-
-    const record = await this.repository.find(parsed.userId);
-    if (!record?.confirmedAt) throw invalidChallenge();
+    const challenge = await this.openChallenge(challengeId);
+    if (!challenge || (challenge.context.passkey && challenge.context.passkey.awaiting !== 'proof')) throw invalidChallenge();
+    const { userId } = challenge;
+    const { record, account } = await this.codeSources(userId);
+    // Quem entrou com senha ou Google só chega aqui com o 2FA ligado; com a chave de acesso, bastam os códigos da conta.
+    if (!record && (challenge.context.method !== 'passkey' || !account?.codesHash.length)) throw invalidChallenge();
     this.assertNotLocked(record);
+    this.assertNotLocked(account);
 
+    const now = this.clock.now();
     const onRecovery = audit.recoveryUsed;
-    const accepted = await this.acceptCode(record, code, now, onRecovery ? (transaction) => onRecovery(transaction, challenge.context) : undefined);
+    const accepted = await this.acceptCode(userId, { record, account }, code, now, onRecovery ? (transaction) => onRecovery(transaction, challenge.context) : undefined);
     if (!accepted) {
-      const attempts = await this.repository.registerChallengeFailure(parsed.userId, challenge.id);
-      await this.repository.registerFailure(parsed.userId, now, TOTP_LOCK_POLICY);
-      if (attempts >= TOTP_CHALLENGE_MAX_ATTEMPTS) throw invalidChallenge();
-      throw invalidCode({ remainingAttempts: TOTP_CHALLENGE_MAX_ATTEMPTS - attempts });
+      await this.registerFailure(userId, now);
+      throw invalidCode({ remainingAttempts: await this.failChallenge(challenge) });
     }
 
-    if (!(await this.repository.consumeChallenge(parsed.userId, challenge.id, now, TOTP_CHALLENGE_MAX_ATTEMPTS))) {
-      throw invalidChallenge();
-    }
-    await this.repository.clearFailures(parsed.userId);
+    await this.takeChallenge(challenge);
+    await this.clearFailures(userId);
     return { context: challenge.context, method: accepted };
   }
 
-  /** Confere um código fora do login (recuperação de senha): mesma trava e mesmo gasto do código usado. */
-  async verifyCode(userId: string, code: string): Promise<'totp' | 'recovery_code'> {
-    const record = await this.repository.find(userId);
-    if (!record?.confirmedAt) throw new TotpError('TOTP_NOT_ENABLED', 'A verificação em duas etapas não está ligada.');
+  /** Desafio de login que ainda vale. Não gasta nada. */
+  async openChallenge(challengeId: string): Promise<OpenLoginChallenge | undefined> {
+    const parsed = parseChallengeId(challengeId);
+    const challenge = parsed ? await this.repository.findChallenge(parsed.userId, hashToken(parsed.token)) : null;
+    const open = challenge && challenge.userId === parsed?.userId && !challenge.consumedAt
+      && challenge.expiresAt.getTime() > this.clock.now().getTime() && challenge.attempts < TOTP_CHALLENGE_MAX_ATTEMPTS;
+    return open ? { id: challenge.id, userId: challenge.userId, context: challenge.context } : undefined;
+  }
+
+  /** Soma um erro ao desafio e devolve quantas tentativas restam; sem nenhuma, o desafio acabou. */
+  async failChallenge(challenge: OpenLoginChallenge): Promise<number> {
+    const attempts = await this.repository.registerChallengeFailure(challenge.userId, challenge.id);
+    if (attempts >= TOTP_CHALLENGE_MAX_ATTEMPTS) throw invalidChallenge();
+    return TOTP_CHALLENGE_MAX_ATTEMPTS - attempts;
+  }
+
+  /** Gasta o desafio; quem chega depois com o mesmo recomeça o login. */
+  async takeChallenge(challenge: OpenLoginChallenge): Promise<void> {
+    if (!(await this.repository.consumeChallenge(challenge.userId, challenge.id, this.clock.now(), TOTP_CHALLENGE_MAX_ATTEMPTS))) {
+      throw invalidChallenge();
+    }
+  }
+
+  /**
+   * Confere um código fora do login: mesma trava e mesmo gasto do código usado. Na recuperação de senha, só com o 2FA
+   * ligado; na confirmação de identidade, os códigos da conta valem sozinhos.
+   */
+  async verifyCode(userId: string, code: string, options: { accountCodesAlone?: boolean; recoveryUsed?: TotpAfterWrite } = {}): Promise<'totp' | 'recovery_code'> {
+    const { record, account } = await this.codeSources(userId);
+    if (!record && !(options.accountCodesAlone && account?.codesHash.length)) {
+      throw new TotpError('TOTP_NOT_ENABLED', 'A verificação em duas etapas não está ligada.');
+    }
     this.assertNotLocked(record);
+    this.assertNotLocked(account);
     const now = this.clock.now();
-    const accepted = await this.acceptCode(record, code, now);
+    const accepted = await this.acceptCode(userId, { record, account }, code, now, options.recoveryUsed);
     if (!accepted) {
-      await this.repository.registerFailure(userId, now, TOTP_LOCK_POLICY);
+      await this.registerFailure(userId, now);
       throw invalidCode();
     }
-    await this.repository.clearFailures(userId);
+    await this.clearFailures(userId);
     return accepted;
   }
 
   /** De quem é o desafio, se ele ainda vale, e o que a pessoa já provou nele (senha ou Google). Não gasta nada. */
   async challengeOwner(challengeId: string): Promise<{ userId: string; method: TotpLoginContext['method'] } | undefined> {
-    const parsed = parseChallengeId(challengeId);
-    const challenge = parsed ? await this.repository.findChallenge(parsed.userId, hashToken(parsed.token)) : null;
-    const open = challenge && !challenge.consumedAt && challenge.expiresAt.getTime() > this.clock.now().getTime()
-      && challenge.attempts < TOTP_CHALLENGE_MAX_ATTEMPTS;
-    return open ? { userId: challenge.userId, method: challenge.context.method } : undefined;
+    const open = await this.openChallenge(challengeId);
+    return open && { userId: open.userId, method: open.context.method };
   }
 
-  private async acceptCode(record: TotpRecord, code: string, now: Date, onRecoveryUsed?: TotpAfterWrite): Promise<'totp' | 'recovery_code' | null> {
-    const step = verifyTotp(this.decrypt(record), code, now.getTime(), { afterStep: record.lastUsedStep });
+  /** O 2FA, só se estiver ligado, e os códigos da conta. */
+  private async codeSources(userId: string): Promise<CodeSources> {
+    const [record, account] = await Promise.all([this.repository.find(userId), this.accountCodes.find(userId)]);
+    return { record: record?.confirmedAt ? record : null, account };
+  }
+
+  private async acceptCode(userId: string, { record, account }: CodeSources, code: string, now: Date, onRecoveryUsed?: TotpAfterWrite): Promise<'totp' | 'recovery_code' | null> {
+    const step = record && verifyTotp(this.decrypt(record), code, now.getTime(), { afterStep: record.lastUsedStep });
     if (step !== null) {
-      return (await this.repository.advanceStep(record.userId, step)) ? 'totp' : null;
+      return (await this.repository.advanceStep(userId, step)) ? 'totp' : null;
     }
-    const hash = this.matchingRecoveryHash(record, code);
-    if (hash === null) return null;
-    return (await this.repository.consumeRecoveryCode(record.userId, hash, onRecoveryUsed)) ? 'recovery_code' : null;
+    const hash = this.matchingRecoveryHash(record?.recoveryCodesHash, code);
+    if (hash !== null && await this.repository.consumeRecoveryCode(userId, hash, onRecoveryUsed)) return 'recovery_code';
+    const accountHash = this.matchingRecoveryHash(account?.codesHash, code);
+    return accountHash !== null && await this.accountCodes.consume(userId, accountHash, onRecoveryUsed) ? 'recovery_code' : null;
   }
 
-  /** Hash do código de recuperação, se ele estiver na lista do usuário; senão `null`. */
-  private matchingRecoveryHash(record: TotpRecord, code: string): string | null {
-    const recovery = normalizeRecoveryCode(code);
+  private async registerFailure(userId: string, now: Date): Promise<void> {
+    await this.repository.registerFailure(userId, now, TOTP_LOCK_POLICY);
+    await this.accountCodes.registerFailure(userId, now, TOTP_LOCK_POLICY);
+  }
+
+  private async clearFailures(userId: string): Promise<void> {
+    await this.repository.clearFailures(userId);
+    await this.accountCodes.clearFailures(userId);
+  }
+
+  /** Hash do código de recuperação, se ele estiver na lista; senão `null`. */
+  private matchingRecoveryHash(codesHash: string[] | undefined, code: string): string | null {
+    const recovery = codesHash && normalizeRecoveryCode(code);
     if (!recovery) return null;
     const hash = this.hashRecoveryCode(recovery);
-    return record.recoveryCodesHash.some((stored) => safeEqualHex(stored, hash)) ? hash : null;
+    return codesHash.some((stored) => safeEqualHex(stored, hash)) ? hash : null;
   }
 
-  private assertNotLocked(record: TotpRecord): void {
+  private hashRecoveryCodes(codes: string[]): string[] {
+    return codes.map((item) => this.hashRecoveryCode(normalizeRecoveryCode(item)!));
+  }
+
+  private assertNotLocked(record: { lockedUntil: Date | null } | null): void {
     const now = this.clock.now().getTime();
-    if (record.lockedUntil && record.lockedUntil.getTime() > now) {
+    if (record?.lockedUntil && record.lockedUntil.getTime() > now) {
       const retryAfterSeconds = Math.ceil((record.lockedUntil.getTime() - now) / 1000);
       throw new TotpError(
         'TOTP_LOCKED',
@@ -310,6 +394,17 @@ export class TotpService {
   private hashRecoveryCode(normalized: string): string {
     return createHmac('sha256', this.recoveryKey).update(normalized, 'utf8').digest('hex');
   }
+}
+
+type CodeSources = { record: TotpRecord | null; account: AccountRecoveryCodesRecord | null };
+
+export function newestMethod(record: TotpRecord | null, account: AccountRecoveryCodesRecord | null): Date | undefined {
+  return latest([record?.confirmedAt, account?.codesHash.length ? account.generatedAt : null]);
+}
+
+/** A data mais recente; undefined: nenhuma. */
+export function latest(dates: Array<Date | null | undefined>): Date | undefined {
+  return dates.filter((date): date is Date => Boolean(date)).sort((left, right) => right.getTime() - left.getTime())[0];
 }
 
 function encryptionContext(userId: string) {

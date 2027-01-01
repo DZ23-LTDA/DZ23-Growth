@@ -1,9 +1,10 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import { Sheet, SheetOverlay, SheetPortal } from "@/components/ui/sheet";
 import { keepOpenForWindowAbove } from "@/components/ui/window-above";
+import { useReturnFocus } from "@/components/ui/window-focus";
 
 export interface SidePanelProps {
   open: boolean;
@@ -23,40 +24,30 @@ export interface SidePanelProps {
  * Usa o `Sheet` (Radix Dialog) de `components/ui`, mas monta o conteúdo aqui para o botão de
  * fechar falar português ("Fechar"). O Radix prende o foco dentro do painel.
  *
- * Devolução de foco: o painel é controlado (`open`) e o gatilho é um botão qualquer da página, não um
- * `Dialog.Trigger`. Nesse caso o Radix tenta focar o `Trigger` (inexistente) e o foco se perde no
- * `body`. Por isso o elemento focado no momento da abertura é guardado e recebe o foco de volta.
+ * Devolução de foco: `useReturnFocus`, como em toda janela.
  */
 export function SidePanel({ open, onOpenChange, title, children, footer, initialFocusId }: SidePanelProps) {
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const returnFocus = useReturnFocus({
+    onOpenAutoFocus: (event) => {
+      const target = initialFocusId ? document.getElementById(initialFocusId) : null;
+      if (target) {
+        event.preventDefault();
+        target.focus();
+      }
+    },
+  });
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetPortal>
         <SheetOverlay />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          onOpenAutoFocus={(event) => {
-            const active = document.activeElement;
-            returnFocusRef.current = active instanceof HTMLElement ? active : null;
-            const target = initialFocusId ? document.getElementById(initialFocusId) : null;
-            if (target) {
-              event.preventDefault();
-              target.focus();
-            }
-          }}
+          {...returnFocus}
           onInteractOutside={keepOpenForWindowAbove}
           onEscapeKeyDown={(event) => {
             // F2-J1: Esc dado num aviso aberto por cima ("Descartar edições?") é do aviso, não do painel.
             const target = event.target;
             if (target instanceof Element && target.closest('[role="alertdialog"]')) event.preventDefault();
-          }}
-          onCloseAutoFocus={(event) => {
-            const target = returnFocusRef.current;
-            returnFocusRef.current = null;
-            if (target && target.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
           }}
           className="fixed inset-y-0 right-0 z-50 flex h-full w-full flex-col border-l border-border bg-background shadow-lg sm:max-w-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right"
         >

@@ -9,6 +9,8 @@ import { CnpjLookupField } from "@/components/forms/CnpjLookupField";
 import type { CnpjLookupStatus } from "@/services/hooks/useCnpjLookup";
 import { CepLookupField } from "@/components/forms/CepLookupField";
 import { PageHeader } from "@/components/ds/PageHeader";
+import { PasskeyInvite } from "@/components/auth/PasskeyInvite";
+import { passkeySupported } from "@/services/auth/passkey-errors";
 import { AppLogo } from "@/components/layout/AppLogo";
 import { BranchPreview } from "@/features/branch/BranchPreview";
 import { BRANCH_LABELS } from "@/app/modules/branch-profiles";
@@ -169,6 +171,7 @@ export function OnboardingPage() {
   const newCompanyMode = searchParams.get("modo") === "nova-empresa";
   usePageTitle(newCompanyMode ? "Adicionar empresa" : "Configuração inicial");
   const navigate = useNavigate();
+  const [inviteAccessKey, setInviteAccessKey] = useState(false);
   const queryClient = useQueryClient();
   const { tenant, switchTenant } = useTenant();
   const idempotencyKeyRef = useRef<string>(newCompanyIdempotencyKey());
@@ -427,13 +430,23 @@ export function OnboardingPage() {
       setOnboardingState({ onboardingRequired: completion.onboardingRequired, nextRoute: completion.nextRoute });
       await queryClient.invalidateQueries({ queryKey: ["company-settings", companyId] });
       toast.success("Cadastro concluído", { description: "Seu Início já mostra os primeiros passos para o seu ramo." });
-      navigate("/dashboard");
+      // Só no primeiro acesso: quem já tinha conta e revê a configuração não recebe o convite.
+      if (onboardingRequired && passkeySupported()) setInviteAccessKey(true);
+      else navigate("/dashboard");
     } catch {
       setError("Não foi possível salvar o cadastro. Tente de novo; se continuar, confira a conexão.");
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
+  }
+
+  if (inviteAccessKey) {
+    return (
+      <main id="conteudo" className="min-h-screen bg-muted/40 px-4 py-6 sm:p-6">
+        <PasskeyInvite email={useAuthStore.getState().user?.email ?? ""} onDone={() => navigate("/dashboard")} />
+      </main>
+    );
   }
 
   const stepTitle = STEPS[step];

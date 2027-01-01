@@ -27,6 +27,7 @@ const baseAuth: AuthContextValue = {
   loading: false,
   signIn: vi.fn(),
   signInWithPasskey: vi.fn(),
+  signInWithPasskeyStep: vi.fn(),
   signInWithGoogleCredential: vi.fn(),
   signInWithTotp: vi.fn(),
   signUp: vi.fn(),

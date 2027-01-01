@@ -96,7 +96,7 @@ describe('parar e retomar a renovação na Stripe', () => {
       demora(stripe.retrieve, 4_000);
       demora(stripe.update, 3_000);
       await gateway().stopSubscriptionRenewal('sub_1');
-      expect(stripe.retrieve.mock.lastCall?.at(-1)).toEqual({ timeout: 10_000, maxNetworkRetries: 0 });
+      expect(stripe.retrieve.mock.lastCall?.at(-1)).toEqual({ timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
       expect(stripe.update.mock.calls.map((call) => call.at(-1))).toEqual([{ timeout: 6_000, maxNetworkRetries: 0 }, { timeout: 3_000, maxNetworkRetries: 0 }]);
       await gateway().resumeSubscriptionRenewal('sub_1');
       expect(stripe.update.mock.lastCall?.at(-1)).toEqual({ timeout: 6_000, maxNetworkRetries: 0 });

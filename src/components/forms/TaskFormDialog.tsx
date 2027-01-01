@@ -3,12 +3,12 @@ import { toast } from "sonner";
 import { useCompanyZone } from "@/contexts/company-zone";
 import { isDateOnly } from "@/lib/date-br";
 import { isoToLocalInput, localInputToIso, type InstantZone } from "@/lib/instante";
+import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useCreateTask, useUpdateTask } from "@/services/hooks";
@@ -122,14 +122,14 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         </DialogHeader>
         <DraftRestoredNotice form={draft} />
         <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
-          <Field label="Título *" className="sm:col-span-2">
+          <Field labelClassName="text-xs" label="Título *" className="sm:col-span-2">
             <Input
               ref={tituloRef}
               value={form.title}
               onChange={(e) => { limparInvalido(tituloRef.current); setForm({ ...form, title: e.target.value }); }}
             />
           </Field>
-          <Field label="Cliente">
+          <Field labelClassName="text-xs" label="Cliente">
             <Select value={form.clientId} onValueChange={(v) => setForm({ ...form, clientId: v })}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -138,7 +138,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Oportunidade">
+          <Field labelClassName="text-xs" label="Oportunidade">
             <Select value={form.dealId} onValueChange={(v) => setForm({ ...form, dealId: v })}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -147,13 +147,13 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Responsável">
+          <Field labelClassName="text-xs" label="Responsável">
             <Input value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} />
           </Field>
-          <Field label="Data e hora">
+          <Field labelClassName="text-xs" label="Data e hora">
             <Input type="datetime-local" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />
           </Field>
-          <Field label="Prioridade">
+          <Field labelClassName="text-xs" label="Prioridade">
             <Select value={form.priority} onValueChange={(v) => setForm({ ...form, priority: v as TaskPriority })}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -163,7 +163,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Status" className="sm:col-span-2">
+          <Field labelClassName="text-xs" label="Status" className="sm:col-span-2">
             <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as TaskStatus })}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -173,7 +173,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Descrição" className="sm:col-span-2">
+          <Field labelClassName="text-xs" label="Descrição" className="sm:col-span-2">
             <Textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           </Field>
           <DialogFooter className="sm:col-span-2">
@@ -185,8 +185,4 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
       </DialogContent>
     </Dialog>
   );
-}
-
-function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
-  return <div className={`space-y-1.5 ${className ?? ""}`}><Label className="text-xs">{label}</Label>{children}</div>;
 }

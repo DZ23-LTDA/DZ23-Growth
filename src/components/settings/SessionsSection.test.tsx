@@ -1,7 +1,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/http/ApiError";
 import type { DeviceSession } from "@/services/auth/auth-api-client";
 
 import { SessionsSection } from "./SessionsSection";
@@ -49,6 +51,20 @@ describe("SessionsSection", () => {
       expect(revokeSession).not.toHaveBeenCalled();
       expect(screen.getByText("1 sessão ativa")).toBeInTheDocument();
     });
+  });
+
+  it("confirmação cancelada: as outras sessões continuam na lista e a tela diz o que fazer", async () => {
+    const user = userEvent.setup();
+    listSessions.mockResolvedValue([session(1, true), session(2)]);
+    revokeOtherSessions.mockRejectedValue(new ApiError({ code: "forbidden", message: "x", httpStatus: 403, details: { serverCode: "AUTH_REAUTH_REQUIRED" } }));
+    const error = vi.spyOn(toast, "error");
+    render(<SessionsSection />);
+    expect(await screen.findByText("2 sessões ativas")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Encerrar outras sessões" }));
+    await user.click(screen.getByRole("button", { name: "Encerrar demais" }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining("entre de novo com o Google")));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByText("2 sessões ativas")).toBeInTheDocument();
   });
 
   it("prioriza a sessão atual e limita a lista extensa até o usuário pedir", async () => {
