@@ -31,6 +31,7 @@ import { ConfigService } from './config/config.service.js';
 import { logShutdown, logShutdownError, logStartup, logUnhandledRejection, warnMissingTrustProxy } from './core/logger.js';
 import { DatabaseService } from './database/index.js';
 import { MembershipRepositoryFactory, MembershipService } from './membership/index.js';
+import { warnUntilReleased } from './privacy/retention/recovery-state.js';
 import { RedisService } from './redis/index.js';
 import { StorageService } from './storage/index.js';
 import { UserRepositoryFactory, UsersService } from './users/index.js';
@@ -85,6 +86,7 @@ try {
   });
   logStartup(app.log, config.env);
   warnMissingTrustProxy(app.log, config.env);
+  void warnUntilReleased(app.log, database);
 } catch (error) {
   // F0-G3 item 4: o erro vai em `err`, pelo serializador único (sem consulta nem parâmetros).
   app.log.error({ event: 'app_start_failed', err: error });

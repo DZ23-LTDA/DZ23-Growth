@@ -1,5 +1,3 @@
-import { isArchivedAddress } from '../../omnichannel/previous-owner.js';
-
 import type { Client } from 'pg';
 import type { StorageService } from '../storage.service.js';
 
@@ -15,9 +13,7 @@ import type { StorageService } from '../storage.service.js';
 export const REMOVABLE_KINDS = ['sofia-media', 'finance', 'reports'] as const;
 
 export interface StoredObjectKey { key: string; tenantId: string; companyId: string; kind: string }
-/** Citado numa conversa; `origin`: a mensagem dele, quando ela diz tudo o que a linha de dono precisa. */
-export interface CitedObject extends StoredObjectKey { origin?: { provider: string; messageId: string; contactWaId: string; mimeType: string; filename: string; receivedAt: Date } }
-export interface OrphanReport { objects: number; orphans: StoredObjectKey[]; cited: CitedObject[]; unknown: number }
+export interface OrphanReport { objects: number; orphans: StoredObjectKey[]; cited: StoredObjectKey[]; unknown: number }
 
 const COMPANY_KEY = /^tenants\/([a-zA-Z0-9_-]+)\/companies\/([a-zA-Z0-9_-]+)\/([a-z0-9-]+)\//u;
 const OTHER_KEY = /^(service-orders|fiscal|fiscal-exports)\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\//u;
@@ -47,38 +43,22 @@ const MARK = (id: string): string => `pg_catalog.left(pg_catalog.regexp_replace(
 const ADDRESSES = (text: string): string => `pg_catalog.regexp_matches(${text}, 'tenants/[a-zA-Z0-9._/-]+', 'g')`;
 /** ($1, $2: empresa; $3: marcas das mensagens; $4: endereços.) O que a conversa ou outro registro que não foi excluído cita. */
 const CITED = `
-  SELECT ${MARK("message ->> 'id'")} AS mark, NULL AS key, record.data ->> 'provider' AS provider, message ->> 'id' AS message_id, message ->> 'at' AS at,
-         record.data ->> 'contactWaId' AS contact, message -> 'media' ->> 'mimeType' AS mime, message -> 'media' ->> 'filename' AS filename
-    FROM public.workspace_records AS record
+  SELECT ${MARK("message ->> 'id'")} AS mark, NULL AS key FROM public.workspace_records AS record
     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(CASE WHEN pg_catalog.jsonb_typeof(record.data -> 'messages') = 'array' THEN record.data -> 'messages' ELSE '[]'::jsonb END) AS message
    WHERE record.tenant_id = $1 AND record.company_id = $2 AND record.deleted_at IS NULL AND ${MARK("message ->> 'id'")} = ANY ($3::text[])
-  UNION ALL SELECT ${MARK('provider_message_id')}, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM public.inbox_messages
+  UNION ALL SELECT ${MARK('provider_message_id')}, NULL FROM public.inbox_messages
    WHERE tenant_id = $1 AND company_id = $2 AND ${MARK('provider_message_id')} = ANY ($3::text[])
-  UNION ALL SELECT NULL, address[1], NULL, NULL, NULL, NULL, NULL, NULL FROM public.workspace_records AS record CROSS JOIN LATERAL ${ADDRESSES('record.data::text')} AS address
+  UNION ALL SELECT NULL, address[1] FROM public.workspace_records AS record CROSS JOIN LATERAL ${ADDRESSES('record.data::text')} AS address
    WHERE record.tenant_id = $1 AND record.company_id = $2 AND record.deleted_at IS NULL AND address[1] = ANY ($4::text[])
-  UNION ALL SELECT NULL, address[1], NULL, NULL, NULL, NULL, NULL, NULL FROM public.inbox_messages AS message CROSS JOIN LATERAL ${ADDRESSES('message.body')} AS address
+  UNION ALL SELECT NULL, address[1] FROM public.inbox_messages AS message CROSS JOIN LATERAL ${ADDRESSES('message.body')} AS address
    WHERE message.tenant_id = $1 AND message.company_id = $2 AND address[1] = ANY ($4::text[])`;
-type Citation = { mark: string | null; key: string | null; provider: string | null; message_id: string | null; at: string | null; contact: string | null; mime: string | null; filename: string | null };
 
 /** Destes, já sem dono, os que uma conversa cita. Dentro da transação da empresa. */
-async function citedAmong(admin: Client, group: readonly StoredObjectKey[]): Promise<Map<string, CitedObject>> {
+async function citedAmong(admin: Client, group: readonly StoredObjectKey[]): Promise<Set<string>> {
   const { tenantId, companyId } = group[0]!;
   const marks = new Map(group.map((object) => [object.key, messageMarks(object)]));
-  const { rows } = await admin.query<Citation>(CITED, [tenantId, companyId, [...new Set([...marks.values()].flat())], group.map(({ key }) => rowKey(key))]);
-  const found = new Map<string, CitedObject>();
-  for (const object of group) {
-    const own = rows.filter((row) => row.key === rowKey(object.key) || (row.mark !== null && marks.get(object.key)!.includes(row.mark)));
-    if (own.length === 0) continue;
-    // Uma mensagem só, com arquivo, e de um número que não mudou de dono: a linha de dono pode nascer dela.
-    const messages = own.filter((row) => row.message_id !== null);
-    const [first] = messages;
-    const sure = first?.mime && first.provider && first.message_id && first.contact && !isArchivedAddress(first.contact) && !object.key.endsWith(STAGING)
-      && messages.every((row) => row.message_id === first.message_id && row.provider === first.provider && row.contact === first.contact);
-    const at = new Date(first?.at ?? '');
-    found.set(object.key, { ...object, ...(sure ? { origin: { provider: first.provider!, messageId: first.message_id!, contactWaId: first.contact!, mimeType: first.mime!,
-      filename: first.filename ?? object.key.slice(object.key.lastIndexOf('/') + 1), receivedAt: at.getTime() <= Date.now() ? at : new Date() } } : {}) });
-  }
-  return found;
+  const { rows } = await admin.query<{ mark: string | null; key: string | null }>(CITED, [tenantId, companyId, [...new Set([...marks.values()].flat())], group.map(({ key }) => rowKey(key))]);
+  return new Set(group.filter(({ key }) => rows.some((row) => row.key === rowKey(key) || (row.mark !== null && marks.get(key)!.includes(row.mark)))).map(({ key }) => key));
 }
 
 async function inCompany<T>(admin: Client, scope: Pick<StoredObjectKey, 'tenantId' | 'companyId'>, work: () => Promise<T>): Promise<T> {
@@ -92,10 +72,10 @@ async function inCompany<T>(admin: Client, scope: Pick<StoredObjectKey, 'tenantI
 }
 
 /** Destes, os que nenhuma linha da empresa conhece, separados dos que uma conversa ainda cita. */
-export async function withoutOwner(admin: Client, objects: readonly StoredObjectKey[]): Promise<{ orphans: StoredObjectKey[]; cited: CitedObject[] }> {
+export async function withoutOwner(admin: Client, objects: readonly StoredObjectKey[]): Promise<{ orphans: StoredObjectKey[]; cited: StoredObjectKey[] }> {
   const groups = new Map<string, StoredObjectKey[]>();
   for (const object of objects) groups.set(`${object.tenantId}/${object.companyId}`, [...(groups.get(`${object.tenantId}/${object.companyId}`) ?? []), object]);
-  const [orphans, cited]: [StoredObjectKey[], CitedObject[]] = [[], []];
+  const [orphans, cited]: [StoredObjectKey[], StoredObjectKey[]] = [[], []];
   for (const group of groups.values()) {
     const loose = await inCompany(admin, group[0]!, () => looseAmong(admin, group));
     orphans.push(...loose.orphans);
@@ -104,13 +84,13 @@ export async function withoutOwner(admin: Client, objects: readonly StoredObject
   return { orphans, cited };
 }
 
-async function looseAmong(admin: Client, group: readonly StoredObjectKey[]): Promise<{ orphans: StoredObjectKey[]; cited: CitedObject[] }> {
+async function looseAmong(admin: Client, group: readonly StoredObjectKey[]): Promise<{ orphans: StoredObjectKey[]; cited: StoredObjectKey[] }> {
   const { tenantId, companyId } = group[0]!;
   const owned = new Set((await admin.query<{ key: string }>(OWNED, [tenantId, companyId, group.map(({ key }) => rowKey(key))])).rows.map((row) => row.key));
   const loose = group.filter(({ key }) => !owned.has(rowKey(key)));
   if (loose.length === 0) return { orphans: [], cited: [] };
   const cited = await citedAmong(admin, loose);
-  return { orphans: loose.filter(({ key }) => !cited.has(key)), cited: [...cited.values()] };
+  return { orphans: loose.filter(({ key }) => !cited.has(key)), cited: loose.filter(({ key }) => cited.has(key)) };
 }
 
 const PAGE = 1000;

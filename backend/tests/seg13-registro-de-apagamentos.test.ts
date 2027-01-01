@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { admitReplay, exportErasures, futureDate, logRefusal, startedAfterStop, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
+import { ADD_PHRASE, addKnownErasures, beginReplay, exportErasures, futureDate, logRefusal, startedAfterStop, storedErasures, uncoveredReason, undeclaredWindow } from '../api/src/privacy/retention/erasure-replay.js';
 import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 
 import type { Erasure, ErasureKind, ErasureLogHead } from '../api/src/privacy/retention/erasure-log.js';
@@ -86,12 +86,14 @@ describe('registro de apagamentos fora do banco', () => {
 
   describe('de que sistema é o registro', () => {
     const [mine, other] = ['a'.repeat(64), 'b'.repeat(64)];
+    const stopped = new Date('2026-12-22T12:00:00Z');
     /** Um banco que conhece estes apagamentos; guarda o que foi gravado. */
-    const bank = (known: Erasure[], replayHash: string | null = null, now = new Date('2026-12-22T12:05:00Z'), last = known.length) => {
+    const bank = (known: Erasure[], replayHash: string | null = null, now = new Date('2026-12-22T12:05:00Z'), last = known.length, state = 'liberado') => {
       const written: unknown[] = [];
       const query = vi.fn(async (text: string, values: unknown[] = []) => {
         if (text.startsWith('UPDATE')) { written.push(values[0] ?? null); return { rows: [] }; }
         if (text.includes('setval')) return { rows: [] };
+        if (text.startsWith('SELECT dz23_private.privacy_recovery_state()')) return { rows: [{ state }] };
         if (text.includes('clock_timestamp')) return { rows: [{ now }] };
         if (text.includes('max(sequence)')) return { rows: [{ last: String(last) }] };
         if (text.includes('privacy_erasure_origin')) return { rows: [{ origin: mine, replayHash }] };
@@ -106,10 +108,10 @@ describe('registro de apagamentos fora do banco', () => {
     };
 
     it('sem origem, de outro sistema, vazio ou com menos do que o banco conhece: recusado, e nada é gravado', async () => {
-      for (const [entries, origin, says] of [[[first, second], undefined, 'não diz de que sistema'], [[first, second], other, 'outro sistema'], [[], mine, '2 apagamento(s)'], [[first], mine, '1 apagamento(s)']] as const) {
+      for (const [entries, origin, says] of [[[first, second], undefined, 'não diz de que sistema'], [[first, second], other, 'outro sistema'], [[], mine, 'não tem 2 dos'], [[first], mine, 'não tem 1 dos']] as const) {
         const { admin, written } = bank([first, second]);
         const { log } = await exported([...entries], origin);
-        await expect(admitReplay(admin, log)).resolves.toContain(says);
+        await expect(logRefusal(admin, log)).resolves.toContain(says);
         expect(written).toEqual([]);
       }
     });
@@ -117,10 +119,11 @@ describe('registro de apagamentos fora do banco', () => {
     it('o deste sistema, com tudo o que o banco conhece ou mais, é aceito; repetir continua valendo com o que nasceu ao refazer', async () => {
       const { admin, written } = bank([first]);
       const { log } = await exported([first, second], mine);
-      await expect(admitReplay(admin, log)).resolves.toBeNull();
+      await expect(logRefusal(admin, log)).resolves.toBeNull();
+      await beginReplay(admin, log.head!);
       expect(written).toEqual([log.head!.hash]);
       await expect(logRefusal(bank([first, second, third], log.head!.hash).admin, log)).resolves.toBeNull();
-      await expect(logRefusal(bank([first, second, third], 'outro').admin, log)).resolves.toContain('outro registro');
+      await expect(logRefusal(bank([first, second, third], 'outro').admin, log)).resolves.toContain('sabe mais que este registro');
     });
 
     it('a exportação grava a origem e não toca no arquivo de outro sistema', async () => {
@@ -160,11 +163,52 @@ describe('registro de apagamentos fora do banco', () => {
       await expect(exportErasures(bank([]).admin, join(folder, 'zero.jsonl'))).resolves.toMatchObject({ head: { startedAt: '2026-12-22T12:05:00.000Z' } });
       await exportErasures(bank([first]).admin, file, { firstTime: true });
       // As seguintes guardam quando ele foi começado.
-      const { head } = await exportErasures(bank([first, second], null, new Date('2026-12-23T12:05:00Z')).admin, file, { closing: true });
-      expect(head).toMatchObject({ exportedAt: '2026-12-23T12:05:00.000Z', startedAt: '2026-12-22T12:05:00.000Z', closed: true });
+      const { head } = await exportErasures(bank([first, second], null, new Date('2026-12-22T12:10:00Z')).admin, file, { closing: true });
+      expect(head).toMatchObject({ exportedAt: '2026-12-22T12:10:00.000Z', startedAt: '2026-12-22T12:05:00.000Z', closed: true });
       expect(startedAfterStop(head, new Date('2026-12-22T12:04:59Z'))).toContain('depois da parada');
       expect(startedAfterStop(head, new Date('2026-12-22T12:05:00Z'))).toBeNull();
       expect(startedAfterStop({}, new Date(0))).toBeNull();
+    });
+
+    it('banco que não foi liberado não exporta, não encerra, não começa nem retoma registro, e o arquivo fica como estava', async () => {
+      const file = join(folder, 'em-recuperacao.jsonl');
+      await exportErasures(bank([]).admin, file);
+      const before = await readFile(erasureHeadPath(file), 'utf8');
+      for (const state of ['restaurado', 'conferindo']) {
+        for (const options of [{}, { closing: true }, { firstTime: true }, { resumed: true }]) {
+          await expect(exportErasures(bank([], null, undefined, 0, state).admin, file, options)).rejects.toMatchObject({ code: 'ERASURE_RECOVERY_OPEN', message: expect.stringContaining('reaplicar') });
+        }
+      }
+      expect(await readFile(erasureHeadPath(file), 'utf8')).toBe(before);
+    });
+
+    it('banco sem algo que o registro já tem não exporta por cima dele, nem dito em uso', async () => {
+      const file = join(folder, 'atras.jsonl');
+      await exportErasures(bank([first, second]).admin, file, { firstTime: true });
+      const before = await readFile(file, 'utf8');
+      for (const options of [{}, { closing: true }, { resumed: true }]) await expect(exportErasures(bank([first]).admin, file, options)).rejects.toMatchObject({ code: 'ERASURE_DATABASE_BEHIND' });
+      expect(await readFile(file, 'utf8')).toBe(before);
+    });
+
+    it('o resumo de uma reaplicação que veio dentro da cópia não vale para o banco restaurado', async () => {
+      const { log } = await exported([first], mine, 1);
+      await expect(logRefusal(bank([first, second], log.head!.hash, undefined, 2, 'restaurado').admin, log)).resolves.toContain('nº 1');
+      await expect(logRefusal(bank([first, second], log.head!.hash, undefined, 2, 'conferindo').admin, log)).resolves.toBeNull();
+    });
+
+    it('última exportação há mais de uma hora, ou no futuro: exportar e encerrar recusam e dizem a saída; a frase retoma, e só então encerra', async () => {
+      const file = join(folder, 'parado.jsonl');
+      await exportErasures(bank([]).admin, file);
+      const at = (time: string) => bank([first], null, new Date(time)).admin;
+      for (const time of ['2026-12-22T13:05:01Z', '2026-12-22T11:04:59Z']) {
+        for (const options of [{}, { closing: true }]) await expect(exportErasures(at(time), file, options)).rejects.toMatchObject({ code: 'ERASURE_LOG_STALE', message: expect.stringMatching(/Procure o mais novo[\s\S]*--retomar/u) });
+      }
+      await expect(exportErasures(at('2026-12-22T13:05:00Z'), file)).resolves.toMatchObject({ added: 1 });
+      await expect(exportErasures(at('2026-12-25T10:00:00Z'), file, { resumed: true })).resolves.toMatchObject({ added: 0 });
+      await expect(exportErasures(at('2026-12-25T10:05:00Z'), file, { closing: true })).resolves.toMatchObject({ head: { closed: true } });
+      // O registro que acabou de liberar o banco já foi provado, por mais que a recuperação tenha demorado.
+      const { head } = await readErasureLog(file);
+      await expect(exportErasures(bank([first], head!.hash, new Date('2026-12-26T10:00:00Z')).admin, file)).resolves.toMatchObject({ added: 0 });
     });
 
     it('a hora em que o registro foi começado faz parte da assinatura', async () => {
@@ -182,16 +226,33 @@ describe('registro de apagamentos fora do banco', () => {
       const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       onTestFinished(() => { spy.mockRestore(); });
       const file = join(folder, 'frase.jsonl');
-      for (const [argv, code] of [[['--primeira-vez', 'sim'], 'PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED'], [['--primeira-vez'], 'PRIVACY_ERASURES_USAGE'], [['--primeira-vez', FIRST_TIME_PHRASE, '--encerrar'], 'PRIVACY_ERASURES_USAGE'],
+      for (const [argv, code] of [[['--retomar', 'sim'], 'PRIVACY_ERASURES_RESUME_NOT_CONFIRMED'], [['--acrescentar', ADD_PHRASE], 'PRIVACY_ERASURES_USAGE'], [['--retomar', FIRST_TIME_PHRASE, '--encerrar'], 'PRIVACY_ERASURES_USAGE'], [['--primeira-vez', 'sim'], 'PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED'], [['--primeira-vez'], 'PRIVACY_ERASURES_USAGE'], [['--primeira-vez', FIRST_TIME_PHRASE, '--encerrar'], 'PRIVACY_ERASURES_USAGE'],
         [['--primeira-vez', 'Este banco esta em uso e nao veio de uma copia'], 'DATABASE_MIGRATION_URL_REQUIRED']] as const) {
         expect(await runPrivacyErasuresCommand({ NODE_ENV: 'test' }, ['exportar', '--arquivo', file, ...argv])).toBe(1);
         expect(spy.mock.lastCall![0]).toContain(code);
       }
+      for (const [phrase, code] of [['sim', 'PRIVACY_ERASURES_ADD_NOT_CONFIRMED'], [ADD_PHRASE, 'DATABASE_MIGRATION_URL_REQUIRED']] as const) {
+        expect(await runPrivacyErasuresCommand({ NODE_ENV: 'test' }, ['reaplicar', '--arquivo', file, '--parou-em', '2026-12-25T10:00:00Z', '--acrescentar', phrase])).toBe(1);
+        expect(spy.mock.lastCall![0]).toContain(code);
+      }
     });
 
-    it('registro errado primeiro: a recusa seguinte diz o que aconteceu e manda restaurar de novo', async () => {
-      const { log } = await exported([first, second, third], mine, 3);
-      await expect(logRefusal(bank([first, second], 'f'.repeat(64), undefined, 9).admin, log)).resolves.toMatch(/outro registro[\s\S]*Restaure a cópia de segurança de novo/u);
+    it('o banco sabe mais que o último registro: com a confirmação, o que falta entra nele, sem mexer na hora, no encerramento nem no começo', async () => {
+      const file = join(folder, 'ultimo.jsonl');
+      const { head: before } = await exportErasures(bank([first]).admin, file, { firstTime: true, key: 'c'.repeat(32) });
+      const { admin } = bank([first, second], null, undefined, 7, 'restaurado');
+      const log = await readErasureLog(file, 'c'.repeat(32));
+      await expect(logRefusal(admin, log)).resolves.toContain(`--acrescentar "${ADD_PHRASE}"`);
+      await expect(logRefusal(admin, log, true)).resolves.toBeNull();
+      const joined = await addKnownErasures(admin, file, log, new Date(0), 'c'.repeat(32));
+      expect(joined.entries).toEqual([first, second]);
+      expect(joined.head).toMatchObject({ count: 2, sequence: 7, exportedAt: before.exportedAt, startedAt: before.startedAt });
+      expect(joined.head!.closed).toBeUndefined();
+      await expect(logRefusal(admin, joined)).resolves.toBeNull();
+      // Registro de outro sistema continua recusado, e sem registro nenhum começa um que vale até a parada.
+      await expect(logRefusal(admin, { ...log, head: { ...log.head!, origin: other } }, true)).resolves.toContain('outro sistema');
+      const none = join(folder, 'nenhum.jsonl');
+      await expect(addKnownErasures(admin, none, await readErasureLog(none), stopped)).resolves.toMatchObject({ entries: [first, second], head: { startedAt: stopped.toISOString(), exportedAt: stopped.toISOString() } });
     });
 
     it('banco com apagamento de número maior que o do registro é mais novo que ele: recusado', async () => {
@@ -220,6 +281,13 @@ describe('registro de apagamentos fora do banco', () => {
       // Passadas as três horas a data deixa de estar no futuro: sem o encerramento ela continua sem provar nada.
       expect(uncoveredReason(head({ ...ahead, closed: undefined }), stopped, new Date('2026-12-25T14:00:00Z'))).toContain('não foi encerrado');
       expect(uncoveredReason(head({ exportedAt: '2026-12-25T07:01:00.000Z' }), stopped, now)).toContain('antes da parada');
+    });
+
+    it('registro que parou mais de uma hora antes da parada pede a hora dele por escrito, também com a janela conferida', () => {
+      const old = { exportedAt: '2026-12-25T08:59:59.000Z' };
+      expect(undeclaredWindow({ exportedAt: '2026-12-25T09:00:00.000Z' }, stopped, undefined)).toBeNull();
+      for (const said of [undefined, '2026-12-25T10:00:00.000Z']) expect(undeclaredWindow(old, stopped, said)).toContain('--ultima-exportacao "2026-12-25T08:59:59.000Z"');
+      expect(undeclaredWindow(old, stopped, old.exportedAt)).toBeNull();
     });
 
     it('a tolerância é de cinco minutos', () => {
@@ -301,7 +369,7 @@ describe('registro de apagamentos fora do banco', () => {
     onTestFinished(() => said.mockRestore());
     const run = (...argv: string[]) => runPrivacyErasuresCommand({}, argv);
     for (const argv of [[], ['apagar'], ['exportar'], ['exportar', '--arquivo'], ['conferir', '--arquivo', path, '--encerrar'], ['reaplicar', '--arquivo', path], ['reaplicar', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00'],
-      ['reaplicar', '--arquivo', path, '--parou-em', 'ontem'], ['conferir', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00Z']]) {
+      ['reaplicar', '--arquivo', path, '--parou-em', 'ontem'], ['reaplicar', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00Z', '--ultima-exportacao', '2026-12-25T10:00:00Z'], ['restaurado', '--arquivo', path], ['conferir', '--arquivo', path, '--parou-em', '2026-12-25T10:00:00Z']]) {
       expect(await run(...argv), argv.join(' ')).toBe(1);
       expect(said.mock.lastCall?.[0], argv.join(' ')).toContain('PRIVACY_ERASURES_USAGE');
     }

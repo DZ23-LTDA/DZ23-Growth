@@ -236,6 +236,7 @@ const FORWARD_MIGRATIONS = [
   '20261229000680_seg_troca_de_numero_desfeita.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
   '20261229000690_seg_registro_de_apagamentos_sequencia.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
   '20261229000700_seg_midia_da_sofia.sql', // SEG-13: seg13-midia-da-sofia.integration.test.ts
+  '20261229000710_seg_estado_da_recuperacao.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

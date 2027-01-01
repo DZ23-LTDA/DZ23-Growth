@@ -99,7 +99,7 @@ const ELSEWHERE: Readonly<Record<string, { why: string; reaches: Readonly<Record
   'ai/sofia/enterprise/multimodal/media-registry.ts': {
     why: 'dono do arquivo recebido; não lê mensagem',
     reaches: {
-      'tabela: sofia_media_files': 3,
+      'tabela: sofia_media_files': 2,
     },
   },
   'ai/sofia/enterprise/sofia-enterprise.actions.ts': {

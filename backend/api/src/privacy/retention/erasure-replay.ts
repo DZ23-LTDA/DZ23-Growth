@@ -15,6 +15,7 @@ import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
 import type { PrivacyEraseJobs } from '../subject-requests/erase-jobs.js';
 import type { LinkedPartyAnonymizer, SubjectScope } from '../subject-requests/subject-requests.types.js';
+import type { RecoveryState } from './recovery-state.js';
 import type { Erasure, ErasureKind, ErasureLog, ErasureLogHead } from './erasure-log.js';
 
 /*
@@ -90,11 +91,36 @@ async function databaseErasures(admin: Client): Promise<Erasure[]> {
   return rows.map((row) => ({ ...row, erasedAt: row.erasedAt.toISOString() }));
 }
 
-/** A identidade deste sistema e, com uma reaplicação começada e ainda não exportada, o resumo do registro dela. */
+/*
+ * O INVARIANTE: o banco só está `liberado` quando está provado que todo apagamento conhecido até a parada está refeito nele. Na dúvida, recusa.
+ *
+ * - Banco em uso tem tudo o que ele mesmo apagou. Por isso só ele pode exportar, encerrar ou começar um registro: o que está escrito vale.
+ * - Cópia restaurada nasce `restaurado` (migração 20261229000710) e perde esse direito. Só sai disso por `reaplicar`, com um registro encerrado pelo
+ *   banco que estava em uso, na parada ou depois dela, e com cada apagamento dele conferido.
+ * - Enquanto não sai, nada é bloqueado: a Administração Master e o registro da API avisam (recovery-state.ts), e o preflight recusa.
+ * - De todo estado há saída. Se o banco sabe mais que o último registro, `addKnownErasures` junta os dois, e cada um é conferido do mesmo jeito.
+ *
+ * `seg13-recuperacao-modelo.test.ts` confere as duas coisas em todas as sequências de comandos, até cinco ou seis.
+ */
+export async function recoveryState(admin: Client): Promise<RecoveryState> {
+  return (await admin.query<{ state: RecoveryState }>('SELECT dz23_private.privacy_recovery_state() AS state')).rows[0]!.state;
+}
+
+/** Quem opera avisa, depois de toda restauração: só a cópia inteira em outro lugar se reconhece sozinha. */
+export async function declareRestored(admin: Client): Promise<void> {
+  await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'restaurado', home = NULL, replay_log_hash = NULL");
+}
+
+/** O fim da recuperação, só para o registro que foi refeito por último. */
+export async function releaseDatabase(admin: Client, { hash }: Pick<ErasureLogHead, 'hash'>): Promise<boolean> {
+  return (await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'liberado' WHERE replay_log_hash = $1 AND home = dz23_private.privacy_database_home()", [hash])).rowCount === 1;
+}
+
+/** A identidade deste sistema e, com uma reaplicação começada aqui e ainda não exportada, o resumo do registro dela; o que veio na cópia não conta. */
 async function databaseOrigin(admin: Client): Promise<{ origin: string; replayHash: string | null }> {
   const { rows } = await admin.query<{ origin: string; replayHash: string | null }>('SELECT origin, replay_log_hash AS "replayHash" FROM dz23_private.privacy_erasure_origin');
   if (!rows[0]) throw new Error('PRIVACY_ERASURE_ORIGIN_MISSING');
-  return rows[0];
+  return { origin: rows[0].origin, replayHash: await recoveryState(admin) === 'restaurado' ? null : rows[0].replayHash };
 }
 
 /** A hora do banco: a do servidor que exporta ou restaura pode estar errada. */
@@ -113,6 +139,19 @@ const CLOCK_TOLERANCE_MINUTES = 5;
 export function futureDate({ exportedAt }: Pick<ErasureLogHead, 'exportedAt'>, now: Date): string | null {
   if (Date.parse(exportedAt) <= now.getTime() + CLOCK_TOLERANCE_MINUTES * 60_000) return null;
   return `O registro diz que foi exportado em ${exportedAt}, e no banco agora são ${now.toISOString()}. Data mais de ${CLOCK_TOLERANCE_MINUTES} minutos no futuro não é aceita: o relógio de um dos servidores estava errado, e ela não prova até onde o registro vai.`;
+}
+
+/** A rotina exporta a cada 5 minutos: mais de uma hora parada, ou é um registro velho, ou a rotina falhou. */
+const STALE_MINUTES = 60;
+const minutesBetween = (from: string, to: Date): number => (to.getTime() - Date.parse(from)) / 60_000;
+
+/**
+ * Quem conferiu a janela por fora sabe de que janela fala? Registro que parou de ser exportado mais de uma hora antes da parada pede a hora escrita.
+ * null: a janela é a de sempre, ou foi dita.
+ */
+export function undeclaredWindow({ exportedAt }: Pick<ErasureLogHead, 'exportedAt'>, stoppedAt: Date, declared: string | undefined): string | null {
+  if (minutesBetween(exportedAt, stoppedAt) <= STALE_MINUTES || declared === exportedAt) return null;
+  return `A última exportação deste registro é de ${exportedAt}, mais de ${STALE_MINUTES} minutos antes da parada. Procure nas cópias de fora um registro mais novo. Se não existir, confira por fora todos os apagamentos pedidos desde então, refaça cada um e repita acrescentando --ultima-exportacao "${exportedAt}".`;
 }
 
 /**
@@ -139,44 +178,56 @@ export function startedAfterStop({ startedAt }: Pick<ErasureLogHead, 'startedAt'
 
 const OTHER_SYSTEM = 'Este registro de apagamentos é de outro sistema. Use o que foi exportado por este.';
 
-const OTHER_LOG_FIRST = 'Este banco já começou a ser refeito com outro registro de apagamentos, e este não tem tudo o que foi refeito. Nada foi feito agora. Restaure a cópia de segurança de novo, aplique as migrações e rode reaplicar só com o registro certo, que é o último exportado.';
-
-/** Por que este registro não serve para este banco; null: serve. Só lê. */
-export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureLog, 'entries' | 'head'>): Promise<string | null> {
+/** Por que este registro não serve para este banco; null: serve. `adding`: o que só o banco sabe vai ser acrescentado. Só lê. */
+export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureLog, 'entries' | 'head'>, adding = false): Promise<string | null> {
   const { origin, replayHash } = await databaseOrigin(admin);
   if (!head?.origin) return 'O registro de apagamentos não diz de que sistema é. Use o arquivo exportado por este sistema, com a cabeça dele.';
   if (head.origin !== origin) return OTHER_SYSTEM;
   // Refazer também apaga: o que nasceu disso ainda não está no arquivo, até a próxima exportação.
-  if (replayHash === head.hash) return null;
-  if (head.sequence !== undefined && await lastSequence(admin) > head.sequence) return replayHash !== null ? OTHER_LOG_FIRST : `O banco vai até um apagamento mais novo que o último deste registro (nº ${head.sequence}): ele é mais antigo que a cópia restaurada. Use o último exportado.`;
+  if (adding || replayHash === head.hash) return null;
   const known = new Set(entries.map(erasureKey));
   const missing = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry))).length;
-  if (missing > 0 && replayHash !== null) return OTHER_LOG_FIRST;
-  return missing > 0 ? `O banco conhece ${missing} apagamento(s) que não estão neste registro: ele é mais antigo que a cópia restaurada. Use o último exportado.` : null;
+  if (missing === 0 && !(head.sequence !== undefined && await lastSequence(admin) > head.sequence)) return null;
+  return `O banco sabe mais que este registro, que vai até o apagamento nº ${head.sequence ?? '?'} e não tem ${missing} dos que o banco conhece: ele é mais antigo que a cópia restaurada. Use o último exportado. Se este já é o último, repita com --acrescentar "${ADD_PHRASE}".`;
 }
 
-/** Confere se o registro é deste banco e anota que a reaplicação dele começou. Recusado, nada é gravado. */
-export async function admitReplay(admin: Client, log: Pick<ErasureLog, 'entries' | 'head'>): Promise<string | null> {
-  const refusal = await logRefusal(admin, log);
-  if (refusal !== null) return refusal;
-  await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = $1', [log.head!.hash]);
+export const ADD_PHRASE = 'não existe registro mais novo';
+
+/**
+ * O que só o banco sabe entra no registro: já está anotado nele, e `replayErasures` confere cada um. A hora, o encerramento e o começo ficam como
+ * estavam, porque acrescentar não prova nada sobre a parada. Sem registro nenhum, começa um que vale até a parada.
+ */
+export async function addKnownErasures(admin: Client, path: string, log: ErasureLog, stoppedAt: Date, key?: string): Promise<ErasureLog> {
+  const { origin } = await databaseOrigin(admin);
+  const known = new Set(log.entries.map(erasureKey));
+  const added = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry)));
+  const head = log.head ?? { exportedAt: stoppedAt.toISOString(), startedAt: stoppedAt.toISOString(), sequence: 0, closed: undefined };
+  await appendErasureLog(path, log, added, {
+    at: new Date(head.exportedAt), origin, sequence: head.sequence === undefined ? undefined : Math.max(head.sequence, await lastSequence(admin)), closed: head.closed === true, startedAt: head.startedAt,
+  }, key);
+  return readErasureLog(path, key);
+}
+
+/** Depois de `logRefusal` aceitar: anota que a reaplicação deste registro começou. */
+export async function beginReplay(admin: Client, { hash, sequence }: ErasureLogHead): Promise<void> {
+  await admin.query("UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = $1, recovery = 'conferindo', home = dz23_private.privacy_database_home()", [hash]);
   // Daqui em diante a numeração continua de onde o sistema parou, e não de onde a cópia parou.
-  if (log.head!.sequence !== undefined) await admin.query("SELECT pg_catalog.setval('dz23_private.privacy_erasures_sequence_seq', GREATEST($1::bigint, 1, (SELECT last_value FROM dz23_private.privacy_erasures_sequence_seq)))", [log.head!.sequence]);
-  return refusal;
+  if (sequence !== undefined) await admin.query("SELECT pg_catalog.setval('dz23_private.privacy_erasures_sequence_seq', GREATEST($1::bigint, 1, (SELECT last_value FROM dz23_private.privacy_erasures_sequence_seq)))", [sequence]);
 }
 
 /**
  * Copia para o arquivo o que o banco registrou desde a última vez. Arquivo de outro sistema não é tocado. Banco sem algo que o arquivo tem é
- * cópia restaurada: recusa até refazer. `closing`: última exportação antes de uma parada, com o sistema já fechado; espera o apagamento em
- * curso terminar e segura os novos até gravar.
+ * cópia restaurada: recusa até refazer. `resumed`: quem opera confirmou que a rotina ficou parada
+ * e o banco é o que está em uso. `closing`: última exportação antes de uma parada, com o sistema já fechado; espera o apagamento em curso terminar e
+ * segura os novos até gravar.
  */
-export async function exportErasures(admin: Client, path: string, { key, closing = false, firstTime = false }: { key?: string; closing?: boolean; firstTime?: boolean } = {}): Promise<{ added: number; head: ErasureLogHead }> {
-  if (!closing) return exportNow(admin, path, key, { closed: false, firstTime });
+export async function exportErasures(admin: Client, path: string, { key, closing = false, firstTime = false, resumed = false }: { key?: string; closing?: boolean; firstTime?: boolean; resumed?: boolean } = {}): Promise<{ added: number; head: ErasureLogHead }> {
+  if (!closing) return exportNow(admin, path, key, { closed: false, firstTime, resumed });
   await admin.query('BEGIN');
   try {
     await admin.query("SET LOCAL lock_timeout = '30s'");
     await admin.query('LOCK TABLE dz23_private.privacy_erasures IN SHARE MODE');
-    const exported = await exportNow(admin, path, key, { closed: true, firstTime: false });
+    const exported = await exportNow(admin, path, key, { closed: true, firstTime: false, resumed: false });
     await admin.query('COMMIT');
     return exported;
   } catch (error) {
@@ -185,12 +236,20 @@ export async function exportErasures(admin: Client, path: string, { key, closing
   }
 }
 
-async function exportNow(admin: Client, path: string, key: string | undefined, { closed, firstTime }: { closed: boolean; firstTime: boolean }): Promise<{ added: number; head: ErasureLogHead }> {
+async function exportNow(admin: Client, path: string, key: string | undefined, { closed, firstTime, resumed }: { closed: boolean; firstTime: boolean; resumed: boolean }): Promise<{ added: number; head: ErasureLogHead }> {
+  // Só o banco em uso sabe tudo o que foi apagado; o que uma cópia diz vale até a hora dela.
+  if (await recoveryState(admin) !== 'liberado') {
+    throw new ErasureLogError('ERASURE_RECOVERY_OPEN', 'Este banco veio de uma cópia e ainda não foi liberado: ele não exporta, não encerra nem começa registro. Rode reaplicar com o último registro exportado antes da parada; se o banco é mesmo o que está em uso, o caminho curto está em docs/disaster-recovery-runbook.md. Nada foi gravado.');
+  }
   const log = await readErasureLog(path, key);
-  const { origin } = await databaseOrigin(admin);
+  const { origin, replayHash } = await databaseOrigin(admin);
   if (log.head?.origin && log.head.origin !== origin) throw new ErasureLogError('ERASURE_LOG_OTHER_SYSTEM', OTHER_SYSTEM);
   // Antes de ler as linhas: o que entrar depois disto fica para a próxima.
   const [at, sequence] = [await databaseClock(admin), await lastSequence(admin)];
+  // O registro que acabou de liberar este banco já foi provado: a idade dele é o tempo da recuperação.
+  if (log.head !== null && !resumed && replayHash !== log.head.hash && !(Math.abs(minutesBetween(log.head.exportedAt, at)) <= STALE_MINUTES)) {
+    throw new ErasureLogError('ERASURE_LOG_STALE', `A última exportação deste registro é de ${log.head.exportedAt}, e no banco agora são ${at.toISOString()}: ele pode ser uma cópia antiga. Procure o mais novo. Se for este mesmo e a rotina ficou parada, confirme por escrito com exportar --retomar "<frase>"; para encerrar, rode --encerrar depois. Nada foi gravado.`);
+  }
   const known = new Set(log.entries.map(erasureKey));
   const stored = await databaseErasures(admin);
   // Num banco restaurado, um registro novo diria que está tudo certo sem saber do que voltou.

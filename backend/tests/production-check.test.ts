@@ -68,6 +68,15 @@ describe('production deploy readiness check', () => {
     expect(result.commands).toHaveLength(2);
   });
 
+  it.each([['restaurado', false], ['conferindo', false], [null, false], ['liberado', true]])('only publishes over a released database (%s)', async (state, ok) => {
+    const result = await runProductionCheck({
+      env: productionEnv(), runCommand: successfulCommand,
+      recoveryState: () => (state === null ? Promise.reject(new Error('banco fora do ar')) : Promise.resolve(state)),
+    });
+    expect(result.ok).toBe(ok);
+    expect(result.issues.map((found) => found.code)).toEqual(ok ? [] : ['DATABASE_NOT_RELEASED']);
+  });
+
   it('runs compiled subchecks directly without requiring npm in the hardened runtime image', async () => {
     const invocations: Array<{ command: string; args: string[] }> = [];
     const result = await runProductionCheck({

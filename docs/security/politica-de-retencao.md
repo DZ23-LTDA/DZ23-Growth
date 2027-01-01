@@ -179,10 +179,11 @@ apagamento, a linha dele não serve mais. A eliminação das linhas vencidas ent
 
 **Ao restaurar.** Com o sistema fechado ao público, rode `npm run privacy:erasures -- reaplicar`. Ele refaz pelo mesmo caminho do apagamento
 original o que a cópia trouxe de volta e confere um por um. Faltou algum, o arquivo está incompleto ou não foi
-encerrado com o sistema parado: o comando recusa e diz o que falta. A data sozinha não prova nada, e data no futuro é recusada. O passo a passo está em `docs/disaster-recovery-runbook.md`.
+encerrado com o sistema parado: o comando recusa e diz o que falta. Até ele liberar, o banco não exporta nem encerra registro, e a
+Administração Master mostra um alerta. Toda restauração, inteira ou parcial, começa por `privacy:erasures -- restaurado`. A data sozinha não prova nada, e data no futuro é recusada. O passo a passo está em `docs/disaster-recovery-runbook.md`.
 
 O registro diz de que sistema é. O comando só refaz a partir do registro deste sistema e com tudo o que o banco já conhece; se não for assim, recusa
-antes de gravar qualquer coisa.
+antes de gravar qualquer coisa. O que só o banco sabe entra no registro quando quem opera confirma por escrito.
 
 ## Arquivos que o cliente manda à Sofia
 
@@ -191,8 +192,8 @@ mensagem, com a conversa ou no pedido do titular. Processo aberto segura o arqui
 Prazo proposto: 1 ano (a validar). A rotina diária conta quantos passaram dele, mas não apaga nenhum.
 
 O arquivo recebido antes dessa regra não tem linha. `npm run storage:orphans -- listar` separa dois grupos. O que uma conversa não excluída ainda cita
-está em uso: não entra na lista, é contado à parte e ganha a linha de dono que faltava, quando a mensagem diz de quem ele é. O que não tem linha nem
-conversa que o cite vai para a lista. `apagar` pede a quantidade exata dela, feita há pelo menos 24 horas, confere cada um de novo na hora e não
+está em uso: aparece à parte, com o endereço, para alguém tratar um a um, e nenhum comando o apaga. O que não tem linha nem
+conversa que o cite vai para a lista. `listar` só lê: não apaga nem grava nada no banco. `apagar` pede a quantidade exata dela, feita há pelo menos 24 horas, confere cada um de novo na hora e não
 apaga o que tiver dono ou estiver em conversa. Se a empresa tem processo aberto, nenhum
 arquivo dela sai. A lista pode ter nome de cliente no nome do arquivo: apague-a no fim.
 

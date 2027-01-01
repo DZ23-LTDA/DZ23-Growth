@@ -29,11 +29,11 @@ export interface ErasureLogHead {
   signature?: string;
 }
 /** O que a exportação sabe do banco na hora dela. */
-export interface ErasureExport { at: Date; origin?: string; sequence?: number; closed?: boolean; startedAt?: string | undefined }
+export interface ErasureExport { at: Date; origin?: string; sequence?: number | undefined; closed?: boolean; startedAt?: string | undefined }
 export interface ErasureLog { entries: Erasure[]; head: ErasureLogHead | null; /** Bytes até a última linha inteira. */ size: number; lastHash: string }
 
 export class ErasureLogError extends Error {
-  constructor(readonly code: 'ERASURE_LOG_BROKEN' | 'ERASURE_LOG_SIGNATURE' | 'ERASURE_LOG_MISSING' | 'ERASURE_LOG_NEW' | 'ERASURE_DATABASE_BEHIND' | 'ERASURE_LOG_OTHER_SYSTEM', message: string) {
+  constructor(readonly code: 'ERASURE_LOG_BROKEN' | 'ERASURE_LOG_SIGNATURE' | 'ERASURE_LOG_MISSING' | 'ERASURE_LOG_NEW' | 'ERASURE_LOG_STALE' | 'ERASURE_RECOVERY_OPEN' | 'ERASURE_DATABASE_BEHIND' | 'ERASURE_LOG_OTHER_SYSTEM', message: string) {
     super(message);
     this.name = 'ErasureLogError';
   }

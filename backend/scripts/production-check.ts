@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
+import { Client } from 'pg';
+
 import { envSchema, normalizeBuildMetadataSource } from '../api/src/config/env.js';
 
 type CommandResult = {
@@ -29,6 +31,8 @@ type ProductionCheckOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  /** O banco restaurado já foi liberado? Quem roda pelo terminal sempre pergunta. */
+  recoveryState?: (env: NodeJS.ProcessEnv) => Promise<string>;
   runCommand?: (command: string, args: string[], cwd: string) => Promise<CommandResult>;
 };
 
@@ -535,6 +539,11 @@ export async function runProductionCheck(options: ProductionCheckOptions = {}): 
     }
   }
 
+  if (options.recoveryState) {
+    const state = await options.recoveryState(env).catch(() => 'desconhecido');
+    if (state !== 'liberado') issues.push(issue('DATABASE_NOT_RELEASED', 'DATABASE_URL', `The database recovery state is "${state}". Apply the migrations and follow docs/disaster-recovery-runbook.md before publishing.`));
+  }
+
   const commands = [
     await runCommand(process.execPath, ['dist/api/src/database/migration/validate.js'], cwd),
     await runCommand(process.execPath, ['dist/scripts/check-production-image.js'], cwd),
@@ -579,8 +588,18 @@ const isDirectExecution = process.argv[1]
   ? fileURLToPath(import.meta.url) === resolve(process.argv[1])
   : false;
 
+export async function readRecoveryState(env: NodeJS.ProcessEnv): Promise<string> {
+  const client = new Client({ connectionString: env.DATABASE_URL, ssl: env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : false, connectionTimeoutMillis: 10_000 });
+  try {
+    await client.connect();
+    return (await client.query<{ state: string }>('SELECT dz23_private.privacy_recovery_state() AS state')).rows[0]!.state;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function runCli(): Promise<void> {
-  const result = await runProductionCheck();
+  const result = await runProductionCheck({ recoveryState: readRecoveryState });
   const output = formatProductionCheckResult(result);
 
   if (result.ok) {

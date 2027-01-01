@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { accountChangesFor, Argon2PasswordVerifier, breachedPasswordCheckerFor, InMemoryCredentialRepository } from '../api/src/auth/index.js';
+import { warnUntilReleased } from '../api/src/privacy/retention/recovery-state.js';
 import { AccountChangeService } from '../api/src/auth/account-changes/account-change.service.js';
 import { base32Decode, hotp, totpServiceFor } from '../api/src/auth/totp/index.js';
 import { secondFactorResolveSchema } from '../api/src/plugins/second-factor-request.schemas.js';
@@ -399,6 +400,35 @@ describe('quem não reconhece o segundo fator', () => {
     expect(await overview()).toEqual([]);
     scope.mockRejectedValue(new Error('falha de teste'));
     expect(await overview()).toBeNull();
+  });
+
+  it('a visão geral e o registro da API dizem se o banco está liberado, e repetem até ele estar; o sistema continua atendendo', async () => {
+    const context = await build(true);
+    const token = await platformToken();
+    const execute = vi.fn();
+    const client = context.app.database.getClient();
+    // Só a pergunta do estado é respondida aqui; o resto segue como em todos os outros testes.
+    const others = client.execute.bind(client);
+    vi.spyOn(client, 'execute').mockImplementation(((query: unknown) => (JSON.stringify(query).includes('privacy_recovery_state') ? execute() : others(query as never))) as never);
+    const overview = async () => { const response = await call(context, 'GET', '/api/platform/overview', undefined, token); expect(response.statusCode, response.body).toBe(200); return response.json().data.databaseRecovery; };
+    for (const state of ['restaurado', 'conferindo', 'liberado']) {
+      execute.mockResolvedValue({ rows: [{ state }] });
+      expect(await overview()).toBe(state);
+    }
+    execute.mockRejectedValue(new Error('falha de teste'));
+    expect(await overview()).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const error = vi.fn();
+      execute.mockResolvedValue({ rows: [{ state: 'restaurado' }] });
+      await warnUntilReleased({ error }, context.app.database);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(error).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenLastCalledWith({ event: 'database_recovery_open', state: 'restaurado' }, expect.any(String));
+      execute.mockResolvedValue({ rows: [{ state: 'liberado' }] });
+      await vi.advanceTimersByTimeAsync(1_200_000);
+      expect(error).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it('a visão geral avisa a administração master enquanto houver conta sem conferência, e só diz sim ou não', async () => {

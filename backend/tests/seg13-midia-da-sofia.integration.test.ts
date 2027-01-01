@@ -44,7 +44,6 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
   const storage = {
     putObject: async ({ key, body }: { key: string; body: Uint8Array }) => { if (down) throw new Error('armazenamento fora do ar'); objects.set(key, body); },
     deleteObject: async (key: string) => { if (down) throw new Error('armazenamento fora do ar'); objects.delete(key); },
-    getObject: async (key: string) => { const body = objects.get(key); if (down || !body) throw new Error('armazenamento fora do ar'); return { key, body }; },
     createSignedDownloadUrl: async ({ key }: { key: string }) => `https://media.example/${key}`,
     listObjects: async ({ startAfter = '', limit = 1000 }: { startAfter?: string; limit?: number }) => [...objects.keys()].sort().filter((key) => key > startAfter).slice(0, Math.min(limit, 2)),
     getConfig: () => ({ bucket: 'arquivos' }),
@@ -248,7 +247,7 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
       };
       const media = (filename: string, url = `https://media.example/${filename}`) => ({ media: { url, mimeType: 'image/png', filename } });
 
-      it('não entram na lista e ganham a linha de dono pela mensagem; o que só é citado pelo endereço fica protegido', async () => {
+      it('aparecem à parte, com a orientação, e nada é gravado: nem linha de dono, nem arquivo a menos', async () => {
         const [byMessage, byAddress, byInbox, separated, loose] = [old('wamid_A_1_-rg.png'), old('sem-mensagem.png'), old('wamid_inbox-foto.png'), old('wamid_antigo-cnh.png'), old('wamid_ninguem-x.png')];
         for (const key of [byMessage, byAddress, byInbox, separated, loose]) objects.set(key, photo);
         await talk([{ id: 'wamid.A/1=', body: 'SINTETICO', at: '2026-11-10T12:00:00.000Z', ...media('rg.png') }, { id: 'outra', ...media('y.png', `https://media.example/${byAddress}?assinatura=1`) }]);
@@ -258,11 +257,12 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
         await rows("INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, phone) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'Marina', $4)", [contact, tenantId, A.companyId, NUMBER]);
         await rows("INSERT INTO public.inbox_conversations (id, tenant_id, company_id, contact_id, queue_id, channel, provider_conversation_id, customer_name) VALUES ($1, $2, $3, $4, $5, 'meta_whatsapp', $6, 'Marina')", [conversation, tenantId, A.companyId, contact, queue, NUMBER]);
         await rows("INSERT INTO public.inbox_messages (tenant_id, company_id, conversation_id, provider_message_id, direction, kind, body, idempotency_key) VALUES ($1, $2, $3, 'wamid.inbox', 'inbound', 'text', 'SINTETICO', 'wamid.inbox')", [tenantId, A.companyId, conversation]);
-        expect(await run('listar', '--arquivo', list())).toMatchObject({ code: 0, arquivos: 5, semDono: 1, podemSair: 1, emConversa: 4, ganharamDono: 1 });
-        expect((JSON.parse(await readFile(list(), 'utf8')) as { keys: string[] }).keys).toEqual([loose]);
-        expect(await files()).toEqual([{ message_id: 'wamid.A/1=', contact_wa_id: NUMBER, status: 'ready', object_key: byMessage, size: photo.byteLength, days: SOFIA_MEDIA_KEEP_DAYS }]);
-        // Repetir não cria outra linha.
-        expect(await run('listar', '--arquivo', join(folder, 'de-novo.json'))).toMatchObject({ code: 0, semDono: 1, emConversa: 3, ganharamDono: 0 });
+        expect(await run('listar', '--arquivo', list())).toMatchObject({ code: 0, arquivos: 5, semDono: 1, podemSair: 1, emConversa: 4, orientacao: expect.stringContaining('um a um') });
+        const written = JSON.parse(await readFile(list(), 'utf8')) as { keys: string[]; emConversa: string[] };
+        expect(written.keys).toEqual([loose]);
+        expect(written.emConversa.sort()).toEqual([byMessage, byAddress, byInbox, separated].sort());
+        expect(await files()).toEqual([]);
+        expect(await rows('SELECT id FROM public.tenant_assets WHERE tenant_id = $1', [tenantId])).toEqual([]);
         await age(25);
         expect(await run('apagar', '--arquivo', list(), '--confirmo', '1')).toMatchObject({ code: 0, apagados: 1 });
         expect([...objects.keys()].sort()).toEqual([byMessage, byAddress, byInbox, separated].sort());

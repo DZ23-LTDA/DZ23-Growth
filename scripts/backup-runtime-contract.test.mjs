@@ -186,6 +186,7 @@ test('the erasure log leaves the server every five minutes and never restarts si
   assert.match(script, /privacy-erasures\.js exportar --arquivo/u);
   // Quem confere a frase é o comando: o roteiro só a repassa, e nunca junto com o encerramento.
   assert.match(script, /--primeira-vez\) closing=\(\); first=\(--primeira-vez "\$\{2:-sem frase\}"\)/u);
+  assert.match(script, /--retomar\) closing=\(\); first=\(--retomar "\$\{2:-sem frase\}"\)/u);
   assert.match(script, /--encerrar\) closing=\(--encerrar\); first=\(\)/u);
   // O encerramento só vale se esta execução exportou de verdade: com outra em curso, recusa em vez de sair calada.
   assert.match(script, /--encerrar\) closing=\(--encerrar\)/u);

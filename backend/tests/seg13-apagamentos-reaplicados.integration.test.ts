@@ -9,10 +9,11 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { appendErasureLog, erasureDigest, erasureHeadPath, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { ERASURE_REPLAY_ACTOR, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
+import { ADD_PHRASE, ERASURE_REPLAY_ACTOR, storedErasures } from '../api/src/privacy/retention/erasure-replay.js';
 import { PrivacyEraseJobs, PrivacySubjectsService, drizzlePrivacySubjectsStore, partyConversationsEraser } from '../api/src/privacy/subject-requests/index.js';
 import { eraseConversations } from '../api/src/privacy/subject-requests/party-conversations.eraser.js';
 import { withCopies } from '../api/src/privacy/subject-requests/party-conversations.finder.js';
+import { databaseRecovery } from '../api/src/privacy/retention/recovery-state.js';
 import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -97,6 +98,8 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
       }
       await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       for (const table of TABLES) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      // Uma cópia restaurada nasce em outro lugar; a marca dela é a do banco de onde veio.
+      await admin.query("UPDATE dz23_private.privacy_erasure_origin SET home = repeat('0', 64), recovery = 'liberado', replay_log_hash = NULL");
       await admin.query('COMMIT');
     } catch (error) {
       await admin.query('ROLLBACK');
@@ -154,6 +157,8 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await expect(service.anonymize(context, ids.marina, { requestId: request.id, confirm: true })).resolves.toMatchObject({ request: { status: 'concluido' } });
     await actAs();
   }
+  /** O banco em uso, como a instalação o deixa. */
+  const inUse = () => admin.query("UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL, recovery = 'liberado', home = dz23_private.privacy_database_home()");
   const soon = () => new Date(Date.now() + 60_000).toISOString();
   /** A parada informada: a hora da última exportação boa. */
   let stopped: string;
@@ -173,7 +178,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await admin.query('ALTER TABLE dz23_private.privacy_erasures DISABLE TRIGGER USER');
     await admin.query('DELETE FROM dz23_private.privacy_erasures');
     await admin.query('ALTER TABLE dz23_private.privacy_erasures ENABLE TRIGGER USER');
-    await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL');
+    await inUse();
     await admin.query('COMMIT');
     if (folder) await rm(folder, { recursive: true, force: true });
     folder = await mkdtemp(join(tmpdir(), 'dz23-apagamentos-'));
@@ -197,6 +202,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
   afterAll(async () => {
     await deleteLegalHolds(admin, [A]);
     await restore(new Map());
+    await inUse();
     await admin.query('DELETE FROM public.companies WHERE tenant_id::text = $1', [tenantId]).catch(() => undefined);
     if (folder) await rm(folder, { recursive: true, force: true });
     await database.shutdown();
@@ -220,7 +226,7 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await restore(copy);
     expect(await traces()).not.toEqual([]);
     // A cópia não pode passar por cima do registro, e a conferência mostra o que voltou sem mudar nada.
-    expect(await run('exportar')).toMatchObject({ code: 1, answer: { code: 'ERASURE_DATABASE_BEHIND' } });
+    expect(await run('exportar')).toMatchObject({ code: 1, answer: { code: 'ERASURE_RECOVERY_OPEN' } });
     const check = await run('conferir');
     expect(check.code).toBe(2);
     expect((check.answer.aindaGuardados as unknown[]).length).toBe(kinds.length);
@@ -362,8 +368,11 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     // A cópia já conhece os primeiros apagamentos, e o que foi apagado depois dela voltou.
     await restore(new Map([...copy, ['dz23_private.privacy_erasures', known.get('dz23_private.privacy_erasures')!]]));
     log = join(folder, 'comecado-agora.jsonl');
-    for (const flags of [[], ['--encerrar']]) expect(await run('exportar', ...flags)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_NEW' } });
+    for (const flags of [[], ['--encerrar'], ['--primeira-vez', FIRST_TIME_PHRASE]]) expect(await run('exportar', ...flags)).toMatchObject({ code: 1, answer: { code: 'ERASURE_RECOVERY_OPEN' } });
     expect(await run('exportar', '--primeira-vez', 'sim')).toMatchObject({ code: 1, answer: { code: 'PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED' } });
+    // Começado depois da parada, num banco em uso: não vale para ela, nem com a janela conferida.
+    await inUse();
+    for (const flags of [[], ['--encerrar']]) expect(await run('exportar', ...flags)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_NEW' } });
     expect(await run('exportar', '--primeira-vez', FIRST_TIME_PHRASE)).toMatchObject({ code: 0 });
     await close();
     for (const flags of [[], ['--janela-conferida', 'Operadora']]) {
@@ -372,31 +381,86 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     log = real;
   }, 60_000);
 
-  it('registro mais antigo usado primeiro: o certo é recusado com a orientação, e restaurar de novo resolve', async () => {
+  it('registro do dia da cópia: o banco restaurado não o continua, a API é avisada, e só o registro da parada libera', async () => {
+    const state = async () => (await admin.query('SELECT dz23_private.privacy_recovery_state() AS state')).rows[0].state as string;
+    await run('exportar');
+    const copy = await snapshot();
+    const ofTheDay = join(folder, 'do-dia.jsonl');
+    await copyFile(log, ofTheDay);
+    await copyFile(erasureHeadPath(log), erasureHeadPath(ofTheDay));
+    await eraseMarina();
+    await eraseDayToDay();
+    await close();
+    const [right, stop] = [log, stopped];
+    expect([await state(), await databaseRecovery(database)]).toEqual(['liberado', 'liberado']);
+    await restore(copy);
+    expect([await state(), await databaseRecovery(database)]).toEqual(['restaurado', 'restaurado']);
+    log = ofTheDay;
+    expect(await run('conferir')).toMatchObject({ code: 2, answer: { estado: 'restaurado', aindaGuardados: [] } });
+    expect(await run('reaplicar', '--parou-em', stop)).toMatchObject({ code: 2, answer: { liberado: false, estado: 'conferindo' } });
+    for (const flags of [['--encerrar'], [], ['--primeira-vez', FIRST_TIME_PHRASE], ['--retomar', FIRST_TIME_PHRASE]]) {
+      expect(await run('exportar', ...flags), flags[0]).toMatchObject({ code: 1, answer: { code: 'ERASURE_RECOVERY_OPEN' } });
+      expect(await run('reaplicar', '--parou-em', stop), flags[0]).toMatchObject({ code: 2, answer: { liberado: false } });
+    }
+    expect([await state(), (await traces()).length > 0]).toEqual(['conferindo', true]);
+    log = right;
+    expect(await run('reaplicar', '--parou-em', stop)).toMatchObject({ code: 0, answer: { liberado: true, estado: 'liberado' } });
+    expect([await state(), await databaseRecovery(database), await traces()]).toEqual(['liberado', 'liberado', []]);
+  }, 60_000);
+
+  it('quem opera avisa que o banco voltou de uma imagem do disco: ele espera até ser refeito; o papel da API só lê o estado', async () => {
+    await eraseDayToDay();
+    await close();
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
+    try { expect(await runPrivacyErasuresCommand(env, ['restaurado'], tools)).toBe(0); } finally { spy.mockRestore(); }
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ estado: 'restaurado' });
+    expect(await run('exportar')).toMatchObject({ code: 1, answer: { code: 'ERASURE_RECOVERY_OPEN' } });
+    const app = new Client({ connectionString: process.env.TENANT_DATABASE_INTEGRATION_URL });
+    await app.connect();
+    try {
+      expect((await app.query('SELECT dz23_private.privacy_recovery_state() AS state')).rows).toEqual([{ state: 'restaurado' }]);
+      for (const query of ['SELECT recovery FROM dz23_private.privacy_erasure_origin', "UPDATE dz23_private.privacy_erasure_origin SET recovery = 'liberado'", 'SELECT dz23_private.privacy_database_home()']) await expect(app.query(query)).rejects.toMatchObject({ code: '42501' });
+    } finally { await app.end(); }
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 0, answer: { liberado: true, estado: 'liberado' } });
+  }, 60_000);
+
+  it('registro mais antigo usado primeiro: o certo pede a confirmação escrita, junta o que só o banco sabe e libera', async () => {
     const copy = await snapshot();
     await eraseDayToDay();
     await close();
-    const old = join(folder, 'antigo.jsonl');
-    await copyFile(log, old);
-    await copyFile(erasureHeadPath(log), erasureHeadPath(old));
-    const [right, oldStop] = [log, stopped];
+    const [right, old, oldStop] = [log, join(folder, 'antigo.jsonl'), stopped];
+    await copyFile(right, old);
+    await copyFile(erasureHeadPath(right), erasureHeadPath(old));
     await eraseMarina();
     await close();
-    const rightStop = stopped;
-    const again = async () => {
-      await restore(copy);
-      await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL');
-    };
-    await again();
+    await restore(copy);
     log = old;
     expect(await run('reaplicar', '--parou-em', oldStop)).toMatchObject({ code: 0 });
     // Algo apagado entre um registro e outro.
     await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [ids.kept]);
     log = right;
-    expect(await run('reaplicar', '--parou-em', rightStop)).toMatchObject({ code: 2, answer: { motivo: expect.stringContaining('Restaure a cópia de segurança de novo') } });
-    await again();
-    expect(await run('reaplicar', '--parou-em', rightStop)).toMatchObject({ code: 0, answer: { liberado: true } });
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 2, answer: { motivo: expect.stringContaining('--acrescentar') } });
+    expect(await run('reaplicar', '--parou-em', stopped, '--acrescentar', 'sim')).toMatchObject({ code: 1, answer: { code: 'PRIVACY_ERASURES_ADD_NOT_CONFIRMED' } });
+    expect(await run('reaplicar', '--parou-em', stopped, '--acrescentar', ADD_PHRASE)).toMatchObject({ code: 0, answer: { liberado: true, pendentes: [] } });
     expect(await traces()).toEqual([]);
+    expect(await run('exportar')).toMatchObject({ code: 0 });
+  }, 60_000);
+
+  it('banco em uso que passou a esperar: um comando o libera, com o registro atrasado ou sem registro nenhum, e nada muda nos dados', async () => {
+    await eraseDayToDay();
+    const now = new Date().toISOString();
+    for (const [name, more] of [['apagamentos', []], ['nunca-houve', ['--ultima-exportacao', 'nunca']]] as const) {
+      log = join(folder, `${name}.jsonl`);
+      await admin.query("UPDATE dz23_private.privacy_erasure_origin SET home = repeat('0', 64)");
+      const before = await stored();
+      const refused = await run('reaplicar', '--parou-em', now, '--janela-conferida', 'Operadora');
+      expect(refused.code, name).not.toBe(0);
+      if (more.length > 0) expect(await run('reaplicar', '--parou-em', now, '--janela-conferida', 'Operadora', '--acrescentar', ADD_PHRASE)).toMatchObject({ code: 1, answer: { code: 'ERASURE_LOG_MISSING' } });
+      expect(await run('reaplicar', '--parou-em', now, '--janela-conferida', 'Operadora', '--acrescentar', ADD_PHRASE, ...more), name).toMatchObject({ code: 0, answer: { liberado: true, vieramDeVolta: 0 } });
+      expect(await stored()).toEqual(before);
+      expect(await run('exportar'), name).toMatchObject({ code: 0 });
+    }
   }, 60_000);
 
   it('sem o encerramento o registro não cobre a parada, qualquer que seja a data; exportar depois dele também o desfaz', async () => {

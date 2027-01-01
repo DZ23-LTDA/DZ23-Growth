@@ -6,8 +6,9 @@ import { Client } from 'pg';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { ErasureLogError, readErasureLog } from '../api/src/privacy/retention/erasure-log.js';
-import { admitReplay, databaseClock, defaultReplayTools, exportErasures, futureDate, logRefusal, replayErasures, startedAfterStop, storedErasures, uncoveredReason } from '../api/src/privacy/retention/erasure-replay.js';
+import { ADD_PHRASE, addKnownErasures, beginReplay, databaseClock, declareRestored, defaultReplayTools, exportErasures, futureDate, logRefusal, recoveryState, releaseDatabase, replayErasures, startedAfterStop, storedErasures, uncoveredReason, undeclaredWindow } from '../api/src/privacy/retention/erasure-replay.js';
 
+import type { ErasureLog, ErasureLogHead } from '../api/src/privacy/retention/erasure-log.js';
 import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
 
 /*
@@ -22,9 +23,14 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  *     a última exportação antes de uma parada, com o sistema já fechado e a exportação automática desligada: anota que o registro está completo
  *   npm run privacy:erasures -- conferir --arquivo <caminho>
  *     confere o arquivo e diz o que a base ainda guarda do que já foi apagado; não muda nada
- *   npm run privacy:erasures -- reaplicar --arquivo <caminho> --parou-em <data e hora em que o sistema parou de gravar> [--janela-conferida "<nome>"]
+ *   npm run privacy:erasures -- reaplicar --arquivo <caminho> --parou-em <data e hora em que o sistema parou de gravar> [--janela-conferida "<nome>" [--ultima-exportacao <hora do registro>]] [--acrescentar "<frase>"]
  *     depois de restaurar uma cópia e aplicar as migrações, com o sistema fechado ao público: refaz os apagamentos e confere um a um
+ *   npm run privacy:erasures -- exportar --arquivo <caminho> --retomar "<a mesma frase>"
+ *     volta a exportar depois de a rotina ficar parada mais de uma hora
+ *   npm run privacy:erasures -- restaurado
+ *     a primeira coisa depois de toda restauração, inteira ou parcial: o banco passa a esperar por `reaplicar`
  *
+ * Só `reaplicar` libera um banco restaurado: até lá, exportar e encerrar recusam, e a Administração Master mostra um alerta.
  * O arquivo leva a identidade do sistema que o exportou: vazio, de outro sistema ou com menos apagamentos do que o banco conhece é recusado antes
  * de gravar qualquer linha.
  * Código de saída: 0, pode liberar; 2, NÃO libere (a resposta diz o que falta); 1, erro ou arquivo incompleto: também não libere.
@@ -34,7 +40,9 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  * PRIVACY_ERASURE_LOG_KEY (32 caracteres ou mais) assina o registro; em produção é obrigatória. A chave não vai para o arquivo.
  * Usa DATABASE_MIGRATION_URL e, para reaplicar, também o ambiente normal da API (banco, arquivos e memória da Sofia).
  */
-type Command = { action: 'exportar' | 'conferir' | 'reaplicar'; path: string; closing?: true; firstTime?: string; stoppedAt?: Date; windowCheckedBy?: string };
+/** Depois da conferência de que há registro, ou de um começar. */
+type LogWithHead = ErasureLog & { head: ErasureLogHead };
+type Command = { action: 'exportar' | 'conferir' | 'reaplicar' | 'restaurado'; path: string; closing?: true; firstTime?: string; resumed?: string; adding?: string; lastExport?: string; stoppedAt?: Date; windowCheckedBy?: string };
 
 export const FIRST_TIME_PHRASE = 'este banco está em uso e não veio de uma cópia';
 /** Terminal de servidor nem sempre tem acento. */
@@ -43,7 +51,13 @@ const plain = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu,
 export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2), tools?: (database: DatabaseService) => ReplayTools): Promise<number> {
   const command = readCommand(argv);
   if (!command) {
-    return failure('PRIVACY_ERASURES_USAGE', 'Uso: exportar|conferir|reaplicar --arquivo <caminho>; exportar aceita --encerrar, com o sistema parado, ou --primeira-vez "<frase>", para começar um registro; reaplicar pede também --parou-em <data e hora ISO com fuso> e aceita --janela-conferida "<nome, com 3 a 60 letras>".');
+    return failure('PRIVACY_ERASURES_USAGE', 'Uso: restaurado; ou exportar|conferir|reaplicar --arquivo <caminho>; exportar aceita --encerrar, com o sistema parado, --primeira-vez "<frase>", para começar um registro, ou --retomar "<frase>", depois de a rotina ficar parada; reaplicar pede também --parou-em <data e hora ISO com fuso> e aceita --janela-conferida "<nome, com 3 a 60 letras>", com --ultima-exportacao quando o registro é antigo, e --acrescentar "<frase>" quando o banco sabe mais que o último registro.');
+  }
+  if (command.resumed !== undefined && plain(command.resumed) !== plain(FIRST_TIME_PHRASE)) {
+    return failure('PRIVACY_ERASURES_RESUME_NOT_CONFIRMED', `Para voltar a exportar, confirme por escrito: --retomar "${FIRST_TIME_PHRASE}". Se o banco veio de uma cópia, não confirme: rode reaplicar com o último registro. Nada foi gravado.`);
+  }
+  if (command.adding !== undefined && plain(command.adding) !== plain(ADD_PHRASE)) {
+    return failure('PRIVACY_ERASURES_ADD_NOT_CONFIRMED', `Para acrescentar ao registro o que só o banco conhece, confirme por escrito: --acrescentar "${ADD_PHRASE}". Nada foi gravado.`);
   }
   if (command.firstTime !== undefined && plain(command.firstTime) !== plain(FIRST_TIME_PHRASE)) {
     return failure('PRIVACY_ERASURES_FIRST_TIME_NOT_CONFIRMED', `Para começar um registro, confirme por escrito: --primeira-vez "${FIRST_TIME_PHRASE}". Se o banco veio de uma cópia, não comece: traga o registro anterior. Nada foi gravado.`);
@@ -58,30 +72,42 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
   let database: DatabaseService | undefined;
   try {
     await admin.connect();
+    if (command.action === 'restaurado') {
+      await declareRestored(admin);
+      return answer(0, { estado: await recoveryState(admin) });
+    }
     if (command.action === 'exportar') {
-      const { added, head } = await exportErasures(admin, command.path, { ...(key ? { key } : {}), ...(command.closing ? { closing: true } : {}), ...(command.firstTime === undefined ? {} : { firstTime: true }) });
+      const { added, head } = await exportErasures(admin, command.path, { ...(key ? { key } : {}), ...(command.closing ? { closing: true } : {}), ...(command.firstTime === undefined ? {} : { firstTime: true }), ...(command.resumed === undefined ? {} : { resumed: true }) });
       return answer(0, { exportados: added, total: head.count, ultimo: head.sequence, em: head.exportedAt, encerrado: head.closed === true });
     }
-    const { entries, head } = await readErasureLog(command.path, key);
-    if (!head) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Sem ele não dá para saber o que a cópia trouxe de volta: não libere o sistema.');
+    let log = await readErasureLog(command.path, key);
+    // Sem registro só há a palavra de quem conferiu por fora: as três confirmações juntas.
+    const without = log.head === null && command.adding !== undefined && command.lastExport === 'nunca';
+    if (log.head === null && !without) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Procure nas cópias de fora do servidor. Se ele não existe mais, ou nunca existiu, confira por fora os apagamentos pedidos desde a cópia e siga "Sem registro nenhum" em docs/disaster-recovery-runbook.md.');
     const now = await databaseClock(admin);
     if (command.action === 'conferir') {
-      const refusal = await logRefusal(admin, { entries, head }) ?? futureDate(head, now);
+      const { entries, head } = log as LogWithHead;
+      const refusal = await logRefusal(admin, log) ?? futureDate(head, now);
       const stored = await storedErasures(admin, entries);
-      return answer(stored.length === 0 && !refusal ? 0 : 2, { ...(refusal ? { motivo: refusal } : {}), total: entries.length, exportadoEm: head.exportedAt, encerrado: head.closed === true, aindaGuardados: stored.map(({ kind, companyId, subjectId }) => ({ kind, companyId, subjectId })) });
+      const state = await recoveryState(admin);
+      return answer(stored.length === 0 && !refusal && state === 'liberado' ? 0 : 2, { estado: state, ...(refusal ? { motivo: refusal } : {}), total: entries.length, exportadoEm: head.exportedAt, encerrado: head.closed === true, aindaGuardados: stored.map(({ kind, companyId, subjectId }) => ({ kind, companyId, subjectId })) });
     }
     const config = ConfigService.fromEnv(env);
     database = new DatabaseService(config);
     // Sem banco os serviços cairiam na versão em memória, que aqui não faria nada.
     if ((await database.health()).status !== 'connected') return failure('DATABASE_UNAVAILABLE', 'O banco da API não respondeu. Nada foi refeito.');
     // Antes de gravar qualquer linha: registro vazio, de outro sistema, mais antigo que a cópia ou com data que não vale não refaz nada.
-    const refusal = startedAfterStop(head, command.stoppedAt!) ?? (command.windowCheckedBy ? null : futureDate(head, now)) ?? await admitReplay(admin, { entries, head });
-    if (refusal) return answer(2, { liberado: false, total: entries.length, motivo: refusal });
+    const refusal = log.head && (startedAfterStop(log.head, command.stoppedAt!) ?? (command.windowCheckedBy ? undeclaredWindow(log.head, command.stoppedAt!, command.lastExport) : futureDate(log.head, now)) ?? await logRefusal(admin, log, command.adding !== undefined));
+    if (refusal) return answer(2, { liberado: false, estado: await recoveryState(admin), total: log.entries.length, motivo: refusal });
+    if (command.adding !== undefined) log = await addKnownErasures(admin, command.path, log, command.stoppedAt!, key);
+    const { entries, head } = log as LogWithHead;
+    await beginReplay(admin, head);
     const report = await replayErasures(admin, database, tools?.(database) ?? defaultReplayTools(database, config, (event) => console.error(JSON.stringify(event))), entries);
     const uncovered = command.windowCheckedBy ? null : uncoveredReason(head, command.stoppedAt!, now);
-    const released = report.pending.length === 0 && report.unfinishedJobs === 0 && uncovered === null;
+    const proven = report.pending.length === 0 && report.unfinishedJobs === 0 && uncovered === null;
+    const released = proven && await releaseDatabase(admin, head);
     return answer(released ? 0 : 2, {
-      liberado: released, total: report.total, vieramDeVolta: report.restored, refeitos: report.redone, pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs,
+      liberado: released, estado: await recoveryState(admin), total: report.total, vieramDeVolta: report.restored, refeitos: report.redone, pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs,
       ...(uncovered === null ? {} : { janela: `${uncovered} Confira por fora os apagamentos feitos até a parada (${command.stoppedAt!.toISOString()}) e repita com --janela-conferida "<seu nome>".` }),
       ...(command.windowCheckedBy ? { janelaConferidaPor: command.windowCheckedBy } : {}),
     });
@@ -97,13 +123,14 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
 }
 
 function readCommand([action, ...given]: string[]): Command | null {
+  if (action === 'restaurado') return given.length === 0 ? { action, path: '' } : null;
   if (action !== 'exportar' && action !== 'conferir' && action !== 'reaplicar') return null;
   const closing = action === 'exportar' && given.at(-1) === '--encerrar';
   const rest = closing ? given.slice(0, -1) : given;
   const options = new Map<string, string>();
   for (let index = 0; index < rest.length; index += 2) {
     const [flag, value] = [rest[index]!, rest[index + 1]?.trim()];
-    if (!value || !['--arquivo', '--parou-em', '--janela-conferida', '--primeira-vez'].includes(flag) || options.has(flag)) return null;
+    if (!value || !['--arquivo', '--parou-em', '--janela-conferida', '--ultima-exportacao', '--acrescentar', '--primeira-vez', '--retomar'].includes(flag) || options.has(flag)) return null;
     options.set(flag, value);
   }
   const path = options.get('--arquivo');
@@ -111,12 +138,15 @@ function readCommand([action, ...given]: string[]): Command | null {
   const firstTime = options.get('--primeira-vez');
   // Começar e encerrar são passos separados.
   if (firstTime !== undefined) return action === 'exportar' && options.size === 2 && !closing ? { action, path, firstTime } : null;
+  const resumed = options.get('--retomar');
+  if (resumed !== undefined) return action === 'exportar' && options.size === 2 && !closing ? { action, path, resumed } : null;
   if (action !== 'reaplicar') return options.size === 1 ? { action, path, ...(closing ? { closing } : {}) } : null;
   const stopped = options.get('--parou-em') ?? '';
   const name = options.get('--janela-conferida');
+  const lastExport = options.get('--ultima-exportacao');
   // Com fuso: sem ele a hora do servidor decidiria até onde o registro precisa ir.
-  if (!/T.*(Z|[+-]\d{2}:\d{2})$/u.test(stopped) || Number.isNaN(Date.parse(stopped)) || (name !== undefined && (name.length < 3 || name.length > 60))) return null;
-  return { action, path, stoppedAt: new Date(stopped), ...(name ? { windowCheckedBy: name } : {}) };
+  if (!/T.*(Z|[+-]\d{2}:\d{2})$/u.test(stopped) || Number.isNaN(Date.parse(stopped)) || (name !== undefined && (name.length < 3 || name.length > 60)) || (lastExport !== undefined && name === undefined)) return null;
+  return { action, path, stoppedAt: new Date(stopped), ...(name ? { windowCheckedBy: name } : {}), ...(lastExport ? { lastExport } : {}), ...(options.has('--acrescentar') ? { adding: options.get('--acrescentar')! } : {}) };
 }
 
 function answer(code: number, value: Record<string, unknown>): number {

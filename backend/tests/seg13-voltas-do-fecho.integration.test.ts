@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { declareRestored } from '../api/src/privacy/retention/erasure-replay.js';
 import { confirmPrivacyPurge } from './helpers/purge-confirmation.js';
 
 /*
@@ -75,6 +76,7 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
     ['20261229000680_seg_troca_de_numero_desfeita', 'DZ23_SEG_TROCA_DE_NUMERO_DOWN_DATA', changed],
     ['20261229000690_seg_registro_de_apagamentos_sequencia', 'DZ23_SEG_SEQUENCIA_DOWN_DATA', erased],
     ['20261229000700_seg_midia_da_sofia', 'DZ23_SEG_MIDIA_DOWN_DATA', received],
+    ['20261229000710_seg_estado_da_recuperacao', 'DZ23_SEG_RECUPERACAO_DOWN_DATA', () => declareRestored(admin)],
   ] as const)('%s: passa sem nada a perder e recusa quando há', async (name, code, fill) => {
     await admin.query('SAVEPOINT vazio');
     await admin.query(down(name));

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Leva para fora do servidor o registro dos apagamentos (docs/security/politica-de-retencao.md, "Cópias de segurança").
-# Uso: dz23-registro-apagamentos [--primeira-vez "<frase>" | --encerrar]. A frase, que o comando confere, diz que o banco
+# Uso: dz23-registro-apagamentos [--primeira-vez "<frase>" | --retomar "<frase>" | --encerrar]. --retomar: a rotina ficou parada mais de uma hora. A frase, que o comando confere, diz que o banco
 # está em uso e não veio de uma cópia. --encerrar é a última exportação antes de uma parada, com o sistema fechado e o
 # timer desligado (docs/disaster-recovery-runbook.md). O registro tem só identificador, resumo e hora: dado pseudonimizado, lido só pelo root.
 # Se o banco for uma cópia restaurada, a exportação recusa e nada aqui é trocado: siga docs/disaster-recovery-runbook.md.
@@ -17,7 +17,7 @@ api_filter=${DZ23_API_CONTAINER_FILTER:-}
 # O serviço só guarda no registro do sistema o que sai aqui: toda parada diz qual conferência falhou.
 fail() { trap - ERR; echo "FALHA: $1" >&2; exit 1; }
 trap 'fail "o comando da linha $LINENO não terminou. Nada mais foi feito nesta rodada."' ERR
-case "${1:-}" in '') closing=(); first=() ;; --primeira-vez) closing=(); first=(--primeira-vez "${2:-sem frase}") ;; --encerrar) closing=(--encerrar); first=() ;; *) fail "opção desconhecida: use --primeira-vez ou --encerrar." ;; esac
+case "${1:-}" in '') closing=(); first=() ;; --primeira-vez) closing=(); first=(--primeira-vez "${2:-sem frase}") ;; --retomar) closing=(); first=(--retomar "${2:-sem frase}") ;; --encerrar) closing=(--encerrar); first=() ;; *) fail "opção desconhecida: use --primeira-vez, --retomar ou --encerrar." ;; esac
 [[ $EUID -eq 0 ]] || fail "rode como root."
 [[ -d "$dir" && ! -L "$dir" ]] || fail "a pasta $dir não existe ou é um atalho."
 [[ $(stat -c '%u:%a' "$dir") == 0:700 ]] || fail "a pasta $dir tem de ser do root, com permissão 0700."

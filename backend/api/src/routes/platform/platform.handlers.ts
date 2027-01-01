@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 
 import { hasPendingAccessReview } from '../../auth/session-audit/email-proof-review.js';
 import { listPendingBillingNotices } from '../../billing/webhooks/pending-billing-notices.js';
+import { databaseRecovery } from '../../privacy/retention/recovery-state.js';
 import { successResponse } from '../../core/responses.js';
 import { createTenantContextFromRequest } from '../../composition/index.js';
 import { AuthPluginError, requirePermission, requireRecentStrongAuthentication } from '../../security/index.js';
@@ -216,7 +217,7 @@ export async function handlePlatformOverview(
   app: FastifyInstance,
 ): Promise<SuccessResponse<Record<string, unknown>>> {
   requirePlatformRead(request);
-  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices] = await Promise.all([
+  const [services, webhooks, billingSummary, companies, users, accessReviewPending, billingNotices, recovery] = await Promise.all([
     platformServices(app),
     platformWebhooks(app),
     platformBillingSummary(app),
@@ -224,9 +225,11 @@ export async function handlePlatformOverview(
     listVisibleUsers(request, app),
     pendingAccessReview(request, app),
     pendingBillingNotices(request, app),
+    databaseRecovery(app.database),
   ]);
 
   return successResponse({
+    databaseRecovery: recovery,
     accessReviewPending,
     pendingBillingNotices: billingNotices,
     activeTenants: request.membershipContext ? 1 : 0,

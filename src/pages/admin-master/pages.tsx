@@ -345,6 +345,15 @@ export function OverviewPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Visão geral da plataforma</h1>
         <p className="text-sm text-muted-foreground">Métricas consolidadas do DZ23.</p>
       </header>
+      {o.databaseRecovery !== undefined && o.databaseRecovery !== "liberado" && (
+        <Alert variant="destructive">
+          <ShieldAlert className="h-4 w-4" />
+          <AlertTitle>{o.databaseRecovery === null ? "Não foi possível ver se o banco de dados está liberado" : "Crítico: o banco veio de uma cópia e ainda não foi liberado"}</AlertTitle>
+          <AlertDescription>
+            {o.databaseRecovery === null ? "Atualize a página. Se o aviso continuar, fale com quem cuida do servidor." : "Dados que já tinham sido apagados podem ter voltado. Peça agora a quem cuida do servidor para seguir o guia de recuperação. Este aviso só sai quando o banco for liberado."}
+          </AlertDescription>
+        </Alert>
+      )}
       {o.accessReviewPending === true && (
         <Alert>
           <ShieldAlert className="h-4 w-4" />
