@@ -142,7 +142,8 @@ export function AcceptInvitePage() {
                 password,
               });
               toast.success("Convite aceito. Entre com seu e-mail e senha.");
-              nav(`/auth/login?email=${encodeURIComponent(preview.user.email)}`);
+              // A conta nasceu aqui (o servidor recusa este formulário a quem já tem conta): a entrada convida a criar a chave.
+              nav(`/auth/login?email=${encodeURIComponent(preview.user.email)}`, { state: { newAccount: { email: preview.user.email, needsEmailProof: true } } });
             } catch (error) {
               toast.error(invitationErrorMessage(error));
               if (isExpiredLinkError(error)) setStatus("expired");
@@ -167,7 +168,11 @@ export function AcceptInvitePage() {
       {!signedIn && token && (status === "ready" || status === "expired") ? (
         <p className="mt-4 text-center text-sm text-muted-foreground">
           Já tem conta?{" "}
-          <Link to={loginRoute} className="font-medium text-foreground hover:underline">
+          <Link
+            to={loginRoute}
+            // Conta ainda por nascer: entrando com o Google, o e-mail já vem comprovado.
+            state={preview?.user.status === "pending" ? { newAccount: { email: preview.user.email, needsEmailProof: false } } : undefined}
+            className="font-medium text-foreground hover:underline">
             Entrar para aceitar
           </Link>
         </p>

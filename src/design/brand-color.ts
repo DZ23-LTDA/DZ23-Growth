@@ -7,7 +7,8 @@ import { TOKENS } from "./tokens";
  * botão e também texto de link sobre o fundo da página. Uma cor só precisa passar nas duas: texto
  * do botão ≥ 4,5:1 sobre ela e ela ≥ 4,5:1 sobre as superfícies do tema. Quando a cor pedida não
  * passa, ela é clareada (tema escuro) ou escurecida (tema claro) o mínimo necessário, mantendo o
- * tom; o texto do botão é o do tema ou, se não der, o do tema oposto.
+ * tom; o texto do botão é o do tema ou, se não der, o do tema oposto. Com o cursor em cima, a cor se
+ * afasta do texto do botão, então o contraste nunca cai abaixo do repouso.
  */
 export type ThemeName = "light" | "dark";
 
@@ -53,19 +54,36 @@ function mix(from: Rgb, to: Rgb, amount: number): Rgb {
   return [0, 1, 2].map((i) => from[i] + (to[i] - from[i]) * amount) as Rgb;
 }
 
-export function accessibleBrandColors(brand: string, theme: ThemeName): { primary: string; primaryForeground: string } {
+const HOVER_AMOUNT = 0.15;
+
+function hoverOf(primary: string, foreground: string): string {
+  const rgb = parseHex(primary)!;
+  const away: Rgb = luminance(parseHex(foreground)!) > luminance(rgb) ? [0, 0, 0] : [255, 255, 255];
+  const hover = toHex(mix(rgb, away, HOVER_AMOUNT));
+  // Já no extremo (branco ou preto): só dá para mudar de tom na outra direção, com contraste de sobra.
+  return contrastRatio(hover, primary) > 1.05 ? hover : toHex(mix(rgb, away.map((c) => 255 - c) as Rgb, HOVER_AMOUNT));
+}
+
+export interface BrandColors {
+  primary: string;
+  primaryForeground: string;
+  primaryHover: string;
+}
+
+export function accessibleBrandColors(brand: string, theme: ThemeName): BrandColors {
   const tokens = TOKENS[theme];
   const other = TOKENS[theme === "dark" ? "light" : "dark"];
   const foregrounds = [tokens["primary-foreground"], other["primary-foreground"]];
   const parsed = parseHex(brand);
-  if (!parsed) return { primary: tokens.primary, primaryForeground: tokens["primary-foreground"] };
+  const fallback = { primary: tokens.primary, primaryForeground: tokens["primary-foreground"], primaryHover: tokens["primary-hover"] };
+  if (!parsed) return fallback;
 
   const target: Rgb = theme === "dark" ? [255, 255, 255] : [0, 0, 0];
   for (let step = 0; step <= 50; step += 1) {
     const candidate = toHex(mix(parsed, target, step / 50));
     const readableAsText = SURFACES[theme].every((surface) => contrastRatio(candidate, surface) >= MIN_TEXT_CONTRAST);
     const foreground = foregrounds.find((fg) => contrastRatio(fg, candidate) >= MIN_TEXT_CONTRAST);
-    if (readableAsText && foreground) return { primary: candidate, primaryForeground: foreground };
+    if (readableAsText && foreground) return { primary: candidate, primaryForeground: foreground, primaryHover: hoverOf(candidate, foreground) };
   }
-  return { primary: tokens.primary, primaryForeground: tokens["primary-foreground"] };
+  return fallback;
 }

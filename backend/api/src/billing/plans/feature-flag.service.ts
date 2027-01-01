@@ -159,7 +159,7 @@ export class FeatureFlagService {
   async requireFeature(input: FeatureCheckInput): Promise<FeatureCheckResult> {
     const result = await this.checkFeature(input);
     if (!result.allowed) {
-      throw new BillingFeatureError(result.reasonCode, 'Billing feature is not available for this license.', 403);
+      throw new BillingFeatureError(result.reasonCode, 'Este recurso não está liberado no seu plano.', 403);
     }
     return result;
   }
@@ -175,7 +175,7 @@ export class FeatureFlagService {
     const denied = license.allowed
       ? await this.checkLicensedFeature(input, featureKey, license).then((result) => (result.allowed ? undefined : result.reasonCode))
       : (await this.findOverride(input.tenantId, input.companyId, featureKey))?.enabled === false ? 'BILLING_FEATURE_OVERRIDE_DISABLED' : undefined;
-    if (denied) throw new BillingFeatureError(denied, 'Billing feature is not available for this license.', 403);
+    if (denied) throw new BillingFeatureError(denied, 'Este recurso não está liberado no seu plano.', 403);
   }
 
   async getPlanLimits(input: {
@@ -365,7 +365,7 @@ export class FeatureFlagService {
 function sanitizeFeatureKey(value: string): string {
   const sanitized = value.trim().toLowerCase().replace(/[^a-z0-9:._-]/gu, '');
   if (!sanitized) {
-    throw new BillingFeatureError('BILLING_FEATURE_INVALID', 'Feature key is invalid.');
+    throw new BillingFeatureError('BILLING_FEATURE_INVALID', 'Recurso inválido.');
   }
   return sanitized;
 }

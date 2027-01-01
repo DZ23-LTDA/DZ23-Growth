@@ -3,7 +3,7 @@ import type { AppRole, Session, User } from "@/types/auth";
 import { isPlatformPermission, normalizeAppRole } from "@/types/auth";
 import { runtime } from "@/config/runtime";
 import { ApiError } from "@/lib/api";
-import { AuthContext, type AuthContextValue } from "./auth-context";
+import { AuthContext, type AuthContextValue, type PasskeyStep } from "./auth-context";
 import {
   AuthApiClient,
   assertApiModeConfigured,
@@ -344,13 +344,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const signInWithPasskey = useCallback(async (email: string) => {
+  const completePasskeyEntry = useCallback(async (enter: () => Promise<AuthResponseData>, email?: string) => {
     const operation = beginInteractiveAuthOperation();
     try {
-      if (!email.trim()) throw new Error("Informe o e-mail da conta");
-      if (!runtime.USE_REST_API) throw new Error("Passkeys exigem o backend real.");
+      if (!runtime.USE_REST_API) throw new Error("A chave de acesso exige o servidor real.");
       assertApiModeConfigured();
-      const authPayload = await PasskeyApiClient.login(email);
+      const authPayload = await enter();
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
       const normalized = await completeLoginSession(authPayload, email);
       if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
@@ -362,6 +361,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       finishInteractiveAuthOperation(operation);
     }
   }, []);
+
+  const signInWithPasskey = useCallback(async (email: string) => {
+    if (!email.trim()) throw new Error("Informe o e-mail da conta");
+    return completePasskeyEntry(() => PasskeyApiClient.login(email), email);
+  }, [completePasskeyEntry]);
+
+  const signInWithPasskeyStep = useCallback(async (step: PasskeyStep) => completePasskeyEntry(() => {
+    if (step.kind === "tenant") return PasskeyApiClient.chooseTenant(step.challengeId, step.tenantSlug);
+    if (step.kind === "password") return PasskeyApiClient.confirmPassword(step.challengeId, step.password);
+    return PasskeyApiClient.loginAfterPassword(step);
+  }, step.kind === "password_first" ? step.email : undefined), [completePasskeyEntry]);
 
   const signInWithGoogleCredential = useCallback(async (credential: string, invitationToken?: string) => {
     const operation = beginInteractiveAuthOperation();
@@ -524,6 +534,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       serverUnavailable: serverUnavailable && !session,
       signIn,
       signInWithPasskey,
+      signInWithPasskeyStep,
       signInWithGoogleCredential,
       signInWithTotp,
       signUp,
@@ -542,6 +553,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       serverUnavailable,
       signIn,
       signInWithPasskey,
+      signInWithPasskeyStep,
       signInWithGoogleCredential,
       signInWithTotp,
       signUp,

@@ -1,4 +1,9 @@
 import {
+  handleRecoveryCodesGenerate,
+  handleRecoveryCodesStatus,
+  handleStepUpCode,
+  handleStepUpPassword,
+  handleStepUpStatus,
   handlePublicAuthLoginTotp,
   handlePublicAuthTotpConfirm,
   handlePublicAuthTotpDisable,
@@ -6,6 +11,7 @@ import {
   handlePublicAuthTotpStatus,
   handlePublicSecondFactorRequest,
 } from '../routes/auth/index.js';
+import { identityConfirmationSchemas } from './identity-confirmation.schemas.js';
 import { secondFactorRequestSchema } from './second-factor-request.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -42,5 +48,11 @@ export async function registerPublicAuthTotpRoutes(
   app.post('/api/auth/totp/confirm', strict, async (request) => handlePublicAuthTotpConfirm(request, app));
   app.post('/api/auth/totp/disable', strict, async (request) => handlePublicAuthTotpDisable(request, app));
   app.post('/api/auth/login/totp', login, async (request, reply) => handlePublicAuthLoginTotp(request, app, reply));
+  // CHAVE-1: confirmação de identidade da sessão aberta e códigos de recuperação da conta.
+  app.get('/api/auth/step-up', { schema: identityConfirmationSchemas.status }, async (request) => handleStepUpStatus(request, app));
+  app.post('/api/auth/step-up/code', { ...strict, schema: identityConfirmationSchemas.code }, async (request) => handleStepUpCode(request, app));
+  app.post('/api/auth/step-up/password', { ...strict, schema: identityConfirmationSchemas.password }, async (request) => handleStepUpPassword(request, app));
+  app.get('/api/auth/recovery-codes', { schema: identityConfirmationSchemas.codesStatus }, async (request) => handleRecoveryCodesStatus(request, app));
+  app.post('/api/auth/recovery-codes', { ...strict, schema: identityConfirmationSchemas.codesGenerate }, async (request) => handleRecoveryCodesGenerate(request, app));
   app.post('/api/auth/second-factor-requests', { ...strict, schema: secondFactorRequestSchema }, async (request) => handlePublicSecondFactorRequest(request, app));
 }

@@ -9,6 +9,7 @@ import { SettingsSection } from "@/components/common/SettingsSection";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { EmptyState } from "@/components/common/EmptyState";
 import { runtime } from "@/config/runtime";
+import { passkeyErrorMessage } from "@/services/auth/passkey-errors";
 import { useAuth } from "@/hooks/useAuth";
 import { useSettingsExtraStore } from "@/stores/settingsExtraStore";
 import type { DeviceSession } from "@/services/auth/auth-api-client";
@@ -128,8 +129,9 @@ export function SessionsSection() {
         toast.success("Outras sessoes encerradas");
       }
       setConfirmAll(false);
-    } catch {
-      toast.error("Não foi possível encerrar as outras sessoes.");
+    } catch (error) {
+      setConfirmAll(false);
+      toast.error(passkeyErrorMessage(error, "Não foi possível encerrar as outras sessões."));
     } finally {
       setRevokingId(null);
     }

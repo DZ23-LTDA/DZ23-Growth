@@ -45,6 +45,8 @@ export type BillingEventType =
   | 'checkout_stripe_id_conflict'
   | 'plan_limit_reached'
   | 'payment_movement_recorded'
+  | 'payment_release_started'
+  | 'payment_release_requested'
   | 'storage_quota_reconcile_needed';
 
 export type BillingAuditContext = {
@@ -128,6 +130,11 @@ export type BillingSubscription = {
    * aplicado. Evento mais antigo que este não muda mais a assinatura.
    */
   lastStripeEventAt?: string;
+  /**
+   * R-SEG-24: até quando há tempo pago, calculado das faturas que valem (plan-entitlement.ts) quando a diferença de uma troca foi devolvida ou
+   * contestada alguma vez. No futuro = tem acesso, qualquer que seja o status: o que foi pago não some com a assinatura encerrada ou em atraso.
+   */
+  paidUntil?: string;
   /**
    * Calculado na leitura da licença (payment-movements.ts), nunca gravado na assinatura: estorno total ou
    * contestação em aberto. Presente = sem acesso, qualquer que seja o status.

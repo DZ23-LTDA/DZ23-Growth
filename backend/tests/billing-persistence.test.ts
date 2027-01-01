@@ -74,7 +74,7 @@ describe('DrizzleBillingRepository', () => {
     const sanitized = new DrizzleBillingRepository(persistence({ recordWebhookEvent: vi.fn(async () => { throw new Error('sensitive database detail'); }) }));
     await expect(sanitized.recordWebhookEvent(webhookEvent)).rejects.toMatchObject({
       name: 'BillingUnavailableError', code: 'BILLING_UNAVAILABLE', statusCode: 503,
-      message: 'Billing repository is unavailable.',
+      message: 'Não foi possível ler os dados da assinatura agora. Tente de novo em instantes.',
     });
   });
 

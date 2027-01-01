@@ -13,10 +13,13 @@ export type OutboxDeliveryOutcome =
   | { status: 'skipped'; reasonCode: string }
   | { status: 'failed'; reasonCode: string; retryable: boolean };
 
+/** `event` e `device` vazios: o aviso sai com o texto geral. */
+export type SecurityNoticeDelivery = { to: string; at: Date; event?: string; device?: string };
+
 export interface OutboxEmailDispatcher {
   dispatch(input: { to: string; token: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
   /** Aviso de mudança nos dados de acesso (`delivery_kind = 'security_notice'`); sem ele, a linha é ignorada. */
-  dispatchSecurityNotice?(input: { to: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
+  dispatchSecurityNotice?(input: SecurityNoticeDelivery): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
 }
 
 /** Cria o token de reset para um usuário e devolve o token em claro (só para o e-mail). */
@@ -178,7 +181,12 @@ export class PasswordResetOutboxWorker {
   /** Entrega uma linha: cria o token e chama o provedor de e-mail. */
   private async deliver(row: AuthPasswordResetRequestOutboxRow, now: Date): Promise<OutboxDeliveryOutcome> {
     if (row.deliveryKind === 'security_notice' && row.recipientEmail && this.email.dispatchSecurityNotice) {
-      return deliveryOutcome(await this.email.dispatchSecurityNotice({ to: row.recipientEmail }));
+      return deliveryOutcome(await this.email.dispatchSecurityNotice({
+        to: row.recipientEmail,
+        at: new Date(row.createdAt),
+        ...(row.noticeEvent ? { event: row.noticeEvent } : {}),
+        ...(row.noticeDevice ? { device: row.noticeDevice } : {}),
+      }));
     }
 
     if (row.deliveryKind !== 'password_reset') {
@@ -398,5 +406,7 @@ function toOutboxRow(raw: Record<string, unknown>): AuthPasswordResetRequestOutb
     deliveryKind: String(raw.delivery_kind ?? 'password_reset'),
     otpPurpose: (raw.otp_purpose ?? null) as string | null,
     otpChallengeId: (raw.otp_challenge_id ?? null) as string | null,
+    noticeEvent: (raw.notice_event ?? null) as string | null,
+    noticeDevice: (raw.notice_device ?? null) as string | null,
   };
 }

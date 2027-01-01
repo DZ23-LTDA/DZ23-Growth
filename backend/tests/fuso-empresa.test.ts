@@ -37,6 +37,9 @@ const FIXED_ZONE_ALLOWED: Readonly<Record<string, string>> = {
   'api/src/fiscal/delivery/delivery-message.ts': 'a mensagem escreve "horário de Brasília" ao lado da hora',
   'api/src/fiscal/events/void-numbers-rules.ts': 'fiscal: cronograma da SEFAZ, em horário de Brasília',
   'api/src/fiscal/manifest/mdfe-events.service.ts': 'fiscal: leiaute do MDF-e (dtEnc)',
+  // --- regra de OUTRO fuso: a conta e a assinatura do próprio DZ23, sem empresa ---
+  'api/src/auth/account-flows/password-reset-email.dispatcher.ts': 'o e-mail da conta escreve "horário de Brasília" ao lado da hora',
+  'api/src/billing/subscriptions/subscription.service.ts': 'data da assinatura do DZ23: contrato com a plataforma, no calendário de Brasília',
   // --- regra de OUTRO fuso: o da pessoa ---
   'api/src/plugins/public-profile.ts': 'fuso da PESSOA (preferência do perfil), não o da empresa',
   'api/src/users/repositories/user.persistence.ts': 'fuso da PESSOA (preferência do perfil), não o da empresa',

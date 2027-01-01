@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { ConfigService } from '../api/src/config/config.service.js';
 import { loadEnv, normalizeBuildMetadataSource } from '../api/src/config/env.js';
 import { validEnv } from './helpers/env.js';
 
@@ -29,6 +30,14 @@ describe('environment build metadata normalization', () => {
       expect(() => loadEnv(validEnv({ TRUST_CDN_RANGES: faixa })), faixa).toThrow('TRUST_CDN_RANGE_INVALID');
     }
     expect(() => loadEnv(validEnv({ TRUST_CDN_CLIENT_HEADER: 'x: y' }))).toThrow('TRUST_CDN_CLIENT_HEADER_INVALID');
+  });
+
+  it('cabeçalho da camada de proteção definido e vazio vale o padrão, e o servidor sabe avisar', () => {
+    for (const vazio of ['', '   ']) {
+      const config = ConfigService.fromEnv(validEnv({ TRUST_CDN_CLIENT_HEADER: vazio }));
+      expect([config.get('TRUST_CDN_CLIENT_HEADER'), config.emptySettings]).toEqual(['cf-connecting-ip', ['TRUST_CDN_CLIENT_HEADER']]);
+    }
+    expect(ConfigService.fromEnv(validEnv()).emptySettings).toEqual([]);
   });
 
   it('faixa da camada de proteção: só endereço público e do tamanho das que os provedores publicam; a mensagem diz qual e por quê', () => {

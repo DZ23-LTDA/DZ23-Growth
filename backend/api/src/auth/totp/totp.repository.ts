@@ -69,6 +69,13 @@ export class InMemoryTotpRepository implements TotpRepository {
     for (const [id, challenge] of this.challenges) if (challenge.userId === userId) this.challenges.delete(id);
   }
 
+  async takeRecoveryCodes(userId: string): Promise<string[]> {
+    const current = this.records.get(userId);
+    const codes = current?.recoveryCodesHash ?? [];
+    if (current) current.recoveryCodesHash = [];
+    return codes;
+  }
+
   async advanceStep(userId: string, step: number): Promise<boolean> {
     const current = this.records.get(userId);
     if (!current || (current.lastUsedStep !== null && current.lastUsedStep >= step)) return false;
@@ -86,14 +93,14 @@ export class InMemoryTotpRepository implements TotpRepository {
     return true;
   }
 
-  async removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<boolean> {
+  async removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<string[] | false> {
     const current = this.records.get(userId);
     if (!current?.confirmedAt || !current.recoveryCodesHash.includes(codeHash)) return false;
     // Como na transação do Postgres: se o afterWrite falhar, nada muda (nem o código é gasto).
     await afterWrite?.();
     this.records.delete(userId);
     for (const [id, challenge] of this.challenges) if (challenge.userId === userId) this.challenges.delete(id);
-    return true;
+    return current.recoveryCodesHash.filter((item) => item !== codeHash);
   }
 
   async registerFailure(userId: string, now: Date, policy: TotpLockPolicy): Promise<void> {
@@ -231,6 +238,19 @@ export class PostgresTotpRepository implements TotpRepository {
     await this.run(userId, sql`DELETE FROM public.user_totp_challenges WHERE user_id = ${userId}::uuid`);
   }
 
+  async takeRecoveryCodes(userId: string): Promise<string[]> {
+    // A linha fica presa até o fim: um código que está sendo gasto agora não volta a valer.
+    const rows = await this.run(userId, sql`
+      WITH current AS (
+        SELECT user_id, recovery_codes_hash FROM public.user_totp WHERE user_id = ${userId}::uuid FOR UPDATE
+      )
+      UPDATE public.user_totp AS totp SET recovery_codes_hash = '{}'::text[], updated_at = now()
+        FROM current WHERE totp.user_id = current.user_id
+      RETURNING current.recovery_codes_hash AS codes
+    `);
+    return rows[0] ? (rows[0].codes as string[]).map(String) : [];
+  }
+
   async advanceStep(userId: string, step: number): Promise<boolean> {
     const rows = await this.run(userId, sql`
       UPDATE public.user_totp
@@ -252,7 +272,7 @@ export class PostgresTotpRepository implements TotpRepository {
     return rows.length > 0;
   }
 
-  async removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<boolean> {
+  async removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<string[] | false> {
     // F1-FIX7 item 7: o código só é gasto se o 2FA for desligado (mesma transação, com a auditoria).
     return this.database.withCredentialUserId(userId, async (transaction) => {
       const result = await transaction.execute(sql`
@@ -260,12 +280,13 @@ export class PostgresTotpRepository implements TotpRepository {
          WHERE user_id = ${userId}::uuid
            AND confirmed_at IS NOT NULL
            AND ${codeHash}::text = ANY (recovery_codes_hash)
-        RETURNING user_id
+        RETURNING pg_catalog.array_remove(recovery_codes_hash, ${codeHash}::text) AS codes
       `);
-      if ((result.rows as Row[]).length === 0) return false;
+      const [removed] = result.rows as Row[];
+      if (!removed) return false;
       await transaction.execute(sql`DELETE FROM public.user_totp_challenges WHERE user_id = ${userId}::uuid`);
       await afterWrite?.(transaction);
-      return true;
+      return (removed.codes as string[]).map(String);
     });
   }
 
@@ -379,6 +400,7 @@ export class SelectingTotpRepository implements TotpRepository {
   }
   remove(userId: string, afterWrite?: TotpAfterWrite) { return this.with((repository) => repository.remove(userId, afterWrite)); }
   cancelChallenges(userId: string) { return this.with((repository) => repository.cancelChallenges(userId)); }
+  takeRecoveryCodes(userId: string) { return this.with((repository) => repository.takeRecoveryCodes(userId)); }
   advanceStep(userId: string, step: number) { return this.with((repository) => repository.advanceStep(userId, step)); }
   consumeRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite) {
     return this.with((repository) => repository.consumeRecoveryCode(userId, codeHash, afterWrite));

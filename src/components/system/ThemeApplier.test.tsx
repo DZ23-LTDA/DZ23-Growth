@@ -11,7 +11,7 @@ afterEach(() => {
   // Desmonta antes de mexer na store: senão o reset atualiza o ThemeApplier fora do act().
   cleanup();
   root.classList.remove("dark");
-  for (const name of ["--primary", "--primary-foreground", "--ring", "--sidebar-primary", "--sidebar-primary-foreground", "--sidebar-ring"]) {
+  for (const name of ["--primary", "--primary-foreground", "--primary-hover", "--ring", "--sidebar-primary", "--sidebar-primary-foreground", "--sidebar-ring"]) {
     root.style.removeProperty(name);
   }
   useSettingsStore.getState().reset();
@@ -25,6 +25,7 @@ describe("ThemeApplier — cor da marca com contraste AA (F1-I2)", () => {
     const primary = root.style.getPropertyValue("--primary");
     const foreground = root.style.getPropertyValue("--primary-foreground");
     expect(contrastRatio(foreground, primary)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(foreground, root.style.getPropertyValue("--primary-hover"))).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(primary, "#0f141b")).toBeGreaterThanOrEqual(4.5);
     expect(root.style.getPropertyValue("--sidebar-primary-foreground")).toBe(foreground);
   });

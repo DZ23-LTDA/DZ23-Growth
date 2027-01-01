@@ -508,6 +508,34 @@ describe("OnboardingPage (F1-F1)", () => {
     expect(screen.getByText("Configuração obrigatória do primeiro acesso")).toBeInTheDocument();
   });
 
+  async function finishWithSupport(onboardingRequired: boolean) {
+    vi.stubGlobal("PublicKeyCredential", function PublicKeyCredential() {});
+    useAuthStore.getState().setOnboardingState({ onboardingRequired, nextRoute: "/onboarding" });
+    renderPage();
+    fireEvent.change(screen.getByLabelText(/Nome da empresa/), { target: { value: "Loja Teste" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /não tenho CNPJ/i }));
+    continueStep();
+    chooseManualBranch(/^Comércio$/, /^Minimercado/);
+    continueStep();
+    await finish();
+  }
+
+  it("conta nova: depois de salvar, convida a criar a chave de acesso e Agora não leva ao Início", async () => {
+    await finishWithSupport(true);
+    expect(await screen.findByRole("heading", { name: "Criar chave de acesso" })).toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Agora não" }));
+    expect(navigate).toHaveBeenCalledWith("/dashboard");
+    vi.unstubAllGlobals();
+  });
+
+  it("quem já tinha conta e revê a configuração não recebe o convite", async () => {
+    await finishWithSupport(false);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/dashboard"));
+    expect(screen.queryByRole("heading", { name: "Criar chave de acesso" })).not.toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
   it("teclado: o fluxo inteiro dá para fazer só com Tab, Enter e Espaço", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -588,6 +616,8 @@ describe("OnboardingPage em modo nova empresa (F2-H1)", () => {
   });
 
   it("cria a empresa nova no mesmo login, troca a sessão para ela e termina no Início dela", async () => {
+    vi.stubGlobal("PublicKeyCredential", function PublicKeyCredential() {});
+    useAuthStore.getState().setOnboardingState({ onboardingRequired: true, nextRoute: "/onboarding" });
     renderPage(NEW_COMPANY);
     expect(screen.getByRole("heading", { name: "Adicionar empresa", level: 1 })).toBeInTheDocument();
     // O nome da empresa atual não vem preenchido: é outra empresa.
@@ -622,6 +652,9 @@ describe("OnboardingPage em modo nova empresa (F2-H1)", () => {
     expect(completeOperationalOnboarding).not.toHaveBeenCalled();
     // A troca (switchTenant) já leva ao Início da empresa nova; a tela não navega por conta própria.
     expect(navigate).not.toHaveBeenCalled();
+    // Quem já tem conta e adiciona uma empresa não recebe o convite da chave de acesso.
+    expect(screen.queryByRole("heading", { name: "Criar chave de acesso" })).not.toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
   it("sem CNPJ: a razão social vem do nome, e repetir depois de uma falha usa a MESMA chave", async () => {

@@ -29,7 +29,7 @@ export function AdminMasterMfaGate({ children }: { children: ReactNode }) {
     if (!unlocked) return;
     const expiry = window.setTimeout(() => {
       setUnlocked(false);
-      setError("A confirmação por passkey expirou. Confirme novamente para continuar no Admin Master.");
+      setError("A confirmação com a chave de acesso expirou. Confirme novamente para continuar no Admin Master.");
     }, STEP_UP_UI_LIFETIME_MS);
     return () => window.clearTimeout(expiry);
   }, [unlocked]);
@@ -41,7 +41,7 @@ export function AdminMasterMfaGate({ children }: { children: ReactNode }) {
       await PasskeyApiClient.stepUp();
       setUnlocked(true);
     } catch {
-      setError("Não foi possível confirmar sua passkey. Tente novamente ou cadastre uma passkey na conta DZ23.");
+      setError("Não foi possível confirmar sua chave de acesso. Tente novamente ou cadastre uma chave de acesso na conta DZ23.");
     } finally {
       setBusy(false);
     }
@@ -57,17 +57,17 @@ export function AdminMasterMfaGate({ children }: { children: ReactNode }) {
           </div>
           <CardTitle>Confirme sua identidade</CardTitle>
           <CardDescription>
-            O Admin Master exige uma passkey recente antes de consultar dados administrativos ou executar ações privilegiadas.
+            O Admin Master exige uma chave de acesso confirmada há pouco antes de consultar dados administrativos ou executar ações privilegiadas.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {error ? <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p> : null}
           <Button type="button" className="w-full" disabled={busy} onClick={() => void authenticate()}>
             <KeyRound className="mr-2 h-4 w-4" />
-            {busy ? "Confirmando passkey…" : "Autenticar com passkey"}
+            {busy ? "Confirmando chave de acesso…" : "Autenticar com chave de acesso"}
           </Button>
           <p className="text-center text-xs text-muted-foreground">
-            Ainda não possui uma passkey? <a className="underline underline-offset-2" href="https://app.dz23.com.br/dashboard/configuracoes?section=seguranca">Cadastre-a na Segurança da sua conta</a> e volte a esta tela.
+            Ainda não possui uma chave de acesso? <a className="underline underline-offset-2" href="https://app.dz23.com.br/dashboard/configuracoes?section=seguranca">Cadastre-a na Segurança da sua conta</a> e volte a esta tela.
           </p>
         </CardContent>
       </Card>

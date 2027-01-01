@@ -34,6 +34,24 @@ export const publicAuthSessionCompanySchema = z
   })
   .strict();
 /** F1-E3: código do aplicativo (6 dígitos) ou de recuperação (xxxxx-xxxxx); o serviço normaliza. */
+/** Entrada com chave de acesso: a resposta do navegador e, se a pessoa já sabe, a empresa. */
+const passkeyScope = {
+  tenantSlug: loginInputSchema.shape.tenantSlug,
+  companySlug: loginInputSchema.shape.companySlug,
+};
+const loginChallengeId = z.string().trim().min(1).max(160);
+export const passkeyLoginVerifySchema = z
+  .object({ email: z.string().trim().email().transform((value) => value.toLowerCase()), response: z.unknown(), ...passkeyScope })
+  .strict();
+export const passkeyLoginTenantSchema = z
+  .object({ challengeId: loginChallengeId, ...passkeyScope, tenantSlug: loginInputSchema.shape.tenantSlug.unwrap() })
+  .strict();
+export const passkeyLoginPasswordSchema = z.object({ challengeId: loginChallengeId, password: z.string().min(1).max(256) }).strict();
+/** A senha antes da chave: os mesmos campos do login. */
+export const passkeyPasswordFirstSchema = loginInputSchema.omit({ passwordHash: true }).strict();
+export const passkeyAfterPasswordSchema = z.object({ challengeId: loginChallengeId, response: z.unknown() }).strict();
+export const stepUpPasswordSchema = z.object({ currentPassword: z.string().min(1).max(256) }).strict();
+
 export const publicAuthTotpCodeSchema = z
   .object({
     code: z.string().trim().min(6).max(32),
@@ -89,9 +107,13 @@ export const publicTeamInvitationAcceptSchema = z
     }),
   })
   .strict();
+/** Identifica o pedido de renovação: reenviado em seguida, pelo mesmo aparelho, recebe a mesma resposta. */
+export const refreshAttemptIdSchema = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/u).optional();
+
 export const publicAuthRefreshSchema = z
   .object({
     sessionId: z.string().trim().min(1),
+    attemptId: refreshAttemptIdSchema,
   })
   .strict();
 export const publicAuthLogoutSchema = z

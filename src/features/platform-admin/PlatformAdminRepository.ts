@@ -23,6 +23,7 @@ import type {
   PlatformEvolutionInstance,
   PlatformLogEvent,
   PlatformOverview,
+  PlatformPaymentClosure,
   PlatformSecurityAlert,
   PlatformServiceHealth,
   PlatformSystemHealth,
@@ -30,6 +31,7 @@ import type {
   PlatformSecondFactorResolution,
   PlatformSettings,
   PlatformTenant,
+  PlatformUnreleasedPayments,
   PlatformUser,
   PlatformWebhook,
 } from "@/types/platform-admin";
@@ -55,7 +57,9 @@ export interface PlatformAdminRepository {
   getSecretRotationPlan(): Promise<PlatformSecretRotationPlan>;
   attestSecretRotation(scope: string, input: PlatformSecretRotationAttestationInput): Promise<PlatformSecretRotationStatus>;
   listWebhooks(): Promise<PlatformWebhook[]>;
-  retryWebhook(id: string): Promise<{ ok: boolean }>;
+  retryWebhook(id: string): Promise<{ ok: boolean; reason?: string }>;
+  listUnreleasedPayments(page: number): Promise<PlatformUnreleasedPayments>;
+  closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure): Promise<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>;
   listServices(): Promise<PlatformServiceHealth[]>;
   getSystemHealth(): Promise<PlatformSystemHealth>;
   listAudit(filter?: { from?: string; module?: string }): Promise<PlatformAuditEvent[]>;
@@ -120,7 +124,11 @@ export class RestPlatformAdminRepository implements PlatformAdminRepository {
     return this.post<{ ok: boolean }>(`/integrations/${id}/rotate`, {});
   }
   async listWebhooks() { return this.get<PlatformWebhook[]>("/webhooks"); }
-  async retryWebhook(id: string) { return this.post<{ ok: boolean }>(`/webhooks/${id}/retry`, {}); }
+  async retryWebhook(id: string) { return this.post<{ ok: boolean; reason?: string }>(`/webhooks/${id}/retry`, {}); }
+  async listUnreleasedPayments(page: number) { return this.get<PlatformUnreleasedPayments>(`/unreleased-payments?page=${page}`); }
+  async closeUnreleasedPayment(id: string, closure: PlatformPaymentClosure) {
+    return this.post<{ id: string; outcome: PlatformPaymentClosure["outcome"] }>(`/unreleased-payments/${encodeURIComponent(id)}/close`, closure);
+  }
   async listServices() { return this.get<PlatformServiceHealth[]>("/services"); }
   async getSystemHealth() { return this.get<PlatformSystemHealth>("/health"); }
   async listAudit() { return this.get<PlatformAuditEvent[]>("/audit"); }

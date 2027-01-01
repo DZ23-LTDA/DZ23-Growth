@@ -65,6 +65,7 @@ Ele exige:
 - `X-Internal-Service-Token` valido
 - body com `sessionId`
 - body com `refreshToken`
+- `attemptId` opcional: identifica o pedido e permite repetir a mesma resposta por 10 segundos
 
 Ele nao exige JWT de usuario porque refresh pode ocorrer quando o access token ja expirou.
 
@@ -84,7 +85,7 @@ Garantias:
 
 - refresh token novo e opaco
 - somente hash do refresh novo e persistido
-- reuse do refresh antigo revoga a sessao
+- reuse do refresh antigo revoga a sessao, menos quando o mesmo pedido repete em ate 10 segundos
 - sessao revogada/expirada falha
 - resposta nunca inclui hash
 - erros nao retornam refresh token, hash, service token ou headers

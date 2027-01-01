@@ -6,10 +6,13 @@ import {
   handleCreatePublicCheckoutSession,
   handleRequestTrialVerification,
   handleListBillingPlans,
+  handlePlanChangeStatus,
+  handlePreviewPlanChange,
   handleReactivateSubscription,
   handleReconcileBillingPayment,
   handleStripeConnectWebhook,
   handleStripeWebhook,
+  handleUndoPlanChange,
 } from '../routes/billing/index.js';
 import {
   handleCheckLicenseFeature,
@@ -60,6 +63,17 @@ export async function registerPublicBillingRoutes(
     '/api/billing/reconcile',
     { config: rateLimitConfig(config) },
     async (request) => handleReconcileBillingPayment(request, app),
+  );
+  app.get('/api/billing/subscriptions/plan-change', async (request) => handlePlanChangeStatus(request, app));
+  app.post(
+    '/api/billing/subscriptions/plan-change/preview',
+    { config: rateLimitConfig(config) },
+    async (request) => handlePreviewPlanChange(request, app),
+  );
+  app.post(
+    '/api/billing/subscriptions/plan-change/undo',
+    { config: rateLimitConfig(config) },
+    async (request) => handleUndoPlanChange(request, app),
   );
   app.post(
     '/api/billing/subscriptions/change-plan',

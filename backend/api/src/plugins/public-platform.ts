@@ -3,6 +3,7 @@ import {
   handlePlatformAggregate,
   handlePlatformAiMemory,
   handlePlatformBilling,
+  handlePlatformCloseUnreleasedPayment,
   handlePlatformFeatureFlags,
   handlePlatformCompanies,
   handlePlatformEvolutionInventory,
@@ -21,12 +22,14 @@ import {
   handlePlatformHealth,
   handlePlatformSettings,
   handlePlatformTenants,
+  handlePlatformUnreleasedPayments,
   handlePlatformUsers,
   handlePlatformWebhookRetry,
   handlePlatformWebhooks,
 } from '../routes/platform/index.js';
 import { requirePlatformAdmin } from '../routes/platform/platform.handlers.js';
 import { secondFactorRequestListSchema, secondFactorResolveSchema } from './second-factor-request.schemas.js';
+import { closeUnreleasedPaymentSchema, unreleasedPaymentsListSchema } from './unreleased-payments.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -65,7 +68,17 @@ export async function registerPublicPlatformRoutes(
   app.post(
     '/api/platform/webhooks/:id/retry',
     { config: rateLimitConfig(config) },
-    async (request) => handlePlatformWebhookRetry(request),
+    async (request) => handlePlatformWebhookRetry(request, app),
+  );
+  app.get(
+    '/api/platform/unreleased-payments',
+    { schema: unreleasedPaymentsListSchema, preValidation: async (request) => requirePlatformAdmin(request) },
+    async (request) => handlePlatformUnreleasedPayments(request, app),
+  );
+  app.post(
+    '/api/platform/unreleased-payments/:id/close',
+    { config: rateLimitConfig(config), schema: closeUnreleasedPaymentSchema, preValidation: async (request) => requirePlatformAdmin(request) },
+    async (request) => handlePlatformCloseUnreleasedPayment(request, app),
   );
   app.get('/api/platform/services', async (request) => handlePlatformServices(request, app));
   app.get('/api/platform/health', async (request) => handlePlatformHealth(request, app));

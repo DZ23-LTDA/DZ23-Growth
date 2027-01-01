@@ -112,7 +112,8 @@
         "required": ["sessionId", "refreshToken"],
         "properties": {
           "sessionId": { "type": "string" },
-          "refreshToken": { "type": "string", "description": "Opaque refresh token supplied by the client. Never log this value." }
+          "refreshToken": { "type": "string", "description": "Opaque refresh token supplied by the client. Never log this value." },
+          "attemptId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{32,64}$", "description": "Secret drawn by the client for this renewal. The same request repeated within 10 seconds gets the same answer. Never log this value." }
         },
         "additionalProperties": false
       },

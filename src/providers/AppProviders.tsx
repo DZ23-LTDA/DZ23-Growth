@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
+import { StepUpDialog } from "@/components/auth/StepUpDialog";
 import { ThemeApplier } from "@/components/system/ThemeApplier";
 import { HttpAuthBridge } from "@/components/system/HttpAuthBridge";
 import { CompanyZoneProvider } from "@/providers/CompanyZoneProvider";
@@ -34,6 +35,7 @@ export function AppProviders({ children, navigateAfterCompanySwitch }: AppProvid
               <ThemeApplier />
               <HttpAuthBridge />
               <CompanyZoneProvider>{children}</CompanyZoneProvider>
+              <StepUpDialog />
               <Toaster richColors />
             </WorkspaceProvider>
           </SubscriptionProvider>

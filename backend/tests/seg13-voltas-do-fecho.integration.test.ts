@@ -37,10 +37,12 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
     await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenant, company]);
   });
 
-  async function answeredRequest(): Promise<void> {
+  async function answeredRequest(table: 'user_totp' | 'account_recovery_codes'): Promise<void> {
     const user = randomUUID();
     await admin.query("INSERT INTO public.users (id, email, name, status) VALUES ($1, $2, 'Pessoa', 'active')", [user, `${user}@example.com`]);
-    await admin.query("INSERT INTO public.user_totp (user_id, secret_encrypted, confirmed_at, last_used_at) VALUES ($1, decode(repeat('00', 32), 'hex'), now(), now() + interval '1 minute')", [user]);
+    await admin.query(table === 'user_totp'
+      ? "INSERT INTO public.user_totp (user_id, secret_encrypted, confirmed_at, last_used_at) VALUES ($1, decode(repeat('00', 32), 'hex'), now(), now() + interval '1 minute')"
+      : "INSERT INTO public.account_recovery_codes (user_id, codes_hash, generated_at, last_used_at) VALUES ($1, '{}', now(), now() + interval '1 minute')", [user]);
     await admin.query("INSERT INTO public.auth_second_factor_requests (id, user_id, origin) VALUES ($1, $2, 'login')", [randomUUID(), user]);
   }
   const purged = async (): Promise<void> => {
@@ -69,7 +71,7 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
   }
 
   it.each([
-    ['20261229000600_seg_hora_do_ultimo_codigo', 'DZ23_SEG_TOTP_LAST_USED_DOWN_DATA', answeredRequest],
+    ['20261229000600_seg_hora_do_ultimo_codigo', 'DZ23_SEG_TOTP_LAST_USED_DOWN_DATA', () => answeredRequest('user_totp')],
     ['20261229000620_seg_eliminacao_registro_excluido', 'DZ23_SEG_ELIMINACAO_DOWN_DATA', purged],
     ['20261229000660_seg_origem_do_registro', 'DZ23_SEG_ORIGEM_DOWN_DATA', erased],
     ['20261229000670_seg_confirmacao_da_eliminacao', 'DZ23_SEG_CONFIRMACAO_DOWN_DATA', () => confirmPrivacyPurge(admin, true)],
@@ -77,6 +79,7 @@ describeWithDatabase('SEG-13: voltas das migrações do fecho', () => {
     ['20261229000690_seg_registro_de_apagamentos_sequencia', 'DZ23_SEG_SEQUENCIA_DOWN_DATA', erased],
     ['20261229000700_seg_midia_da_sofia', 'DZ23_SEG_MIDIA_DOWN_DATA', received],
     ['20261229000710_seg_estado_da_recuperacao', 'DZ23_SEG_RECUPERACAO_DOWN_DATA', () => declareRestored(admin)],
+    ['20261229000800_seg_hora_do_ultimo_codigo_da_conta', 'DZ23_SEG_ACCOUNT_CODE_LAST_USED_DOWN_DATA', () => answeredRequest('account_recovery_codes')],
   ] as const)('%s: passa sem nada a perder e recusa quando há', async (name, code, fill) => {
     await admin.query('SAVEPOINT vazio');
     await admin.query(down(name));

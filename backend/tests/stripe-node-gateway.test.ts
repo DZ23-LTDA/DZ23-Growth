@@ -124,7 +124,7 @@ describe('StripeNodeBillingGateway', () => {
         planCode: 'professional',
         interval: 'monthly',
       }),
-    }));
+    }), { timeout: 10_000, maxNetworkRetries: 0 });
   });
 
   it('creates a public checkout session with provisioning metadata and optional phone', async () => {
@@ -183,7 +183,7 @@ describe('StripeNodeBillingGateway', () => {
     expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(expect.objectContaining({
       line_items: [{ price: 'price_six_month', quantity: 1 }],
       metadata: expect.objectContaining({ interval: 'sixMonth' }),
-    }));
+    }), { timeout: 10_000, maxNetworkRetries: 0 });
   });
 
   it('creates Starter as a Stripe subscription with exactly 14 trial days and no card required (D19)', async () => {

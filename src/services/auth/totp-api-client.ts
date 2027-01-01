@@ -70,6 +70,10 @@ export function totpErrorMessage(err: unknown): string {
   if (serverCode === "AUTH_SECOND_FACTOR_REQUEST_RECENT") {
     return "O último pedido foi recusado há menos de 24 horas. Espere esse prazo, entre com o Google ou use Esqueci minha senha e peça pelo link do e-mail.";
   }
+  if (serverCode === "AUTH_LAST_SIGN_IN_METHOD") {
+    return "Esta é a única forma de entrar nesta conta. Crie uma senha ou cadastre uma chave de acesso antes de desligar.";
+  }
+  if (serverCode === "AUTH_STEP_UP_CANCELLED") return ApiError.from(err).message;
   switch (totpServerCode(err)) {
     case "TOTP_CODE_INVALID":
       return "Código incorreto. Confira o aplicativo autenticador e digite o código que aparece agora.";
@@ -107,12 +111,12 @@ export const TotpApiClient = {
     return (await api.get<Envelope<TotpStatus>>("/api/auth/totp/status", privateOptions)).data;
   },
   /** F1-FIX1: senha atual. F1-FIX3: conta só com Google manda sem senha (vale o login recente). */
-  async setup(currentPassword?: string): Promise<{ otpauthUrl: string }> {
+  async setup(currentPassword?: string, extra: { skipStepUp?: boolean } = {}): Promise<{ otpauthUrl: string }> {
     const body = currentPassword ? { currentPassword } : {};
-    return (await api.post<Envelope<{ otpauthUrl: string }>>("/api/auth/totp/setup", body, privateOptions)).data;
+    return (await api.post<Envelope<{ otpauthUrl: string }>>("/api/auth/totp/setup", body, { ...privateOptions, ...extra })).data;
   },
-  async confirm(code: string): Promise<{ recoveryCodes: string[] }> {
-    return (await api.post<Envelope<{ recoveryCodes: string[] }>>("/api/auth/totp/confirm", { code }, privateOptions)).data;
+  async confirm(code: string, extra: { skipStepUp?: boolean } = {}): Promise<{ recoveryCodes: string[] }> {
+    return (await api.post<Envelope<{ recoveryCodes: string[] }>>("/api/auth/totp/confirm", { code }, { ...privateOptions, ...extra })).data;
   },
   /** F1-FIX3: só com um código do aplicativo ou de recuperação (a senha sozinha não desliga). */
   async disable(code: string): Promise<void> {

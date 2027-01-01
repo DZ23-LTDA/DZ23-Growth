@@ -19,7 +19,7 @@ describe("AdminMasterMfaGate", () => {
     render(<AdminMasterMfaGate><div>dados administrativos</div></AdminMasterMfaGate>);
 
     expect(screen.queryByText("dados administrativos")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Autenticar com passkey" }));
+    fireEvent.click(screen.getByRole("button", { name: "Autenticar com chave de acesso" }));
 
     await waitFor(() => expect(mocks.stepUp).toHaveBeenCalledOnce());
     expect(await screen.findByText("dados administrativos")).toBeInTheDocument();
@@ -29,9 +29,9 @@ describe("AdminMasterMfaGate", () => {
     mocks.stepUp.mockRejectedValueOnce(new Error("PASSKEY_FAILED"));
 
     render(<AdminMasterMfaGate><div>dados administrativos</div></AdminMasterMfaGate>);
-    fireEvent.click(screen.getByRole("button", { name: "Autenticar com passkey" }));
+    fireEvent.click(screen.getByRole("button", { name: "Autenticar com chave de acesso" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível confirmar sua passkey");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível confirmar sua chave de acesso");
     expect(screen.queryByText("dados administrativos")).not.toBeInTheDocument();
   });
 
@@ -40,14 +40,14 @@ describe("AdminMasterMfaGate", () => {
     mocks.stepUp.mockResolvedValueOnce({ accessToken: "test", sessionId: "session", expiresAt: "2099-01-01T00:00:00.000Z" });
 
     render(<AdminMasterMfaGate><div>dados administrativos</div></AdminMasterMfaGate>);
-    fireEvent.click(screen.getByRole("button", { name: "Autenticar com passkey" }));
+    fireEvent.click(screen.getByRole("button", { name: "Autenticar com chave de acesso" }));
 
     await act(async () => { await Promise.resolve(); });
     expect(mocks.stepUp).toHaveBeenCalledOnce();
     await act(async () => { await vi.advanceTimersByTimeAsync(270_000); });
 
     expect(screen.queryByText("dados administrativos")).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("confirmação por passkey expirou");
+    expect(screen.getByRole("alert")).toHaveTextContent("confirmação com a chave de acesso expirou");
   });
 
   // F0-E1 (e2e authenticated-users na pilha local): dentro do AppShell já existe um <main>.

@@ -13452,6 +13452,922 @@
         }
       }
     },
+    "/api/auth/step-up": {
+      "get": {
+        "summary": "Diz se a identidade está confirmada nesta sessão e com o que a pessoa pode confirmar",
+        "tags": [
+          "authentication"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "confirmed",
+                        "confirmedUntil",
+                        "methods",
+                        "reauthentication"
+                      ],
+                      "properties": {
+                        "confirmed": {
+                          "type": "boolean"
+                        },
+                        "confirmedUntil": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "passkey",
+                              "totp",
+                              "recovery_code"
+                            ]
+                          },
+                          "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                        },
+                        "reauthentication": {
+                          "type": "string",
+                          "enum": [
+                            "password",
+                            "recent_login"
+                          ],
+                          "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/step-up/code": {
+      "post": {
+        "summary": "Confirma a identidade com código do aplicativo ou de recuperação",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 6,
+                    "maxLength": 32
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Identidade confirmada nesta sessão por 5 minutos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Identidade confirmada nesta sessão por 5 minutos.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accessToken",
+                        "sessionId",
+                        "expiresAt",
+                        "authenticationMethods",
+                        "authenticatedAt"
+                      ],
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "Troca o token em uso."
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "authenticationMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "authenticatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo, código ou senha inválidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Estado da conta não permite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Estado da conta não permite.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/step-up/password": {
+      "post": {
+        "summary": "Confirma a senha para cadastrar o primeiro método",
+        "tags": [
+          "authentication"
+        ],
+        "description": "Não libera as ações sensíveis.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "currentPassword"
+                ],
+                "properties": {
+                  "currentPassword": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Identidade confirmada nesta sessão por 5 minutos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Identidade confirmada nesta sessão por 5 minutos.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "accessToken",
+                        "sessionId",
+                        "expiresAt",
+                        "authenticationMethods",
+                        "authenticatedAt"
+                      ],
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "Troca o token em uso."
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "authenticationMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "authenticatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo, código ou senha inválidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Estado da conta não permite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Estado da conta não permite.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/recovery-codes": {
+      "get": {
+        "summary": "Quantos códigos de recuperação ainda valem",
+        "tags": [
+          "authentication"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "remaining",
+                        "generatedAt"
+                      ],
+                      "properties": {
+                        "remaining": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "generatedAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Gera 10 códigos de recuperação e invalida os anteriores",
+        "tags": [
+          "authentication"
+        ],
+        "description": "Os códigos aparecem só nesta resposta.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "recoveryCodes"
+                      ],
+                      "properties": {
+                        "recoveryCodes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo, código ou senha inválidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Estado da conta não permite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Estado da conta não permite.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/second-factor-requests": {
       "post": {
         "summary": "Pede a revisão do segundo fator que a pessoa não reconhece",
@@ -13813,6 +14729,75 @@
     "/api/billing/reconcile": {
       "post": {
         "summary": "Submit to /api/billing/reconcile",
+        "tags": [
+          "billing"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/billing/subscriptions/plan-change": {
+      "get": {
+        "summary": "Read /api/billing/subscriptions/plan-change",
+        "tags": [
+          "billing"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/billing/subscriptions/plan-change/preview": {
+      "post": {
+        "summary": "Submit to /api/billing/subscriptions/plan-change/preview",
+        "tags": [
+          "billing"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/billing/subscriptions/plan-change/undo": {
+      "post": {
+        "summary": "Submit to /api/billing/subscriptions/plan-change/undo",
         "tags": [
           "billing"
         ],
@@ -14914,7 +15899,7 @@
     },
     "/api/auth/passkeys/registration/options": {
       "post": {
-        "summary": "Cria opções para cadastrar uma passkey",
+        "summary": "Começa a cadastrar uma chave de acesso",
         "tags": [
           "authentication"
         ],
@@ -14925,10 +15910,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Opções para o navegador.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Opções para o navegador.",
                   "type": "object",
                   "required": [
                     "success",
@@ -14974,10 +15960,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -14985,32 +15972,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15018,10 +16048,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15043,7 +16086,7 @@
     },
     "/api/auth/passkeys/registration/verify": {
       "post": {
-        "summary": "Valida e cadastra uma passkey",
+        "summary": "Confere e cadastra a chave de acesso",
         "tags": [
           "authentication"
         ],
@@ -15053,7 +16096,6 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
                 "required": [
                   "name",
                   "response"
@@ -15066,7 +16108,8 @@
                   },
                   "response": {
                     "type": "object",
-                    "additionalProperties": true
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
                   }
                 }
               }
@@ -15080,10 +16123,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Pedido atendido.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Pedido atendido.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15103,7 +16147,42 @@
                     },
                     "data": {
                       "type": "object",
-                      "additionalProperties": true
+                      "required": [
+                        "id",
+                        "name",
+                        "deviceType",
+                        "backedUp",
+                        "suspended",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "deviceType": {
+                          "type": "string",
+                          "description": "singleDevice: só neste aparelho. multiDevice: sincronizada."
+                        },
+                        "backedUp": {
+                          "type": "boolean"
+                        },
+                        "suspended": {
+                          "type": "boolean",
+                          "description": "Espera a pessoa reativar com o aparelho; não entra nem confirma."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
                     },
                     "error": {
                       "type": "object",
@@ -15129,10 +16208,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15140,32 +16220,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15173,10 +16296,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15198,17 +16334,17 @@
     },
     "/api/auth/passkeys/authentication/options": {
       "post": {
-        "summary": "Cria opções para autenticação por passkey",
+        "summary": "Começa a entrada com chave de acesso",
         "tags": [
           "authentication"
         ],
+        "description": "A mesma resposta para qualquer e-mail, com a lista de chaves sempre vazia: o aparelho acha a própria chave. O e-mail não é procurado. A chave que o aparelho não acha sozinho usa `password-first`.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
                 "required": [
                   "email"
                 ],
@@ -15225,10 +16361,11 @@
         },
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Opções para o navegador.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Opções para o navegador.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15274,10 +16411,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15285,32 +16423,11 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Não foi possível entrar.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Não foi possível entrar.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15318,10 +16435,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15343,17 +16473,17 @@
     },
     "/api/auth/passkeys/authentication/verify": {
       "post": {
-        "summary": "Valida uma passkey e inicia a sessão",
+        "summary": "Entra com chave de acesso",
         "tags": [
           "authentication"
         ],
+        "description": "Abre a sessão se a chave conferiu a pessoa (biometria ou PIN). Se não conferiu, pede o segundo fator ou a senha.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
                 "required": [
                   "email",
                   "response"
@@ -15366,7 +16496,18 @@
                   },
                   "response": {
                     "type": "object",
-                    "additionalProperties": true
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
+                  },
+                  "tenantSlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "companySlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
                   }
                 }
               }
@@ -15375,10 +16516,11 @@
         },
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Pedido atendido.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Pedido atendido.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15398,7 +16540,35 @@
                     },
                     "data": {
                       "type": "object",
-                      "additionalProperties": true
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "totp_required",
+                            "password_required"
+                          ],
+                          "description": "Presente quando a chave não conferiu a pessoa e falta um segundo passo; ausente quando a sessão foi aberta."
+                        },
+                        "challengeId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "totp",
+                              "recovery_code",
+                              "password"
+                            ]
+                          }
+                        }
+                      }
                     },
                     "error": {
                       "type": "object",
@@ -15424,10 +16594,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15435,10 +16606,23 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Não foi possível entrar.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A chave não conferiu a pessoa e a conta não tem outra prova (PASSKEY_VERIFICATION_REQUIRED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A chave não conferiu a pessoa e a conta não tem outra prova (PASSKEY_VERIFICATION_REQUIRED).",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15446,21 +16630,11 @@
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Mais de uma empresa (LOGIN_TENANT_SELECTION_REQUIRED, com `details.tenants`, `details.challengeId` e `details.expiresAt`).",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Mais de uma empresa (LOGIN_TENANT_SELECTION_REQUIRED, com `details.tenants`, `details.challengeId` e `details.expiresAt`).",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15468,10 +16642,777 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/authentication/tenant": {
+      "post": {
+        "summary": "Escolhe a empresa na entrada com chave de acesso",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "challengeId",
+                  "tenantSlug"
+                ],
+                "properties": {
+                  "challengeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "tenantSlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "companySlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "totp_required",
+                            "password_required"
+                          ],
+                          "description": "Presente quando a chave não conferiu a pessoa e falta um segundo passo; ausente quando a sessão foi aberta."
+                        },
+                        "challengeId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "totp",
+                              "recovery_code",
+                              "password"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PASSKEY_VERIFICATION_REQUIRED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "PASSKEY_VERIFICATION_REQUIRED.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/authentication/password": {
+      "post": {
+        "summary": "Completa com a senha a entrada por uma chave que não conferiu a pessoa",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "challengeId",
+                  "password"
+                ],
+                "properties": {
+                  "challengeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "totp_required",
+                            "password_required"
+                          ],
+                          "description": "Presente quando a chave não conferiu a pessoa e falta um segundo passo; ausente quando a sessão foi aberta."
+                        },
+                        "challengeId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "totp",
+                              "recovery_code",
+                              "password"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Conta desativada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta desativada.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/authentication/password-first/options": {
+      "post": {
+        "summary": "Entrada com a senha primeiro e a chave de acesso depois",
+        "tags": [
+          "authentication"
+        ],
+        "description": "Para a chave que o aparelho não acha sozinho. Confere a senha com as recusas e os limites do login e só então devolve as opções, com as chaves ativas da pessoa. Não abre sessão.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email",
+                    "maxLength": 254
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "tenantSlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "companySlug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "challengeId",
+                        "expiresAt",
+                        "options"
+                      ],
+                      "properties": {
+                        "challengeId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "options": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "description": "Opções para o navegador."
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Senha certa, conta sem chave ativa (PASSKEY_NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Senha certa, conta sem chave ativa (PASSKEY_NOT_FOUND).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Mais de uma empresa (LOGIN_TENANT_SELECTION_REQUIRED, com `details.tenants`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Mais de uma empresa (LOGIN_TENANT_SELECTION_REQUIRED, com `details.tenants`).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/authentication/password-first/verify": {
+      "post": {
+        "summary": "Completa com a chave de acesso a entrada que começou pela senha",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "challengeId",
+                  "response"
+                ],
+                "properties": {
+                  "challengeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "response": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "totp_required",
+                            "password_required"
+                          ],
+                          "description": "Presente quando a chave não conferiu a pessoa e falta um segundo passo; ausente quando a sessão foi aberta."
+                        },
+                        "challengeId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "totp",
+                              "recovery_code",
+                              "password"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Conta desativada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta desativada.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15493,7 +17434,7 @@
     },
     "/api/auth/passkeys/step-up/options": {
       "post": {
-        "summary": "Cria opções para reforçar a sessão atual",
+        "summary": "Começa a confirmação de identidade com chave de acesso",
         "tags": [
           "authentication"
         ],
@@ -15504,10 +17445,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Opções para o navegador.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Opções para o navegador.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15553,10 +17495,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15564,32 +17507,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15597,10 +17583,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15622,24 +17621,25 @@
     },
     "/api/auth/passkeys/step-up/verify": {
       "post": {
-        "summary": "Valida uma passkey e reforça a sessão atual",
+        "summary": "Confirma a identidade com chave de acesso",
         "tags": [
           "authentication"
         ],
+        "description": "Só vale a chave que conferiu a pessoa; a que não conferiu recebe 403 PASSKEY_VERIFICATION_REQUIRED.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": false,
                 "required": [
                   "response"
                 ],
                 "properties": {
                   "response": {
                     "type": "object",
-                    "additionalProperties": true
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
                   }
                 }
               }
@@ -15653,10 +17653,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Identidade confirmada nesta sessão por 5 minutos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Identidade confirmada nesta sessão por 5 minutos.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15676,7 +17677,36 @@
                     },
                     "data": {
                       "type": "object",
-                      "additionalProperties": true
+                      "required": [
+                        "accessToken",
+                        "sessionId",
+                        "expiresAt",
+                        "authenticationMethods",
+                        "authenticatedAt"
+                      ],
+                      "properties": {
+                        "accessToken": {
+                          "type": "string",
+                          "description": "Troca o token em uso."
+                        },
+                        "sessionId": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "authenticationMethods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "authenticatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
                     },
                     "error": {
                       "type": "object",
@@ -15702,10 +17732,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15713,32 +17744,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15746,10 +17820,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15771,7 +17858,7 @@
     },
     "/api/auth/passkeys": {
       "get": {
-        "summary": "Lista as passkeys do usuário",
+        "summary": "Lista as chaves de acesso da pessoa",
         "tags": [
           "authentication"
         ],
@@ -15782,10 +17869,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Pedido atendido.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Pedido atendido.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15805,7 +17893,58 @@
                     },
                     "data": {
                       "type": "object",
-                      "additionalProperties": true
+                      "required": [
+                        "passkeys",
+                        "emailProven"
+                      ],
+                      "properties": {
+                        "passkeys": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "name",
+                              "deviceType",
+                              "backedUp",
+                              "suspended",
+                              "createdAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "deviceType": {
+                                "type": "string",
+                                "description": "singleDevice: só neste aparelho. multiDevice: sincronizada."
+                              },
+                              "backedUp": {
+                                "type": "boolean"
+                              },
+                              "suspended": {
+                                "type": "boolean",
+                                "description": "Espera a pessoa reativar com o aparelho; não entra nem confirma."
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "lastUsedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            }
+                          }
+                        },
+                        "emailProven": {
+                          "type": "boolean",
+                          "description": "O e-mail da própria pessoa já foi comprovado. Informativo: sem isso, o cadastro é recusado (AUTH_EMAIL_PROOF_REQUIRED)."
+                        }
+                      }
                     },
                     "error": {
                       "type": "object",
@@ -15831,10 +17970,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15842,32 +17982,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15875,10 +18058,23 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15900,7 +18096,234 @@
     },
     "/api/auth/passkeys/{id}": {
       "delete": {
-        "summary": "Remove uma passkey",
+        "summary": "Remove uma chave de acesso e encerra as outras sessões",
+        "tags": [
+          "authentication"
+        ],
+        "description": "Recusa a última forma de entrar da conta (AUTH_LAST_SIGN_IN_METHOD). Chave suspensa sai com a senha confirmada há pouco ou, com a verificação em duas etapas ligada, com o código.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "removed",
+                        "revokedOtherSessions"
+                      ],
+                      "properties": {
+                        "removed": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "revokedOtherSessions": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Quantas outras sessões foram encerradas."
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo, código ou senha inválidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Chave não encontrada (PASSKEY_NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Chave não encontrada (PASSKEY_NOT_FOUND).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Estado da conta não permite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Estado da conta não permite.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/{id}/reactivation/options": {
+      "post": {
+        "summary": "Começa a reativar uma chave suspensa",
         "tags": [
           "authentication"
         ],
@@ -15922,10 +18345,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response",
+            "description": "Opções para o navegador, só com a chave escolhida.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Opções para o navegador, só com a chave escolhida.",
                   "type": "object",
                   "required": [
                     "success",
@@ -15971,10 +18395,11 @@
             }
           },
           "400": {
-            "description": "Default Response",
+            "description": "Corpo, código ou senha inválidos.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15982,10 +18407,75 @@
             }
           },
           "401": {
-            "description": "Default Response",
+            "description": "Sem sessão.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Chave não encontrada ou já ativa (PASSKEY_NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Chave não encontrada ou já ativa (PASSKEY_NOT_FOUND).",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -15993,21 +18483,11 @@
             }
           },
           "409": {
-            "description": "Default Response",
+            "description": "Estado da conta não permite.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
+                  "description": "Estado da conta não permite.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -16015,10 +18495,798 @@
             }
           },
           "429": {
-            "description": "Default Response",
+            "description": "Muitas tentativas.",
             "content": {
               "application/json": {
                 "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/{id}/reactivation/verify": {
+      "post": {
+        "summary": "Reativa a chave com a prova do aparelho",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "response"
+                ],
+                "properties": {
+                  "response": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "name",
+                        "deviceType",
+                        "backedUp",
+                        "suspended",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "deviceType": {
+                          "type": "string",
+                          "description": "singleDevice: só neste aparelho. multiDevice: sincronizada."
+                        },
+                        "backedUp": {
+                          "type": "boolean"
+                        },
+                        "suspended": {
+                          "type": "boolean",
+                          "description": "Espera a pessoa reativar com o aparelho; não entra nem confirma."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo, código ou senha inválidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo, código ou senha inválidos.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Falta confirmar a identidade (AUTH_STEP_UP_REQUIRED, com `details.methods` e `details.reauthentication`; ou AUTH_REAUTH_REQUIRED, com `details.reauthentication`), ou a ação não é permitida.",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "properties": {
+                            "methods": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "passkey",
+                                  "totp",
+                                  "recovery_code"
+                                ]
+                              },
+                              "description": "O que a pessoa tem para confirmar; vazia: nada ainda."
+                            },
+                            "reauthentication": {
+                              "type": "string",
+                              "enum": [
+                                "password",
+                                "recent_login"
+                              ],
+                              "description": "Como provar quem é sem método cadastrado: a senha, ou ter entrado há menos de 5 minutos."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Estado da conta não permite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Estado da conta não permite.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/review/options": {
+      "post": {
+        "summary": "Começa a reativar uma chave logo depois de redefinir a senha",
+        "tags": [
+          "authentication"
+        ],
+        "description": "Usa o bilhete `passkeyReview.ticket` da resposta da redefinição.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ticket",
+                  "passkeyId"
+                ],
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "minLength": 43,
+                    "maxLength": 43
+                  },
+                  "passkeyId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Opções para o navegador, só com a chave escolhida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Opções para o navegador, só com a chave escolhida.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Chave não encontrada ou já ativa (PASSKEY_NOT_FOUND).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Chave não encontrada ou já ativa (PASSKEY_NOT_FOUND).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/review/verify": {
+      "post": {
+        "summary": "Reativa a chave com a prova do aparelho, sem sessão",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ticket",
+                  "passkeyId",
+                  "response"
+                ],
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "minLength": 43,
+                    "maxLength": 43
+                  },
+                  "passkeyId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "response": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "Resposta do navegador (WebAuthn, JSON)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "name",
+                        "deviceType",
+                        "backedUp",
+                        "suspended",
+                        "createdAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "deviceType": {
+                          "type": "string",
+                          "description": "singleDevice: só neste aparelho. multiDevice: sincronizada."
+                        },
+                        "backedUp": {
+                          "type": "boolean"
+                        },
+                        "suspended": {
+                          "type": "boolean",
+                          "description": "Espera a pessoa reativar com o aparelho; não entra nem confirma."
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "lastUsedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkeys/review/finish": {
+      "post": {
+        "summary": "Termina a revisão: remove as chaves que a pessoa não reativou",
+        "tags": [
+          "authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ticket"
+                ],
+                "properties": {
+                  "ticket": {
+                    "type": "string",
+                    "minLength": 43,
+                    "maxLength": 43
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "removed"
+                      ],
+                      "properties": {
+                        "removed": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido, ou pedido vencido ou já usado (PASSKEY_CHALLENGE_INVALID).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não foi possível entrar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Não foi possível entrar.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O bilhete venceu ou já foi usado (PASSKEY_REVIEW_EXPIRED).",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Muitas tentativas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Muitas tentativas.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -17158,6 +20426,397 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/platform/unreleased-payments": {
+      "get": {
+        "summary": "Lista os pagamentos da assinatura cujo acesso não foi liberado",
+        "tags": [
+          "platform"
+        ],
+        "description": "Do mais antigo para o mais novo, sem prazo: o pagamento só sai da lista liberado ou encerrado com motivo.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "total",
+                        "page",
+                        "pageSize"
+                      ],
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "reason",
+                              "receivedAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "receivedAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            }
+                          }
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "page": {
+                          "type": "integer"
+                        },
+                        "pageSize": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Página inválida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Página inválida.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/platform/unreleased-payments/{id}/close": {
+      "post": {
+        "summary": "Encerra, com motivo, um pagamento cujo acesso não vai ser liberado",
+        "tags": [
+          "platform"
+        ],
+        "description": "Só depois que a assinatura deixou de cobrar na Stripe. O motivo e quem encerrou ficam registrados.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "outcome",
+                  "reason"
+                ],
+                "properties": {
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "refunded",
+                      "closed"
+                    ],
+                    "description": "refunded: o dinheiro foi devolvido (a Stripe confirma). closed: outro motivo."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Motivo escrito, sem e-mail, telefone ou documento."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "outcome"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "refunded",
+                            "closed"
+                          ],
+                          "description": "refunded: o dinheiro foi devolvido (a Stripe confirma). closed: outro motivo."
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Corpo inválido.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pagamento sem acesso não encontrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pagamento sem acesso não encontrado.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A assinatura ainda cobra, a devolução não foi confirmada ou o caso já foi encerrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A assinatura ainda cobra, a devolução não foi confirmada ou o caso já foi encerrado.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A Stripe não respondeu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A Stripe não respondeu.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -114854,11 +118513,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira), ou falta confirmar a identidade para mexer no certificado (AUTH_STEP_UP_REQUIRED, com details.methods e details.reauthentication)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira), ou falta confirmar a identidade para mexer no certificado (AUTH_STEP_UP_REQUIRED, com details.methods e details.reauthentication)",
                   "type": "object",
                   "required": [
                     "success",
@@ -114888,7 +118547,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "AUTH_STEP_UP_REQUIRED"
                           ]
                         },
                         "message": {
@@ -115713,11 +119373,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira), ou falta confirmar a identidade para mexer no certificado (AUTH_STEP_UP_REQUIRED, com details.methods e details.reauthentication)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira)",
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para \"só os seus\": a configuração é da empresa inteira), ou falta confirmar a identidade para mexer no certificado (AUTH_STEP_UP_REQUIRED, com details.methods e details.reauthentication)",
                   "type": "object",
                   "required": [
                     "success",
@@ -115747,7 +119407,8 @@
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
                             "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "AUTH_STEP_UP_REQUIRED"
                           ]
                         },
                         "message": {

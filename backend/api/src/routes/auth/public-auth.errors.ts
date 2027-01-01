@@ -26,6 +26,7 @@ export type PublicAuthErrorCode =
   | 'PASSWORD_CONTAINS_NAME'
   | 'AUTH_PASSWORD_CURRENT_INVALID'
   | 'AUTH_REAUTH_REQUIRED'
+  | 'AUTH_LAST_SIGN_IN_METHOD'
   | 'AUTH_PASSWORD_REUSE_DENIED'
   | 'AUTH_REFRESH_INVALID'
   | 'AUTH_REFRESH_REUSED'
@@ -135,6 +136,7 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
 
   if (
     code === 'GOOGLE_IDENTITY_CONFLICT' ||
+    code === 'AUTH_LAST_SIGN_IN_METHOD' ||
     code === 'AUTH_SECOND_FACTOR_REQUEST_CLOSED' ||
     code === 'AUTH_SECOND_FACTOR_REQUEST_OUTDATED' ||
     code === 'AUTH_SECOND_FACTOR_REQUEST_ANSWERED' ||

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 
 import { PRESET_PROFILES } from '../../api/src/access-control/presets.js';
+import { confirmedToken, needsIdentityConfirmation } from './identity-confirmation.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess, PresetProfileKey } from '../../api/src/access-control/access.types.js';
@@ -66,11 +67,14 @@ export async function accessTestToken(actorId: string): Promise<string> {
 
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
+/** Nas rotas de chave de integração e de certificado, a pessoa já chega com a identidade confirmada. */
 export async function sendAs(app: FastifyInstance, actor: string, route: { method: HttpMethod; url: string; payload?: unknown }) {
+  const token = await accessTestToken(actor);
+  const authorization = `Bearer ${needsIdentityConfirmation(route.method, route.url) ? await confirmedToken(app, token) : token}`;
   return app.inject({
     method: route.method,
     url: route.url,
-    headers: { authorization: `Bearer ${await accessTestToken(actor)}`, 'idempotency-key': `fix14-${randomUUID()}` },
+    headers: { authorization, 'idempotency-key': `fix14-${randomUUID()}` },
     ...(route.payload === undefined ? {} : { payload: route.payload as Record<string, unknown> }),
   });
 }

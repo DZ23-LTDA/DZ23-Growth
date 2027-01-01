@@ -9,12 +9,15 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { featureDefinition } from "@matrix";
+import { runtime } from "@/config/runtime";
 import { useCompanyZone } from "@/contexts/company-zone";
 import { formatInstant } from "@/lib/instante";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
 import { useTenant } from "@/hooks/useTenant";
 import { useSubscription } from "@/features/billing/useSubscription";
+import { usePlanChange } from "@/features/billing/usePlanChange";
 import { hasUsableCurrentLicense } from "@/features/billing/licenseUiState";
 import {
   PLANS_CATALOG,
@@ -28,35 +31,62 @@ import {
   PausedGenerationCard,
   PlanCard,
   PlanChangeDialog,
+  PlanChangeNotice,
   PlanComparisonTable,
+  RenewalNotice,
   SeatSlider,
+  SubscriptionNotices,
 } from "@/components/billing";
 import { Button } from "@/components/ui/button";
+import { ApiError } from "@/lib/http/ApiError";
+import { friendlyMessage } from "@/lib/http/errorMapper";
+import type { PaymentReconciliationResponse } from "@/services/billing/billing-api-client";
 import type { BillingCycle, SubscriptionPlanId } from "@/types/subscription";
 import { buildMailtoGeneral, buildWhatsappLink } from "@/config/company";
 
 type PlanLimitMap = Record<string, number | null>;
 
-// As seis chaves de PlanLimitKey (D18).
+// As chaves de PlanLimitKey (D18) e as do catálogo da tela.
 const LIMIT_LABELS: Record<string, string> = {
   users: "Usuários",
+  seats: "Usuários",
   companies: "Empresas",
   whatsappNumbers: "Números de WhatsApp",
   fiscalDocumentsPerMonth: "Notas fiscais por mês",
   sofiaMessagesPerMonth: "Mensagens da Sofia por mês",
   storageGb: "Armazenamento (GB)",
+  contacts: "Contatos",
+  automations: "Automações",
+  apiCallsPerMonth: "Chamadas da API por mês",
 };
+
+/** O motivo, quando ele diz mais do que a situação. Código sem texto aqui não aparece para a pessoa. */
+const LICENSE_REASONS: Record<string, string> = {
+  BILLING_LICENSE_NOT_FOUND: "nenhum plano contratado",
+  BILLING_LICENSE_TRIAL_EXPIRED: "o teste grátis terminou",
+  BILLING_LICENSE_PAYMENT_REVERSED: "um pagamento foi devolvido ou está em contestação no banco",
+  BILLING_PAYMENT_REVERSED: "um pagamento foi devolvido ou está em contestação no banco",
+};
+
+const featureLabel = (key: string) => featureDefinition(key)?.label ?? "Outro recurso";
 
 const LICENSE_LABELS: Record<string, string> = {
   loading: "Carregando",
   active: "Ativa",
-  trialing: "Trial",
-  grace_period: "Grace period",
+  trialing: "Teste grátis",
+  grace_period: "Prazo extra para pagar",
   past_due: "Pagamento pendente",
   suspended: "Suspensa",
   expired: "Expirada",
   canceled: "Cancelada",
-  no_license: "Sem licenca",
+  no_license: "Sem licença",
+};
+
+const PAYMENT_CHECK_MESSAGES: Record<PaymentReconciliationResponse["paymentStatus"], string> = {
+  paid: "Assinatura em dia e licença atualizada.",
+  pending: "O pagamento ainda não foi concluído ou a Stripe ainda não confirmou.",
+  expired: "O link de pagamento venceu. Escolha o plano de novo; nada foi cobrado.",
+  not_found: "A Stripe não tem pagamento esperando liberação.",
 };
 
 function hasLimits(value: PlanLimitMap | null | undefined): value is PlanLimitMap {
@@ -69,7 +99,7 @@ function formatLimitValue(value: number | null): string {
 
 export function PlansPage() {
   const companyZone = useCompanyZone();
-  usePageTitle("Planos e Licencas");
+  usePageTitle("Planos e licenças");
 
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -83,13 +113,15 @@ export function PlansPage() {
     features,
     limits,
     billingPlans,
+    refresh,
     reconcilePayment,
     createPortalSession,
+    billingScope,
   } = useSubscription();
   const [cycle, setCycle] = useState<BillingCycle>("monthly");
   const [seats, setSeats] = useState<number>(subscription.seats || 1);
   const [selected, setSelected] = useState<SubscriptionPlanId | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [changeMessage, setChangeMessage] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalMessage, setPortalMessage] = useState<string | null>(null);
   const [refreshingLicense, setRefreshingLicense] = useState(false);
@@ -105,10 +137,24 @@ export function PlansPage() {
   const hasCurrentLicense = hasUsableCurrentLicense(licenseState);
   const canManageBilling = Boolean(user?.canManageBilling || user?.role === "platform_owner" || user?.permissions.includes("platform.admin"));
 
-  function openChange(planId: SubscriptionPlanId) {
-    if (hasCurrentLicense && planId === subscription.planId) {
-      setSelected(planId);
-      setDialogOpen(true);
+  const canChangePlan = canManageBilling && runtime.USE_REST_API;
+  const planChange = usePlanChange(tenant.company.id, canChangePlan);
+  /** Dá para contratar uma assinatura nova: nenhuma vale agora, ou a contestação em aberto deixa só o mensal. */
+  const subscribe = planChange.data?.subscribe ?? null;
+  const returning = subscribe === "monthly" || Boolean(subscribe && planChange.data?.current);
+  const billed = subscribe ? null : planChange.data?.current ?? null;
+
+  /** Quem já assina troca na mesma assinatura; o checkout é só para contratar. */
+  async function openChange(planId: SubscriptionPlanId) {
+    setChangeMessage(null);
+    const status = canChangePlan ? planChange.data ?? (await planChange.refetch()).data : undefined;
+    if (canChangePlan && !status) {
+      setChangeMessage("Não foi possível conferir a sua assinatura agora. Tente de novo em instantes.");
+      return;
+    }
+    if (status && (!status.subscribe || (status.subscribe === "monthly" && cycle !== "monthly"))) {
+      if (status.changeable) setSelected(planId);
+      else setChangeMessage(status.message);
       return;
     }
     navigate(checkoutHref(planId, cycle));
@@ -121,12 +167,7 @@ export function PlansPage() {
       const session = await createPortalSession();
       window.location.assign(session.url);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "BILLING_PORTAL_UNAVAILABLE";
-      setPortalMessage(
-        message.toLowerCase().includes("customer")
-          ? "Portal ainda indisponivel porque esta empresa ainda nao possui cliente ativo no provedor de cobranca."
-          : "Não foi possível abrir o portal de cobranca agora.",
-      );
+      setPortalMessage(error instanceof ApiError ? friendlyMessage(error) : "Não foi possível abrir o portal de cobrança agora.");
     } finally {
       setPortalLoading(false);
     }
@@ -136,19 +177,12 @@ export function PlansPage() {
     setRefreshingLicense(true);
     setRefreshMessage(null);
     try {
-      const result = await reconcilePayment();
+      // Conferir o pagamento na Stripe é de quem cuida da assinatura; os outros só releem a licença.
+      const status = canManageBilling ? (await reconcilePayment()).paymentStatus : await refresh();
       const time = formatInstant(new Date(), companyZone, "hora-segundos");
-      setRefreshMessage(
-        result.paymentStatus === "paid"
-          ? `Pagamento confirmado e licença atualizada às ${time}.`
-          : result.paymentStatus === "pending"
-            ? `Pagamento ainda está sendo confirmado pelo Stripe. Última consulta às ${time}.`
-            : result.paymentStatus === "expired"
-              ? "A cobrança expirou. Gere uma nova cobrança para continuar."
-              : `Licença consultada no servidor às ${time}.`,
-      );
-    } catch {
-      setRefreshMessage("Não foi possível atualizar a licença. Tente novamente em instantes.");
+      setRefreshMessage(status ? `${PAYMENT_CHECK_MESSAGES[status]} Consulta feita às ${time}.` : `Licença atualizada às ${time}.`);
+    } catch (error) {
+      setRefreshMessage(friendlyMessage(error));
     } finally {
       setRefreshingLicense(false);
     }
@@ -168,11 +202,11 @@ export function PlansPage() {
           <Sparkles className="h-3 w-3" /> Planos DZ23
         </span>
         <h1 className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">
-          Cresca com o plano certo para cada estagio.
+          Cresça com o plano certo para cada estágio.
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-muted-foreground">
-          Do primeiro faturamento à operação de maior porte. Cobranca transparente, sem surpresa. Atualize ou reduza a
-          qualquer momento; os dados nunca sao apagados.
+          Do primeiro faturamento à operação de maior porte. Cobrança transparente, sem surpresa. Atualize ou reduza a
+          qualquer momento; os dados nunca são apagados.
         </p>
         <div className="mt-6 flex justify-center">
           <BillingCycleToggle value={cycle} onChange={setCycle} />
@@ -180,20 +214,29 @@ export function PlansPage() {
       </header>
 
       {canManageBilling && <PausedGenerationCard companyId={tenant.company.id} licensed={hasCurrentLicense} />}
+      {planChange.data && <SubscriptionNotices notices={planChange.data.notices} />}
+      {planChange.data && <RenewalNotice renewal={planChange.data.renewal} scope={billingScope} />}
+      {planChange.data && <PlanChangeNotice status={planChange.data} scope={billingScope} />}
+      {planChange.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-5 text-sm">
+          <span role="alert">Não foi possível conferir a sua assinatura. {friendlyMessage(planChange.error)}</span>
+          <Button size="sm" variant="outline" onClick={() => void planChange.refetch()}>Tentar de novo</Button>
+        </div>
+      )}
 
       <section className="grid gap-4 rounded-xl border border-border bg-card p-5 shadow-sm lg:grid-cols-[1.1fr_1fr]">
         <div className="space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Licenca atual
+                Licença atual
               </p>
               <h2 className="text-xl font-bold">
                 {PLAN_BY_ID[subscription.planId]?.name ?? currentBackendPlan?.name ?? "Sem plano"}
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Status: <strong>{LICENSE_LABELS[licenseState] ?? licenseState}</strong>
-                {licenseStatus?.reasonCode ? ` - ${licenseStatus.reasonCode}` : ""}
+                {licenseStatus && LICENSE_REASONS[licenseStatus.reasonCode] ? ` (${LICENSE_REASONS[licenseStatus.reasonCode]})` : ""}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -203,16 +246,16 @@ export function PlansPage() {
                 ) : (
                   <RefreshCw className="mr-2 h-4 w-4" />
                 )}
-                Atualizar
+                {canManageBilling ? "Conferir pagamento" : "Atualizar"}
               </Button>
               {canManageBilling ? (
                 <Button size="sm" onClick={() => void openPortal()} disabled={portalLoading}>
                   {portalLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  Portal de cobranca
+                  Portal de cobrança
                 </Button>
               ) : (
                 <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                  Portal de cobranca disponivel apenas para administradores de billing.
+                  O portal de cobrança é só para quem administra a assinatura.
                 </div>
               )}
             </div>
@@ -239,7 +282,7 @@ export function PlansPage() {
             {Object.entries(effectiveLimits).map(([key, value]) => (
               <div key={key} className="rounded-lg border border-border bg-background p-3">
                 <p className="text-[11px] uppercase text-muted-foreground">
-                  {LIMIT_LABELS[key] ?? key}
+                  {LIMIT_LABELS[key] ?? "Outro limite"}
                 </p>
                 <p className="mt-1 text-lg font-bold">{formatLimitValue(value)}</p>
               </div>
@@ -255,11 +298,11 @@ export function PlansPage() {
             <ul className="mt-2 space-y-1 text-xs text-emerald-900">
               {enabledFeatures.slice(0, 8).map((feature) => (
                 <li key={feature.featureKey} className="flex items-center gap-2">
-                  <Check className="h-3.5 w-3.5" /> {feature.featureKey}
+                  <Check className="h-3.5 w-3.5" /> {featureLabel(feature.featureKey)}
                 </li>
               ))}
               {enabledFeatures.length === 0 && (
-                <li>Nenhum recurso habilitado retornado pela API.</li>
+                <li>Nenhum recurso habilitado.</li>
               )}
             </ul>
           </div>
@@ -270,10 +313,10 @@ export function PlansPage() {
             <ul className="mt-2 space-y-1 text-xs text-amber-900">
               {blockedFeatures.slice(0, 8).map((feature) => (
                 <li key={feature.featureKey} className="flex items-center gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5" /> {feature.featureKey}
+                  <AlertTriangle className="h-3.5 w-3.5" /> {featureLabel(feature.featureKey)}
                 </li>
               ))}
-              {blockedFeatures.length === 0 && <li>Nenhum bloqueio retornado pela API.</li>}
+              {blockedFeatures.length === 0 && <li>Nenhum recurso bloqueado.</li>}
             </ul>
           </div>
         </div>
@@ -283,13 +326,15 @@ export function PlansPage() {
         <SeatSlider seats={seats} onChange={setSeats} />
       </section>
 
+      {changeMessage && <p role="alert" className="rounded-md border border-border bg-muted/50 p-3 text-sm">{changeMessage}</p>}
       <section className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-4">
         {PLANS_CATALOG.map((p) => (
           <PlanCard
             key={p.id}
             plan={p}
             cycle={cycle}
-            isCurrent={hasCurrentLicense && p.id === subscription.planId}
+            isCurrent={billed ? p.id === billed.planCode && cycle === billed.interval : !subscribe && hasCurrentLicense && p.id === subscription.planId}
+            changeLabel={billed ? (p.id === billed.planCode ? "Mudar para este ciclo" : "Trocar para este plano") : returning ? "Contratar este plano" : undefined}
             isRecommended={p.id === recommendedPlanId && p.id !== subscription.planId}
             checkoutState={getCheckoutAvailability(
               billingPlans,
@@ -302,7 +347,7 @@ export function PlansPage() {
                   : "ready",
             )}
             unavailableReason="Este plano ainda não tem valor interno aprovado para checkout online neste ciclo."
-            onSelect={openChange}
+            onSelect={(planId) => void openChange(planId)}
           />
         ))}
       </section>
@@ -311,7 +356,7 @@ export function PlansPage() {
         <div className="mb-4 text-center">
           <h2 className="text-2xl font-bold">Compare os planos</h2>
           <p className="text-sm text-muted-foreground">
-            Cada modulo, cada limite, cada nivel de acesso, lado a lado.
+            Cada módulo, cada limite, cada nível de acesso, lado a lado.
           </p>
         </div>
         <PlanComparisonTable highlightPlanId={recommendedPlanId} />
@@ -342,29 +387,25 @@ export function PlansPage() {
           técnico na implantação, nosso time acompanha sem substituir o fluxo online.
         </p>
         <div className="mt-4 flex flex-wrap justify-center gap-3">
-          <a
-            href={buildMailtoGeneral("Suporte de implantação DZ23")}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90"
-          >
-            Pedir apoio técnico
-          </a>
-          <a
-            href={buildWhatsappLink("Ola, quero ajuda tecnica para implantar meu plano DZ23")}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-4 py-2 text-sm font-semibold hover:bg-accent"
-          >
-            <MessageSquare className="h-4 w-4" /> WhatsApp de suporte
-          </a>
+          <Button asChild>
+            <a href={buildMailtoGeneral("Suporte de implantação DZ23")}>Pedir apoio técnico</a>
+          </Button>
+          <Button asChild variant="outline">
+            <a href={buildWhatsappLink("Olá, quero ajuda técnica para implantar meu plano DZ23")} target="_blank" rel="noreferrer">
+              <MessageSquare /> WhatsApp de suporte
+            </a>
+          </Button>
         </div>
       </section>
 
-      <PlanChangeDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        toPlanId={selected}
-        cycle={cycle}
-      />
+      {selected && billed && (
+        <PlanChangeDialog
+          open
+          onOpenChange={(open) => { if (!open) setSelected(null); }}
+          current={billed}
+          target={{ planCode: selected, interval: cycle }}
+        />
+      )}
     </div>
   );
 }

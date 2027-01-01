@@ -45,7 +45,7 @@ export async function registerPublicPrivacyRoutes(app: FastifyInstance, config: 
       app.database.withSessionScope({ userId: actor.id }, (transaction) => (
         transaction.select({ id: authSessions.id, tenantId: authSessions.tenantId, companyId: authSessions.companyId, role: authSessions.role, status: authSessions.status, deviceLabel: authSessions.deviceLabel, createdAt: authSessions.createdAt, updatedAt: authSessions.updatedAt, expiresAt: authSessions.expiresAt, revokedAt: authSessions.revokedAt, lastUsedAt: authSessions.lastUsedAt }).from(authSessions).where(eq(authSessions.userId, actor.id))
       )),
-      db.select({ id: userPasskeys.id, name: userPasskeys.name, deviceType: userPasskeys.deviceType, backedUp: userPasskeys.backedUp, createdAt: userPasskeys.createdAt, lastUsedAt: userPasskeys.lastUsedAt }).from(userPasskeys).where(eq(userPasskeys.userId, actor.id)),
+      db.select({ id: userPasskeys.id, name: userPasskeys.name, deviceType: userPasskeys.deviceType, backedUp: userPasskeys.backedUp, createdAt: userPasskeys.createdAt, lastUsedAt: userPasskeys.lastUsedAt, suspendedAt: userPasskeys.suspendedAt }).from(userPasskeys).where(eq(userPasskeys.userId, actor.id)),
       // Exportação LGPD: os pedidos do próprio usuário em todos os inquilinos (política por usuário).
       withPrivacyScope(app, actor.id, undefined, (tx) => tx.select().from(privacyErasureRequests).where(eq(privacyErasureRequests.userId, actor.id)).orderBy(desc(privacyErasureRequests.requestedAt))),
     ]);

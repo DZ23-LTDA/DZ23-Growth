@@ -165,7 +165,8 @@ export class AccountFlowService {
     return isUsableToken(record) ? record.userId : undefined;
   }
 
-  async confirmPasswordReset(input: PasswordResetConfirmInput, services: AccountFlowServices) {
+  /** `device`: de onde veio o pedido, para o aviso por e-mail. */
+  async confirmPasswordReset(input: PasswordResetConfirmInput, services: AccountFlowServices, device?: string) {
     await services.accounts.assertAvailable();
     const tokenHash = hashSecret(input.token);
     const repository = await this.repository();
@@ -209,10 +210,10 @@ export class AccountFlowService {
       : undefined;
     const passwordHash = await services.passwordVerifier.hashPassword(input.password);
     try {
-      const { suspendedApiKeys } = await services.accounts.resetPassword({
-        token: input.token, userId: user.id, passwordHash, ...(secondFactor ? { secondFactor } : {}),
+      const fallen = await services.accounts.resetPassword({
+        token: input.token, userId: user.id, passwordHash, ...(secondFactor ? { secondFactor } : {}), ...(device ? { device } : {}),
       });
-      return { ok: true as const, passwordUpdated: true, suspendedApiKeys };
+      return { ok: true as const, passwordUpdated: true, ...fallen };
     } catch (error) {
       if (!(error instanceof AccountChangeRejected)) throw error;
       return error.reason === 'second_factor_required' ? secondFactorRequired() : invalidResetToken();

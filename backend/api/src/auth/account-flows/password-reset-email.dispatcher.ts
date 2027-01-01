@@ -1,7 +1,10 @@
 import { platformSender } from '../../email/sender-policy.js';
+import { securityNoticeText } from '../account-changes/security-notice.js';
 
 import type { ConfigService } from '../../config/config.service.js';
-import type { OutboxEmailDispatcher } from './password-reset-outbox.worker.js';
+import type { OutboxEmailDispatcher, SecurityNoticeDelivery } from './password-reset-outbox.worker.js';
+
+const WHEN = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' });
 
 type EmailDelivery = { status: 'sent' | 'skipped' | 'failed'; reasonCode?: string };
 
@@ -20,14 +23,18 @@ export class ResendPasswordResetEmailDispatcher implements OutboxEmailDispatcher
     ]);
   }
 
-  /** Aviso de que um dado de acesso da conta mudou. Sem detalhe do que mudou: a lista está na própria conta. */
-  async dispatchSecurityNotice(input: { to: string }): Promise<EmailDelivery> {
+  /** Aviso de que um dado de acesso mudou: o que foi, quando, em que aparelho e o caminho de quem não reconhece. */
+  async dispatchSecurityNotice(input: SecurityNoticeDelivery): Promise<EmailDelivery> {
     return this.send(input.to, 'Mudança nos dados de acesso da sua conta DZ23', [
-      'Um dado de acesso da sua conta DZ23 mudou ou houve um pedido de revisão do segundo fator.',
+      securityNoticeText(input.event) ?? 'Um dado de acesso da sua conta DZ23 mudou ou houve um pedido de revisão do segundo fator.',
       '',
-      `Veja o que aconteceu em Configurações > Segurança: ${this.publicUrl()}/dashboard/configuracoes?section=seguranca`,
+      `Quando: ${WHEN.format(input.at)} (horário de Brasília)`,
+      ...(input.device ? [`Aparelho usado: ${input.device}`] : []),
       '',
-      'Se não foi você, redefina a senha pela tela de entrada e fale com o suporte.',
+      `Foi você? Não precisa fazer nada. Os detalhes estão em Configurações > Segurança: ${this.publicUrl()}/dashboard/configuracoes?section=seguranca`,
+      '',
+      `Não fui eu: crie uma senha nova agora em ${this.publicUrl()}/auth/forgot`,
+      'Isso encerra todas as sessões, suspende as chaves de acesso e desliga as chaves de API até você revisar cada uma.',
     ]);
   }
 

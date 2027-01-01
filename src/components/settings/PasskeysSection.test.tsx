@@ -1,62 +1,158 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import { ApiError } from "@/lib/http/ApiError";
-import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
+import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PasskeysSection } from "./PasskeysSection";
+import { expectNoAxeViolations } from "@/test/axe";
+import { fakeServer, type FakeReply } from "@/test/fake-account-server";
 
-vi.mock("@/services/auth/passkey-api-client", () => ({
-  PasskeyApiClient: {
-    list: vi.fn(),
-    register: vi.fn(),
-    remove: vi.fn(),
-  },
+vi.mock("@simplewebauthn/browser", () => ({
+  browserSupportsWebAuthn: () => true,
+  startAuthentication: vi.fn(),
+  startRegistration: vi.fn(async () => ({ id: "credencial-nova" })),
 }));
 
-describe("PasskeysSection", () => {
-  beforeEach(() => {
-    vi.mocked(PasskeyApiClient.list).mockResolvedValue([]);
-    vi.mocked(PasskeyApiClient.register).mockReset();
-    vi.mocked(PasskeyApiClient.remove).mockReset();
+const LIST = "GET /api/auth/passkeys";
+const used = { id: "p1", name: "Celular", deviceType: "multiDevice", backedUp: true, createdAt: "2026-07-27T12:00:00.000Z", lastUsedAt: "2026-12-01T12:00:00.000Z" };
+const fresh = { id: "p2", name: "Notebook", deviceType: "singleDevice", backedUp: false, createdAt: "2026-07-28T12:00:00.000Z" };
+const two: FakeReply = { data: { passkeys: [used, fresh], emailProven: true } };
+const ADD = { name: "Adicionar nova chave de acesso" };
+
+beforeEach(() => vi.mocked(startRegistration).mockClear());
+afterEach(() => vi.unstubAllGlobals());
+
+async function removeNotebook(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Remover Notebook" }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent(/outras sessões.*serão encerradas/);
+  await user.click(within(dialog).getByRole("button", { name: "Remover" }));
+}
+
+describe("Chaves de acesso", () => {
+  it("lista nome, tipo, criação e último uso, com o aviso de computador compartilhado", async () => {
+    fakeServer({ [LIST]: two });
+    const { container } = render(<PasskeysSection />);
+    const [first, second] = await screen.findAllByRole("listitem");
+    expect(first).toHaveTextContent(/Celular.*Criada em 27\/07\/2026.*Último uso em 01\/12\/2026.*Sincronizada/);
+    expect(second).toHaveTextContent(/Notebook.*Ainda não usada.*Só em um aparelho/);
+    expect(container).toHaveTextContent(/computador compartilhado.*PIN daquele Windows.*QR code/);
+    expect(screen.getByRole("heading", { name: "Chaves de acesso" })).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/passkey/i);
+    await expectNoAxeViolations(container);
   });
 
-  it("cadastra uma passkey usando o contrato real", async () => {
+  it("adiciona uma nova chave e devolve o foco ao botão", async () => {
+    const server = fakeServer({
+      [LIST]: { data: { passkeys: [] } },
+      "POST /api/auth/passkeys/registration/options": { data: { challenge: "r" } },
+      "POST /api/auth/passkeys/registration/verify": { data: fresh },
+    });
     const user = userEvent.setup();
-    const created = {
-      id: "c6a52e58-17e6-47db-b26c-81077eadcb86",
-      name: "Notebook do escritório",
-      createdAt: "2026-07-27T12:00:00.000Z",
-      lastUsedAt: undefined,
-      backedUp: true,
-      deviceType: "multiDevice",
-    };
-    vi.mocked(PasskeyApiClient.register).mockResolvedValue(created);
-
     render(<PasskeysSection />);
-    await user.type(screen.getByLabelText(/nome deste dispositivo/i), created.name);
-    await user.click(screen.getByRole("button", { name: /adicionar passkey/i }));
-
-    await waitFor(() => expect(PasskeyApiClient.register).toHaveBeenCalledWith(created.name));
-    expect(await screen.findByText(created.name)).toBeInTheDocument();
-    expect(screen.getByText("Sincronizada")).toBeInTheDocument();
+    await screen.findByText("Nenhuma chave de acesso");
+    await user.type(screen.getByLabelText("Nome da chave de acesso"), "Notebook");
+    await user.click(screen.getByRole("button", ADD));
+    expect(await screen.findByText("Ainda não usada", { exact: false })).toBeInTheDocument();
+    expect(server.sent("POST /api/auth/passkeys/registration/verify")[0]!.body).toMatchObject({ name: "Notebook" });
+    await waitFor(() => expect(screen.getByRole("button", ADD)).toHaveFocus());
   });
 
-  it("sem o e-mail confirmado, diz por que ainda não pode cadastrar e o que fazer", async () => {
-    vi.mocked(PasskeyApiClient.register).mockRejectedValue(new ApiError({
-      code: "forbidden", message: "x", httpStatus: 403, details: { serverCode: "AUTH_EMAIL_PROOF_REQUIRED" },
-    }));
+  it("sem o e-mail confirmado, explica e oferece o link no lugar de um erro seco", async () => {
+    fakeServer({ [LIST]: { data: { passkeys: [] } }, "POST /api/auth/passkeys/registration/options": { status: 403, code: "AUTH_EMAIL_PROOF_REQUIRED" } });
     const user = userEvent.setup();
     render(<PasskeysSection />);
-    await user.click(await screen.findByRole("button", { name: /adicionar passkey/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Esqueci minha senha.*Google/u);
+    await user.click(await screen.findByRole("button", ADD));
+    expect(await screen.findByRole("button", { name: "Receber o link no e-mail" })).toBeInTheDocument();
+    expect(document.body).toHaveTextContent(/falta confirmar que este e-mail é seu.*senha de novo/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", ADD)).toBeDisabled();
   });
 
-  it("lista passkeys existentes", async () => {
-    vi.mocked(PasskeyApiClient.list).mockResolvedValue([{ id: "9ce6d783-f229-4b4a-b649-d07975a27421", name: "Celular", createdAt: "2026-07-27T12:00:00.000Z", lastUsedAt: undefined, backedUp: false, deviceType: "singleDevice" }]);
+  it("com o e-mail por confirmar, explica antes de qualquer tentativa", async () => {
+    const server = fakeServer({ [LIST]: { data: { passkeys: [], emailProven: false } } });
     render(<PasskeysSection />);
+    expect(await screen.findByRole("button", { name: "Receber o link no e-mail" })).toBeInTheDocument();
+    expect(screen.getByRole("button", ADD)).toBeDisabled();
+    expect(server.sent("POST /api/auth/passkeys/registration/options")).toHaveLength(0);
+  });
+
+  it("chave suspensa: explica, reativa com o próprio aparelho e continua removível", async () => {
+    vi.mocked(startAuthentication).mockResolvedValueOnce({ id: "credencial" } as never);
+    const suspended = { ...fresh, suspended: true };
+    const server = fakeServer({
+      [LIST]: { data: { passkeys: [used, suspended], emailProven: true } },
+      "POST /api/auth/passkeys/p2/reactivation/options": { data: { challenge: "s" } },
+      "POST /api/auth/passkeys/p2/reactivation/verify": { data: { ...fresh, suspended: false } },
+    });
+    const user = userEvent.setup();
+    const { container } = render(<PasskeysSection />);
+    expect(await screen.findByText(/ficaram suspensas.*Reative só as que você reconhece/)).toBeInTheDocument();
+    expect(screen.getByText("Suspensa")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reativar Celular" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(container);
+
+    await user.click(screen.getByRole("button", { name: "Remover Notebook" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/está suspensa/);
+    expect(dialog).not.toHaveTextContent(/não vai mais entrar/);
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }));
+
+    await user.click(screen.getByRole("button", { name: "Reativar Notebook" }));
+    await waitFor(() => expect(screen.queryByText("Suspensa")).not.toBeInTheDocument());
+    expect(screen.queryByText(/ficaram suspensas/)).not.toBeInTheDocument();
+    expect(server.sent("POST /api/auth/passkeys/p2/reactivation/verify")[0]!.body).toEqual({ response: { id: "credencial" } });
+  });
+
+  it("aparelho errado na reativação: diz o que houve e a chave continua suspensa", async () => {
+    vi.mocked(startAuthentication).mockResolvedValueOnce({ id: "outra" } as never);
+    fakeServer({
+      [LIST]: { data: { passkeys: [{ ...fresh, suspended: true }], emailProven: true } },
+      "POST /api/auth/passkeys/p2/reactivation/options": { data: { challenge: "s" } },
+      "POST /api/auth/passkeys/p2/reactivation/verify": { status: 401, code: "PASSKEY_AUTHENTICATION_INVALID" },
+    });
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await user.click(await screen.findByRole("button", { name: "Reativar Notebook" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/mesmo aparelho/);
+    expect(screen.getByText("Suspensa")).toBeInTheDocument();
+  });
+
+  it("no celular, os textos falam do celular", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Safari/537.36" });
+    fakeServer({ [LIST]: two });
+    const { container } = render(<PasskeysSection />);
+    await screen.findByText("Celular");
+    expect(container).toHaveTextContent(/salvar neste celular.*Se este celular é compartilhado/);
+    expect(container).not.toHaveTextContent(/neste computador/);
+  });
+
+  it("cancelar a remoção devolve o foco; confirmar remove", async () => {
+    fakeServer({ [LIST]: two, "DELETE /api/auth/passkeys/p2": { data: { removed: true, revokedOtherSessions: 2 } } });
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await user.click(await screen.findByRole("button", { name: "Remover Notebook" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /cancelar/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remover Notebook" })).toHaveFocus());
+    await removeNotebook(user);
+    await waitFor(() => expect(screen.queryByText("Notebook")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", ADD)).toHaveFocus());
+  });
+
+  it("recusa remover o último jeito de entrar e diz o que fazer", async () => {
+    fakeServer({ [LIST]: two, "DELETE /api/auth/passkeys/p2": { status: 409, code: "AUTH_LAST_SIGN_IN_METHOD" } });
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await removeNotebook(user);
+    await waitFor(() => expect(document.body).toHaveTextContent(/única forma de entrar.*não foi removida/));
+    expect(screen.getByText("Notebook")).toBeInTheDocument();
+  });
+
+  it("falha ao carregar tem como tentar de novo", async () => {
+    fakeServer({ [LIST]: [{ status: 500, code: "X" }, two] });
+    const user = userEvent.setup();
+    render(<PasskeysSection />);
+    await user.click(await screen.findByRole("button", { name: "Tentar de novo" }));
     expect(await screen.findByText("Celular")).toBeInTheDocument();
-    expect(screen.getByText("Neste dispositivo")).toBeInTheDocument();
   });
 });

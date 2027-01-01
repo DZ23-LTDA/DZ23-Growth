@@ -6,10 +6,13 @@ export {
   handleCreatePublicCheckoutSession,
   handleRequestTrialVerification,
   handleListBillingPlans,
+  handlePlanChangeStatus,
+  handlePreviewPlanChange,
   handleReactivateSubscription,
   handleReconcileBillingPayment,
   handleStripeConnectWebhook,
   handleStripeWebhook,
+  handleUndoPlanChange,
 } from './billing.handlers.js';
 export {
   billingIntervalSchema,

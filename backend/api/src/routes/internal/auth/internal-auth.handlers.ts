@@ -28,9 +28,16 @@ export async function handleInternalAuthRefresh(
     throw refreshErrorFromCode(validation.code);
   }
 
+  const device = {
+    ipHash: hashAuthAttemptValue(request.ip),
+    ...(typeof request.headers['user-agent'] === 'string'
+      ? { userAgentHash: hashAuthAttemptValue(request.headers['user-agent']) }
+      : {}),
+  };
   const tokenResult = await dependencies.tokenIssuer.issueTokenPair({
     session: validation.session,
     allowedRoles: [validation.session.role],
+    renewal: { presentedToken: body.refreshToken, ...(body.attemptId ? { attemptId: body.attemptId } : {}), ...device },
   });
 
   if (!tokenResult.success) {
@@ -41,13 +48,8 @@ export async function handleInternalAuthRefresh(
     sessionId: body.sessionId,
     refreshToken: body.refreshToken,
     newRefreshToken: tokenResult.tokens.refreshToken,
-    audit: {
-      requestId: request.id,
-      ipHash: hashAuthAttemptValue(request.ip),
-      ...(typeof request.headers['user-agent'] === 'string'
-        ? { userAgentHash: hashAuthAttemptValue(request.headers['user-agent']) }
-        : {}),
-    },
+    issuedForSession: dependencies.tokenIssuer.isRefreshTokenOf(body.sessionId, body.refreshToken),
+    audit: { requestId: request.id, ...device },
   });
 
   if (!rotation.success) {

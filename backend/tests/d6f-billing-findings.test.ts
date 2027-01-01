@@ -238,7 +238,7 @@ describe('item 2 (MÉDIO): provisionamento e cancelamento sob a trava; deleted a
       return update(input);
     });
     await expect(new SubscriptionService(repository, { cancelSubscription: async () => ({ ended: true }) }).cancelSubscription({ ...scope, subscriptionId: 'sub_local_d6f' }))
-      .resolves.toEqual({ canceled: true, subscriptionId: 'sub_local_d6f', cancelAtPeriodEnd: false });
+      .resolves.toEqual({ canceled: true, subscriptionId: 'sub_local_d6f', cancelAtPeriodEnd: false, message: expect.stringMatching(/assinatura/u) });
     expect(lock.keys).toEqual(['sub_d6f']);
     expect(updatedInLock).toEqual([true]);
     expect(await repository.getSubscriptionByStripeId('sub_d6f')).toMatchObject({ status: 'canceled' });

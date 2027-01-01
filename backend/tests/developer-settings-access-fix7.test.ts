@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { confirmedToken, needsIdentityConfirmation } from './helpers/identity-confirmation.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -100,10 +101,11 @@ async function appWithMembers() {
 }
 
 async function send(app: FastifyInstance, actorId: Member, mutation: (typeof mutations)[number]) {
+  const plain = await token(actorId);
   return app.inject({
     method: mutation.method,
     url: mutation.url,
-    headers: { authorization: `Bearer ${await token(actorId)}` },
+    headers: { authorization: `Bearer ${needsIdentityConfirmation(mutation.method, mutation.url) ? await confirmedToken(app, plain) : plain}` },
     ...(mutation.payload === undefined ? {} : { payload: mutation.payload as Record<string, unknown> }),
   });
 }

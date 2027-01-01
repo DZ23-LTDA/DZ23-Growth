@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 
 import { DrizzleAccountFlowPersistenceClient } from '../account-flows/account-flow.database-client.js';
 import { DrizzleAccountFlowRepository } from '../account-flows/account-flow.persistence.js';
@@ -9,13 +9,17 @@ import { authPasswordResetRequestOutbox } from '../account-flows/password-reset-
 import { passwordMark } from '../credentials/credential-mark.js';
 import { DrizzleCredentialPersistenceClient } from '../credentials/credential.database-client.js';
 import { DrizzleCredentialRepository } from '../credentials/credential.persistence.js';
+import { googleAuthIdentities } from '../google/google-auth.schema.js';
 import { passkeyChallenges, userPasskeys } from '../passkeys/passkey.schema.js';
+import { publicPasskey } from '../passkeys/passkey.service.js';
 import { PostgresSecondFactorRequestRepository } from '../second-factor-requests/second-factor-request.repository.js';
 import { DrizzleAuthSessionAuditPersistenceClient } from '../session-audit/auth-session-audit.database-client.js';
 import { DrizzleAuthSessionAuditRepository } from '../session-audit/auth-session-audit.persistence.js';
 import { DrizzleSessionPersistenceClient } from '../sessions/session.database-client.js';
 import { DrizzleSessionRepository } from '../sessions/session.persistence.js';
+import { PostgresAccountRecoveryCodesRepository } from '../totp/account-recovery-codes.repository.js';
 import { PostgresTotpRepository } from '../totp/totp.repository.js';
+import { latest, newestMethod } from '../totp/totp.service.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { DatabaseAccessRepository } from '../../access-control/access.repository.js';
 import { AccessCheckUnavailableError, AccessService, rolesFromMembership } from '../../access-control/access.service.js';
@@ -30,6 +34,7 @@ import { DrizzleUserPersistenceClient, DrizzleUserRepository, UsersService } fro
 import type { AccountFlowRepository } from '../account-flows/account-flow.types.js';
 import type { AccountFlowService } from '../account-flows/account-flow.service.js';
 import type { CredentialRepository, CredentialsService } from '../credentials/index.js';
+import type { PublicPasskey } from '../passkeys/passkey.service.js';
 import type { PasswordHash } from '../password/index.js';
 import type {
   SecondFactorRequest,
@@ -43,6 +48,7 @@ import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseHealthStatus } from '../../database/health/database-health.js';
 import type { DatabaseService } from '../../database/index.js';
 import type { User } from '../../users/index.js';
+import type { SecurityNotice } from './security-notice.js';
 
 /*
  * Mudanças de senha e de posse da conta. Um lugar só para as regras que convite, recuperação, troca de
@@ -53,10 +59,15 @@ import type { User } from '../../users/index.js';
  * - o convite só cria senha de conta que nunca teve uma, e essa conta fica com o e-mail não comprovado;
  * - quando o e-mail é comprovado (Google, link de recuperação), a senha, as chaves de acesso e as sessões de
  *   antes disso caem;
+ * - recuperação de conta com o e-mail já comprovado: as chaves de acesso ficam suspensas. A pessoa reativa cada uma
+ *   provando que está com o aparelho e remove as outras. Suspensa não entra, não confirma e não conta como entrada;
  * - o segundo fator nunca cai por aqui: ou a pessoa informa o código, ou a administração master libera o pedido
  *   de quem não o reconhece, e então a senha e as chaves caem junto. Ligar segundo fator ou chave de acesso exige
  *   o e-mail comprovado;
- * - toda credencial que cai deixa auditoria e aviso para a pessoa, na mesma transação.
+ * - ninguém fica sem entrada: a última entre senha ativa, Google vinculado e chave de acesso não sai. O segundo fator e
+ *   os códigos de recuperação não contam, porque só completam outra;
+ * - toda credencial que nasce, volta ou cai deixa auditoria e aviso para a pessoa, na mesma transação. O e-mail sai depois,
+ *   pela fila, com novas tentativas: não atrasa nem derruba a mudança.
  *
  * Sem banco, em testes e desenvolvimento, a fila é em memória e as etapas correm em ordem, sem desfazer. Em
  * produção, sem banco, nada começa (503).
@@ -70,6 +81,9 @@ export type AccountChangeRejection =
   | 'session_ended'
   | 'second_factor_required'
   | 'email_unproven'
+  | 'last_sign_in_method'
+  | 'passkey_not_found'
+  | 'review_unavailable'
   | 'request_unavailable'
   | 'request_recently_refused'
   | 'request_outdated'
@@ -99,6 +113,10 @@ export class AccountChangesUnavailable extends Error {
   }
 }
 
+/** Bilhete de uso único, entregue só na resposta da redefinição, para a pessoa rever as chaves suspensas. */
+export type PasskeyReview = { ticket: string; expiresAt: string; passkeys: PublicPasskey[] };
+/** Quem reativa: a sessão aberta ou o bilhete da redefinição. */
+export type PasskeyReviewer = { userId: string } & ({ sessionId: string } | { ticketId: string });
 export type SuspendedApiKey = { name: string; maskedToken: string };
 export type OpenSecondFactorRequest = SecondFactorRequest & { email: string; phone: string; name: string; emailVerified: boolean };
 
@@ -121,11 +139,11 @@ export type AccountChangeDependencies = {
 
 type SecondFactorPort = {
   isEnabled(userId: string): Promise<boolean>;
-  /** Quando foi ligado; undefined: desligado. */
-  confirmedAt(userId: string): Promise<Date | undefined>;
+  /** Quando nasceu o método mais novo entre o segundo fator e os códigos de recuperação; undefined: nenhum. */
+  newestMethodAt(userId: string): Promise<Date | undefined>;
   /** Último código aceito; undefined: nenhum. */
   lastUsedAt(userId: string): Promise<Date | undefined>;
-  /** Desliga sem código. */
+  /** Desliga sem código e apaga os códigos de recuperação. */
   reset(userId: string): Promise<void>;
   /** Encerra os logins que esperam o código. */
   cancelPendingLogins(userId: string): Promise<void>;
@@ -145,8 +163,15 @@ type AccountPorts = {
   requests: SecondFactorRequestRepository;
   /** false: não havia nenhuma. */
   removePasskeys(userId: string): Promise<boolean>;
+  removePasskey(userId: string, passkeyId: string): Promise<void>;
+  listPasskeys(userId: string): Promise<Array<{ id: string; createdAt: Date; suspendedAt: Date | null }>>;
+  /** Suspende todas, encerra os desafios em andamento e abre o bilhete da revisão; undefined: não havia chave. */
+  suspendPasskeys(userId: string): Promise<PasskeyReview | undefined>;
+  removeSuspendedPasskeys(userId: string): Promise<number>;
+  isReviewOpen(userId: string, ticketId: string): Promise<boolean>;
+  hasGoogleIdentity(userId: string): Promise<boolean>;
   /** Põe na fila o e-mail que avisa a pessoa da mudança. */
-  notify(userId: string): Promise<void>;
+  notify(userId: string, notice?: SecurityNotice): Promise<void>;
   /** Põe mais uma pessoa na fila desta mudança. */
   lock(userId: string): Promise<void>;
   /** Banco preso à transação; ausente em memória. */
@@ -154,6 +179,7 @@ type AccountPorts = {
 };
 
 const NOTICE_TTL_MS = 24 * 60 * 60 * 1000;
+const REVIEW_TTL_MS = 15 * 60 * 1000;
 const queues = new WeakMap<CredentialsService, Map<string, Promise<unknown>>>();
 
 export class AccountChangeService {
@@ -189,7 +215,8 @@ export class AccountChangeService {
 
   /**
    * Recuperação por link do e-mail: usa o link, grava a senha e encerra todas as sessões. Quem só entrava com o
-   * Google cria aqui a primeira senha. As chaves de API da pessoa ficam suspensas até ela religar.
+   * Google cria aqui a primeira senha. As chaves de API da pessoa ficam suspensas até ela religar; as de acesso, até ela
+   * reativar com o aparelho (`passkeyReview`).
    */
   async resetPassword(input: {
     token: string;
@@ -197,7 +224,8 @@ export class AccountChangeService {
     passwordHash: PasswordHash;
     /** Código do segundo fator já conferido; sem ele, conta com segundo fator não segue. */
     secondFactor?: 'totp' | 'recovery_code';
-  }): Promise<{ suspendedApiKeys: SuspendedApiKey[] }> {
+    device?: string;
+  }): Promise<{ suspendedApiKeys: SuspendedApiKey[]; passkeyReview?: PasskeyReview }> {
     const { userId, passwordHash } = input;
     const outcome = await this.run(userId, async (ports) => {
       if (!input.secondFactor && await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('second_factor_required');
@@ -215,14 +243,14 @@ export class AccountChangeService {
       } else if (!await ports.credentials.createPasswordHash({
         userId, passwordHash, passwordAlgorithm: 'argon2id', passwordVersion: 1, status: 'active', emailVerified: true,
       })) throw new AccountChangeRejected('link_unavailable');
-      if (credential?.emailVerified === false && await ports.removePasskeys(userId)) removed.push('PASSKEYS_BEFORE_EMAIL_PROOF');
+      const passkeyReview = await setPasskeysAside(ports, userId, credential?.emailVerified === false, removed);
       const suspendedApiKeys = await suspendApiKeys(ports, userId, removed);
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
-      await recordRemoved(ports, userId, removed);
-      return { suspendedApiKeys, revoked: await revokeSessions(ports, userId) };
+      await recordRemoved(ports, userId, removed, resetNotice(passkeyReview, !credential, input.device));
+      return { suspendedApiKeys, passkeyReview, revoked: await revokeSessions(ports, userId) };
     });
     await this.dependencies.sessions.completeUserRevocation({ userId, revoked: outcome.revoked, reasonCode: 'PASSWORD_RESET' });
-    return { suspendedApiKeys: outcome.suspendedApiKeys };
+    return { suspendedApiKeys: outcome.suspendedApiKeys, ...(outcome.passkeyReview ? { passkeyReview: outcome.passkeyReview } : {}) };
   }
 
   /** Troca com a senha atual: encerra as outras sessões e renova o refresh da atual. */
@@ -306,11 +334,11 @@ export class AccountChangeService {
         status: 'active',
         emailVerified: true,
       });
-      if (credential) {
-        const removed = ['PASSWORD_REPLACED'];
-        if (credential.emailVerified === false && await ports.removePasskeys(userId)) removed.push('PASSKEYS_BEFORE_EMAIL_PROOF');
+      const removed = credential ? ['PASSWORD_REPLACED'] : [];
+      const review = await setPasskeysAside(ports, userId, credential?.emailVerified === false, removed);
+      if (credential || review) {
         await suspendApiKeys(ports, userId, removed);
-        await recordRemoved(ports, userId, removed);
+        await recordRemoved(ports, userId, removed, resetNotice(review, false, undefined));
       }
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
       return revokeSessions(ports, userId);
@@ -379,19 +407,110 @@ export class AccountChangeService {
 
   /**
    * Ligar segundo fator ou chave de acesso: na fila da pessoa, com o e-mail comprovado e a sessão do pedido ainda
-   * ativa. `work` recebe o banco preso à transação (em memória, undefined) e, para o segundo fator, o cancelamento do
+   * ativa. `notice` sai junto com a credencial; se `work` devolver um erro como valor, não há o que avisar. `work` recebe o banco preso à transação (em memória, undefined) e, para o segundo fator, o cancelamento do
    * pedido aberto: vale junto com a credencial ou nada vale.
    */
   async enrollCredential<T>(
-    input: { userId: string; sessionId: string },
+    input: { userId: string; sessionId: string; notice: SecurityNotice },
     work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     return this.run(input.userId, async (ports) => {
-      if ((await ports.credentials.getByUserId(input.userId))?.emailVerified === false) throw new AccountChangeRejected('email_unproven');
-      const sessions = await ports.sessions.listActiveSessionsByUser(input.userId);
-      if (!sessions.some((session) => session.id === input.sessionId)) throw new AccountChangeRejected('session_ended');
-      return work(ports.database, () => cancelRequest(ports, input.userId));
+      await assertMayEnroll(ports, input);
+      return notified(ports, input.userId, input.notice, await work(ports.database, () => cancelRequest(ports, input.userId)));
     });
+  }
+
+  /** Gera códigos de recuperação novos e avisa. Se havia outros valendo, a queda deles fica no histórico. */
+  async replaceRecoveryCodes<T extends { replaced: boolean }>(
+    input: { userId: string; sessionId: string; device?: string },
+    generate: (database: DatabaseService | undefined) => Promise<T>,
+  ): Promise<T> {
+    return this.run(input.userId, async (ports) => {
+      await assertMayEnroll(ports, input);
+      const generated = await generate(ports.database);
+      await recordRemoved(ports, input.userId, generated.replaced ? ['RECOVERY_CODES_REPLACED'] : [], noticeFrom('recovery_codes_generated', input.device));
+      return generated;
+    });
+  }
+
+  /** Remove uma chave de acesso, nunca a última entrada da conta, e encerra as outras sessões da pessoa. */
+  async removePasskey(input: { userId: string; passkeyId: string; sessionId: string; device?: string }): Promise<{ revokedCount: number }> {
+    const { userId, passkeyId, sessionId } = input;
+    const revoked = await this.run(userId, async (ports) => {
+      await assertSessionActive(ports, input);
+      const passkeys = await ports.listPasskeys(userId);
+      const target = passkeys.find((passkey) => passkey.id === passkeyId);
+      if (!target) throw new AccountChangeRejected('passkey_not_found');
+      // Suspensa já não é entrada: sai sempre.
+      const last = !target.suspendedAt && active(passkeys).length === 1;
+      if (last && !await this.entersWithoutPasskey(ports, userId)) throw new AccountChangeRejected('last_sign_in_method');
+      await ports.removePasskey(userId, passkeyId);
+      await recordRemoved(ports, userId, ['PASSKEY_REMOVED'], noticeFrom('passkey_removed', input.device));
+      return revokeSessions(ports, userId, { keepSessionId: sessionId });
+    });
+    return this.dependencies.sessions.completeUserRevocation({ userId, revoked, keepSessionId: sessionId, reasonCode: 'PASSKEY_REMOVED' });
+  }
+
+  /** Reativa uma chave suspensa: `save` grava quem já provou estar com o aparelho; aqui a sessão ou o bilhete é conferido de novo. */
+  async reactivatePasskey<T>(input: PasskeyReviewer & { device?: string }, save: (database: DatabaseService | undefined) => Promise<T>): Promise<T> {
+    const { userId } = input;
+    return this.run(userId, async (ports) => {
+      if ('sessionId' in input) await assertSessionActive(ports, input);
+      else if (!await ports.isReviewOpen(userId, input.ticketId)) throw new AccountChangeRejected('review_unavailable');
+      const saved = await save(ports.database);
+      await ports.audit.record({ action: 'passkey_registered', status: 'success', userId, reasonCode: 'PASSKEY_REACTIVATED', ...('sessionId' in input ? { sessionId: input.sessionId } : {}) });
+      await ports.notify(userId, noticeFrom('passkey_reactivated', input.device));
+      return saved;
+    });
+  }
+
+  /** De quem é o bilhete, se ainda vale. */
+  async passkeyReviewOwner(ticket: string): Promise<{ user: User; ticketId: string } | undefined> {
+    const { database, users } = this.dependencies;
+    if (!await this.transactionHealth()) return undefined;
+    const [row] = await database.getClient().select({ id: passkeyChallenges.id, userId: passkeyChallenges.userId }).from(passkeyChallenges)
+      .where(and(eq(passkeyChallenges.challenge, hashSecret(ticket)), ...openReview())).limit(1);
+    const user = row?.userId ? await users.getUserById(row.userId) : undefined;
+    return row && user?.status === 'active' ? { user, ticketId: row.id } : undefined;
+  }
+
+  /** Fim da revisão: as que a pessoa não reativou são removidas e o bilhete deixa de valer. */
+  async finishPasskeyReview(input: { userId: string; ticketId: string; device?: string }): Promise<{ removed: number }> {
+    const { userId } = input;
+    return this.run(userId, async (ports) => {
+      if (!await ports.isReviewOpen(userId, input.ticketId)) throw new AccountChangeRejected('review_unavailable');
+      const removed = await ports.removeSuspendedPasskeys(userId);
+      if (removed > 0) await recordRemoved(ports, userId, ['PASSKEY_REMOVED'], noticeFrom('passkey_removed', input.device));
+      return { removed };
+    });
+  }
+
+  /** O Google passou a entrar nesta conta: aviso à pessoa. */
+  async noticeGoogleLinked(userId: string, device: string | undefined): Promise<void> {
+    await this.run(userId, (ports) => ports.notify(userId, noticeFrom('google_linked', device)));
+  }
+
+  /**
+   * Desligar o segundo fator corre na fila da pessoa. Quem só entra com chave de acesso não desliga: uma chave que não
+   * confere a pessoa precisa dele para entrar.
+   */
+  async disableSecondFactor<T>(
+    { userId, device }: { userId: string; device?: string },
+    work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    return this.run(userId, async (ports) => {
+      if (active(await ports.listPasskeys(userId)).length > 0 && !await this.entersWithoutPasskey(ports, userId)) {
+        throw new AccountChangeRejected('last_sign_in_method');
+      }
+      return notified(ports, userId, noticeFrom('second_factor_disabled', device), await work(ports.database, () => cancelRequest(ports, userId)));
+    });
+  }
+
+  /** Senha ativa, ou Google vinculado com a entrada pelo Google configurada neste ambiente. */
+  private async entersWithoutPasskey(ports: AccountPorts, userId: string): Promise<boolean> {
+    if ((await ports.credentials.getByUserId(userId))?.status === 'active') return true;
+    const { config } = this.dependencies;
+    return Boolean(config.get('GOOGLE_AUTH_CLIENT_ID') ?? config.get('GOOGLE_CLIENT_ID')) && ports.hasGoogleIdentity(userId);
   }
 
   /**
@@ -404,9 +523,7 @@ export class AccountChangeService {
   ): Promise<T> {
     const { actorId, sessionId, tenantId, companyId } = input;
     return this.run(actorId, async (ports) => {
-      if (sessionId && !(await ports.sessions.listActiveSessionsByUser(actorId)).some((session) => session.id === sessionId)) {
-        throw new AccountChangeRejected('session_ended');
-      }
+      if (sessionId) await assertSessionActive(ports, { userId: actorId, sessionId });
       const target = { resource: 'settings', action: 'edit' } as const;
       const access = await currentAccess(ports, this.dependencies.access, { actorId, tenantId, companyId });
       const decision = access ? decideAccess(actorId, access, target) : { allowed: false as const, code: 'ACCESS_ACTION_DENIED' as const };
@@ -416,13 +533,13 @@ export class AccountChangeService {
   }
 
   /**
-   * Quem não reconhece o segundo fator: registra o pedido (um aberto por pessoa) e avisa. Não libera nada. Depois de
-   * uma recusa há um intervalo até o próximo.
+   * Quem não reconhece ou perdeu o segundo fator, os códigos ou a chave de acesso: registra o pedido (um aberto por
+   * pessoa) e avisa. Não libera nada. Depois de uma recusa há um intervalo até o próximo.
    */
   async requestSecondFactorReview(input: { userId: string; origin: SecondFactorRequestOrigin }): Promise<void> {
     const { userId } = input;
     await this.run(userId, async (ports) => {
-      if (!await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('request_unavailable');
+      if (!await newestMethodAt(ports, userId)) throw new AccountChangeRejected('request_unavailable');
       // Um pedido que a pessoa já respondeu com o código não segura o novo.
       const lastUsedAt = await ports.secondFactor.lastUsedAt(userId);
       if (lastUsedAt) await cancelRequest(ports, userId, lastUsedAt);
@@ -457,7 +574,7 @@ export class AccountChangeService {
   /**
    * Decisão da administração master, nunca sobre o próprio pedido. Liberar desliga o segundo fator e aposenta também
    * a senha, as chaves de acesso e de API e as sessões: a pessoa volta pela recuperação do e-mail ou pelo Google. Se
-   * o segundo fator foi ligado depois do pedido, o pedido não vale para ele. Se a pessoa usou o código depois do pedido,
+   * algum desses métodos nasceu depois do pedido, o pedido não vale para ele. Se a pessoa usou um código depois do pedido,
    * ela controla o segundo fator: o pedido é cancelado aqui, mesmo que o cancelamento na entrada não tenha sido gravado.
    */
   async resolveSecondFactorRequest(input: { id: string; platformActorId: string } & SecondFactorRequestResolution): Promise<void> {
@@ -468,8 +585,8 @@ export class AccountChangeService {
     const release = input.decision === 'release';
     const outcome = await this.run(userId, async (ports) => {
       if (release) {
-        const confirmedAt = await ports.secondFactor.confirmedAt(userId);
-        if (!confirmedAt || confirmedAt.getTime() > Date.parse(request.createdAt)) throw new AccountChangeRejected('request_outdated');
+        const newest = await newestMethodAt(ports, userId);
+        if (!newest || newest.getTime() > Date.parse(request.createdAt)) throw new AccountChangeRejected('request_outdated');
         const lastUsedAt = await ports.secondFactor.lastUsedAt(userId);
         if (lastUsedAt && lastUsedAt.getTime() > Date.parse(request.createdAt)) {
           await cancelRequest(ports, userId, lastUsedAt);
@@ -553,6 +670,7 @@ export class AccountChangeService {
       for (const userId of ordered) await lock(userId);
       const bound = databaseInTransaction(database, transaction, health);
       const totp = new PostgresTotpRepository(bound);
+      const recoveryCodes = new PostgresAccountRecoveryCodesRepository(bound);
       const users = new UsersService(new DrizzleUserRepository(new DrizzleUserPersistenceClient(bound)));
       const apiKeys = new DrizzleDeveloperApiKeyRepository(bound);
       return work({
@@ -565,9 +683,12 @@ export class AccountChangeService {
         apiKeys: new DeveloperApiKeyService({ create: async () => apiKeys }),
         secondFactor: {
           isEnabled: async (id) => Boolean((await totp.find(id))?.confirmedAt),
-          confirmedAt: async (id) => (await totp.find(id))?.confirmedAt ?? undefined,
-          lastUsedAt: async (id) => (await totp.find(id))?.lastUsedAt ?? undefined,
-          reset: (id) => totp.remove(id),
+          newestMethodAt: async (id) => newestMethod(await totp.find(id), await recoveryCodes.find(id)),
+          lastUsedAt: async (id) => latest([(await totp.find(id))?.lastUsedAt, (await recoveryCodes.find(id))?.lastUsedAt]),
+          reset: async (id) => {
+            await totp.remove(id);
+            await recoveryCodes.remove(id);
+          },
           cancelPendingLogins: (id) => totp.cancelChallenges(id),
         },
         requests: new PostgresSecondFactorRequestRepository(bound),
@@ -575,11 +696,38 @@ export class AccountChangeService {
           await transaction.delete(passkeyChallenges).where(eq(passkeyChallenges.userId, id));
           return (await transaction.delete(userPasskeys).where(eq(userPasskeys.userId, id)).returning({ id: userPasskeys.id })).length > 0;
         },
-        notify: async (id) => {
+        // Os desafios em andamento caem junto: nenhum foi pedido já sem esta chave.
+        removePasskey: async (id, passkeyId) => {
+          await transaction.delete(passkeyChallenges).where(eq(passkeyChallenges.userId, id));
+          await transaction.delete(userPasskeys).where(and(eq(userPasskeys.userId, id), eq(userPasskeys.id, passkeyId)));
+        },
+        listPasskeys: (id) => transaction.select({ id: userPasskeys.id, createdAt: userPasskeys.createdAt, suspendedAt: userPasskeys.suspendedAt }).from(userPasskeys).where(eq(userPasskeys.userId, id)),
+        suspendPasskeys: async (id) => {
+          await transaction.delete(passkeyChallenges).where(eq(passkeyChallenges.userId, id));
+          const passkeys = await transaction.update(userPasskeys).set({ suspendedAt: sql`COALESCE(${userPasskeys.suspendedAt}, now())` }).where(eq(userPasskeys.userId, id)).returning();
+          if (passkeys.length === 0) return undefined;
+          const ticket = randomBytes(32).toString('base64url');
+          const expiresAt = new Date(Date.now() + REVIEW_TTL_MS);
+          await transaction.insert(passkeyChallenges).values({ id: randomUUID(), userId: id, challenge: hashSecret(ticket), purpose: 'reactivation_ticket', expiresAt });
+          return { ticket, expiresAt: expiresAt.toISOString(), passkeys: passkeys.map(publicPasskey) };
+        },
+        removeSuspendedPasskeys: async (id) => {
+          await transaction.delete(passkeyChallenges).where(eq(passkeyChallenges.userId, id));
+          return (await transaction.delete(userPasskeys).where(and(eq(userPasskeys.userId, id), isNotNull(userPasskeys.suspendedAt))).returning({ id: userPasskeys.id })).length;
+        },
+        isReviewOpen: async (id, ticketId) => (
+          await transaction.select({ id: passkeyChallenges.id }).from(passkeyChallenges)
+            .where(and(eq(passkeyChallenges.id, ticketId), eq(passkeyChallenges.userId, id), ...openReview())).limit(1)
+        ).length > 0,
+        hasGoogleIdentity: (id) => bound.withCredentialUserId(id, async (scoped) => (
+          await scoped.select({ id: googleAuthIdentities.id }).from(googleAuthIdentities).where(eq(googleAuthIdentities.userId, id)).limit(1)
+        ).length > 0),
+        notify: async (id, notice) => {
           const user = await users.getUserById(id);
           if (!user) return;
           await transaction.insert(authPasswordResetRequestOutbox).values({
             id: randomUUID(), recipientEmail: user.email, deliveryKind: 'security_notice', expiresAt: new Date(Date.now() + NOTICE_TTL_MS),
+            noticeEvent: notice?.event ?? null, noticeDevice: notice?.device?.slice(0, 80) || null,
           });
         },
         lock,
@@ -593,7 +741,10 @@ export class AccountChangeService {
     const ports = async (): Promise<AccountPorts> => ({
       // As sessões vão direto no repositório: o histórico é gravado uma vez só, em completeUserRevocation.
       credentials, sessions: await sessions.repository(), users, membership, links: await accountFlows.repository(), audit, apiKeys, secondFactor,
-      requests: secondFactorRequests, removePasskeys: async () => false, notify: async () => undefined, lock: async () => undefined,
+      requests: secondFactorRequests, notify: async () => undefined, lock: async () => undefined,
+      // Chave de acesso e identidade Google só existem no banco.
+      removePasskeys: async () => false, removePasskey: async () => undefined, listPasskeys: async () => [],
+      suspendPasskeys: async () => undefined, removeSuspendedPasskeys: async () => 0, isReviewOpen: async () => false, hasGoogleIdentity: async () => false,
     });
     if (userId === undefined) return work(await ports());
     const queue = queues.get(credentials) ?? new Map<string, Promise<unknown>>();
@@ -653,6 +804,22 @@ export function invitationContext(target: { tenantId: string; companyId: string 
   });
 }
 
+async function assertMayEnroll(ports: AccountPorts, input: { userId: string; sessionId: string }): Promise<void> {
+  if ((await ports.credentials.getByUserId(input.userId))?.emailVerified === false) throw new AccountChangeRejected('email_unproven');
+  await assertSessionActive(ports, input);
+}
+
+async function assertSessionActive(ports: AccountPorts, input: { userId: string; sessionId: string }): Promise<void> {
+  const sessions = await ports.sessions.listActiveSessionsByUser(input.userId);
+  if (!sessions.some((session) => session.id === input.sessionId)) throw new AccountChangeRejected('session_ended');
+}
+
+/** Quando nasceu o método forte mais novo da pessoa: segundo fator, códigos de recuperação ou chave de acesso. */
+async function newestMethodAt(ports: AccountPorts, userId: string): Promise<Date | undefined> {
+  const dates = [await ports.secondFactor.newestMethodAt(userId), ...(await ports.listPasskeys(userId)).map((passkey) => passkey.createdAt)];
+  return latest(dates);
+}
+
 /** `before`: só o pedido feito antes dessa hora. */
 async function cancelRequest(ports: AccountPorts, userId: string, before?: Date): Promise<void> {
   if (!await ports.requests.cancelOpen(userId, before)) return;
@@ -681,11 +848,40 @@ async function suspendApiKeys(ports: AccountPorts, userId: string, removed: stri
   return suspended;
 }
 
-/** Credencial que deixou de valer: auditoria que a pessoa vê e aviso por e-mail. */
-async function recordRemoved(ports: AccountPorts, userId: string, reasonCodes: string[]): Promise<void> {
-  if (reasonCodes.length === 0) return;
+/** Credencial que deixou de valer: auditoria que a pessoa vê e aviso por e-mail. `notice` diz também o que nasceu. */
+async function recordRemoved(ports: AccountPorts, userId: string, reasonCodes: string[], notice?: SecurityNotice): Promise<void> {
+  if (reasonCodes.length === 0 && !notice) return;
   for (const reasonCode of reasonCodes) await ports.audit.record({ action: 'credential_removed', status: 'success', userId, reasonCode });
-  await ports.notify(userId);
+  await ports.notify(userId, notice);
+}
+
+const active = <T extends { suspendedAt: Date | null }>(passkeys: T[]): T[] => passkeys.filter((passkey) => !passkey.suspendedAt);
+
+const openReview = () => [eq(passkeyChallenges.purpose, 'reactivation_ticket'), isNull(passkeyChallenges.consumedAt), gt(passkeyChallenges.expiresAt, new Date())];
+
+export function noticeFrom(event: SecurityNotice['event'], device: string | undefined): SecurityNotice {
+  return device ? { event, device } : { event };
+}
+
+function resetNotice(review: PasskeyReview | undefined, created: boolean, device: string | undefined): SecurityNotice | undefined {
+  if (review) return noticeFrom('passkeys_suspended', device);
+  return created ? noticeFrom('password_created', device) : undefined;
+}
+
+async function notified<T>(ports: AccountPorts, userId: string, notice: SecurityNotice, result: T): Promise<T> {
+  if (!(result instanceof Error)) await ports.notify(userId, notice);
+  return result;
+}
+
+/** Senha redefinida pelo e-mail: chave de antes da comprovação sai; as outras ficam suspensas até a pessoa rever. */
+async function setPasskeysAside(ports: AccountPorts, userId: string, beforeEmailProof: boolean, removed: string[]): Promise<PasskeyReview | undefined> {
+  if (beforeEmailProof) {
+    if (await ports.removePasskeys(userId)) removed.push('PASSKEYS_BEFORE_EMAIL_PROOF');
+    return undefined;
+  }
+  const review = await ports.suspendPasskeys(userId);
+  if (review) removed.push('PASSKEYS_SUSPENDED');
+  return review;
 }
 
 async function revokeSessions(ports: AccountPorts, userId: string, scope: { keepSessionId?: string; tenantId?: string } = {}): Promise<AuthSession[]> {

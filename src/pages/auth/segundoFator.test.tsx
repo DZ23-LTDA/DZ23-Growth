@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { startAuthentication } from "@simplewebauthn/browser";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/http/ApiError";
@@ -8,6 +9,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 /** Redefinição de senha de conta com segundo fator: pede o código, mostra as chaves suspensas e oferece a saída. */
 const post = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<object>()), api: { post, get: vi.fn() } }));
+vi.mock("@simplewebauthn/browser", () => ({ browserSupportsWebAuthn: () => true, startAuthentication: vi.fn(async () => ({ id: "credencial" })), startRegistration: vi.fn() }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
@@ -75,5 +77,72 @@ describe("redefinição de senha com segundo fator", () => {
     post.mockResolvedValueOnce({ data: { ok: true, suspendedApiKeys: [] } });
     await submitPassword();
     expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
+  });
+
+  describe("revisão das chaves de acesso", () => {
+    const phone = { id: "p1", name: "Celular", deviceType: "multiDevice", backedUp: true, createdAt: "2026-07-27T12:00:00.000Z", lastUsedAt: "2026-12-01T12:00:00.000Z", suspended: true };
+    const unknown = { id: "p2", name: "Notebook", deviceType: "singleDevice", backedUp: false, createdAt: "2026-12-26T12:00:00.000Z", suspended: true };
+    const reset = (extra: object = {}) => ({ data: { ok: true, suspendedApiKeys: [], passkeyReview: { ticket: "bilhete", expiresAt: "2026-12-27T12:15:00.000Z", passkeys: [phone, unknown] }, ...extra } });
+
+    it("mostra aparelho, data e último uso; reativa a reconhecida com o aparelho e remove as outras ao concluir", async () => {
+      post.mockResolvedValueOnce(reset()).mockResolvedValueOnce({ data: { challenge: "s" } })
+        .mockResolvedValueOnce({ data: { ...phone, suspended: false } }).mockResolvedValueOnce({ data: { removed: 1 } });
+      const actor = await submitPassword();
+
+      expect(await screen.findByRole("heading", { name: "Revise suas chaves de acesso" })).toBeInTheDocument();
+      expect(screen.getByText(/foram suspensas/u)).toHaveFocus();
+      const [first, second] = screen.getAllByRole("listitem");
+      expect(first).toHaveTextContent(/Celular.*Sincronizada.*Criada em 27\/07\/2026.*Último uso em 01\/12\/2026/u);
+      expect(second).toHaveTextContent(/Notebook.*Só em um aparelho.*Criada em 26\/12\/2026.*Ainda não usada/u);
+      await expectNoAxeViolations(document.body);
+
+      await actor.click(screen.getByRole("button", { name: "Reativar Celular" }));
+      expect(await screen.findByText("Reativada")).toBeInTheDocument();
+      expect(startAuthentication).toHaveBeenCalledWith({ optionsJSON: { challenge: "s" } });
+      expect(post).toHaveBeenLastCalledWith("/api/auth/passkeys/review/verify", { ticket: "bilhete", passkeyId: "p1", response: { id: "credencial" } }, expect.anything());
+      await actor.click(screen.getByRole("button", { name: "Concluir e remover a chave que sobrou" }));
+      expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
+      expect(post).toHaveBeenLastCalledWith("/api/auth/passkeys/review/finish", { ticket: "bilhete" }, expect.anything());
+    });
+
+    it("cancelar no navegador não muda nada; decidir depois segue sem remover", async () => {
+      post.mockResolvedValueOnce(reset()).mockResolvedValueOnce({ data: { challenge: "s" } });
+      vi.mocked(startAuthentication).mockRejectedValueOnce(Object.assign(new Error("x"), { name: "NotAllowedError" }));
+      const actor = await submitPassword();
+      await actor.click(await screen.findByRole("button", { name: "Reativar Notebook" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Nada mudou/u);
+      expect(screen.getByRole("button", { name: "Concluir e remover as 2 que sobraram" })).toBeEnabled();
+      await actor.click(screen.getByRole("button", { name: "Decidir depois" }));
+      expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
+      expect(post).toHaveBeenCalledTimes(2);
+    });
+
+    it("prazo acabado: diz onde continuar e só deixa entrar", async () => {
+      post.mockResolvedValueOnce(reset()).mockRejectedValueOnce(refused("PASSKEY_REVIEW_EXPIRED", 410));
+      const actor = await submitPassword();
+      await actor.click(await screen.findByRole("button", { name: "Concluir e remover as 2 que sobraram" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Configurações, Segurança/u);
+      expect(screen.queryByRole("button", { name: /Concluir/u })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reativar Celular" })).toBeDisabled();
+      await actor.click(screen.getByRole("button", { name: "Entrar" }));
+      expect(await screen.findByText("Tela de entrada")).toBeInTheDocument();
+    });
+
+    it("com chaves de API também suspensas, elas aparecem depois da revisão", async () => {
+      post.mockResolvedValueOnce(reset({ suspendedApiKeys: [{ name: "Loja virtual", maskedToken: "dz23_live_ab…yz" }] }));
+      const actor = await submitPassword();
+      await actor.click(await screen.findByRole("button", { name: "Decidir depois" }));
+      expect(await screen.findByText(/Loja virtual/u)).toBeInTheDocument();
+    });
+  });
+
+  it("Perdi meu aparelho pede a revisão com o link do e-mail, sem trocar a senha", async () => {
+    post.mockResolvedValueOnce({ data: { accepted: true } });
+    render(<MemoryRouter initialEntries={["/auth/reset?token=link-do-email"]}><ResetPasswordPage /></MemoryRouter>);
+    const actor = userEvent.setup();
+    await actor.click(screen.getByRole("button", { name: "Perdi meu aparelho" }));
+    await actor.click(screen.getByRole("button", { name: "Pedir a revisão da minha conta" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Pedido registrado");
+    expect(post).toHaveBeenCalledExactlyOnceWith("/api/auth/second-factor-requests", { resetToken: "link-do-email" }, expect.anything());
   });
 });

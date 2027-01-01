@@ -35,7 +35,13 @@ export type TotpRecord = {
 
 /** O que o login já provou antes do segundo fator; vira a sessão quando o código confere. */
 export type TotpLoginContext = {
-  method: 'password' | 'google';
+  method: 'password' | 'google' | 'passkey';
+  /**
+   * CHAVE-1: login aberto com chave de acesso. A chave é conferida de novo quando a sessão nasce. `tenant`: falta
+   * escolher a empresa (a assinatura já foi conferida); `proof`: a chave não confirmou a pessoa e falta um segundo passo;
+   * `key`: a senha veio primeiro e falta a chave (`id` ainda vazio).
+   */
+  passkey?: { id: string; userVerified: boolean; awaiting: 'tenant' | 'proof' | 'key' };
   user: { userId: string; name: string; status: string };
   tenantId: string;
   companyIds: string[];
@@ -68,6 +74,8 @@ export interface TotpRepository {
   confirm(userId: string, input: { recoveryCodesHash: string[]; step: number; now: Date }, afterWrite?: TotpAfterWrite): Promise<boolean>;
   /** Desliga: apaga o 2FA e os desafios (numa transação só, com o `afterWrite`). */
   remove(userId: string, afterWrite?: TotpAfterWrite): Promise<void>;
+  /** Esvazia a lista de códigos e devolve os que ainda valiam. */
+  takeRecoveryCodes(userId: string): Promise<string[]>;
   /** Avança o último passo aceito, só se `step` for maior (atômico contra replay concorrente). */
   advanceStep(userId: string, step: number): Promise<boolean>;
   /** Remove o hash da lista, só se estiver lá (atômico: um código vale uma vez). */
@@ -75,9 +83,9 @@ export interface TotpRepository {
   /**
    * F1-FIX7 item 7: desliga o 2FA com um código de recuperação numa transação só: apaga o 2FA e os
    * desafios só se o código ainda estiver na lista, e roda o `afterWrite` junto. `false` = código
-   * já gasto ou 2FA já desligado (nada muda).
+   * já gasto ou 2FA já desligado (nada muda); senão, os códigos que sobraram.
    */
-  removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<boolean>;
+  removeWithRecoveryCode(userId: string, codeHash: string, afterWrite?: TotpAfterWrite): Promise<string[] | false>;
   registerFailure(userId: string, now: Date, policy: TotpLockPolicy): Promise<void>;
   clearFailures(userId: string): Promise<void>;
   createChallenge(record: Omit<TotpChallengeRecord, 'attempts' | 'consumedAt'>): Promise<void>;

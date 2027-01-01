@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Eye, EyeOff, Fingerprint } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,22 +16,63 @@ import {
 import { AppLogo } from "@/components/layout/AppLogo";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
+import { ApiError } from "@/lib/http/ApiError";
 import { loginErrorMessage } from "./loginErrorMessage";
 import { selectableTenantsFromError, type SelectableTenant } from "./tenantSelection";
 import { invitationTokenFromRoute, postLoginTarget } from "./loginRedirect";
 import { useAuthStore } from "@/stores/authStore";
 import { AuthApiClient } from "@/services/auth/auth-api-client";
 import { mountGoogleSignInButton } from "@/services/auth/google-identity-client";
+import { PasskeyInvite } from "@/components/auth/PasskeyInvite";
+import { accessKeyOffer } from "@/services/auth/access-key-offer";
+import { LostDeviceHelp } from "@/components/auth/LostDeviceHelp";
+import { PASSKEY_UNSUPPORTED, PasskeySecondStepError, passkeySupported, passkeyWasCancelled, serverCodeOf } from "@/services/auth/passkey-errors";
 import { UnknownSecondFactor } from "@/components/auth/UnknownSecondFactor";
 import { TotpRequiredError, totpErrorMessage, totpServerCode } from "@/services/auth/totp-api-client";
 
 const REMEMBER_KEY = "dz23.login.remember";
+
+const PASSWORD_FIRST = "Entrar com senha e chave de acesso";
+
+/** Por que a chave de acesso não serviu, e o que fazer: sempre voltando à senha. */
+function passkeyLoginMessage(error: unknown, passwordFirst: boolean): string {
+  if (passkeyWasCancelled(error)) {
+    return passwordFirst
+      ? "Você cancelou ou o prazo acabou. Tente de novo com a chave por perto, ou entre só com a senha."
+      : `O aparelho não achou a chave, você cancelou ou o prazo acabou. Se a sua chave não tem digital, rosto nem PIN, digite a senha e toque em ${PASSWORD_FIRST}.`;
+  }
+  switch (serverCodeOf(error)) {
+    case "PASSKEY_CHALLENGE_INVALID":
+    case "TOTP_CHALLENGE_INVALID":
+      return "O prazo desta tentativa acabou. Comece de novo ou entre com a senha.";
+    case "PASSKEY_AUTHENTICATION_INVALID":
+      return "Não foi possível entrar com essa chave de acesso. Entre com a senha.";
+    case "PASSKEY_VERIFICATION_REQUIRED":
+      return "Esta chave não confere que é você (sem digital, rosto ou PIN) e a conta não tem senha nem segundo fator. Entre com o Google.";
+    case "PASSKEY_NOT_FOUND":
+      return "Sua conta não tem chave de acesso ativa. Entre só com a senha.";
+    case "LOGIN_PASSWORD_INVALID":
+      if (passwordFirst) return loginErrorMessage(error);
+      return "Sua conta não participa dessa empresa. Comece de novo ou entre com a senha.";
+    default:
+      return loginErrorMessage(error);
+  }
+}
 export function LoginPage() {
   const defaultRoute = import.meta.env.VITE_APP_SHELL === "admin-master" ? "/" : "/dashboard";
   usePageTitle("Entrar");
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { signIn, signInWithPasskey, signInWithGoogleCredential, signInWithTotp, isAuthenticated, loading } = useAuth();
+  // Convite da chave de acesso antes do Início: conta recém-criada por convite, ou volta de quem comprovou o e-mail.
+  const arrival = useLocation().state as { newAccount?: { email: string; needsEmailProof: boolean }; passwordReset?: boolean } | null;
+  const [inviteClosed, setInviteClosed] = useState(false);
+  function accessKeyInvite(enteredEmail: string | undefined) {
+    const entered = (enteredEmail ?? "").toLowerCase();
+    if (inviteClosed || !entered || !passkeySupported()) return null;
+    if (arrival?.newAccount?.email.toLowerCase() === entered) return { email: entered, needsEmailProof: arrival.newAccount.needsEmailProof };
+    return arrival?.passwordReset && accessKeyOffer.isFor(entered) ? { email: entered, needsEmailProof: false } : null;
+  }
+  const { signIn, signInWithPasskey, signInWithPasskeyStep, signInWithGoogleCredential, signInWithTotp, isAuthenticated, loading } = useAuth();
   const invitationToken = invitationTokenFromRoute(params.get("from"));
   const invitationArgs: [string?] = invitationToken ? [invitationToken] : [];
   const emailInputRef = useRef<HTMLInputElement>(null);
@@ -53,7 +94,15 @@ export function LoginPage() {
   const [modal, setModal] = useState<null | "terms" | "privacy">(null);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
   // F1-E3: senha certa de quem tem 2FA: falta o código do aplicativo (ou de recuperação).
-  const [totpChallenge, setTotpChallenge] = useState<{ challengeId: string; email: string | null } | null>(null);
+  const [totpChallenge, setTotpChallenge] = useState<{ challengeId: string; email: string | null; codesOnly?: boolean } | null>(null);
+  // Chave de acesso: empresa a escolher e senha a completar, no mesmo pedido já aberto pela chave.
+  const [passkeyChallengeId, setPasskeyChallengeId] = useState<string | null>(null);
+  /** A senha vem antes da chave: a escolha de empresa continua por aqui. */
+  const [passwordFirst, setPasswordFirst] = useState(false);
+  const [passwordStep, setPasswordStep] = useState<string | null>(null);
+  const [passwordOption, setPasswordOption] = useState<string | null>(null);
+  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
+  const passkeyEmailRef = useRef("");
   const [totpCode, setTotpCode] = useState("");
   const [totpError, setTotpError] = useState<string | null>(null);
   const totpInputRef = useRef<HTMLInputElement>(null);
@@ -62,6 +111,10 @@ export function LoginPage() {
   useEffect(() => {
     if (totpChallenge) totpInputRef.current?.focus();
   }, [totpChallenge]);
+  // O aviso só existe depois que os campos voltam a ficar utilizáveis: o foco vai para a senha.
+  useEffect(() => {
+    if (passkeyNotice && !busy) passwordInputRef.current?.focus();
+  }, [passkeyNotice, busy]);
 
   function askTotp(error: TotpRequiredError, submittedEmail: string | null) {
     setTenantChoices([]);
@@ -112,6 +165,8 @@ export function LoginPage() {
 
   function redirectAfter() {
     const auth = useAuthStore.getState();
+    // O convite é desenhado por esta tela: sair agora o pularia.
+    if (accessKeyInvite(auth.user?.email)) return;
     navigate(postLoginTarget({
       requestedRoute: params.get("from") ?? params.get("redirect") ?? defaultRoute,
       onboardingRequired: auth.onboardingRequired,
@@ -128,6 +183,10 @@ export function LoginPage() {
     if (!submittedEmail || !submittedPassword) return toast.error("Informe e-mail e senha");
     if (busy) return;
     setBusy(true);
+    setPasskeyNotice(null);
+    setPasskeyChallengeId(null);
+    setPasswordStep(null);
+    setPasswordFirst(false);
     try {
       await signIn(submittedEmail, submittedPassword, tenantSlug, ...invitationArgs);
       if (remember) localStorage.setItem(REMEMBER_KEY, submittedEmail);
@@ -177,6 +236,7 @@ export function LoginPage() {
         else localStorage.removeItem(REMEMBER_KEY);
       }
       setTotpChallenge(null);
+      setPasswordOption(null);
       toast.success("Bem-vindo de volta");
       redirectAfter();
     } catch (err) {
@@ -196,30 +256,135 @@ export function LoginPage() {
   }
 
   function cancelTotp() {
+    setPasswordOption(null);
     setTotpChallenge(null);
     setTotpCode("");
     setTotpError(null);
   }
 
-  async function submitPasskey() {
-    const submittedEmail = (emailInputRef.current?.value ?? email).trim();
-    if (!submittedEmail) return toast.error("Informe o e-mail para usar sua passkey");
+  function resetPasskeyFlow() {
+    setTenantChoices([]);
+    setPasskeyChallengeId(null);
+    setPasswordStep(null);
+    setPasswordOption(null);
+    setPasswordFirst(false);
+  }
+
+  function passkeyEntered() {
+    resetPasskeyFlow();
+    if (remember && passkeyEmailRef.current) localStorage.setItem(REMEMBER_KEY, passkeyEmailRef.current);
+    toast.success("Bem-vindo de volta");
+    redirectAfter();
+  }
+
+  /** Segundo fator, senha, escolha de empresa ou volta à senha com o motivo. */
+  function passkeyFailed(err: unknown, afterPassword: boolean) {
+    if (err instanceof PasskeySecondStepError) {
+      setTenantChoices([]);
+      setPasskeyChallengeId(null);
+      const takesCode = err.methods.includes("totp") || err.methods.includes("recovery_code");
+      if (!takesCode) {
+        setPassword("");
+        setPasswordStep(err.challengeId);
+        return;
+      }
+      setPasswordOption(err.methods.includes("password") ? err.challengeId : null);
+      setTotpCode("");
+      setTotpError(null);
+      setTotpChallenge({ challengeId: err.challengeId, email: passkeyEmailRef.current || null, codesOnly: !err.methods.includes("totp") });
+      return;
+    }
+    const choices = selectableTenantsFromError(err);
+    const challengeId = ApiError.from(err).details?.challengeId;
+    if (choices && (afterPassword || typeof challengeId === "string")) {
+      setPasskeyChallengeId(typeof challengeId === "string" ? challengeId : null);
+      setPasswordFirst(afterPassword);
+      setTenantChoices(choices);
+      return;
+    }
+    // Senha errada ou bloqueio: continua no mesmo passo, com a mensagem do servidor.
+    const code = serverCodeOf(err);
+    if (code === "AUTH_PASSWORD_CURRENT_INVALID" || code === "LOGIN_BRUTE_FORCE_BLOCKED") {
+      const remaining = ApiError.from(err).details?.remainingAttempts;
+      setPassword("");
+      setPasskeyNotice(code === "LOGIN_BRUTE_FORCE_BLOCKED"
+        ? ApiError.from(err).message
+        : `Senha incorreta.${typeof remaining === "number" ? ` Tentativas restantes: ${remaining}.` : ""}`);
+      return;
+    }
+    resetPasskeyFlow();
+    setPasskeyNotice(passkeyLoginMessage(err, afterPassword));
+  }
+
+  async function runPasskey(enter: () => Promise<unknown>, afterPassword = false) {
     if (busy) return;
     setBusy(true);
+    setPasskeyNotice(null);
     try {
-      await signInWithPasskey(submittedEmail);
-      if (remember) localStorage.setItem(REMEMBER_KEY, submittedEmail);
-      toast.success("Autenticação confirmada");
-      redirectAfter();
+      await enter();
+      passkeyEntered();
     } catch (err) {
-      toast.error(loginErrorMessage(err));
+      passkeyFailed(err, afterPassword);
     } finally {
       setBusy(false);
     }
   }
 
+  async function submitPasskey() {
+    const submittedEmail = (emailInputRef.current?.value ?? email).trim();
+    if (!submittedEmail) {
+      setPasskeyNotice("Informe o e-mail para usar sua chave de acesso.");
+      emailInputRef.current?.focus();
+      return;
+    }
+    if (!passkeySupported()) {
+      setPasskeyNotice(`${PASSKEY_UNSUPPORTED} Entre com a senha.`);
+      passwordInputRef.current?.focus();
+      return;
+    }
+    resetPasskeyFlow();
+    passkeyEmailRef.current = submittedEmail;
+    await runPasskey(() => signInWithPasskey(submittedEmail));
+  }
+
+  /** Para a chave sem digital, rosto nem PIN: o navegador só a encontra depois que a senha confere. */
+  async function submitPasswordFirst(tenantSlug?: string) {
+    const submittedEmail = (emailInputRef.current?.value ?? email).trim();
+    const submittedPassword = passwordInputRef.current?.value ?? password;
+    if (!submittedEmail || !submittedPassword) {
+      setPasskeyNotice(`Digite o e-mail e a senha e toque em ${PASSWORD_FIRST}.`);
+      if (!submittedEmail) emailInputRef.current?.focus();
+      return;
+    }
+    if (!passkeySupported()) return setPasskeyNotice(`${PASSKEY_UNSUPPORTED} Entre só com a senha.`);
+    resetPasskeyFlow();
+    passkeyEmailRef.current = submittedEmail;
+    await runPasskey(() => signInWithPasskeyStep({ kind: "password_first", email: submittedEmail, password: submittedPassword, ...(tenantSlug ? { tenantSlug } : {}) }), true);
+  }
+
+  function chooseTenant(slug: string) {
+    if (passwordFirst) return void submitPasswordFirst(slug);
+    if (!passkeyChallengeId) return void submitCredentials(slug);
+    void runPasskey(() => signInWithPasskeyStep({ kind: "tenant", challengeId: passkeyChallengeId, tenantSlug: slug }));
+  }
+
+  function onSubmitPasskeyPassword(e: React.FormEvent) {
+    e.preventDefault();
+    const value = passwordInputRef.current?.value ?? password;
+    if (!value) return setPasskeyNotice("Digite sua senha para concluir a entrada.");
+    if (passwordStep) void runPasskey(() => signInWithPasskeyStep({ kind: "password", challengeId: passwordStep, password: value }));
+  }
+
   if (isAuthenticated) {
     const auth = useAuthStore.getState();
+    const invite = accessKeyInvite(auth.user?.email);
+    if (invite) {
+      return (
+        <main className="flex min-h-screen items-center justify-center bg-muted/40 px-4 py-6">
+          <PasskeyInvite {...invite} onDone={() => { accessKeyOffer.forget(); setInviteClosed(true); }} />
+        </main>
+      );
+    }
     return <Navigate to={postLoginTarget({
       requestedRoute: params.get("from") ?? params.get("redirect") ?? defaultRoute,
       onboardingRequired: auth.onboardingRequired,
@@ -262,30 +427,35 @@ export function LoginPage() {
                       variant="outline"
                       className="w-full justify-start"
                       disabled={busy}
-                      onClick={() => void submitCredentials(tenant.slug)}
+                      onClick={() => chooseTenant(tenant.slug)}
                     >
                       {tenant.name}
                     </Button>
                   </li>
                 ))}
               </ul>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setTenantChoices([])}>
+              <Button type="button" variant="ghost" size="sm" onClick={resetPasskeyFlow}>
                 Cancelar
               </Button>
             </section>
           ) : null}
 
+          {passkeyNotice ? (
+            <p id="passkey-notice" role="alert" className="mb-4 rounded-md border border-destructive/40 px-3 py-2 text-sm">{passkeyNotice}</p>
+          ) : null}
+
           {totpChallenge ? (
             <form onSubmit={onSubmitTotp} className="space-y-4" aria-labelledby="totp-title" noValidate>
               <div>
-                <h2 id="totp-title" className="text-sm font-medium">Verificação em duas etapas</h2>
+                <h2 id="totp-title" className="text-sm font-medium">{totpChallenge.codesOnly ? "Falta um código de recuperação" : "Verificação em duas etapas"}</h2>
                 <p className="text-sm text-muted-foreground">
-                  Digite o código de 6 dígitos que aparece no seu aplicativo autenticador. Sem o
-                  celular? Use um código de recuperação.
+                  {totpChallenge.codesOnly
+                    ? "A chave de acesso foi aceita, mas este aparelho não conferiu que é você. Digite um dos códigos de recuperação que você guardou."
+                    : "Digite o código de 6 dígitos que aparece no seu aplicativo autenticador. Sem o celular? Use um código de recuperação."}
                 </p>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="totp-code">Código de verificação</Label>
+                <Label htmlFor="totp-code">{totpChallenge.codesOnly ? "Código de recuperação" : "Código de verificação"}</Label>
                 <Input
                   ref={totpInputRef}
                   id="totp-code"
@@ -306,10 +476,28 @@ export function LoginPage() {
               <Button type="submit" className="w-full" disabled={busy}>
                 {busy ? "Conferindo..." : "Confirmar código"}
               </Button>
-              <UnknownSecondFactor proof={{ challengeId: totpChallenge.challengeId }} />
+              {passwordOption ? (
+                <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => { setTotpChallenge(null); setPassword(""); setPasswordStep(passwordOption); }}>
+                  Usar minha senha
+                </Button>
+              ) : null}
+              {totpChallenge.codesOnly ? null : <UnknownSecondFactor proof={{ challengeId: totpChallenge.challengeId }} />}
               <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={cancelTotp}>
                 Voltar
               </Button>
+            </form>
+          ) : passwordStep ? (
+            <form onSubmit={onSubmitPasskeyPassword} className="space-y-4" aria-labelledby="passkey-password-title" noValidate>
+              <div>
+                <h2 id="passkey-password-title" className="text-sm font-medium">Falta a sua senha</h2>
+                <p className="text-sm text-muted-foreground">A chave de acesso foi aceita, mas este aparelho não conferiu que é você. Digite a senha para entrar.</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="password">Senha</Label>
+                <Input id="password" ref={passwordInputRef} autoFocus type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </div>
+              <Button type="submit" className="w-full" disabled={busy}>{busy ? "Entrando..." : "Entrar"}</Button>
+              <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={() => { resetPasskeyFlow(); setPasskeyNotice(null); setPassword(""); }}>Voltar</Button>
             </form>
           ) : (
             <>
@@ -377,8 +565,15 @@ export function LoginPage() {
               </div>
             )}
             <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={() => void submitPasskey()}>
-              <Fingerprint className="mr-2 h-4 w-4" />Entrar com passkey
+              <Fingerprint className="mr-2 h-4 w-4" aria-hidden="true" />Entrar com chave de acesso
             </Button>
+            <Button type="button" variant="ghost" className="mt-2 w-full" disabled={busy} aria-describedby="password-first-help" onClick={() => void submitPasswordFirst()}>
+              {PASSWORD_FIRST}
+            </Button>
+            <p id="password-first-help" className="mt-1 text-center text-xs text-muted-foreground">
+              Para chave que não tem digital, rosto nem PIN. Digite o e-mail e a senha acima; depois o navegador pede a chave.
+            </p>
+            <div className="mt-3"><LostDeviceHelp /></div>
             </>
           )}
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Leva para fora do servidor o registro dos apagamentos (docs/security/politica-de-retencao.md, "Cópias de segurança").
 # Uso: dz23-registro-apagamentos [--primeira-vez "<frase>" | --retomar "<frase>" | --encerrar]. --retomar: a rotina ficou parada mais de uma hora. A frase, que o comando confere, diz que o banco
-# está em uso e não veio de uma cópia. --encerrar é a última exportação antes de uma parada, com o sistema fechado e o
+# está em uso e que nenhuma cópia restaurada nele ficou sem refazer. --encerrar é a última exportação antes de uma parada, com o sistema fechado e o
 # timer desligado (docs/disaster-recovery-runbook.md). O registro tem só identificador, resumo e hora: dado pseudonimizado, lido só pelo root.
 # Se o banco for uma cópia restaurada, a exportação recusa e nada aqui é trocado: siga docs/disaster-recovery-runbook.md.
 set -Eeuo pipefail

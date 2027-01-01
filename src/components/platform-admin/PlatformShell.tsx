@@ -40,6 +40,9 @@ function CriticalAlertsBar() {
     queryKey: ["admin-master", "overview"],
     queryFn: () => repo.getOverview(),
     staleTime: 60_000,
+    // O estado do banco pode mudar com o painel aberto. Com a janela escondida, só ao voltar.
+    refetchInterval: 5 * 60_000,
+    refetchOnWindowFocus: true,
   });
   const { data: webhooks } = useQuery({
     queryKey: ["admin-master", "webhooks"],
@@ -54,13 +57,15 @@ function CriticalAlertsBar() {
   const criticalErrors = overview?.criticalErrors ?? 0;
   const webhooksFailing = webhooks?.filter((w) => w.status === "failing").length ?? 0;
   const servicesOffline = services?.filter((s) => s.status !== "online").length ?? 0;
+  const databaseWaiting = overview?.databaseRecovery !== undefined && overview.databaseRecovery !== "liberado";
   const anything =
     criticalErrors + webhooksFailing + servicesOffline;
-  if (!anything) return null;
+  if (!anything && !databaseWaiting) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
       <AlertTriangle className="h-3.5 w-3.5" />
       <span className="font-medium">Atenção:</span>
+      {databaseWaiting ? <Badge variant="destructive">{overview.databaseRecovery === null ? "Não foi possível ver se o banco está liberado" : "Banco vindo de uma cópia, ainda não liberado"}</Badge> : null}
       {criticalErrors ? <Badge variant="destructive">{criticalErrors} erros críticos</Badge> : null}
       {webhooksFailing ? <Badge className="bg-amber-200 text-amber-900">{webhooksFailing} webhooks com falha</Badge> : null}
       {servicesOffline ? <Badge variant="destructive">{servicesOffline} serviços offline</Badge> : null}

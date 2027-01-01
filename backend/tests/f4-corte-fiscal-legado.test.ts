@@ -7,7 +7,7 @@ import * as fiscalFocus from '../api/src/fiscal-focus/index.js';
 import * as legacyPlugin from '../api/src/plugins/public-fiscal-focus.js';
 import { modelsWithEngine } from '../shared/src/fiscal-document-models.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
-import { accessTestMemberData, accessTestToken, ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, errorCode } from './helpers/access-members.js';
+import { accessTestMemberData, accessTestToken, ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
@@ -35,11 +35,7 @@ async function appWithFiscal() {
 async function post(actor: string, url: string, payload: unknown) {
   const context = await appWithFiscal();
   try {
-    return await context.app.inject({
-      method: 'POST', url,
-      headers: { authorization: `Bearer ${await accessTestToken(actor)}`, 'idempotency-key': `l1-${randomUUID()}` },
-      payload: payload as Record<string, unknown>,
-    });
+    return await sendAs(context.app, actor, { method: 'POST', url, payload });
   } finally {
     await context.app.close();
   }

@@ -252,13 +252,12 @@ describe('Auth session and token issuer contracts', () => {
     expect(validateSpy).not.toHaveBeenCalled();
   });
 
-  it('accepts a same-browser retry after a reload-aborted rotation', async () => {
+  it('repeats the answer of the same request after a reload-aborted rotation, without advancing it', async () => {
     const repository = new InMemorySessionRepository();
     const sessions = new SessionsService(repository);
     const session = await createSession(repository);
     const oldRefreshToken = 'dz23_rt_reload_token';
     const firstNewToken = 'dz23_rt_reload_first';
-    const retryNewToken = 'dz23_rt_reload_retry';
     const rotatedAt = new Date().toISOString();
     const audit = {
       ipHash: session.metadata.ipHash,
@@ -281,16 +280,16 @@ describe('Auth session and token issuer contracts', () => {
     const retry = await sessions.rotateRefreshToken({
       sessionId: session.id,
       refreshToken: oldRefreshToken,
-      newRefreshToken: retryNewToken,
+      newRefreshToken: firstNewToken,
       audit,
     });
 
     expect(first).toMatchObject({ success: true, refreshToken: firstNewToken });
-    expect(retry).toMatchObject({ success: true, refreshToken: retryNewToken });
-    await expect(repository.getSessionById(session.id)).resolves.toMatchObject({ status: 'active' });
+    expect(retry).toMatchObject({ success: true, refreshToken: firstNewToken, refreshTokenVersion: 3 });
+    await expect(repository.getSessionById(session.id)).resolves.toMatchObject({ status: 'active', refreshTokenVersion: 3 });
   });
 
-  it('uses the same normalized fingerprint hash for browser refresh retries', async () => {
+  it('ends the session when a rotated token returns in another request, even from the same device', async () => {
     const repository = new InMemorySessionRepository();
     const sessions = new SessionsService(repository);
     const session = await createSession(repository);
@@ -324,8 +323,8 @@ describe('Auth session and token issuer contracts', () => {
     });
 
     expect(first).toMatchObject({ success: true, refreshToken: firstNewToken });
-    expect(retry).toMatchObject({ success: true, refreshToken: retryNewToken });
-    await expect(repository.getSessionById(session.id)).resolves.toMatchObject({ status: 'active' });
+    expect(retry).toMatchObject({ success: false, code: 'REFRESH_TOKEN_REUSED' });
+    await expect(repository.getSessionById(session.id)).resolves.toMatchObject({ status: 'revoked' });
   });
 
   it('allows only one winner when the same refresh token is rotated concurrently', async () => {

@@ -30,6 +30,7 @@ da frente: barra pedido malicioso e excesso antes de chegar ao servidor.
      servidor. Confira de novo sempre que o proxy ou a rede forem recriados.
    - `TRUST_CDN_RANGES`: a lista publicada em <https://www.cloudflare.com/ips/>, conferida em 26/12/2026. Confira a página antes de ligar e
      sempre que o provedor avisar mudança. Outro provedor: as faixas e o cabeçalho dele.
+   - `TRUST_CDN_CLIENT_HEADER` definida e vazia vale como não definida (`cf-connecting-ip`), e a API avisa no registro ao subir.
    - A API só lê o cabeçalho quando o pedido vem do proxy configurado e de uma dessas faixas. Sem a camada ligada, deixe as faixas vazias.
    - A API não sobe com faixa inválida, interna, reservada ou larga demais (menos de /11 no IPv4 e /20 no IPv6); a mensagem diz qual e por quê.
    - Em produção, sem `TRUST_PROXY_*`, a API sobe e grava o aviso `trust_proxy_missing` no registro.

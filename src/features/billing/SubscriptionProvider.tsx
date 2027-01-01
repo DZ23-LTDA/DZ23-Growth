@@ -4,10 +4,10 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { useTenant } from "@/hooks/useTenant";
 import { PLAN_BY_ID, COMPARISON_FEATURES } from "@/features/billing/catalog";
+import { planChangeQueryKey } from "@/features/billing/usePlanChange";
 import { isPlatformBypassRole } from "@/features/billing/licenseFeatures";
 import {
   SubscriptionContext,
@@ -66,8 +66,6 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
   const userId = user?.id ?? null;
   const isPlatformBypass = isPlatformBypassRole(user?.role, user?.isPlatformAdmin);
 
-  const changing = false;
-
   const billingPlansQuery = useQuery({
     queryKey: ["billing", "plans"],
     queryFn: BillingApiClient.listPlans,
@@ -125,6 +123,7 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["billing", "plans"] }),
+      queryClient.invalidateQueries({ queryKey: planChangeQueryKey(companyId) }),
       userId && companyId
         ? queryClient.invalidateQueries({ queryKey: ["billing", "license", userId, companyId] })
         : Promise.resolve(),
@@ -219,12 +218,7 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
     [subscription.planId],
   );
 
-  const changePlan = useCallback(
-    async (_toPlanId: SubscriptionPlanId, _cycle: BillingCycle) => {
-      toast.info("A troca de plano agora passa pelo checkout seguro configurado.");
-    },
-    [],
-  );
+  const billingScope = useMemo(() => ({ tenantId, companyId }), [companyId, tenantId]);
 
   const createPortalSession = useCallback(async () => {
     if (!tenantId || !companyId) {
@@ -255,8 +249,7 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
       reconcilePayment,
       createPortalSession,
       buildPreview,
-      changePlan,
-      changing,
+      billingScope,
     }),
     [
       loading,
@@ -274,8 +267,7 @@ export function SubscriptionProvider({ children }: { children: ReactNode }) {
       reconcilePayment,
       createPortalSession,
       buildPreview,
-      changePlan,
-      changing,
+      billingScope,
     ],
   );
 

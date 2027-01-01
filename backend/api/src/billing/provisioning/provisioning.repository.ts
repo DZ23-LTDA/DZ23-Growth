@@ -475,7 +475,7 @@ export class InMemoryBillingProvisioningRepository implements BillingProvisionin
         return;
       }
     }
-    throw new BillingProvisioningRepositoryError('ONBOARDING_COMPLETE_FAILED', 'Billing onboarding record was not found.');
+    throw new BillingProvisioningRepositoryError('ONBOARDING_COMPLETE_FAILED', 'Não encontramos este cadastro.');
   }
   async getLatestOnboardingByCompany(input: { tenantId: string; companyId: string }) {
     return [...this.onboarding.values()]
@@ -497,7 +497,7 @@ export class InMemoryBillingProvisioningRepository implements BillingProvisionin
     }
     throw new BillingProvisioningRepositoryError(
       'PROFILE_ONBOARDING_COMPLETE_FAILED',
-      'Billing profile onboarding record was not found.',
+      'Não encontramos o cadastro do perfil.',
     );
   }
 }
@@ -602,7 +602,7 @@ function onboardingToInsert(record: BillingOnboardingRecord): typeof billingOnbo
 }
 
 function required<T>(row: T | undefined, code: string): T {
-  if (!row) throw new BillingProvisioningRepositoryError(code, 'Billing provisioning repository failed.');
+  if (!row) throw new BillingProvisioningRepositoryError(code, 'Não foi possível gravar o cadastro. Tente de novo em instantes.');
   return row;
 }
 

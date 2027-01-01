@@ -32,8 +32,8 @@ describe("SecurityActivitySection", () => {
 
     render(<SecurityActivitySection />);
 
-    expect(await screen.findByText("Entrada com passkey")).toBeInTheDocument();
-    expect(screen.getByText("Tentativa com passkey falhou")).toBeInTheDocument();
+    expect(await screen.findByText("Entrada com chave de acesso")).toBeInTheDocument();
+    expect(screen.getByText("Tentativa com chave de acesso falhou")).toBeInTheDocument();
     expect(screen.getByText("Confirmado")).toBeInTheDocument();
     expect(screen.getByText("Atenção")).toBeInTheDocument();
     expect(screen.queryByText(/abcdef123456/u)).not.toBeInTheDocument();

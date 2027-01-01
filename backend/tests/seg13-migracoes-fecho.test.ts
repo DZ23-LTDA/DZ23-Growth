@@ -6,7 +6,7 @@ import { DELETED_RECORD_RESOURCES } from '../api/src/privacy/retention/deleted-r
 import { ERASURE_KINDS } from '../api/src/privacy/retention/erasure-log.js';
 import { RETENTION_POLICIES } from '../api/src/privacy/retention/retention-policy.js';
 
-/* SEG-13, estático: as migrações 20261229000600 a 20261229000710 e as suas voltas. O comportamento está nos testes com banco. */
+/* SEG-13, estático: as migrações 20261229000600 a 20261229000710, a 20261229000800 e as suas voltas. O comportamento está nos testes com banco. */
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, scripts), 'utf8').replace(/\r\n/gu, '\n');
 const names = [
@@ -15,6 +15,7 @@ const names = [
   '20261229000660_seg_origem_do_registro.sql', '20261229000670_seg_confirmacao_da_eliminacao.sql', '20261229000680_seg_troca_de_numero_desfeita.sql',
   '20261229000690_seg_registro_de_apagamentos_sequencia.sql', '20261229000700_seg_midia_da_sofia.sql',
   '20261229000710_seg_estado_da_recuperacao.sql',
+  '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql',
 ] as const;
 
 describe('SEG-13: migrações do fecho', () => {
@@ -29,9 +30,10 @@ describe('SEG-13: migrações do fecho', () => {
   });
 
   it('a hora do último código entra sem reescrever linha', () => {
-    const sql = read(names[0]);
-    expect(sql).toMatch(/ALTER TABLE public\.user_totp ADD COLUMN last_used_at timestamp with time zone;/u);
-    expect(sql).not.toMatch(/^\s*UPDATE\b/imu);
+    for (const [name, table] of [[names[0], 'user_totp'], [names[12], 'account_recovery_codes']] as const) {
+      expect(read(name)).toContain(`ALTER TABLE public.${table} ADD COLUMN last_used_at timestamp with time zone;`);
+      expect(read(name)).not.toMatch(/^\s*UPDATE\b/imu);
+    }
   });
 
   it('a classe 21 é igual ao catálogo do TypeScript, e a migração não apaga nada', () => {

@@ -8,6 +8,7 @@ import { accountChangesFor } from '../auth/account-changes/account-change.runtim
 import { successResponse } from '../core/responses.js';
 import { deliverDeveloperWebhook } from '../developer/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
+import { requireIdentityConfirmation } from '../routes/auth/index.js';
 import { matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
@@ -174,6 +175,8 @@ export async function registerPublicDeveloperRoutes(
     // Fica no hook, antes do corpo ser lido, para que uma rota nova nasça protegida.
     if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
       await requireAccess(request, { resource: 'settings', action: 'edit' });
+      // CHAVE-1: mexer em chave de integração pede que a pessoa confirme quem é; rota nova deste caminho já nasce assim.
+      if (matchedRoutePath(request)!.startsWith('/api/developer/api-keys')) await requireIdentityConfirmation(app, request);
     }
   });
 

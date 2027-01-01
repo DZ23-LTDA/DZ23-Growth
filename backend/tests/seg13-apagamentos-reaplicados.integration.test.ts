@@ -258,8 +258,8 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     const foreign = { kind: 'registro' as const, tenantId: randomUUID(), companyId: randomUUID(), subjectId: randomUUID() };
     const strange = { ...foreign, digest: erasureDigest(foreign), erasedAt: new Date().toISOString() };
     const files = {
-      vazio: [[], origin, 'mais antigo que a cópia'], outro: [[strange], 'b'.repeat(64), 'outro sistema'],
-      semOrigem: [full.entries, undefined, 'não diz de que sistema'], antigo: [full.entries, origin, 'mais antigo que a cópia'],
+      vazio: [[], origin, 'sabe mais que este registro'], outro: [[strange], 'b'.repeat(64), 'outro sistema'],
+      semOrigem: [full.entries, undefined, 'não diz de que sistema'], antigo: [full.entries, origin, 'sabe mais que este registro'],
     } as const;
     for (const [name, [entries, from, says]] of Object.entries(files)) {
       log = join(folder, `${name}.jsonl`);
@@ -437,14 +437,38 @@ describeWithDatabase('SEG-13: apagamentos refeitos depois de restaurar uma cópi
     await restore(copy);
     log = old;
     expect(await run('reaplicar', '--parou-em', oldStop)).toMatchObject({ code: 0 });
-    // Algo apagado entre um registro e outro.
-    await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [ids.kept]);
     log = right;
-    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 2, answer: { motivo: expect.stringContaining('--acrescentar') } });
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 2, answer: { motivo: expect.stringContaining('--acrescentar'), soNoBanco: { total: expect.any(Number) } } });
     expect(await run('reaplicar', '--parou-em', stopped, '--acrescentar', 'sim')).toMatchObject({ code: 1, answer: { code: 'PRIVACY_ERASURES_ADD_NOT_CONFIRMED' } });
     expect(await run('reaplicar', '--parou-em', stopped, '--acrescentar', ADD_PHRASE)).toMatchObject({ code: 0, answer: { liberado: true, pendentes: [] } });
     expect(await traces()).toEqual([]);
     expect(await run('exportar')).toMatchObject({ code: 0 });
+  }, 60_000);
+
+  it('hora da parada: recusada quando o banco ou o registro conhece um apagamento depois dela; a lista do que entra não leva identificador', async () => {
+    await eraseDayToDay();
+    await close();
+    const [right, old, oldStop] = [log, join(folder, 'antigo.jsonl'), stopped];
+    await copyFile(right, old);
+    await copyFile(erasureHeadPath(right), erasureHeadPath(old));
+    await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [ids.kept]);
+    // Uma cópia tirada agora, e um apagamento depois dela.
+    const copy = await snapshot();
+    await eraseMarina();
+    await close();
+    await restore(copy);
+    log = old;
+    const listed = { total: 1, registros: [{ numero: expect.any(Number), tipo: 'registro', em: expect.any(String) }] };
+    const refused = await run('reaplicar', '--parou-em', oldStop);
+    expect(refused).toMatchObject({ code: 2, answer: { soNoBanco: listed } });
+    expect(JSON.stringify(refused.answer)).not.toContain(ids.kept);
+    for (const flags of [[], ['--janela-conferida', 'Operadora']]) {
+      expect(await run('reaplicar', '--parou-em', oldStop, '--acrescentar', ADD_PHRASE, ...flags)).toMatchObject({ code: 2, answer: { estado: 'restaurado', motivo: expect.stringContaining('anterior ao último apagamento conhecido') } });
+    }
+    expect(await run('reaplicar', '--parou-em', stopped, '--acrescentar', ADD_PHRASE)).toMatchObject({ code: 2, answer: { estado: 'conferindo', acrescentados: listed, janela: expect.stringContaining('encerrado antes da parada') } });
+    log = right;
+    expect(await run('reaplicar', '--parou-em', stopped)).toMatchObject({ code: 0, answer: { liberado: true } });
+    expect(await traces()).toEqual([]);
   }, 60_000);
 
   it('banco em uso que passou a esperar: um comando o libera, com o registro atrasado ou sem registro nenhum, e nada muda nos dados', async () => {

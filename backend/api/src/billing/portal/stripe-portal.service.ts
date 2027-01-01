@@ -11,7 +11,7 @@ export class StripePortalService {
   async createPortalSession(input: PortalSessionInput): Promise<PortalSessionResult> {
     const customer = await this.repository.getCustomerByCompany(input.tenantId, input.companyId);
     if (!customer?.stripeCustomerId) {
-      throw new BillingPortalError('BILLING_CUSTOMER_NOT_FOUND', 'Billing customer is not ready.');
+      throw new BillingPortalError('BILLING_CUSTOMER_NOT_FOUND', 'Esta empresa ainda não tem cobrança na Stripe. O portal abre depois do primeiro pagamento.');
     }
 
     const result = await this.gateway.createPortalSession(input);

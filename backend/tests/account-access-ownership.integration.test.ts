@@ -428,7 +428,8 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     expect(await passkeys(user.id)).toBe(0);
     expect(await me(session.accessToken)).toBe(401);
     expect(await audited(user.id)).toEqual(['PASSKEYS_BEFORE_EMAIL_PROOF', 'PASSWORD_BEFORE_EMAIL_PROOF']);
-    expect(await notices(user.email)).toBe(1);
+    // Um pelos dados que caíram, outro pela entrada com o Google que passou a valer.
+    expect(await notices(user.email)).toBe(2);
   }, 60_000);
 
   it('quem não reconhece o segundo fator deixa um pedido só; só a administração master o vê e resolve', async () => {
@@ -635,7 +636,7 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
 
     expect((await post('/api/auth/totp/confirm', { code: '000000' }, headers)).statusCode).toBe(400);
     expect((await db.query('SELECT failed_attempts FROM user_totp WHERE user_id = $1', [user.id])).rows).toEqual([{ failed_attempts: 1 }]);
-    await expect(accountChangesFor(context.app).enrollCredential({ userId: user.id, sessionId: randomUUID() }, async () => 'gravou'))
+    await expect(accountChangesFor(context.app).enrollCredential({ userId: user.id, sessionId: randomUUID(), notice: { event: 'second_factor_enabled' } }, async () => 'gravou'))
       .rejects.toMatchObject({ reason: 'session_ended' });
 
     const secret = base32Decode(new URL(setup.json().data.otpauthUrl as string).searchParams.get('secret') ?? '');

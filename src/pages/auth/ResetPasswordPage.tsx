@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { PasskeyReviewPanel } from "@/components/auth/PasskeyReviewPanel";
 import { UnknownSecondFactor } from "@/components/auth/UnknownSecondFactor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { AuthShell, Field } from "./LoginPage";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { ApiError } from "@/lib/http/ApiError";
-import { AuthApiClient, type SuspendedApiKey } from "@/services/auth/auth-api-client";
+import { AuthApiClient, type PasskeyReview, type SuspendedApiKey } from "@/services/auth/auth-api-client";
 import { totpErrorMessage, totpServerCode } from "@/services/auth/totp-api-client";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { EXPIRED_LINK_ACTION, EXPIRED_LINK_TITLE, isExpiredLinkError } from "@/components/ds/useScreenState";
@@ -23,12 +24,18 @@ export function ResetPasswordPage() {
   const [submitting, setSubmitting] = useState(false);
   const [linkExpired, setLinkExpired] = useState(false);
   const [asksCode, setAsksCode] = useState(false);
+  const [lostDevice, setLostDevice] = useState(false);
   const [code, setCode] = useState("");
   const [suspendedKeys, setSuspendedKeys] = useState<SuspendedApiKey[]>([]);
+  const [passkeyReview, setPasskeyReview] = useState<PasskeyReview | null>(null);
+
+  const goToLogin = () => nav("/auth/login", { state: { passwordReset: true } });
 
   return (
-    <AuthShell title="Redefinir senha">
-      {!token || linkExpired ? (
+    <AuthShell title={passkeyReview ? "Revise suas chaves de acesso" : "Redefinir senha"}>
+      {passkeyReview ? (
+        <PasskeyReviewPanel review={passkeyReview} onDone={() => { if (suspendedKeys.length > 0) setPasskeyReview(null); else goToLogin(); }} />
+      ) : !token || linkExpired ? (
         // F1-B3 (A21): link incompleto, expirado ou já usado tem saída clara.
         <ScreenState
           kind="error"
@@ -46,7 +53,7 @@ export function ResetPasswordPage() {
             ))}
           </ul>
           <p className="text-sm text-muted-foreground">Confira cada uma e religue só as que você reconhece, em Configurações, na área de chaves de API.</p>
-          <Button asChild className="w-full"><Link to="/auth/login">Entrar</Link></Button>
+          <Button asChild className="w-full"><Link to="/auth/login" state={{ passwordReset: true }}>Entrar</Link></Button>
         </div>
       ) : (
         <form
@@ -56,13 +63,12 @@ export function ResetPasswordPage() {
             if (password !== confirm) return toast.error("As senhas não coincidem. Digite a mesma senha nos dois campos.");
             try {
               setSubmitting(true);
-              const { suspendedApiKeys } = await AuthApiClient.confirmPasswordReset({ token, password, ...(code.trim() ? { code: code.trim() } : {}) });
-              if (suspendedApiKeys.length > 0) {
-                setSuspendedKeys(suspendedApiKeys);
-                return;
-              }
+              const { suspendedApiKeys, passkeyReview: review } = await AuthApiClient.confirmPasswordReset({ token, password, ...(code.trim() ? { code: code.trim() } : {}) });
+              setSuspendedKeys(suspendedApiKeys);
+              if (review) setPasskeyReview(review);
+              if (review || suspendedApiKeys.length > 0) return;
               toast.success("Senha redefinida. Entre novamente.");
-              nav("/auth/login");
+              goToLogin();
             } catch (error) {
               if (isExpiredLinkError(error)) {
                 setLinkExpired(true);
@@ -107,6 +113,21 @@ export function ResetPasswordPage() {
             {submitting ? "Redefinindo..." : "Redefinir"}
           </Button>
           {asksCode ? <UnknownSecondFactor proof={{ resetToken: token }} /> : null}
+          <div className="space-y-2 text-center">
+            <Button type="button" variant="link" className="h-auto p-0 text-sm" aria-expanded={lostDevice} onClick={() => setLostDevice((value) => !value)}>
+              Perdi meu aparelho
+            </Button>
+            {lostDevice ? (
+              <div className="space-y-2 rounded-md border p-3 text-left text-sm text-muted-foreground">
+                <p>Perdeu o aparelho com a chave de acesso ou com o aplicativo e não tem código de recuperação? Peça à administração do DZ23 para conferir a conta.</p>
+                <UnknownSecondFactor
+                  proof={{ resetToken: token }}
+                  label="Pedir a revisão da minha conta"
+                  sentMessage="Pedido registrado. A administração do DZ23 vai conferir se a conta é sua antes de liberar. O pedido vale 7 dias."
+                />
+              </div>
+            ) : null}
+          </div>
         </form>
       )}
     </AuthShell>

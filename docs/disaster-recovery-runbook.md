@@ -97,8 +97,9 @@ O estado não fecha o sistema: quem o mantém fechado é este guia. Enquanto nã
 publicação, e `exportar` recusa em todas as formas.
 
 **Toda restauração, inteira ou parcial, começa por `restaurado`.** Por quê: só a cópia
-inteira em outro banco se reconhece sozinha; as outras devolvem o dado apagado num
-banco que continuaria `liberado`.
+inteira, tirada depois da migração `20261229000710` e restaurada em outro banco, se
+reconhece sozinha. A cópia de antes dela, a parcial e a imagem do disco devolvem o dado
+apagado num banco que continuaria `liberado`, sem alerta e sem recusa.
 
 Antes de uma parada planejada, inclusive para trocar o servidor do banco, promover uma
 réplica, usar `pg_upgrade` ou restaurar só uma parte: feche o sistema (público e
@@ -109,40 +110,87 @@ disso tira o encerramento.
 
 Os comandos rodam na imagem da API, com o ambiente dela (banco, armazenamento, memória
 da Sofia), a `DATABASE_MIGRATION_URL` e a mesma `PRIVACY_ERASURE_LOG_KEY` do sistema
-que exportou (ela fica no cofre). A API não precisa estar no ar.
+que exportou (ela fica no cofre). A API fica parada: abra um contêiner só para isto,
+como root no servidor, com a pasta do registro (passo 2) dentro dele em `/registro`.
+`<api>` é o contêiner da API, que `docker ps -a` mostra mesmo parado.
+
+```bash
+umask 077
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' <api> > /root/api.env
+docker run --rm -it --user 0 --env-file /root/api.env \
+  --network "$(docker inspect --format '{{.HostConfig.NetworkMode}}' <api>)" \
+  --mount type=bind,source=<pasta>,target=/registro \
+  "$(docker inspect --format '{{.Config.Image}}' <api>)" sh
+ls -l /registro
+```
+
+`<pasta>` é sempre o caminho completo, que começa com `/` (por exemplo
+`/root/recuperacao`): com um nome simples e `-v`, o Docker monta uma pasta vazia sem
+avisar; com `--mount`, ele recusa. O `ls`, já dentro do contêiner, tem de mostrar os dois
+arquivos do passo 2, com o tamanho e a data que eles têm no servidor. Se não mostrar,
+saia e corrija antes de seguir.
+
+Se o banco foi restaurado em outro endereço ou nome, corrija antes, em `/root/api.env`,
+todos os endereços de banco (`DATABASE_URL`, `DATABASE_MIGRATION_URL`,
+`DATABASE_SCHEDULER_URL` e `DATABASE_OMNICHANNEL_WORKER_URL`): os comandos agem no
+banco que está ali.
+Isso vale só para este contêiner: a API de verdade é corrigida antes de subir (passo 4).
+Os comandos `node` abaixo são dentro dele. No fim, saia com `exit` e apague
+`/root/api.env`, que tem segredos. Sem o contêiner da API, use o ambiente guardado no
+cofre e a imagem da versão publicada.
 
 1. Deixe tudo parado: público, rotinas, API e o timer. `--parou-em` é a hora anotada
    antes de encerrar; se o servidor caiu, a hora da queda (ISO 8601, com o fuso).
+   Confira essa hora por outro meio. O comando recusa a que é anterior a um apagamento
+   que o registro ou o banco conhece, mas um apagamento que nenhum dos dois conhece ele
+   não tem como descobrir: com a hora errada, esse dado volta sem aviso.
 2. Traga a cópia mais nova, guardada fora do servidor, de `apagamentos.jsonl` e
    `apagamentos.jsonl.cabeca.json` (pasta `registro-de-apagamentos/<dia>/`), as duas
    para o mesmo lugar. O registro certo é o último antes da parada, não o do dia da
    cópia do banco.
-3. Restaure. Se for o banco inteiro, aplique as migrações; prefira reconstruir o índice
+3. Restaure. Se for o banco inteiro, aplique as migrações
+   (`node dist/api/src/database/migration/runner.js`); prefira reconstruir o índice
    da Sofia a partir dos dados em vez de restaurar o antigo. Em seguida, sempre:
 
 ```bash
-npm run privacy:erasures -- restaurado
-npm run privacy:erasures -- conferir --arquivo <pasta>/apagamentos.jsonl
-npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
+node dist/scripts/privacy-erasures.js restaurado
+node dist/scripts/privacy-erasures.js conferir --arquivo /registro/apagamentos.jsonl
+node dist/scripts/privacy-erasures.js reaplicar --arquivo /registro/apagamentos.jsonl --parou-em 2026-12-26T18:30:00-03:00
 ```
 
    `conferir` sai com `2` até o banco ser liberado: ele mostra o que voltou.
-4. `reaplicar` saiu com `0`: o banco está liberado. Suba a API e rode
-   `dz23-registro-apagamentos` uma vez à mão; depois ligue as rotinas e o timer, e por
-   último abra ao público. O código `1` diz que o registro falta, está estragado ou a
-   execução falhou; o `2`, o que ainda falta. Resolva pela tabela e repita o comando:
-   ele pode ser rodado de novo.
+4. `reaplicar` saiu com `0`: o banco está liberado. Copie os dois arquivos de `<pasta>`
+   para a pasta da rotina, por cima dos de lá: é o registro que liberou este banco, e só
+   com ele a rotina continua, por mais que a recuperação tenha demorado.
+
+```bash
+install -m 0600 -o root -g root <pasta>/apagamentos.jsonl <pasta>/apagamentos.jsonl.cabeca.json /var/lib/dz23-registro-apagamentos/
+```
+
+   Se o banco mudou de endereço ou nome, corrija antes os mesmos quatro endereços na
+   configuração da API de verdade e de todo serviço que usa o banco, e recrie os
+   contêineres: ligar de novo o antigo mantém o endereço velho. Confira com
+   `docker inspect` que é o do banco restaurado.
+
+   Só então suba a API e rode `dz23-registro-apagamentos` uma vez à mão, sem opção
+   nenhuma; depois ligue as rotinas e o timer, e por último abra ao público.
+
+   O código `1` diz que o registro falta, está estragado ou a execução falhou; o `2`, o
+   que ainda falta. Resolva pela tabela e repita o comando: ele pode ser rodado de novo.
 
 | O que `reaplicar` disse | O que fazer |
 | --- | --- |
 | o registro não foi encerrado na parada (o servidor caiu, por exemplo) | veja "Sem o encerramento" |
-| o banco sabe mais que este registro | procure um mais novo; se este é o último, repita com `--acrescentar "não existe registro mais novo"`: o que só o banco sabe entra no registro e é conferido junto |
+| o banco sabe mais que este registro | procure um mais novo. Se este é o último, ou se antes dele foi usado um mais antigo, veja em `soNoBanco` o que vai entrar (número, tipo e data) e repita com `--acrescentar "não existe registro mais novo"`: entra no registro e é conferido junto |
+| a parada informada é anterior ao último apagamento conhecido | a hora está errada: descubra a certa. Se o apagamento é desta recuperação (um registro mais antigo foi usado antes), use a hora que a resposta mostra e junte `--janela-conferida "<seu nome>"`, depois de conferir que nada foi apagado por fora |
 | o registro é de outro sistema, ou não diz de qual é | traga o arquivo certo |
 | não há registro neste caminho | procure nas cópias de fora; se ele não existe, veja "Sem registro nenhum" |
 | processo aberto segura um dado (`pendentes`) | suba só a API, encerre o processo no cadastro do cliente, pare a API e repita |
 
 **Só a API** quer dizer: sem acesso do público, sem rotinas e sem timer, usada por quem
 está cuidando da recuperação. É o único caso em que ela sobe antes de `liberado`.
+Antes, corrija o endereço do banco nela, como no passo 4: senão o que for refeito vai
+para o banco antigo.
 
 **Sem o encerramento.** Rode o `reaplicar` do passo 3: ele refaz o que o registro tem e
 para em `conferindo`. Confira por outro meio (e-mails, atendimentos) os pedidos feitos
@@ -154,11 +202,12 @@ que vale é a do banco; quem decide é o número do último apagamento, não a d
 
 **Banco em uso que ficou `restaurado`** sem ter voltado de cópia (réplica promovida,
 `pg_upgrade`, troca de servidor, ou `restaurado` digitado por engano): nada voltou, e um
-comando resolve, com o último registro exportado e a hora de agora. Se o comando pedir,
-junte `--ultima-exportacao "<hora do registro>"`.
+comando resolve, com o último registro exportado e a hora de agora. Rode primeiro sem
+`--acrescentar`: se o banco souber mais, ele mostra o que vai entrar; aí repita com ele.
+Se o comando pedir, junte `--ultima-exportacao "<hora do registro>"`. Depois, passo 4.
 
 ```bash
-npm run privacy:erasures -- reaplicar --arquivo <pasta>/apagamentos.jsonl --parou-em <hora de agora> --janela-conferida "<seu nome>" --acrescentar "não existe registro mais novo"
+node dist/scripts/privacy-erasures.js reaplicar --arquivo /registro/apagamentos.jsonl --parou-em <hora de agora> --janela-conferida "<seu nome>" --acrescentar "não existe registro mais novo"
 ```
 
 **Sem registro nenhum.** O mesmo comando, com `--ultima-exportacao "nunca"`, começa um
@@ -172,16 +221,16 @@ guardado. Só o registro da parada libera.
 
 Banco em uso cuja rotina ficou parada mais de uma hora: `exportar` e `--encerrar`
 recusam, porque o arquivo pode ser uma cópia antiga. Procure o mais novo. Se for esse
-mesmo, rode `dz23-registro-apagamentos --retomar "este banco está em uso e não veio de
-uma cópia"`; para encerrar, rode `--encerrar` depois.
+mesmo, rode `dz23-registro-apagamentos --retomar "este banco está em uso e nenhuma cópia
+restaurada nele ficou sem refazer"`; para encerrar, rode `--encerrar` depois.
 
 O registro é assinado com `PRIVACY_ERASURE_LOG_KEY`, que só existe no ambiente da
 API e no cofre. Linha a menos, número, data ou encerramento mudados à mão são
 recusados mesmo com a cabeça refeita. Limite: quem é root no servidor em uso tem o
 arquivo e a chave; contra ele valem as cópias de fora, uma pasta por dia. Para
 trocar a chave, guarde o arquivo atual e comece outro com
-`--primeira-vez "este banco está em uso e não veio de uma cópia"`, nunca sobre uma
-cópia restaurada. Ao ligar a chave pela
+`--primeira-vez "este banco está em uso e nenhuma cópia restaurada nele ficou sem refazer"`,
+nunca sobre uma cópia que ainda não foi refeita. Ao ligar a chave pela
 primeira vez, faça o mesmo: registro sem assinatura não é aceito com ela.
 
 O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
@@ -195,6 +244,11 @@ unidade, defina `R2_UPLOADER` (o programa que envia a cópia para fora) e
 `DZ23_API_CONTAINER_FILTER` (como achar o contêiner da API, no formato de
 `docker ps --filter`). Rode uma vez à mão com `--primeira-vez` e a frase
 acima, e depois ligue o timer. Uma rodada que falhou aparece em `systemctl --failed`.
+
+**Na publicação da migração `20261229000710`:** logo depois de aplicá-la, tire uma cópia
+inteira nova e confira que ela restaura. As anteriores não se reconhecem sozinhas:
+separe-as com o aviso "começa por `restaurado`" e aposente cada uma no prazo de guarda
+das cópias. Até a última vencer, não use uma delas se houver mais nova.
 
 ## Volume and Object Restore Evidence
 

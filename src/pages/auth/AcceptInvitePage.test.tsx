@@ -127,7 +127,9 @@ describe("AcceptInvitePage", () => {
       name: "Pessoa Convidada",
       password: "senha-segura-123",
     }));
-    expect(navigate).toHaveBeenCalledWith("/auth/login?email=pessoa%40example.com");
+    expect(navigate).toHaveBeenCalledWith("/auth/login?email=pessoa%40example.com", {
+      state: { newAccount: { email: "pessoa@example.com", needsEmailProof: true } },
+    });
   });
 
   async function submitWithError(error: unknown) {

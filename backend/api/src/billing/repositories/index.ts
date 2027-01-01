@@ -1,6 +1,9 @@
 export type {
   BillingEventRecord,
   BillingRepository,
+  ClosePaymentInput,
+  PaymentClosure,
+  PaymentReleaseTrail,
   StorageConfirmInput,
   StorageConfirmResult,
   StorageReservationInput,

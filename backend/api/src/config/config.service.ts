@@ -1,12 +1,12 @@
-import { loadEnv } from './env.js';
+import { emptySettings, loadEnv } from './env.js';
 
 import type { AppEnv } from './env.js';
 
 export class ConfigService {
-  private constructor(private readonly values: AppEnv) {}
+  private constructor(private readonly values: AppEnv, /** Definidas e vazias: valeu o padrão, e app.ts avisa no log. */ readonly emptySettings: readonly string[]) {}
 
   static fromEnv(source?: NodeJS.ProcessEnv): ConfigService {
-    return new ConfigService(loadEnv(source));
+    return new ConfigService(loadEnv(source), emptySettings(source));
   }
 
   get env(): AppEnv {

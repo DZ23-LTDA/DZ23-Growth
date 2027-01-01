@@ -14,6 +14,7 @@ import { fiscalActorNames } from '../fiscal/actor-names.js';
 import { FISCAL_PROVIDER_ERROR_CODES } from '../fiscal/providers/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/index.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
+import { requireIdentityConfirmation } from '../routes/auth/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -39,7 +40,8 @@ import type { CertificateActorContext, CertificateProviderResolver, CertificateS
  *                                                                              emissão automática ligada)
  *
  * Ordem (padrão F3): sessão (401) → empresa da sessão → RBAC `workspace:data:read|write` → perfil (403 ACCESS_*), tudo
- * ANTES de ler o corpo (`preParsing` no envio do arquivo, `preValidation` nas demais) → validação (400 sem eco do que
+ * ANTES de ler o corpo (`preParsing` no envio do arquivo, `preValidation` nas demais) → CHAVE-1, em enviar, trocar e
+ * remover: a pessoa confirmou quem é há menos de 5 minutos (403 AUTH_STEP_UP_REQUIRED), também antes do corpo → validação (400 sem eco do que
  * veio) → serviço com a trilha na mesma transação → `successResponse`. Limite de taxa no envio (10/min) e no CSC (20/min).
  * A senha e o arquivo decodificado vivem só nesta requisição (o buffer é zerado no fim); nada disso vai para log
  * (o corpo não é registrado; `password`/`certificateBase64` estão na lista de redação do logger), trilha ou resposta.
@@ -131,6 +133,7 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', ...codesWith(400)], 'Pedido fora do formato (o valor recebido nunca é devolvido)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para "só os seus": a configuração é da empresa inteira)');
+const E403_CONFIRM = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'AUTH_STEP_UP_REQUIRED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED; ACCESS_OWN_ONLY para "só os seus": a configuração é da empresa inteira), ou falta confirmar a identidade para mexer no certificado (AUTH_STEP_UP_REQUIRED, com details.methods e details.reauthentication)');
 const E404 = errorEnvelope(404, codesWith(404), 'Estabelecimento não encontrado nesta empresa');
 const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE'], 'Estabelecimento desativado, chave reusada ou emissor fiscal não conectado');
 const E413 = errorEnvelope(413, ['FST_ERR_CTP_BODY_TOO_LARGE'], 'Arquivo maior que o limite');
@@ -146,7 +149,7 @@ const schemas = {
     description: 'Corpo { establishmentId, idempotencyKey (16–128), filename? (.pfx/.p12), certificateBase64 (até 5 MB), password }. O arquivo é lido '
       + 'só em memória e enviado ao emissor fiscal; o DZ23 guarda CNPJ, titular, validade, impressão digital SHA-256 e cadeia. Exige configurações '
       + 'fiscais: editar.',
-    response: { 200: ok('Mesmo envio de antes (mesma chave)'), 201: ok('Certificado registrado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 413: E413, 422: E422, 502: E502, 503: E503 },
+    response: { 200: ok('Mesmo envio de antes (mesma chave)'), 201: ok('Certificado registrado'), 400: E400, 401: E401, 403: E403_CONFIRM, 404: E404, 409: E409, 413: E413, 422: E422, 502: E502, 503: E503 },
   },
   status: {
     tags, security, summary: 'Certificado A1 atual do estabelecimento (só metadados) e situação do CSC',
@@ -167,7 +170,7 @@ const schemas = {
       + 'O emissor apaga o arquivo e a senha do cofre dele (o DZ23 só guarda metadados); depois, a emissão do estabelecimento recusa com o erro de '
       + 'certificado ausente até outro ser enviado. Exige configurações fiscais: aprovar.',
     params: { type: 'object', properties: { establishmentId: { type: 'string', format: 'uuid' } } },
-    response: { 200: ok('{ establishmentId, certificateId, removedAt }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 502: E502, 503: E503 },
+    response: { 200: ok('{ establishmentId, certificateId, removedAt }'), 400: E400, 401: E401, 403: E403_CONFIRM, 404: E404, 409: E409, 502: E502, 503: E503 },
   },
 } as const;
 
@@ -229,6 +232,7 @@ export async function registerFiscalCertificateRoutes(app: FastifyInstance, depe
     // Perfil ANTES de ler o corpo (até 7 MB).
     preParsing: async (request, _reply, payload) => {
       await accessFirst('edit')(request);
+      await requireIdentityConfirmation(app, request);
       return payload;
     },
   }, async (request, reply) => {
@@ -273,7 +277,10 @@ export async function registerFiscalCertificateRoutes(app: FastifyInstance, depe
   app.delete('/api/fiscal/v2/certificates/:establishmentId', {
     schema: schemas.remove,
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
-    preValidation: accessFirst('approve'),
+    preValidation: async (request) => {
+      await accessFirst('approve')(request);
+      await requireIdentityConfirmation(app, request);
+    },
   }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { establishmentId } = parsed(statusParams, request.params);

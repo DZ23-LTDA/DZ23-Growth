@@ -161,6 +161,13 @@ function isPublicAuthRequest(method: string, path: string): boolean {
       path === '/api/auth/otp/verify' ||
       path === '/api/auth/passkeys/authentication/options' ||
       path === '/api/auth/passkeys/authentication/verify' ||
+      path === '/api/auth/passkeys/authentication/tenant' ||
+      path === '/api/auth/passkeys/authentication/password' ||
+      path === '/api/auth/passkeys/authentication/password-first/options' ||
+      path === '/api/auth/passkeys/authentication/password-first/verify' ||
+      path === '/api/auth/passkeys/review/options' ||
+      path === '/api/auth/passkeys/review/verify' ||
+      path === '/api/auth/passkeys/review/finish' ||
       path.startsWith('/api/claims/'))
   ) {
     return true;

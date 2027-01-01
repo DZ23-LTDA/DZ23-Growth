@@ -31,6 +31,9 @@ export const authPasswordResetRequestOutbox = dz23Api.table('auth_password_reset
   deliveryKind: text('delivery_kind').notNull().default('password_reset'),
   otpPurpose: text('otp_purpose'),
   otpChallengeId: uuid('otp_challenge_id'),
+  /** Só no aviso de segurança: o que mudou e em que aparelho. A hora é a de `created_at`. */
+  noticeEvent: text('notice_event'),
+  noticeDevice: text('notice_device'),
 });
 
 export type AuthPasswordResetRequestOutboxRow = typeof authPasswordResetRequestOutbox.$inferSelect;

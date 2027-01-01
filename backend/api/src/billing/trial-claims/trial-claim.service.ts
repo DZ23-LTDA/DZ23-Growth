@@ -66,7 +66,7 @@ export class TrialClaimService {
     if (started) {
       const delivery = await this.options.sender.sendTrialCode({ to: input.ownerEmail.trim(), code });
       if (delivery.status !== 'sent') {
-        throw new TrialClaimError('BILLING_TRIAL_EMAIL_UNAVAILABLE', 'Trial verification e-mail could not be sent.', 503);
+        throw new TrialClaimError('BILLING_TRIAL_EMAIL_UNAVAILABLE', 'Não foi possível enviar o código para o seu e-mail. Tente de novo em instantes.', 503);
       }
     }
     return { verificationId: id, expiresAt: expiresAt.toISOString() };
@@ -75,7 +75,7 @@ export class TrialClaimService {
   /** Código certo e identidade nunca usada: devolve a reserva. Vale uma vez. */
   async reserve(input: { ownerEmail: string; document: string | undefined; verification: { id: string; code: string } | undefined; ip?: string }): Promise<string> {
     if (!input.document || !input.verification) {
-      throw new TrialClaimError('BILLING_TRIAL_VERIFICATION_REQUIRED', 'Free trial requires a verified e-mail and a company document.', 400);
+      throw new TrialClaimError('BILLING_TRIAL_VERIFICATION_REQUIRED', 'Para o teste grátis, confirme o e-mail e informe o CNPJ da empresa ou o seu CPF.', 400);
     }
     const now = this.now();
     const domain = ownMailDomain(input.ownerEmail);
@@ -92,14 +92,14 @@ export class TrialClaimService {
       reservedUntil: new Date(now.getTime() + RESERVATION_TTL_MS),
     });
     if (result === 'used') {
-      throw new TrialClaimError('BILLING_TRIAL_NOT_AVAILABLE', 'Free trial is not available for this registration.', 409);
+      throw new TrialClaimError('BILLING_TRIAL_NOT_AVAILABLE', 'O teste grátis não está disponível para este cadastro. Você pode contratar um plano.', 409);
     }
     if (result === 'limited') {
       throw new TrialClaimError('BILLING_TRIAL_LIMIT_REACHED',
         'O limite de testes grátis deste domínio de e-mail ou desta rede foi atingido. Contrate sem teste ou peça a liberação ao suporte.', 409);
     }
     if (result !== 'reserved') {
-      throw new TrialClaimError('BILLING_TRIAL_CODE_INVALID', 'Trial verification code is invalid or expired.', 400);
+      throw new TrialClaimError('BILLING_TRIAL_CODE_INVALID', 'O código não confere ou venceu. Peça outro.', 400);
     }
     return input.verification.id;
   }
@@ -115,13 +115,13 @@ export class TrialClaimService {
   /** Na confirmação da Stripe: só a sessão que tem a reserva vira conta com teste. */
   async grant(id: string, checkoutSessionId: string): Promise<void> {
     if (!await this.options.repository.grant({ id, checkoutSessionId, now: this.now() })) {
-      throw new TrialClaimError('BILLING_TRIAL_NOT_AVAILABLE', 'Free trial is not available for this registration.', 409);
+      throw new TrialClaimError('BILLING_TRIAL_NOT_AVAILABLE', 'O teste grátis não está disponível para este cadastro. Você pode contratar um plano.', 409);
     }
   }
 
   private requireDocument(value: string): string {
     const document = canonicalTrialDocument(value);
-    if (!document) throw new TrialClaimError('BILLING_TRIAL_DOCUMENT_INVALID', 'Company document (CNPJ or CPF) is invalid.', 400);
+    if (!document) throw new TrialClaimError('BILLING_TRIAL_DOCUMENT_INVALID', 'O CNPJ ou CPF informado não é válido.', 400);
     return document;
   }
 

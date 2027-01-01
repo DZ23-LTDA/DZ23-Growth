@@ -46,6 +46,8 @@ export {
 export { InvoiceService } from './invoices/invoice.service.js';
 export { LicenseService } from './licenses/license.service.js';
 export { FeatureFlagService, BillingFeatureError } from './plans/feature-flag.service.js';
+export { PlanChangeError, PlanChangeService, type PlanChangeQuote, type PlanChangeResult, type PlanChangeStatus } from './subscriptions/plan-change.service.js';
+export { PLAN_CHANGE_RULES } from './subscriptions/plan-change.policy.js';
 export { SubscriptionService, BillingSubscriptionError } from './subscriptions/subscription.service.js';
 export {
   PlanLicenseRequiredError,
@@ -90,7 +92,10 @@ export * from './provisioning/index.js';
 export {
   BillingGenerationGate, GENERATION_KINDS, InMemoryGenerationPauses, type GenerationGate, type GenerationPauseStore, type GenerationRun,
 } from './generation-gate/generation-gate.js';
+export { runPaymentChecks, workerPaymentCheck, type PaymentCheckTotals } from './payments/payment-check.job.js';
+export type { PaymentCheckResult } from './payments/payment-check.service.js';
 export { workerGenerationGate } from './generation-gate/postgres-generation-gate.js';
 export { TrialHasher } from './trial-claims/trial-identity.js';
 export { DrizzleTrialClaimRepository, InMemoryTrialClaimRepository, type TrialClaimRepository } from './trial-claims/trial-claim.repository.js';
 export { TrialClaimError, TrialClaimService, trialHmacKey, type TrialCodeSender } from './trial-claims/trial-claim.service.js';
+export type { CancelSubscriptionResult } from './subscriptions/subscription.service.js';

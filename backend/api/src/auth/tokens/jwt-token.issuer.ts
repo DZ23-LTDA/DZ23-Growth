@@ -1,12 +1,18 @@
 import { SignJWT } from 'jose';
-import { randomBytes } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { SessionPolicy } from '../sessions/index.js';
 
 import type { JwtAuthConfig } from '../../security/index.js';
 import type { TokenClaimsInput, TokenIssueInput, TokenIssueResult, TokenIssuer } from './token.types.js';
 
+const REFRESH_PREFIX = 'dz23_rt_';
+const REFRESH_BODY_LENGTH = 64;
+const REFRESH_SEAL_LENGTH = 22;
+
 export class JwtTokenIssuer implements TokenIssuer {
+  private refreshKeyCache?: Buffer;
+
   constructor(
     private readonly config: JwtAuthConfig,
     private readonly policy = new SessionPolicy(),
@@ -63,8 +69,26 @@ export class JwtTokenIssuer implements TokenIssuer {
       .sign(this.secret());
   }
 
-  issueRefreshToken(_input: TokenIssueInput): string {
-    return `dz23_rt_${randomBytes(48).toString('base64url')}`;
+  /**
+   * Corpo de 48 bytes mais um selo que liga o valor à sessão. O corpo é sorteado, menos quando o navegador identifica o
+   * pedido: aí ele é calculado com a chave do servidor, e o mesmo pedido do mesmo aparelho chega sempre ao mesmo valor.
+   */
+  issueRefreshToken(input: TokenIssueInput): string {
+    const sessionId = input.session.id;
+    const { attemptId, ipHash, userAgentHash, presentedToken } = input.renewal ?? {};
+    const body = (attemptId && ipHash && userAgentHash
+      ? createHmac('sha512', this.refreshKey())
+        .update(JSON.stringify(['renewal', sessionId, presentedToken, attemptId, ipHash, userAgentHash]), 'utf8').digest().subarray(0, 48)
+      : randomBytes(48)).toString('base64url');
+    return `${REFRESH_PREFIX}${body}${this.refreshSeal(sessionId, body)}`;
+  }
+
+  isRefreshTokenOf(sessionId: string, refreshToken: string): boolean {
+    if (!refreshToken.startsWith(REFRESH_PREFIX) || refreshToken.length !== REFRESH_PREFIX.length + REFRESH_BODY_LENGTH + REFRESH_SEAL_LENGTH) return false;
+    const body = refreshToken.slice(REFRESH_PREFIX.length, -REFRESH_SEAL_LENGTH);
+    const seal = Buffer.from(refreshToken.slice(-REFRESH_SEAL_LENGTH), 'utf8');
+    const expected = Buffer.from(this.refreshSeal(sessionId, body), 'utf8');
+    return seal.length === expected.length && timingSafeEqual(seal, expected);
   }
 
   async issueTokenPair(input: TokenIssueInput): Promise<TokenIssueResult> {
@@ -106,6 +130,16 @@ export class JwtTokenIssuer implements TokenIssuer {
         message: 'Token issue failed.',
       };
     }
+  }
+
+  private refreshSeal(sessionId: string, body: string): string {
+    return createHmac('sha256', this.refreshKey()).update(JSON.stringify(['seal', sessionId, body]), 'utf8').digest().subarray(0, 16).toString('base64url');
+  }
+
+  /** Chave só das renovações: nunca é a que assina o acesso. */
+  private refreshKey(): Buffer {
+    this.refreshKeyCache ??= Buffer.from(hkdfSync('sha256', this.secret(), '', 'dz23-refresh-token-v1', 32));
+    return this.refreshKeyCache;
   }
 
   private algorithm(): string {

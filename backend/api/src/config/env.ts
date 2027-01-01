@@ -65,6 +65,8 @@ export const envSchema = z.object({
   API_INTERNAL_URL: z.string().url(),
   AUTH_PUBLIC_URL: z.string().url(),
   WEBAUTHN_ORIGIN: optionalNonEmptyString.pipe(z.string().url().optional()),
+  // Administração Master, quando fica em outro endereço. Lista fechada: cada tela só conclui o pedido feito nela.
+  WEBAUTHN_ADMIN_ORIGIN: optionalNonEmptyString.pipe(z.string().url().optional()),
   WEBAUTHN_RP_ID: optionalNonEmptyString.pipe(z.string().regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu).optional()),
   STORAGE_INTERNAL_URL: z.string().url(),
   QDRANT_INTERNAL_URL: z.string().url(),
@@ -196,7 +198,8 @@ export const envSchema = z.object({
         if (problem) context.addIssue({ code: z.ZodIssueCode.custom, message: `TRUST_CDN_RANGE_INVALID: ${range} ${problem}. Use só as faixas publicadas pelo provedor (docs/security/waf.md).` });
       }
     }),
-  TRUST_CDN_CLIENT_HEADER: z.string().default('cf-connecting-ip').transform((value) => value.trim().toLowerCase())
+  // Definida e vazia vale como não definida; app.ts avisa no log ao subir.
+  TRUST_CDN_CLIENT_HEADER: z.string().default('').transform((value) => value.trim().toLowerCase() || 'cf-connecting-ip')
     .refine((value) => /^[a-z0-9-]+$/u.test(value), 'TRUST_CDN_CLIENT_HEADER_INVALID'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']),
   SERVICE_NAME: z.string().min(1).default('dz23-backend'),
@@ -537,6 +540,11 @@ export function normalizeBuildMetadataSource(source: NodeJS.ProcessEnv = process
   }
 
   return normalizedSource;
+}
+
+/** Definidas e vazias (ou só espaços) que valem como não definidas. */
+export function emptySettings(source: NodeJS.ProcessEnv = process.env): string[] {
+  return ['TRUST_CDN_CLIENT_HEADER'].filter((key) => source[key] !== undefined && source[key]!.trim() === '');
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {

@@ -4,6 +4,18 @@ import { STRIPE_WEBHOOK_EVENT_TYPES } from './stripe-webhook.service.js';
 export type StripeWebhookEndpoint = { url: string; status: string; enabledEvents: readonly string[] };
 export type StripeWebhookEndpointCheck = { ok: boolean; problems: Array<{ code: string; message: string }> };
 
+export const PORTAL_PLAN_CHANGE_WARNING = 'O portal da Stripe está com a troca de plano ligada. Desligue em Configurações > Portal do cliente: a troca feita lá não passa pelas regras do DZ23.';
+
+/** Ao subir o servidor: só avisa, nunca impede. Sem resposta da Stripe, também avisa, porque não deu para conferir. */
+export async function warnPortalPlanChange(portalAllowsPlanChange: (() => Promise<boolean>) | undefined, warn: (code: string, message: string) => void): Promise<void> {
+  if (!portalAllowsPlanChange) return;
+  try {
+    if (await portalAllowsPlanChange()) warn('stripe_portal_plan_change_enabled', PORTAL_PLAN_CHANGE_WARNING);
+  } catch {
+    warn('stripe_portal_not_checked', 'Não foi possível conferir na Stripe se o portal está sem troca de plano.');
+  }
+}
+
 /** Sem estes avisos ligados o servidor não fica sabendo do estorno nem da contestação. Reprova enquanto faltar algum. */
 export function checkStripeWebhookEndpoints(input: { url: string; endpoints: readonly StripeWebhookEndpoint[] }): StripeWebhookEndpointCheck {
   const problem = (code: string, message: string): StripeWebhookEndpointCheck => ({ ok: false, problems: [{ code, message }] });

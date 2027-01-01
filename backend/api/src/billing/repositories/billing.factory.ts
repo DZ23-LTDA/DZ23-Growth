@@ -133,11 +133,16 @@ class UnavailableBillingRepository implements BillingRepository {
   async saveCustomer(): Promise<never> { throw new BillingUnavailableError(); }
   async getActiveSubscription(): Promise<never> { throw new BillingUnavailableError(); }
   async getSubscriptionByStripeId(): Promise<never> { throw new BillingUnavailableError(); }
+  async listSubscriptions(): Promise<never> { throw new BillingUnavailableError(); }
   async getSubscriptionById(): Promise<never> { throw new BillingUnavailableError(); }
   async recordSubscriptionTombstone(): Promise<never> { throw new BillingUnavailableError(); }
   async getSubscriptionTombstone(): Promise<never> { throw new BillingUnavailableError(); }
   async recordPaymentMovement(): Promise<never> { throw new BillingUnavailableError(); }
   async listPaymentMovements(): Promise<never> { throw new BillingUnavailableError(); }
+  async getPlanIntent(): Promise<never> { throw new BillingUnavailableError(); }
+  async savePlanIntent(): Promise<never> { throw new BillingUnavailableError(); }
+  async markPaymentChecked(): Promise<never> { throw new BillingUnavailableError(); }
+  async recordPaymentRelease(): Promise<never> { throw new BillingUnavailableError(); }
   async groupUsage(): Promise<never> { throw new BillingUnavailableError(); }
   async listSubscribedCompanyIds(): Promise<never> { throw new BillingUnavailableError(); }
   async saveSubscription(): Promise<never> { throw new BillingUnavailableError(); }
@@ -149,11 +154,13 @@ class UnavailableBillingRepository implements BillingRepository {
   async recordBillingEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async getCheckoutEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async getLatestCheckoutEvent(): Promise<never> { throw new BillingUnavailableError(); }
+  async getLatestPublicCheckout(): Promise<never> { throw new BillingUnavailableError(); }
   async getWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async recordWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async claimWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async completeWebhookEvent(): Promise<never> { throw new BillingUnavailableError(); }
   async releaseWebhookEventClaim(): Promise<never> { throw new BillingUnavailableError(); }
+  async closeUnreleasedPayment(): Promise<never> { throw new BillingUnavailableError(); }
   async consumeUsage(): Promise<never> { throw new BillingUnavailableError(); }
   async releaseUsage(): Promise<never> { throw new BillingUnavailableError(); }
   async readUsage(): Promise<never> { throw new BillingUnavailableError(); }

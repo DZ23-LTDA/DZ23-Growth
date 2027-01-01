@@ -14,12 +14,14 @@
  *                           (função SECURITY DEFINER, só ids) e cache dos índices (index_rates)
  *   INDEX_RATES_PROVIDER / BCB_SGS_BASE_URL   índices de reajuste (D2)
  *
+ *   STRIPE_SECRET_KEY       confere na Stripe os pagamentos da assinatura do DZ23 cujo aviso não chegou; sem ela, não confere
+ *
  * Cada empresa roda sob lease (`scheduler_leases`, chave recurring-billing:<inquilino>:<empresa>):
  * duas instâncias não processam a mesma empresa ao mesmo tempo; e, mesmo que processassem, o banco
  * garante uma cobrança por competência. O log não leva nome, documento nem valor de cliente.
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
-import { workerGenerationGate } from '../billing/index.js';
+import { workerGenerationGate, workerPaymentCheck } from '../billing/index.js';
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { ConfigService } from '../config/config.service.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
@@ -89,6 +91,22 @@ const job = postgresRecurringBillingJob({
   generation: workerGenerationGate(config, database),
 });
 
+const checkPayments = workerPaymentCheck(config, database, (scope, error) => log('warn', {
+  event: 'assinatura.conferencia_falhou', ...scope,
+  message: sanitizeLogErrorMessage(error instanceof Error ? error.message : String(error)), code: (error as { code?: string }).code,
+}, 'pagamento da assinatura não conferido'));
+
+/** Conferência dos pagamentos da assinatura: à parte do gerador, que não para se ela falhar. */
+async function checkSubscriptionPayments(): Promise<void> {
+  if (!checkPayments || tenantId) return;
+  try {
+    const totals = await checkPayments();
+    if (totals.companies > 0) log(totals.failures > 0 ? 'warn' : 'info', { event: 'assinatura.conferencia', ...totals }, 'pagamentos da assinatura conferidos');
+  } catch (error) {
+    log('error', { event: 'assinatura.conferencia_falhou', message: sanitizeLogErrorMessage(error instanceof Error ? error.message : String(error)) }, 'conferência de pagamentos falhou');
+  }
+}
+
 let stopping = false;
 const loop: { timer?: NodeJS.Timeout } = {};
 
@@ -131,10 +149,12 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 
 if (once) {
   const ok = await tick();
+  await checkSubscriptionPayments();
   await database.shutdown();
   process.exit(ok ? 0 : 1);
 }
 
 await tick();
-loop.timer = setInterval(() => { if (!stopping) void tick(); }, intervalMs);
+await checkSubscriptionPayments();
+loop.timer = setInterval(() => { if (!stopping) void tick().then(checkSubscriptionPayments); }, intervalMs);
 log('info', { event: 'worker.started', intervalMs }, 'worker de contratos iniciado');

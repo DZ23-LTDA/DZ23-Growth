@@ -22,9 +22,11 @@ describe('passkey routes', () => {
     try {
       const first = await context.app.inject({ method: 'POST', url: '/api/auth/passkeys/authentication/options', payload: { email: 'unknown-one@example.com' } });
       const second = await context.app.inject({ method: 'POST', url: '/api/auth/passkeys/authentication/options', payload: { email: 'unknown-two@example.com' } });
-      expect(first.statusCode).toBe(200);
-      expect(second.statusCode).toBe(200);
-      expect(first.json()).toMatchObject({ success: true, data: { rpId: expect.any(String), challenge: expect.any(String), userVerification: 'required' } });
+      // Sem banco não há onde guardar o pedido: a mesma resposta temporária para todos. Com banco: chave-de-acesso.integration.test.ts.
+      for (const answer of [first, second]) {
+        expect(answer.statusCode).toBe(503);
+        expect(answer.json()).toMatchObject({ success: false, code: 'AUTH_TEMPORARILY_UNAVAILABLE' });
+      }
       expect(JSON.stringify(first.json())).not.toContain('unknown-one@example.com');
       expect(JSON.stringify(second.json())).not.toContain('unknown-two@example.com');
     } finally { await context.close(); }

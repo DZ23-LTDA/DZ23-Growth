@@ -12,7 +12,10 @@ services:
       API_PUBLIC_URL: https://api.dz23.com.br
       APP_PUBLIC_URL: https://app.dz23.com.br
       AUTH_PUBLIC_URL: https://auth.dz23.com.br
-      CORS_ORIGIN: https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br
+      WEBAUTHN_ORIGIN: https://app.dz23.com.br
+      WEBAUTHN_ADMIN_ORIGIN: https://adm.dz23.com.br
+      WEBAUTHN_RP_ID: dz23.com.br
+      CORS_ORIGIN: https://app.dz23.com.br,https://adm.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br
       INTERNAL_ROUTES_ENABLED: "false"
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       REDIS_URL: ${REDIS_URL:?REDIS_URL is required}

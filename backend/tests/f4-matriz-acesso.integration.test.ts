@@ -14,6 +14,7 @@ import { PostgresFiscalDocumentRepository } from '../api/src/fiscal/issuance/fis
 import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
+import { confirmedToken, needsIdentityConfirmation } from './helpers/identity-confirmation.js';
 import { cobrancaComPlanoPara } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
 import { F4_PROFILE_LABELS, f4ExpectedFor, f4InventoryRoutes, isAccessDenied } from './helpers/f4-access-matrix.js';
@@ -105,8 +106,10 @@ describeWithDatabase('F4-H6: matriz de acesso do fiscal no PostgreSQL', () => {
   }
 
   async function call(key: UserKey, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown): Promise<Reply> {
+    const plain = await token(key);
+    const authorization = `Bearer ${needsIdentityConfirmation(method, url) ? await confirmedToken(context.app, plain) : plain}`;
     const response = await context.app.inject({
-      method, url, headers: { authorization: `Bearer ${await token(key)}`, 'idempotency-key': `h6-${randomUUID()}` },
+      method, url, headers: { authorization, 'idempotency-key': `h6-${randomUUID()}` },
       ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
     });
     const body = ((): { data?: unknown; error?: { code?: string } | null } => {

@@ -11,6 +11,9 @@ const repoMock = vi.hoisted(() => ({
   listIntegrations: vi.fn(),
   listEvolutionInstances: vi.fn(),
   listWebhooks: vi.fn(),
+  retryWebhook: vi.fn(),
+  listUnreleasedPayments: vi.fn(),
+  closeUnreleasedPayment: vi.fn(),
   rotateIntegrationSecret: vi.fn(),
   testIntegration: vi.fn(),
   listServices: vi.fn(),
@@ -109,6 +112,102 @@ describe("Admin Master pages", () => {
     repoMock.getOverview.mockResolvedValueOnce(overview(null));
     renderWithQuery(<OverviewPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há avisos de cobrança pendentes");
+  });
+
+  describe("pagamentos sem acesso", () => {
+    const overview = (extra: object) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false,
+      pendingBillingNotices: [], duplicateSubscriptions: [], unreleasedPayments: 0, ...extra,
+    });
+    const pagamento = (id: string) => ({ id, reason: "FALHA", receivedAt: "2026-10-01T10:00:00.000Z" });
+
+    it("mostra quantos são, página por página, e libera de novo", async () => {
+      repoMock.getOverview.mockResolvedValue(overview({ unreleasedPayments: 21 }));
+      repoMock.listUnreleasedPayments.mockImplementation(async (page: number) => ({ items: [pagamento(`evt_p${page}`)], total: 21, page, pageSize: 20 }));
+      repoMock.retryWebhook.mockResolvedValue({ ok: false, reason: "FALHA" });
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Pagamentos sem acesso liberado: 21")).toBeInTheDocument();
+      expect(await screen.findByText("evt_p1")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Próxima página" }));
+      expect(await screen.findByText("evt_p2")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Próxima página" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Liberar de novo" }));
+      await waitFor(() => expect(repoMock.retryWebhook).toHaveBeenCalledWith("evt_p2"));
+    });
+
+    it("encerra só com desfecho e motivo escrito", async () => {
+      repoMock.getOverview.mockResolvedValue(overview({ unreleasedPayments: 1 }));
+      repoMock.listUnreleasedPayments.mockResolvedValue({ items: [pagamento("evt_1")], total: 1, page: 1, pageSize: 20 });
+      repoMock.closeUnreleasedPayment.mockResolvedValue({ id: "evt_1", outcome: "refunded" });
+      renderWithQuery(<OverviewPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Encerrar" }));
+      const confirmar = await screen.findByRole("button", { name: "Encerrar caso" });
+      expect(confirmar).toBeDisabled();
+      fireEvent.click(screen.getByRole("radio", { name: "O dinheiro foi devolvido" }));
+      expect(confirmar).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: " cliente desistiu " } });
+      fireEvent.click(confirmar);
+      await waitFor(() => expect(repoMock.closeUnreleasedPayment).toHaveBeenCalledExactlyOnceWith("evt_1", { outcome: "refunded", reason: "cliente desistiu" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Encerrar caso" })).toBeNull());
+    });
+
+    it("nenhum: nada aparece; sem resposta: avisa", async () => {
+      repoMock.getOverview.mockResolvedValueOnce(overview({}));
+      const first = renderWithQuery(<OverviewPage />);
+      expect(await screen.findByText("Visão geral da plataforma")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      first.unmount();
+      repoMock.getOverview.mockResolvedValueOnce(overview({ unreleasedPayments: null }));
+      renderWithQuery(<OverviewPage />);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há pagamentos sem acesso liberado");
+    });
+  });
+
+  it("empresa com duas assinaturas aparece para resolver, ou que não deu para consultar", async () => {
+    const overview = (duplicateSubscriptions: unknown) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false, pendingBillingNotices: [], duplicateSubscriptions,
+    });
+    repoMock.getOverview.mockResolvedValueOnce(overview([{ companyId: "c-1", companyName: "Padaria Teste", stripeSubscriptionIds: ["sub_1", "sub_2"] }]));
+    const first = renderWithQuery(<OverviewPage />);
+    expect((await screen.findByText("Padaria Teste")).closest("li")).toHaveTextContent("Padaria Teste: sub_1, sub_2");
+    first.unmount();
+    repoMock.getOverview.mockResolvedValueOnce(overview(null));
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há empresas pagando duas assinaturas");
+  });
+  it("empresa com tempo pago e assinatura parada aparece com a data, ou que não deu para consultar", async () => {
+    const overview = (paidTimeLeft: unknown) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false, pendingBillingNotices: [], duplicateSubscriptions: [], paidTimeLeft,
+    });
+    repoMock.getOverview.mockResolvedValueOnce(overview([{ companyId: "c-1", companyName: "Padaria Teste", stripeSubscriptionId: "sub_1", status: "canceled", paidUntil: "2027-03-10T15:00:00.000Z" }]));
+    const first = renderWithQuery(<OverviewPage />);
+    expect((await screen.findByText("Padaria Teste")).closest("li")).toHaveTextContent("Padaria Teste: acesso até 10/03/2027 (sub_1)");
+    first.unmount();
+    repoMock.getOverview.mockResolvedValueOnce(overview(null));
+    renderWithQuery(<OverviewPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se há empresas com tempo pago e assinatura parada");
+  });
+
+  it("conferência diária dos pagamentos parada aparece com desde quando; em dia, não aparece; sem resposta, diz que não deu para ver", async () => {
+    const overview = (paymentCheckDelay: unknown) => ({
+      activeTenants: 1, activeCompanies: 1, activeUsers: 1, monthlyRevenue: 0, monthlyRevenueAvailable: false, criticalErrors: 0, webhooksFailing: 0,
+      servicesOffline: 0, sofiaUsage: 0, storageUsageMb: 0, automationsRun: 0, topPlan: "—", recentAudit: [], accessReviewPending: false, pendingBillingNotices: [], duplicateSubscriptions: [], paidTimeLeft: [], paymentCheckDelay,
+    });
+    const abrir = (atraso: unknown) => { repoMock.getOverview.mockResolvedValueOnce(overview(atraso)); return renderWithQuery(<OverviewPage />); };
+    const parada = abrir({ companies: 3, since: "2027-03-10T15:00:00.000Z" });
+    const alerta = await screen.findByRole("alert");
+    expect(alerta).toHaveTextContent("A conferência diária dos pagamentos está parada");
+    expect(alerta).toHaveTextContent(/3 empresas estão há mais de 2 dias sem conferência, a mais antiga desde 10\/03\/2027/u);
+    parada.unmount();
+    const emDia = abrir({ companies: 0, since: null });
+    await screen.findByText("Últimos eventos de auditoria");
+    expect(screen.queryByRole("alert")).toBeNull();
+    emDia.unmount();
+    abrir(null);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível ver se a conferência diária dos pagamentos está em dia");
   });
 
   it("does not render zero financial metrics when reconciliation is unavailable", async () => {

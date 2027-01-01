@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowRight, Check, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Loader2, TriangleAlert } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -9,202 +9,188 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { CYCLE_PERIOD, centsLabel, planChoiceLabel } from "@/features/billing/plan-change-labels";
 import { useSubscription } from "@/features/billing/useSubscription";
-import type { BillingCycle, SubscriptionPlanId } from "@/types/subscription";
+import { friendlyMessage } from "@/lib/http/errorMapper";
+import { formatInstant } from "@/lib/instante";
+import {
+  BillingApiClient,
+  type PlanChangeQuoteDto,
+  type PlanChangeResultDto,
+  type PlanChoiceDto,
+} from "@/services/billing/billing-api-client";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  toPlanId: SubscriptionPlanId | null;
-  cycle: BillingCycle;
+  current: PlanChoiceDto;
+  target: PlanChoiceDto;
 }
 
-const MIGRATION_STEPS = [
-  "Preparando migração...",
-  "Liberando recursos...",
-  "Atualizando permissões...",
-  "Sincronizando licença...",
-  "Concluído.",
-];
+const LIMIT_TEXT: Record<PlanChangeQuoteDto["limits"][number]["key"], (used: number, limit: number) => string> = {
+  users: (used, limit) => `Usuários: o plano novo permite ${limit} e hoje são ${used}. Desative ${used - limit} em Usuários.`,
+  companies: (used, limit) => `Empresas: o plano novo permite ${limit} e hoje são ${used}. Reveja ${used - limit} em Empresas.`,
+};
 
-function formatBRL(v: number | null) {
-  if (v === null) return "Configuração pendente";
-  return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-export function PlanChangeDialog({ open, onOpenChange, toPlanId, cycle }: Props) {
-  const { buildPreview, changePlan } = useSubscription();
-  const [stage, setStage] = useState<"preview" | "migrating" | "done">("preview");
-  const [step, setStep] = useState(0);
-
-  useEffect(() => {
-    if (open) {
-      setStage("preview");
-      setStep(0);
-    }
-  }, [open, toPlanId]);
-
-  if (!toPlanId) return null;
-  const preview = buildPreview(toPlanId, cycle);
-  const { fromPlan, toPlan, unlockedFeatures, lostFeatures, isDowngrade, yearlySavings } = preview;
-
-  async function runMigration() {
-    if (!toPlanId) return;
-    setStage("migrating");
-    for (let i = 0; i < MIGRATION_STEPS.length - 1; i++) {
-      setStep(i);
-      await new Promise((r) => setTimeout(r, 550));
-    }
-    await changePlan(toPlanId, cycle);
-    setStep(MIGRATION_STEPS.length - 1);
-    setStage("done");
-  }
+/** Troca de plano na mesma assinatura. Os valores vêm da Stripe; o plano só muda com a cobrança confirmada. */
+export function PlanChangeDialog({ open, onOpenChange, current, target }: Props) {
+  const zone = useCompanyZone();
+  const queryClient = useQueryClient();
+  const { billingScope, buildPreview } = useSubscription();
+  const choice = { planCode: target.planCode, interval: target.interval };
+  const quote = useQuery({
+    queryKey: ["billing", "plan-change-quote", billingScope.companyId, target.planCode, target.interval],
+    queryFn: () => BillingApiClient.previewPlanChange({ ...billingScope, ...choice }),
+    enabled: open,
+    // O valor muda com o dia: cada abertura calcula de novo.
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const change = useMutation({
+    mutationFn: ({ amountNowCents, prorationDate }: PlanChangeQuoteDto) =>
+      BillingApiClient.changePlan({ ...billingScope, ...choice, amountNowCents, ...(prorationDate === null ? {} : { prorationDate }) }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["billing", "plan-change"] });
+      void queryClient.invalidateQueries({ queryKey: ["billing", "license"] });
+    },
+    // Recusou ou não confirmou: mostra o motivo e busca o valor de agora.
+    onError: () => void quote.refetch(),
+  });
+  const { lostFeatures, unlockedFeatures } = buildPreview(target.planCode, target.interval);
+  const day = (value: string | null) => formatInstant(value, zone, "data");
+  const data = quote.data;
+  const later = data?.timing === "next_period";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {isDowngrade ? (
-              <>
-                <TriangleAlert className="h-5 w-5 text-amber-500" />
-                Downgrade de plano
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-5 w-5 text-primary" />
-                Upgrade de plano
-              </>
-            )}
-          </DialogTitle>
+          <DialogTitle>{change.data ? RESULT_TITLES[change.data.outcome] : "Trocar de plano"}</DialogTitle>
           <DialogDescription>
-            {isDowngrade
-                ? "Você está reduzindo seu plano. Confira o que ficará indisponível."
-                : "Confira o que você libera ao atualizar."}
+            {change.data ? planChoiceLabel(target) : `De ${planChoiceLabel(current)}, para ${planChoiceLabel(target)}`}.
           </DialogDescription>
         </DialogHeader>
 
-        {stage === "preview" && (
-          <div className="space-y-5 animate-fade-in">
-            <div className="flex items-center justify-between gap-4 rounded-xl bg-muted/50 p-4">
-              <div className="text-center">
-                <div className="text-xs uppercase text-muted-foreground">Atual</div>
-                <div className="mt-1 text-lg font-semibold">
-                  {fromPlan.emoji} {fromPlan.name}
-                </div>
+        {change.data ? (
+          <Result result={change.data} day={day} />
+        ) : quote.isPending || (quote.isFetching && !data) ? (
+          <p role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Calculando o valor…
+          </p>
+        ) : (
+          <div className="space-y-4 text-sm">
+            {change.isError && <p role="alert" className="font-medium text-destructive">{friendlyMessage(change.error)}</p>}
+            {!data ? (
+              <div className="space-y-3">
+                {!change.isError && <p role="alert">{friendlyMessage(quote.error)}</p>}
+                <Button size="sm" variant="outline" onClick={() => void quote.refetch()}>Calcular de novo</Button>
               </div>
-              <ArrowRight className="h-5 w-5 shrink-0 text-muted-foreground" />
-              <div className="text-center">
-                <div className="text-xs uppercase text-muted-foreground">Novo</div>
-                <div className="mt-1 text-lg font-semibold">
-                  {toPlan.emoji} {toPlan.name}
-                </div>
-              </div>
-              <div className="text-center">
-                <div className="text-xs uppercase text-muted-foreground">
-                  {cycle === "yearly" ? "Anual" : cycle === "sixMonth" ? "Semestral" : "Mensal"}
-                </div>
-                <div className="mt-1 text-lg font-bold">
-                  {formatBRL(cycle === "yearly" ? toPlan.price.yearlyTotal : cycle === "sixMonth" ? toPlan.price.sixMonthTotal : toPlan.price.monthly)}
-                </div>
-                {yearlySavings && yearlySavings > 0 && (
-                  <div className="text-[11px] font-medium text-emerald-600">
-                    Economia {formatBRL(yearlySavings)}/ano
+            ) : (
+              <>
+                <dl className="grid gap-3 rounded-lg border border-border p-4 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">Paga agora</dt>
+                    <dd className="text-xl font-bold">{centsLabel(data.amountNowCents)}</dd>
+                    {data.creditLeftCents > 0 && (
+                      <dd className="text-muted-foreground">Sobram {centsLabel(data.creditLeftCents)}: crédito para as próximas cobranças.</dd>
+                    )}
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Passa a pagar</dt>
+                    <dd className="text-xl font-bold">{centsLabel(data.recurringCents)}</dd>
+                    <dd className="text-muted-foreground">
+                      {CYCLE_PERIOD[data.interval]}{data.nextChargeAt ? `, a partir de ${day(data.nextChargeAt)}` : ""}
+                    </dd>
+                  </div>
+                </dl>
+                <p>
+                  {later
+                    ? `A troca vale a partir de ${day(data.effectiveAt)}. Até lá tudo continua como está, e você pode desistir. O período já pago não é devolvido.`
+                    : data.amountNowCents > 0
+                      ? "Você paga só a diferença deste período. O plano novo entra assim que o pagamento for confirmado; se ele for recusado, o plano atual continua."
+                      : "O plano novo entra agora, sem cobrança neste momento."}
+                </p>
+                {data.replacesScheduled && <p>Esta troca substitui a que já estava marcada.</p>}
+                {data.limits.length > 0 && (
+                  <div role="note" className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950">
+                    <p className="flex items-center gap-2 font-semibold"><TriangleAlert className="h-4 w-4" aria-hidden /> O uso atual não cabe no plano novo</p>
+                    <ul className="list-disc pl-5">
+                      {data.limits.map(({ key, used, limit }) => <li key={key}>{LIMIT_TEXT[key](used, limit)}</li>)}
+                    </ul>
+                    <p>Nada é apagado. Enquanto passar do limite, não dá para incluir outros.</p>
                   </div>
                 )}
-              </div>
-            </div>
-
-            {unlockedFeatures.length > 0 && (
-              <div>
-                <div className="mb-2 text-sm font-semibold text-emerald-700">
-                  ✨ Recursos liberados ({unlockedFeatures.length})
-                </div>
-                <ul className="grid grid-cols-1 gap-1 text-sm sm:grid-cols-2">
-                  {unlockedFeatures.map((f) => (
-                    <li key={f.id} className="flex items-center gap-2">
-                      <Check className="h-4 w-4 text-emerald-600" /> {f.label}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+                <Features title="Você ganha" items={unlockedFeatures} />
+                <Features title="Deixa de ter (os dados continuam guardados)" items={lostFeatures} />
+              </>
             )}
-
-            {lostFeatures.length > 0 && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
-                <div className="mb-2 text-sm font-semibold text-amber-800">
-                  ⚠ Ficarão indisponíveis ({lostFeatures.length})
-                </div>
-                <ul className="grid grid-cols-1 gap-1 text-sm sm:grid-cols-2">
-                  {lostFeatures.map((f) => (
-                    <li key={f.id} className="flex items-center gap-2 text-amber-900">
-                      • {f.label}
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-3 text-xs text-amber-800">
-                  Os dados permanecem armazenados. As funcionalidades ficam indisponíveis até novo upgrade.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {stage === "migrating" && (
-          <div className="space-y-3 py-6 animate-fade-in">
-            {MIGRATION_STEPS.slice(0, -1).map((label, i) => (
-              <div
-                key={label}
-                className={cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
-                  i < step && "text-muted-foreground",
-                  i === step && "bg-primary/5 font-medium text-primary",
-                )}
-              >
-                {i < step ? (
-                  <Check className="h-4 w-4 text-emerald-600" />
-                ) : i === step ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <span className="h-4 w-4 rounded-full border-2 border-muted-foreground/30" />
-                )}
-                {label}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {stage === "done" && (
-          <div className="flex flex-col items-center gap-3 py-6 animate-scale-in">
-            <div className="grid h-14 w-14 place-items-center rounded-full bg-emerald-100">
-              <Check className="h-7 w-7 text-emerald-600" />
-            </div>
-            <div className="text-center">
-              <div className="text-lg font-bold">Migração concluída</div>
-              <div className="text-sm text-muted-foreground">
-                Você agora está no plano {toPlan.emoji} {toPlan.name}.
-              </div>
-            </div>
           </div>
         )}
 
         <DialogFooter>
-          {stage === "preview" && (
+          {change.data ? (
+            <Button onClick={() => onOpenChange(false)}>Fechar</Button>
+          ) : (
             <>
-              <Button variant="ghost" onClick={() => onOpenChange(false)}>
-                Cancelar
-              </Button>
-              <Button onClick={runMigration} variant={isDowngrade ? "destructive" : "default"}>
-                {isDowngrade ? "Confirmar downgrade" : "Atualizar plano"}
-              </Button>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
+              {data && (
+                <Button onClick={() => change.mutate(data)} disabled={change.isPending || quote.isFetching}>
+                  {change.isPending
+                    ? "Confirmando…"
+                    : later
+                      ? `Trocar em ${day(data.effectiveAt)}`
+                      : data.amountNowCents > 0
+                        ? `Pagar ${centsLabel(data.amountNowCents)} e trocar`
+                        : "Trocar agora"}
+                </Button>
+              )}
             </>
-          )}
-          {stage === "done" && (
-            <Button onClick={() => onOpenChange(false)}>Continuar</Button>
           )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const RESULT_TITLES: Record<PlanChangeResultDto["outcome"], string> = {
+  applied: "Plano trocado",
+  scheduled: "Troca marcada",
+  payment_required: "Falta confirmar o pagamento",
+};
+
+function Result({ result, day }: { result: PlanChangeResultDto; day: (value: string) => string }) {
+  if (result.outcome === "payment_required") {
+    return (
+      <div role="status" className="space-y-3 text-sm">
+        <p>O pagamento de {centsLabel(result.amountCents)} foi recusado ou o banco pediu a sua confirmação. Você continua no plano atual, sem cobrança.</p>
+        <p>Abra o pagamento e confirme no banco ou use outro cartão até {day(result.expiresAt)}, ou desista da troca na página de planos.</p>
+        {result.payUrl && (
+          <Button asChild size="sm"><a href={result.payUrl} target="_blank" rel="noreferrer">Concluir pagamento</a></Button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <p role="status" className="flex items-start gap-2 text-sm">
+      <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+      {result.outcome === "applied"
+        ? `Pronto. Agora vale ${planChoiceLabel(result)}.`
+        : `${planChoiceLabel(result)} passa a valer em ${day(result.effectiveAt)}. Você pode desistir até lá na página de planos.`}
+    </p>
+  );
+}
+
+function Features({ title, items }: { title: string; items: Array<{ id: string; label: string }> }) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h3 className="font-semibold">{title}</h3>
+      <ul className="mt-1 grid list-disc gap-1 pl-5 sm:grid-cols-2">
+        {items.map((item) => <li key={item.id}>{item.label}</li>)}
+      </ul>
+    </div>
   );
 }

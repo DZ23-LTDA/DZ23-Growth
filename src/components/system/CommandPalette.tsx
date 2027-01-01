@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Plus } from "lucide-react";
 
@@ -49,7 +49,6 @@ export function CommandPalette() {
   const [q, setQ] = useState("");
   const [owner, setOwner] = useState(companyId);
   /** Quem tinha o foco antes de abrir (campo do topo, botão "Novo", um campo da tela). */
-  const returnFocusTo = useRef<HTMLElement | null>(null);
   // Troca de empresa: fecha e esquece tudo já nesta renderização (sem esperar um efeito), para
   // não existir nem um quadro com o termo ou o resultado da empresa anterior.
   if (owner !== companyId) {
@@ -95,22 +94,7 @@ export function CommandPalette() {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
-        className="gap-0 overflow-hidden p-0"
-        onOpenAutoFocus={() => {
-          // Ainda é o elemento de antes: o foco só entra na paleta depois deste evento.
-          returnFocusTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        }}
-        onCloseAutoFocus={(event) => {
-          // Sem `DialogTrigger`, o Radix mandaria o foco para o corpo da página: devolve ao gatilho.
-          const target = returnFocusTo.current;
-          returnFocusTo.current = null;
-          if (target?.isConnected) {
-            event.preventDefault();
-            target.focus();
-          }
-        }}
-      >
+      <DialogContent className="gap-0 overflow-hidden p-0">
         <DialogTitle className="sr-only">Buscar no DZ23</DialogTitle>
         <DialogDescription className="sr-only">
           Busque clientes, produtos e outros registros, crie um cadastro ou vá para uma tela. Esc fecha.

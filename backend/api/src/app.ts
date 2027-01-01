@@ -523,6 +523,7 @@ export async function buildApp(
     requestIdHeader: 'x-request-id',
     trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
   });
+  for (const key of config.emptySettings) app.log.warn({ event: 'config_empty_value', key }, `${key} está definida e vazia: vale o valor padrão.`);
   // Antes de tudo que usa o endereço: limite de uso, entrada, trilha e teste grátis leem o mesmo request.ip.
   const clientAddress = cdnClientAddress(env);
   if (clientAddress) {

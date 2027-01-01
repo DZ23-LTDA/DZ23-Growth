@@ -48,9 +48,10 @@ export function ThemeApplier() {
     if (primaryColor) {
       // F1-I2: a cor da marca só entra ajustada ao tema, com texto do botão legível (AA).
       // F1-FIX9: o tema entra nas dependências; trocar claro/escuro recalcula a cor.
-      const { primary, primaryForeground } = accessibleBrandColors(primaryColor, theme);
+      const { primary, primaryForeground, primaryHover } = accessibleBrandColors(primaryColor, theme);
       root.style.setProperty("--primary", primary);
       root.style.setProperty("--primary-foreground", primaryForeground);
+      root.style.setProperty("--primary-hover", primaryHover);
       root.style.setProperty("--ring", primary);
       root.style.setProperty("--sidebar-primary", primary);
       root.style.setProperty("--sidebar-primary-foreground", primaryForeground);

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 
 import { Client } from 'pg';
 
+import { passkeyConfigFrom, PasskeyConfigError } from '../api/src/auth/passkeys/passkey-config.js';
 import { envSchema, normalizeBuildMetadataSource } from '../api/src/config/env.js';
 
 type CommandResult = {
@@ -59,6 +60,9 @@ const productionRequiredEnvKeys = [
   'JWT_ISSUER',
   'JWT_AUDIENCE',
   'CORS_ORIGIN',
+  'WEBAUTHN_ORIGIN',
+  'WEBAUTHN_ADMIN_ORIGIN',
+  'WEBAUTHN_RP_ID',
   'MINIO_INTERNAL_ENDPOINT',
   'MINIO_ENDPOINT',
   'MINIO_ACCESS_KEY',
@@ -487,6 +491,23 @@ function validateBillingCheckoutRuntime(
   }
 }
 
+/** Mesma regra com que a API sobe, mais o que só aparece com as telas abertas: cada endereço precisa poder chamar a API. */
+function validatePasskeyOrigins(env: NodeJS.ProcessEnv, issues: ProductionCheckIssue[]): void {
+  const keys = ['WEBAUTHN_ORIGIN', 'WEBAUTHN_ADMIN_ORIGIN', 'WEBAUTHN_RP_ID'] as const;
+  if (!keys.every((key) => isSet(env[key]))) return;
+  const [WEBAUTHN_ORIGIN, WEBAUTHN_ADMIN_ORIGIN, WEBAUTHN_RP_ID] = keys.map((key) => env[key]!.trim());
+  try {
+    const { origins } = passkeyConfigFrom({ NODE_ENV: 'production', WEBAUTHN_ORIGIN, WEBAUTHN_ADMIN_ORIGIN, WEBAUTHN_RP_ID });
+    const allowed = (env.CORS_ORIGIN ?? '').split(',').map((item) => item.trim().replace(/\/$/u, ''));
+    for (const origin of Object.values(origins)) {
+      if (!allowed.includes(origin)) issues.push(issue('PASSKEY_ORIGIN_NOT_IN_CORS', 'CORS_ORIGIN', `CORS_ORIGIN must include the passkey origin ${origin}.`));
+    }
+  } catch (error) {
+    if (!(error instanceof PasskeyConfigError)) throw error;
+    issues.push(issue(error.code, error.key, 'Passkeys accept only exact https origins (site and platform admin) under a registrable WEBAUTHN_RP_ID; no wildcard, shared suffix or localhost.'));
+  }
+}
+
 function validateSecretRotationAttestation(env: NodeJS.ProcessEnv, issues: ProductionCheckIssue[], warnings: ProductionCheckIssue[]): void {
   const findings = [
     !hasUsableSecret(env, 'SECRET_ROTATION_FINGERPRINT_KEY')
@@ -529,6 +550,7 @@ export async function runProductionCheck(options: ProductionCheckOptions = {}): 
   validateProductionEnv(env, issues);
   validateSofiaRuntime(env, issues, warnings);
   validateBillingCheckoutRuntime(env, issues, warnings);
+  validatePasskeyOrigins(env, issues);
   await validateProductionDocs(cwd, issues);
   await validateReadinessContract(cwd, issues);
   validateSecretRotationAttestation(env, issues, warnings);

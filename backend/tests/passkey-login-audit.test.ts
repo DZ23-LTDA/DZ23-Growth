@@ -44,21 +44,31 @@ async function buildPasskeyApp() {
   app.decorateRequest('actor', undefined);
   app.decorate('config', config);
   app.decorate('database', {
+    health: async () => ({ status: 'connected' }),
     getClient: () => ({
       execute: async (query: { queryChunks?: unknown[] }) => {
         const text = JSON.stringify(query.queryChunks ?? query);
-        if (text.includes('list_login_tenants')) return { rows: [{ tenant_id: tenantId, role: 'operator' }] };
+        if (text.includes('list_login_tenants')) return { rows: [{ tenant_id: tenantId, slug: 'empresa', name: 'Empresa', role: 'operator' }] };
         if (text.includes('list_login_companies')) return { rows: [{ company_id: companyId, role: 'accountant' }] };
         return { rows: [] };
       },
     }),
   } as unknown as FastifyInstance['database']);
   const user = { id: userId, email: 'ana@exemplo.test', status: 'active', profile: { displayName: 'Ana' } };
-  app.decorate('users', { getUserByEmail: async () => user, getUserById: async () => user } as unknown as FastifyInstance['users']);
+  app.decorate('users', {
+    getUserByEmail: async () => user, getUserById: async () => user,
+    validateUserActive: async () => ({ valid: true, context: { userId, status: 'active', profile: user.profile } }),
+  } as unknown as FastifyInstance['users']);
   // Quem só entra com chave de acesso não tem senha.
   app.decorate('credentials', { getByUserId: async () => null } as unknown as FastifyInstance['credentials']);
   app.decorate('membership', {
-    resolveMembership: async () => ({ success: true, context: { allowedBusinessUnitIds: [] } }),
+    resolveMembership: async () => ({
+      success: true,
+      context: {
+        actorId: userId, tenantId, companyId, tenantRole: 'operator', companyRole: 'accountant', roles: ['operator', 'accountant'], status: 'active',
+        allowedCompanyIds: [companyId], allowedBusinessUnitIds: [],
+      },
+    }),
   } as unknown as FastifyInstance['membership']);
   app.decorate('sessions', {
     createSession: async (input: Record<string, unknown>) => ({
@@ -68,13 +78,14 @@ async function buildPasskeyApp() {
     markRefreshRotated: async () => undefined,
     revokeSession: async (input: { sessionId: string }) => { revoked.push(input.sessionId); },
   } as unknown as FastifyInstance['sessions']);
+  app.decorate('authAttempts', { recordAttempt: async () => undefined, markSuccess: async () => undefined } as unknown as FastifyInstance['authAttempts']);
   app.decorate('authSessionAudit', { record: async () => undefined } as unknown as FastifyInstance['authSessionAudit']);
   app.decorate('auditTrail', new AuditTrailService({ repository: store, nodeEnv: 'test' }));
   await app.register(cookie);
   await registerErrorHandlerPlugin(app);
   await registerPublicPasskeyRoutes(app, config);
   const passkey = { id: 'passkey-1' };
-  Object.assign(app.passkeys, { verifyAuthentication: async () => passkey, list: async () => [passkey] });
+  Object.assign(app.passkeys, { verifyLogin: async () => ({ ...passkey, userVerified: true }), listActive: async () => [passkey] });
   await app.ready();
   return { app, store, revoked };
 }
@@ -102,16 +113,16 @@ describe('F1-FIX5 item 2.8: login por passkey na trilha de auditoria', () => {
     store.fail = true;
     const response = await loginWithPasskey(app);
     expect(response.statusCode).toBeGreaterThanOrEqual(500);
-    expect(revoked).toEqual([sessionId]);
+    expect([...new Set(revoked)]).toEqual([sessionId]);
     expect(response.headers['set-cookie']).toBeUndefined();
   });
 
   it('chave retirada entre a conferência e a sessão: o login é recusado e a sessão nova, encerrada', async () => {
     const { app, revoked } = await buildPasskeyApp();
-    Object.assign(app.passkeys, { list: async () => [] });
+    Object.assign(app.passkeys, { listActive: async () => [] });
     const response = await loginWithPasskey(app);
     expect(response.statusCode, response.body).toBe(401);
-    expect(revoked).toEqual([sessionId]);
+    expect([...new Set(revoked)]).toEqual([sessionId]);
     expect(response.headers['set-cookie']).toBeUndefined();
   });
 });

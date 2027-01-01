@@ -4,6 +4,7 @@ import { normalizeCnpj } from '../../../shared/src/cnpj.js';
 import { canViewAllOf, requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { requireIdentityConfirmation } from '../routes/auth/index.js';
 import { requirePermission } from '../security/index.js';
 import {
   DrizzleFiscalDocumentRepository,
@@ -170,7 +171,8 @@ export async function registerPublicFiscalFocusRoutes(
   app.post('/api/fiscal/certificate', {
     ...protectedRoute(moduleAccess, { resource: 'settings', action: 'edit' }),
     config: mutationConfig,
-  }, async () => {
+  }, async (request) => {
+    await requireIdentityConfirmation(app, request);
     throw legacyWriteMoved('/api/fiscal/v2/certificates');
   });
 

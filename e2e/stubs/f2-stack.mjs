@@ -92,6 +92,26 @@ async function seedCompanies(env, runTag) {
       });
     }
   }
+  // Só no roteiro da chave de acesso: duas empresas por projeto, com uma pessoa que está nas duas.
+  if (process.env.E2E_CHAVE === '1') {
+    for (const project of F2_PROJECTS) {
+      for (const prefix of ['chave', 'chave2']) {
+        const slug = `j2-${runTag}-${prefix}-${project}`;
+        const person = (key, user) => ({ key, email: `${slug.replace(`-${prefix}-`, '-chave-')}-${user.key}@f2-aceite.test`, name: user.name, tenantRole: user.tenantRole, companyRole: user.companyRole });
+        companies.push({
+          key: `${prefix}-${project}`,
+          tenantSlug: slug,
+          companySlug: slug,
+          name: `Empresa ${prefix === 'chave' ? 'Um' : 'Dois'} Ficticia ${project === 'chromium' ? 'desktop' : '390'}`,
+          planCode: 'enterprise',
+          users: [
+            ...(prefix === 'chave' ? [...F2_USERS, { ...F2_USERS[1], key: 'revisao', name: 'Vendedora da Revisao' }, { ...F2_USERS[1], key: 'entrada', name: 'Vendedora da Entrada' }].map((user) => person(`chave-${project}:${user.key}`, user)) : [person(`chave2-${project}:dono`, { ...F2_USERS[0], key: 'dono-dois' })]),
+            person(`multi-${project}:multi`, { ...F2_USERS[0], key: 'multi', name: 'Dona de Duas Empresas' }),
+          ],
+        });
+      }
+    }
+  }
   const passwords = Object.fromEntries(companies.flatMap((company) => company.users.map((user) => [user.key, generateSeedPassword()])));
 
   // Planos de cobrança (catálogo só gravável pelo migrador).
@@ -198,6 +218,40 @@ function runContractsWorker(env, { now, tenantId, companyId }) {
   });
 }
 
+/**
+ * Só no roteiro da chave de acesso: deixa uma conta de teste sem senha (como quem só entra pelo Google) ou com o
+ * e-mail por confirmar, ou devolve o link de redefinição que iria por e-mail. São estados que a tela precisa mostrar e que
+ * não se montam pela própria tela.
+ */
+async function changeCredential(env, email, action) {
+  const [auth, provisioningModule, { ConfigService }, { DatabaseService }] = await Promise.all([
+    import(dist('api/src/auth/index.js')),
+    import(dist('api/src/billing/provisioning/index.js')),
+    import(dist('api/src/config/config.service.js')),
+    import(dist('api/src/database/index.js')),
+  ]);
+  const config = ConfigService.fromEnv(env);
+  const database = new DatabaseService(config);
+  const credentials = new auth.CredentialsService(new auth.CredentialRepositoryFactory(config, database));
+  try {
+    const user = await new provisioningModule.DrizzleBillingProvisioningRepository(database).findUserByEmail(email);
+    if (action === 'link-de-senha') {
+      const token = secret();
+      await new auth.AccountFlowService(new auth.AccountFlowRepositoryFactory(config, database)).seedPasswordResetForTest({ token, userId: user.id });
+      return { token };
+    }
+    if (action === 'sem-senha') await credentials.retirePassword(user.id);
+    else {
+      const current = await credentials.getByUserId(user.id);
+      await credentials.rotatePasswordHash({ userId: user.id, passwordHash: current.passwordHash, passwordAlgorithm: current.passwordAlgorithm,
+        passwordVersion: current.passwordVersion + 1, emailVerified: false });
+    }
+  } finally {
+    await credentials.shutdown().catch(() => undefined);
+    await database.shutdown().catch(() => undefined);
+  }
+}
+
 function startControlServer({ env, bcbFixtures, run }) {
   const server = createServer((request, response) => {
     void (async () => {
@@ -207,6 +261,11 @@ function startControlServer({ env, bcbFixtures, run }) {
         const company = run.companies[body.company];
         if (!company || typeof body.now !== 'string' || Number.isNaN(Date.parse(body.now))) return json(response, 400, { error: 'company e now (ISO) obrigatórios' });
         return json(response, 200, await runContractsWorker(env, { now: body.now, tenantId: company.tenantId, companyId: company.companyId }));
+      }
+      if (process.env.E2E_CHAVE === '1' && request.method === 'POST' && url.pathname === '/chave/credencial') {
+        const body = JSON.parse((await readBody(request)) || '{}');
+        if (!String(body.email).endsWith('@f2-aceite.test') || !['sem-senha', 'email-por-confirmar', 'link-de-senha'].includes(body.action)) return json(response, 400, { error: 'pedido inválido' });
+        return json(response, 200, { ok: true, ...await changeCredential(env, body.email, body.action) });
       }
       const indexMatch = /^\/bcb\/(\d+)\/(\d{4}-\d{2})$/u.exec(url.pathname);
       if (indexMatch && (request.method === 'DELETE' || request.method === 'PUT')) {

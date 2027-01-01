@@ -56,7 +56,7 @@ Methods:
 - `issueRefreshToken`
 - `issueTokenPair`
 
-The access token is a signed JWT. The refresh token is an opaque random token prefixed with `dz23_rt_`. It is returned only to the caller contract and must never be persisted in clear text.
+The access token is a signed JWT. The refresh token is an opaque token prefixed with `dz23_rt_`: a 48-byte body plus a seal that binds it to the session. The body is random, except when the browser identifies its renewal request with `attemptId`: then it is derived with a server key (HKDF, separate from the access token key), so the same request always gets the same token. It is returned only to the caller contract and must never be persisted in clear text.
 
 ## Session Repository
 
@@ -158,7 +158,21 @@ Rules:
 - the current refresh token is verified by comparing its SHA-256 hash with the stored hash
 - a successful rotation stores only the hash of the new refresh token
 - the old refresh token cannot be reused
-- detected reuse revokes the session
+- detected reuse revokes the session, including any earlier token issued for that session (recognized by its seal, without storing its hash)
+- a made-up token, or one issued for another session, is refused without ending the session it names
+
+### Repeating a lost answer
+
+The page may leave, or the network may fail, before the browser stores the new cookie. The same request can then ask for the same answer again:
+
+- same presented token, same `attemptId`, same IP and same browser as the request that rotated
+- up to 10 seconds after the rotation (`REFRESH_REPEAT_WINDOW_MS`)
+- the session is active and the answer is still the current refresh token
+
+Nothing is stored in a repetition: the token, its generation and the session expiration stay the same, so there is never a second valid branch. It is audited as `refresh_rotated` with reason `REFRESH_RESPONSE_REPEATED`. Anything else that presents a rotated token is reuse and ends the session. Without `attemptId` there is no repetition.
+
+RFC 9700 (sections 2.2.2 and 4.14.2) requires rotation or sender-constrained refresh tokens for public clients and does not define this window; it is a decision of this product.
+
 - missing hash returns `REFRESH_TOKEN_INVALID`
 - expired session returns `SESSION_EXPIRED`
 - revoked session returns `SESSION_REVOKED`
@@ -187,6 +201,7 @@ Request body:
 ```text
 sessionId
 refreshToken
+attemptId (optional: 32 to 64 characters of A-Z a-z 0-9 _ -, a secret drawn by the client for this request)
 ```
 
 Security requirements:
@@ -219,6 +234,7 @@ Request body:
 ```text
 sessionId
 refreshToken
+attemptId (optional: 32 to 64 characters of A-Z a-z 0-9 _ -, a secret drawn by the client for this request)
 ```
 
 It does not require a user access token because access tokens may be expired when refresh runs. The route validates the session, emits a new access token, rotates the refresh token and stores only the hash of the new refresh token.

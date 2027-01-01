@@ -29,6 +29,7 @@ const PARES_TEXTO: Array<[TokenName, TokenName]> = [
   ["muted-foreground", "background"],
   ["muted-foreground", "muted"],
   ["primary-foreground", "primary"],
+  ["primary-foreground", "primary-hover"],
   ["success-foreground", "success"],
   ["warning-foreground", "warning"],
   ["danger-foreground", "danger"],

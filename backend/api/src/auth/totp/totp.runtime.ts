@@ -1,3 +1,4 @@
+import { SelectingAccountRecoveryCodesRepository } from './account-recovery-codes.repository.js';
 import { SelectingTotpRepository } from './totp.repository.js';
 import { TotpService } from './totp.service.js';
 
@@ -21,6 +22,7 @@ export function totpServiceFor(app: FastifyInstance): TotpService {
   if (existing) return existing;
   const created = new TotpService({
     repository: new SelectingTotpRepository(app.config, app.database),
+    accountCodes: new SelectingAccountRecoveryCodesRepository(app.config, app.database),
     secret: app.config.get('JWT_SECRET'),
     issuer: 'DZ23',
   });
@@ -31,5 +33,7 @@ export function totpServiceFor(app: FastifyInstance): TotpService {
 /** O mesmo serviço, gravando na transação a que `database` está preso; sem transação, o do app. */
 export function totpServiceWithin(app: FastifyInstance, database: DatabaseService | undefined): TotpService {
   const service = totpServiceFor(app);
-  return database ? service.withRepository(new SelectingTotpRepository(app.config, database)) : service;
+  return database
+    ? service.withRepository(new SelectingTotpRepository(app.config, database), new SelectingAccountRecoveryCodesRepository(app.config, database))
+    : service;
 }

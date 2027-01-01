@@ -32,6 +32,7 @@ import {
   type ApiErrorPayload,
   type ApiFieldError,
 } from "@/lib/http/ApiError";
+import { askStepUp, stepUpChallengeFrom, stepUpMark, type StepUpChallenge } from "@/lib/http/stepUp";
 import { emitGlobalError } from "@/lib/http/errorEvents";
 import { logDebug } from "@/lib/logger";
 
@@ -58,6 +59,8 @@ export interface RequestOptions extends Omit<RequestInit, "body"> {
   skipTenant?: boolean;
   /** Skip global error mapping (401/403/5xx events); throw as-is. */
   skipGlobalErrorHandler?: boolean;
+  /** Não abre o diálogo de confirmação extra (chamadas feitas por ele mesmo). */
+  skipStepUp?: boolean;
   /** Called with the resolved requestId as soon as it is generated. */
   onRequestId?: (id: string) => void;
   /** Return the successful response as a Blob instead of parsing JSON/text. */
@@ -322,6 +325,7 @@ async function performOnce(
       mode: opts.mode,
       redirect: opts.redirect,
       referrer: opts.referrer,
+      ...(opts.keepalive ? { keepalive: true } : {}),
       signal: controller.signal,
     });
   } finally {
@@ -382,9 +386,11 @@ export async function apiRequest<T = unknown>(
 
   let attempt = 0;
   let refreshedOnce = false;
+  let steppedUp = false;
 
   while (true) {
     let res: Response;
+    const sentAt = stepUpMark();
     try {
       if (runtime.ENABLE_LOGS) {
         logDebug("api", `${method} ${url}`, { requestId, attempt });
@@ -457,6 +463,24 @@ export async function apiRequest<T = unknown>(
     // ---- Terminal HTTP error -------------------------------------------
     const errorBody = await parseBody(res).catch(() => undefined);
     const apiErr = new ApiError(normalizeServerError(res, errorBody, requestId));
+
+    // ---- Confirmação extra: pergunta, troca o token e repete uma única vez. --
+    // O corpo é o mesmo objeto do primeiro envio: nada do que foi preenchido se perde.
+    const challenge: StepUpChallenge | undefined = steppedUp || options.skipStepUp || options.skipAuth ? undefined : stepUpChallengeFrom(apiErr, path);
+    const answer: Awaited<ReturnType<typeof askStepUp>> = challenge ? await askStepUp(challenge, sentAt) : null;
+    if (answer?.outcome === "confirmed") {
+      steppedUp = answer.own;
+      continue;
+    }
+    if (answer) {
+      throw new ApiError({
+        code: "forbidden",
+        message: "A ação não foi feita: a confirmação de identidade foi cancelada.",
+        httpStatus: 403,
+        requestId,
+        details: { serverCode: "AUTH_STEP_UP_CANCELLED" },
+      });
+    }
     handleGlobalError(apiErr, options, method);
     throw apiErr;
   }

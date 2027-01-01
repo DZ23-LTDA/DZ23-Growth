@@ -1,7 +1,10 @@
 import Stripe from 'stripe';
 
 import { TRIAL_DAYS } from '../../../shared/src/plan-matrix.js';
-import { invoicePeriodEnd, invoiceSubscriptionId, stripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
+import { disputeBlocks, disputeSettled } from './payment-movements.js';
+import { StripePlanChange } from './stripe-plan-change.js';
+import { CUSTOMER_CANCEL_KEY, RENEWAL_STOP_KEY, RENEWAL_STOP_PENDING, isPendingServerStop, isServerStop } from './stripe-renewal-marks.js';
+import { invoicePeriodEnd, invoiceSubscriptionId, paidInvoice, stripeSubscriptionSnapshot, subscriptionStatusFromStripe } from './stripe-subscription-snapshot.js';
 
 import type {
   BillingPlan,
@@ -12,8 +15,9 @@ import type {
   PublicCheckoutSessionInput,
   PublicCheckoutSessionResult,
 } from './billing.types.js';
+import type { PaymentMovement } from './payment-movements.js';
 import type { BillingRepository } from './repositories/index.js';
-import type { BillingCheckoutGateway, ConfirmedCancellation, ResolvedPaymentSubscription } from './billing.gateway.js';
+import type { BillingCheckoutGateway, CheckoutEventState, CheckoutSessionState, ConfirmedCancellation, ResolvedPaymentSubscription } from './billing.gateway.js';
 import type { StripeSubscriptionSnapshot } from './stripe-subscription-snapshot.js';
 
 /**
@@ -29,24 +33,6 @@ export type StripeNodeBillingGatewayOptions = {
   repository: BillingRepository;
 };
 
-/** Metadata da assinatura: quem parou a renovação foi o servidor (estorno total ou contestação perdida). */
-const RENEWAL_STOP_KEY = 'dz23RenewalStoppedAt';
-const RENEWAL_STOP_PENDING = 'pending:';
-/** Metadata da assinatura: quantas vezes o cliente mandou terminar no fim do período pela API. */
-const CUSTOMER_CANCEL_KEY = 'dz23CustomerCancelCount';
-/** O pedido dura até 10 segundos; o resto é diferença de relógio entre o servidor e a Stripe. */
-const RENEWAL_STOP_PENDING_SECONDS = 60;
-
-/**
- * Parada do servidor que ficou pela metade: a marca leva o instante do pedido, e o `canceled_at` precisa ser desse instante. Se o cliente
- * retomou e depois pediu para terminar, a marca antiga continua lá, mas o `canceled_at` é de outro momento: o pedido é dele.
- */
-function isPendingServerStop(subscription: Stripe.Subscription): boolean {
-  const mark = subscription.metadata?.[RENEWAL_STOP_KEY];
-  return Boolean(subscription.canceled_at) && Boolean(mark?.startsWith(RENEWAL_STOP_PENDING))
-    && Math.abs(subscription.canceled_at! - Number(mark!.slice(RENEWAL_STOP_PENDING.length))) <= RENEWAL_STOP_PENDING_SECONDS;
-}
-
 const LOCKED_CALLS_MS = 10_000;
 /**
  * Chamadas feitas com a assinatura travada (e uma conexão do banco presa): 10 segundos somados, sem repetição da biblioteca. Estourou, erro:
@@ -56,12 +42,22 @@ function lockedCallOptions(): () => Stripe.RequestOptions {
   const end = Date.now() + LOCKED_CALLS_MS;
   return () => {
     const timeout = end - Date.now();
-    if (timeout <= 0) throw new StripeNodeGatewayError('STRIPE_TIMEOUT', 'Stripe took too long to answer.', 503);
+    if (timeout <= 0) throw new StripeNodeGatewayError('STRIPE_TIMEOUT', 'A Stripe demorou para responder. Tente de novo em instantes.', 503);
     return { timeout, maxNetworkRetries: 0 };
   };
 }
 
-const notConfirmed = () => new StripeNodeGatewayError('STRIPE_CANCEL_NOT_CONFIRMED', 'Stripe did not confirm the cancellation.', 503);
+/** undefined: a Stripe não tem mais o objeto. Os outros erros seguem. */
+async function found<T>(request: Promise<T>): Promise<T | undefined> {
+  try {
+    return await request;
+  } catch (error) {
+    if ((error as { statusCode?: unknown }).statusCode === 404) return undefined;
+    throw error;
+  }
+}
+
+const notConfirmed = () => new StripeNodeGatewayError('STRIPE_CANCEL_NOT_CONFIRMED', 'A Stripe não confirmou o cancelamento. Tente de novo em instantes.', 503);
 
 export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   private readonly stripe: Stripe;
@@ -78,7 +74,7 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     const price = resolveStripePriceId(plan, input.interval);
 
     if (!price) {
-      throw new StripeNodeGatewayError('STRIPE_PRICE_NOT_CONFIGURED', 'Stripe price is not configured.');
+      throw new StripeNodeGatewayError('STRIPE_PRICE_NOT_CONFIGURED', 'Este plano ainda não está à venda neste ciclo de cobrança.');
     }
 
     const customer = await this.options.repository.getCustomerByCompany(input.tenantId, input.companyId);
@@ -104,10 +100,11 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
           interval: input.interval,
         },
       },
-    });
+    // Roda com a contratação da empresa travada: mesmo prazo das outras chamadas feitas assim.
+    }, lockedCallOptions()());
 
     if (!session.url) {
-      throw new StripeNodeGatewayError('STRIPE_CHECKOUT_URL_MISSING', 'Stripe checkout URL is missing.');
+      throw new StripeNodeGatewayError('STRIPE_CHECKOUT_URL_MISSING', 'A Stripe não devolveu o link de pagamento. Nada foi cobrado; tente de novo em instantes.');
     }
 
     return {
@@ -122,7 +119,7 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     const price = resolveStripePriceId(plan, input.interval);
 
     if (!price) {
-      throw new StripeNodeGatewayError('STRIPE_PRICE_NOT_CONFIGURED', 'Stripe price is not configured.');
+      throw new StripeNodeGatewayError('STRIPE_PRICE_NOT_CONFIGURED', 'Este plano ainda não está à venda neste ciclo de cobrança.');
     }
 
     const metadata = {
@@ -162,10 +159,11 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
           : {}),
         metadata,
       },
-    });
+    // Roda com a contratação deste e-mail travada.
+    }, lockedCallOptions()());
 
     if (!session.url) {
-      throw new StripeNodeGatewayError('STRIPE_CHECKOUT_URL_MISSING', 'Stripe checkout URL is missing.');
+      throw new StripeNodeGatewayError('STRIPE_CHECKOUT_URL_MISSING', 'A Stripe não devolveu o link de pagamento. Nada foi cobrado; tente de novo em instantes.');
     }
 
     return {
@@ -187,9 +185,11 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     );
   }
 
-  /** Status, fim do teste e período atual da assinatura, lidos na Stripe (F0-D6c). */
-  async retrieveSubscriptionSnapshot(stripeSubscriptionId: string): Promise<StripeSubscriptionSnapshot> {
-    const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
+  /** Status, preço, fim do teste e período atual da assinatura, lidos na Stripe (F0-D6c). */
+  async retrieveSubscriptionSnapshot(stripeSubscriptionId: string, input: { locked?: boolean } = {}): Promise<StripeSubscriptionSnapshot> {
+    const subscription = input.locked
+      ? await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, lockedCallOptions()())
+      : await this.stripe.subscriptions.retrieve(stripeSubscriptionId);
     return stripeSubscriptionSnapshot(subscription as unknown as Record<string, unknown>);
   }
 
@@ -213,9 +213,55 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
       const stripeSubscriptionId = invoiceSubscriptionId(record);
       if (!stripeSubscriptionId || typeof record.id !== 'string') continue;
       const periodEnd = invoicePeriodEnd(record);
-      return { stripeSubscriptionId, invoiceId: record.id, ...(periodEnd ? { periodEnd } : {}) };
+      const previousPeriodEnd = paidInvoice(record)?.previousEnd;
+      return { stripeSubscriptionId, invoiceId: record.id, ...(periodEnd ? { periodEnd } : {}), ...(previousPeriodEnd ? { previousPeriodEnd } : {}) };
     }
     return undefined;
+  }
+
+  /**
+   * Devoluções e contestações das assinaturas dadas que ainda não estão em `known` como a Stripe mostra agora, cada uma no formato do aviso que
+   * se perdeu. O que é novo aqui leva o instante em que aconteceu; o que mudou, o da leitura. As 100 cobranças mais recentes bastam para anos.
+   */
+  async listMissingReversals(stripeSubscriptionIds: readonly string[], known: readonly PaymentMovement[]): Promise<string[]> {
+    if (!stripeSubscriptionIds[0]) return [];
+    const options = lockedCallOptions();
+    const { customer } = await this.stripe.subscriptions.retrieve(stripeSubscriptionIds[0], {}, options());
+    const charges = await this.stripe.charges.list({ customer: typeof customer === 'string' ? customer : customer.id, limit: 100 }, options());
+    const movement = (kind: PaymentMovement['kind'], reference: string) => known.find((item) => item.kind === kind && item.reference === reference);
+    const now = Math.floor(Date.now() / 1000);
+    const notices: string[] = [];
+    for (const charge of charges.data) {
+      const missing: { id: string; type: string; created: number; data: { object: object } }[] = [];
+      const refund = movement('refund', charge.id);
+      if (charge.amount_refunded !== (refund?.amountCents ?? 0)) {
+        const refunds = refund ? undefined : await this.stripe.refunds.list({ charge: charge.id, limit: 100 }, options());
+        missing.push({
+          id: `evt_dz23_${charge.id}_${charge.amount_refunded}`, type: 'charge.refunded',
+          created: refunds?.data.length ? Math.max(...refunds.data.map((item) => item.created)) : now, data: { object: charge },
+        });
+      }
+      for (const dispute of charge.disputed ? (await this.stripe.disputes.list({ charge: charge.id, limit: 100 }, options())).data : []) {
+        const saved = movement('dispute', dispute.id);
+        const settled = disputeSettled(dispute.status);
+        if (saved && saved.blocks === disputeBlocks(dispute.status) && Boolean(saved.settled) === settled) continue;
+        missing.push({
+          id: `evt_dz23_${dispute.id}_${dispute.status}`, type: settled ? 'charge.dispute.closed' : 'charge.dispute.updated',
+          created: saved ? now : dispute.created, data: { object: dispute },
+        });
+      }
+      if (!missing.length) continue;
+      const intent = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
+      const paid = await this.resolvePaymentSubscription({ chargeId: charge.id, ...(intent ? { paymentIntentId: intent } : {}) });
+      if (paid && stripeSubscriptionIds.includes(paid.stripeSubscriptionId)) notices.push(...missing.map((item) => JSON.stringify(item)));
+    }
+    return notices;
+  }
+
+  /** O portal da Stripe deixa trocar de plano? Então a troca escaparia das regras daqui. */
+  async portalAllowsPlanChange(): Promise<boolean> {
+    const configurations = await this.stripe.billingPortal.configurations.list({ active: true, is_default: true, limit: 1 });
+    return configurations.data.some((item) => item.features.subscription_update.enabled);
   }
 
   /**
@@ -229,6 +275,7 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return;
     // A Stripe respondeu nesta mesma chamada: o `canceled_at` é o da nossa parada, sem comparar relógios.
     const answered = !subscription.cancel_at_period_end && !subscription.cancel_at;
+    if (subscription.schedule || subscription.pending_update) await new StripePlanChange(this.stripe, options).clear(stripeSubscriptionId);
     if (answered) {
       subscription = await this.stripe.subscriptions.update(stripeSubscriptionId, {
         cancel_at_period_end: true, metadata: { [RENEWAL_STOP_KEY]: `${RENEWAL_STOP_PENDING}${Math.floor(Date.now() / 1000)}` },
@@ -243,11 +290,10 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
   async resumeSubscriptionRenewal(stripeSubscriptionId: string): Promise<boolean> {
     const options = lockedCallOptions();
     const subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
-    const ours = isPendingServerStop(subscription)
-      || (Boolean(subscription.canceled_at) && subscription.metadata?.[RENEWAL_STOP_KEY] === String(subscription.canceled_at));
-    if (!ours || !subscription.cancel_at_period_end || subscription.status === 'canceled') return false;
-    await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } }, options());
-    return true;
+    const resumed = isServerStop(subscription) && subscription.cancel_at_period_end && subscription.status !== 'canceled';
+    if (resumed) await this.stripe.subscriptions.update(stripeSubscriptionId, { cancel_at_period_end: false, metadata: { [RENEWAL_STOP_KEY]: '' } }, options());
+
+    return resumed;
   }
 
   /**
@@ -262,7 +308,8 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
       ...options(), idempotencyKey: `dz23-cancel:${stripeSubscriptionId}:${request}:${Math.floor(Date.now() / 60_000)}`,
     });
     let subscription = await this.stripe.subscriptions.retrieve(stripeSubscriptionId, {}, options());
-    if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return { ended: true };
+    if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') return { ended: true, before: true };
+    if (subscription.schedule || subscription.pending_update) await new StripePlanChange(this.stripe, options).clear(stripeSubscriptionId);
     // 'incomplete': a primeira cobrança não foi paga, não há período a esperar.
     if (!input.atPeriodEnd || subscription.status === 'incomplete') {
       subscription = await this.stripe.subscriptions.cancel(stripeSubscriptionId, {}, write('now'));
@@ -280,10 +327,59 @@ export class StripeNodeBillingGateway implements BillingCheckoutGateway {
     return { ended: false, ...(endsAt ? { endsAt } : {}) };
   }
 
+  async retrieveCheckoutEvent(stripeEventId: string, checkoutSessionId?: string): Promise<CheckoutEventState | undefined> {
+    const options = lockedCallOptions();
+    const event = await found(this.stripe.events.retrieve(stripeEventId, {}, options()));
+    if (!event) return checkoutSessionId ? this.readCheckoutSession(checkoutSessionId, options, stripeEventId) : undefined;
+    if (event.type !== 'checkout.session.completed') return undefined;
+    const state = await this.readCheckoutSession(event.data.object.id, options, stripeEventId);
+    return state && { ...state, payload: JSON.stringify(event) };
+  }
+
+  retrieveCheckoutSession(checkoutSessionId: string, stripeEventId: string): Promise<CheckoutSessionState | undefined> {
+    return this.readCheckoutSession(checkoutSessionId, lockedCallOptions(), stripeEventId);
+  }
+
+  async expireCheckoutSession(checkoutSessionId: string): Promise<void> {
+    await this.stripe.checkout.sessions.expire(checkoutSessionId, {}, lockedCallOptions()());
+  }
+
+  private async readCheckoutSession(checkoutSessionId: string, options: () => Stripe.RequestOptions, stripeEventId: string): Promise<CheckoutSessionState | undefined> {
+    const session = await found(this.stripe.checkout.sessions.retrieve(checkoutSessionId, {}, options()));
+    if (!session?.status) return undefined;
+    const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id;
+    const subscription = subscriptionId ? await this.stripe.subscriptions.retrieve(subscriptionId, {}, options()) : undefined;
+    const status = subscription && subscriptionStatusFromStripe(subscription.status);
+    const invoice = typeof session.invoice === 'string' ? session.invoice : session.invoice?.id;
+    return {
+      status: session.status,
+      payload: JSON.stringify({ id: stripeEventId, type: 'checkout.session.completed', created: session.created, data: { object: session } }),
+      paid: session.status === 'complete' && (session.payment_status === 'paid' || session.payment_status === 'no_payment_required'),
+      refunded: invoice ? await this.invoiceRefunded(invoice, options()) : false,
+      charging: Boolean(status) && status !== 'canceled' && status !== 'incomplete_expired' && !subscription!.cancel_at_period_end && !subscription!.cancel_at,
+      ...(subscriptionId ? { stripeSubscriptionId: subscriptionId } : {}),
+      ...(status ? { subscriptionStatus: status } : {}),
+    };
+  }
+
+  /** Todas as cobranças pagas da fatura foram devolvidas por inteiro. */
+  private async invoiceRefunded(invoice: string, options: Stripe.RequestOptions): Promise<boolean> {
+    const payments = await this.stripe.invoicePayments.list({ invoice, status: 'paid', limit: 10, expand: ['data.payment.payment_intent.latest_charge'] }, options);
+    const charges = payments.data.flatMap(({ payment }) => {
+      const charge = typeof payment.payment_intent === 'object' ? payment.payment_intent?.latest_charge : undefined;
+      return charge && typeof charge === 'object' ? [charge] : [];
+    });
+    return charges.length > 0 && charges.every((charge) => charge.refunded);
+  }
+
+  planChange(): StripePlanChange {
+    return new StripePlanChange(this.stripe, lockedCallOptions());
+  }
+
   async createPortalSession(input: PortalSessionInput): Promise<PortalSessionResult> {
     const customer = await this.options.repository.getCustomerByCompany(input.tenantId, input.companyId);
     if (!customer?.stripeCustomerId) {
-      throw new StripeNodeGatewayError('STRIPE_CUSTOMER_NOT_CONFIGURED', 'Stripe customer is not configured.');
+      throw new StripeNodeGatewayError('STRIPE_CUSTOMER_NOT_CONFIGURED', 'Esta empresa ainda não tem cobrança na Stripe. O portal abre depois do primeiro pagamento.');
     }
 
     const session = await this.stripe.billingPortal.sessions.create({

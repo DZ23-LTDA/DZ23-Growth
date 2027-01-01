@@ -24,6 +24,7 @@ export {
 } from './platform.handlers.js';
 
 export { handlePlatformSecondFactorRequests, handlePlatformSecondFactorResolve } from './second-factor-requests.handlers.js';
+export { handlePlatformCloseUnreleasedPayment, handlePlatformUnreleasedPayments } from './unreleased-payments.handlers.js';
 export { handlePlatformAggregate } from './platform-aggregate.handlers.js';
 export type {
   PlatformAggregateEntry,

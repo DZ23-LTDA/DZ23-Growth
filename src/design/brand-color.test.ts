@@ -13,10 +13,12 @@ describe("accessibleBrandColors (F1-I2)", () => {
   });
 
   for (const theme of ["light", "dark"] as const) {
-    for (const brand of ["#0f766e", "#2863ab", "#ff5a1f", "#ffeb3b", "#111111", "#6ea8f5"]) {
+    for (const brand of ["#0f766e", "#2863ab", "#ff5a1f", "#ffeb3b", "#111111", "#6ea8f5", "#000000", "#ffffff"]) {
       it(`${theme}: a cor ${brand} vira primária com texto legível e legível como texto`, () => {
-        const { primary, primaryForeground } = accessibleBrandColors(brand, theme);
+        const { primary, primaryForeground, primaryHover } = accessibleBrandColors(brand, theme);
         expect(contrastRatio(primaryForeground, primary)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(primaryForeground, primaryHover), "com o cursor em cima").toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(primary, primaryHover), "o cursor em cima se percebe").toBeGreaterThan(1.05);
         for (const surface of SUPERFICIES[theme]) {
           expect(contrastRatio(primary, surface)).toBeGreaterThanOrEqual(4.5);
         }
@@ -28,6 +30,7 @@ describe("accessibleBrandColors (F1-I2)", () => {
     expect(accessibleBrandColors(TOKENS.light.primary, "light")).toEqual({
       primary: TOKENS.light.primary,
       primaryForeground: TOKENS.light["primary-foreground"],
+      primaryHover: expect.stringMatching(/^#[0-9a-f]{6}$/u),
     });
   });
 

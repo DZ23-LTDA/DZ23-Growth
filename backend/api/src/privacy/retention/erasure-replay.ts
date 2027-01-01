@@ -84,9 +84,13 @@ export const storedErasures = (admin: Client, entries: readonly Erasure[]): Prom
   return stored;
 });
 
-async function databaseErasures(admin: Client): Promise<Erasure[]> {
+type StoredErasure = Erasure & { sequence: string };
+/** O número fica no banco: a linha do arquivo não o leva. */
+const forLog = ({ kind, tenantId, companyId, subjectId, digest, erasedAt }: StoredErasure): Erasure => ({ kind, tenantId, companyId, subjectId, digest, erasedAt });
+
+async function databaseErasures(admin: Client): Promise<StoredErasure[]> {
   // ponytail: lê tudo a cada vez; se passar de alguns milhões de linhas, ler só as novas por data.
-  const { rows } = await admin.query<Omit<Erasure, 'erasedAt'> & { erasedAt: Date }>(`SELECT kind, tenant_id AS "tenantId", company_id AS "companyId", subject_id::text AS "subjectId", digest, erased_at AS "erasedAt"
+  const { rows } = await admin.query<Omit<StoredErasure, 'erasedAt'> & { erasedAt: Date }>(`SELECT kind, sequence::text AS sequence, tenant_id AS "tenantId", company_id AS "companyId", subject_id::text AS "subjectId", digest, erased_at AS "erasedAt"
       FROM dz23_private.privacy_erasures ORDER BY sequence`);
   return rows.map((row) => ({ ...row, erasedAt: row.erasedAt.toISOString() }));
 }
@@ -106,7 +110,7 @@ export async function recoveryState(admin: Client): Promise<RecoveryState> {
   return (await admin.query<{ state: RecoveryState }>('SELECT dz23_private.privacy_recovery_state() AS state')).rows[0]!.state;
 }
 
-/** Quem opera avisa, depois de toda restauração: só a cópia inteira em outro lugar se reconhece sozinha. */
+/** Quem opera avisa, depois de toda restauração: só a cópia inteira em outro lugar, tirada depois da migração 20261229000710, se reconhece sozinha. */
 export async function declareRestored(admin: Client): Promise<void> {
   await admin.query("UPDATE dz23_private.privacy_erasure_origin SET recovery = 'restaurado', home = NULL, replay_log_hash = NULL");
 }
@@ -185,13 +189,36 @@ export async function logRefusal(admin: Client, { entries, head }: Pick<ErasureL
   if (head.origin !== origin) return OTHER_SYSTEM;
   // Refazer também apaga: o que nasceu disso ainda não está no arquivo, até a próxima exportação.
   if (adding || replayHash === head.hash) return null;
-  const known = new Set(entries.map(erasureKey));
-  const missing = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry))).length;
-  if (missing === 0 && !(head.sequence !== undefined && await lastSequence(admin) > head.sequence)) return null;
-  return `O banco sabe mais que este registro, que vai até o apagamento nº ${head.sequence ?? '?'} e não tem ${missing} dos que o banco conhece: ele é mais antigo que a cópia restaurada. Use o último exportado. Se este já é o último, repita com --acrescentar "${ADD_PHRASE}".`;
+  const missing = (await onlyInDatabase(admin, entries)).length;
+  const last = await lastSequence(admin);
+  if (missing === 0 && !(head.sequence !== undefined && last > head.sequence)) return null;
+  return `O banco sabe mais que este registro, que vai até o apagamento nº ${head.sequence ?? '?'} ${missing > 0 ? `e não tem ${missing} dos que o banco conhece` : `e o banco já está no nº ${last}`}. Ou existe um registro mais novo, ou este banco já começou a ser refeito com outro. Se houver um mais novo, use-o; se não, repita com --acrescentar "${ADD_PHRASE}".`;
 }
 
 export const ADD_PHRASE = 'não existe registro mais novo';
+
+const onlyInDatabase = async (admin: Client, entries: readonly Erasure[]): Promise<StoredErasure[]> => {
+  const known = new Set(entries.map(erasureKey));
+  return (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry)));
+};
+
+/** O que `--acrescentar` junta ao registro: número, tipo e data, sem identificador; os 100 mais novos e o total. */
+export async function describeOnlyInDatabase(admin: Client, entries: readonly Erasure[]): Promise<{ total: number; registros: { numero: number; tipo: ErasureKind; em: string }[] }> {
+  const found = await onlyInDatabase(admin, entries);
+  return { total: found.length, registros: found.slice(-100).map(({ sequence, kind, erasedAt }) => ({ numero: Number(sequence), tipo: kind, em: erasedAt })) };
+}
+
+/**
+ * A hora da parada é anterior a um apagamento que o registro ou o banco conhece? Então não é a da parada; null: pode ser. Do que está nos dois vale
+ * a hora do registro, porque refazer muda a do banco. O que nasceu desta mesma recuperação, com este registro, fica fora, e data no futuro não prova nada.
+ */
+export async function stoppedTooEarly(admin: Client, { entries, head }: Pick<ErasureLog, 'entries' | 'head'>, stoppedAt: Date, now: Date): Promise<string | null> {
+  const { replayHash } = await databaseOrigin(admin);
+  const known = head !== null && replayHash === head.hash ? entries : [...entries, ...await onlyInDatabase(admin, entries)];
+  const last = known.reduce((newest, { erasedAt }) => { const at = Date.parse(erasedAt); return at <= now.getTime() ? Math.max(newest, at) : newest; }, 0);
+  if (last <= stoppedAt.getTime()) return null;
+  return `A parada informada, ${stoppedAt.toISOString()}, é anterior ao último apagamento conhecido, de ${new Date(last).toISOString()}: o sistema ainda gravava. Repita com a hora certa em --parou-em; ela não pode ser antes desse apagamento. Nada foi gravado.`;
+}
 
 /**
  * O que só o banco sabe entra no registro: já está anotado nele, e `replayErasures` confere cada um. A hora, o encerramento e o começo ficam como
@@ -199,8 +226,7 @@ export const ADD_PHRASE = 'não existe registro mais novo';
  */
 export async function addKnownErasures(admin: Client, path: string, log: ErasureLog, stoppedAt: Date, key?: string): Promise<ErasureLog> {
   const { origin } = await databaseOrigin(admin);
-  const known = new Set(log.entries.map(erasureKey));
-  const added = (await databaseErasures(admin)).filter((entry) => !known.has(erasureKey(entry)));
+  const added = (await onlyInDatabase(admin, log.entries)).map(forLog);
   const head = log.head ?? { exportedAt: stoppedAt.toISOString(), startedAt: stoppedAt.toISOString(), sequence: 0, closed: undefined };
   await appendErasureLog(path, log, added, {
     at: new Date(head.exportedAt), origin, sequence: head.sequence === undefined ? undefined : Math.max(head.sequence, await lastSequence(admin)), closed: head.closed === true, startedAt: head.startedAt,
@@ -248,7 +274,7 @@ async function exportNow(admin: Client, path: string, key: string | undefined, {
   const [at, sequence] = [await databaseClock(admin), await lastSequence(admin)];
   // O registro que acabou de liberar este banco já foi provado: a idade dele é o tempo da recuperação.
   if (log.head !== null && !resumed && replayHash !== log.head.hash && !(Math.abs(minutesBetween(log.head.exportedAt, at)) <= STALE_MINUTES)) {
-    throw new ErasureLogError('ERASURE_LOG_STALE', `A última exportação deste registro é de ${log.head.exportedAt}, e no banco agora são ${at.toISOString()}: ele pode ser uma cópia antiga. Procure o mais novo. Se for este mesmo e a rotina ficou parada, confirme por escrito com exportar --retomar "<frase>"; para encerrar, rode --encerrar depois. Nada foi gravado.`);
+    throw new ErasureLogError('ERASURE_LOG_STALE', `A última exportação deste registro é de ${log.head.exportedAt}, e no banco agora são ${at.toISOString()}: ele pode ser uma cópia antiga. Procure o mais novo; se este banco acabou de ser refeito, é o registro que o liberou. Se for este mesmo e a rotina ficou parada, confirme por escrito com exportar --retomar "<frase>"; para encerrar, rode --encerrar depois. Nada foi gravado.`);
   }
   const known = new Set(log.entries.map(erasureKey));
   const stored = await databaseErasures(admin);
@@ -261,7 +287,7 @@ async function exportNow(admin: Client, path: string, key: string | undefined, {
   if (absent > 0) {
     throw new ErasureLogError('ERASURE_DATABASE_BEHIND', `O banco não tem ${absent} apagamento(s) deste registro: parece uma cópia restaurada. Rode "reaplicar" antes de liberar o sistema.`);
   }
-  const added = stored.filter((entry) => !known.has(erasureKey(entry)));
+  const added = stored.filter((entry) => !known.has(erasureKey(entry))).map(forLog);
   const head = await appendErasureLog(path, log, added, { at, origin, sequence, closed, startedAt: log.head === null ? at.toISOString() : log.head.startedAt }, key);
   await admin.query('UPDATE dz23_private.privacy_erasure_origin SET replay_log_hash = NULL WHERE replay_log_hash IS NOT NULL');
   return { added: added.length, head };
