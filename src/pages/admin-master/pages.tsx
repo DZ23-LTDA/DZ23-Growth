@@ -318,7 +318,8 @@ export function OverviewPage() {
   usePageTitle("Admin Master - Visão geral");
   const q = useAdmin(["overview"], () => repo.getOverview());
   if (q.isLoading) return <Loading />;
-  if (q.isError || !q.data) return <ErrorBox message="Falha ao carregar visão geral." />;
+  // Com a tela já carregada, uma busca que falha não apaga o que ela mostra.
+  if (!q.data) return <ErrorBox message="Falha ao carregar visão geral." />;
   const o = q.data;
   const items: StatItem[] = [
     { label: "Organizações ativas", value: o.activeTenants, icon: Boxes },
