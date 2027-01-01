@@ -34,10 +34,11 @@ async function abrir() {
   const repository = new InMemoryBillingRepository({ plans: createBillingPlansFromEnv(ConfigService.fromEnv(validEnv(PRECOS_ENV)).env), subscriptions: [] });
   const contas = new InMemoryBillingProvisioningRepository();
   let codigo = '';
+  const reservas = new InMemoryTrialClaimRepository();
   const provisioning = new BillingProvisioningService({
     repository: contas, billingRepository: repository, passwordVerifier: {} as never, emailSender: new NullProvisioningEmailSender(), appPublicUrl: ORIGEM,
     trialClaims: new TrialClaimService({
-      repository: new InMemoryTrialClaimRepository(), hasher: new TrialHasher('chave-de-teste-com-mais-de-32-caracteres'),
+      repository: reservas, hasher: new TrialHasher('chave-de-teste-com-mais-de-32-caracteres'),
       sender: { sendTrialCode: async (carta) => { codigo = carta.code; return { status: 'sent' }; } },
     }),
   });
@@ -59,14 +60,15 @@ async function abrir() {
     const body = response.json() as { data?: { checkoutSessionId: string }; error?: { code: string } };
     return { status: response.statusCode, id: body.data?.checkoutSessionId ?? '', code: body.error?.code };
   };
+  const pedirCodigo = async (ownerEmail: string) => {
+    const pedido = await app.inject({ method: 'POST', url: '/api/billing/checkout/trial-verification', payload: { ownerEmail, document: CNPJ } });
+    return { id: (pedido.json() as { data: { verificationId: string } }).data.verificationId, code: codigo };
+  };
+  const comCodigo = (ownerEmail: string, trialVerification: { id: string; code: string }) => contratar(ownerEmail, { document: CNPJ, trialVerification });
   return {
-    contratar,
+    contratar, pedirCodigo, comCodigo, repository, reservas, provisioning, contas,
     /** O caminho do teste grátis: pede o código, lê a carta e começa. */
-    testar: async (ownerEmail: string) => {
-      const pedido = await app.inject({ method: 'POST', url: '/api/billing/checkout/trial-verification', payload: { ownerEmail, document: CNPJ } });
-      const { data } = pedido.json() as { data: { verificationId: string } };
-      return contratar(ownerEmail, { document: CNPJ, trialVerification: { id: data.verificationId, code: codigo } });
-    },
+    testar: async (ownerEmail: string) => comCodigo(ownerEmail, await pedirCodigo(ownerEmail)),
     avisar: async (event: Record<string, unknown>) => (await avisar(app, event)).statusCode,
     conta: (email: string) => contas.findUserByEmail(email),
     abertas: () => [...stripe.sessoes.values()].filter((sessao) => sessao.status === 'open').map((sessao) => sessao.id),
@@ -144,5 +146,117 @@ describe('contratar pelo site: um checkout vivo por e-mail', () => {
     expect(criar.options?.maxNetworkRetries).toBe(0);
     expect(criar.options?.timeout).toBeGreaterThan(0);
     expect(criar.options?.timeout).toBeLessThanOrEqual(10_000);
+  });
+});
+
+describe('teste grátis: toda sessão que alguém recebeu e ainda aceita conclusão vira conta', () => {
+  const EMAIL = 'dona@loja.com.br';
+  type Bancada = Awaited<ReturnType<typeof abrir>>;
+  const concluir = async (t: Bancada, id: string) => {
+    expect(await t.avisar(stripe.pagarCheckout(id))).toBe(200);
+    expect(await t.conta(EMAIL)).toBeDefined();
+    expect(stripe.cobrando()).toHaveLength(1);
+  };
+  /** Sem conta e sem cobrança; ou uma conta e uma assinatura. */
+  const emDia = async (t: Bancada) => expect([0, 1].includes(stripe.cobrando().length) && Boolean(await t.conta(EMAIL)) === (stripe.cobrando().length === 1)).toBe(true);
+
+  const PASSOS = ['checkout.sessions.retrieve', 'checkout.sessions.expire', 'checkout.sessions.create', 'confirm', 'reserve', 'recordBillingEvent', 'bindCheckout'] as const;
+  /** O passo não responde: antes de acontecer, ou depois de já ter acontecido. */
+  const semResposta = (t: Bancada, passo: (typeof PASSOS)[number], quando: 'antes' | 'depois') => {
+    if (passo.startsWith('checkout.')) { stripe.falha = { metodo: passo, quando }; return; }
+    const alvo = (passo === 'recordBillingEvent' ? t.repository : t.reservas) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const real = alvo[passo]!.bind(alvo);
+    vi.spyOn(alvo, passo).mockImplementationOnce(async (...args) => {
+      if (quando === 'depois') await real(...args);
+      throw new Error('sem resposta do banco');
+    });
+  };
+
+  it.each(PASSOS.flatMap((passo) => (['antes', 'depois'] as const).map((quando) => [passo, quando] as const)))('recomeçar com %s sem resposta (%s): o que ficou aberto com a pessoa ainda vira conta', async (passo, quando) => {
+    const t = await abrir();
+    const primeira = await t.testar(EMAIL);
+    semResposta(t, passo, quando);
+    const segunda = await t.testar(EMAIL);
+    const entregues = [primeira.id, segunda.id].filter((id) => id && t.abertas().includes(id));
+    expect(entregues.length).toBeLessThanOrEqual(1);
+    if (entregues[0]) return concluir(t, entregues[0]);
+    const terceira = await t.testar(EMAIL);
+    expect(terceira.status).toBe(200);
+    return concluir(t, terceira.id);
+  });
+
+  it.each(PASSOS)('concluído por outra aba logo antes de %s: a conta nasce, e nada cobra a mais', async (passo) => {
+    const t = await abrir();
+    const primeira = await t.testar(EMAIL);
+    const pedido = await t.pedirCodigo(EMAIL);
+    let aviso: Record<string, unknown> | undefined;
+    const tentar = () => { try { aviso ??= stripe.pagarCheckout(primeira.id); } catch { /* já encerrado: ninguém conclui */ } };
+    const [alvo, nome] = passo.startsWith('checkout.') ? [stripe.client.checkout.sessions, passo.split('.')[2]!] : [passo === 'recordBillingEvent' ? t.repository : t.reservas, passo];
+    const metodos = alvo as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const real = metodos[nome]!.bind(metodos);
+    vi.spyOn(metodos, nome).mockImplementationOnce(async (...args) => { tentar(); return real(...args); });
+    const segunda = await t.comCodigo(EMAIL, pedido);
+    if (!aviso) { expect(segunda.status).toBe(200); return concluir(t, segunda.id); }
+    expect(segunda).toMatchObject({ status: 409, code: 'BILLING_CHECKOUT_ALREADY_PAID' });
+    expect(await t.avisar(aviso)).toBe(200);
+    expect(await t.conta(EMAIL)).toBeDefined();
+    return emDia(t);
+  });
+
+  it('duas abas, cada uma com o seu código, e a primeira demora: sobra uma sessão aberta, e ela vira conta', async () => {
+    const t = await abrir();
+    const [primeiro, segundo] = [await t.pedirCodigo(EMAIL), await t.pedirCodigo(EMAIL)];
+    const real = t.provisioning.ensurePublicCheckoutAllowed.bind(t.provisioning);
+    let seguir = () => {}; const espera = new Promise<void>((resolve) => { seguir = resolve; });
+    let chegar = () => {}; const naPorta = new Promise<void>((resolve) => { chegar = resolve; });
+    vi.spyOn(t.provisioning, 'ensurePublicCheckoutAllowed').mockImplementationOnce(async (input) => { chegar(); await espera; return real(input); });
+    const abaLenta = t.comCodigo(EMAIL, primeiro);
+    await naPorta;
+    const abaRapida = t.comCodigo(EMAIL, segundo);
+    await Promise.race([abaRapida, new Promise((resolve) => { setTimeout(resolve, 1_000); })]);
+    seguir();
+    await Promise.all([abaLenta, abaRapida]);
+    const abertas = t.abertas();
+    expect(abertas).toHaveLength(1);
+    await concluir(t, abertas[0] as string);
+  });
+
+  it('o mesmo e-mail escrito de outro jeito: o checkout que perdeu a reserva é encerrado', async () => {
+    const t = await abrir();
+    const primeira = await t.testar(EMAIL);
+    const segunda = await t.testar('dona+loja@loja.com.br');
+    expect(segunda.status).toBe(200);
+    expect(t.abertas()).toEqual([segunda.id]);
+    expect(() => stripe.pagarCheckout(primeira.id)).toThrow();
+  });
+
+  it('a reserva que não ficou ligada à sessão: nada é entregue, e a sessão é encerrada', async () => {
+    const t = await abrir();
+    const ligar = t.reservas.bindCheckout.bind(t.reservas);
+    vi.spyOn(t.reservas, 'bindCheckout').mockImplementationOnce(async (input) => { await t.reservas.release(input.id); return ligar(input); });
+    expect(await t.testar(EMAIL)).toMatchObject({ status: 503, id: '', code: 'BILLING_TRIAL_RESERVATION_LOST' });
+    expect(t.abertas()).toEqual([]);
+    await concluir(t, (await t.testar(EMAIL)).id);
+  });
+
+  it('código errado não mexe no checkout aberto', async () => {
+    const t = await abrir();
+    const primeira = await t.testar(EMAIL);
+    const { id, code } = await t.pedirCodigo(EMAIL);
+    expect(await t.comCodigo(EMAIL, { id, code: code === '000000' ? '000001' : '000000' })).toMatchObject({ status: 400, code: 'BILLING_TRIAL_CODE_INVALID' });
+    expect(t.abertas()).toEqual([primeira.id]);
+    await concluir(t, primeira.id);
+  });
+
+  it('quem já é cliente: com o e-mail provado, lê que já tem acesso; sem provar, a resposta é a mesma de qualquer código errado', async () => {
+    const t = await abrir();
+    await t.avisar(stripe.pagarCheckout((await t.contratar(EMAIL)).id));
+    // A pessoa criou a senha pelo convite.
+    (await t.conta(EMAIL) as { status: string }).status = 'active';
+    const convite = await t.contas.getOpenOnboardingByOwnerEmail(EMAIL);
+    await t.contas.markOnboardingCompleted({ id: convite!.id, tenantId: convite!.tenantId!, companyId: convite!.companyId!, consumedAt: new Date() });
+    const { id, code } = await t.pedirCodigo(EMAIL);
+    expect(await t.comCodigo(EMAIL, { id, code: code === '000000' ? '000001' : '000000' })).toMatchObject({ status: 400, code: 'BILLING_TRIAL_CODE_INVALID' });
+    expect(await t.comCodigo(EMAIL, { id, code })).toMatchObject({ status: 409, code: 'BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED' });
   });
 });

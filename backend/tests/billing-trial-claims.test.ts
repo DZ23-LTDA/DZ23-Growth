@@ -202,12 +202,13 @@ describe('um teste grátis por pessoa e por empresa, decidido no servidor', () =
   });
 
   it.each([
-    ['maiúsculas', 'Teste.Dz23@GMAIL.com'],
-    ['ponto a menos', 'testedz23@gmail.com'],
-    ['+apelido', 'teste.dz23+dois@gmail.com'],
-    ['googlemail', 'testedz23@googlemail.com'],
-    ['letras largas', 'ｔeste.dz23@gmail.com'],
-  ])('o mesmo e-mail escrito com %s, com outro CNPJ', async (_nome, email) => {
+    // O endereço da própria conta: quem provou que é dele lê que o cadastro já existe.
+    ['maiúsculas', 'Teste.Dz23@GMAIL.com', 'BILLING_ONBOARDING_EMAIL_PENDING'],
+    ['ponto a menos', 'testedz23@gmail.com', 'BILLING_TRIAL_NOT_AVAILABLE'],
+    ['+apelido', 'teste.dz23+dois@gmail.com', 'BILLING_TRIAL_NOT_AVAILABLE'],
+    ['googlemail', 'testedz23@googlemail.com', 'BILLING_TRIAL_NOT_AVAILABLE'],
+    ['letras largas', 'ｔeste.dz23@gmail.com', 'BILLING_TRIAL_NOT_AVAILABLE'],
+  ])('o mesmo e-mail escrito com %s, com outro CNPJ', async (_nome, email, recusa) => {
     const t = await abrir();
     expect((await t.testar('teste.dz23@gmail.com', CNPJ)).statusCode).toBe(200);
     await t.confirmar(0);
@@ -215,7 +216,7 @@ describe('um teste grátis por pessoa e por empresa, decidido no servidor', () =
     // O e-mail com letra larga pode ser recusado já no formato; os outros recebem o código e caem no servidor.
     if (pedido.statusCode === 200) {
       const response = await t.contratar(email, { document: OUTRO_CNPJ, trialVerification: { id: pedido.json().data.verificationId, code: t.cartas.at(-1)!.code } });
-      expect([response.statusCode, codigo(response)]).toEqual([409, 'BILLING_TRIAL_NOT_AVAILABLE']);
+      expect([response.statusCode, codigo(response)]).toEqual([409, recusa]);
     } else {
       expect(pedido.statusCode).toBe(400);
     }

@@ -207,12 +207,23 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     const pedido = await pedir('e1', 'doc-2');
     for (let i = 0; i < 5; i += 1) expect(await claims.reserve({ ...pedido, codeHash: hmac('errado') })).toBe('invalid');
     expect(await claims.reserve(pedido)).toBe('invalid');
+    // Só conferir: o certo não gasta nada, o errado gasta; na última tentativa ainda dá para reservar.
+    const conferido = await pedir('e6', 'doc-6');
+    for (let i = 0; i < 4; i += 1) expect(await claims.confirm({ ...conferido, codeHash: hmac('errado') })).toBe(false);
+    for (let i = 0; i < 3; i += 1) expect(await claims.confirm(conferido)).toBe(true);
+    expect(await claims.confirm({ ...conferido, emailHmac: hmac('outro') })).toBe(false);
+    expect(await claims.reserve(conferido)).toBe('reserved');
+    expect(await claims.confirm(conferido)).toBe(false);
+    const esgotado = await pedir('e7', 'doc-7');
+    for (let i = 0; i < 5; i += 1) expect(await claims.confirm({ ...esgotado, codeHash: hmac('errado') })).toBe(false);
+    expect(await claims.confirm(esgotado)).toBe(false);
 
     const bom = await pedir('e1', 'doc-2');
     expect(await claims.reserve(bom)).toBe('reserved');
     expect(await claims.reserve(bom)).toBe('invalid');
     const checkoutSessionId = `cs_${run}`;
-    await claims.bindCheckout({ id: bom.id, checkoutSessionId });
+    expect(await claims.bindCheckout({ id: bom.id, checkoutSessionId })).toBe(true);
+    expect(await claims.heldCheckouts(hmac('e1'))).toEqual([checkoutSessionId]);
     expect(await claims.grant({ id: bom.id, checkoutSessionId: 'cs_outra', now: new Date() })).toBe(false);
     expect(await claims.grant({ id: bom.id, checkoutSessionId, now: new Date() })).toBe(true);
     expect(await claims.grant({ id: bom.id, checkoutSessionId, now: new Date() })).toBe(true);
@@ -224,8 +235,11 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
   it('refazer o pedido troca a reserva: o checkout antigo não dá mais teste', async () => {
     const primeiro = await pedir('e4', 'doc-4');
     await claims.reserve(primeiro);
-    await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_a_${run}` });
+    expect(await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_a_${run}` })).toBe(true);
     expect(await claims.reserve(await pedir('e4', 'doc-4'))).toBe('reserved');
+    // A reserva que perdeu o lugar não se liga a sessão nenhuma, e quem chamou fica sabendo.
+    expect(await claims.bindCheckout({ id: primeiro.id, checkoutSessionId: `cs_b_${run}` })).toBe(false);
+    expect(await claims.heldCheckouts(hmac('e4'))).toEqual([]);
     expect(await claims.grant({ id: primeiro.id, checkoutSessionId: `cs_a_${run}`, now: new Date() })).toBe(false);
   });
 
@@ -628,7 +642,23 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     const outras = (await visto()).companies;
     // Contratada hoje: ainda está no prazo.
     expect((await visto()).companies).toBe(outras);
+    // Assinatura antiga e ainda sem conferência: o prazo começa na publicação da rotina, que foi agora.
     await nasceu(ha(4_000));
+    expect((await visto()).companies).toBe(outras);
+    // Publicada há muito tempo e a rotina nunca conferiu: aparece, desde a publicação. Vale só nesta transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query("UPDATE public.schema_migrations SET applied_at = $1 WHERE filename = '20261229000810_billing_conferencia_parada.sql'", [ha(3_000)]);
+      await admin.query("SELECT set_config('dz23.platform_actor_id', 'master', true)");
+      const { rows: [row] } = await admin.query('SELECT companies, since FROM public.billing_payment_check_delay(2)');
+      expect(row.companies).toBeGreaterThan(outras);
+      expect(Math.round((Date.now() - new Date(row.since).getTime()) / DAY)).toBe(3_000);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    // Conferida uma vez, há muito tempo: aparece com a data da última conferência.
+    await repository.markPaymentChecked({ ...empresa, confirmed: true });
+    await conferida(ha(4_000));
     expect(await visto()).toEqual({ companies: outras + 1, since: expect.any(String) });
     expect(Math.round((Date.now() - Date.parse((await visto()).since!)) / DAY)).toBe(4_000);
     // A vez passou, mas a Stripe não respondeu: continua sem conferência.

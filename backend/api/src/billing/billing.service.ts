@@ -1,7 +1,7 @@
 import { FeatureFlagService } from './plans/feature-flag.service.js';
 import { InvoiceService } from './invoices/invoice.service.js';
 import { LicenseService } from './licenses/license.service.js';
-import { StripeCheckoutService } from './checkout/stripe-checkout.service.js';
+import { type PublicCheckoutSteps, StripeCheckoutService } from './checkout/stripe-checkout.service.js';
 import { StripeCustomerService } from './customers/stripe-customer.service.js';
 import { StripePortalService } from './portal/stripe-portal.service.js';
 import { StripeWebhookService } from './webhooks/stripe-webhook.service.js';
@@ -138,12 +138,8 @@ export class BillingService {
     return result;
   }
 
-  assertPublicCheckoutNotPaid(ownerEmail: string): Promise<void> {
-    return this.checkout.assertPublicCheckoutNotPaid(ownerEmail.trim().toLowerCase());
-  }
-
-  async createPublicCheckoutSession(input: PublicCheckoutSessionInput) {
-    const result = await this.checkout.createPublicCheckoutSession(input);
+  async createPublicCheckoutSession(input: PublicCheckoutSessionInput, steps?: PublicCheckoutSteps) {
+    const result = await this.checkout.createPublicCheckoutSession(input, steps);
 
     // Ainda não existe tenant. A sessão de checkout é a identidade do fluxo, e
     // é a mesma chave que reaparece em tenant_provisioned — é assim que o funil

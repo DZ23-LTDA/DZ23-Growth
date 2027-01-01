@@ -82,7 +82,7 @@ export class BillingProvisioningService {
     if (existingOnboarding) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Já existe uma contratação em andamento com este e-mail. Conclua o pagamento dela ou espere o link vencer.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -94,7 +94,7 @@ export class BillingProvisioningService {
     if (existingUser.status === 'pending') {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Já existe uma contratação em andamento com este e-mail. Conclua o pagamento dela ou espere o link vencer.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -115,7 +115,7 @@ export class BillingProvisioningService {
     if (ownerOnboarding && ownerOnboarding.checkoutSessionId !== input.checkoutSessionId) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Já existe uma contratação em andamento com este e-mail. Conclua o pagamento dela ou espere o link vencer.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }
@@ -136,7 +136,7 @@ export class BillingProvisioningService {
     if (!existing && !ownerOnboarding) {
       throw new BillingProvisioningError(
         'BILLING_ONBOARDING_EMAIL_PENDING',
-        'Já existe uma contratação em andamento com este e-mail. Conclua o pagamento dela ou espere o link vencer.',
+        'Este e-mail já tem um cadastro esperando a criação da senha. Abra o convite que enviamos por e-mail; se não chegou, fale com o suporte.',
         409,
       );
     }

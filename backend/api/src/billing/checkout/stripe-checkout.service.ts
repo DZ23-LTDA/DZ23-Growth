@@ -9,6 +9,14 @@ import type {
 import type { BillingRepository } from '../repositories/index.js';
 import type { BillingCheckoutGateway, CheckoutSessionState } from '../billing.gateway.js';
 import type { PlanChangeService } from '../subscriptions/plan-change.service.js';
+import type { TrialStart } from '../trial-claims/trial-claim.service.js';
+import { canonicalTrialEmail } from '../trial-claims/trial-identity.js';
+
+export interface PublicCheckoutSteps {
+  /** Recusa quem já tem conta. Roda com o e-mail travado e, no teste grátis, só depois do código certo. */
+  assertAllowed?(): Promise<void>;
+  trial?: TrialStart;
+}
 
 export class StripeCheckoutService {
   constructor(
@@ -84,24 +92,38 @@ export class StripeCheckoutService {
   }
 
   /**
-   * Contratação pelo site, antes de existir conta. A mesma regra, por e-mail: um pedido por vez, o anterior é encerrado antes de abrir outro,
-   * e quem já pagou espera a conta nascer.
+   * Contratação pelo site, antes de existir conta. A mesma regra, por caixa de e-mail: um pedido por vez, o anterior é encerrado antes de abrir
+   * outro, e quem já pagou espera a conta nascer. No teste grátis, a reserva só muda de sessão depois que a anterior não pode mais ser concluída,
+   * e a sessão nova só é entregue com a reserva ligada a ela.
    */
-  async createPublicCheckoutSession(input: PublicCheckoutSessionInput): Promise<PublicCheckoutSessionResult> {
+  async createPublicCheckoutSession(input: PublicCheckoutSessionInput, steps: PublicCheckoutSteps = {}): Promise<PublicCheckoutSessionResult> {
     const plan = await this.requirePlan(input.planCode, input.interval);
-    return this.repository.withUsageLock({ tenantId: 'public_checkout', companyId: input.ownerEmail, lockKey: 'billing-checkout' }, async () => {
+    return this.repository.withUsageLock({ tenantId: 'public_checkout', companyId: canonicalTrialEmail(input.ownerEmail), lockKey: 'billing-checkout' }, async () => {
+      const { trial } = steps;
+      await trial?.confirm();
+      await steps.assertAllowed?.();
       const latest = await this.repository.getLatestPublicCheckout(input.ownerEmail);
-      if (latest && await this.endCheckout(latest.checkoutSessionId)) throw alreadyPaid(PUBLIC_ALREADY_PAID);
-      return this.openPublicCheckout(input, plan.code, latest?.createdAt);
+      for (const previous of new Set([...(latest ? [latest.checkoutSessionId] : []), ...(await trial?.heldCheckouts() ?? [])])) {
+        if (await this.endCheckout(previous)) throw alreadyPaid(PUBLIC_ALREADY_PAID);
+      }
+      const open = () => this.openPublicCheckout(input, plan.code, latest?.createdAt);
+      return trial ? this.openTrialCheckout(trial, open) : open();
     });
   }
 
-  /** Antes de mexer na reserva do teste grátis: a de quem já confirmou o checkout é a que vira conta. Só lê. */
-  async assertPublicCheckoutNotPaid(ownerEmail: string): Promise<void> {
-    const latest = await this.repository.getLatestPublicCheckout(ownerEmail);
-    if (!latest || !this.gateway.retrieveCheckoutSession) return;
-    const session = await confirmed(this.gateway.retrieveCheckoutSession(latest.checkoutSessionId, latest.checkoutSessionId));
-    if (subscriptionLeftBy(session)) throw alreadyPaid(PUBLIC_ALREADY_PAID);
+  /** Falhou no meio: a sessão aberta é encerrada e a reserva é solta. Se nem isso tiver resposta, ninguém conclui a sessão: o endereço não saiu daqui. */
+  private async openTrialCheckout(trial: TrialStart, open: () => Promise<PublicCheckoutSessionResult>): Promise<PublicCheckoutSessionResult> {
+    let session: PublicCheckoutSessionResult | undefined;
+    try {
+      await trial.reserve();
+      session = await open();
+      await trial.bind(session.checkoutSessionId);
+      return session;
+    } catch (error) {
+      if (session) await this.gateway.expireCheckoutSession?.(session.checkoutSessionId).catch(() => undefined);
+      await trial.release().catch(() => undefined);
+      throw error;
+    }
   }
 
   private async openPublicCheckout(input: PublicCheckoutSessionInput, planCode: BillingPlanCode, previousAt?: string): Promise<PublicCheckoutSessionResult> {

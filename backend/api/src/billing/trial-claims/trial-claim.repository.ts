@@ -13,8 +13,9 @@ export const TRIALS_PER_DOMAIN = { max: 3, windowMs: 30 * 24 * 3_600_000 } as co
 export const TRIALS_PER_ORIGIN = { max: 10, windowMs: 24 * 3_600_000 } as const;
 export type TrialReservation = 'reserved' | 'invalid' | 'used' | 'limited';
 export type NewTrialClaim = { id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date; expiresAt: Date };
-export type TrialReserveInput = {
-  id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date; reservedUntil: Date;
+export type TrialCodeInput = { id: string; emailHmac: string; documentHmac: string; codeHash: string; now: Date };
+export type TrialReserveInput = TrialCodeInput & {
+  reservedUntil: Date;
   /** Ausente = não conta (provedor comum de e-mail, domínio liberado, endereço interno). */
   domainHmac?: string; originHmac?: string;
 };
@@ -23,9 +24,14 @@ export type TrialReserveInput = {
 export interface TrialClaimRepository {
   /** False = muitos códigos pedidos na última hora para este e-mail. */
   start(claim: NewTrialClaim): Promise<boolean>;
+  /** Só confere o código; o errado gasta uma tentativa. Nada mais muda. */
+  confirm(input: TrialCodeInput): Promise<boolean>;
+  /** Sessões de checkout das reservas em vigor deste e-mail: reservar de novo tira a reserva delas. */
+  heldCheckouts(emailHmac: string): Promise<string[]>;
   /** Confere o código (gasta uma tentativa) e reserva o teste para esta pessoa e este documento, uma vez só. */
   reserve(input: TrialReserveInput): Promise<TrialReservation>;
-  bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<void>;
+  /** false = a reserva não vale mais: nada foi ligado, e concluir esta sessão não daria conta. */
+  bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<boolean>;
   release(id: string): Promise<void>;
   /** A sessão de checkout desta reserva terminou: o teste foi usado, para sempre. false = a reserva não vale mais. */
   grant(input: { id: string; checkoutSessionId: string; now: Date }): Promise<boolean>;
@@ -61,6 +67,25 @@ export class DrizzleTrialClaimRepository implements TrialClaimRepository {
       `);
       return true;
     });
+  }
+
+  async confirm(input: TrialCodeInput): Promise<boolean> {
+    const tried = await this.byId(input.id, sql`
+      UPDATE public.billing_trial_claims SET attempts = attempts + CASE WHEN code_hash = ${input.codeHash} THEN 0 ELSE 1 END
+      WHERE id = ${input.id}::uuid AND status = 'pending' AND expires_at > ${input.now.toISOString()}::timestamptz
+        AND attempts < ${TRIAL_CODE_ATTEMPTS} AND email_hmac = ${input.emailHmac} AND document_hmac = ${input.documentHmac}
+      RETURNING code_hash
+    `);
+    const row = tried.rows[0] as { code_hash: string } | undefined;
+    return row !== undefined && sameHash(row.code_hash, input.codeHash);
+  }
+
+  async heldCheckouts(emailHmac: string): Promise<string[]> {
+    const held = await this.database.withRlsContext({ keys: { 'dz23.trial_email_hmac': emailHmac } }, (tx) => tx.execute(sql`
+      SELECT checkout_session_id FROM public.billing_trial_claims
+      WHERE email_hmac = ${emailHmac} AND status = 'reserved' AND checkout_session_id IS NOT NULL
+    `));
+    return (held.rows as Array<{ checkout_session_id: string }>).map((row) => row.checkout_session_id);
   }
 
   async reserve(input: TrialReserveInput): Promise<TrialReservation> {
@@ -113,11 +138,13 @@ export class DrizzleTrialClaimRepository implements TrialClaimRepository {
     });
   }
 
-  async bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<void> {
-    await this.byId(input.id, sql`
+  async bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<boolean> {
+    const bound = await this.byId(input.id, sql`
       UPDATE public.billing_trial_claims SET checkout_session_id = ${input.checkoutSessionId}
       WHERE id = ${input.id}::uuid AND status = 'reserved'
+      RETURNING id
     `);
+    return bound.rows.length > 0;
   }
 
   async release(id: string): Promise<void> {
@@ -156,10 +183,28 @@ export class InMemoryTrialClaimRepository implements TrialClaimRepository {
     return true;
   }
 
-  async reserve(input: TrialReserveInput): Promise<TrialReservation> {
+  private usable(input: TrialCodeInput): StoredClaim | undefined {
     const claim = this.claims.get(input.id);
-    if (!claim || claim.status !== 'pending' || claim.expiresAt <= input.now || claim.attempts >= TRIAL_CODE_ATTEMPTS
-      || claim.emailHmac !== input.emailHmac || claim.documentHmac !== input.documentHmac) return 'invalid';
+    return claim && claim.status === 'pending' && claim.expiresAt > input.now && claim.attempts < TRIAL_CODE_ATTEMPTS
+      && claim.emailHmac === input.emailHmac && claim.documentHmac === input.documentHmac ? claim : undefined;
+  }
+
+  async confirm(input: TrialCodeInput): Promise<boolean> {
+    const claim = this.usable(input);
+    if (!claim) return false;
+    if (sameHash(claim.codeHash, input.codeHash)) return true;
+    claim.attempts += 1;
+    return false;
+  }
+
+  async heldCheckouts(emailHmac: string): Promise<string[]> {
+    return [...this.claims.values()].flatMap((claim) => (
+      claim.emailHmac === emailHmac && claim.status === 'reserved' && claim.checkoutSessionId ? [claim.checkoutSessionId] : []));
+  }
+
+  async reserve(input: TrialReserveInput): Promise<TrialReservation> {
+    const claim = this.usable(input);
+    if (!claim) return 'invalid';
     claim.attempts += 1;
     if (!sameHash(claim.codeHash, input.codeHash)) return 'invalid';
     const same = [...this.claims.values()].filter((item) => item.emailHmac === input.emailHmac || item.documentHmac === input.documentHmac);
@@ -178,9 +223,11 @@ export class InMemoryTrialClaimRepository implements TrialClaimRepository {
     return 'reserved';
   }
 
-  async bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<void> {
+  async bindCheckout(input: { id: string; checkoutSessionId: string }): Promise<boolean> {
     const claim = this.claims.get(input.id);
-    if (claim?.status === 'reserved') claim.checkoutSessionId = input.checkoutSessionId;
+    if (claim?.status !== 'reserved') return false;
+    claim.checkoutSessionId = input.checkoutSessionId;
+    return true;
   }
 
   async release(id: string): Promise<void> {

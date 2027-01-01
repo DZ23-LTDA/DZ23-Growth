@@ -248,6 +248,7 @@ const FORWARD_MIGRATIONS = [
   '20261229000800_seg_hora_do_ultimo_codigo_da_conta.sql', // SEG-13: seg13-voltas-do-fecho.integration.test.ts, juncao-seg-2.integration.test.ts
   '20261229000810_billing_conferencia_parada.sql', // billing-movements-trial.integration.test.ts
   '20261229000820_billing_checkout_publico_unico.sql', // billing-movements-trial.integration.test.ts
+  '20261229000830_billing_inicio_da_conferencia.sql', // billing-movements-trial.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

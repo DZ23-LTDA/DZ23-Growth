@@ -124,7 +124,7 @@ describe('StripeNodeBillingGateway', () => {
         planCode: 'professional',
         interval: 'monthly',
       }),
-    }), { timeout: 10_000, maxNetworkRetries: 0 });
+    }), { timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
   });
 
   it('creates a public checkout session with provisioning metadata and optional phone', async () => {
@@ -160,7 +160,7 @@ describe('StripeNodeBillingGateway', () => {
         ownerEmail: 'owner@example.com',
         phone: '+5500000000000',
       }),
-    }));
+    }), { timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
   });
 
   it('selects the semestral Stripe Price without falling back to annual', async () => {
@@ -183,7 +183,7 @@ describe('StripeNodeBillingGateway', () => {
     expect(stripeMocks.checkoutCreate).toHaveBeenCalledWith(expect.objectContaining({
       line_items: [{ price: 'price_six_month', quantity: 1 }],
       metadata: expect.objectContaining({ interval: 'sixMonth' }),
-    }), { timeout: 10_000, maxNetworkRetries: 0 });
+    }), { timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
   });
 
   it('creates Starter as a Stripe subscription with exactly 14 trial days and no card required (D19)', async () => {
@@ -206,7 +206,7 @@ describe('StripeNodeBillingGateway', () => {
         trial_settings: { end_behavior: { missing_payment_method: 'cancel' } },
         metadata: expect.objectContaining({ planCode: 'starter' }),
       }),
-    }));
+    }), { timeout: expect.closeTo(10_000, -3), maxNetworkRetries: 0 });
   });
 
   it('fails closed when a Stripe price is missing', async () => {

@@ -7,8 +7,8 @@ import type { TrialClaimRepository } from './trial-claim.repository.js';
 import type { TrialHasher } from './trial-identity.js';
 
 const CODE_TTL_MS = 15 * 60_000;
-/** A sessão de checkout da Stripe vence em 24 h; depois disso o documento volta a ficar livre. */
-const RESERVATION_TTL_MS = 24 * 60 * 60_000;
+/** A sessão de checkout da Stripe vence em 24 h; a hora a mais é para o aviso da que foi concluída no fim do prazo. Depois o documento fica livre. */
+const RESERVATION_TTL_MS = 25 * 60 * 60_000;
 
 export interface TrialCodeSender {
   sendTrialCode(input: { to: string; code: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
@@ -19,6 +19,18 @@ export class TrialClaimError extends Error {
     super(message);
     this.name = 'TrialClaimError';
   }
+}
+
+const invalidCode = () => new TrialClaimError('BILLING_TRIAL_CODE_INVALID', 'O código não confere ou venceu. Peça outro.', 400);
+
+/** Os passos do teste grátis dentro de um pedido de checkout; cada um lança quando não pode seguir. */
+export interface TrialStart {
+  readonly id: string;
+  confirm(): Promise<void>;
+  heldCheckouts(): Promise<string[]>;
+  reserve(): Promise<void>;
+  bind(checkoutSessionId: string): Promise<void>;
+  release(): Promise<void>;
 }
 
 /**
@@ -72,22 +84,43 @@ export class TrialClaimService {
     return { verificationId: id, expiresAt: expiresAt.toISOString() };
   }
 
-  /** Código certo e identidade nunca usada: devolve a reserva. Vale uma vez. */
-  async reserve(input: { ownerEmail: string; document: string | undefined; verification: { id: string; code: string } | undefined; ip?: string }): Promise<string> {
+  /**
+   * O teste grátis de um pedido de checkout, em passos: conferir o código, ver quais sessões perderiam a reserva, reservar, ligar à sessão nova
+   * e, se algo falhar, soltar. Quem chama encerra as sessões antigas antes de reservar (StripeCheckoutService), com o e-mail travado.
+   */
+  begin(input: { ownerEmail: string; document: string | undefined; verification: { id: string; code: string } | undefined; ip?: string }): TrialStart {
     if (!input.document || !input.verification) {
       throw new TrialClaimError('BILLING_TRIAL_VERIFICATION_REQUIRED', 'Para o teste grátis, confirme o e-mail e informe o CNPJ da empresa ou o seu CPF.', 400);
     }
+    const { repository, hasher } = this.options;
+    const { id, code } = input.verification;
+    const claim = { id, emailHmac: hasher.email(input.ownerEmail), documentHmac: hasher.document(this.requireDocument(input.document)), codeHash: hasher.code(id, code) };
+    return {
+      id,
+      confirm: async () => {
+        if (!await repository.confirm({ ...claim, now: this.now() })) throw invalidCode();
+      },
+      heldCheckouts: () => repository.heldCheckouts(claim.emailHmac),
+      reserve: () => this.reserve(claim, input),
+      bind: async (checkoutSessionId) => {
+        if (!await repository.bindCheckout({ id, checkoutSessionId })) {
+          throw new TrialClaimError('BILLING_TRIAL_RESERVATION_LOST', 'Não foi possível abrir o seu teste grátis agora. Nada foi cobrado; peça outro código e tente de novo.', 503);
+        }
+      },
+      release: () => repository.release(id),
+    };
+  }
+
+  /** Identidade nunca usada e dentro dos tetos: o teste fica reservado para esta pessoa, uma vez só. */
+  private async reserve(claim: { id: string; emailHmac: string; documentHmac: string; codeHash: string }, input: { ownerEmail: string; ip?: string }): Promise<void> {
     const now = this.now();
     const domain = ownMailDomain(input.ownerEmail);
     const exempt = domain !== undefined && (this.options.exemptDomains ?? []).some((item) => registrableDomain(item) === domain);
     const origin = trialOrigin(input.ip);
     const result = await this.options.repository.reserve({
+      ...claim,
       ...(domain && !exempt ? { domainHmac: this.options.hasher.domain(domain) } : {}),
       ...(origin && !exempt ? { originHmac: this.options.hasher.origin(origin) } : {}),
-      id: input.verification.id,
-      emailHmac: this.options.hasher.email(input.ownerEmail),
-      documentHmac: this.options.hasher.document(this.requireDocument(input.document)),
-      codeHash: this.options.hasher.code(input.verification.id, input.verification.code),
       now,
       reservedUntil: new Date(now.getTime() + RESERVATION_TTL_MS),
     });
@@ -98,18 +131,7 @@ export class TrialClaimService {
       throw new TrialClaimError('BILLING_TRIAL_LIMIT_REACHED',
         'O limite de testes grátis deste domínio de e-mail ou desta rede foi atingido. Contrate sem teste ou peça a liberação ao suporte.', 409);
     }
-    if (result !== 'reserved') {
-      throw new TrialClaimError('BILLING_TRIAL_CODE_INVALID', 'O código não confere ou venceu. Peça outro.', 400);
-    }
-    return input.verification.id;
-  }
-
-  bindCheckout(id: string, checkoutSessionId: string): Promise<void> {
-    return this.options.repository.bindCheckout({ id, checkoutSessionId });
-  }
-
-  release(id: string): Promise<void> {
-    return this.options.repository.release(id);
+    if (result !== 'reserved') throw invalidCode();
   }
 
   /** Na confirmação da Stripe: só a sessão que tem a reserva vira conta com teste. */

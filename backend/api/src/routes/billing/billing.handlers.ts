@@ -100,26 +100,14 @@ export async function handleCreatePublicCheckoutSession(
   };
   // `provider` só aceita 'stripe' (D10); não muda o gateway.
   const { provider: _provider, consents: _consents, trial, document, trialVerification, ...checkoutBody } = body;
-  if (trial === false) {
-    await app.billingProvisioning.ensurePublicCheckoutAllowed({ ...checkoutBody, ...consent });
-    const paid = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent });
-    return successResponse(await app.billing.createPublicCheckoutSession(paid), request.id);
-  }
-
-  await app.billing.assertPublicCheckoutNotPaid(body.ownerEmail);
-  // A identidade é conferida e reservada ANTES de existir sessão de teste na Stripe.
-  const claims = app.billingProvisioning.trialClaims;
-  const trialClaimId = await claims.reserve({ ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip });
-  try {
-    const input = { ...checkoutBody, ...consent, trialClaimId };
-    await app.billingProvisioning.ensurePublicCheckoutAllowed(input);
-    const session = await app.billing.createPublicCheckoutSession(app.billingProvisioning.preparePublicCheckout(input));
-    await claims.bindCheckout(trialClaimId, session.checkoutSessionId);
-    return successResponse(session, request.id);
-  } catch (error) {
-    await claims.release(trialClaimId);
-    throw error;
-  }
+  const start = trial === false ? undefined : app.billingProvisioning.trialClaims.begin({
+    ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip,
+  });
+  const input = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent, ...(start ? { trialClaimId: start.id } : {}) });
+  return successResponse(await app.billing.createPublicCheckoutSession(input, {
+    assertAllowed: () => app.billingProvisioning.ensurePublicCheckoutAllowed(input),
+    ...(start ? { trial: start } : {}),
+  }), request.id);
 }
 
 /** Manda o código que confirma o e-mail. A resposta não diz se a pessoa já é cliente. */
