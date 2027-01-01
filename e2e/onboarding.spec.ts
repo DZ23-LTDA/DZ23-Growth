@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
+import { skipAccessKeyInvite } from "./helpers/access-key-invite";
 
 const apiBaseUrl = urlDaApiDoE2E();
 const completedAt = "2026-07-25T15:30:00.000Z";
@@ -159,6 +160,7 @@ test.describe("mandatory first-login onboarding", () => {
     await page.getByRole("button", { name: "Confirmar" }).click();
     await expect(page.getByRole("heading", { name: "Pronto" })).toBeVisible();
     await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+    await skipAccessKeyInvite(page);
 
     await expect(page).toHaveURL(/\/dashboard$/);
     await expectNoErrorBoundary(page);
@@ -241,6 +243,7 @@ test.describe("mandatory first-login onboarding", () => {
       await attachScreenshot(page, testInfo, `f1-manual-${scenario.lookup}`);
       await page.getByRole("button", { name: "Continuar" }).click();
       await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+      await skipAccessKeyInvite(page);
 
       await expect(page).toHaveURL(/\/dashboard$/);
       expect(state.cnpjLookups).toHaveLength(1);
@@ -267,6 +270,7 @@ test.describe("mandatory first-login onboarding", () => {
     await page.getByRole("radio", { name: "Comércio", exact: true }).check();
     await page.getByRole("button", { name: "Continuar" }).click();
     await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+    await skipAccessKeyInvite(page);
 
     await expect(page).toHaveURL(/\/dashboard$/);
     expect(state.cnpjLookups).toEqual([]);

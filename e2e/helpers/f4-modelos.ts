@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { maskedFill, openRoute, type F4Company } from "./f4-aceite";
 import { SETTINGS_PATH } from "./f4-fiscal-setup";
+import { skipAccessKeyInvite } from "./access-key-invite";
 
 /**
  * F4-M9 — apoio dos specs dos modelos adicionais (CT-e, MDF-e, NFCom, NFGas, DC-e) sobre a pilha da J2. Tudo pela tela, como a
@@ -59,6 +60,7 @@ export async function onboardCompanyByScreen(page: Page, company: F4Company, exp
   const ready = page.getByRole("region", { name: "Pronto" });
   await expect(ready).toContainText(expected.suggestion);
   await ready.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+  await skipAccessKeyInvite(page);
   await expect(page).toHaveURL(/\/dashboard$/u, { timeout: 30_000 });
 }
 
