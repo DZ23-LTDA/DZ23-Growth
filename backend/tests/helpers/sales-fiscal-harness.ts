@@ -17,7 +17,8 @@ import {
 } from '../../api/src/fiscal/origins/index.js';
 import { FiscalPreviewService } from '../../api/src/fiscal/tax-engine/preview.service.js';
 import { InMemoryPartiesRepository } from '../../api/src/parties/index.js';
-import { POS_SYSTEM_ACTOR, posConsumerPartyId } from '../../api/src/pos/pos-sales.bridge.js';
+import { posConsumerPartyId } from '../../api/src/pos/pos-consumer.js';
+import { POS_SYSTEM_ACTOR } from '../../api/src/pos/pos-sales.bridge.js';
 import { InMemoryPricingRepository } from '../../api/src/pricing/index.js';
 import { InMemoryContractsRepository } from '../../api/src/recurring-contracts/in-memory-contracts.repository.js';
 import { InMemorySalesRepository } from '../../api/src/sales/index.js';

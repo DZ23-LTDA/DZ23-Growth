@@ -24,6 +24,8 @@ import type { FleetRepository } from '../fleet/fleet.repository.js';
 import type { CarrierRntrcFlags } from '../transport/carrier-settings.js';
 import type { TransportEmitterSnapshot, TransportPartySnapshot } from '../transport/transport-service.repository.js';
 import type { ManifestInsurance, ManifestListQuery, ManifestRow, ManifestScope, ManifestUnloading } from './manifest.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 
 export type ManifestPartySnapshot = TransportPartySnapshot;
 export type ManifestEmitterSnapshot = TransportEmitterSnapshot;
@@ -75,7 +77,7 @@ export interface ManifestRepository<Tx = unknown> {
   openMdfes(tx: Tx, scope: ManifestScope): Promise<string[]>;
   establishmentExists(tx: Tx, scope: ManifestScope, id: string): Promise<boolean>;
   /** Ids de pessoa que NÃO existem nesta empresa (apagadas, anonimizadas ou sem CPF/CNPJ). */
-  missingParties(tx: Tx, scope: ManifestScope, ids: readonly string[]): Promise<string[]>;
+  missingParties(tx: Tx, scope: ManifestScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]>;
   partySnapshots(tx: Tx, scope: ManifestScope, ids: readonly string[]): Promise<ManifestPartySnapshot[]>;
   emitter(tx: Tx, scope: ManifestScope, establishmentId: string): Promise<ManifestEmitterSnapshot | null>;
   carrierSettings(tx: Tx, scope: ManifestScope, establishmentId: string): Promise<CarrierRntrcFlags>;
@@ -312,15 +314,15 @@ export class PostgresManifestRepository implements ManifestRepository<DatabaseTr
     return this.shared.establishmentExists(tx, scope, id);
   }
 
-  async missingParties(tx: DatabaseTransaction, scope: ManifestScope, ids: readonly string[]): Promise<string[]> {
+  async missingParties(tx: DatabaseTransaction, scope: ManifestScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]> {
     const valid = ids.filter((id) => UUID.test(id));
     const invalid = ids.filter((id) => !UUID.test(id));
     if (valid.length === 0) return invalid;
-    const found = await this.rows<{ id: string }>(tx, sql`SELECT p.id::text AS id FROM public.parties AS p
+    const found = await this.rows<{ id: string; roles: PartyRole[]; owner_id: string }>(tx, sql`SELECT p.id::text AS id, p.roles, p.owner_id FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
          AND p.document_kind IN ('cpf', 'cnpj') AND p.document_value IS NOT NULL
          AND p.id IN (${sql.join(valid.map((id) => sql`${id}::uuid`), sql`, `)})`);
-    const present = new Set(found.map((row) => row.id));
+    const present = new Set(found.filter((row) => reaches?.({ id: row.id, roles: row.roles, ownerId: row.owner_id }) !== false).map((row) => row.id));
     return [...invalid, ...valid.filter((id) => !present.has(id))];
   }
 

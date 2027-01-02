@@ -16,9 +16,12 @@ import { useApiKeys, useCreateApiKey, useRevokeApiKey, useToggleApiKey } from "@
 import type { ApiKeyPermission, DeveloperEnvironment } from "@/types/developer";
 import { CopyButton, Labeled } from "../_shared";
 import { ALL_PERMISSIONS } from "../_shared-constants";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { friendlyMessage, toastFromApiError } from "@/lib/http/errorMapper";
 
 export function ApiKeysTab() {
+  const zone = useCompanyZone();
   const keysQuery = useApiKeys();
   const keys = keysQuery.data ?? [];
   const create = useCreateApiKey();
@@ -88,11 +91,20 @@ export function ApiKeysTab() {
                     <TableCell>
                       <div className="font-medium">{k.name}</div>
                       {k.description && <div className="text-xs text-muted-foreground">{k.description}</div>}
+                      {k.active && k.creatorProtection?.stopsAt ? (
+                        <p className="mt-1 min-w-52 max-w-sm text-xs text-destructive">
+                          {k.creatorProtection.stopped ? "Parada desde" : k.creatorProtection.waitingNotice ? "Para de funcionar, no máximo, em" : "Para de funcionar em"}{" "}
+                          {formatInstant(k.creatorProtection.stopsAt, zone, "completo")}: quem criou esta chave ainda não protegeu a conta. Peça que ative a chave de
+                          acesso ou o aplicativo autenticador.{k.creatorProtection.waitingNotice ? " O aviso por e-mail ainda não foi entregue a ninguém da empresa." : ""}
+                        </p>
+                      ) : null}
                     </TableCell>
                     <TableCell><code className="text-xs">{k.maskedToken}</code></TableCell>
                     <TableCell><Badge variant={k.environment === "production" ? "default" : "secondary"}>{k.environment}</Badge></TableCell>
                     <TableCell className="text-xs text-muted-foreground">{k.permissions.length}</TableCell>
-                    <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge></TableCell>
+                    <TableCell>
+                      <Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge>
+                    </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                         <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate({ id: k.id, active: !k.active }, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>

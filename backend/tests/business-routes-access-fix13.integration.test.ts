@@ -308,8 +308,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     expect((await asApp<{ n: string }>("SELECT count(*) AS n FROM workspace_records WHERE resource = 'pos-quotes'", []))[0]!.n).toBe('0');
 
     const foreign = await call('vendedor2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
-    expect(foreign.statusCode, foreign.body).toBe(403);
-    expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.statusCode, foreign.body).toBe(404);
+    expect(foreign.json().error.code).toMatch(/_NOT_FOUND$/u);
     expect(await stored()).toEqual([{ status: 'enviado', owner: users.vendedor }]);
     const otherList = await call('vendedor2', 'GET', '/api/pos/advanced');
     expect(otherList.statusCode, otherList.body).toBe(200);

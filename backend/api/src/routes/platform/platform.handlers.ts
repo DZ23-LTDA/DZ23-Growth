@@ -11,6 +11,7 @@ import { AuthPluginError, requirePermission, requireRecentStrongAuthentication }
 import { collectProviderEgressFor, collectProviderEgressHealth } from './provider-egress.health.js';
 import { createSecretRotationPlan } from '../../../../scripts/secret-rotation-plan.js';
 import { secretRotationScopeRules } from '../../../../scripts/secret-rotation-check.js';
+import type { EmailHealth } from '../../auth/second-factor-policy/second-factor-policy.service.js';
 import type { SecretRotationScope } from '../../../../scripts/secret-rotation-check.js';
 import {
   DrizzleRotationAttestationRepository,
@@ -84,6 +85,8 @@ type PlatformSystemHealth = {
   process: { uptimeSeconds: number; residentMemoryBytes: number; heapUsedBytes: number; cpuPercent: number };
   containers: { status: 'unavailable'; reason: string };
   providerEgress: Awaited<ReturnType<typeof collectProviderEgressHealth>>;
+  /** Só a situação, nunca o valor da configuração. unknown: o banco não respondeu. */
+  email: EmailHealth | { status: 'unknown'; reasonCode: null };
 };
 
 export type PlatformAiMemoryStatus = {
@@ -370,7 +373,11 @@ export async function handlePlatformHealth(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PlatformSystemHealth>> {
   requirePlatformRead(request);
-  return successResponse(await collectSystemHealth(app.config.env.NODE_ENV !== 'test'), request.id);
+  const [health, email] = await Promise.all([
+    collectSystemHealth(app.config.env.NODE_ENV !== 'test'),
+    app.secondFactorPolicy.emailHealth().catch(() => ({ status: 'unknown' as const, reasonCode: null })),
+  ]);
+  return successResponse({ ...health, email }, request.id);
 }
 
 export function handlePlatformAudit(
@@ -953,7 +960,7 @@ async function platformServices(app: FastifyInstance): Promise<PlatformServiceHe
   ];
 }
 
-async function collectSystemHealth(probeProviderEgress: boolean): Promise<PlatformSystemHealth> {
+async function collectSystemHealth(probeProviderEgress: boolean): Promise<Omit<PlatformSystemHealth, 'email'>> {
   const cpuCount = Math.max(cpus().length, 1);
   const loadAverage = loadavg().map((value) => round(value));
   const memoryTotal = totalmem();

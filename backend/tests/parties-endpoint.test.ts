@@ -347,12 +347,12 @@ describe('F2-B3: GET /api/parties/:id e by-document', () => {
     expect((await sendAs(fixture.app, 'admin-1', { method: 'GET', url: '/api/parties/nao-e-uuid' })).statusCode).toBe(404);
   });
 
-  it('vendedor não vê fornecedor (403); comprador só de fornecedores vê', async () => {
+  it('vendedor não vê fornecedor (404); comprador só de fornecedores vê', async () => {
     const fixture = await buildFixture();
     const created = body(await create(fixture, COMPRADOR, supplierPayload())).data;
     const seller = await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: `/api/parties/${created.id}` });
-    expect(seller.statusCode).toBe(403);
-    expect(errorCode(seller.body)).toBe('ACCESS_ACTION_DENIED');
+    expect(seller.statusCode).toBe(404);
+    expect(errorCode(seller.body)).toMatch(/_NOT_FOUND$/u);
     expect((await sendAs(fixture.app, COMPRADOR, { method: 'GET', url: `/api/parties/${created.id}` })).statusCode).toBe(200);
   });
 

@@ -15,6 +15,8 @@ import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-wr
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { reachWithOwnRecord } from '../parties/own-record-party.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -205,12 +207,14 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     const session = sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
     const hook = auditHook(request, sink);
     const { ownOnly, unitIds } = await appointmentScopeFor(request, action);
+    const access = await request.server.access.forRequest(request);
     return {
       ...session.scope,
       actorId: session.actorId,
       requestId: request.id,
       ownOnly,
       unitIds,
+      reachesParty: partyReach(session.actorId, access, session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         // Transação em memória (testes): a trilha grava direto; com o banco, na MESMA transação da mudança.
@@ -231,7 +235,11 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
 
   app.post('/api/appointments', { schema: schema('Criar agendamento', 'Idempotente (mesma idempotencyKey e mesmo corpo = o mesmo agendamento). Conflito de horário recusado pelo banco → 409; fora do expediente → 422 (reenvie com allowOutsideHours).'), preValidation: gate('create') }, async (request, reply) => {
     const { idempotencyKey, ...input } = parse(createBody, request.body);
-    const result = await service.create(await contextOf(request, 'create'), input, idempotencyKey);
+    const ctx = await contextOf(request, 'create');
+    // O horário de uma ordem de serviço da pessoa leva o cliente que já está nela.
+    const reachesParty = ctx.reachesParty && await reachWithOwnRecord(dependencies.backend ? undefined : app.database, ctx.reachesParty,
+      { from: 'ordem_de_servico', scope: ctx, actorId: ctx.actorId, partyId: input.customerPartyId, recordId: input.serviceOrderId });
+    const result = await service.create({ ...ctx, ...(reachesParty ? { reachesParty } : {}) }, input, idempotencyKey);
     reply.code(result.replayed ? 200 : 201);
     return successResponse(result, request.id);
   });

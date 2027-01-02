@@ -124,3 +124,11 @@ describe("useAccess", () => {
     expect(result.current.can("finance_payables")).toBe(true);
   });
 });
+
+describe("área da empresa inteira", () => {
+  it("com \"só os próprios\" a tela não aparece; sem a marca, aparece", () => {
+    const access = (ownOnly: boolean): EffectiveAccess => ({ ...vendedor, grants: [{ resource: "payment_batches", actions: ["view"], ownOnly }] });
+    expect(canAccess(access(true), "payment_batches", "view")).toBe(false);
+    expect(canAccess(access(false), "payment_batches", "view")).toBe(true);
+  });
+});

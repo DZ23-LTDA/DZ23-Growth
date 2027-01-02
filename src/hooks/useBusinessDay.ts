@@ -33,6 +33,14 @@ export interface BusinessDay {
 }
 
 /**
+ * Quem grava espera: a data está vazia e o dia da empresa ainda vem vindo (internet lenta). Data digitada vale na hora; com
+ * `error` não há o que esperar e a tela pede a data.
+ */
+export function awaitingDay(day: Pick<BusinessDay, "state">, value: string): boolean {
+  return day.state === "loading" && value === "";
+}
+
+/**
  * `options.timeZone` (FUSO-TELAS, telas fiscais): o dia fiscal é o do ESTABELECIMENTO, que já vem na tela. Passando a chave
  * `timeZone` o hook NÃO lê o fuso da empresa: nome válido → pronto; ausente, vazio ou inválido → `error` (nada de chute).
  */

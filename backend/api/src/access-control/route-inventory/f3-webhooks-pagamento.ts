@@ -19,9 +19,9 @@ export const paymentWebhooksRouteAccess: RouteAccessFragment = {
     'POST /api/webhooks/payments/:provider': reason('public', PUBLIC_PAYMENTS),
     'POST /api/webhooks/pix/:hookToken': reason('public', PUBLIC_PIX),
     'POST /api/webhooks/pix/:hookToken/:kind': reason('public', `${PUBLIC_PIX} Sufixo /pix, /rec ou /cobr que o padrão acrescenta à URL registrada.`),
-    'GET /api/finance/unapplied-payments': deny([['finance_receivables', 'approve']], 'F3-E5: pagamentos sem título da empresa (dinheiro recebido que não virou baixa).'),
+    'GET /api/finance/unapplied-payments': deny([['finance_receivables', 'approve']], 'F3-E5: pagamentos sem título da empresa (dinheiro recebido que não virou baixa); sem dono por registro: "só os seus" → 403 ACCESS_OWN_ONLY.'),
     'POST /api/finance/unapplied-payments/:id/resolve': deny([['finance_receivables', 'approve']],
-      'F3-E5: resolve uma vez; "aplicar em outra parcela" dá a baixa com o escopo de conta e centro de custo de quem resolve (fora → 403 FINANCE_SCOPE_DENIED).'),
+      'F3-E5: resolve uma vez; "só os seus" → 403 ACCESS_OWN_ONLY; "aplicar em outra parcela" dá a baixa com o escopo de conta e centro de custo de quem resolve (fora → 403 FINANCE_SCOPE_DENIED).'),
     'POST /api/finance/pix/webhook': deny([['finance_setup', 'edit']], 'F3-E5: registra a URL do aviso no PSP Pix da empresa (token novo; o anterior é revogado depois que o PSP aceita).'),
   },
 };

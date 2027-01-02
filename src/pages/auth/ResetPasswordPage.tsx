@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { PasskeyReviewPanel } from "@/components/auth/PasskeyReviewPanel";
+import { RecoverAccess } from "@/components/auth/RecoverAccess";
 import { UnknownSecondFactor } from "@/components/auth/UnknownSecondFactor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -113,22 +114,20 @@ export function ResetPasswordPage() {
             {submitting ? "Redefinindo..." : "Redefinir"}
           </Button>
           {asksCode ? <UnknownSecondFactor proof={{ resetToken: token }} /> : null}
-          <div className="space-y-2 text-center">
-            <Button type="button" variant="link" className="h-auto p-0 text-sm" aria-expanded={lostDevice} onClick={() => setLostDevice((value) => !value)}>
-              Perdi meu aparelho
-            </Button>
-            {lostDevice ? (
-              <div className="space-y-2 rounded-md border p-3 text-left text-sm text-muted-foreground">
-                <p>Perdeu o aparelho com a chave de acesso ou com o aplicativo e não tem código de recuperação? Peça à administração do DZ23 para conferir a conta.</p>
-                <UnknownSecondFactor
-                  proof={{ resetToken: token }}
-                  label="Pedir a revisão da minha conta"
-                  sentMessage="Pedido registrado. A administração do DZ23 vai conferir se a conta é sua antes de liberar. O pedido vale 7 dias."
-                />
-              </div>
-            ) : null}
-          </div>
         </form>
+      )}
+      {passkeyReview || !token || linkExpired || suspendedKeys.length > 0 ? null : (
+        <div className="mt-4 space-y-2 text-center">
+          <Button type="button" variant="link" className="h-auto p-0 text-sm" aria-expanded={lostDevice} onClick={() => setLostDevice((value) => !value)}>
+            Perdi meu aparelho
+          </Button>
+          {lostDevice ? (
+            <div className="space-y-2 rounded-md border p-3 text-left text-sm text-muted-foreground">
+              <p>Faça o pedido aqui antes de criar a senha nova: trocar a senha cancela a recuperação.</p>
+              <RecoverAccess resetToken={token} />
+            </div>
+          ) : null}
+        </div>
       )}
     </AuthShell>
   );

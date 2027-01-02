@@ -16,7 +16,8 @@ export function LostDeviceHelp() {
           <p>Se você tem um código de recuperação, entre com a senha e digite o código na verificação.</p>
           <p>
             Sem código: peça o link em <Link to="/auth/forgot" className="font-medium text-foreground underline">Esqueci minha senha</Link>,
-            abra o link que chega no e-mail e toque em Perdi meu aparelho. A administração do DZ23 confere se a conta é sua antes de liberar.
+            abra o link que chega no e-mail e toque em Perdi meu aparelho <strong>antes de criar a senha nova</strong>: trocar a senha cancela a recuperação. O dono da empresa pode liberar; se você souber a senha atual, conclui sozinho
+            depois de 72 horas. Os donos são avisados.
           </p>
         </div>
       ) : null}

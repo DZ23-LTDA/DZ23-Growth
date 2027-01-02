@@ -1,5 +1,6 @@
 /* Confirmação extra por código ou senha e códigos de recuperação da conta. */
 import { api } from "@/lib/api";
+import type { StepUpMethod } from "@/lib/http/stepUp";
 import { useAuthStore } from "@/stores/authStore";
 
 type Envelope<T> = { data: T };
@@ -13,6 +14,10 @@ async function confirm(path: string, body: unknown): Promise<void> {
 }
 
 export const AccountSecurityApiClient = {
+  /** Com o que esta pessoa consegue confirmar quem é. */
+  async stepUpMethods(): Promise<{ methods: StepUpMethod[] }> {
+    return (await api.get<Envelope<{ methods: StepUpMethod[] }>>("/api/auth/step-up", dialogOptions)).data;
+  },
   stepUpWithCode: (code: string) => confirm("/api/auth/step-up/code", { code }),
   /** Serve só para cadastrar o primeiro método. */
   stepUpWithPassword: (currentPassword: string) => confirm("/api/auth/step-up/password", { currentPassword }),

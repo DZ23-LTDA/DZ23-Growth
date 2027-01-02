@@ -190,7 +190,12 @@ export async function registerPublicDeveloperRoutes(
   app.get('/api/developer/api-keys', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     if (!(await canViewAllOf(request, 'settings'))) return successResponse([], request.id);
-    return successResponse((await app.developerApiKeys.list(scope)).map(serializeApiKey), request.id);
+    const keys = await app.developerApiKeys.list(scope);
+    // Quando cada chave para, se quem a criou não proteger a conta. Consultar não começa prazo nenhum.
+    const stops = new Map(await Promise.all([...new Set(keys.map((key) => key.createdBy))].map(async (userId) => (
+      [userId, await app.secondFactorPolicy.keyStopOf(userId, false)] as const
+    ))));
+    return successResponse(keys.map((key) => ({ ...serializeApiKey(key), creatorProtection: stops.get(key.createdBy) })), request.id);
   });
 
   app.post('/api/developer/api-keys', { config: rateLimit }, async (request) => {

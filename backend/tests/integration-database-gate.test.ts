@@ -20,7 +20,13 @@ const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/ci.
 const NON_DATABASE_INTEGRATION_SUITES: Record<string, string> = {};
 
 // Suítes com job próprio no ci.yml (R-F6-51).
-const OWN_JOB_SUITES: readonly string[] = ['f6-isolamento-inquilino.integration.test.ts'];
+const OWN_JOB_SUITES: readonly string[] = [
+  'f6-isolamento-inquilino.integration.test.ts',
+  'seg-etiqueta-e-resposta-pronta.integration.test.ts',
+  'seg-mapa-de-dados.integration.test.ts',
+  'seg-origem-do-aceite.integration.test.ts',
+  'seg-rotas-com-registro.integration.test.ts',
+];
 
 // F6-H2: geram volume (3 a 10 minutos) e só rodam com REPORTS_VOLUME_TEST=1. No postgres-integration são pulados; os planos de execução
 // rodam no job postgres-report-plans, a pedido. Só esta forma de condição é aceita, e só nestes dois arquivos.

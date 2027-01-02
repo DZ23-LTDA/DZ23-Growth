@@ -85,6 +85,8 @@ export async function confirmIfAsked(page: Page, user: { email: string; password
       await password.fill(user.password);
       await dialog.getByRole("button", { name: "Continuar" }).click();
       await dialog.getByRole("button", { name: "Criar chave de acesso" }).click();
+      // A primeira chave traz os códigos de recuperação, mostrados uma vez.
+      await dialog.getByRole("button", { name: "Já guardei os códigos" }).click();
     }
     await dialog.getByRole("button", { name: "Confirmar com chave de acesso" }).click();
     await expect(dialog).toBeHidden();

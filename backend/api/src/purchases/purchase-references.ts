@@ -4,6 +4,8 @@ import { queryRows, textOrNull } from './purchase-db.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { PurchaseScope } from './purchases.types.js';
+import type { ReachableParty } from '../parties/party-reach.js';
+import type { PartyRole } from '../parties/parties.types.js';
 
 /**
  * F5-C1: leitura dos cadastros que o pedido e a cotação citam (fornecedor, produto, depósito), na transação da
@@ -13,7 +15,7 @@ import type { PurchaseScope } from './purchases.types.js';
  * - Produto: item do catálogo do tipo `produto`, ativo e não apagado (serviço e kit não entram no estoque pela compra).
  * - Depósito: `inventory_locations` da F5-B1 (migração 20261213000200): unidade de negócio e se está ativo.
  */
-export type SupplierRef = { id: string; name: string; isSupplier: boolean; active: boolean };
+export type SupplierRef = ReachableParty & { name: string; isSupplier: boolean; active: boolean };
 export type ProductRef = { id: string; name: string; unit: string; type: string; active: boolean };
 export type LocationRef = { id: string; businessUnitId: string | null; active: boolean };
 /** FIX-O7 (P-d): depósito para escolher no pedido (sem saldo nem custo). */
@@ -44,12 +46,15 @@ export class PostgresPurchaseReferenceReader implements PurchaseReferenceReader<
     const map = new Map<string, SupplierRef>();
     if (ids.length === 0) return map;
     const rows = await queryRows(tx, sql`
-      SELECT p.id::text AS id, p.name, (p.roles @> ARRAY['supplier'::text]) AS is_supplier,
+      SELECT p.id::text AS id, p.name, p.roles, p.owner_id, (p.roles @> ARRAY['supplier'::text]) AS is_supplier,
              (p.active AND p.deleted_at IS NULL AND p.anonymized_at IS NULL) AS active
         FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id::text = ANY(${idArray(ids)})
        ORDER BY p.id`);
-    for (const row of rows) map.set(String(row.id), { id: String(row.id), name: String(row.name), isSupplier: row.is_supplier === true, active: row.active === true });
+    for (const row of rows) {
+      map.set(String(row.id), { id: String(row.id), name: String(row.name), isSupplier: row.is_supplier === true, active: row.active === true,
+        roles: row.roles as PartyRole[], ownerId: String(row.owner_id ?? '') });
+    }
     return map;
   }
 

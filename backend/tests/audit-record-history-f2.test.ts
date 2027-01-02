@@ -165,20 +165,20 @@ describe('F2-FIX7 item 1: histórico de uma pessoa (parties)', () => {
     expect(response.body.data.items[0]).toMatchObject({ resource: 'parties', recordId: f.customer.id });
   });
 
-  it('pessoa que o perfil não vê → 403 sem os eventos; "só os seus" vê só a pessoa dele', async () => {
+  it('pessoa que o perfil não vê → 404 sem os eventos; "só os seus" vê só a pessoa dele', async () => {
     const f = await buildFixture();
     await f.store.insert(event({ recordId: f.supplier.id, summary: 'Segredo do fornecedor' }));
     await f.store.insert(event({ recordId: f.customer.id, summary: 'Cliente do vendedor' }));
     await f.store.insert(event({ recordId: f.customerOfOwnOnly.id, summary: 'Cliente próprio' }));
 
     const seller = await get(f.app, 'vendedor', `/api/audit/records/parties/${f.supplier.id}`);
-    expect(seller.status).toBe(403);
-    expect(seller.body.error?.code).toMatch(/^ACCESS_/u);
+    expect(seller.status).toBe(404);
+    expect(seller.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(JSON.stringify(seller.body)).not.toContain('Segredo');
 
     const foreign = await get(f.app, 'clientesProprios', `/api/audit/records/parties/${f.customer.id}`);
-    expect(foreign.status).toBe(403);
-    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(JSON.stringify(foreign.body)).not.toContain('Cliente do vendedor');
     const own = await get(f.app, 'clientesProprios', `/api/audit/records/parties/${f.customerOfOwnOnly.id}`);
     expect(own.status, JSON.stringify(own.body)).toBe(200);
@@ -238,8 +238,8 @@ describe('F2-FIX7 item 1: histórico de um item do catálogo (catalog_items)', (
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     expect(own.body.data.items.map((item: { summary: string }) => item.summary)).toEqual(['Item próprio']);
     const foreign = await get(f.app, 'produtosProprios', `/api/audit/records/catalog_items/${f.item.id}`);
-    expect(foreign.status).toBe(403);
-    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(JSON.stringify(foreign.body)).not.toContain('Item do dono');
   });
 

@@ -2,7 +2,7 @@ import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 
-import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
+import { supportsOwnOnly, type AccessAction, type AccessResource } from "../../../backend/shared/src/access-control";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -32,11 +32,16 @@ import { listBankAccounts } from "@/features/banking/api";
 import { listCostCenters } from "@/features/finance-settings/api";
 import { TeamApiClient } from "@/services/team.service";
 
+import { TeamSecondFactorSection } from "./TeamSecondFactorSection";
 import {
   ACTION_LABELS,
+  COMPANY_WIDE_NOTE,
   MATRIX_ACTIONS,
   MATRIX_RESOURCES,
   RESOURCE_LABELS,
+  UNIT_REACH_NOTE,
+  areaNames,
+  closedByOwnOnly,
   draftFromProfile,
   duplicateDraft,
   emptyDraft,
@@ -44,6 +49,7 @@ import {
   hasAction,
   isOwnOnly,
   previewVisibleScreens,
+  resolveClosedArea,
   toggleAction,
   toggleOwnOnly,
   toInput,
@@ -181,6 +187,8 @@ export function AccessProfilesPage() {
         {notice}
       </p>
 
+      <p className="text-sm text-muted-foreground">{UNIT_REACH_NOTE}</p>
+
       <div className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
         <section aria-labelledby="perfis-titulo" className="space-y-3">
           <h2 id="perfis-titulo" className="text-base font-semibold">Perfis</h2>
@@ -192,6 +200,9 @@ export function AccessProfilesPage() {
                   {profile.isSystem ? <Badge variant="secondary">Perfil pronto</Badge> : null}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">{memberCountLabel(profile.memberCount)}</p>
+                {closedByOwnOnly(profile.grants).length > 0 ? (
+                  <p className="mt-1 text-xs font-medium text-destructive">Precisa da sua escolha: {areaNames(closedByOwnOnly(profile.grants))}</p>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
@@ -243,6 +254,7 @@ export function AccessProfilesPage() {
           )}
 
           <MembersSection profiles={profiles} onNotice={setNotice} />
+          <TeamSecondFactorSection companyId={companyId} />
         </div>
       </div>
     </div>
@@ -327,6 +339,10 @@ function ProfileEditor(props: ProfileEditorProps) {
           O Dono pode tudo na empresa, inclusive dar e tirar acesso.
         </p>
       ) : null}
+
+      <ClosedAreas draft={draft} onChange={onChange} />
+
+      <p className="text-sm text-muted-foreground">{COMPANY_WIDE_NOTE}</p>
 
       <PermissionMatrix draft={draft} readOnly={readOnly} onChange={onChange} />
 
@@ -424,6 +440,33 @@ function ProfileEditor(props: ProfileEditorProps) {
   );
 }
 
+/** Perfil salvo antes com "só os próprios" numa área da empresa inteira: a área está fechada e quem administra escolhe o que vale. */
+function ClosedAreas({ draft, onChange }: { draft: ProfileDraft; onChange: (draft: ProfileDraft) => void }) {
+  const closed = closedByOwnOnly(toInput(draft).grants);
+  if (closed.length === 0) return null;
+  return (
+    <section role="group" aria-label="Áreas que precisam da sua escolha" className="space-y-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
+      <p className="font-medium">Este perfil tem "só os próprios" em áreas que são da empresa inteira.</p>
+      <p className="text-muted-foreground">Por segurança, quem usa o perfil não vê essas áreas até você escolher. Ninguém ganhou acesso novo.</p>
+      <ul className="space-y-3">
+        {closed.map((resource) => (
+          <li key={resource} className="space-y-2">
+            <p className="font-medium">{RESOURCE_LABELS[resource]}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" className="min-h-11 whitespace-normal" aria-label={`${RESOURCE_LABELS[resource]}: liberar a empresa inteira`} onClick={() => onChange(resolveClosedArea(draft, resource, "all"))}>
+                Liberar a empresa inteira
+              </Button>
+              <Button type="button" variant="outline" className="min-h-11 whitespace-normal" aria-label={`${RESOURCE_LABELS[resource]}: tirar o acesso`} onClick={() => onChange(resolveClosedArea(draft, resource, "none"))}>
+                Tirar o acesso
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /**
  * Matriz área × ação. A partir de 640 px é a tabela; abaixo (F1-I3), um bloco por área com as
  * ações em coluna — a tabela de 7 colunas pedia rolagem lateral em 390 px. Os nomes acessíveis
@@ -498,7 +541,7 @@ function MatrixBlock({ resource, draft, readOnly, onChange }: {
             <Label htmlFor={`${baseId}-${action}`} className="font-normal">{ACTION_LABELS[action]}</Label>
           </div>
         ))}
-        <div className="col-span-2 flex min-h-11 items-center gap-2">
+        {supportsOwnOnly(resource) ? <div className="col-span-2 flex min-h-11 items-center gap-2">
           <Checkbox
             id={`${baseId}-own`}
             aria-label={`${label}: só os próprios registros`}
@@ -507,7 +550,7 @@ function MatrixBlock({ resource, draft, readOnly, onChange }: {
             onCheckedChange={(checked) => onChange(toggleOwnOnly(draft, resource, checked === true))}
           />
           <Label htmlFor={`${baseId}-own`} className="font-normal">Só os próprios registros</Label>
-        </div>
+        </div> : null}
       </div>
     </fieldset>
   );
@@ -535,12 +578,12 @@ function MatrixRow({ resource, draft, readOnly, onChange }: {
         </td>
       ))}
       <td className="px-2 py-2 text-center">
-        <label className="ux-caixa-alvo"><Checkbox
+        {supportsOwnOnly(resource) ? <label className="ux-caixa-alvo"><Checkbox
           aria-label={`${label}: só os próprios registros`}
           checked={isOwnOnly(draft, resource)}
           disabled={readOnly || !anyAction || draft.isOwnerPreset}
           onCheckedChange={(checked) => onChange(toggleOwnOnly(draft, resource, checked === true))}
-        /></label>
+        /></label> : <span className="text-xs text-muted-foreground">Não se aplica</span>}
       </td>
     </tr>
   );

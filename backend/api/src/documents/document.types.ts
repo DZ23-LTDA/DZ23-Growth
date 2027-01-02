@@ -70,3 +70,8 @@ export class DocumentError extends Error {
     this.name = 'DocumentError';
   }
 }
+
+/** Documento, envio e link inexistentes ou fora do alcance de quem pede: a mesma resposta. */
+export const documentNotFound = () => new DocumentError('DOCUMENT_NOT_FOUND', 'Document was not found.', 404);
+export const documentUploadNotFound = () => new DocumentError('DOCUMENT_UPLOAD_NOT_FOUND', 'Document upload session was not found.', 404);
+export const documentShareNotFound = () => new DocumentError('DOCUMENT_SHARE_NOT_FOUND', 'Document share was not found.', 404);

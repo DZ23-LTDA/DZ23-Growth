@@ -445,7 +445,7 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
       { status: [403, 404], code: ['ACCESS_OWN_ONLY', 'FINANCE_INSTALLMENT_NOT_FOUND'] }, { kind: 'pix', idempotencyKey: key() });
     const messages = await expectCall('vendedor', 'mensagens da régua', 'GET', '/api/finance/dunning/messages', { status: 200 });
     note('vendedor', 'mensagens visíveis', 'GET /api/finance/dunning/messages', 'mensagemVendedor', (messages.data.items as Array<{ id: string }>).map((item) => nameOf(item.id)).join(','));
-    await expectCall('vendedor', 'régua da parcela do colega', 'GET', `/api/finance/installments/${ids.tituloColega_parcela}/dunning`, { status: [403, 404], code: ['ACCESS_OWN_ONLY', 'FINANCE_INSTALLMENT_NOT_FOUND'] });
+    await expectCall('vendedor', 'régua da parcela do colega', 'GET', `/api/finance/installments/${ids.tituloColega_parcela}/dunning`, { status: 404, code: 'DUNNING_INSTALLMENT_NOT_FOUND' });
     for (const url of ['/api/finance/balances', '/api/finance/cash-flow', '/api/finance/dre?from=2026-12&to=2026-12']) {
       await expectCall('vendedor', 'total da empresa (saldo, fluxo, DRE)', 'GET', url, { status: 403, code: ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY'] });
     }

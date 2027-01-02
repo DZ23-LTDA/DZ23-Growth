@@ -108,6 +108,8 @@ function connect(state: State): void {
       return { rows: [], rowCount: old.length };
     }
     if (text.includes('FROM public.user_credentials')) return rows(...(values[0] as string[]).filter((subject) => !bank.deleted[Number(subject.at(-1))]).map((subject) => ({ id: subject })));
+    // A prova do e-mail de quem administra não muda o que falta refazer: aqui ninguém administra.
+    if (text.startsWith('INSERT INTO public.user_credentials') || text.startsWith('INSERT INTO public.auth_session_audit_events') || text.includes('second_factor_end_grace')) return rows();
     if (text.includes('privacy_erase_jobs')) return rows({ n: 0 });
     throw new Error(`o mundo pequeno não conhece: ${text}`);
   };

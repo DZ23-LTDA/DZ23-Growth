@@ -13,6 +13,7 @@ import {
   listCommissionsQuerySchema,
   payoutIdParamsSchema,
 } from './commissions.schemas.js';
+import { requireRecordAccess } from '../../access-control/record-access.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
@@ -89,8 +90,8 @@ function writeContext(request: FastifyRequest, dependencies: CommissionsRouteDep
     },
     // F2-FIX1 (achado 2): `commissions.approve` com "só os seus" paga/cancela só o pagamento do
     // próprio vendedor (dono = usuário do vendedor). Decidido na transação, com o vendedor travado.
-    authorize: async (ownerUserId) => {
-      await requireAccess(request, { resource: 'commissions', action: 'approve', record: ownerUserId === undefined ? {} : { ownerId: ownerUserId } });
+    authorize: async (ownerUserId, notFound) => {
+      await requireRecordAccess(request, { resource: 'commissions', action: 'approve', record: ownerUserId === undefined ? {} : { ownerId: ownerUserId } }, notFound);
     },
   };
 }

@@ -38,7 +38,7 @@ describe('D6b item 7 — acceptedAt só numa janela no passado e receivedAt do s
     const prepare = vi.fn((input: Record<string, unknown>) => ({ ...input, tenantSlug: 't', companySlug: 'c' }));
     const app = {
       config: { get: (key: string) => (key === 'APP_PUBLIC_URL' ? 'https://app.dz23.com.br' : key === 'BILLING_RETURN_URL_ORIGINS' ? [] : '') },
-      billingProvisioning: { ensurePublicCheckoutAllowed: vi.fn(async () => undefined), preparePublicCheckout: prepare },
+      billingProvisioning: { ensurePublicCheckoutAllowed: vi.fn(async () => undefined), preparePublicCheckout: prepare, recordConsentOrigin: vi.fn(async () => undefined) },
       billing: { createPublicCheckoutSession: vi.fn(async () => ({ checkoutSessionId: 'cs_1', url: 'https://checkout.stripe.test/x' })) },
     } as unknown as FastifyInstance;
     const acceptedAt = new Date(Date.now() - 60_000).toISOString();
@@ -46,6 +46,8 @@ describe('D6b item 7 — acceptedAt só numa janela no passado e receivedAt do s
 
     await handleCreatePublicCheckoutSession({
       id: 'req',
+      ip: '203.0.113.9',
+      headers: {},
       body: {
         ownerEmail: 'dona@example.com', ownerName: 'Dona', companyName: 'Empresa', planCode: 'business', interval: 'yearly',
         successUrl: 'https://app.dz23.com.br/checkout/success', cancelUrl: 'https://app.dz23.com.br/checkout/cancel',

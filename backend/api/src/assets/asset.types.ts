@@ -32,3 +32,6 @@ export class AssetError extends Error {
     this.name = 'AssetError';
   }
 }
+
+/** Arquivo inexistente ou fora do alcance de quem pede: a mesma resposta. */
+export const assetNotFound = () => new AssetError('ASSET_NOT_FOUND', 'Asset was not found.', 404);

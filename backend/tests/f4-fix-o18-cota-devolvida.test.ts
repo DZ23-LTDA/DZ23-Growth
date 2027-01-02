@@ -114,7 +114,7 @@ describe('FIX-O18 (R-F4-38): toda saída depois do gasto da cota devolve a cota'
     settledToZero(env.quota);
   });
 
-  it('ACCESS_OWN_ONLY: o dono da operação mudou entre o preparo e a transação', async () => {
+  it('FISCAL_ORIGIN_NOT_FOUND: o dono da operação mudou entre o preparo e a transação', async () => {
     let reads = 0;
     const base = fakeOrigins();
     const env = setup({ origins: { async read(tx, scope, origin, actor) {
@@ -122,7 +122,7 @@ describe('FIX-O18 (R-F4-38): toda saída depois do gasto da cota devolve a cota'
       const snapshot = await base.read(tx, scope, origin, actor);
       return reads > 1 ? { ...snapshot, ownerUserId: 'outra-pessoa' } : snapshot;
     } } });
-    expect((await failure(env.service.issue(env.actor('vendedor-1', true), env.input()))).code).toBe('ACCESS_OWN_ONLY');
+    expect((await failure(env.service.issue(env.actor('vendedor-1', true), env.input()))).code).toBe('FISCAL_ORIGIN_NOT_FOUND');
     settledToZero(env.quota);
   });
 

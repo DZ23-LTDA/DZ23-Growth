@@ -82,6 +82,14 @@
       "rationale": "HMAC-SHA256 (key derived by HKDF from a secret of at least 32 bytes) signs the short-lived fiscal selection download link: tenant, company, document uuids, expiry and the owner restriction, which is the opaque actor id from toAuthenticatedActor, not a password. Nothing is stored or verified as a credential; same pattern as the accepted connect-state.ts entry."
     },
     {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/documents/document.service.ts",
+      "primaryLocationLineHash": "41a9bf0806e77de0:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "toAuthenticatedActor",
+      "rationale": "No password: SHA-256 of the opaque actor id plus the client idempotency key, used only to look up a repeated document upload of the same person. Only the id reaches the digest, never the actor object; the query infers a secret from the name of toAuthenticatedActor. Nothing is stored or verified as a credential; same pattern as the accepted selection-download.service.ts entry."
+    },
+    {
       "ruleId": "js/file-access-to-http",
       "uri": "backend/tests/open-notas-v2-sha.test.ts",
       "primaryLocationLineHash": "5146763b56800d12:1",

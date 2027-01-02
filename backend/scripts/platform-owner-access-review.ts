@@ -28,7 +28,11 @@ import { UserRepositoryFactory, UsersService } from '../api/src/users/index.js';
  * Conferência das contas da administração master que um dia aceitaram convite. A atualização de segurança do acesso
  * retira as chaves de acesso das outras contas com convite, mas não destas: o painel só abre com chave de acesso. A
  * migração anota cada uma no histórico; quem opera o servidor confere com a pessoa e decide aqui. A conta continua na
- * lista mesmo que a pessoa deixe a administração master.
+ * lista mesmo que a pessoa deixe a administração master. Toda a administração master ativa também aparece: depois de restaurar uma
+ * cópia, quem trocou o aplicativo autenticador e não tem outra pessoa para a liberar volta por --encerrar.
+ *
+ * Depois de restaurar uma cópia entram também os donos, administradores e a administração master que precisam provar o e-mail
+ * (`aguardaProvaDoEmail`): só voltam pelo link enviado a ele, qualquer que seja a decisão aqui, e saem da lista de pendentes ao usá-lo.
  *
  *   npm run platform:owner:access-review
  *     lista as contas, as chaves de acesso e a última decisão; não muda nada
@@ -48,6 +52,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const ACCOUNTS = `
   SELECT account.id, account.name, account.email, account.status,
          (SELECT max(invitation.consumed_at) FROM public.auth_team_invitations invitation WHERE invitation.user_id::text = account.id::text) AS "ultimoConvite",
+         EXISTS (SELECT 1 FROM public.user_credentials credential WHERE credential.user_id = account.id AND credential.status = 'revoked' AND NOT credential.email_verified) AS "aguardaProvaDoEmail",
          EXISTS (SELECT 1 FROM public.user_totp totp WHERE totp.user_id::text = account.id::text AND totp.confirmed_at IS NOT NULL) AS "segundoFator",
          (SELECT coalesce(json_agg(json_build_object('nome', passkey.name, 'criadaEm', passkey.created_at, 'usadaEm', passkey.last_used_at, 'suspensaEm', passkey.suspended_at) ORDER BY passkey.created_at), '[]')
             FROM public.user_passkeys passkey WHERE passkey.user_id::text = account.id::text) AS chaves,
@@ -60,6 +65,7 @@ const ACCOUNTS = `
            OR EXISTS (SELECT 1 FROM public.company_memberships master WHERE master.user_id::text = account.id::text AND master.role = 'platform_owner' AND master.status = 'active')) AS master
     FROM users account
    WHERE EXISTS (SELECT 1 FROM public.auth_session_audit_events noted WHERE noted.user_id = account.id AND noted.reason_code = '${EMAIL_PROOF_REVIEW_PENDING}')
+      OR EXISTS (SELECT 1 FROM public.tenant_memberships owner WHERE owner.user_id::text = account.id::text AND owner.role = 'platform_owner' AND owner.status = 'active')
    ORDER BY account.created_at`;
 
 type Decision = { action: 'manter' | 'encerrar'; userId: string; operator: string };

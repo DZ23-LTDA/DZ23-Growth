@@ -18,7 +18,7 @@ import {
 import { createTenantContext } from '../tenant/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
 
-import type { AccessTarget } from '../access-control/access-policy.js';
+import type { ActionTarget } from '../access-control/require-access.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FiscalOwnershipScope } from '../fiscal-focus/index.js';
 import type { FiscalIssueQuotaPort } from '../fiscal/issuance/fiscal-document.types.js';
@@ -360,7 +360,7 @@ async function fiscalOwnership(request: FastifyRequest): Promise<FiscalOwnership
   return { ownOnly: !(await canViewAllOf(request, 'fiscal')) };
 }
 
-function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: AccessTarget) {
+function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: ActionTarget) {
   return {
     schema: protectedSchema,
     preHandler: async (request: FastifyRequest) => {

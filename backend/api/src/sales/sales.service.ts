@@ -27,6 +27,7 @@ import { DrizzleSalesRepository } from './sales.repository.js';
 import { postgresSaleFiscalView } from './sales-fiscal-view.js';
 import { addDays, canonicalQuantity, computeTotals, defaultInstallments, exceedsDiscountLimit } from './sales-totals.js';
 
+import type { PartyReach } from '../parties/party-reach.js';
 import type {
   SalesDiscount,
   SalesDocument,
@@ -383,6 +384,8 @@ export interface SalesContext {
    * de escopo — a existência na empresa continua conferida.
    */
   financeScopes?: SalesFinanceScopes;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   /**
    * F2-F1: só o PDV (`PosSalesBridge`) cancela o espelho da venda do caixa. Pela tela de Vendas a
    * venda do PDV responde 409 SALE_FROM_POS: o cancelamento é no caixa, que estorna dinheiro,
@@ -938,6 +941,8 @@ export class SalesService<Tx = unknown> {
   /**
    * Novo rascunho com os mesmos itens: orçamento → orçamento, pedido → pedido; venda → ORÇAMENTO
    * (a venda nasce confirmada e geraria cobrança; o rascunho é revisado e convertido depois).
+   * A cópia é um documento novo, que pode ir para outro cliente: a aprovação de desconto da origem não vai junto. Os preços
+   * são medidos de novo contra a tabela, como na criação, e acima do limite quem duplica precisa poder aprovar.
    */
   async duplicate(context: SalesContext, id: string, input: { idempotencyKey?: string }): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -953,7 +958,8 @@ export class SalesService<Tx = unknown> {
       const command = commandFromDocument(source);
       delete command.issueDate;
       delete command.validUntil;
-      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual' });
+      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual', referencePricing: true })
+        .catch((error: unknown) => { throw copyNeedsApproval(error); });
       return await this.store.transaction(scope, async (tx) => {
         const created = await this.insertOpen(tx, context, kind, prepared, false);
         await context.audit({
@@ -1077,7 +1083,8 @@ export class SalesService<Tx = unknown> {
     tx?: Tx,
   ): Promise<Prepared> {
     const { scope, actorId } = context;
-    const party = await this.customer(scope, command.partyId);
+    // Convertido ou faturado: a pessoa veio do documento já aceito, não foi escolhida agora.
+    const party = await this.customer(scope, command.partyId, extra.sourceDocumentId === undefined ? context.reachesParty : undefined);
     const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
     const ownerId = salesperson?.userId ?? actorId;
     context.authorize(ownerId, 'create');
@@ -1186,7 +1193,8 @@ export class SalesService<Tx = unknown> {
       ...(typeof command.bankAccountId === 'string' ? { bankAccountId: command.bankAccountId } : {}),
     });
 
-    const party = command.partyId === undefined ? null : await this.customer(scope, command.partyId);
+    const party = command.partyId === undefined ? null
+      : await this.customer(scope, command.partyId, command.partyId.toLowerCase() === current.partyId.toLowerCase() ? undefined : context.reachesParty);
     if (command.salespersonId !== undefined && command.salespersonId !== null) {
       const salesperson = await this.salesperson(scope, command.salespersonId);
       if (salesperson.userId && salesperson.userId !== current.ownerId) {
@@ -1196,8 +1204,10 @@ export class SalesService<Tx = unknown> {
     }
     if (command.priceListId !== undefined && command.priceListId !== null) await this.priceListFor(scope, command.priceListId, null);
 
-    const moneyChanged = command.items !== undefined || command.discount !== undefined;
-    if (moneyChanged) {
+    // A aprovação vale para o cliente, os itens, as quantidades e os preços que ela viu: mudou um deles, ou a tabela, mede tudo de novo.
+    const newParty = party !== null && !sameId(party.id, current.partyId);
+    const newPriceList = command.priceListId !== undefined && !sameId(command.priceListId ?? undefined, current.priceListId);
+    if (command.items !== undefined || command.discount !== undefined || newParty || newPriceList) {
       const on = command.issueDate ?? current.issueDate;
       const listId = command.priceListId === undefined ? current.priceListId : command.priceListId ?? undefined;
       const priceList = await this.priceListFor(scope, listId, party ?? await this.lookups.parties.get(scope, current.partyId));
@@ -1211,7 +1221,9 @@ export class SalesService<Tx = unknown> {
         items: priced.items, ...(discount ? { discount } : {}),
         freightCents: command.freightCents ?? current.freightCents, otherCostsCents: command.otherCostsCents ?? current.otherCostsCents,
       });
-      const approval = this.discountApproval(context, computed, settings, undefined, priced);
+      // Preço aprovado de item que saiu do catálogo: não há tabela para medir, então vale como acima do limite.
+      const unmeasured = current.approvedDiscountBy !== undefined && priced.referenceUnitCents.includes(null);
+      const approval = this.discountApproval(context, computed, settings, undefined, priced, unmeasured);
       patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
     }
     return withoutUndefined(patch) as SalesDocumentPatch;
@@ -1271,8 +1283,9 @@ export class SalesService<Tx = unknown> {
     settings: SalesSettings,
     inherited: string | undefined,
     reference?: { items: readonly SalesDraftItem[]; referenceUnitCents: ReadonlyArray<number | null> },
+    unmeasured = false,
   ): string | undefined {
-    const exceeded = exceedsDiscountLimit(computed, settings.maxDiscountBp, reference && reference.items.map((item, index) => ({
+    const exceeded = unmeasured || exceedsDiscountLimit(computed, settings.maxDiscountBp, reference && reference.items.map((item, index) => ({
       quantity: item.quantity, referenceUnitCents: reference.referenceUnitCents[index] ?? null,
     })));
     if (!exceeded) return undefined;
@@ -1285,9 +1298,9 @@ export class SalesService<Tx = unknown> {
     return context.actorId;
   }
 
-  private async customer(scope: SalesScope, partyId: string): Promise<Party> {
+  private async customer(scope: SalesScope, partyId: string, reaches?: PartyReach): Promise<Party> {
     const party = isUuid(partyId) ? await this.lookups.parties.get(scope, partyId) : null;
-    if (!party) throw new SalesApiError(422, 'SALES_PARTY_NOT_FOUND', new SalesError('SALES_PARTY_NOT_FOUND').message);
+    if (!party || reaches?.(party) === false) throw new SalesApiError(422, 'SALES_PARTY_NOT_FOUND', new SalesError('SALES_PARTY_NOT_FOUND').message);
     if (!party.active || !party.roles.includes('customer')) {
       throw new SalesApiError(422, 'SALES_PARTY_NOT_CUSTOMER', 'Esta pessoa não é um cliente ativo. Marque o papel de cliente no cadastro (ou reative) e tente de novo.');
     }
@@ -1554,6 +1567,13 @@ function sameApprovedTerms(before: SalesDocument, after: SalesDocument): boolean
     [...doc.installments].sort((a, b) => a.number - b.number).map((row) => [row.number, row.dueDate, row.amountCents, row.method]),
   ]);
   return terms(before) === terms(after);
+}
+
+/** Duplicar sem poder aprovar o desconto: o mesmo código da criação, com o que fazer a partir da cópia. */
+function copyNeedsApproval(error: unknown): unknown {
+  if (!(error instanceof SalesApiError) || error.code !== 'SALES_DISCOUNT_APPROVAL_REQUIRED') return error;
+  return new SalesApiError(error.statusCode, error.code,
+    'Os preços deste documento passam do desconto que você pode dar, e a aprovação dele não vale para a cópia. Peça a quem aprova descontos para duplicar, ou comece um orçamento novo com os preços da tabela.', error.details);
 }
 
 function quoteConvertedAtPos(): SalesApiError {

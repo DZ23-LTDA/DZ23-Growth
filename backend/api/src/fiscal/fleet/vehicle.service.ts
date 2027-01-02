@@ -10,6 +10,7 @@ import { FleetError, normalizeVehicleInput, toVehicleView, validateVehicle } fro
 
 import type { FleetBackend, FleetRepository } from './fleet.repository.js';
 import type { FleetListQuery, FleetScope, Vehicle, VehicleInput, VehiclePatch, VehicleRow } from './fleet.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 export interface FleetAuditEvent {
   action: 'fiscal.fleet.vehicle_create' | 'fiscal.fleet.vehicle_update' | 'fiscal.fleet.driver_create' | 'fiscal.fleet.driver_update';
@@ -21,6 +22,8 @@ export interface FleetAuditEvent {
 }
 
 export interface FleetActorContext extends FleetScope {
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   actorId: string;
   audit(event: FleetAuditEvent, tx: unknown): Promise<void>;
 }
@@ -74,9 +77,9 @@ export class VehicleService<Tx = unknown> {
     return this.deps.backend.fleet;
   }
 
-  private async assertReferences(tx: Tx, scope: FleetScope, row: Pick<VehicleRow, 'establishmentId' | 'ownerPartyId'>): Promise<void> {
+  private async assertReferences(tx: Tx, scope: FleetScope, row: Pick<VehicleRow, 'establishmentId' | 'ownerPartyId'>, reaches?: PartyReach): Promise<void> {
     if (!(await this.repository.establishmentExists(tx, scope, row.establishmentId))) throw new FleetError('FLEET_ESTABLISHMENT_NOT_FOUND');
-    if (row.ownerPartyId !== null && !(await this.repository.partyHasDocument(tx, scope, row.ownerPartyId))) {
+    if (row.ownerPartyId !== null && !(await this.repository.partyHasDocument(tx, scope, row.ownerPartyId, reaches))) {
       throw new FleetError('FLEET_OWNER_NOT_FOUND', undefined, { partyId: row.ownerPartyId });
     }
   }
@@ -96,7 +99,7 @@ export class VehicleService<Tx = unknown> {
         if (existing.createRequestHash !== requestHash) throw new FleetError('FLEET_IDEMPOTENCY_CONFLICT');
         return { vehicle: toVehicleView(existing), replayed: true };
       }
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, ctx.reachesParty);
       const at = this.deps.clock.now().toISOString();
       const row: VehicleRow = {
         ...normalized, id: fleetRecordId('vehicle', scope.companyId, keyHash), tenantId: scope.tenantId, companyId: scope.companyId, active: true, rowVersion: 1,
@@ -142,7 +145,7 @@ export class VehicleService<Tx = unknown> {
         return toVehicleView(current);
       }
       if (expectedRowVersion !== current.rowVersion) throw new FleetError('FLEET_CONCURRENT_UPDATE');
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, (party) => party.id === current.ownerPartyId || ctx.reachesParty?.(party) !== false);
       const next: VehicleRow = {
         ...current, ...normalized, active: nextActive, rowVersion: current.rowVersion + 1, updatedAt: this.deps.clock.now().toISOString(),
         lastUpdateKeyHash: keyHash, lastUpdateRequestHash: requestHash,

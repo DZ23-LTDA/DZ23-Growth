@@ -5,6 +5,7 @@ import { TRIAL_DAYS } from '../../../../shared/src/plan-matrix.js';
 import { BillingSubscriptionStripeIdConflictError } from '../repositories/billing.repository.js';
 import { initialSubscriptionStatus } from '../subscription-marker.js';
 
+import type { ConsentEvidence, ConsentOriginRecorder } from '../consents/consent-origin.js';
 import type { AccountChangeService, BreachedPasswordChecker, PasswordHashPolicy, PasswordVerifier } from '../../auth/index.js';
 import type { BillingRepository } from '../repositories/index.js';
 import type { BillingSubscription, SubscriptionStatus } from '../billing.types.js';
@@ -33,6 +34,8 @@ export type BillingProvisioningServiceOptions = {
   passwordPolicy?: PasswordHashPolicy;
   /** Quem já usou o teste grátis. Sem isto nenhum teste é dado (falha fechada). */
   trialClaims?: TrialClaimService;
+  /** Guarda a origem do aceite dos termos. Sem isto a contratação não segue (falha fechada). */
+  consentOrigins?: ConsentOriginRecorder;
 };
 
 export class BillingProvisioningService {
@@ -46,6 +49,12 @@ export class BillingProvisioningService {
   get trialClaims(): TrialClaimService {
     if (this.options.trialClaims) return this.options.trialClaims;
     throw new BillingProvisioningError('BILLING_TRIAL_VERIFICATION_UNAVAILABLE', 'O teste grátis está fora do ar no momento. Tente de novo em instantes.', 503);
+  }
+
+  /** Grava de onde veio o aceite, ANTES de a pessoa receber o endereço de pagamento. */
+  async recordConsentOrigin(evidence: ConsentEvidence): Promise<void> {
+    if (!this.options.consentOrigins) throw new BillingProvisioningError('BILLING_CONSENT_RECORD_UNAVAILABLE', 'Consent record is unavailable.', 503);
+    await this.options.consentOrigins.record(evidence);
   }
 
   preparePublicCheckout(input: PublicCheckoutInput): PublicCheckoutSessionInput {

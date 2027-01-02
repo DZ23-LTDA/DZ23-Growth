@@ -39,6 +39,8 @@ import {
   TrialClaimService,
   TrialHasher,
   trialHmacKey,
+  ConsentOriginRecorder,
+  DrizzleConsentOriginRepository,
   StripeNodeBillingGateway,
   createBillingPlansFromEnv,
 } from './billing/index.js';
@@ -113,6 +115,7 @@ import { registerPublicSofiaRoutes } from './plugins/public-sofia.js';
 import { registerPublicWebhookRoutes } from './plugins/public-webhooks.js';
 import { registerPublicWhatsAppRoutes } from './plugins/public-whatsapp.js';
 import { registerPublicWorkspaceRecordRoutes } from './plugins/public-workspace-records.js';
+import { registerTeamSecondFactorRoutes } from './plugins/team-second-factor.js';
 import { registerAccessControl, registerAccessProfileRoutes } from './plugins/access-profiles.js';
 import { registerCompaniesCreateRoutes } from './plugins/companies-create.js';
 import { registerPartiesRoutes } from './plugins/parties.js';
@@ -288,6 +291,7 @@ import type { AuditRequest, AuditTrailQueryRepository, AuditTrailRepository } fr
 import { registerRequestIdPlugin } from './plugins/request-id.js';
 import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
+import { registerSecondFactorGatePlugin } from './plugins/second-factor-gate.js';
 import { registerLicenseGatePlugin, type LicenseGateDependencies } from './plugins/license-gate.js';
 import { registerSecurityPlugins } from './plugins/security.js';
 import { cdnClientAddress } from './security/client-address.js';
@@ -561,6 +565,7 @@ export async function buildApp(
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
+  await registerSecondFactorGatePlugin(app, config);
   // Depois da sessão, antes de qualquer rota.
   await registerLicenseGatePlugin(app, { ...(privacySubjects.store ? { subjects: privacySubjects.store } : {}), ...licenseGate });
   await registerAiMemoryPlugin(app, aiMemory, aiMemoryAudit, sofiaForgetAudit, sofiaForgetIdempotency);
@@ -624,6 +629,7 @@ export async function buildApp(
   await registerFiscalReferenceRoutes(app);
   await registerAuditTrailRoutes(app, config, auditTrailRepository ? { repository: auditTrailRepository, queryRepository: auditTrailRepository } : {});
   await registerAccessProfileRoutes(app, config);
+  await registerTeamSecondFactorRoutes(app, config);
   await registerCompaniesCreateRoutes(app, config);
   await registerCatalogRoutes(app, config);
   await registerPartiesRoutes(app, parties);
@@ -1106,11 +1112,13 @@ function createBillingProvisioningService(
 ): BillingProvisioningService {
   const repositoryFactory = sharedBillingRepositoryFactory(config, database);
   const emailSender = new ResendProvisioningEmailSender(config);
+  const serverKey = trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), config.env.NODE_ENV);
   return new BillingProvisioningService({
+    consentOrigins: new ConsentOriginRecorder(new DrizzleConsentOriginRepository(database), serverKey),
     trialClaims: new TrialClaimService({
       repository: new DrizzleTrialClaimRepository(database),
       sender: emailSender,
-      hasher: new TrialHasher(trialHmacKey(config.get('BILLING_TRIAL_HMAC_KEY'), config.get('JWT_SECRET'), config.env.NODE_ENV)),
+      hasher: new TrialHasher(serverKey),
       exemptDomains: config.get('BILLING_TRIAL_LIMIT_EXEMPT_DOMAINS'),
     }),
     repository: new DrizzleBillingProvisioningRepository(database),

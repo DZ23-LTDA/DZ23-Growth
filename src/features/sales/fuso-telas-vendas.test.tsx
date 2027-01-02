@@ -258,3 +258,55 @@ describe("Vendas: o dia da venda é o da empresa", () => {
     expect(within(form).queryByText(/Lendo o fuso horário da empresa/u)).not.toBeInTheDocument();
   });
 });
+
+describe("internet lenta: a venda espera o dia da empresa", () => {
+  it('"Salvar" espera o fuso em vez de reclamar da data, e libera quando ele chega', async () => {
+    let chegou = () => undefined as void;
+    vi.spyOn(CompanySettingsApiClient, "get").mockReturnValue(new Promise((resolve) => { chegou = () => resolve({ tenantId: "t", companyId: "empresa-a", businessTimezone: "America/Manaus" }); }));
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: null });
+    const salvar = within(screen.getByRole("form", { name: "Nova venda" })).getByRole("button", { name: "Salvar" });
+    expect(salvar).toBeDisabled();
+    await act(async () => chegou());
+    await waitFor(() => expect(salvar).toBeEnabled());
+  });
+});
+
+describe("internet lenta: orçamento e parcelado", () => {
+  function diaAtrasado() {
+    let chegou = () => undefined as void;
+    vi.spyOn(CompanySettingsApiClient, "get").mockReturnValue(new Promise((resolve) => { chegou = () => resolve({ tenantId: "t", companyId: "empresa-a", businessTimezone: "America/Manaus" }); }));
+    return () => act(async () => chegou());
+  }
+
+  it('"Salvar e enviar" espera o dia', async () => {
+    const chegar = diaAtrasado();
+    renderSales(<SalesDocumentForm initialKind="orcamento" onDone={vi.fn()} />, "/", { timeZone: null });
+    const enviar = screen.getByRole("button", { name: "Salvar e enviar" });
+    expect(enviar).toBeDisabled();
+    await chegar();
+    await waitFor(() => expect(enviar).toBeEnabled());
+  });
+
+  it('"Salvar e criar outro" espera o dia', async () => {
+    const chegar = diaAtrasado();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: null });
+    const outro = screen.getByRole("button", { name: "Salvar e criar outro" });
+    expect(outro).toBeDisabled();
+    await chegar();
+    await waitFor(() => expect(outro).toBeEnabled());
+  });
+
+  it("parcelado com a emissão digitada ainda espera o 1º vencimento, e o digitado libera", async () => {
+    diaAtrasado();
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />, "/", { timeZone: null });
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    const salvar = within(form).getByRole("button", { name: "Salvar" });
+    fireEvent.change(campoData(form), { target: { value: "2026-12-09" } });
+    expect(salvar).toBeEnabled();
+    await user.click(within(form).getByRole("radio", { name: "Parcelado" }));
+    expect(salvar).toBeDisabled();
+    fireEvent.change(within(form).getByLabelText("1º vencimento"), { target: { value: "2027-01-09" } });
+    expect(salvar).toBeEnabled();
+  });
+});

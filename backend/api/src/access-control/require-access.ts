@@ -1,6 +1,8 @@
+import { supportsOwnOnly } from './access.types.js';
 import { requireAuthentication } from '../security/index.js';
 import { decideAccess } from './access-policy.js';
 import { AccessContextError } from './access.service.js';
+import { inBusinessUnits } from '../workspace-records/workspace-records.types.js';
 import { accessResourceFor } from './workspace-resource-map.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -71,8 +73,14 @@ function withEm(label: string): string {
   return `n${match[1]} ${match[2]}`;
 }
 
+/** O nome da área como aparece nas mensagens ("contas bancárias", "a conciliação bancária"). */
+export const accessResourceLabel = (resource: AccessResource): string => RESOURCE_LABELS[resource];
+
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {
   const verb = ACTION_VERBS[target.action];
+  if (code === 'ACCESS_OWN_ONLY' && !supportsOwnOnly(target.resource)) {
+    return `O seu perfil está com "só os próprios registros" ${withEm(RESOURCE_LABELS[target.resource])}, que é da empresa inteira, então não dá acesso. Peça a quem administra os perfis para escolher o que você pode ver.`;
+  }
   if (code === 'ACCESS_OWN_ONLY') return `Você só pode ${verb} registros seus ${withEm(RESOURCE_LABELS[target.resource])}.`;
   if (code === 'ACCESS_SCOPE_DENIED') return 'Este registro é de uma conta bancária ou centro de custo fora do seu perfil. Peça acesso ao dono ou a um administrador.';
   return `Você não tem permissão para ${verb} ${RESOURCE_LABELS[target.resource]}.`;
@@ -84,8 +92,15 @@ function accessService(request: FastifyRequest) {
   return service;
 }
 
+/** A ação num recurso, sem registro. Com um registro já lido, a resposta é a de `record-access.ts` (o tipo recusa aqui). */
+export type ActionTarget = Omit<AccessTarget, 'record'> & { record?: never };
+
 /** Nega com 403 `{ code, message }` quando o perfil não permite a ação. */
-export async function requireAccess(request: FastifyRequest, target: AccessTarget): Promise<EffectiveAccess> {
+export async function requireAccess(request: FastifyRequest, target: ActionTarget): Promise<EffectiveAccess> {
+  return requireTarget(request, target);
+}
+
+async function requireTarget(request: FastifyRequest, target: AccessTarget): Promise<EffectiveAccess> {
   const access = await accessService(request).forRequest(request);
   const decision = decideAccess(request.actor?.id ?? '', access, target);
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
@@ -97,7 +112,7 @@ export async function requireAccess(request: FastifyRequest, target: AccessTarge
  * TODAS as concessões que dão a ação forem "só os seus", 403 ACCESS_OWN_ONLY (falha fechada: não há o que filtrar). O dono
  * sempre passa.
  */
-export async function requireCompanyWideAccess(request: FastifyRequest, target: AccessTarget): Promise<EffectiveAccess> {
+export async function requireCompanyWideAccess(request: FastifyRequest, target: ActionTarget): Promise<EffectiveAccess> {
   const access = await requireAccess(request, target);
   if (access.isOwner) return access;
   const grants = access.grants.filter((grant) => grant.resource === target.resource && grant.actions.includes(target.action));
@@ -111,7 +126,7 @@ export async function requireCompanyWideAccess(request: FastifyRequest, target: 
  * F1-FIX14: hook de rota (`preValidation`) que decide pelo perfil ANTES da validação do esquema
  * (corpo, parâmetros), do módulo, da licença e do banco. Sem sessão continua 401.
  */
-export function accessFirst(target: AccessTarget) {
+export function accessFirst(target: ActionTarget) {
   return async (request: FastifyRequest): Promise<void> => {
     requireAuthentication(request);
     await requireAccess(request, target);
@@ -160,13 +175,14 @@ export function workspaceAccessTarget(resource: WorkspaceRecordResource, record:
   };
 }
 
+/** A ação no recurso de um registro genérico. `draft` é o que está sendo gravado agora, nunca um registro lido do banco. */
 export async function requireWorkspaceAccess(
   request: FastifyRequest,
   resource: WorkspaceRecordResource,
   action: AccessAction,
-  record?: WorkspaceRecordData,
+  draft?: WorkspaceRecordData,
 ): Promise<EffectiveAccess> {
-  return requireAccess(request, workspaceAccessTarget(resource, record, action));
+  return requireTarget(request, workspaceAccessTarget(resource, draft, action));
 }
 
 /**
@@ -182,7 +198,7 @@ export async function requireWorkspaceActionFirst(
   action: AccessAction,
   _rawBody?: unknown,
 ): Promise<void> {
-  await requireAccess(request, workspaceAccessTarget(resource, undefined, action));
+  await requireTarget(request, workspaceAccessTarget(resource, undefined, action));
 }
 
 /** Recursos de acesso que um recurso de registro exige. */
@@ -264,7 +280,8 @@ export async function filterByAccess<T extends WorkspaceRecordData>(
     return [];
   }
   const actorId = request.actor?.id ?? '';
-  return records.filter((record) => decideAccess(actorId, access, workspaceAccessTarget(resource, record, 'view')).allowed);
+  const units = access.isOwner ? 'all' : request.authContext?.businessUnitIds ?? [];
+  return records.filter((record) => inBusinessUnits(resource, record, units) && decideAccess(actorId, access, workspaceAccessTarget(resource, record, 'view')).allowed);
 }
 
 function isRecordWithCode(value: unknown): value is { code: string } {

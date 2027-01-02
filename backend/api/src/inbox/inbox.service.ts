@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../companies/business-time-zone.js';
 import type { InboxRepository } from './inbox.repository.js';
 import type { InboxConversationPatch } from './inbox.repository.js';
-import { InboxError } from './inbox.types.js';
+import { InboxError, conversationNotFound } from './inbox.types.js';
 import type {
   BusinessWindow,
   InboxAuditEvent,
@@ -63,8 +63,14 @@ export class InboxService {
   async findConversation(scope: InboxScope, id: string) {
     validateScope(scope);
     const conversation = await this.repository.findConversation(scope, id);
-    if (!conversation) throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversation was not found.', 404);
+    if (!conversation) throw conversationNotFound();
     return conversation;
+  }
+
+  /** Responsável de cada conversa que usa o anexo (para decidir quem o alcança). */
+  async listAttachmentAssignees(scope: InboxScope, mediaAssetId: string) {
+    validateScope(scope);
+    return this.repository.listAttachmentAssignees(scope, mediaAssetId);
   }
 
   async recordAudit(event: InboxAuditEvent) {
@@ -277,7 +283,7 @@ export class InboxService {
     if (!/^#[0-9a-f]{6}$/iu.test(input.color))
       throw new InboxError('INBOX_LABEL_COLOR_INVALID', 'Label color must be hexadecimal.', 400);
     return this.repository.saveLabel(
-      { ...input, id: randomUUID(), name: required(input.name, 'INBOX_LABEL_NAME_REQUIRED') },
+      { ...input, id: randomUUID(), name: required(input.name, 'INBOX_LABEL_NAME_REQUIRED'), createdBy: input.actorId },
       event(input, undefined, 'label.created', this.now()),
     );
   }
@@ -678,7 +684,7 @@ export class InboxService {
   private async requireConversation(scope: InboxScope, id: string) {
     const value = await this.repository.findConversation(scope, id);
     if (!value)
-      throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversation was not found.', 404);
+      throw conversationNotFound();
     return value;
   }
   private async requireQueue(scope: InboxScope, id: string) {

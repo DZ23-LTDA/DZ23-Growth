@@ -9,7 +9,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AccessTarget } from '../access-control/access-policy.js';
+import type { ActionTarget } from '../access-control/require-access.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DreBackend, DreContext } from '../finance/dre/dre.service.js';
@@ -45,12 +45,12 @@ export type FinanceDrePluginDependencies = {
 type Session = { scope: FinanceScope; actorId: string };
 type Permission = 'workspace:data:read' | 'workspace:data:write';
 
-const REPORT_TARGETS: readonly AccessTarget[] = [
+const REPORT_TARGETS: readonly ActionTarget[] = [
   { resource: 'reports', action: 'view' },
   { resource: 'finance_receivables', action: 'view' },
   { resource: 'finance_payables', action: 'view' },
 ];
-const LAYOUT_READERS: readonly AccessTarget[] = [
+const LAYOUT_READERS: readonly ActionTarget[] = [
   { resource: 'reports', action: 'view' },
   { resource: 'finance_setup', action: 'view' },
 ];

@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import { sql } from 'drizzle-orm';
 
 import { businessDateOf } from '../../../shared/src/business-date.js';
@@ -15,6 +13,7 @@ import { SalesService, postgresSalesLookups, postgresSalesStore, salesTimeZoneOf
 import { DrizzlePosCatalogPort } from './pos-catalog.port.js';
 import { withPosLedgerReceivables } from './pos-ledger-receivables.js';
 import { POS_SYSTEM_ACTOR, posMirrorSaleId } from './pos-mirror-id.js';
+import { posConsumerPartyId } from './pos-consumer.js';
 
 import type { PosSalespersonWarning } from '../commissions/pos-commission.bridge.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -81,13 +80,6 @@ export interface PosSalesBridgeOptions<Tx> {
   catalog: PosCatalogPort<never>;
 }
 
-
-/** Id fixo do "Consumidor final" da empresa. */
-export function posConsumerPartyId(scope: Scope): string {
-  const hex = createHash('sha256').update(`f2-f1:consumidor-final\u0000${scope.tenantId}\u0000${scope.companyId}`).digest('hex');
-  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 /** Recebíveis do espelho: o PDV já lançou os títulos; criar aqui seria financeiro em dobro. */
 class PosRecordedReceivablesPort<Tx> implements ReceivablesPort<Tx> {

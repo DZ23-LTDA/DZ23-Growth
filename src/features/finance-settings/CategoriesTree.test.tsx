@@ -96,7 +96,7 @@ describe("Categorias em árvore (F3-I7)", () => {
     renderSettings(<CategoriesTree />);
     const list = await tree();
     const user = userEvent.setup();
-    await user.click(within(list).getByRole("treeitem", { name: /^Aluguel Despesas do dia a dia/u }));
+    await user.click(within(list).getByRole("treeitem", { name: /^Aluguel\s*Despesas do dia a dia/u }));
     await user.click(screen.getByRole("button", { name: "Nova subcategoria" }));
     const painel = await screen.findByRole("dialog");
     await user.type(within(painel).getByLabelText("Nome"), "IPTU");

@@ -233,11 +233,11 @@ describe('F1-FIX19 item 1: lista paginada, com o estado no repositório e sem N+
 });
 
 describe('F1-FIX19 item 2: Sofia "só os seus" só age na operação que pediu (serviço)', () => {
-  it('aprovar e cancelar a cobrança pedida pelo colega: 403 ACCESS_OWN_ONLY e segue pendente', async () => {
+  it('aprovar e cancelar a cobrança pedida pelo colega: 404, como inexistente e segue pendente', async () => {
     const { service, receivable, statusOf } = await setup();
     const colleague = await receivable('vendedor-2', manager);
-    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'a-1', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
-    await expect(service.cancel(scope, colleague.id, 'vendedor-1', 'c-1', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'a-1', sofiaOwnOnly)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
+    await expect(service.cancel(scope, colleague.id, 'vendedor-1', 'c-1', sofiaOwnOnly)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await statusOf(colleague.id)).toBe('pending_approval');
   });
 
@@ -249,7 +249,7 @@ describe('F1-FIX19 item 2: Sofia "só os seus" só age na operação que pediu (
     expect((await service.cancel(scope, colleague.id, 'gerente-1', 'c-2', manager)).status).toBe('cancelled');
   });
 
-  it('retomar a tarefa com falha pedida pelo colega: 403; quem pediu retoma', async () => {
+  it('retomar a tarefa com falha pedida pelo colega: 404; quem pediu retoma', async () => {
     const { service, records, task, statusOf } = await setup();
     records.failCreate = true;
     const failed = await task('vendedor-2', sofiaOwnOnly).then(() => undefined, (error: unknown) => error);
@@ -257,7 +257,7 @@ describe('F1-FIX19 item 2: Sofia "só os seus" só age na operação que pediu (
     const operation = (await service.listPage(scope, { viewer: { actorId: 'gerente-1', access: manager } })).items[0]!;
     expect(operation.status).toBe('failed');
     records.failCreate = false;
-    await expect(service.resume(scope, operation.id, 'vendedor-1', 'r-1', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.resume(scope, operation.id, 'vendedor-1', 'r-1', sofiaOwnOnly)).rejects.toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     expect(await statusOf(operation.id)).toBe('failed');
     expect((await service.resume(scope, operation.id, 'vendedor-2', 'r-2', sofiaOwnOnly)).status).toBe('completed');
   });
@@ -349,13 +349,13 @@ describe('F1-FIX19: pelas rotas', () => {
     }
   });
 
-  it('POST approve/cancel com a Sofia "só os seus" na operação do colega: 403 ACCESS_OWN_ONLY; o gerente aprova', async () => {
+  it('POST approve/cancel com a Sofia "só os seus" na operação do colega: 404, como inexistente; o gerente aprova', async () => {
     const { app, receivable, statusOf } = await routeSetup();
     const colleague = await receivable('vendedor-2', manager);
     for (const action of ['approve', 'cancel', 'resume'] as const) {
       const denied = await sendAs(app, 'vendedor-1', { method: 'POST', url: `/api/agent-tool-operations/${colleague.id}/${action}` });
-      expect(denied.statusCode, `${action}: ${denied.body}`).toBe(403);
-      expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
+      expect(denied.statusCode, `${action}: ${denied.body}`).toBe(404);
+      expect(denied.json().error.code).toMatch(/_NOT_FOUND$/u);
     }
     expect(await statusOf(colleague.id)).toBe('pending_approval');
     const own = await receivable('vendedor-1', sofiaOwnOnly);

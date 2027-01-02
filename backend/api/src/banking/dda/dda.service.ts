@@ -7,6 +7,7 @@ import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { PaymentProviderError } from '../../payments/payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../../payments/partner/index.js';
 import { DdaRepositoryError, documentKindOf } from './dda.repository.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
@@ -524,9 +525,9 @@ export class DdaService<Tx = unknown> {
     const suppliers = this.backend.suppliers;
     if (partyId) {
       const chosen = await suppliers.findById(tx, context.scope, partyId);
-      if (!chosen) throw fail('DDA_PARTY_NOT_FOUND');
+      if (!chosen || (context.access !== 'system' && !partyReach(context.actorId, context.access, context.scope)(chosen))) throw fail('DDA_PARTY_NOT_FOUND');
       if (chosen.document && row.beneficiaryDocument && canonicalDdaDocument(chosen.document) !== row.beneficiaryDocument) throw fail('DDA_SUPPLIER_MISMATCH');
-      return { ...chosen, created: false };
+      return { id: chosen.id, name: chosen.name, document: chosen.document, created: false };
     }
     if (!documentKindOf(row.beneficiaryDocument)) throw fail('DDA_BENEFICIARY_DOCUMENT_INVALID');
     const found = await suppliers.findByDocument(tx, context.scope, row.beneficiaryDocument);

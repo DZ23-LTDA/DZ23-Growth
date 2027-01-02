@@ -10,6 +10,7 @@
  * `[início, fim)`, só para `agendado`/`confirmado`); a conferência antes da gravação só serve para dar a mensagem com o
  * horário que conflita. `availability` é sugestão.
  */
+import type { PartyReach } from '../parties/party-reach.js';
 import type { AuditEvent } from '../audit-trail/audit-trail.service.js';
 
 export const APPOINTMENT_STATUSES = ['agendado', 'confirmado', 'concluido', 'cancelado', 'faltou'] as const;
@@ -65,6 +66,8 @@ export interface AppointmentContext extends AppointmentScope {
   requestId: string;
   ownOnly: boolean;
   unitIds: readonly string[] | null;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach;
   audit(event: AuditEvent, transaction?: unknown): Promise<void>;
 }
 

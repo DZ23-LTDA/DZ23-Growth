@@ -3,8 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessDeniedMessage } from '../access-control/require-access.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
-import { AgentExecutionError } from './agent-execution.errors.js';
+import { AgentExecutionError, toolRecordNotFound } from './agent-execution.errors.js';
 import { approvalClassFor } from './agent-tool.types.js';
+import { hiddenRecord, hiddenRecordReason } from '../access-control/record-access.js';
 
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
@@ -20,7 +21,7 @@ import type {
   AgentToolRepository,
   AgentToolScope,
 } from './agent-tool.types.js';
-import type { AccessTarget } from '../access-control/access-policy.js';
+import type { AccessDenialCode, AccessTarget } from '../access-control/access-policy.js';
 
 const approvalTtlMs = 30 * 60 * 1_000;
 const defaultTenantLimits: AgentToolLimits = { tenantId: '', companyId: '', executionsPerHour: 100, costUnitsPerHour: 100, concurrentTools: 5 };
@@ -97,7 +98,7 @@ export class AgentToolService {
       await this.assertCapacity(input);
       await this.assertRecordAccess(definition, input, input.actorId, input.access, payload);
     } catch (error) {
-      const code = error instanceof AgentExecutionError ? error.code : 'AGENT_TOOL_DENIED';
+      const code = hiddenRecordReason(error)?.code ?? (error instanceof AgentExecutionError ? error.code : 'AGENT_TOOL_DENIED');
       await this.repository.recordAudit(audit(input, undefined, 'tool.denied', 'rejected', contentHash, code));
       throw error;
     }
@@ -281,13 +282,20 @@ export class AgentToolService {
    * F1-FIX17 item 2: ferramenta que toca um registro existente decide COM o registro, pelo mesmo
    * decideAccess das telas. Sem perfil de acesso: falha fechada (403), nunca libera.
    */
-  private async assertRecordAccess(definition: AgentToolDefinition, scope: AgentToolScope, actorId: string, access: EffectiveAccess | undefined, payload: unknown): Promise<void> {
+  private async assertRecordAccess(definition: AgentToolDefinition, scope: AgentToolScope, actorId: string, access: EffectiveAccess | undefined, payload: unknown, operation?: AgentToolOperation): Promise<void> {
     if (typeof definition.recordAccessTarget !== 'function') return;
     const target = await definition.recordAccessTarget({ tenantId: scope.tenantId, companyId: scope.companyId }, payload);
-    if (!target) return;
+    if (!target) {
+      // Pedido novo sobre um registro que não existe: recusado já aqui, com a mesma resposta do registro fora do alcance.
+      if (!operation) throw toolRecordNotFound();
+      return;
+    }
     if (!access) throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para este registro.', 403);
     const decision = decideAccess(actorId, access, target);
-    if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+    if (decision.allowed) return;
+    if (operation) throw await this.refuseOperation(operation, actorId, access, decision.code, accessDeniedMessage(decision.code, target), target);
+    if (decideAccess(actorId, access, { ...target, action: 'view' }).allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+    throw hiddenRecord(toolRecordNotFound(), { code: decision.code, resource: target.resource, action: target.action });
   }
 
   /**
@@ -335,13 +343,13 @@ export class AgentToolService {
       const target = await this.readRecordTarget(definition, operation);
       if (target?.record?.ownerId === actorId) return;
     }
-    throw new AgentExecutionError('ACCESS_OWN_ONLY', 'Você só pode aprovar, cancelar ou retomar as ações da Sofia que você pediu.', 403);
+    throw await this.refuseOperation(operation, actorId, access, 'ACCESS_OWN_ONLY', 'Você só pode aprovar, cancelar ou retomar as ações da Sofia que você pediu.', { resource: 'sofia', action: 'approve' });
   }
 
   /** F1-FIX19 item 3: `assertRecordAccess` com a falha de LEITURA virando 503 (como no run). */
   private async checkRecordAccess(definition: AgentToolDefinition, operation: AgentToolOperation, actorId: string, access: EffectiveAccess | undefined): Promise<void> {
     try {
-      await this.assertRecordAccess(definition, operation, actorId, access, definition.inputSchema.parse(this.decryptPayload(operation)));
+      await this.assertRecordAccess(definition, operation, actorId, access, definition.inputSchema.parse(this.decryptPayload(operation)), operation);
     } catch (error) {
       if (error instanceof AgentExecutionError) throw error;
       throw accessCheckFailed();
@@ -418,7 +426,7 @@ export class AgentToolService {
     const payload = definition.inputSchema.parse(this.decryptPayload(operation));
     // F1-FIX17 item 2: na execução, de novo com o registro atual (o dono pode ter mudado).
     try {
-      await this.assertRecordAccess(definition, operation, actorId, access, payload);
+      await this.assertRecordAccess(definition, operation, actorId, access, payload, operation);
     } catch (error) {
       // F1-FIX18 (DeepSeek A): negação do perfil → `denied`; falha ao ler o registro → `failed`
       // com código próprio (503). Nos dois casos o estado final e a trilha ficam gravados.
@@ -528,7 +536,8 @@ export class AgentToolService {
    * `failed` com `AGENT_TOOL_ACCESS_CHECK_FAILED` e o evento é `tool.failed`.
    */
   private async recordRunDenied(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus, error: AgentExecutionError): Promise<void> {
-    const code = error.code;
+    // A trilha e a operação guardam o motivo verdadeiro, mesmo quando a resposta foi "não encontrado".
+    const code = hiddenRecordReason(error)?.code ?? error.code;
     const readFailure = code === 'AGENT_TOOL_ACCESS_CHECK_FAILED';
     const event = audit({ ...operation, actorId, requestId }, operation.id, readFailure ? 'tool.failed' : 'tool.denied', readFailure ? 'failed' : 'rejected', operation.payloadHash, code, this.now());
     if (persistedStatus === 'approved') {
@@ -585,8 +594,16 @@ export class AgentToolService {
 
   private async requiredOperation(scope: AgentToolScope, id: string): Promise<AgentToolOperation> {
     const operation = await this.repository.findOperation(scope, id);
-    if (!operation) throw new AgentExecutionError('AGENT_TOOL_OPERATION_NOT_FOUND', 'Execução não encontrada nesta empresa.', 404);
+    if (!operation) throw operationNotFound();
     return operation;
+  }
+
+  /** Recusa sobre uma operação já lida: quem não a vê na lista recebe o 404 da operação inexistente. */
+  private async refuseOperation(operation: AgentToolOperation, actorId: string, access: EffectiveAccess, code: AccessDenialCode, message: string, target: Pick<AccessTarget, 'resource' | 'action'>): Promise<Error> {
+    if (decideAccess(actorId, access, { resource: 'sofia', action: 'view' }).allowed && (await this.visibleOperations([operation], actorId, access)).length > 0) {
+      return new AgentExecutionError(code, message, 403);
+    }
+    return hiddenRecord(operationNotFound(), { code, resource: target.resource, action: target.action });
   }
 
   private encryptPayload(scope: AgentToolScope & { id?: string }, value: unknown): EncryptedCredentialEnvelope {
@@ -666,6 +683,9 @@ function decodeCursor(value: string): AgentToolOperationCursor {
 }
 
 /** F2-H2: operação em estado final cujo registro não pôde ser lido, para quem dependia dele. */
+/** Operação inexistente, de outra empresa ou fora do alcance de quem pede: a mesma resposta. */
+const operationNotFound = () => new AgentExecutionError('AGENT_TOOL_OPERATION_NOT_FOUND', 'Execução não encontrada nesta empresa.', 404);
+
 function recordUnverified(): AgentExecutionError {
   return new AgentExecutionError('AGENT_TOOL_RECORD_UNVERIFIED', 'Não foi possível conferir o registro desta ação. Ela já terminou e nada mudou; peça a quem a solicitou ou a um gerente para conferir o resultado.', 403);
 }

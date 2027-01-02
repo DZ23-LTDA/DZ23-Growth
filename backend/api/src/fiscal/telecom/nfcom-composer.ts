@@ -27,7 +27,7 @@ import { NFCOM_ENRICHMENT } from './nfcom-origin.enricher.js';
 import { TelecomError, ufOfCity } from './nfcom.types.js';
 
 import type { Establishment } from '../../establishments/establishment.types.js';
-import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
+import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalOriginActor, FiscalOriginSnapshot, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { OriginDraftDependencies } from '../origins/origin-composer.js';
 import type { OriginFiscalPayload } from '../origins/origin.types.js';
 import type { OperationRule } from '../profile/fiscal-profile.types.js';
@@ -201,18 +201,19 @@ export interface UtilityPreviewInput {
 
 /** Porta da prévia da NFCom/NFGas para as rotas (lê o ciclo numa transação e compõe depois dela, sem gravar nada). */
 export interface UtilityPreviewPort {
-  preview(scope: FiscalScope, actorId: string, input: UtilityPreviewInput): Promise<{ origin: FiscalOriginSnapshot; composition: UtilityComposition }>;
+  /** `ownOnly`: o contrato de outra pessoa responde como inexistente, antes de qualquer cálculo. */
+  preview(scope: FiscalScope, actorId: string, input: UtilityPreviewInput, ownOnly?: boolean): Promise<{ origin: FiscalOriginSnapshot; composition: UtilityComposition }>;
 }
 
 export function createUtilityPreviewPort(parts: {
-  origins: { read(tx: unknown, scope: FiscalScope, origin: { kind: 'contrato_ciclo'; id: string }, actor: { actorId: string }): Promise<FiscalOriginSnapshot> };
+  origins: { read(tx: unknown, scope: FiscalScope, origin: { kind: 'contrato_ciclo'; id: string }, actor: FiscalOriginActor): Promise<FiscalOriginSnapshot> };
   transaction<T>(scope: FiscalScope, work: (tx: unknown) => Promise<T>): Promise<T>;
   compose(tx: unknown, request: UtilityComposeRequest): Promise<UtilityComposition>;
 }): UtilityPreviewPort {
   return {
-    async preview(scope, actorId, input) {
+    async preview(scope, actorId, input, ownOnly = false) {
       const id = `${input.contractId.toLowerCase()}:${input.cycleId.toLowerCase()}`;
-      const origin = await parts.transaction(scope, (tx) => parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId }));
+      const origin = await parts.transaction(scope, (tx) => parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId, ownOnly }));
       // FIX-O17 (M-1): o cálculo (perfil, regras, tabelas) lê pelas conexões dele, com a transação da leitura já fechada.
       const composition = await parts.compose(undefined, { scope, actorId, origin, establishmentId: input.establishmentId.toLowerCase() });
       return { origin, composition };

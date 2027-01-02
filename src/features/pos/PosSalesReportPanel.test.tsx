@@ -187,6 +187,8 @@ describe("PosSalesReportPanel — relatório de vendas do caixa vindo do servido
       query: { from: "2026-12-01", to: "2026-12-19" }, responseType: "blob", skipGlobalErrorHandler: true,
     }));
     expect(createObjectURL).toHaveBeenCalled();
+    // Espera o endereço ser liberado: o temporizador não pode sobrar para o teste seguinte.
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalled(), { timeout: 3000 });
   });
 
   it("FIX-R1 G-01: enquanto os números na tela são do filtro anterior, Exportar CSV fica desligado (o arquivo bate com a tela)", async () => {

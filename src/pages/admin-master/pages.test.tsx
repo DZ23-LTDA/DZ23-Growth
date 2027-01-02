@@ -76,7 +76,7 @@ describe("Admin Master pages", () => {
   });
 
   it.each([
-    [true, /Há contas da administração master sem conferência/u],
+    [true, /Há contas de administração sem conferência/u],
     [null, /Não foi possível ver se há contas/u],
     [false, null],
   ])("avisa na visão geral sobre contas sem conferência (%s)", async (accessReviewPending, text) => {
@@ -377,6 +377,28 @@ describe("Admin Master pages", () => {
     expect(await screen.findByText("legacy-unclaimed-instance")).toBeInTheDocument();
     expect(screen.getByText("Não reivindicada")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /excluir|recriar|reivindicar/iu })).not.toBeInTheDocument();
+  });
+
+  it("avisa quando a API não consegue mandar e-mail e a verificação em duas etapas já é exigida", async () => {
+    const health = {
+      collectedAt: "2027-01-02T12:00:00.000Z", uptimeSeconds: 100, cpu: { cores: 4, loadPercent: 10, loadAverage: [0.4] },
+      memory: { totalBytes: 1_000, usedBytes: 500, usedPercent: 50 }, disk: { totalBytes: 1_000, usedBytes: 250, usedPercent: 25, status: "available" },
+      process: { uptimeSeconds: 50, residentMemoryBytes: 100, heapUsedBytes: 50, cpuPercent: 2 }, containers: { status: "unavailable", reason: "x" },
+      providerEgress: { status: "healthy", checkedAt: "2027-01-02T12:00:00.000Z", probes: [] },
+    };
+    for (const [email, shown] of [
+      [{ status: "error", reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" }, /RESEND_API_KEY/u], [{ status: "error", reasonCode: "EMAIL_SENDER_NOT_ALLOWED" }, /SMTP_FROM/u],
+      [{ status: "not_configured", reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" }, null],
+    ] as const) {
+      repoMock.listServices.mockResolvedValueOnce([]);
+      repoMock.getSystemHealth.mockResolvedValueOnce({ ...health, email });
+      const view = renderWithQuery(<HealthPage />);
+      expect(await screen.findByText("Coleta do runtime")).toBeInTheDocument();
+      const title = screen.queryByText("A API não consegue mandar e-mail");
+      if (shown) expect(title?.parentElement).toHaveTextContent(shown);
+      else expect(title).toBeNull();
+      view.unmount();
+    }
   });
 
   it("shows credential-free provider egress diagnostics", async () => {

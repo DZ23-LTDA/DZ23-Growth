@@ -1,9 +1,10 @@
 import { useCallback, useMemo } from "react";
 
-import type {
-  AccessAction,
-  AccessResource,
-  EffectiveAccess,
+import {
+  supportsOwnOnly,
+  type AccessAction,
+  type AccessResource,
+  type EffectiveAccess,
 } from "../../../backend/shared/src/access-control";
 import { useAuthStore } from "@/stores/authStore";
 
@@ -31,7 +32,8 @@ export interface UseAccessResult {
 /**
  * Mesma regra de tela do avaliador do servidor (`decideAccess`, F1-C2): dono pode tudo; os demais,
  * só a ação concedida no recurso. "Só os próprios registros" e os escopos por conta e centro de
- * custo não escondem a tela: o servidor filtra os registros dentro dela.
+ * custo não escondem a tela: o servidor filtra os registros dentro dela. Exceção: nas áreas da empresa inteira (sem
+ * dono por registro) a marca "só os próprios" fecha a área, como no servidor.
  */
 export function canAccess(
   access: EffectiveAccess | null | undefined,
@@ -40,7 +42,8 @@ export function canAccess(
 ): boolean {
   if (!access) return false;
   if (access.isOwner) return true;
-  return access.grants.some((grant) => grant.resource === resource && grant.actions.includes(action));
+  return access.grants.some((grant) => grant.resource === resource && grant.actions.includes(action)
+    && (!grant.ownOnly || supportsOwnOnly(resource)));
 }
 
 /** Empresa em que a pessoa está agora (a do `tenant`, que muda junto com o acesso na troca). */

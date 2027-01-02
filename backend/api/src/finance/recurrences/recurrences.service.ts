@@ -22,6 +22,7 @@ import {
   normalizeTemplate,
   shiftDays,
 } from './recurrences.repository.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventSink } from '../../accounting-events/index.js';
@@ -533,7 +534,7 @@ export class RecurrencesService<Tx = unknown> {
       return await this.backend.transaction(scope, async (tx) => {
         const existing = await this.backend.repository.findByKey(tx, scope, key);
         if (existing) return { recurrence: this.replay(context, existing, rule), replayed: true };
-        await this.checkRefs(tx, scope, rule.direction, rule.partyId, rule.template);
+        await this.checkRefs(tx, context, rule.direction, rule.partyId, rule.template);
         const nextDate = recurrenceOccurrenceDate(rule, 0);
         if (nextDate === null) throw new FinanceRecurrenceError('RECURRENCE_NO_OCCURRENCE');
         const id = recurrenceRuleId(scope, key);
@@ -589,7 +590,7 @@ export class RecurrencesService<Tx = unknown> {
         }
         if (patch.template !== undefined) this.assertWrite(context, before.direction, 'edit', template);
         if (patch.template !== undefined || (patch.partyId !== undefined && partyId !== before.partyId)) {
-          await this.checkRefs(tx, scope, before.direction, partyId, template);
+          await this.checkRefs(tx, context, before.direction, partyId, template, partyId === before.partyId);
         }
         const nextDate = recurrenceOccurrenceDate(calendar, consumed);
         const status: RecurrenceStatus = nextDate === null ? 'encerrada' : before.status;
@@ -775,7 +776,8 @@ export class RecurrencesService<Tx = unknown> {
   }
 
   /** Categorias (existentes, ativas e do tipo da direção), centros e conta ativos e pessoa desta empresa. */
-  private async checkRefs(tx: Tx, scope: FinanceScope, direction: FinanceDirection, partyId: string | null, template: RecurrenceTemplate): Promise<void> {
+  private async checkRefs(tx: Tx, context: RecurrenceContext, direction: FinanceDirection, partyId: string | null, template: RecurrenceTemplate, sameParty = false): Promise<void> {
+    const { scope } = context;
     const kind = direction === 'receber' ? 'receita' : 'despesa';
     const categories = new Map((await this.backend.setup.listCategories(tx, scope)).map((category) => [category.id.toLowerCase(), category]));
     for (const allocation of template.allocations) {
@@ -794,7 +796,7 @@ export class RecurrencesService<Tx = unknown> {
     }
     if (partyId !== null) {
       const party = await this.backend.parties.find(tx, scope, partyId);
-      if (!party) throw new FinanceRecurrenceError('RECURRENCE_REF_INVALID');
+      if (!party || !(sameParty || partyReach(context.actorId, context.access, scope)(party))) throw new FinanceRecurrenceError('RECURRENCE_REF_INVALID');
       const consumer = party.kind === 'pf' || party.documentKind === 'cpf';
       if (direction === 'receber' && consumer && template.fineBp !== null && template.fineBp > MAX_CONSUMER_FINE_BP) {
         throw new FinanceServiceError('FINANCE_CONSUMER_FINE_LIMIT');

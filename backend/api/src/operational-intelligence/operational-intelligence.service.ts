@@ -19,7 +19,7 @@ import { installmentVisible, titleVisibilities } from '../finance/ledger/title-v
 import { LEGACY_FINANCE_CATALOG_RESOURCES, isLegacyFinanceResource, isLegacyFinanceTitleResource } from '../finance/legacy/legacy-finance-resources.js';
 import { F2_MOVED_WORKSPACE_RESOURCES, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { PERSONAL_LAYOUT_TYPE } from '../workspace-records/personal-layout.js';
-import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
+import { inBusinessUnits, workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { FinanceDirection, TitleVisibility } from '../finance/ledger/ledger.types.js';
@@ -105,11 +105,12 @@ export type OperationalVisibility = {
 const RECORD_RESOURCES: ReadonlySet<string> = new Set(workspaceRecordResources);
 
 /** Visibilidade pelo mesmo decideAccess das telas. Recurso fora do mapa de acesso: invisível. */
-export function operationalVisibilityFor(actorId: string, access: EffectiveAccess): OperationalVisibility {
+export function operationalVisibilityFor(actorId: string, access: EffectiveAccess, businessUnitIds: readonly string[] = []): OperationalVisibility {
   const can = (resource: Parameters<typeof decideAccess>[2]['resource']) => decideAccess(actorId, access, { resource, action: 'view' }).allowed;
   const record = (resource: string, data: Record<string, unknown>): boolean => {
     // F3-C4: o financeiro antigo não é decidido pelo JSON: o título vai pela parcela do razão (`titles`).
     if (!RECORD_RESOURCES.has(resource) || isLegacyFinanceResource(resource)) return false;
+    if (!inBusinessUnits(resource, data, access.isOwner ? 'all' : businessUnitIds)) return false;
     try {
       return decideAccess(actorId, access, workspaceAccessTarget(resource as WorkspaceRecordResource, data as WorkspaceRecordData, 'view')).allowed;
     } catch {

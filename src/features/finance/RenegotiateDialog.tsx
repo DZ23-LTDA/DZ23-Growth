@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { FieldError } from "@/features/catalog/fields";
 import { draftSignature } from "@/features/drafts/useDraftForm";
-import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type FinanceDirection } from "./api";
@@ -172,7 +172,7 @@ function RenegotiateBody({ open, onOpenChange, items, onDone }: RenegotiateDialo
 
         <DialogFooter>
           <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Voltar</Button>
-          <Button type="button" disabled={busy} onClick={() => void confirm()}>
+          <Button type="button" disabled={busy || awaitingDay(day, values.firstDueDate)} onClick={() => void confirm()}>
             {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
             Renegociar
           </Button>

@@ -164,6 +164,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   "company.branch.change": "Mudou o ramo da empresa",
   "access.profile.create": "Criou um perfil de acesso",
   "access.profile.update": "Alterou um perfil de acesso",
+  "access.second_factor.policy": "Mudou quem precisa da verificação em duas etapas",
   "access.profile.delete": "Excluiu um perfil de acesso",
   "access.member.assign": "Mudou o perfil de uma pessoa",
   "auth.login": "Entrou no sistema",

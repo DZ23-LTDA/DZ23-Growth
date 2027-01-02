@@ -58,6 +58,25 @@ describe("Chaves de acesso", () => {
     await waitFor(() => expect(screen.getByRole("button", ADD)).toHaveFocus());
   });
 
+  it("a primeira chave traz os códigos de recuperação, mostrados uma vez, e avisa quem mostra quantos restam", async () => {
+    fakeServer({
+      [LIST]: { data: { passkeys: [] } },
+      "POST /api/auth/passkeys/registration/options": { data: { challenge: "r" } },
+      "POST /api/auth/passkeys/registration/verify": { data: { ...fresh, recoveryCodes: ["AAAA-1111", "BBBB-2222"] } },
+    });
+    const user = userEvent.setup();
+    const created = vi.fn();
+    const { container } = render(<PasskeysSection onCodesCreated={created} />);
+    await user.click(await screen.findByRole("button", ADD));
+    const list = await screen.findByRole("list", { name: "Códigos de recuperação" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(created).toHaveBeenCalledTimes(1);
+    await expectNoAxeViolations(container);
+    await user.click(screen.getByRole("button", { name: "Já guardei os códigos" }));
+    expect(container).not.toHaveTextContent("AAAA-1111");
+    await waitFor(() => expect(screen.getByRole("button", ADD)).toHaveFocus());
+  });
+
   it("sem o e-mail confirmado, explica e oferece o link no lugar de um erro seco", async () => {
     fakeServer({ [LIST]: { data: { passkeys: [] } }, "POST /api/auth/passkeys/registration/options": { status: 403, code: "AUTH_EMAIL_PROOF_REQUIRED" } });
     const user = userEvent.setup();

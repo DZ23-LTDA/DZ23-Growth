@@ -132,6 +132,6 @@ describe('contrato v2: CT-e, CT-e OS e CT-e Simplificado contra o simulador 4680
     const error = await harness.issuance.issue(harness.fiscalCtx({ actorId: 'vendedor-1', ownOnly: true }), {
       origin: { kind: 'prestacao_transporte', id: service.id }, type: 'cte', establishmentId: EST_A, previewHash: PREVIEW, idempotencyKey: key('nota-own'),
     }).then(() => null, (failure: { code?: string }) => failure);
-    expect(error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(error?.code).toMatch(/_NOT_FOUND$/u);
   });
 });

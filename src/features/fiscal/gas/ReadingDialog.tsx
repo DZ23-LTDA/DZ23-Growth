@@ -6,7 +6,7 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { dateBr } from "../format";
@@ -160,7 +160,7 @@ export function ReadingDialog({ open, onOpenChange, unit, last }: ReadingDialogP
             ) : null}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-              <Button type="submit" disabled={record.isPending} aria-busy={record.isPending}>
+              <Button type="submit" disabled={record.isPending || awaitingDay(readField.day, readOn)} aria-busy={record.isPending}>
                 {record.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
                 Registrar leitura
               </Button>

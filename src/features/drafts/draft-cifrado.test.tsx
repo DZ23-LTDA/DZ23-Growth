@@ -8,7 +8,7 @@ import { useAuthStore } from "@/stores/authStore";
 import type { Tenant } from "@/types/tenant";
 
 import { fetchDraftKey } from "./draft-key-client";
-import { buildDraftKey, clearDrafts, DRAFT_TTL_MS, loadDraft, lockDrafts, openDrafts, pendingDraftWrites, purgeExpiredDrafts, saveDraft, type DraftScope } from "./draft-storage";
+import { buildDraftKey, clearDrafts, DRAFT_TTL_MS, DRAFTS_OPENED_EVENT, loadDraft, lockDrafts, openDrafts, pendingDraftWrites, purgeExpiredDrafts, saveDraft, type DraftScope } from "./draft-storage";
 import { enterDrafts, serverDraftKey, storedDraft, storedDrafts } from "./draft-test-utils";
 import { DraftRestoredNotice } from "./DraftFormGuard";
 import { useDraftForm } from "./useDraftForm";
@@ -124,6 +124,36 @@ describe("SEG-13 rascunho no navegador", () => {
     expect(loadDraft(ana, FORM)).toBeNull();
     saveDraft(ana, FORM, { partyName: "depois do fim" });
     expect(loadDraft(ana, FORM)).toBeNull();
+  });
+
+  it("a sessão que acaba com os rascunhos já sendo decifrados não deixa nada na memória, nem a chave, nem o aviso de que abriram", async () => {
+    await typed();
+    lockDrafts();
+    const sealed = localStorage.getItem(buildDraftKey(ana, FORM));
+    const opened = vi.fn();
+    window.addEventListener(DRAFTS_OPENED_EVENT, opened);
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    const reading = vi.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(async (...args) => {
+      const plain = await decrypt(...args);
+      lockDrafts();
+      return plain;
+    });
+    try {
+      await enterDrafts(ana);
+      expect(reading).toHaveBeenCalledTimes(1);
+      expect(loadDraft(ana, FORM)).toBeNull();
+      expect(opened).not.toHaveBeenCalled();
+      // Sem a chave na memória, o que se digitar agora não chega ao navegador, e o que já estava lá continua como estava.
+      saveDraft(ana, FORM, { partyName: "depois do fim" });
+      await settled();
+      expect(localStorage.getItem(buildDraftKey(ana, FORM))).toBe(sealed);
+      // A próxima entrada abre de novo, do que ficou cifrado.
+      await enterDrafts(ana);
+      expect(loadDraft(ana, FORM)?.values).toEqual(venda);
+    } finally {
+      reading.mockRestore();
+      window.removeEventListener(DRAFTS_OPENED_EVENT, opened);
+    }
   });
 
   it("sem a chave do servidor nada vai para o navegador, e não se promete que ficou", async () => {

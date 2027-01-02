@@ -14,6 +14,8 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { licenseLostAtOf } from './license-gate.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
+import { reachWithOwnRecord } from '../parties/own-record-party.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -211,6 +213,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
       ownerOnly: decided.gate.companyWide ? false : ownOnly(session.actorId, decided.access, decided.gate.actions),
       foreignShift: 'not_found',
       canApproveDiscount: canApproveSales(session.actorId, decided.access),
+      reachesParty: partyReach(session.actorId, decided.access, session.scope),
       canApproveCompanySales: canApproveCompanySales(session.actorId, decided.access),
       isOwner: decided.access.isOwner === true,
       audit: async (event, transaction) => {
@@ -299,7 +302,11 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   }, async (request) => {
     const id = idOf(request);
     const body = offlineSaleBody.parse(request.body);
-    const ctx = contextOf(request);
+    const base = contextOf(request);
+    // O cliente do orçamento do caixa que a pessoa fez continua na venda sem internet.
+    const ctx: SaleV2ActorContext = base.reachesParty
+      ? { ...base, reachesParty: await reachWithOwnRecord(dependencies.backend ? undefined : app.database, base.reachesParty, { from: 'orcamento_do_caixa', scope: base.scope, actorId: base.actorId, partyId: body.clientId }) }
+      : base;
     const result = await service.submit(ctx, id, body, { accessLostAt: licenseLostAtOf(request) });
     if (result.saleId && !result.replayed) await mirror(request, ctx, result.saleId, 'espelhar');
     return successResponse({ result }, request.id);

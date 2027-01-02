@@ -289,6 +289,7 @@ describe('Platform admin API routes', () => {
       disk: { totalBytes: expect.any(Number), usedBytes: expect.any(Number), usedPercent: expect.any(Number), status: expect.stringMatching(/^(available|unavailable)$/u) },
       process: { uptimeSeconds: expect.any(Number), residentMemoryBytes: expect.any(Number), heapUsedBytes: expect.any(Number), cpuPercent: expect.any(Number) },
       containers: { status: 'unavailable', reason: expect.any(String) },
+      email: { status: expect.stringMatching(/^(ok|not_configured)$/u) },
     });
     expect(serialized).not.toContain(process.cwd());
     expect(serialized).not.toContain('hostname');

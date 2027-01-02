@@ -100,4 +100,12 @@ describe('Developer API key security boundary', () => {
       reasonCode: 'DEVELOPER_API_KEY_CHANNEL_SCOPE_DENIED',
     });
   });
+
+  it('sem conseguir conferir quem criou a chave, recusa com 503 e pede nova tentativa', async () => {
+    const { service } = setup();
+    const { oneTimeToken: token } = await createKey(service);
+    service.setCreatorCheck(async () => { throw new Error('falha de teste'); });
+    await expect(service.authenticate({ token, sourceIp: '10.0.0.1', permission: 'modules:read', requestId: 'request-check' }))
+      .rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_CHECK_UNAVAILABLE', statusCode: 503 });
+  });
 });

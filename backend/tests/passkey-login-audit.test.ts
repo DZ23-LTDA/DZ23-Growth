@@ -38,6 +38,7 @@ async function buildPasskeyApp() {
   const config = ConfigService.fromEnv(validEnv());
   const store = new FailableStore();
   const revoked: string[] = [];
+  const proven: string[] = [];
   const app = Fastify();
   apps.push(app);
   app.decorateRequest('authenticated', false);
@@ -78,6 +79,7 @@ async function buildPasskeyApp() {
     markRefreshRotated: async () => undefined,
     revokeSession: async (input: { sessionId: string }) => { revoked.push(input.sessionId); },
   } as unknown as FastifyInstance['sessions']);
+  app.decorate('secondFactorPolicy', { markSession: async (id: string) => { proven.push(id); } } as unknown as FastifyInstance['secondFactorPolicy']);
   app.decorate('authAttempts', { recordAttempt: async () => undefined, markSuccess: async () => undefined } as unknown as FastifyInstance['authAttempts']);
   app.decorate('authSessionAudit', { record: async () => undefined } as unknown as FastifyInstance['authSessionAudit']);
   app.decorate('auditTrail', new AuditTrailService({ repository: store, nodeEnv: 'test' }));
@@ -87,7 +89,7 @@ async function buildPasskeyApp() {
   const passkey = { id: 'passkey-1' };
   Object.assign(app.passkeys, { verifyLogin: async () => ({ ...passkey, userVerified: true }), listActive: async () => [passkey] });
   await app.ready();
-  return { app, store, revoked };
+  return { app, store, revoked, proven };
 }
 
 async function loginWithPasskey(app: FastifyInstance) {
@@ -96,9 +98,10 @@ async function loginWithPasskey(app: FastifyInstance) {
 
 describe('F1-FIX5 item 2.8: login por passkey na trilha de auditoria', () => {
   it('grava auth.login na empresa do login, com o método passkey', async () => {
-    const { app, store } = await buildPasskeyApp();
+    const { app, store, proven } = await buildPasskeyApp();
     const response = await loginWithPasskey(app);
     expect(response.statusCode, response.body).toBe(200);
+    expect(proven, 'a chave que conferiu a pessoa prova a sessão com os dois fatores').toEqual([sessionId]);
     const logins = store.rows.filter((row) => row.action === 'auth.login');
     expect(logins).toHaveLength(1);
     expect(logins[0]).toMatchObject({

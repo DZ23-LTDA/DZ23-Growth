@@ -208,7 +208,7 @@ describe('quem não reconhece o segundo fator', () => {
     for (const payload of [{ challengeId }, { challengeId }, { resetToken: await resetLink(context) }]) {
       const response = await call(context, 'POST', '/api/auth/second-factor-requests', payload);
       expect(response.statusCode, response.body).toBe(200);
-      expect(response.json().data).toEqual({ accepted: true });
+      expect(response.json().data).toEqual({ accepted: true, waitUntil: null });
     }
 
     expect(await totpServiceFor(context.app).isEnabled('pessoa')).toBe(true);

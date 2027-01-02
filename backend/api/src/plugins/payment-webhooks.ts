@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 
 import { z } from 'zod';
 
-import { requireAccess } from '../access-control/require-access.js';
+import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { DrizzleFinanceLedgerRepository, FinanceLedgerService, postgresFinanceLedgerDeps } from '../finance/ledger/index.js';
@@ -184,7 +184,8 @@ function sessionOf(request: FastifyRequest, permission: Permission): { scope: Fi
 function accessFirst(resource: 'finance_receivables' | 'finance_setup', action: 'approve' | 'edit', permission: Permission) {
   return async (request: FastifyRequest): Promise<void> => {
     sessionOf(request, permission);
-    await requireAccess(request, { resource, action });
+    // Dinheiro que entrou sem título não tem dono: "só os seus" não alcança.
+    await (resource === 'finance_receivables' ? requireCompanyWideAccess : requireAccess)(request, { resource, action });
   };
 }
 

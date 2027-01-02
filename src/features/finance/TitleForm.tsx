@@ -20,7 +20,7 @@ import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftForm
 import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
 import { SearchPicker } from "@/features/sales/SearchPicker";
-import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { MAX_CONSUMER_FINE_BP } from "../../../backend/shared/src/finance";
@@ -126,6 +126,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
     if (clean) rebaseDraft();
   }, [setValues, rebaseDraft]);
   useSeedDays(day, seedValues, TITLE_SEEDED_DAYS, { enabled: !editing });
+  const waitingDay = !editing && (awaitingDay(day, values.competenceDate) || awaitingDay(day, values.firstDueDate));
 
   // Cache frio: o formulário abriu com 2% de multa e 1% de juros ao mês (padrão de fábrica). Quando o padrão da
   // empresa chega, troca só o que a pessoa ainda não mexeu.
@@ -307,8 +308,8 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   const footer = (
     <>
       <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar</Button>
-      {!editing ? <Button type="button" variant="outline" disabled={busy || blocking} onClick={() => void submit(true)}>Salvar e criar outro igual</Button> : null}
-      <Button type="submit" form={formId} disabled={busy || blocking}>
+      {!editing ? <Button type="button" variant="outline" disabled={busy || blocking || waitingDay} onClick={() => void submit(true)}>Salvar e criar outro igual</Button> : null}
+      <Button type="submit" form={formId} disabled={busy || blocking || waitingDay}>
         {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         Salvar
       </Button>

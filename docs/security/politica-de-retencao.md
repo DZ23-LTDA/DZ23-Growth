@@ -178,8 +178,9 @@ anota cada apagamento num registro que fica fora do banco, e uma cópia restaura
 nome, telefone, e-mail ou texto. Como o identificador ainda aponta para uma pessoa enquanto existir uma cópia com ela, o registro é **dado
 pseudonimizado**, não anônimo, e tem acesso e prazo próprios. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
 
-Pelo mesmo motivo, o registro anota também a **troca de senha** e o **vínculo que acabou ou voltou** a valer com uma empresa: só o identificador da
-pessoa ou do vínculo e a hora, nunca a senha, um resumo dela, o papel ou o nome. Sem isso, a cópia devolveria a senha antiga e quem já saiu.
+Pelo mesmo motivo, o registro anota também o que mudou no acesso: a **troca de senha**, o **vínculo que acabou ou voltou** a valer com uma empresa, a
+**troca de papel**, a mudança de um **perfil de acesso** e o **aplicativo autenticador** ligado ou desligado. Só o identificador (da pessoa, do vínculo ou
+do perfil) e a hora, nunca a senha, um resumo dela, o segredo do aplicativo, qual papel ou o nome. Sem isso, a cópia devolveria o acesso antigo.
 
 **Onde fica.** No banco e num arquivo à parte, que a rotina `dz23-registro-apagamentos` leva a cada 5 minutos para fora do servidor. As
 linhas são encadeadas e o registro é assinado com uma chave que fica só no servidor: linha tirada, trocada ou cortada aparece na conferência,

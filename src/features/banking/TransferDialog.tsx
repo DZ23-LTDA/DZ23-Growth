@@ -6,7 +6,9 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { FieldError, FieldWarning, NativeSelect } from "@/features/catalog/fields";
+import { awaitingDay, type BusinessDay } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { bankingErrorInfo, type BalanceRow, type BankAccount } from "./api";
@@ -22,6 +24,8 @@ export interface TransferDialogProps {
   balances?: readonly BalanceRow[];
   /** "Hoje" da empresa (AAAA-MM-DD). */
   today: string;
+  /** Dia da empresa ainda sem resposta: com a data vazia, transferir espera por ele. */
+  day?: BusinessDay | undefined;
   /** Conta de origem já escolhida (vindo do cartão da conta). */
   fromAccountId?: string;
   onDone?: () => void;
@@ -34,7 +38,7 @@ const DEFAULT_DESCRIPTION = "Transferência entre contas";
  * entrada juntas e nunca a mesma conta nos dois lados; a tela barra antes. Saldo da origem aparece
  * ao escolher a conta, com aviso (sem bloquear) quando a transferência o deixa negativo.
  */
-export function TransferDialog({ open, onOpenChange, accounts, balances = [], today, fromAccountId, onDone }: TransferDialogProps) {
+export function TransferDialog({ open, onOpenChange, accounts, balances = [], today, day, fromAccountId, onDone }: TransferDialogProps) {
   const baseId = useId().replace(/:/gu, "");
   const ids = { from: `${baseId}-origem`, to: `${baseId}-destino`, amount: `${baseId}-valor`, date: `${baseId}-data`, text: `${baseId}-descricao` };
   const [from, setFrom] = useState(fromAccountId ?? "");
@@ -116,6 +120,7 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
   };
 
   const busy = transfer.isPending;
+  const waitingDay = day !== undefined && awaitingDay(day, date);
 
   return (
     <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
@@ -203,11 +208,12 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
           </div>
 
           {goesNegative ? <FieldWarning id={`${ids.amount}-aviso`}>A conta de origem vai ficar com saldo negativo.</FieldWarning> : null}
+          {day ? <BusinessDayNotice day={day} /> : null}
           {blockedText ? <p id={blockedId} className="text-sm font-medium text-danger">{blockedText}</p> : null}
 
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancelar</Button>
-            <Button type="submit" disabled={busy || blocked} aria-describedby={blockedText ? blockedId : undefined}>
+            <Button type="submit" disabled={busy || blocked || waitingDay} aria-describedby={blockedText ? blockedId : undefined}>
               {busy ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
               Transferir
             </Button>

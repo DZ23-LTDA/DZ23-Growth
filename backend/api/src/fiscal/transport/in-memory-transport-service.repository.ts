@@ -12,6 +12,7 @@ import type {
 } from './transport-service.repository.js';
 import type { TransportServiceBackend } from './transport-service.service.js';
 import type { TransportScope, TransportServiceListQuery, TransportServiceRow } from './transport-service.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 export interface InMemoryTransportSeed {
   /** establishmentId → emitente (estabelecimento ativo da empresa). */
@@ -87,10 +88,10 @@ export class InMemoryTransportServiceRepository implements TransportServiceRepos
     return Boolean(found && sameScope(found, scope));
   }
 
-  async missingParties(_tx: unknown, scope: TransportScope, ids: readonly string[]): Promise<string[]> {
+  async missingParties(_tx: unknown, scope: TransportScope, ids: readonly string[], reaches?: PartyReach): Promise<string[]> {
     return ids.filter((id) => {
       const party = this.seed.parties?.[id];
-      return !party || !sameScope(party, scope);
+      return !party || !sameScope(party, scope) || reaches?.({ id }) === false;
     });
   }
 

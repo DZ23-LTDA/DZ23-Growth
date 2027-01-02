@@ -21,7 +21,7 @@ const DEVICE = expect.stringContaining('Chrome');
 
 describeWithDatabase('chave de acesso na recuperação da conta', () => {
   const scenario = passkeyScenario({ WEBAUTHN_ADMIN_ORIGIN: ADMIN, CORS_ORIGIN: `http://localhost:5173,${ADMIN}` });
-  const { call, ok, person, asSession, signIn, openSession, withPassword, enroll, loginOptions, enter, passwordFirst, afterPassword, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder } = scenario;
+  const { call, ok, person, asSession, signIn, openSession, withPassword, withCode, enroll, loginOptions, enter, passwordFirst, afterPassword, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder } = scenario;
 
   beforeAll(scenario.start, 60_000);
   afterAll(scenario.stop);
@@ -72,7 +72,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
       expect(await call('DELETE', `/api/auth/passkeys/${other.id}`, undefined, session)).toMatchObject({ status: 403, code: 'AUTH_REAUTH_REQUIRED' });
       const confirmed = await reauthenticated(session);
       expect((await call('DELETE', `/api/auth/passkeys/${other.id}`, undefined, confirmed)).status).toBe(200);
-      const { key } = await enroll(confirmed);
+      const { key } = await enroll(await withCode(confirmed, (other.saved.recoveryCodes as string[])[0]!));
       expect((await enter(owner, key)).status).toBe(200);
       expect(await enter(owner, other.key)).toMatchObject({ status: 401 });
     }, 60_000);
@@ -93,7 +93,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
       expect(reactivated.data).toMatchObject({ id, suspended: false });
       expect((await enter(user, key)).status).toBe(200);
       expect(await enter(user, other.key)).toMatchObject({ status: 401 });
-      expect((await finish(review)).data).toEqual({ removed: 1 });
+      expect((await finish(review)).data).toEqual({ removed: 1, kept: 0 });
       expect(await keysOf(user)).toEqual([{ id, suspended: false }]);
       expect(await finish(review)).toMatchObject({ status: 410, code: 'PASSKEY_REVIEW_EXPIRED' });
       expect(await call('POST', '/api/auth/passkeys/review/options', { ticket: review.ticket, passkeyId: id })).toMatchObject({ status: 410, code: 'PASSKEY_REVIEW_EXPIRED' });
@@ -140,7 +140,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
       expect(await call('POST', `${url}/verify`, { response }, asSession((await login(user, NEW_PASSWORD)).data))).toMatchObject({ status: 400, code: 'PASSKEY_CHALLENGE_INVALID' });
       expect((await ok('POST', `${url}/verify`, { response }, confirmed))).toMatchObject({ id, suspended: false });
       expect((await enter(user, key)).status).toBe(200);
-      expect(await call('POST', `${url}/options`, undefined, confirmed)).toMatchObject({ status: 403 });
+      expect(await call('POST', `${url}/options`, undefined, confirmed)).toMatchObject({ status: 404 });
     }, 60_000);
 
     it('o segundo fator ligado continua sendo pedido, para redefinir, entrar e remover', async () => {
@@ -242,7 +242,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
     await ok('DELETE', `/api/auth/passkeys/${second.id}`, undefined, confirmed);
     const review = await resetAndReview(user);
     expect((await reviewKey(review, id, key)).status).toBe(200);
-    expect((await finish(review)).data).toEqual({ removed: 0 });
+    expect((await finish(review)).data).toEqual({ removed: 0, kept: 0 });
     const queued = await notices(user);
     expect(queued.map((notice) => notice.event)).toEqual([
       'passkey_added', 'second_factor_enabled', 'recovery_codes_generated', 'second_factor_disabled', 'passkey_added', 'passkey_removed', 'passkeys_suspended', 'passkey_reactivated',
@@ -254,7 +254,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
   it('concluir a revisão removendo chaves avisa e deixa no histórico', async () => {
     const { user, id } = await keyHolder();
     const review = await resetAndReview(user);
-    expect((await finish(review)).data).toEqual({ removed: 1 });
+    expect((await finish(review)).data).toEqual({ removed: 1, kept: 0 });
     expect(await keysOf(user)).not.toContainEqual(expect.objectContaining({ id }));
     expect(await notices(user)).toEqual(['passkey_added', 'passkeys_suspended', 'passkey_removed'].map((event) => ({ event, device: DEVICE })));
     const { rows } = await scenario.db.query("SELECT reason_code FROM auth_session_audit_events WHERE user_id = $1 AND action = 'credential_removed'", [user.id]);
@@ -312,7 +312,7 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
       await same();
       expect((await reviewKey(review, id, key)).status).toBe(200);
       await same();
-      expect((await finish(review)).data).toEqual({ removed: 1 });
+      expect((await finish(review)).data).toEqual({ removed: 1, kept: 0 });
       await same();
       expect((await enter(user, key)).status).toBe(200);
       await same();
@@ -492,10 +492,13 @@ describeWithDatabase('chave de acesso na recuperação da conta', () => {
 
     it('chave gravada logo depois da redefinição só nasce ativa se o cadastro foi pedido depois dela', async () => {
       expect((await insertKey(await person())).rows).toEqual([{ suspended: false }]);
-      const { user } = await keyHolder();
+      const { user, saved } = await keyHolder();
       await resetAndReview(user);
       expect((await insertKey(user)).rows).toEqual([{ suspended: true }]);
-      const { key } = await enroll(await reauthenticated(asSession((await login(user, NEW_PASSWORD)).data)));
+      // A senha redefinida não basta para cadastrar outra chave: a conta ainda tem códigos.
+      const back = asSession((await login(user, NEW_PASSWORD)).data);
+      expect(await call('POST', '/api/auth/passkeys/registration/options', undefined, await reauthenticated(back))).toMatchObject(STEP_UP);
+      const { key } = await enroll(await withCode(back, (saved.recoveryCodes as string[])[0]!));
       expect((await enter(user, key)).status).toBe(200);
       // Redefinição antiga não alcança o cadastro de hoje.
       const old = await person();

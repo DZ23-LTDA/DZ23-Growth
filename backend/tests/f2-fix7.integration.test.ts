@@ -240,12 +240,13 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
 
   const summaries = (body: { data: { items: Array<{ summary: string }> } }) => body.data.items.map((item) => item.summary).sort();
 
-  it('item 1: histórico da pessoa e do item vem da audit_trail real, só desta empresa e deste recurso; quem não vê → 403', async () => {
+  it('item 1: histórico da pessoa e do item vem da audit_trail real, só desta empresa e deste recurso; quem não vê → 404', async () => {
     const customer = await call('vendedor', 'GET', `/api/audit/records/parties/${CUSTOMER}`);
     expect(customer.status, customer.raw).toBe(200);
     expect(summaries(customer.body)).toEqual(['Cliente alterado']);
     const supplier = await call('vendedor', 'GET', `/api/audit/records/parties/${SUPPLIER}`);
-    expect(supplier.status).toBe(403);
+    expect(supplier.status).toBe(404);
+    expect(supplier.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(supplier.raw).not.toContain('Fornecedor alterado');
 
     const item = await call('vendedor', 'GET', `/api/audit/records/catalog_items/${ITEM}`);
@@ -255,8 +256,8 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
     expect(own.status, own.raw).toBe(200);
     expect(summaries(own.body)).toEqual(['Item próprio alterado']);
     const foreign = await call('produtosProprios', 'GET', `/api/audit/records/catalog_items/${ITEM}`);
-    expect(foreign.status).toBe(403);
-    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error?.code).toMatch(/_NOT_FOUND$/u);
 
     // Pessoa da empresa B não existe na A: quem não vê tudo recebe 404; o dono, histórico vazio (RLS + escopo).
     expect((await call('vendedor', 'GET', `/api/audit/records/parties/${PARTY_B}`)).status).toBe(404);

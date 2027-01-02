@@ -21,7 +21,7 @@ export type TotpStatus = {
 };
 
 /** O que a pessoa já provou ao dizer que não reconhece o segundo fator: a senha (ou Google) certa ou o link do e-mail. */
-export type SecondFactorProof = { challengeId: string } | { resetToken: string };
+export type SecondFactorProof = { challengeId: string } | { resetToken: string; currentPassword?: string };
 
 export type TotpChallenge = { status: "totp_required"; challengeId: string; expiresAt: string };
 
@@ -122,9 +122,17 @@ export const TotpApiClient = {
   async disable(code: string): Promise<void> {
     await api.post<Envelope<{ enabled: false }>>("/api/auth/totp/disable", { code }, privateOptions);
   },
-  /** Quem não reconhece o segundo fator: registra o pedido para a administração do DZ23; não libera a entrada. */
-  async requestReview(proof: SecondFactorProof): Promise<void> {
-    await api.post<Envelope<{ accepted: true }>>("/api/auth/second-factor-requests", proof, publicOptions);
+  /**
+   * Quem não reconhece ou perdeu o segundo fator: registra o pedido; não libera a entrada. Com o link do e-mail e a senha atual,
+   * `waitUntil` é a hora em que a própria pessoa pode concluir.
+   */
+  async requestReview(proof: SecondFactorProof): Promise<{ waitUntil: string | null }> {
+    const { data } = await api.post<Envelope<{ accepted: true; waitUntil?: string | null }>>("/api/auth/second-factor-requests", proof, publicOptions);
+    return { waitUntil: data?.waitUntil ?? null };
+  },
+  /** "Não fui eu" ou "não preciso mais": a recuperação em andamento da própria conta deixa de valer. */
+  async cancelRecovery(): Promise<void> {
+    await api.post<Envelope<{ cancelled: boolean }>>("/api/auth/second-factor-requests/cancel", {}, privateOptions);
   },
   async login(challengeId: string, code: string): Promise<AuthResponseData> {
     return (await api.post<Envelope<AuthResponseData>>("/api/auth/login/totp", { challengeId, code }, publicOptions)).data;

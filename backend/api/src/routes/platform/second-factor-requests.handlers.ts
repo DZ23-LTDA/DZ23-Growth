@@ -11,7 +11,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccountChangeRejection, OpenSecondFactorRequest } from '../../auth/account-changes/account-change.service.js';
 import type { SuccessResponse } from '../../core/responses.js';
 
-const paramsSchema = z.object({ id: z.string().uuid() }).strict();
+export const secondFactorRequestParamsSchema = z.object({ id: z.string().uuid() }).strict();
 const listQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
@@ -21,7 +21,7 @@ const SENSITIVE_TEXT = /@|\d{6,}|\d{3}\.\d{3}\.\d{3}|\d{4}[-\s]\d{4}/u;
 const reason = z.string().trim().min(10).max(500).refine((text) => !SENSITIVE_TEXT.test(text), {
   message: 'Não escreva e-mail, telefone, documento nem código no motivo.',
 });
-const resolutionSchema = z.discriminatedUnion('decision', [
+export const resolutionSchema = z.discriminatedUnion('decision', [
   z.object({ decision: z.literal('release'), reason, identityCheck: z.enum(['phone_call', 'video_call', 'in_person']) }).strict(),
   // Sem dizer por que recusou, vale a opção que faz esperar.
   z.object({ decision: z.literal('refuse'), reason, refusal: z.enum(['not_confirmed', 'not_recognized']).default('not_confirmed') }).strict(),
@@ -58,7 +58,7 @@ export async function handlePlatformSecondFactorResolve(
   app: FastifyInstance,
 ): Promise<SuccessResponse<{ resolved: true }>> {
   requirePlatformAdmin(request);
-  const { id } = paramsSchema.parse(request.params);
+  const { id } = secondFactorRequestParamsSchema.parse(request.params);
   const resolution = resolutionSchema.parse(request.body);
   const platformActorId = requirePlatformActorId(request);
   try {
@@ -73,7 +73,7 @@ export async function handlePlatformSecondFactorResolve(
   return successResponse({ resolved: true }, request.id);
 }
 
-function resolutionError(rejection: AccountChangeRejection): PublicAuthError {
+export function resolutionError(rejection: AccountChangeRejection): PublicAuthError {
   if (rejection === 'own_request') return new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_OWN', 'Outra pessoa da administração precisa decidir este pedido.');
   if (rejection === 'request_outdated') {
     return new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_OUTDATED', 'A verificação desta conta mudou depois do pedido. Este pedido não pode mais ser liberado.');

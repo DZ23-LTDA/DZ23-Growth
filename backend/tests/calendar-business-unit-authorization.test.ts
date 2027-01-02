@@ -83,7 +83,7 @@ describe('/api/calendar business-unit authorization', () => {
 
     expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${allowedEventId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(200);
-    expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { title: 'Updated' } })).statusCode).toBe(410);
     const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { businessUnitId: deniedUnitId } });
     expect(reassigned.statusCode).toBe(410);

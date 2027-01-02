@@ -411,7 +411,8 @@ export class AppointmentService<Tx> {
     const first = await replay();
     if (first) return first;
     await this.assertMember(tx, ctx, professionalMemberId);
-    if (customerPartyId !== null && !(await this.repository.customerExists(tx, ctx, customerPartyId))) throw new AppointmentError('APPOINTMENT_CUSTOMER_NOT_FOUND');
+    const customer = customerPartyId === null ? null : await this.repository.findCustomer(tx, ctx, customerPartyId);
+    if (customerPartyId !== null && (customer === null || ctx.reachesParty?.(customer) === false)) throw new AppointmentError('APPOINTMENT_CUSTOMER_NOT_FOUND');
     if (serviceOrderId !== null && !(await this.repository.serviceOrderVisible(tx, ctx, serviceOrderId, ctx.ownOnly ? ctx.actorId : null))) {
       throw new AppointmentError('APPOINTMENT_SERVICE_ORDER_NOT_FOUND');
     }
@@ -728,7 +729,8 @@ export class AppointmentService<Tx> {
 
   async removeTimeOff(ctx: AppointmentContext, id: string): Promise<TimeOff> {
     return this.transaction(ctx, async (tx) => {
-      const row = UUID.test(id) ? await this.repository.findTimeOff(tx, ctx, id, ctx.ownOnly ? ctx.actorId : null) : null;
+      // Sem trava: dz23_app não altera folga, só apaga; de dois pedidos juntos, um apaga e o outro recebe o 404.
+      const row = UUID.test(id) ? await this.repository.findTimeOff(tx, ctx, id, ctx.ownOnly ? ctx.actorId : null, false) : null;
       if (!row || !(await this.repository.deleteTimeOff(tx, ctx, row.id))) throw new AppointmentError('APPOINTMENT_TIME_OFF_NOT_FOUND');
       await this.audit(tx, ctx, 'appointments.time_off_removed', row.id, 'Folga do profissional removida.', { professionalMemberId: row.professionalMemberId, startsAt: row.startsAt, endsAt: row.endsAt });
       return timeOffView(row);

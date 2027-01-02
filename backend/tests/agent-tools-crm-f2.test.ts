@@ -122,14 +122,15 @@ describe('F2-I2: ferramentas de agente no domínio novo', () => {
 
   it('contracts.create_draft grava a minuta como documento do cliente de parties; nunca o recurso contracts', async () => {
     const { registry, records, customer, supplier } = await setup();
+    const requester = { ...context(), access: { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'customers', actions: ['view'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } } satisfies AgentToolContext;
     expect(registry.get('contracts.create_draft').accessTarget).toEqual({ resource: 'documents', action: 'create' });
-    const output = await registry.get('contracts.create_draft').execute(context(), { title: 'Contrato de manutenção', customerId: customer.id, content: 'Conteúdo do contrato com mais de vinte caracteres.' });
+    const output = await registry.get('contracts.create_draft').execute(requester, { title: 'Contrato de manutenção', customerId: customer.id, content: 'Conteúdo do contrato com mais de vinte caracteres.' });
     expect(output).toMatchObject({ status: 'draft', created: true });
     expect(records.rows).toHaveLength(1);
     expect(records.rows[0]).toMatchObject({ resource: 'documents', kind: 'contract', partyId: customer.id, title: 'Contrato de manutenção', status: 'draft' });
-    await expect(registry.get('contracts.create_draft').execute(context(), { title: 'X', customerId: supplier.id, content: 'Conteúdo do contrato com mais de vinte caracteres.' }))
+    await expect(registry.get('contracts.create_draft').execute(requester, { title: 'X', customerId: supplier.id, content: 'Conteúdo do contrato com mais de vinte caracteres.' }))
       .rejects.toMatchObject({ code: 'AGENT_TOOL_CUSTOMER_NOT_FOUND' });
-    await expect(registry.get('contracts.create_draft').execute(context(), { title: 'X', customerId: 'c1', content: 'Conteúdo do contrato com mais de vinte caracteres.' }))
+    await expect(registry.get('contracts.create_draft').execute(requester, { title: 'X', customerId: 'c1', content: 'Conteúdo do contrato com mais de vinte caracteres.' }))
       .rejects.toMatchObject({ code: 'AGENT_TOOL_CUSTOMER_NOT_FOUND' });
     expect(records.touched).not.toContain('contracts');
     expect(records.rows).toHaveLength(1);

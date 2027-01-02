@@ -29,7 +29,6 @@ type ApiState = {
   checkoutCalls: number;
   unexpectedRequests: string[];
   cnpjLookups: string[];
-  totpStatusCalls: number;
   settingsPatches: Array<Record<string, unknown>>;
   lookupMode: "found" | "not_found" | "timeout";
 };
@@ -88,6 +87,9 @@ const authData = (onboardingRequired: boolean) => ({
   }],
 });
 
+/** Contrato do GET /api/auth/me para quem acabou de chegar: o prazo correndo. A resposta da entrada não traz este campo. */
+const secondFactor = { required: true, status: "grace", dueAt: "2030-01-01T15:00:00.000Z", recovery: null } as const;
+
 test.describe("mandatory first-login onboarding", () => {
   test("creates the first-access password and redirects to login without checkout", async ({ page }, testInfo) => {
     const state = newApiState();
@@ -111,7 +113,6 @@ test.describe("mandatory first-login onboarding", () => {
       password: "FirstAccess#2026",
     });
     expect(state.checkoutCalls).toBe(0);
-    expect(state.totpStatusCalls).toBe(0);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
@@ -131,16 +132,19 @@ test.describe("mandatory first-login onboarding", () => {
     await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
     await expect(page).toHaveURL(/\/onboarding$/);
     expect(state.checkoutCalls).toBe(0);
-    expect(state.totpStatusCalls).toBe(0);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
   test("F1-F1: CNPJ com CNAE 4712 sugere Comércio · Minimercado, confirma e conclui de forma idempotente", async ({ page }, testInfo) => {
     const state = newApiState();
     await mockApi(page, state);
-    await installAuthenticatedSession(page, true);
 
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" });
+    // Como numa conta nova: entra, faz o primeiro acesso e cai no Início, sem recarregar a página.
+    await page.goto("/auth/login", { waitUntil: "domcontentloaded" });
+    await page.getByLabel("E-mail").fill("owner-e2e@example.com");
+    await page.locator("input#password").fill("FirstAccess#2026");
+    await page.getByRole("button", { name: /^entrar$/i }).click();
+    await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByText("Configuração obrigatória do primeiro acesso")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Sua empresa" })).toBeVisible();
     await expectNoHorizontalOverflow(page);
@@ -164,7 +168,7 @@ test.describe("mandatory first-login onboarding", () => {
 
     await expect(page).toHaveURL(/\/dashboard$/);
     await expectNoErrorBoundary(page);
-    await expect(page.getByRole("region", { name: "Proteção da conta" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Proteção da conta" })).toContainText(/Proteja a sua conta até 01\/01\/2030/);
     await attachScreenshot(page, testInfo, "f1-inicio");
     expect(state.cnpjLookups).toEqual(["11222333000181"]);
     expect(state.settingsPatches).toHaveLength(1);
@@ -211,7 +215,6 @@ test.describe("mandatory first-login onboarding", () => {
     })).toEqual([]);
     await expect(page).not.toHaveURL(/\/onboarding/);
     expect(state.checkoutCalls).toBe(0);
-    expect(state.totpStatusCalls).toBe(1);
     expect(state.unexpectedRequests).toEqual([]);
   });
 
@@ -253,7 +256,6 @@ test.describe("mandatory first-login onboarding", () => {
         branchSource: "manual",
       });
       expect(state.completionCalls).toBe(1);
-      await expect.poll(() => state.totpStatusCalls).toBe(1);
       expect(state.unexpectedRequests).toEqual([]);
     });
   }
@@ -276,7 +278,6 @@ test.describe("mandatory first-login onboarding", () => {
     expect(state.cnpjLookups).toEqual([]);
     expect(state.settingsPatches[0]).toMatchObject({ businessBranch: "comercio", branchSource: "manual" });
     expect(state.settingsPatches[0]).not.toHaveProperty("cnpj");
-    await expect.poll(() => state.totpStatusCalls).toBe(1);
     expect(state.unexpectedRequests).toEqual([]);
   });
 });
@@ -309,7 +310,6 @@ function newApiState(): ApiState {
     checkoutCalls: 0,
     unexpectedRequests: [],
     cnpjLookups: [],
-    totpStatusCalls: 0,
     settingsPatches: [],
     lookupMode: "found",
   };
@@ -346,7 +346,7 @@ async function mockApi(
       });
     }
     if (path === "/api/auth/me" && request.method() === "GET") {
-      return json(route, 200, authData(state.onboardingRequired));
+      return json(route, 200, { ...authData(state.onboardingRequired), secondFactor });
     }
     if (path === "/api/onboarding/operational/plan" && request.method() === "POST") {
       state.planCalls += 1;
@@ -409,13 +409,7 @@ async function mockApi(
     if (emptyCollectionPaths.has(path) && request.method() === "GET") {
       return json(route, 200, []);
     }
-    // O Início, já com o primeiro acesso concluído, pergunta a situação do segundo fator (contrato de
-    // GET /api/auth/totp/status). Antes disso a consulta continua contando como inesperada.
-    if (path === "/api/auth/totp/status" && request.method() === "GET" && !state.onboardingRequired) {
-      state.totpStatusCalls += 1;
-      return json(route, 200, { enabled: false, pendingSetup: false, recoveryCodesRemaining: 0, reauthentication: "password" });
-    }
-    // Idem para o painel de primeiros passos do Início: situação dos dados de demonstração (contrato de GET /api/demo-data).
+    // O painel de primeiros passos do Início, já com o primeiro acesso concluído, pergunta a situação dos dados de demonstração (contrato de GET /api/demo-data).
     if (path === "/api/demo-data" && request.method() === "GET" && !state.onboardingRequired) {
       return json(route, 200, { loaded: false, records: 0, canManage: true });
     }

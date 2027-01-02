@@ -77,7 +77,7 @@ afterEach(async () => {
   while (fixtures.length) await fixtures.pop()!.close();
 });
 
-async function buildFixture(options: { empty?: boolean; withInternalRule?: boolean } = {}) {
+async function buildFixture(options: { empty?: boolean; withInternalRule?: boolean; ownOnly?: AccessTestMember } = {}) {
   const backend = transportBackend(seed());
   const clock = { now: () => new Date('2026-12-10T15:00:00.000Z') };
   const context = await buildTestApp({}, {
@@ -90,7 +90,8 @@ async function buildFixture(options: { empty?: boolean; withInternalRule?: boole
     if (options.empty) return EMPTY_ACCESS;
     const id = request.actor?.id ?? '';
     if (!(id in ACCESS_TEST_MEMBERS)) throw new Error(`perfil de teste ausente para ${id}`);
-    return preset(id as AccessTestMember);
+    const access = preset(id as AccessTestMember);
+    return id === options.ownOnly ? { ...access, isOwner: false, grants: access.grants.map((grant) => ({ ...grant, ownOnly: true })) } : access;
   });
   fixtures.push({ close: () => context.close() });
   const createAs = async (actor: AccessTestMember) => {
@@ -143,6 +144,14 @@ describe('F4-M2: rota da prévia de impostos do transporte', () => {
     const response = await preview('vendedor-1', id, {});
     expect([403, 404]).toContain(response.statusCode);
     expect(response.body).not.toContain('previewHash');
+  });
+
+  it('"só os seus": a prestação de um colega responde igual a uma inexistente', async () => {
+    const { createAs, preview } = await buildFixture({ ownOnly: 'financeiro-1' });
+    const id = await createAs('dono-1');
+    const answers = [await preview('financeiro-1', id, {}), await preview('financeiro-1', UNKNOWN_ID, {})].map((response) => [response.statusCode, JSON.parse(response.body).error]);
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]![0]).toBe(404);
   });
 
   it('sem a alíquota interna da empresa → 422 TAX_CALCULATION_GAPS com o que cadastrar', async () => {

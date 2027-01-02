@@ -97,16 +97,18 @@ describe('base32 e otpauth', () => {
 });
 
 describe('códigos de recuperação', () => {
-  it('gera 10 códigos distintos no formato xxxxx-xxxxx', () => {
+  it('gera 10 códigos distintos no formato xxxxx-xxxxx-xxxxx', () => {
     const codes = generateRecoveryCodes();
     expect(codes).toHaveLength(10);
     expect(new Set(codes).size).toBe(10);
-    for (const code of codes) expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{5}-[0-9a-hjkmnp-tv-z]{5}$/u);
+    for (const code of codes) expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{5}(?:-[0-9a-hjkmnp-tv-z]{5}){2}$/u);
   });
 
-  it('normaliza maiúsculas, espaços e hífen; recusa tamanho errado', () => {
+  it('normaliza maiúsculas, espaços e hífen; aceita os de 10 e os de 15 símbolos e recusa outro tamanho', () => {
     expect(normalizeRecoveryCode(' AB3DE-FG7HK ')).toBe('ab3defg7hk');
     expect(normalizeRecoveryCode('ab3de fg7hk')).toBe('ab3defg7hk');
+    expect(normalizeRecoveryCode('AB3DE-FG7HK-mnpqr')).toBe('ab3defg7hkmnpqr');
+    expect(normalizeRecoveryCode('ab3de-fg7hk-mn')).toBeNull();
     expect(normalizeRecoveryCode('ab3de-fg7h')).toBeNull();
     expect(normalizeRecoveryCode('123456')).toBeNull();
   });

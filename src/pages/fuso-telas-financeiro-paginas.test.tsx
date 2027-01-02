@@ -184,3 +184,25 @@ describe("FinancialDocumentsPage: a data de emissão do documento novo é o dia 
     expect(mocks.create).not.toHaveBeenCalled();
   });
 });
+
+describe("internet lenta: o documento financeiro novo espera o dia da empresa", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    Element.prototype.hasPointerCapture = vi.fn(() => false);
+  });
+
+  it('"Salvar" espera o fuso e libera quando ele chega', async () => {
+    let chegar = () => undefined as void;
+    mockedSettings.mockReturnValue(new Promise((resolve) => { chegar = () => resolve(settingsOf("empresa-a", "America/Manaus")); }));
+    const user = userEvent.setup();
+    montar(<FinancialDocumentsPage />);
+    const seletor = screen.getAllByRole("combobox").find((item) => item.textContent?.includes("Novo documento"))!;
+    seletor.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    const salvar = within(await screen.findByRole("dialog")).getByRole("button", { name: /^Salvar/u });
+    expect(salvar).toBeDisabled();
+    await act(async () => chegar());
+    await waitFor(() => expect(salvar).toBeEnabled());
+  });
+});

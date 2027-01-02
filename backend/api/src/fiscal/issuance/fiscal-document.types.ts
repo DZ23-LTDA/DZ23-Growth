@@ -12,6 +12,7 @@
  *   (`originOwnerId`, lido pela porta `FiscalOriginReader`); na emissão manual, o dono é quem emitiu.
  */
 
+import type { PartyReach } from '../../parties/party-reach.js';
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
 import type { EmitterDeclaration, EmitterUnavailable } from '../providers/capability-error-code.js';
 import type {
@@ -268,6 +269,8 @@ export interface FiscalActorContext extends FiscalScope {
   actorKind: 'pessoa' | 'sistema';
   requestId?: string;
   ownOnly: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: sistema, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   /** Trilha na MESMA transação da mudança (`fiscal.issue.*`). */
   audit(event: FiscalAuditEventInput, tx: unknown): Promise<void>;
 }
@@ -295,8 +298,11 @@ export interface FiscalOriginSnapshot {
   payload: Readonly<Record<string, unknown>>;
 }
 
+/** Quem pede a leitura. `ownOnly`: o perfil só alcança as próprias operações. */
+export type FiscalOriginActor = { readonly actorId: string; readonly ownOnly?: boolean; readonly reachesParty?: PartyReach | undefined };
+
 export interface FiscalOriginReader {
-  read(tx: unknown, scope: FiscalScope, origin: { kind: FiscalOriginKind; id: string }, actor: { actorId: string }): Promise<FiscalOriginSnapshot>;
+  read(tx: unknown, scope: FiscalScope, origin: { kind: FiscalOriginKind; id: string }, actor: FiscalOriginActor): Promise<FiscalOriginSnapshot>;
 }
 
 /**

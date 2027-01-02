@@ -50,7 +50,7 @@ function product(sku: string, overrides: Partial<CatalogItemInput> = {}): Catalo
   return { type: 'produto', format: 'simples', name: `Produto ${sku}`, sku, unit: 'UN', salePriceCents: 1999, fiscal: {}, ...overrides };
 }
 
-async function buildFixture(options: { audit?: AuditSink; empty?: boolean } = {}) {
+async function buildFixture(options: { audit?: AuditSink; empty?: boolean; profiles?: Partial<Record<AccessTestMember, EffectiveAccess>> } = {}) {
   const catalog = new InMemoryCatalogRepository();
   const parties = new InMemoryPartiesRepository();
   const backend = inMemoryPricingApiBackend({ catalog, parties });
@@ -61,7 +61,7 @@ async function buildFixture(options: { audit?: AuditSink; empty?: boolean } = {}
     if (options.empty) return EMPTY_ACCESS;
     const id = request.actor?.id ?? '';
     if (!(id in ACCESS_TEST_MEMBERS)) throw new Error(`perfil de teste ausente para ${id}`);
-    return preset(id as AccessTestMember);
+    return options.profiles?.[id as AccessTestMember] ?? preset(id as AccessTestMember);
   });
   fixtures.push({ close: () => context.close() });
 
@@ -74,6 +74,21 @@ async function buildFixture(options: { audit?: AuditSink; empty?: boolean } = {}
 let keySeq = 0;
 const key = () => `chave-c3-${++keySeq}-${Date.now()}`;
 const data = (response: { body: string }) => JSON.parse(response.body).data;
+
+describe('regras de comissão com "só os seus"', () => {
+  it('criar, mudar e excluir regra são da empresa inteira: recusados, exista a regra ou não', async () => {
+    const own: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'commissions', actions: ['view', 'approve'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const { send } = await buildFixture({ profiles: { 'vendedor-1': own } });
+    const payload = () => ({ idempotencyKey: key(), salespersonId: null, scope: 'geral', percentBp: 500 });
+    const rule = data(await send('dono-1', 'POST', '/api/commission-rules', payload())).rule;
+    const answers = [await send('vendedor-1', 'POST', '/api/commission-rules', payload())];
+    for (const id of [rule.id, '00000000-0000-4000-8000-0000000000ff']) {
+      answers.push(await send('vendedor-1', 'PATCH', `/api/commission-rules/${id}`, { percentBp: 9_000 }), await send('vendedor-1', 'DELETE', `/api/commission-rules/${id}`));
+    }
+    expect(answers.map((answer) => `${answer.statusCode} ${errorCode(answer.body)}`)).toEqual(answers.map(() => '403 ACCESS_OWN_ONLY'));
+    expect(data(await send('dono-1', 'GET', '/api/commission-rules')).items).toEqual([expect.objectContaining({ id: rule.id, percentBp: 500 })]);
+  });
+});
 
 describe('F2-C3: tabelas de preço', () => {
   it('vendedor lê a tabela de preço, não cria (403); dono cria com item do catálogo; repetir a chave devolve a mesma', async () => {

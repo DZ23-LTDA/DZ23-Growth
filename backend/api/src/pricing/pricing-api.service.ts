@@ -16,6 +16,8 @@ import { PricingError } from './pricing.types.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { PartyReach, ReachableParty } from '../parties/party-reach.js';
+import type { PartyRole } from '../parties/parties.types.js';
 import type { DocumentSequenceKind, DocumentSequenceRepository } from '../sequences/index.js';
 import type { SalesRules, SalesSettings } from '../../../shared/src/sales.js';
 import type { SalesSettingsPatch } from '../sales/sales.types.js';
@@ -75,8 +77,8 @@ export interface PricingApiBackend<Tx = unknown> {
   readonly settings: PricingSettingsStore<Tx>;
   readonly sequences: DocumentSequenceRepository<Tx>;
   readonly catalog: PricingCatalogLookup<Tx>;
-  /** Tabela de preço padrão da pessoa: `undefined` = pessoa não existe; `null` = sem padrão. */
-  partyDefaultPriceList(scope: PricingScope, partyId: string): Promise<string | null | undefined>;
+  /** Tabela de preço padrão da pessoa: `undefined` = pessoa não existe; `listId` nulo = sem padrão. */
+  partyDefaultPriceList(scope: PricingScope, partyId: string): Promise<{ party: ReachableParty; listId: string | null } | undefined>;
   /** FUSO-EMPRESA: fuso da empresa (o "hoje" do preço unitário sem data). Sem ele (memória), America/Sao_Paulo. */
   businessTimeZone?(scope: PricingScope): Promise<string>;
   transaction<T>(scope: PricingScope, work: (tx: Tx) => Promise<T>): Promise<T>;
@@ -145,11 +147,11 @@ export function postgresPricingApiBackend(database: DatabaseService): PricingApi
       if (!isUuid(partyId)) return undefined;
       return database.withTenantScope(scope, async (tx) => {
         const result = await tx.execute(sql`
-          SELECT default_price_list_id::text AS list_id FROM public.parties
+          SELECT id::text AS id, owner_id, roles, default_price_list_id::text AS list_id FROM public.parties
            WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid AND deleted_at IS NULL
         `);
-        const row = result.rows[0] as { list_id: string | null } | undefined;
-        return row ? row.list_id : undefined;
+        const row = result.rows[0] as { id: string; owner_id: string; roles: PartyRole[]; list_id: string | null } | undefined;
+        return row ? { party: { id: row.id, ownerId: row.owner_id, roles: row.roles }, listId: row.list_id } : undefined;
       });
     },
     transaction: (scope, work) => database.withTenantScope(scope, work),
@@ -418,14 +420,14 @@ export class PricingApiService<Tx = unknown> {
 
   /* ---------------------------------------- preço unitário ------------------------------------ */
 
-  async unitPrice(scope: PricingScope, query: { itemId: string; variantId?: string; partyId?: string; priceListId?: string; on: string }): Promise<{ unitPriceCents: number; source: UnitPriceSource; priceListId: string | null }> {
+  async unitPrice(scope: PricingScope, query: { itemId: string; variantId?: string; partyId?: string; priceListId?: string; on: string }, reaches?: PartyReach): Promise<{ unitPriceCents: number; source: UnitPriceSource; priceListId: string | null }> {
     const item = await this.backend.catalog.findItem(scope, query.itemId);
     if (!item) throw missingError({ field: 'item', itemId: query.itemId });
     let listId: string | null = query.priceListId ?? null;
     if (listId === null && query.partyId !== undefined) {
       const fromParty = await this.backend.partyDefaultPriceList(scope, query.partyId);
-      if (fromParty === undefined) throw new PricingApiError(422, 'PRICING_PARTY_NOT_FOUND', 'Cliente não encontrado nesta empresa. Escolha um cliente da lista.', { partyId: query.partyId });
-      listId = fromParty;
+      if (fromParty === undefined || reaches?.(fromParty.party) === false) throw new PricingApiError(422, 'PRICING_PARTY_NOT_FOUND', 'Cliente não encontrado nesta empresa. Escolha um cliente da lista.', { partyId: query.partyId });
+      listId = fromParty.listId;
     }
     const priceList = listId === null ? null : await this.backend.pricing.getPriceList(scope, listId);
     if (query.priceListId !== undefined && !priceList) throw toPricingHttpError(new PricingError('PRICE_LIST_NOT_FOUND'));

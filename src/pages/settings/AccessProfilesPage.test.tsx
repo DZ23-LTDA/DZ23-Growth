@@ -37,6 +37,7 @@ vi.mock("@/services/access-profiles.service", () => ({
   },
 }));
 vi.mock("@/services/team.service", () => ({ TeamApiClient: { list: api.members } }));
+vi.mock("@/services/team-second-factor.service", () => ({ TeamSecondFactorApiClient: { policy: async () => ({ requiredForAll: false }), requests: async () => [], people: async () => ({ enforced: true, canSendEmail: true, people: [] }) } }));
 vi.mock("@/features/finance-settings/api", () => ({ listCostCenters: api.costCenters }));
 vi.mock("@/features/banking/api", () => ({ listBankAccounts: api.bankAccounts }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
@@ -307,5 +308,48 @@ describe("AccessProfilesPage (F1-C5)", () => {
       const tabela = screen.getByRole("table");
       expect(within(tabela).getByRole("checkbox", { name: "Vendas: Ver" })).toBeChecked();
     });
+  });
+});
+
+describe("alcance de cada área, dito na tela", () => {
+  const antigo: AccessProfileDto = {
+    id: "p-antigo", name: "Financeiro antigo", presetKey: null, isSystem: false, memberCount: 1,
+    grants: [{ resource: "payment_batches", actions: ["view"], ownOnly: true }, { resource: "sales", actions: ["view"], ownOnly: true }],
+    scopes: { bankAccountIds: "all", costCenterIds: "all" },
+  };
+
+  it("diz que quem é de uma unidade vê a empresa inteira nas áreas que não separam por unidade", async () => {
+    renderPage();
+    expect(await screen.findByText(/Quem é de uma unidade vê a empresa inteira em vendas/u)).toBeInTheDocument();
+  });
+
+  it("não oferece \"só os próprios\" em usuários nem nas áreas do banco, e oferece em vendas", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Abrir Caixa antigo" }));
+    for (const area of ["Usuários e perfis", "Pagamentos em lote", "Conciliação bancária", "Contas bancárias"]) {
+      expect(screen.queryByRole("checkbox", { name: `${area}: só os próprios registros` }), area).not.toBeInTheDocument();
+    }
+    expect(screen.getByRole("checkbox", { name: "Vendas: só os próprios registros" })).toBeInTheDocument();
+    expect(screen.getByText(/porque o que está nelas é da empresa/u)).toBeInTheDocument();
+  });
+
+  it("perfil com a marca antiga: avisa na lista, explica e grava só o que a pessoa escolher", async () => {
+    const user = userEvent.setup();
+    api.list.mockResolvedValue([dono, antigo]);
+    api.update.mockResolvedValue({ ...antigo, grants: [antigo.grants[1]!] });
+    const { container } = renderPage();
+    expect(await screen.findByText("Precisa da sua escolha: Pagamentos em lote")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Abrir Financeiro antigo" }));
+    const choice = screen.getByRole("group", { name: "Áreas que precisam da sua escolha" });
+    expect(within(choice).getByText(/Ninguém ganhou acesso novo/u)).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+    within(choice).getByRole("button", { name: "Pagamentos em lote: tirar o acesso" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("group", { name: "Áreas que precisam da sua escolha" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Salvar/u }));
+    await waitFor(() => expect(api.update).toHaveBeenCalled());
+    expect(JSON.stringify(api.update.mock.calls[0])).not.toContain("payment_batches");
+    expect(JSON.stringify(api.update.mock.calls[0])).toContain("sales");
   });
 });
