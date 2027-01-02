@@ -1,5 +1,6 @@
 import type { PublicBuyerCode } from '../../../../shared/src/public-buyer.js';
 import type { DatabaseTransaction } from '../../database/index.js';
+import type { PendingPosSale, PosSaleDay } from '../pos-sale-day.js';
 import type { OfflineSaleHabits } from './offline-sale-unusual.js';
 import type { KitComposition, PosSaleV2CancelPreview, PosSaleV2Input, PosSaleV2ItemInput, SaleV2Backend, SaleV2Scope } from '../sales-v2/index.js';
 
@@ -47,7 +48,7 @@ export type OfflineConflict =
   /** SEG-13: a venda fugiu do costume; é aviso para quem responde pelas vendas da empresa, e não muda a venda. */
   | { kind: 'fora_do_normal'; reasons: OfflineUnusualReason[] };
 
-export type OfflineUnusualReason = 'muitas_vendas' | 'soma_do_dia' | 'valor_alto' | 'data_no_futuro' | 'venda_antiga' | 'fora_do_turno' | 'aparelho_nao_liberado' | 'aparelho_parado' | 'sem_assinatura';
+export type OfflineUnusualReason = 'muitas_vendas' | 'soma_do_dia' | 'valor_alto' | 'data_no_futuro' | 'venda_antiga' | 'fora_do_turno' | 'aparelho_nao_liberado' | 'aparelho_parado' | 'sem_assinatura' | 'dia_da_virada';
 /** Por quantos dias a venda fora do normal fica no sino e na lista própria (na venda e na trilha fica sempre). */
 export const OFFLINE_UNUSUAL_DAYS = 7;
 
@@ -164,6 +165,8 @@ export interface OfflineSyncRepository<Tx> {
   listOfflineSales(tx: Tx, scope: SaleV2Scope, query: OfflineSaleListQuery): Promise<OfflineSaleRow[]>;
   /** Abertura e fechamento do turno (relógio do aparelho), sem trava. */
   shiftWindow(tx: Tx, scope: SaleV2Scope, shiftId: string): Promise<{ openedAt: string; closedAt: string | null } | null>;
+  /** REQ-F4-095: o dia desta venda, que ainda vai ser gravada no turno (`pos-sale-day.ts`). */
+  saleDay(tx: Tx, scope: SaleV2Scope, sale: PendingPosSale): Promise<PosSaleDay>;
   /** Quantas vendas deste aparelho chegaram depois de `since` (qualquer desfecho). */
   countReceivedSince(tx: Tx, scope: SaleV2Scope, deviceId: string, since: string): Promise<number>;
   /** SEG-13: o costume do aparelho (desde `since`) e da empresa, para o aviso de venda fora do normal. */

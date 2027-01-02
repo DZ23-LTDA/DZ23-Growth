@@ -37,6 +37,7 @@ function tellResult(result: NoticeRetryResult): void {
 const REFUND_REASON: Record<RefundNoticeReason, string> = {
   sem_valor: "O provedor avisou um estorno de parte do valor e ainda não disse quanto. Confira a cobrança no site do provedor.",
   em_processamento: "O provedor ainda está processando este estorno. O valor entra quando ele concluir.",
+  valor_maior_que_o_pago: "O provedor informou um estorno maior do que o cliente pagou. Nada foi registrado. Confira a cobrança no site do provedor.",
   sem_resposta: REASON.sem_resposta,
   sem_credencial: REASON.sem_credencial,
   falha: "O DZ23 não conseguiu registrar o estorno. Se continuar, fale com o suporte.",
@@ -114,21 +115,25 @@ function Refund({ notice }: { notice: RefundNotice }) {
   const zone = useCompanyZone();
   const retry = useRetryRefund();
   const [confirming, setConfirming] = useState(false);
+  const overPaid = notice.reason === "valor_maior_que_o_pago";
   const value = notice.amountCents === null ? `Parte de ${brl(notice.chargeAmountCents)}` : brl(notice.amountCents);
   const onError = (error: unknown) => toast.error(financeErrorInfo(error).message);
   return (
     <>
       <Item title={[value, notice.payerName ?? notice.description]} text={`Avisado em ${dayBr(notice.receivedAt, zone)}. ${REFUND_REASON[notice.reason]}`}
-        note={notice.overdue ? "Já passou de 7 dias. Confira no site do provedor; se não houver outro valor devolvido, encerre o aviso." : "O DZ23 continua tentando sozinho até registrar."}
+        note={overPaid ? "Se o pagamento foi todo devolvido, encerre o aviso: o DZ23 registra só até o valor pago. Se não foi, peça a correção ao provedor."
+          : notice.overdue ? "Já passou de 7 dias. Confira no site do provedor; se não houver outro valor devolvido, encerre o aviso." : "O DZ23 continua tentando sozinho até registrar."}
         pending={retry.isPending} onRetry={() => retry.mutate({ id: notice.id }, { onSuccess: tellRefund, onError })}>
-        {notice.overdue && <Button type="button" variant="ghost" className="min-h-11" disabled={retry.isPending} onClick={() => setConfirming(true)}>Já conferi, encerrar</Button>}
+        {(notice.overdue || overPaid) && <Button type="button" variant="ghost" className="min-h-11" disabled={retry.isPending} onClick={() => setConfirming(true)}>Já conferi, encerrar</Button>}
       </Item>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Não há outro valor devolvido?</AlertDialogTitle>
+            <AlertDialogTitle>{overPaid ? "O pagamento foi todo devolvido?" : "Não há outro valor devolvido?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Encerre só depois de conferir a cobrança no site do provedor. O DZ23 pergunta a ele mais uma vez e registra o que aparecer. Seu nome fica no histórico.
+              {overPaid
+                ? "Encerre só depois de conferir a cobrança no site do provedor. O DZ23 registra o estorno até o valor pago. Seu nome fica no histórico."
+                : "Encerre só depois de conferir a cobrança no site do provedor. O DZ23 pergunta a ele mais uma vez, registra o que aparecer e continua conferindo por 180 dias. Seu nome fica no histórico."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

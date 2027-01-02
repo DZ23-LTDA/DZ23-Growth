@@ -60,7 +60,20 @@ function vendas(hoje: string, gates: ReleaseGates = ABERTA) {
   });
 }
 
-const contratos = () => inMemoryContractsStore(h.contracts);
+/** Como no banco: a transação que falha desfaz também os meses parados e as respostas. */
+const contratos = (): ReturnType<typeof inMemoryContractsStore> => {
+  const store = inMemoryContractsStore(h.contracts);
+  return { ...store, transaction: (scope, work) => store.transaction(scope, async (tx) => {
+    const antes = structuredClone([aMao.months, aMao.answers] as const);
+    try {
+      return await work(tx);
+    } catch (error) {
+      aMao.months.splice(0, Infinity, ...antes[0]);
+      aMao.answers.splice(0, Infinity, ...antes[1]);
+      throw error;
+    }
+  }) };
+};
 
 /** Uma execução da rotina de cobrança no dia informado. */
 async function rotina(hoje: string, gates?: ReleaseGates) {
@@ -343,6 +356,16 @@ describe('a cobrança que esperou o próprio DZ23', () => {
     expect(await rotina('2027-03-20')).toMatchObject({ generated: 0, failures: 0, errors: [{ contractId: id, competence: '2027-03', code: 'HAND_CHARGE_UNANSWERED' }] });
     return id;
   };
+  /** O mesmo mês parado, com o imposto dentro do preço: a falta de regra da nota não segura, então quem para é o comprador sem identificação. */
+  const duvidaInclui = async () => {
+    const { id } = await comPrazo({ priceTaxMode: 'inclui' });
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: null }, DONO);
+    await rotina('2027-03-05');
+    await h.parties.update(undefined, SCOPE, h.cliente.id, { buyerType: 'particular' }, DONO);
+    feita();
+    expect(await rotina('2027-03-20')).toMatchObject({ generated: 0, errors: [{ contractId: id, competence: '2027-03', code: 'HAND_CHARGE_UNANSWERED' }] });
+    return id;
+  };
   const tarefa = () => avisos.notices.find((item) => item.kind === 'cobranca_falhou')!;
 
   it.each([['o combinado', 150_000], ['o total com imposto', 164_962]] as const)('cobrança à mão de %s: o mês não fecha sozinho, e a tarefa pergunta mostrando a venda', async (_caso, amountCents) => {
@@ -413,11 +436,61 @@ describe('a cobrança que esperou o próprio DZ23', () => {
     expect(doMes('2027-03').map(({ status }) => status)).toEqual(['completed', 'completed', 'completed']);
   });
 
+  /** A edição de verdade, pelo cadastro, com a confirmação do total que a tela pede. */
+  const editar = async (dia: string, id: string, mudanca: { unitPriceCents?: number; priceTaxMode?: 'inclui' | 'sem'; discount?: { type: 'percentual'; value: number } }) => {
+    const { unitPriceCents, ...resto } = mudanca;
+    const { version } = (await h.contracts.get(SCOPE, id))!;
+    const pedido = { ...resto, version, ...(unitPriceCents === undefined ? {} : { items: [{ itemId: h.suporte.id, description: 'Suporte mensal SINTETICO', quantity: '1', unitPriceCents }] }) };
+    const recusa = await erro(cadastro(dia).update(contexto(), id, pedido));
+    await cadastro(dia).update(contexto(), id, { ...pedido, expectedTotalCents: recusa.details!['totalCents'] as number });
+  };
+
+  it.each([
+    ['o valor', { unitPriceCents: 300_000 }, 329_924],
+    ['o modo do preço', { priceTaxMode: 'inclui' as const }, 150_000],
+    ['o desconto', { discount: { type: 'percentual' as const, value: 1_000 } }, 148_466],
+    ['o valor e o modo', { unitPriceCents: 300_000, priceTaxMode: 'inclui' as const }, 299_999],
+  ])('mudar %s pelo cadastro depois da dúvida vale de maio em diante: março sai pelo que estava guardado', async (_caso, mudanca, maio) => {
+    const id = await perguntado();
+    await rotina('2027-04-05');
+    await editar('2027-04-20', id, mudanca);
+    await responder('2027-04-21', id, false);
+    await rotina('2027-04-22');
+    await rotina('2027-05-05');
+    expect(await cobrado(id)).toEqual([['2027-03', 164_962], ['2027-04', 164_962], ['2027-05', maio]]);
+    expect((await composicao(id, '2027-03')).split).toMatchObject({ mode: 'sem', netCents: 150_000, payableCents: 164_962 });
+  });
+
+  it('o contrário também: parado com imposto no preço, março continua em 1.500,00 depois que o contrato passa a somar o imposto', async () => {
+    const id = await duvidaInclui();
+    await editar('2027-03-25', id, { priceTaxMode: 'sem' });
+    await responder('2027-03-26', id, false);
+    await rotina('2027-03-27');
+    await rotina('2027-04-05');
+    expect(await cobrado(id)).toEqual([['2027-03', 150_000], ['2027-04', 164_962]]);
+  });
+
+  it('respondido "é a cobrança", mudado o preço e cancelada a venda: março reabre pelo valor guardado e o contrato não volta de data', async () => {
+    const id = await perguntado();
+    await responder('2027-03-20', id, true);
+    await rotina('2027-04-05');
+    await editar('2027-04-20', id, { unitPriceCents: 300_000, priceTaxMode: 'inclui' });
+    aMao.made[0]!.cancelled = true;
+    await rotina('2027-04-21');
+    await rotina('2027-04-22');
+    expect(await cobrado(id)).toEqual([['2027-03', 164_962], ['2027-04', 164_962]]);
+    expect(await h.contracts.get(SCOPE, id)).toMatchObject({ nextBillingDate: '2027-05-10', billingsGenerated: 2 });
+  });
+
   it('a dúvida na última cobrança: o contrato encerra, a resposta ainda vale e a última sai', async () => {
     const id = await perguntado({ billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2027-02-10', end: { mode: 'n_vezes', count: 1 }, paymentMethod: 'boleto', generateDaysBefore: 5, installmentsPerBilling: 1 } });
     expect(await h.contracts.get(SCOPE, id)).toMatchObject({ status: 'encerrado', endedOn: '2027-03-10' });
     await responder('2027-03-20', id, false);
-    await rotina('2027-03-21');
+    const encerramentos = () => trilha.filter((event) => event.action === 'contract.end').length;
+    const antes = encerramentos();
+    // O encerramento é contado quando o contrato anda, não de novo quando o mês parado sai.
+    expect(await rotina('2027-03-21')).toMatchObject({ generated: 1, ended: 0 });
+    expect(encerramentos()).toBe(antes);
     expect(await cobrado(id)).toEqual([['2027-03', 164_962]]);
     expect(await h.contracts.get(SCOPE, id)).toMatchObject({ status: 'encerrado', billingsGenerated: 1 });
   });
@@ -441,6 +514,8 @@ describe('a cobrança que esperou o próprio DZ23', () => {
     await rotina('2027-03-24');
     await rotina('2027-03-25');
     expect(await cobrado(id)).toEqual([]);
+    expect(doMes('2027-03').map(({ status }) => status)).toEqual(['open']);
+    expect(trilha.filter((event) => event.action === 'contract.billing.hold_dropped')).toEqual([expect.objectContaining({ recordId: id, actorId: 'system:contratos', after: { competence: '2027-03' } })]);
     expect(tarefa()).toMatchObject({ status: 'open', message: expect.stringMatching(/encerrado antes de 10\/03\/2027 e não cobra março\/2027\. Se esse mês deve ser cobrado, faça uma venda/u) });
   });
 
@@ -451,7 +526,7 @@ describe('a cobrança que esperou o próprio DZ23', () => {
     feita({ id: 'venda-abril', number: 78 });
     await rotina('2027-04-06');
     aMao.made[0]!.cancelled = true;
-    expect(await rotina('2027-04-07')).toMatchObject({ errors: ['2027-04', '2027-03'].map((competence) => ({ contractId: id, competence, code: 'HAND_CHARGE_UNANSWERED' })) });
+    expect(await rotina('2027-04-07')).toMatchObject({ errors: ['2027-03', '2027-04'].map((competence) => ({ contractId: id, competence, code: 'HAND_CHARGE_UNANSWERED' })) });
     expect(await h.contracts.get(SCOPE, id)).toMatchObject({ nextBillingDate: '2027-05-10', billingsGenerated: 2 });
     await responder('2027-04-07', id, true, aMao.made[1]!, '2027-04');
     expect(await rotina('2027-04-08')).toMatchObject({ generated: 1, errors: [] });
@@ -486,8 +561,8 @@ describe('a cobrança que esperou o próprio DZ23', () => {
     await rotina('2027-04-06', productionReleaseGates);
     expect(tarefa()).toMatchObject({ status: 'open', message: expect.stringMatching(/Em 06\/04\/2027, a venda nº 77, feita à mão, foi cancelada, e março\/2027 voltou a ficar em aberto/u) });
     expect(tarefa()).not.toHaveProperty('charge');
-    expect(await h.contracts.get(SCOPE, id)).toMatchObject({ nextBillingDate: '2027-03-10', billingsGenerated: 1 });
-    expect(trilha.filter((event) => event.action === 'contract.billing.hand_charge_cancelled')).toEqual([expect.objectContaining({ recordId: id, actorId: 'system:contratos', before: { nextBillingDate: '2027-05-10' }, after: expect.objectContaining({ competence: '2027-03', nextBillingDate: '2027-03-10' }) })]);
+    expect(await h.contracts.get(SCOPE, id)).toMatchObject({ nextBillingDate: '2027-05-10', billingsGenerated: 2 });
+    expect(trilha.filter((event) => event.action === 'contract.billing.hand_charge_cancelled')).toEqual([expect.objectContaining({ recordId: id, actorId: 'system:contratos', before: { nextBillingDate: '2027-05-10' }, after: expect.objectContaining({ competence: '2027-03', nextBillingDate: '2027-05-10' }) })]);
     await rotina('2027-04-07');
     await rotina('2027-04-08');
     expect(await cobrado(id)).toEqual([['2027-03', 164_962], ['2027-04', 164_962]]);

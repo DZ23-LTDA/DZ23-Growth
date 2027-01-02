@@ -117,13 +117,15 @@ const LIMITATIONS: readonly string[] = Object.freeze([
 ]);
 const PARTIAL_LIMITATION = 'Parcial pelo seu acesso: só os centros de custo (e, no caixa, as contas) que o seu perfil vê.';
 const RECONCILIATION_SOURCE = 'Razão financeiro nas categorias de resultado, na base e nos meses do período (por competência, mais o que falta nele do imposto das notas de venda, menos o crédito das compras)';
+const SALES_WITHOUT_NOTE_BY_UNIT = 'O aviso de venda sem nota autorizada conta só as vendas das unidades que o seu acesso alcança.';
 export const saleTaxesNotes = (taxes: DreSaleTaxes | undefined): string[] => {
   if (!taxes) return [];
   if (!taxes.included) return ['Filtrada por centro de custo: o ICMS, o PIS e a Cofins das notas de venda não entram, porque a nota não se reparte por centro. O resultado sai sem esse desconto.'];
   const net = formatBRL(taxes.notesCents - taxes.purchaseCreditCents);
   const posted = taxes.postedCents === 0 ? [] : [`Confira as deduções: foram lançados ${formatBRL(taxes.postedCents)} de imposto sobre vendas. Pelas notas, o ICMS, o PIS e a Cofins do período são ${formatBRL(taxes.notesCents)}, `
     + `menos ${formatBRL(taxes.purchaseCreditCents)} de crédito das compras: ${net}. O lançado vale como esse imposto, e a DRE acertou ${formatBRL(taxes.addedCents)}. Se no lançado há outra dedução, como o ISS, o imposto das notas ficou menor do que é.`];
-  return taxes.salesWithoutNote === 0 ? posted : [...posted, `${taxes.salesWithoutNote} ${taxes.salesWithoutNote === 1 ? 'venda do período está' : 'vendas do período estão'} sem nota autorizada: o ICMS, o PIS e a Cofins ${taxes.salesWithoutNote === 1 ? 'dela' : 'delas'} não foram descontados.`];
+  const byUnit = taxes.salesWithoutNoteByUnit ? [SALES_WITHOUT_NOTE_BY_UNIT] : [];
+  return taxes.salesWithoutNote === 0 ? [...posted, ...byUnit] : [...posted, `${taxes.salesWithoutNote} ${taxes.salesWithoutNote === 1 ? 'venda do período está' : 'vendas do período estão'} sem nota autorizada: o ICMS, o PIS e a Cofins ${taxes.salesWithoutNote === 1 ? 'dela' : 'delas'} não foram descontados.`, ...byUnit];
 };
 
 /** A mesma regra do `GET /api/finance/dre`: acesso de leitura às três fontes, sem "só os seus" nos títulos. */
@@ -188,7 +190,7 @@ function readOnlyCapturing<Tx>(repository: DreRepository<Tx>, captured: Captured
       captured.aggregate = result;
       return result;
     },
-    salesTaxes: (tx, scope, period) => repository.salesTaxes(tx, scope, period),
+    salesTaxes: (tx, scope, period, units) => repository.salesTaxes(tx, scope, period, units),
     categories: async (tx, scope) => {
       const result = await repository.categories(tx, scope);
       captured.categories = result;
@@ -259,7 +261,7 @@ export function createDreReport<Tx>(source: DreReadSource<Tx>): LibraryReport<Dr
       const basis: DreBasis = filters.basis;
 
       // Escopo do perfil ANTES de ler o razão: centro fora do escopo → 403 (a mesma regra da rota antiga).
-      const visibility = dreVisibilityOf(ctx.access);
+      const visibility: DreVisibility = { ...dreVisibilityOf(ctx.access), businessUnitIds: ctx.businessUnitIds ?? 'all' };
       const centers = filters.costCenterIds.map((id) => id.toLowerCase());
       if (centers.length > 0 && visibility.costCenterIds !== 'all') {
         const visible = new Set(visibility.costCenterIds);

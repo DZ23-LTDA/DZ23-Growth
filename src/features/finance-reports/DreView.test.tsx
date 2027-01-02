@@ -146,6 +146,11 @@ describe("DRE gerencial — o que o dono vê", () => {
     expect(await screen.findByText("1 venda do período está sem nota autorizada: o imposto dela não foi descontado.")).toBeInTheDocument();
     expect(screen.queryByText(/As deduções incluem/u)).toBeNull();
     expect(screen.queryByText(/Confira as deduções/u)).toBeNull();
+    expect(screen.queryByText(/unidades que o seu acesso alcança/u)).toBeNull();
+    cleanup();
+    calls = serve(api, { dre: () => dre("competencia", { saleTaxes: { ...saleTaxes(0).saleTaxes, salesWithoutNoteByUnit: true } }) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText("O aviso de venda sem nota autorizada conta só as vendas das unidades que o seu acesso alcança.")).toBeInTheDocument();
     cleanup();
     calls = serve(api, { dre: () => dre("competencia", saleTaxes(0, 2_793, 10_000)) });
     renderWithClient(<DreView />);

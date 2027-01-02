@@ -102,6 +102,19 @@ describe("Pagamentos avisados sem baixa (REQ-F3-020/022)", () => {
     expect(server.calls.filter((call) => call.method === "POST")).toMatchObject([{ path: `/api/finance/refund-notices/${late.id}/retry`, body: { checked: true } }]);
   });
 
+  it("estorno maior que o pago: explica, deixa encerrar sem esperar o prazo e diz até onde registra", async () => {
+    const user = userEvent.setup();
+    const { container } = setup({ refundNotices: [makeRefundNotice({ reason: "valor_maior_que_o_pago", amountCents: 9_900_000 })] });
+    const item = await screen.findByRole("article", { name: /^R\$\s*99\.000,00 · Padaria Sol Ltda/u });
+    expect(item).toHaveTextContent("maior do que o cliente pagou. Nada foi registrado.");
+    expect(item).toHaveTextContent("registra só até o valor pago");
+    await expectNoAxeViolations(container);
+    await user.click(within(item).getByRole("button", { name: "Já conferi, encerrar" }));
+    expect(await screen.findByRole("alertdialog", { name: "O pagamento foi todo devolvido?" })).toHaveTextContent("registra o estorno até o valor pago");
+    await user.click(screen.getByRole("button", { name: "Encerrar aviso" }));
+    await waitFor(() => expect(server.calls.filter((call) => call.method === "POST")).toMatchObject([{ body: { checked: true } }]));
+  });
+
   it("sem nada parado não aparece; falha de leitura é dita; quem não aprova recebimentos não pede nada", async () => {
     const empty = setup({});
     await waitFor(() => expect(server.calls).toHaveLength(1));

@@ -9,6 +9,7 @@ import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index
 import { InMemoryFinanceSetupRepository, defaultCategoryId, financeSystemCategoryId } from '../api/src/finance/setup/index.js';
 import { saleTaxesNotes } from '../api/src/reports/library/dre.report.js';
 import { NET_REVENUE_SINCE, netRevenuePeriod } from '../api/src/reports/library/sales-taxes.reader.js';
+import { NO_OPEN_TAXES, nextOpenTaxes, openTaxes } from '../api/src/reports/reconciliation/raw-totals.reader.js';
 
 import type { InMemoryDreBackend } from '../api/src/finance/dre/dre.service.js';
 import type { DreAggregateRow } from '../api/src/finance/dre/dre.types.js';
@@ -102,6 +103,53 @@ describe('DRE: margem e lucro da mesma venda saem da mesma conta', () => {
   it('a guia maior que o imposto do mês vale inteira, e a sobra não apaga o imposto do mês seguinte', () => {
     expect(added([guide('2027-01', 50_000)], [...JANUARY, { month: '2027-02', cents: 10_000 }])).toEqual({ '2027-02': 10_000 });
   });
+  it('guia paga num mês em que o crédito das compras passa do imposto das vendas: 744,14 nos três meses, com a guia ou sem ela', () => {
+    const sales = [sale('2027-01'), purchase('2027-01'), purchase('2027-02'), sale('2027-03')];
+    const facts = { months: [{ month: '2027-01', cents: 38_378 }, { month: '2027-03', cents: 38_378 }], purchaseCredits: [{ month: '2027-01', cents: 25_585 }, { month: '2027-02', cents: 25_585 }] };
+    // Sem guia, no mês da venda, no seguinte, e dois meses depois, com fevereiro sem venda no meio.
+    for (const rows of [[], [guide('2027-01', 12_793)], [guide('2027-02', 12_793)], [guide('2027-03', 12_793)], [guide('2027-04', 12_793)]]) {
+      const all = withSaleTaxes(scope, '2027-01', [...sales, ...rows], facts).rows;
+      const of = (month?: string) => all.filter((item) => month === undefined || item.month === month).reduce((sum, item) => sum + item.amountCents, 0);
+      expect([of('2027-01'), of('2027-02'), of('2027-03'), of()]).toEqual([37_207, -74_415, 111_622, 74_414]);
+    }
+  });
+  it('em qualquer sequência de vendas, compras, devoluções e guias em atraso, cada mês desconta o imposto das notas dele, e a conferência diária chega ao mesmo', () => {
+    let seed = 20_270_102;
+    const draw = (limit: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor((seed / 2_147_483_648) * limit); };
+    for (let round = 0; round < 3_000; round += 1) {
+      const names = Array.from({ length: 8 }, (_, at) => `2027-0${at + 1}`);
+      const notes = names.map(() => (draw(4) === 0 ? 0 : draw(60_000) - 8_000));
+      const credits = names.map(() => (draw(3) === 0 ? 0 : draw(60_000)));
+      // A guia de cada mês é o imposto menos o crédito que sobrou, paga de zero a três meses depois; uma parte fica sem pagar.
+      const paid = names.map(() => 0);
+      let credit = 0;
+      notes.forEach((cents, at) => {
+        const net = cents - credits[at]! - credit;
+        credit = Math.max(0, -net);
+        const when = at + draw(4);
+        if (net > 0 && when < names.length) paid[when] = paid[when]! + (draw(5) === 0 ? Math.floor(net / 2) : net);
+      });
+      const months = names.map((month, at) => ({ month, cents: notes[at]! }));
+      const result = added(names.map((month, at) => guide(month, paid[at]!)), months, names.map((month, at) => ({ month, cents: credits[at]! })));
+      const shown = names.map((month, at) => (result[month] ?? 0) + paid[at]!);
+      expect(shown).toEqual(names.map((_, at) => notes[at]! - credits[at]!));
+      let open = NO_OPEN_TAXES;
+      const checked = names.map((_, at) => {
+        const next = nextOpenTaxes(open, { notes: BigInt(notes[at]!), credits: BigInt(credits[at]!), posted: BigInt(paid[at]!) });
+        const missing = openTaxes(next) - openTaxes(open);
+        open = next;
+        return Number(missing) + paid[at]!;
+      });
+      expect(checked).toEqual(shown);
+    }
+  });
+  it('a conferência diária tem conta própria: com a da DRE alterada, as duas deixam de bater', () => {
+    const months = [{ notes: 38_378n, credits: 25_585n, posted: 0n }, { notes: 0n, credits: 25_585n, posted: 12_793n }];
+    const checked = openTaxes(months.reduce(nextOpenTaxes, NO_OPEN_TAXES));
+    // A DRE que esquecesse a guia de fevereiro deixaria −127,92 em aberto; a conferência deixa −255,85.
+    expect(checked).toBe(-25_585n);
+    expect(Object.values(added([guide('2027-02', 12_793)], [{ month: '2027-01', cents: 38_378 }], [{ month: '2027-01', cents: 25_585 }, { month: '2027-02', cents: 25_585 }])).reduce((sum, cents) => sum + cents, 0)).toBe(Number(checked));
+  });
   it('o período de um ano inteiro soma o mesmo que os meses abertos um a um', () => {
     const months = [1, 2, 3, 4].map((at) => ({ month: `2027-0${at}`, cents: at * 7_000 }));
     const credits = [{ month: '2027-01', cents: 20_000 }, { month: '2027-03', cents: 3_000 }];
@@ -115,7 +163,7 @@ describe('DRE: quando o imposto das notas entra', () => {
   let backend: InMemoryDreBackend;
   let dre: DreService<unknown>;
   const period = { from: '2027-01', to: '2027-01' };
-  const ALL = { costCenterIds: 'all', bankAccountIds: 'all' } as const;
+  const ALL = { costCenterIds: 'all', bankAccountIds: 'all', businessUnitIds: 'all' } as const;
   beforeEach(async () => {
     const setup = new InMemoryFinanceSetupRepository({});
     await setup.provisionDefaults(scope);
@@ -129,6 +177,20 @@ describe('DRE: quando o imposto das notas entra', () => {
     expect(report.lines.find((line) => line.key === 'lucro_liquido')?.totalCents).toBe(-38_378);
     expect(report.ledgerCheck).toEqual({ ledgerResultCents: -38_378, reportResultCents: -38_378, differenceCents: 0 });
     expect(report.saleTaxes).toEqual({ included: true, addedCents: 38_378, months: { '2027-01': 38_378 }, notesCents: 38_378, purchaseCreditCents: 0, postedCents: 0, salesWithoutNote: 2 });
+  });
+
+  it('a contagem de vendas sem nota vai com as unidades da pessoa, e quem não vê todas fica sabendo; os valores são os mesmos', async () => {
+    const asked: unknown[] = [];
+    const read = backend.memory.repository.salesTaxes.bind(backend.memory.repository);
+    backend.memory.repository.salesTaxes = ((...args: unknown[]) => { asked.push(args.at(-1)); return read(); }) as typeof backend.memory.repository.salesTaxes;
+    const unit = randomUUID();
+    const [whole, mine, none] = [await dre.report(scope, ALL, { ...period, basis: 'competencia' }), await dre.report(scope, { ...ALL, businessUnitIds: [unit] }, { ...period, basis: 'competencia' }),
+      await dre.report(scope, { costCenterIds: 'all', bankAccountIds: 'all' }, { ...period, basis: 'competencia' })];
+    expect(asked).toEqual(['all', [unit], []]);
+    expect(whole.saleTaxes).not.toHaveProperty('salesWithoutNoteByUnit');
+    for (const report of [mine, none]) expect(report).toMatchObject({ lines: whole.lines, saleTaxes: { addedCents: 38_378, salesWithoutNoteByUnit: true } });
+    const notice = 'O aviso de venda sem nota autorizada conta só as vendas das unidades que o seu acesso alcança.';
+    expect([saleTaxesNotes(mine.saleTaxes).at(-1), saleTaxesNotes({ ...mine.saleTaxes!, salesWithoutNote: 0 }).at(-1)]).toEqual([notice, notice]);
   });
 
   it('com guia lançada, a DRE mostra de onde saiu o imposto e pede para conferir outra dedução', () => {

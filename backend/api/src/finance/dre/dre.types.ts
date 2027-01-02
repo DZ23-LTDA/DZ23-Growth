@@ -123,7 +123,10 @@ export interface DreSaleTaxes {
   notesCents: number;
   purchaseCreditCents: number;
   postedCents: number;
+  /** Vendas do período sem nota autorizada, nas unidades que a pessoa vê. */
   salesWithoutNote: number;
+  /** A pessoa não vê todas as unidades: a contagem acima é só das dela. */
+  salesWithoutNoteByUnit?: true;
 }
 
 /** O que a DRE lê das notas de venda e das compras, por mês (AAAA-MM). */
@@ -142,7 +145,8 @@ export interface DreAggregateRow { categoryId: string; month: string; amountCent
 export interface DreCategoryInfo { id: string; name: string; kind: 'receita' | 'despesa'; dreGroup: DreGroup }
 
 /** O que a pessoa enxerga (escopo do perfil). `'all'` = sem restrição. */
-export type DreVisibility = { costCenterIds: readonly string[] | 'all'; bankAccountIds: readonly string[] | 'all' };
+/** `businessUnitIds` só limita a contagem de vendas sem nota (os valores são da empresa inteira); ausente: nenhuma unidade. */
+export type DreVisibility = { costCenterIds: readonly string[] | 'all'; bankAccountIds: readonly string[] | 'all'; businessUnitIds?: readonly string[] | 'all' };
 
 export interface DreAggregateQuery {
   basis: DreBasis;

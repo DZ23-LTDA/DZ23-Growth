@@ -629,13 +629,13 @@ export class RecurringBillingJob<Tx = unknown> {
 
   /**
    * Uma competência: reajuste, contrato (trava e reconfere), cobrança, venda, vínculo e trilha. `held`: o mês esperava a resposta e o contrato
-   * já seguiu, então ele não anda de novo; o preço é o daquele dia se um reajuste entrou depois.
+   * já seguiu, então ele não anda de novo; o preço é sempre o guardado naquele dia, mesmo que o contrato tenha mudado depois.
    */
   private async generate(scope: ContractsScope, seen: RecurringContract, competence: string, now: Date, day: CompanyDay, timing: Pick<ContractBillingSettings, 'generateDaysBefore'> = seen.billing, held?: HeldMonth): Promise<'race' | GenerateEffect> {
     const { store, locks, sales, notices, handCharges } = this.options;
     const dueDate = held?.dueDate ?? seen.nextBillingDate!;
     const records = await store.repository.listAdjustments(scope, seen.id);
-    const contract = held && records.some((record) => record.status === 'aplicado' && record.competence > competence) ? { ...seen, ...held.terms } : seen;
+    const contract = held ? { ...seen, ...held.terms } : seen;
     const pending = held ? null : adjustmentPendingFor(contract, competence, records, (value) => adjustmentDue(contract, value));
     // Motivo do adiamento lido ANTES da transação (o provedor de índice pode demorar).
     const deferReason = pending && !records.some((record) => record.competence === competence)

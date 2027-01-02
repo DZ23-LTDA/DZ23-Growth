@@ -121,27 +121,37 @@ export async function returnedSaleTaxes(tx: DatabaseTransaction, scope: SalesSco
   });
 }
 
-/** O imposto das vendas do período, menos o das devoluções, mês a mês: a empresa inteira, mesmo na transação de quem não escolheu unidade. */
-export async function postgresSalesTaxes(tx: DatabaseTransaction, scope: SalesScope, whole: Period): Promise<SalesTaxesFacts> {
+/**
+ * O imposto das vendas do período, menos o das devoluções, mês a mês: a empresa inteira, mesmo na transação de quem não escolheu unidade.
+ * As vendas sem nota são contadas uma a uma, e por isso só nas unidades que a pessoa vê (`countUnits`); a venda sem unidade conta sempre.
+ */
+export async function postgresSalesTaxes(tx: DatabaseTransaction, scope: SalesScope, whole: Period, countUnits: 'all' | readonly string[] = 'all'): Promise<SalesTaxesFacts> {
   const period = netRevenuePeriod(whole);
   if (!period) return { months: [], cents: 0, salesWithoutNote: 0 };
   // O caixa é separado por unidade no banco: sem isto, a DRE do financeiro não veria as vendas dele. Só sai o total; as unidades de antes voltam.
   const [before] = rowsOf(await tx.execute(sql`SELECT COALESCE(pg_catalog.current_setting('dz23.business_unit_ids', true), '') AS units`));
-  await tx.execute(sql`SELECT pg_catalog.set_config('dz23.business_unit_ids', COALESCE((SELECT pg_catalog.string_agg(u.id::text, ',') FROM public.business_units AS u WHERE ${own('u', scope)}), ''), true)`);
+  const useUnits = (listed: SQL) => tx.execute(sql`SELECT pg_catalog.set_config('dz23.business_unit_ids', COALESCE((SELECT pg_catalog.string_agg(u.id::text, ',') FROM public.business_units AS u WHERE ${own('u', scope)} AND ${listed}), ''), true)`);
+  await useUnits(sql`TRUE`);
   const facts = await companySalesTaxes(tx, scope, period);
+  if (countUnits !== 'all') await useUnits(sql`u.id::text = ANY (${sql.param(countUnits.map((id) => id.toLowerCase()))}::text[])`);
+  const salesWithoutNote = await countSalesWithoutNote(tx, scope, period);
   await tx.execute(sql`SELECT pg_catalog.set_config('dz23.business_unit_ids', ${String(before?.units ?? '')}, true)`);
-  return facts;
+  return { ...facts, salesWithoutNote };
 }
 
-async function companySalesTaxes(tx: DatabaseTransaction, scope: SalesScope, period: Period): Promise<SalesTaxesFacts> {
+async function companySalesTaxes(tx: DatabaseTransaction, scope: SalesScope, period: Period): Promise<Omit<SalesTaxesFacts, 'salesWithoutNote'>> {
   const sold = rowsOf(await tx.execute(sql`WITH ${saleNotes(scope, period)}
     SELECT pg_catalog.left(n.day::text, 7) AS month, COALESCE(pg_catalog.sum(${itemTax(sql`j.item`)}), 0)::text AS cents
       FROM note AS n JOIN public.fiscal_tax_calculations AS k ON k.id = n.calculation_id AND ${own('k', scope)}
      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(k.result -> 'items') AS j(item) GROUP BY 1`));
-  const [pending] = rowsOf(await tx.execute(sql`WITH ${saleNotes(scope, period)}
-    SELECT pg_catalog.count(*)::text AS sales FROM sale AS s WHERE s.charged AND NOT EXISTS (SELECT 1 FROM note AS n WHERE n.channel = s.channel AND n.sale_id = s.id)`));
   const months = new Map(sold.map((row) => [String(row.month), safeInt(row.cents, 'sales_taxes')]));
   for (const back of await returnedSaleTaxes(tx, scope, period)) months.set(back.month, assertSafeCents((months.get(back.month) ?? 0) - back.cents));
   const list = [...months].map(([month, cents]) => ({ month, cents })).sort((left, right) => (left.month < right.month ? -1 : 1));
-  return { months: list, cents: list.reduce((sum, item) => assertSafeCents(sum + item.cents), 0), salesWithoutNote: safeInt(pending?.sales ?? '0', 'sales_without_note') };
+  return { months: list, cents: list.reduce((sum, item) => assertSafeCents(sum + item.cents), 0) };
+}
+
+async function countSalesWithoutNote(tx: DatabaseTransaction, scope: SalesScope, period: Period): Promise<number> {
+  const [pending] = rowsOf(await tx.execute(sql`WITH ${saleNotes(scope, period)}
+    SELECT pg_catalog.count(*)::text AS sales FROM sale AS s WHERE s.charged AND NOT EXISTS (SELECT 1 FROM note AS n WHERE n.channel = s.channel AND n.sale_id = s.id)`));
+  return safeInt(pending?.sales ?? '0', 'sales_without_note');
 }

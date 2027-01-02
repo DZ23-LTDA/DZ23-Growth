@@ -55,14 +55,14 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
 
   it("SEG-13: a venda fora do normal aparece com o motivo em português para quem aprova vendas, sem botão de decisão", async () => {
     server = newPosFake({ offlineSales: [
-      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", operatorName: "Bia SINTETICO", conflicts: [{ kind: "fora_do_normal", reasons: ["valor_alto", "aparelho_parado", "motivo_novo"] }] }),
+      makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000301", state: "aceita", operatorName: "Bia SINTETICO", conflicts: [{ kind: "fora_do_normal", reasons: ["valor_alto", "dia_da_virada", "motivo_novo"] }] }),
       makeOfflineSale({ id: "aaaa0000-0000-4000-8000-000000000302", state: "aceita", conflicts: [] }),
     ] });
     installPosFake(mockedApi, server);
     const { container } = renderPos(<PendingSyncPanel />);
     const region = await screen.findByRole("region", { name: "Vendas fora do normal" });
     expect(within(region).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(region).getByText("Fora do normal: valor muito acima do costume; aparelho estava parado há dias; venda diferente do costume.")).toBeInTheDocument();
+    expect(within(region).getByText("Fora do normal: valor muito acima do costume; pela hora do aparelho foi feita antes da mudança do imposto, mas o sistema só confirmou depois: a nota sai com o dia em que a venda chegou, e quem confere isso é o contador; venda diferente do costume.")).toBeInTheDocument();
     expect(within(region).getByText(/por Bia SINTETICO/u)).toBeInTheDocument();
     expect(within(region).queryByRole("button")).toBeNull();
     await expectNoAxeViolations(container);

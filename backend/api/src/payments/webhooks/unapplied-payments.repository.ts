@@ -144,9 +144,10 @@ export type PaymentRecheckRow = PaymentRecheck & { resolution: PaymentRecheckRes
 
 /**
  * REQ-F3-020: por que o estorno avisado ainda não foi registrado. `sem_valor` = o provedor avisou um estorno parcial e ainda não mostra valor além do já
- * registrado; `em_processamento` = o provedor mostra um estorno que ainda não concluiu.
+ * registrado; `em_processamento` = o provedor mostra um estorno que ainda não concluiu; `valor_maior_que_o_pago` = o total informado passa do que o
+ * cliente pagou, e uma pessoa confere antes de registrar.
  */
-export type RefundNoticeReason = 'sem_valor' | 'em_processamento' | 'sem_resposta' | 'sem_credencial' | 'falha';
+export type RefundNoticeReason = 'sem_valor' | 'em_processamento' | 'valor_maior_que_o_pago' | 'sem_resposta' | 'sem_credencial' | 'falha';
 
 export interface RefundNotice {
   id: string;
@@ -166,9 +167,11 @@ export interface RefundNotice {
   attempts: number;
   lastReason: RefundNoticeReason | null;
   status: 'pendente' | 'registrado';
+  /** Encerrado por uma pessoa sem o valor do provedor: até quando o provedor ainda é perguntado, em `nextAttemptAt`. */
+  recheckUntil: string | null;
 }
 
-export type NewRefundNotice = Omit<RefundNotice, 'attempts' | 'lastReason' | 'status'> & { createdBy: string };
+export type NewRefundNotice = Omit<RefundNotice, 'attempts' | 'lastReason' | 'status' | 'recheckUntil'> & { createdBy: string };
 
 /** Estorno avisado e ainda não registrado, como a tela mostra. */
 export interface StoppedRefundNotice {
@@ -243,11 +246,17 @@ export interface PaymentWebhookRepository<Tx = DatabaseTransaction> {
   keepRefundNotice(tx: Tx, scope: FinanceScope, notice: NewRefundNotice): Promise<void>;
   /** Travado (`FOR UPDATE`). */
   findRefundNotice(tx: Tx, scope: FinanceScope, id: string): Promise<RefundNotice | null>;
+  /** Os pendentes vencidos e, depois deles, os encerrados por uma pessoa que ainda são perguntados. */
   listDueRefundNotices(tx: Tx, scope: FinanceScope, now: string, limit: number): Promise<string[]>;
   /** Pendentes que já falharam ou passaram da hora, os mais antigos primeiro. */
   listStoppedRefunds(tx: Tx, scope: FinanceScope, now: string): Promise<StoppedRefundNotice[]>;
   postponeRefundNotice(tx: Tx, scope: FinanceScope, id: string, input: { reason: RefundNoticeReason; nextAttemptAt: string; actorId: string }): Promise<void>;
-  closeRefundNotice(tx: Tx, scope: FinanceScope, id: string, input: { at: string; actorId: string }): Promise<void>;
+  /** `recheck`: o aviso fecha, e o provedor continua sendo perguntado até `until`. */
+  closeRefundNotice(tx: Tx, scope: FinanceScope, id: string, input: { at: string; actorId: string; recheck?: { until: string; nextAt: string } }): Promise<void>;
+  /** Próxima pergunta de um aviso encerrado por uma pessoa; `null` = não pergunta mais. */
+  scheduleRefundRecheck(tx: Tx, scope: FinanceScope, id: string, input: { nextAt: string | null; actorId: string }): Promise<void>;
+  /** O provedor mostrou valor novo depois que uma pessoa encerrou: o aviso volta para a fila. */
+  reopenRefundNotice(tx: Tx, scope: FinanceScope, id: string, input: { at: string; actorId: string }): Promise<void>;
 
   insertPixHook(tx: Tx, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void>;
   /** Ativa o token novo e revoga o ativo anterior (o PSP já aceitou a URL nova). */
@@ -513,22 +522,24 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
     if (!isWebhookUuid(id)) return null;
     const rows = await tx.execute(sql`SELECT n.id::text AS id, n.charge_id::text AS charge_id, n.provider, n.provider_charge_id, n.event_id, n.payload_sha256,
           n.refund_total_cents::text AS refund_total_cents, n.total_unknown, n.fee_refunded_cents::text AS fee_refunded_cents, n.occurred_at, n.occurred_on::text AS occurred_on,
-          n.received_at, n.next_attempt_at, n.attempts, n.last_reason, n.status
+          n.received_at, n.next_attempt_at, n.attempts, n.last_reason, n.status, n.recheck_until
         FROM public.fin_refund_notices AS n
        WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.id = ${id}::uuid FOR UPDATE`);
     const row = rows.rows[0] as { id: string; charge_id: string; provider: string; provider_charge_id: string; event_id: string; payload_sha256: string;
       refund_total_cents: string | null; total_unknown: boolean; fee_refunded_cents: string | null; occurred_at: Date | string; occurred_on: string; received_at: Date | string;
-      next_attempt_at: Date | string; attempts: number | string; last_reason: RefundNoticeReason | null; status: RefundNotice['status'] } | undefined;
+      next_attempt_at: Date | string; attempts: number | string; last_reason: RefundNoticeReason | null; status: RefundNotice['status'];
+      recheck_until: Date | string | null } | undefined;
     return row ? { id: row.id, chargeId: row.charge_id, provider: row.provider, providerChargeId: row.provider_charge_id, eventId: row.event_id, payloadSha256: row.payload_sha256,
       refundTotalCents: row.refund_total_cents === null ? null : Number(row.refund_total_cents), totalUnknown: row.total_unknown,
       feeRefundedCents: row.fee_refunded_cents === null ? null : Number(row.fee_refunded_cents), occurredAt: iso(row.occurred_at), occurredOn: row.occurred_on,
-      receivedAt: iso(row.received_at), nextAttemptAt: iso(row.next_attempt_at), attempts: Number(row.attempts), lastReason: row.last_reason, status: row.status } : null;
+      receivedAt: iso(row.received_at), nextAttemptAt: iso(row.next_attempt_at), attempts: Number(row.attempts), lastReason: row.last_reason, status: row.status,
+      recheckUntil: row.recheck_until === null ? null : iso(row.recheck_until) } : null;
   }
 
   async listDueRefundNotices(tx: DatabaseTransaction, scope: FinanceScope, now: string, limit: number): Promise<string[]> {
     const rows = await tx.execute(sql`SELECT n.id::text AS id FROM public.fin_refund_notices AS n
-       WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.status = 'pendente' AND n.next_attempt_at <= ${now}::timestamptz
-       ORDER BY n.next_attempt_at, n.id LIMIT ${Math.max(1, Math.min(limit, 500))}`);
+       WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND (n.status = 'pendente' OR n.recheck_until IS NOT NULL) AND n.next_attempt_at <= ${now}::timestamptz
+       ORDER BY n.status, n.next_attempt_at, n.id LIMIT ${Math.max(1, Math.min(limit, 500))}`);
     return (rows.rows as Array<{ id: string }>).map((row) => row.id);
   }
 
@@ -554,9 +565,22 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
        WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.id = ${id}::uuid AND n.status = 'pendente'`);
   }
 
-  async closeRefundNotice(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { at: string; actorId: string }): Promise<void> {
-    await tx.execute(sql`UPDATE public.fin_refund_notices AS n SET status = 'registrado', applied_at = ${input.at}::timestamptz, updated_by = ${input.actorId}
+  async closeRefundNotice(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { at: string; actorId: string; recheck?: { until: string; nextAt: string } }): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_refund_notices AS n SET status = 'registrado', applied_at = ${input.at}::timestamptz, updated_by = ${input.actorId},
+           recheck_until = ${input.recheck?.until ?? null}::timestamptz, next_attempt_at = COALESCE(${input.recheck?.nextAt ?? null}::timestamptz, n.next_attempt_at)
        WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.id = ${id}::uuid AND n.status = 'pendente'`);
+  }
+
+  async scheduleRefundRecheck(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { nextAt: string | null; actorId: string }): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_refund_notices AS n SET updated_by = ${input.actorId}, next_attempt_at = COALESCE(${input.nextAt}::timestamptz, n.next_attempt_at),
+           recheck_until = CASE WHEN ${input.nextAt}::timestamptz IS NULL THEN NULL ELSE n.recheck_until END
+       WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.id = ${id}::uuid AND n.recheck_until IS NOT NULL`);
+  }
+
+  async reopenRefundNotice(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { at: string; actorId: string }): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_refund_notices AS n SET status = 'pendente', applied_at = NULL, recheck_until = NULL, next_attempt_at = ${input.at}::timestamptz,
+           updated_by = ${input.actorId}
+       WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.id = ${id}::uuid AND n.recheck_until IS NOT NULL`);
   }
 
   async insertPixHook(tx: DatabaseTransaction, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {
@@ -840,7 +864,12 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
   async keepRefundNotice(_tx: unknown, scope: FinanceScope, notice: NewRefundNotice): Promise<void> {
     if (this.refundNotices.has(notice.id)) return;
     const { createdBy: _by, ...rest } = structuredClone(notice);
-    this.refundNotices.set(notice.id, { ...rest, attempts: 0, lastReason: null, status: 'pendente', scope: { ...scope } });
+    this.refundNotices.set(notice.id, { ...rest, attempts: 0, lastReason: null, status: 'pendente', recheckUntil: null, scope: { ...scope } });
+  }
+
+  private watchedRefund(scope: FinanceScope, id: string) {
+    const found = this.refundNotices.get(id.toLowerCase());
+    return found && this.same(found.scope, scope) && found.recheckUntil !== null ? found : null;
   }
 
   private openRefund(scope: FinanceScope, id: string) {
@@ -856,8 +885,8 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
   }
 
   async listDueRefundNotices(_tx: unknown, scope: FinanceScope, now: string, limit: number): Promise<string[]> {
-    return [...this.refundNotices.values()].filter((item) => this.openRefund(scope, item.id) && Date.parse(item.nextAttemptAt) <= Date.parse(now))
-      .sort((left, right) => Date.parse(left.nextAttemptAt) - Date.parse(right.nextAttemptAt)).slice(0, limit).map((item) => item.id);
+    return [...this.refundNotices.values()].filter((item) => (this.openRefund(scope, item.id) ?? this.watchedRefund(scope, item.id)) && Date.parse(item.nextAttemptAt) <= Date.parse(now))
+      .sort((left, right) => left.status.localeCompare(right.status) || Date.parse(left.nextAttemptAt) - Date.parse(right.nextAttemptAt)).slice(0, limit).map((item) => item.id);
   }
 
   async listStoppedRefunds(_tx: unknown, scope: FinanceScope, now: string): Promise<StoppedRefundNotice[]> {
@@ -874,9 +903,19 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
     if (found) Object.assign(found, { attempts: found.attempts + 1, lastReason: input.reason, nextAttemptAt: input.nextAttemptAt });
   }
 
-  async closeRefundNotice(_tx: unknown, scope: FinanceScope, id: string, _input: { at: string; actorId: string }): Promise<void> {
+  async closeRefundNotice(_tx: unknown, scope: FinanceScope, id: string, { recheck }: { at: string; actorId: string; recheck?: { until: string; nextAt: string } }): Promise<void> {
     const found = this.openRefund(scope, id);
-    if (found) found.status = 'registrado';
+    if (found) Object.assign(found, { status: 'registrado', ...(recheck ? { recheckUntil: recheck.until, nextAttemptAt: recheck.nextAt } : {}) });
+  }
+
+  async scheduleRefundRecheck(_tx: unknown, scope: FinanceScope, id: string, { nextAt }: { nextAt: string | null; actorId: string }): Promise<void> {
+    const found = this.watchedRefund(scope, id);
+    if (found) Object.assign(found, nextAt === null ? { recheckUntil: null } : { nextAttemptAt: nextAt });
+  }
+
+  async reopenRefundNotice(_tx: unknown, scope: FinanceScope, id: string, { at }: { at: string; actorId: string }): Promise<void> {
+    const found = this.watchedRefund(scope, id);
+    if (found) Object.assign(found, { status: 'pendente', recheckUntil: null, nextAttemptAt: at });
   }
 
   async insertPixHook(_tx: unknown, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {

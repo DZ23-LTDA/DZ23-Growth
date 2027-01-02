@@ -246,7 +246,8 @@ export async function registerFinanceDreRoutes(app: FastifyInstance, dependencie
   app.get('/api/finance/dre', { schema: schemas.report, preValidation: r.report() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = reportQuery.parse(request.query ?? {});
-    const visibility = visibilityOf(await effectiveAccess(request));
+    const access = await effectiveAccess(request);
+    const visibility: DreVisibility = { ...visibilityOf(access), businessUnitIds: access.isOwner ? 'all' : request.membershipContext?.allowedBusinessUnitIds ?? [] };
     const centers = query.costCenterIds?.map((id) => id.toLowerCase());
     if (centers && visibility.costCenterIds !== 'all') {
       const visible = new Set(visibility.costCenterIds);

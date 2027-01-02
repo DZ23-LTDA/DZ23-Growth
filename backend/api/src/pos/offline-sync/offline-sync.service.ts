@@ -286,6 +286,7 @@ export class OfflineSyncService<Tx = unknown> {
       const terminal = isUuid(input.terminalId) ? await repository.terminal(tx, ctx.scope, input.terminalId) : null;
       const shift = isUuid(input.shiftId) ? await repository.shift(tx, ctx.scope, input.shiftId, 'none') : null;
       const window = shift ? await offline.shiftWindow(tx, ctx.scope, shift.id) : null;
+      const day = shift && window ? await offline.saleDay(tx, ctx.scope, { shiftId: shift.id, soldOfflineAt: new Date(rawEnvelope.soldAt), now: this.options.now?.() }) : null;
       const prior = shift ? await repository.findClaim(tx, ctx.scope, shift.businessUnitId, key) : null;
       const catalog = await this.readCatalog(tx, ctx.scope, input.items);
       const maxDiscountBp = await repository.maxDiscountBp(tx, ctx.scope);
@@ -294,17 +295,19 @@ export class OfflineSyncService<Tx = unknown> {
       const party = isUuid(client) ? await repository.findParty(tx, ctx.scope, client) : null;
       const clientKnown = client === null || (party !== null && ctx.reachesParty?.(party) !== false);
       const habits = await offline.habits(tx, ctx.scope, rawEnvelope.deviceId, new Date(this.now().getTime() - OFFLINE_QUEUE_MAX_AGE_MS).toISOString());
-      return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits };
+      return { existing: null, settings, device, terminal, shift, window, day, prior, catalog, maxDiscountBp, clientKnown, habits };
     });
 
     // Repetição do mesmo aparelho e venda: a mesma resposta (mesmo conteúdo) ou a recusa da segunda versão (a primeira vale).
     if (read.existing) return this.replayOf(read.existing, rawEnvelope.fingerprint);
-    const { settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits } = read;
+    const { settings, device, terminal, shift, window, day, prior, catalog, maxDiscountBp, clientKnown, habits } = read;
     // FIX-O15C (R4-B-03, LGPD): em QUALQUER desfecho (aceita, recusada, vínculo com a venda online) o corpo guardado só leva o id de uma
     // pessoa DESTA empresa (minúsculo) ou nulo; o texto digitado (nome, CPF, id de outra empresa) nunca chega ao banco nem às listas.
     const declaredClient = normalizedClientId(input.clientId);
     const clientDropped = declaredClient !== null && !clientKnown;
-    const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined });
+    const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined,
+      // A venda que já tinha entrado com internet tem a chegada dela como prova.
+      movedByTurn: !prior?.saleId && day?.movedFrom !== undefined });
     const envelope: Envelope = { ...rawEnvelope, unusual: reasons.length > 0 ? [{ kind: 'fora_do_normal', reasons }] : [], payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null,
       ...(ctx.isOwner === true && shift?.createdBy === ctx.actorId ? { vendidaPeloDono: true } : {}) } };
     const unitOf = device?.businessUnitId ?? null;
@@ -603,13 +606,13 @@ export class OfflineSyncService<Tx = unknown> {
     };
   }
 
-  /** Data de negócio: o `soldAt` declarado; fora da janela do turno (±5 min) → limitada à janela (abertura … fechamento ou agora). */
+  /** Data de negócio: o `soldAt` declarado; antes da abertura do turno (±5 min) → a abertura; depois do fechamento dele, ou de agora → agora, quando chegou. */
   private businessSoldAt(soldAt: string, window: { openedAt: string; closedAt: string | null }): string {
     const at = Date.parse(soldAt);
     const opened = Date.parse(window.openedAt);
     const closed = window.closedAt === null ? this.now().getTime() : Date.parse(window.closedAt);
     if (at >= opened - CLOCK_TOLERANCE_MS && at <= closed + CLOCK_TOLERANCE_MS) return soldAt;
-    return new Date(Math.min(Math.max(at, opened), closed)).toISOString();
+    return new Date(at < opened ? opened : this.now().getTime()).toISOString();
   }
 
   /* ------------------------------------------------------------------------------------------

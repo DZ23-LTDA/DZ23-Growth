@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
+
 import { sql } from 'drizzle-orm';
+
+import { readPosSaleDay } from '../pos-sale-day.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { KitComposition } from '../sales-v2/sale-v2.repository.js';
 import type { SaleV2Scope } from '../sales-v2/sale-v2.types.js';
+import type { PendingPosSale, PosSaleDay } from '../pos-sale-day.js';
 import type { OfflineSaleHabits } from './offline-sale-unusual.js';
 import type {
   NewOfflineSale,
@@ -254,6 +259,10 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
     const company = recent.rows[0] as { total: number | string; average: string };
     return { receivedToday: Number(own.received), warnedToday: own.warned === true, receivedTodayCents: safeInt(own.cents), warnedTotalToday: own.warned_total === true,
       recentSales: Number(company.total), averageCents: safeInt(company.average) };
+  }
+
+  async saleDay(tx: DatabaseTransaction, scope: SaleV2Scope, sale: PendingPosSale): Promise<PosSaleDay> {
+    return (await readPosSaleDay(tx, scope, randomUUID(), sale))!;
   }
 
   async setSoldAt(tx: DatabaseTransaction, scope: SaleV2Scope, saleId: string, soldAt: string): Promise<void> {

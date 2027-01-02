@@ -238,6 +238,126 @@ describe('aviso de estorno na fila (REQ-F3-020/022)', () => {
     expect(f.refunds()).toEqual([10_000]);
   });
 
+  it('total informado maior que o pago: nada entra até uma pessoa ver; com o valor corrigido no provedor, entra só ele', async () => {
+    const f = await fixture();
+    await f.pay();
+    await f.refund('evt_1', 10_000);
+    expect(await f.refund('evt_2', 99_999_999)).toEqual({ status: 'processado' });
+    expect(f.refunds()).toEqual([10_000]);
+    expect(await f.stopped()).toMatchObject([{ reason: 'valor_maior_que_o_pago', amountCents: 99_999_999, chargeAmountCents: 40_000 }]);
+    // Sem resposta do provedor continua à vista com o mesmo motivo.
+    f.h.provider.remote.delete(f.charge.providerChargeId);
+    await f.due(1);
+    f.remote({ refundedCents: 40_001 });
+    await f.due(2);
+    expect(await f.stopped()).toMatchObject([{ reason: 'valor_maior_que_o_pago', attempts: 3 }]);
+    expect(f.refunds()).toEqual([10_000]);
+    f.remote({ refundedCents: 12_000 });
+    await f.due(3);
+    expect(f.refunds()).toEqual([10_000, 2_000]);
+    expect(await f.stopped()).toEqual([]);
+  });
+
+  it('total maior que o pago: a pessoa que conferiu encerra sem esperar o prazo, e entra no máximo o que foi pago', async () => {
+    const f = await fixture();
+    await f.pay();
+    await f.refund('evt_1', 40_100);
+    const [notice] = await f.stopped();
+    f.remote({ refundedCents: 40_100 });
+    expect(await f.retry(notice!.id)).toEqual({ state: 'pendente', reason: 'valor_maior_que_o_pago' });
+    expect(await f.retry(notice!.id, f.h.scopes.a, true)).toEqual({ state: 'registrado', reason: null });
+    expect(f.refunds()).toEqual([40_000]);
+    expect(f.person.at(-1)).toMatchObject({ action: 'charge.refund_notice_checked', summary: expect.stringContaining('maior que o pago'), before: { refundTotalCents: 40_100 } });
+    const calls = f.h.provider.getChargeCalls.length;
+    await f.due(60);
+    expect(f.h.provider.getChargeCalls).toHaveLength(calls);
+  });
+
+  it('estorno com multa que chega antes da baixa: espera o pagamento e entra inteiro', async () => {
+    const f = await fixture();
+    await f.refund('evt_1', 40_800);
+    expect(f.refunds()).toEqual([]);
+    await f.pay(40_800);
+    f.h.provider.remote.delete(f.charge.providerChargeId);
+    await f.due(1);
+    expect(f.refunds()).toEqual([40_800]);
+    expect(await f.stopped()).toEqual([]);
+  });
+
+  it('aviso sem valor cujo total aparece maior que o pago: quem ia encerrar vê o motivo antes', async () => {
+    const f = await fixture();
+    await f.pay();
+    await f.refund('evt_1', null);
+    const [notice] = await f.stopped();
+    f.at(8 * 24 * HOUR);
+    f.remote({ refundedCents: 50_000 });
+    expect(await f.retry(notice!.id, f.h.scopes.a, true)).toEqual({ state: 'pendente', reason: 'valor_maior_que_o_pago' });
+    expect(f.refunds()).toEqual([]);
+    expect(await f.retry(notice!.id, f.h.scopes.a, true)).toEqual({ state: 'registrado', reason: null });
+    expect(f.refunds()).toEqual([40_000]);
+  });
+
+  const closedByPerson = async () => {
+    const f = await fixture();
+    await f.pay();
+    await f.refund('evt_1', 10_000);
+    await f.refund('evt_2', null);
+    const [notice] = await f.stopped();
+    f.at(8 * 24 * HOUR);
+    f.remote({ refundedCents: 10_000, refundPending: false });
+    expect(await f.retry(notice!.id, f.h.scopes.a, true)).toEqual({ state: 'registrado', reason: null });
+    return { f, id: notice!.id, calls: () => f.h.provider.getChargeCalls.length };
+  };
+
+  it('aviso encerrado por pessoa: o provedor continua sendo perguntado, e o valor que aparecer depois entra uma vez, com trilha', async () => {
+    const { f, calls } = await closedByPerson();
+    const before = calls();
+    f.at(8 * 24 * HOUR + HOUR);
+    await f.h.service.reapplyRefundNotices(f.h.scopes.a);
+    expect(calls()).toBe(before);
+    expect(await f.due(9)).toMatchObject({ checked: 1, applied: 0, failed: 0 });
+    f.remote({ refundedCents: 10_000, refundPending: true });
+    await f.due(10);
+    expect(await f.stopped()).toEqual([]);
+    f.remote({ refundedCents: 25_000, refundPending: false });
+    expect(await f.due(20)).toMatchObject({ checked: 1, applied: 1, failed: 0 });
+    expect(f.refunds()).toEqual([10_000, 15_000]);
+    expect(f.h.audits.filter((event) => event.action === 'charge.refund_notice_reopened')).toHaveLength(1);
+    const after = calls();
+    expect(await f.due(90)).toMatchObject({ checked: 0 });
+    expect(calls()).toBe(after);
+    expect(f.refunds()).toEqual([10_000, 15_000]);
+  });
+
+  it('aviso encerrado por pessoa: um total maior que o pago volta para a tela, sem entrar', async () => {
+    const { f } = await closedByPerson();
+    f.remote({ refundedCents: 70_000 });
+    await f.due(9);
+    expect(f.refunds()).toEqual([10_000]);
+    expect(await f.stopped()).toMatchObject([{ reason: 'valor_maior_que_o_pago' }]);
+  });
+
+  it('aviso encerrado por pessoa: com o valor pago já todo devolvido, um total maior não abre o aviso de novo', async () => {
+    const { f } = await closedByPerson();
+    await f.refund('evt_total', 40_000);
+    f.remote({ refundedCents: 70_000 });
+    expect(await f.due(9)).toMatchObject({ checked: 1, applied: 0, failed: 0 });
+    expect(f.refunds()).toEqual([10_000, 30_000]);
+    expect(await f.stopped()).toEqual([]);
+  });
+
+  it('aviso encerrado por pessoa: pergunta cada vez mais espaçado, não para com o provedor fora e termina em 180 dias', async () => {
+    const { f, calls } = await closedByPerson();
+    const before = calls();
+    f.h.provider.remote.delete(f.charge.providerChargeId);
+    expect(await f.due(9)).toMatchObject({ failed: 1, errors: [expect.any(String)] });
+    expect(await f.stopped()).toEqual([]);
+    f.remote({ refundedCents: 10_000, refundPending: false });
+    for (let day = 10; day <= 400; day += 1) await f.due(day);
+    expect(calls() - before).toBe(11);
+    expect(f.refunds()).toEqual([10_000]);
+  });
+
   it('a trilha do estorno de parte do valor diz quanto voltou e não manda desfazer a baixa; a do valor todo manda', async () => {
     const f = await fixture();
     await f.pay();

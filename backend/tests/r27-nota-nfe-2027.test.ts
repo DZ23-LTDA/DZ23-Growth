@@ -241,6 +241,16 @@ describe('Simples que paga CBS e IBS por fora (NT 2026.005, 2.1 a 2.3)', () => {
     doc.estabelecimento.tpRegimeIbsCbs = '1';
     expect(recusa(() => corpo(doc))).toMatchObject({ reason: 'FISCAL_TRANSLATION_INVALID', field: 'estabelecimento.tpRegimeIbsCbs' });
   });
+
+  it.each(['devolucao', 'complementar'] as const)('%s de quem paga por fora: recusa com o motivo; a mesma nota sem a opção não para aqui', (finalidade) => {
+    const { referencias, tipoOperacao, origem } = dz23Referenciado(finalidade) as Json;
+    const doc: Json = { ...porFora('103'), finalidade, referencias, tipoOperacao, origem };
+    expect(recusa(() => corpo(doc, false))).toMatchObject({ reason: 'FISCAL_TRANSLATION_UNSUPPORTED', field: 'estabelecimento.tpRegimeIbsCbs', message: expect.stringMatching(/devolução nem complementar.*Fale com o contador/su) });
+    delete doc.estabelecimento.tpRegimeIbsCbs;
+    let campo: unknown;
+    try { corpo(doc, false); } catch (error) { campo = (error as Json).field; }
+    expect(campo).not.toBe('estabelecimento.tpRegimeIbsCbs');
+  });
 });
 
 describe('devolução', () => {
@@ -310,7 +320,7 @@ describe('2026 sai igual, byte a byte (retrato tirado antes da B2)', () => {
 
 describe('do motor ao documento interno (compositor)', () => {
   const SCOPE = { tenantId: TENANT, companyId: COMPANY };
-  async function compor(factDate: string, options: { crt?: '1' | '4'; porFora?: true } = {}): Promise<{ documento: Json; totals: Json }> {
+  async function compor(factDate: string, options: { crt?: '1' | '4'; porFora?: true; soDestaque?: true } = {}): Promise<{ documento: Json; totals: Json }> {
     const repository = catalogRepository();
     recordScenarioRules(repository, [
       { id: 'empresa.icms.interna.sp.SINTETICO', taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180_000 },
@@ -325,6 +335,14 @@ describe('do motor ao documento interno (compositor)', () => {
     const fiscal = { operationRuleId: OPERATION_ID, recipient: { kind: 'pj', uf: 'SP', cityIbge: '3550308', icmsTaxpayer: '1', finalConsumer: false },
       header: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 },
       items: [{ itemId: 'mesa', description: 'Mesa SINTETICO', ncm: '94036000', cest: null, origin: 0, nbs: null, lc116: null, cclasstrib: null, indOp: null, quantity: '1', unitCents: 92_072, discountCents: 0, selectiveTaxTrigger: false }] };
+    if (options.soDestaque) {
+      const preview = service.preview.bind(service);
+      service.preview = async (...args) => {
+        const pronta = structuredClone(await preview(...args));
+        for (const item of pronta.result.items) for (const line of item.taxes) line.informative = true;
+        return pronta;
+      };
+    }
     const { document, totals } = await createTaxFiscalDocumentComposer(service).compose(null, { scope: SCOPE, actorId: 'financeiro-1', type: 'nfe', purpose: 'normal', establishmentId: MATRIZ,
       knownAt: new Date('2027-03-20T12:00:00.000Z'), origin: { kind: 'manual', id: '22222222-2222-4222-8222-222222222222', ownerUserId: 'financeiro-1', factDate, recipientPartyId: null, referencedDocumentId: null, payload: { fiscal } } });
     return { documento: document as Json, totals: totals as unknown as Json };
@@ -352,6 +370,12 @@ describe('do motor ao documento interno (compositor)', () => {
     for (const { documento: outro } of [await compor(VIRADA.ultimo, { crt: '1', porFora: true }), await compor(VIRADA.primeiro, { crt: '1' }), await compor(VIRADA.primeiro)]) {
       expect(outro.estabelecimento).not.toHaveProperty('tpRegimeIbsCbs');
     }
+  });
+
+  it('Simples por fora com CBS e IBS só em destaque, sem cobrar: a nota não declara a opção', async () => {
+    const { documento } = await compor(VIRADA.primeiro, { crt: '1', porFora: true, soDestaque: true });
+    expect((documento.itens[0].impostos as Json[]).filter((linha) => linha.tipo === 'cbs')).toEqual([expect.objectContaining({ informativo: true })]);
+    expect(documento.estabelecimento).not.toHaveProperty('tpRegimeIbsCbs');
   });
 
   it.each(['1', '4'] as const)('CRT %s em 01/03/2027: sem total a pagar, e a nota fecha no preço', async (crt) => {

@@ -171,7 +171,7 @@ const schemas = {
     tags: ['finance'], security, summary: 'Avisos de pagamento parados ou falhando (o provedor avisou e a baixa não saiu) e estornos avisados sem registro',
     description: 'Só cobranças ainda em aberto, as mais antigas primeiro (até 200). Cada item: chargeId, state (parado = o prazo acabou; tentando = a rotina volta sozinha), '
       + 'reason (sem_resposta|sem_conta|sem_credencial|nao_confirmado|falha), amountCents, payerName, description, firstNoticeAt, attempts, nextCheckAt. '
-      + 'refunds: estornos avisados e ainda não registrados, com id, chargeId, reason (sem_valor = estorno parcial sem o valor; em_processamento = o provedor ainda não concluiu; sem_resposta|sem_credencial|falha), amountCents '
+      + 'refunds: estornos avisados e ainda não registrados, com id, chargeId, reason (sem_valor = estorno parcial sem o valor; em_processamento = o provedor ainda não concluiu; valor_maior_que_o_pago = o total informado passa do que foi pago e uma pessoa confere; sem_resposta|sem_credencial|falha), amountCents '
       + '(null = valor ainda não informado), chargeAmountCents, payerName, description, receivedAt, attempts, overdue (7 dias sem o valor). Exige finance_receivables: aprovar.',
     response: { 200: ok('{ items, refunds }'), 401: E401, 403: E403 },
   },
@@ -185,7 +185,7 @@ const schemas = {
   retryRefund: {
     tags: ['finance'], security, summary: 'Registra de novo um estorno avisado pelo provedor',
     description: 'Corpo { checked? }. Só entra o que falta para o total já estornado no provedor; estorno parcial que veio sem valor pergunta ao provedor. Repetir é seguro. '
-      + 'checked: true encerra o aviso sem valor de quem conferiu no provedor, só depois de 7 dias (antes, 409). '
+      + 'checked: true encerra o aviso sem valor de quem conferiu no provedor, só depois de 7 dias (antes, 409); com valor_maior_que_o_pago pode na hora e registra até o valor pago. '
       + 'O pedido fica na trilha. Devolve { state: registrado|pendente, reason }. Exige finance_receivables: aprovar.',
     params: { type: 'object', properties: { noticeId: { type: 'string', description: 'UUID do aviso de estorno' } } },
     response: { 200: ok('{ state, reason }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },

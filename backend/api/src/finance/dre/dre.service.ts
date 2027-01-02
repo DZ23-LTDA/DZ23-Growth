@@ -88,6 +88,7 @@ export class DreService<Tx = unknown> {
     dreMonths(input.from, input.to);
     const { fromDate, toDate } = dreDateRange(input.from, input.to);
     const partial = visibility.costCenterIds !== 'all' || (input.basis === 'caixa' && visibility.bankAccountIds !== 'all');
+    const units = visibility.businessUnitIds ?? [];
     return this.read(scope, async (tx) => {
       const layout = await this.layoutForReport(tx, scope, input.layoutId);
       const closed = await this.backend.repository.closedLayouts(tx, scope, input.layoutId);
@@ -101,14 +102,14 @@ export class DreService<Tx = unknown> {
         basis: input.basis, fromDate, toDate, visibility, ...(input.costCenterIds === undefined ? {} : { costCenterIds: input.costCenterIds }),
       });
       const categories = await this.backend.repository.categories(tx, scope);
-      const facts = applies && whole ? await this.backend.repository.salesTaxes(tx, scope, { since, from: fromDate, to: toDate }) : null;
+      const facts = applies && whole ? await this.backend.repository.salesTaxes(tx, scope, { since, from: fromDate, to: toDate }, units) : null;
       const { rows, added, notesCents, purchaseCreditCents, postedCents } = facts ? withSaleTaxes(scope, input.from, [...earlier, ...aggregate.rows], facts, categories) : { rows: aggregate.rows, added: {}, ...NO_SALE_TAXES };
       const addedCents = Object.values(added).reduce((sum, cents) => assertSafeCents(sum + cents), 0);
       const report = buildDreReport({
         basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, closed, rows, categories,
         ledgerResultCents: assertSafeCents(aggregate.ledgerResultCents - addedCents), partial,
       });
-      return applies ? { ...report, saleTaxes: { included: whole, addedCents, months: added, notesCents, purchaseCreditCents, postedCents, salesWithoutNote: facts?.salesWithoutNote ?? 0 } } : report;
+      return applies ? { ...report, saleTaxes: { included: whole, addedCents, months: added, notesCents, purchaseCreditCents, postedCents, salesWithoutNote: facts?.salesWithoutNote ?? 0, ...(whole && units !== 'all' ? { salesWithoutNoteByUnit: true as const } : {}) } } : report;
     });
   }
 

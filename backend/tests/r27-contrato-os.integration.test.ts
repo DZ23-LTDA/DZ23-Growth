@@ -317,7 +317,7 @@ describeWithDatabase('R27-B6: contrato e ordem de serviço com o valor da nota n
     try {
       await passar('2027-04-05');
       for (const nome of ['venda', 'titulo']) {
-        expect(await situacao(nome), nome).toMatchObject({ rows: [], proxima: '2027-03-20', tarefa: { status: 'open', description: expect.stringMatching(/foi cancelada, e março\/2027 voltou a ficar em aberto/u) } });
+        expect(await situacao(nome), nome).toMatchObject({ rows: [], proxima: '2027-04-20', tarefa: { status: 'open', description: expect.stringMatching(/foi cancelada, e março\/2027 voltou a ficar em aberto/u) } });
       }
     } finally {
       travada = false;

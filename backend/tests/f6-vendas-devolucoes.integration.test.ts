@@ -1027,20 +1027,10 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     }
   }, 180_000);
 
-  it('margem e DRE do Lucro Real: compra de 1.000,00 e venda de 1.500,00 dão 372,07 nas duas, com a guia lançada ou não, no mês ou no seguinte', async () => {
-    const [february, march] = [{ from: '2028-02-01', to: '2028-02-29' }, { from: '2028-03-01', to: '2028-03-31' }];
-    const now = new Date('2028-04-10T15:00:00Z');
-    const good = await createCatalogProduct(admin, A, { name: 'Estante' });
-    await move('2028-02-03', { kind: 'purchase_receipt', qtyMilli: 1_000, valueCents: 74_415, productId: good });
-    const sale = { ...lab.venda(randomUUID(), 97_000, '2028-02-10', 0, 'u-ana'), lines: [{ id: randomUUID(), item_id: good, description: 'Estante SINTETICO', line_cents: 150_000, allocated_cents: 0 }] };
-    await gravarVendas(admin, A, { caixa: [], vendas: [sale] }, [unit]);
-    await move('2028-02-10', { kind: 'sale_output', qtyMilli: 1_000, productId: good, origin: { kind: 'venda', id: sale.id } });
-    const noteId = await lab.note({ kind: 'venda', sale: sale.id });
-    await untriggered('fiscal_tax_calculations', `UPDATE public.fiscal_tax_calculations SET result = result || $2::jsonb WHERE id = (SELECT calculation_id FROM public.fiscal_documents WHERE id = $1)`,
-      [noteId, JSON.stringify({ items: [{ itemId: sale.lines[0]!.id, allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 },
-        taxes: [['icms', 27_000], ['pis', 2_030], ['cofins', 9_348]].map(([taxKind, amountCents]) => ({ taxKind, amountCents, informative: false })) }] })]);
-    await post('receber', 'vendas_produtos', 150_000, '2028-02-10');
-    const account = await post('pagar', 'custo_mercadorias', 100_000, '2028-02-03');
+  /** Lucro Real, o exemplo da margem: compra de 1.000,00 com 255,85 de crédito (estoque 744,15) e venda de 1.500,00 com 383,78 de imposto na nota. */
+  const buyForResale = async (good: string, day: string) => {
+    await move(day, { kind: 'purchase_receipt', qtyMilli: 1_000, valueCents: 74_415, productId: good });
+    const account = await post('pagar', 'custo_mercadorias', 100_000, day);
     const [receipt, line] = [randomUUID(), randomUUID()];
     await untriggered('purchase_receipts', `INSERT INTO public.purchase_receipts (id, tenant_id, company_id, supplier_party_id, location_id, business_unit_id, status, goods_cents, total_cost_cents, payable_document_id, idempotency_key, request_fingerprint,
         confirm_idempotency_key, confirm_fingerprint, confirmed_at, confirmed_by, created_by)
@@ -1048,7 +1038,25 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       [receipt, A.tenantId, A.companyId, party.ana, location, account, `margem-dre-${receipt}`, 'a'.repeat(64)]);
     await untriggered('purchase_receipt_lines', `INSERT INTO public.purchase_receipt_lines (id, tenant_id, company_id, receipt_id, line_no, product_id, qty, purchase_unit, conversion_factor, stock_qty, unit_price_cents, product_cents, cost_cents,
         invoice_issued_on, invoice_supplier_regime, invoice_icms_cents, invoice_pis_cofins_taxed, invoice_own_use, credit_icms_cents, credit_pis_cents, credit_cofins_cents, created_by)
-      VALUES ($1, $2, $3, $4, 1, $5, 1, 'UN', 1, 1, 100000, 100000, 74415, '2028-02-03', 'normal', 18000, true, false, 18000, 1353, 6232, 'teste')`, [line, A.tenantId, A.companyId, receipt, good]);
+      VALUES ($1, $2, $3, $4, 1, $5, 1, 'UN', 1, 1, 100000, 100000, 74415, $6, 'normal', 18000, true, false, 18000, 1353, 6232, 'teste')`, [line, A.tenantId, A.companyId, receipt, good, day]);
+  };
+  const sellWithNote = async (good: string, day: string) => {
+    const sale = { ...lab.venda(randomUUID(), 97_000, day, 0, 'u-ana'), lines: [{ id: randomUUID(), item_id: good, description: 'Estante SINTETICO', line_cents: 150_000, allocated_cents: 0 }] };
+    await gravarVendas(admin, A, { caixa: [], vendas: [sale] }, [unit]);
+    await move(day, { kind: 'sale_output', qtyMilli: 1_000, productId: good, origin: { kind: 'venda', id: sale.id } });
+    const noteId = await lab.note({ kind: 'venda', sale: sale.id });
+    await untriggered('fiscal_tax_calculations', `UPDATE public.fiscal_tax_calculations SET result = result || $2::jsonb WHERE id = (SELECT calculation_id FROM public.fiscal_documents WHERE id = $1)`,
+      [noteId, JSON.stringify({ items: [{ itemId: sale.lines[0]!.id, allocated: { freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 },
+        taxes: [['icms', 27_000], ['pis', 2_030], ['cofins', 9_348]].map(([taxKind, amountCents]) => ({ taxKind, amountCents, informative: false })) }] })]);
+    await post('receber', 'vendas_produtos', 150_000, day);
+  };
+
+  it('margem e DRE do Lucro Real: compra de 1.000,00 e venda de 1.500,00 dão 372,07 nas duas, com a guia lançada ou não, no mês ou no seguinte', async () => {
+    const [february, march] = [{ from: '2028-02-01', to: '2028-02-29' }, { from: '2028-03-01', to: '2028-03-31' }];
+    const now = new Date('2028-04-10T15:00:00Z');
+    const good = await createCatalogProduct(admin, A, { name: 'Estante' });
+    await buyForResale(good, '2028-02-03');
+    await sellWithNote(good, '2028-02-10');
     const results = async () => {
       const both = [];
       for (const period of [february, march, { from: february.from, to: march.to }]) {
@@ -1067,8 +1075,31 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(await results(), 'parte da guia no mês da venda').toEqual([37_207, 0, 37_207]);
     await post('pagar', 'impostos_vendas', 10_000, '2028-03-20');
     expect(await results(), 'o resto no mês seguinte').toEqual([37_207, 0, 37_207]);
-    const screen = await new DreService(postgresDreBackend(database)).report(A, { costCenterIds: 'all', bankAccountIds: 'all' }, { from: '2028-02', to: '2028-03', basis: 'competencia' });
+    const screen = await new DreService(postgresDreBackend(database)).report(A, { costCenterIds: 'all', bankAccountIds: 'all', businessUnitIds: 'all' }, { from: '2028-02', to: '2028-03', basis: 'competencia' });
     expect(screen.saleTaxes).toEqual({ included: true, addedCents: 0, months: { '2028-02': 10_000, '2028-03': -10_000 }, notesCents: 38_378, purchaseCreditCents: 25_585, postedCents: 12_793, salesWithoutNote: 0 });
+  }, 120_000);
+
+  it('guia paga num mês em que o crédito das compras passa do imposto das vendas: o lucro é o mesmo com e sem ela, e a conferência diária refaz a conta', async () => {
+    const now = new Date('2029-04-10T15:00:00Z');
+    const good = await createCatalogProduct(admin, A, { name: 'Estante do trimestre' });
+    await buyForResale(good, '2029-01-03');
+    await sellWithNote(good, '2029-01-10');
+    await buyForResale(good, '2029-02-03');
+    await sellWithNote(good, '2029-03-10');
+    const results = async () => {
+      const shown = [];
+      for (const period of [{ from: '2029-01-01', to: '2029-01-31' }, { from: '2029-02-01', to: '2029-02-28' }, { from: '2029-03-01', to: '2029-03-31' }, { from: '2029-01-01', to: '2029-03-31' }]) {
+        const report = await open(dreReport, period, { basis: 'competencia' }, { now });
+        expect(await raw('dre_gerencial', period)).toMatchObject({ dre_resultado: report.totals.dre_resultado });
+        shown.push(report.totals.dre_resultado);
+      }
+      return shown;
+    };
+    // Janeiro 1.500,00 − 383,78 − 744,15; fevereiro só a compra, 744,15; março só a venda, 1.116,22.
+    const expected = [37_207, -74_415, 111_622, 74_414];
+    expect(await results(), 'sem guia').toEqual(expected);
+    await post('pagar', 'impostos_vendas', 12_793, '2029-02-20');
+    expect(await results(), 'guia de janeiro paga em fevereiro').toEqual(expected);
   }, 120_000);
 
   it('receita líquida: o ICMS, o PIS e a Cofins das notas saem da margem e da DRE uma vez só, e a conferência diária refaz os mesmos números', async () => {
@@ -1096,7 +1127,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     const after = await dre();
     expect(after.totals.dre_resultado).toBe(before - NOTE - 46_189);
     expect(after.reconciliation.every((line) => line.differenceCents === 0)).toBe(true);
-    const screen = await new DreService(postgresDreBackend(database)).report(A, { costCenterIds: 'all', bankAccountIds: 'all' }, { from: '2027-02', to: '2027-02', basis: 'competencia' });
+    const screen = await new DreService(postgresDreBackend(database)).report(A, { costCenterIds: 'all', bankAccountIds: 'all', businessUnitIds: 'all' }, { from: '2027-02', to: '2027-02', basis: 'competencia' });
     expect([screen.ledgerCheck.reportResultCents, screen.saleTaxes]).toEqual([after.totals.dre_resultado, { included: true, addedCents: earlier.cents + 46_189, months: { '2027-02': earlier.cents + 46_189 }, notesCents: earlier.cents + 46_189, purchaseCreditCents: 0, postedCents: 0, salesWithoutNote: earlier.salesWithoutNote + 1 }]);
     expect(await raw('dre_gerencial', february)).toMatchObject({ dre_resultado: after.totals.dre_resultado });
     expect(await cash()).toBe(cashBefore);

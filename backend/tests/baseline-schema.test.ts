@@ -280,6 +280,7 @@ const FORWARD_MIGRATIONS = [
   '20261229000965_segundo_fator_decisao_e_integracao.sql', // DEC-90: segundo-fator-obrigatorio.integration.test.ts
   '20261229000970_f3_estorno_em_processamento.sql', // payment-webhooks.integration.test.ts
   '20261229000975_motor_valor_da_autoridade_total.sql', // fiscal-valor-da-autoridade.integration.test.ts, migration-cycle.integration.test.ts
+  '20261229000980_f3_estorno_conferido.sql', // payment-webhooks.integration.test.ts
   '20270101000050_f5_credito_no_recebimento_manual.sql', // credito-recebimento-manual.integration.test.ts
 ];
 

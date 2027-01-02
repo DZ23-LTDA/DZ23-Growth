@@ -72,12 +72,13 @@ function sourceLink(line: DreLine | undefined, month: string, categories: readon
 function saleTaxesText({ saleTaxes }: DreReport): string[] {
   if (!saleTaxes) return [];
   if (!saleTaxes.included) return ["Com filtro por centro de custo, o ICMS, o PIS e a Cofins das notas de venda não são descontados: a nota não se divide por centro."];
-  const { addedCents, notesCents, purchaseCreditCents, postedCents, salesWithoutNote } = saleTaxes;
+  const { addedCents, notesCents, purchaseCreditCents, postedCents, salesWithoutNote, salesWithoutNoteByUnit } = saleTaxes;
   const source = `${formatCents(notesCents)} de ICMS, PIS e Cofins das notas de venda${purchaseCreditCents === 0 ? "" : `, menos ${formatCents(purchaseCreditCents)} de crédito das compras`}`;
   return [
     ...(addedCents === 0 || postedCents !== 0 ? [] : [`As deduções incluem ${source}. Quando pagar a guia, lance em Impostos sobre vendas: ela entra no lugar desse valor e não é descontada de novo.`]),
     ...(postedCents === 0 ? [] : [`Confira as deduções: foram lançados ${formatCents(postedCents)} de imposto sobre vendas. Pelas notas, o período tem ${source}. O lançado vale como esse imposto, e a DRE acertou ${formatCents(addedCents)}. Se no lançado há outra dedução, como o ISS, o imposto das notas ficou menor do que é.`]),
     ...(salesWithoutNote === 0 ? [] : [`${salesWithoutNote} ${salesWithoutNote === 1 ? "venda do período está" : "vendas do período estão"} sem nota autorizada: o imposto ${salesWithoutNote === 1 ? "dela" : "delas"} não foi descontado.`]),
+    ...(salesWithoutNoteByUnit ? ["O aviso de venda sem nota autorizada conta só as vendas das unidades que o seu acesso alcança."] : []),
   ];
 }
 

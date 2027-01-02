@@ -104,7 +104,9 @@ Regras:
 - **Nota da venda do caixa (REQ-F4-095, 01/01/2027):** a data do fato é o dia em que a venda foi feita (`sold_at` na venda sem internet,
   `created_at` na outra), no fuso do **estabelecimento do terminal** (sem ele, o da matriz). Um cálculo só, `pos/pos-sale-day.ts`, serve ao preço,
   à regra de imposto e à nota. A hora do aparelho nunca leva a venda para antes da abertura do turno, gravada pelo servidor,
-  nem para depois da prova do servidor (a chegada da venda ou, se antes, o fechamento do turno); o ano é sempre o da prova. O dia da venda em Vendas, no financeiro e nos relatórios
+  nem para depois da prova do servidor (a chegada da venda ou, se antes, o fechamento do turno); e a venda só fica antes de uma
+  virada do imposto (todo 1º de janeiro e o início da cobrança de CBS e IBS, hoje 01/03/2027) com essa prova: sem ela, vale o dia da prova, e a venda sem
+  internet fica a conferir em Caixa › Pendências, com o motivo `dia_da_virada`. Nota já autorizada não é refeita. O dia da venda em Vendas, no financeiro e nos relatórios
   continua o da empresa. Venda digitada, contrato e nota manual já trazem uma data, não um instante: vale a data gravada.
 - **Fora do alcance (continua em `America/Sao_Paulo`; registrado em evidencias/F03/FUSO/README.md):** dia do extrato
   OFX e do Open Finance quando o arquivo/provedor manda instante com hora (`ofx.ts`, `open-finance/http.ts`); fontes de

@@ -10,12 +10,14 @@ import { sql } from 'drizzle-orm';
 
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { formatBRL } from '../../../shared/src/money.js';
+import { DEFAULT_PRICE_TAX_MODE } from '../../../shared/src/price-tax.js';
 import { adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { addDays } from '../sales/sales-totals.js';
 import { adjustmentPendingFor, monthLabel } from './adjustment.service.js';
 import { ContractApiError, contractAmountCents, contractNotFound, contractsTimeZoneOf } from './contracts.service.js';
 import { dateLabel } from './waiting-charge.js';
 
+import type { PriceTaxMode } from '../../../shared/src/price-tax.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { AdjustmentLocks, ChargeKey, ChargeLink, ContractNoticePort } from './adjustment.service.js';
@@ -31,8 +33,10 @@ export interface HandCharge extends ChargeLink {
   date: string;
 }
 
-/** O mês que espera a resposta. O contrato já seguiu para a data seguinte; os itens e o desconto são os do dia em que ele ficou à espera. */
-export interface HeldMonth extends ChargeKey { id: string; dueDate: string; heldOn: string; terms: Pick<RecurringContract, 'items' | 'discount'> }
+/** O preço combinado no dia em que o mês ficou à espera: itens, desconto e modo do preço. É por ele, sempre, que o mês é cobrado. */
+export type HeldTerms = Pick<RecurringContract, 'items' | 'discount'> & { priceTaxMode: PriceTaxMode };
+/** O mês que espera a resposta. O contrato já seguiu para a data seguinte. */
+export interface HeldMonth extends ChargeKey { id: string; dueDate: string; heldOn: string; terms: HeldTerms }
 
 export interface LinkedHandCharge extends ChargeKey { id: string; dueDate: string; charge: ChargeLink & { number?: number } }
 
@@ -53,6 +57,8 @@ export interface HandChargeStore<Tx> {
   hold(tx: Tx, scope: ContractsScope, month: Omit<HeldMonth, 'id'>, actorId: string): Promise<boolean>;
   /** Os meses que ainda esperam: os da empresa, ou o informado. */
   held(tx: Tx, scope: ContractsScope, charge?: ChargeKey): Promise<HeldMonth[]>;
+  /** A cobrança à mão do mês que esperou foi cancelada: ele volta a esperar, com o preço guardado. `false` = o mês nunca esperou. */
+  holdAgain(tx: Tx, scope: ContractsScope, charge: ChargeKey): Promise<boolean>;
   /** O mês foi resolvido. `false` = outra execução já resolveu. */
   release(tx: Tx, scope: ContractsScope, id: string): Promise<boolean>;
 }
@@ -96,7 +102,8 @@ export async function holdMonth<Tx>(deps: HandChargeDependencies<Tx>, tx: Tx, sc
   const { store, handCharges } = deps;
   const dueDate = contract.nextBillingDate!;
   const competence = competenceOf(dueDate);
-  if (!await handCharges.hold(tx, scope, { contractId: contract.id, competence, dueDate, heldOn: today, terms: { items: contract.items, discount: contract.discount } }, actorId)) return null;
+  if (!await handCharges.hold(tx, scope, { contractId: contract.id, competence, dueDate, heldOn: today,
+    terms: { items: contract.items, discount: contract.discount, priceTaxMode: contract.priceTaxMode ?? DEFAULT_PRICE_TAX_MODE } }, actorId)) return null;
   const deferred = await deferAdjustment(deps, tx, scope, contract, 'O mês espera a resposta da tarefa: o reajuste é reavaliado na próxima cobrança do contrato', { now, actorId });
   const { nextDate, patch } = advanceOf(contract, contract.billingsGenerated + 1);
   const { before } = await store.repository.update(tx, scope, contract.id, patch, actorId);
@@ -182,16 +189,18 @@ export async function answerHandCharge<Tx>(deps: HandChargeDependencies<Tx> & { 
   });
 }
 
-/** A venda ou a conta ligada foi cancelada: o mês volta a ficar em aberto. */
+/** A venda ou a conta ligada foi cancelada: o mês volta a ficar em aberto. O que esperou a resposta volta a esperar, e o contrato não muda de data. */
 export async function reopenCancelledMonth<Tx>({ store, notices, handCharges }: Omit<HandChargeDependencies<Tx>, 'locks'>, scope: ContractsScope, link: LinkedHandCharge,
   { today, actorId, audit }: { today: string; actorId: string; audit: AuditWriter<Tx> }): Promise<void> {
   await store.transaction(scope, async (tx) => {
     const contract = await store.repository.lock(tx, scope, link.contractId);
     if (!await handCharges.reopen(tx, scope, link.id)) return;
     const active = contract.status === 'ativo' && contract.nextBillingDate !== undefined;
-    if (active) {
+    const heldAgain = active && await handCharges.holdAgain(tx, scope, link);
+    const nextBillingDate = active && !heldAgain && link.dueDate < contract.nextBillingDate! ? link.dueDate : contract.nextBillingDate;
+    if (active && !heldAgain) {
       await store.repository.update(tx, scope, contract.id, { billingsGenerated: Math.max(0, contract.billingsGenerated - 1),
-        ...(link.dueDate < contract.nextBillingDate! ? { nextBillingDate: link.dueDate } : {}) }, actorId);
+        ...(nextBillingDate === contract.nextBillingDate ? {} : { nextBillingDate }) }, actorId);
     }
     const month = monthLabel(link.competence);
     const made = madeByHand(link.charge);
@@ -202,7 +211,7 @@ export async function reopenCancelledMonth<Tx>({ store, notices, handCharges }: 
       action: 'contract.billing.hand_charge_cancelled', resource: 'sales_contracts', recordId: contract.id, scope,
       summary: `Contrato nº ${contract.number}: ${made} foi cancelada; ${month} voltou a ficar em aberto`,
       before: { nextBillingDate: contract.nextBillingDate ?? null },
-      after: { competence: link.competence, charge: { kind: link.charge.kind, id: link.charge.id }, nextBillingDate: active && link.dueDate < contract.nextBillingDate! ? link.dueDate : contract.nextBillingDate ?? null },
+      after: { competence: link.competence, charge: { kind: link.charge.kind, id: link.charge.id }, nextBillingDate: nextBillingDate ?? null },
     }, store.auditTransaction(tx));
   });
 }
@@ -297,6 +306,12 @@ export const postgresHandCharges: HandChargeStore<DatabaseTransaction> = {
     return rows as unknown as HeldMonth[];
   },
 
+  async holdAgain(tx, scope, charge) {
+    const { rows } = await tx.execute(sql`UPDATE public.sales_contract_held_months SET released_at = NULL
+      WHERE id = (SELECT h.id FROM public.sales_contract_held_months AS h WHERE ${ofMonth(scope, charge)} ORDER BY h.created_at, h.id LIMIT 1) AND released_at IS NOT NULL RETURNING id`);
+    return rows.length === 1;
+  },
+
   async release(tx, scope, id) {
     const { rows } = await tx.execute(sql`UPDATE public.sales_contract_held_months SET released_at = pg_catalog.now()
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${id}::uuid AND released_at IS NULL RETURNING id`);
@@ -354,6 +369,13 @@ export class InMemoryHandCharges implements HandChargeStore<unknown> {
 
   async held(_tx: unknown, _scope: ContractsScope, charge?: ChargeKey): Promise<HeldMonth[]> {
     return this.months.filter((month) => !month.released && (!charge || (month.contractId === charge.contractId && month.competence === charge.competence)));
+  }
+
+  async holdAgain(_tx: unknown, _scope: ContractsScope, { contractId, competence }: ChargeKey): Promise<boolean> {
+    const month = this.months.find((item) => item.contractId === contractId && item.competence === competence);
+    if (!month?.released) return false;
+    delete month.released;
+    return true;
   }
 
   async release(_tx: unknown, _scope: ContractsScope, id: string): Promise<boolean> {

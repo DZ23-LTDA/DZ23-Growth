@@ -317,9 +317,15 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
       ['2027-01-05', { ...sold, openedAt: '2026-12-30T12:00:00Z', soldAt: '2026-12-30T15:00:00Z' }], // aparelho atrasado
       ['2026-12-31', { ...sold, soldAt: '2027-01-01T03:02:00Z', recordedAt: '2027-01-01T02:58:00Z' }], // aparelho 4 minutos adiantado
       ['2026-12-31', { ...sold, openedAt: '2026-12-31T20:00:00Z', soldAt: '2026-12-30T15:00:00Z', closedAt: '2027-01-01T01:00:00Z' }], // antes da abertura do turno
-      ['2026-12-31', { ...sold, soldAt: '2027-01-03T15:00:00Z', closedAt: '2027-01-01T01:00:00Z' }], // depois do fechamento do turno
+      ['2027-01-03', { ...sold, soldAt: '2027-01-03T15:00:00Z', closedAt: '2027-01-01T01:00:00Z' }], // depois do fechamento do turno: ele não prova a venda
       ['2028-01-03', { openedAt: '2027-12-31T12:00:00Z', soldAt: '2027-12-31T22:00:00Z', recordedAt: '2028-01-03T15:00:00Z' }], // a mesma regra em toda virada de ano
       ['2027-12-31', { openedAt: '2027-12-31T12:00:00Z', soldAt: '2027-12-31T22:00:00Z', recordedAt: '2028-01-03T15:00:00Z', closedAt: '2028-01-01T02:00:00Z' }],
+      ['2027-03-05', { openedAt: '2027-02-28T12:00:00Z', soldAt: '2027-02-28T22:00:00Z', recordedAt: '2027-03-05T15:00:00Z' }], // e no início da cobrança
+      ['2027-02-28', { openedAt: '2027-02-28T12:00:00Z', soldAt: '2027-02-28T22:00:00Z', recordedAt: '2027-03-05T15:00:00Z', closedAt: '2027-03-01T02:59:00Z' }],
+      ['2027-03-01', { openedAt: '2027-02-28T12:00:00Z', soldAt: '2027-02-28T22:00:00Z', recordedAt: '2027-03-05T15:00:00Z', closedAt: '2027-03-01T03:00:00Z' }],
+      ['2027-03-05', { openedAt: '2027-02-28T12:00:00Z', soldAt: '2027-03-01T02:40:00Z', recordedAt: '2027-03-05T15:00:00Z', closedAt: '2027-03-01T02:37:00Z' }], // três minutos depois do fechamento
+      ['2027-03-05', { openedAt: '2026-12-31T12:00:00Z', soldAt: '2026-12-31T22:00:00Z', recordedAt: '2027-03-05T15:00:00Z' }], // duas viradas de uma vez
+      ['2027-01-20', { openedAt: '2027-01-20T12:00:00Z', soldAt: '2027-01-20T15:00:00Z', recordedAt: '2027-02-10T15:00:00Z' }], // sem virada no meio
     ] as const;
     const expected = new Map<string, string>();
     for (const [index, [day, moment]] of cases.entries()) {
@@ -334,7 +340,7 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
     const after = (await postgresSalesWithoutDocument(database).list(company, { limit: 50, from: WINDOW.startsOn })).items;
     expect(new Map([...before.map((item) => [item.saleId, item.factDate] as const), ...after.map((item) => [item.saleId, item.issueDate] as const)])).toEqual(expected);
     expect(before.map((item) => item.recordedLate)).toEqual(before.map(() => undefined));
-    expect([before.length, after.length]).toEqual([10, 12]); // cinco casos de 2026 e seis depois da virada, com e sem o espelho
+    expect([before.length, after.length]).toEqual([8, 26]); // quatro casos de 2026 e treze depois da virada, com e sem o espelho
     // Matriz em outro fuso que o da empresa: o terminal sem estabelecimento usa o da matriz.
     await admin.query("UPDATE company_establishments SET time_zone = 'America/Manaus' WHERE company_id = $1 AND is_head_office", [company.companyId]);
     const head = await posSale(company, { number: 20, recordedAt: '2027-01-01T03:30:00Z', openedAt: sold.openedAt });
@@ -350,7 +356,7 @@ describeWithDatabase('R27-AVISO no Postgres', () => {
       pos: await sources.posSaleDay(tx, company, offline.posId), none: await sources.posSaleDay(tx, company, randomUUID()),
       sale: (await sources.sale(tx, company, offline.saleId))!.createdAt,
     }));
-    expect(read).toEqual({ pos: { day: '2027-01-05', provenOn: '2027-01-05' }, none: null, sale: '2026-12-10T12:00:00.000Z' });
+    expect(read).toEqual({ pos: { day: '2027-01-05', provenOn: '2027-01-05', movedFrom: '2026-12-31' }, none: null, sale: '2026-12-10T12:00:00.000Z' });
     await expect(database.withTenantScope(company, (tx) => tx.execute(sql`UPDATE public.sales_documents SET created_at = '2026-01-01T00:00:00Z' WHERE id = ${offline.saleId}::uuid`)))
       .rejects.toMatchObject({ cause: { message: expect.stringContaining('permission denied for table sales_documents') } });
     // Nem na criação: venda gravada com instante escolhido não recebe itens.

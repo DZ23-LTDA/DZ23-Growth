@@ -56,6 +56,7 @@ const UNUSUAL_LABEL: Record<string, string> = {
   aparelho_nao_liberado: "aparelho não registrado ou desativado",
   aparelho_parado: "aparelho estava parado há dias",
   sem_assinatura: "chegou com a assinatura vencida",
+  dia_da_virada: "pela hora do aparelho foi feita antes da mudança do imposto, mas o sistema só confirmou depois: a nota sai com o dia em que a venda chegou, e quem confere isso é o contador",
 };
 
 function unusualText(reasons: string[]): string {

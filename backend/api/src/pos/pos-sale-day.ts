@@ -3,8 +3,11 @@
  * e nas listas de venda sem nota (`posSaleDayJoin`, o mesmo cálculo em SQL).
  *
  * - Prova: o que o servidor gravou. A venda existia quando chegou (`created_at`) ou, se antes disso, quando o turno dela foi fechado (`closed_at`).
+ *   O fechamento não prova a venda que o próprio aparelho data de depois dele: para essa, só a chegada.
  * - Hora: a da venda sem internet (`sold_at`), nunca depois da prova nem antes da abertura do turno; na venda com internet, a do registro no servidor.
- * - Ano: é o da prova. A hora do aparelho não leva a venda para o ano anterior, em que a regra de imposto é outra: nesse caso vale o dia da prova.
+ * - Virada: o dia em que a regra de imposto muda, todo 1º de janeiro e o início da cobrança de CBS e IBS (`REFORM_CHARGE_SINCE`). A hora do aparelho
+ *   não leva a venda para antes da virada sem prova: nesse caso vale o dia da prova, e `movedFrom` diz o dia que o aparelho marcou. Essa venda fica a
+ *   conferir (`offline-sync/`, motivo `dia_da_virada`). Nota já autorizada não muda.
  * - Fuso: o do estabelecimento do terminal; terminal sem estabelecimento usa o da matriz e, sem matriz, o da empresa.
  *
  * O dia da venda em Vendas, no financeiro e nos relatórios continua o da empresa (`pos_sales.business_date`).
@@ -13,6 +16,7 @@ import { sql } from 'drizzle-orm';
 
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { REFORM_CHARGE_SINCE } from '../fiscal/tax-rules/reform-calendar.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -29,17 +33,21 @@ export interface PosSaleMoment {
   timeZone: string;
 }
 
-/** `provenOn`: o dia em que o servidor prova que a venda já existia. */
-export interface PosSaleDay { day: string; provenOn: string }
+/** `provenOn`: o dia em que o servidor prova que a venda já existia. `movedFrom`: o dia da hora do aparelho, só na venda que a virada trouxe para `day`. */
+export interface PosSaleDay { day: string; provenOn: string; movedFrom?: string }
+
+/** A última virada até este dia. */
+const turnUntil = (day: string) => [`${day.slice(0, 4)}-01-01`, REFORM_CHARGE_SINCE].filter((turn) => turn <= day).sort().at(-1)!;
 
 const earlier = (a: Date, b: Date | null) => (b !== null && b < a ? b : a);
 
 export function posSaleDayOf({ soldOfflineAt, recordedAt, shiftOpenedAt, shiftClosedAt, timeZone }: PosSaleMoment): PosSaleDay {
-  const proof = earlier(recordedAt, shiftClosedAt);
+  const closing = soldOfflineAt !== null && shiftClosedAt !== null && soldOfflineAt > shiftClosedAt ? null : shiftClosedAt;
+  const proof = earlier(recordedAt, closing);
   const sold = soldOfflineAt ?? recordedAt;
   const day = businessDateOf(earlier(shiftOpenedAt !== null && sold < shiftOpenedAt ? shiftOpenedAt : sold, proof), timeZone);
   const provenOn = businessDateOf(proof, timeZone);
-  return { day: day.slice(0, 4) < provenOn.slice(0, 4) ? provenOn : day, provenOn };
+  return day < turnUntil(provenOn) ? { day: provenOn, provenOn, movedFrom: day } : { day, provenOn };
 }
 
 const instant = (value: unknown): Date | null => (value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null);
@@ -77,6 +85,8 @@ export const posSaleDayJoin = (scope: PosScope, timeZone: string): SQL => sql`LE
             LEFT JOIN public.pos_terminals AS pt ON pt.tenant_id = pr.tenant_id AND pt.company_id = pr.company_id AND pt.id = pr.terminal_id
             LEFT JOIN public.company_establishments AS pe ON pe.tenant_id = ps.tenant_id AND pe.company_id = ps.company_id
                  AND pe.id = COALESCE(pt.establishment_id, (SELECT h.id FROM public.company_establishments AS h WHERE h.tenant_id = ${scope.tenantId} AND h.company_id = ${scope.companyId} AND h.is_head_office))
-            CROSS JOIN LATERAL (SELECT (LEAST(GREATEST(COALESCE(ps.sold_at, ps.created_at), pr.opened_at), ps.created_at, pr.closed_at) AT TIME ZONE COALESCE(pe.time_zone, ${timeZone}))::date AS sold_on,
-                                       (LEAST(ps.created_at, pr.closed_at) AT TIME ZONE COALESCE(pe.time_zone, ${timeZone}))::date AS proven_on) AS pd
-            CROSS JOIN LATERAL (SELECT CASE WHEN pg_catalog.date_part('year', pd.sold_on) < pg_catalog.date_part('year', pd.proven_on) THEN pd.proven_on ELSE pd.sold_on END AS day, pd.proven_on) AS pos_day`;
+            CROSS JOIN LATERAL (SELECT CASE WHEN ps.sold_at > pr.closed_at THEN NULL ELSE pr.closed_at END AS closed_at) AS pc
+            CROSS JOIN LATERAL (SELECT (LEAST(GREATEST(COALESCE(ps.sold_at, ps.created_at), pr.opened_at), ps.created_at, pc.closed_at) AT TIME ZONE COALESCE(pe.time_zone, ${timeZone}))::date AS sold_on,
+                                       (LEAST(ps.created_at, pc.closed_at) AT TIME ZONE COALESCE(pe.time_zone, ${timeZone}))::date AS proven_on) AS pd
+            CROSS JOIN LATERAL (SELECT CASE WHEN pd.sold_on < GREATEST(pg_catalog.date_trunc('year', pd.proven_on::timestamp)::date,
+                                            CASE WHEN pd.proven_on >= ${REFORM_CHARGE_SINCE}::date THEN ${REFORM_CHARGE_SINCE}::date END) THEN pd.proven_on ELSE pd.sold_on END AS day, pd.proven_on) AS pos_day`;

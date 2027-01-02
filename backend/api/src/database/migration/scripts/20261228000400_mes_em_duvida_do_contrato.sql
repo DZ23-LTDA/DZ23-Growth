@@ -1,6 +1,6 @@
 -- CBS-MARCO-5: o mês do contrato que espera a resposta de uma pessoa fica guardado aqui, e o contrato segue cobrando os outros meses. `terms`
--- são os itens e o desconto do contrato no dia em que o mês parou: o reajuste de um mês posterior não muda o preço do mês parado. Respondida a
--- pergunta, `released_at` é preenchido. A empresa com mês parado entra na lista da rotina mesmo sem contrato a vencer.
+-- são os itens, o desconto e o modo do preço no dia em que o mês parou: o mês é cobrado por eles, mesmo que o contrato mude depois. Respondida a
+-- pergunta, `released_at` é preenchido; cancelada a cobrança à mão que valia pelo mês, volta a ficar vazio. A empresa com mês parado entra na lista da rotina mesmo sem contrato a vencer.
 -- Migração para a frente; roda na transação do motor, como dz23_migrator. Tabela nova: a versão anterior do programa não a lê nem grava.
 -- Proteções: RLS ligado e forçado, políticas por empresa, privilégio mínimo (o app só insere, lê e grava `released_at`), conferência no fim.
 -- Reversão manual: scripts/down/20261228000400_mes_em_duvida_do_contrato.sql.
@@ -39,9 +39,10 @@ CREATE TABLE public.sales_contract_held_months (
     CONSTRAINT sales_contract_held_months_scope_check CHECK (((pg_catalog.char_length(tenant_id) >= 1) AND (pg_catalog.char_length(tenant_id) <= 200) AND (pg_catalog.char_length(company_id) >= 1) AND (pg_catalog.char_length(company_id) <= 200))),
     CONSTRAINT sales_contract_held_months_competence_check CHECK ((competence ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'::text)),
     CONSTRAINT sales_contract_held_months_terms_check CHECK (((pg_catalog.jsonb_typeof(terms) = 'object'::text) AND (pg_catalog.jsonb_typeof((terms -> 'items'::text)) = 'array'::text))),
+    CONSTRAINT sales_contract_held_months_price_tax_mode_check CHECK (((terms ->> 'priceTaxMode'::text) IS NOT NULL) AND ((terms ->> 'priceTaxMode'::text) = ANY (ARRAY['inclui'::text, 'sem'::text]))),
     CONSTRAINT sales_contract_held_months_actor_check CHECK (((pg_catalog.char_length(created_by) >= 1) AND (pg_catalog.char_length(created_by) <= 200)))
 );
-COMMENT ON TABLE public.sales_contract_held_months IS 'CBS-MARCO-5: mês do contrato parado até alguém responder se ele já foi cobrado à mão. Itens e desconto do contrato, sem dado de cliente.';
+COMMENT ON TABLE public.sales_contract_held_months IS 'CBS-MARCO-5: mês do contrato parado até alguém responder se ele já foi cobrado à mão. Itens, desconto e modo do preço do contrato, sem dado de cliente.';
 -- Um mês parado por contrato; é também o índice de leitura da rotina.
 CREATE UNIQUE INDEX uq_sales_contract_held_months_open ON public.sales_contract_held_months USING btree (tenant_id, company_id, contract_id, competence) WHERE (released_at IS NULL);
 

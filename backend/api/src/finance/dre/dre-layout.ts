@@ -231,7 +231,7 @@ const hasCollectedTaxesLine = (lines: readonly DreLineDraft[]) => lines.some((li
  *
  * O que a empresa lança nas deduções, fora as devoluções, é tido como esse mesmo imposto e toma o lugar dele, para nada ser descontado duas vezes: no
  * próprio mês, entra só o que falta; num mês seguinte (a guia lançada com o mês da venda já fechado), sai dali o que as notas já tinham descontado.
- * Crédito maior que o imposto passa para o mês seguinte. Os meses de antes de `from` (AAAA-MM) só servem para esse acerto.
+ * Crédito maior que o imposto passa para o mês seguinte, sem apagar a guia de um mês anterior que ainda não foi lançada. Os meses de antes de `from` (AAAA-MM) só servem para esse acerto.
  */
 export function withSaleTaxes(scope: { tenantId: string; companyId: string }, from: string, rows: readonly DreAggregateRow[], facts: Pick<DreTaxFacts, 'months' | 'purchaseCredits'>,
   categories: readonly DreCategoryInfo[] = []): { rows: DreAggregateRow[]; added: Record<string, number>; notesCents: number; purchaseCreditCents: number; postedCents: number } {
@@ -242,19 +242,23 @@ export function withSaleTaxes(scope: { tenantId: string; companyId: string }, fr
   const sumOf = (list: ReadonlyArray<{ month: string; cents: number }>, month: string): number => sumCents(list.filter((item) => item.month === month).map((item) => item.cents));
   const added: Record<string, number> = {};
   const totals = { notesCents: 0, purchaseCreditCents: 0, postedCents: 0 };
-  /** O que as notas já descontaram e nenhum lançamento cobriu; negativo: crédito que passa adiante. */
-  let pending = 0;
+  /** O que as notas já descontaram e nenhum lançamento cobriu. */
+  let unpaid = 0;
+  /** Crédito das compras que passa adiante. */
+  let carried = 0;
   for (const month of [...new Set([...facts.months, ...facts.purchaseCredits, ...posted].map((item) => item.month))].sort()) {
     const [notes, credit, paid] = [sumOf(facts.months, month), sumOf(facts.purchaseCredits, month), Math.max(0, sumOf(posted, month))];
-    const due = sumCents([pending, notes, -credit]);
-    const left = due <= 0 ? due : Math.max(0, due - paid);
+    const before = unpaid - carried;
+    const due = sumCents([notes, -credit, -carried]);
+    unpaid = Math.max(0, sumCents([unpaid, Math.max(0, due), -paid]));
+    carried = Math.max(0, -due);
+    const change = unpaid - carried - before;
     if (month >= from) {
-      if (left !== pending) added[month] = left - pending;
+      if (change !== 0) added[month] = change;
       totals.notesCents = sumCents([totals.notesCents, notes]);
       totals.purchaseCreditCents = sumCents([totals.purchaseCreditCents, credit]);
       totals.postedCents = sumCents([totals.postedCents, paid]);
     }
-    pending = left;
   }
   const categoryId = defaultCategoryId(scope, 'impostos_vendas');
   return { added, ...totals, rows: [...rows.filter((row) => row.month >= from), ...Object.entries(added).map(([month, cents]): DreAggregateRow => ({ categoryId, month, amountCents: -cents, dreGroup: 'deducoes' }))] };

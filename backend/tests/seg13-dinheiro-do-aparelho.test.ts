@@ -38,7 +38,7 @@ const FIELDS: Record<string, Partial<Record<Check, string>>> = {
   'plugins/pos-v2.ts': { digitado: 'informedCents initialAmountCents amountCents' },
   'plugins/purchases-orders.ts': { digitado: 'unitPriceCents discountCents ipiCents icmsStCents freightCents insuranceCents otherCents', conferido: 'percentPpm', cadastro: 'minTotalCents' },
   'plugins/purchases-quotations.ts': { digitado: 'unitPriceCents' },
-  'plugins/purchases-receipts.ts': { digitado: 'unitPriceCents discountCents ipiCents icmsStCents freightCents insuranceCents otherCents', conferido: 'chargedCents' },
+  'plugins/purchases-receipts.ts': { digitado: 'unitPriceCents discountCents icmsCents ipiCents icmsStCents freightCents insuranceCents otherCents', conferido: 'chargedCents' },
   'plugins/recurring-contracts-adjustments.ts': { alcada: 'percentBp' },
   'plugins/service-orders.ts': { digitado: 'unitPriceCents discountCents' },
   'routes/billing/billing.schemas.ts': { conferido: 'amountNowCents' },

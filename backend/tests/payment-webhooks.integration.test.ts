@@ -539,6 +539,33 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
       await admin.query('ALTER TABLE fin_refund_notices ENABLE TRIGGER USER');
       expect(await close()).toEqual({ state: 'registrado', reason: null });
       expect(await refundsOf(charge.id)).toEqual([10_000, 5_000]);
+
+      // Encerrado por pessoa: o provedor ainda é perguntado. O aviso não muda fora disso, e o valor que aparecer entra uma vez.
+      const watched = async () => (await admin.query('SELECT status, recheck_until IS NOT NULL AS watched FROM fin_refund_notices WHERE id = $1', [open!.id])).rows[0];
+      expect(await watched()).toEqual({ status: 'registrado', watched: true });
+      for (const text of ["SET recheck_until = recheck_until + interval '1 day'", 'SET refund_total_cents = 1', "SET last_reason = 'falha'", 'SET applied_at = now()']) {
+        expect((await errorOf(admin.query(`UPDATE fin_refund_notices ${text} WHERE id = $1`, [open!.id]))).code, text).toBe('42501');
+      }
+      const recheck = async () => {
+        await admin.query("UPDATE fin_refund_notices SET next_attempt_at = now() - interval '1 minute' WHERE id = $1", [open!.id]);
+        await Promise.all([service.reapplyRefundNotices(scopes.a), service.reapplyRefundNotices(scopes.a)]);
+      };
+      await recheck();
+      expect(await watched()).toEqual({ status: 'registrado', watched: true });
+      Object.assign(shown, { refundedCents: 22_000 });
+      await recheck();
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000, 7_000]);
+      expect(await watched()).toEqual({ status: 'registrado', watched: false });
+      expect((await errorOf(admin.query("UPDATE fin_refund_notices SET status = 'pendente', applied_at = NULL WHERE id = $1", [open!.id]))).code).toBe('42501');
+
+      // Total maior que o pago: nada entra até uma pessoa encerrar, e então só até o valor pago.
+      await send('p5', [90_000]);
+      const over = (await noticesOf(charge.id)).find((row) => row.status === 'pendente');
+      expect(over).toMatchObject({ last_reason: 'valor_maior_que_o_pago' });
+      expect(await refundsOf(charge.id)).toEqual([10_000, 5_000, 7_000]);
+      Object.assign(shown, { refundedCents: 90_000 });
+      expect(await service.retryRefundNotice({ actorId: 'user-financeiro', audit: async () => undefined }, scopes.a, over!.id, { checked: true })).toEqual({ state: 'registrado', reason: null });
+      expect((await refundsOf(charge.id)).reduce((sum, cents) => sum + cents, 0)).toBe(40_000);
     } finally { asked.mockRestore(); }
   });
 

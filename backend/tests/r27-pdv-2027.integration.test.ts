@@ -274,6 +274,7 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
       ['Noronha, 00h30 de 01/03 (ainda fevereiro na empresa)', 'America/Noronha', '11222333000939', '2027-02-28T12:00:00Z', '2027-03-01T02:30:00.000Z', '2027-03-01T02:50:00Z', '2027-03-01'],
       ['turno aberto em 01/03: a hora do aparelho não leva a venda para fevereiro', 'America/Sao_Paulo', '11222333001072', '2027-03-01T03:02:00Z', '2027-03-01T02:59:00.000Z', '2027-03-01T03:30:00Z', '2027-03-01'],
       ['turno ainda aberto: a hora do aparelho não leva a venda para 2026', 'America/Manaus', '11222333000777', '2026-12-31T12:00:00Z', '2027-01-01T03:30:00.000Z', null, '2027-03-04'],
+      ['28/02 com o turno ainda aberto: conta como de março, e fica a conferir', 'America/Sao_Paulo', '11222333001153', '2027-02-28T12:00:00Z', '2027-02-28T22:00:00.000Z', null, '2027-03-04'],
     ] as const)('%s, sem internet, recebida em 2027', async (_case, timeZone, cnpj, openedAt, soldAt, closedAt, day) => {
       const caixa = await loja(timeZone, cnpj, openedAt);
       await adminCompanyScope(admin, A);
@@ -288,6 +289,12 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
           offline: { soldAt } } as never);
         await chegou(resposta.saleId!);
         const sale = await vendas.get(ctx(), resposta.saleId!);
+        // A venda que a virada mudou de dia espera uma pessoa, com o motivo.
+        const [fila] = (await offline.listOfflineSales({ ...ctx(), canApproveCompanySales: true }, { limit: 100 })).items.filter((item) => item.saleId === sale.id);
+        const motivos = fila!.conflicts.flatMap((item) => (item.kind === 'fora_do_normal' ? item.reasons : []));
+        const mudou = businessDateOf(new Date(soldAt), timeZone) < day && businessDateOf(new Date(openedAt), timeZone) < day;
+        expect(motivos.includes('dia_da_virada')).toBe(mudou);
+        if (mudou) expect(fila!.approval?.state).toBe('pendente');
         const semCobranca = day < REFORM_CHARGE_SINCE;
         // Preço: o tributo sai de dentro só na venda de 01/03/2027 em diante, já na hora e também depois de espelhar.
         expect((await razao(sale.id))['competencia cbs_ibs_cobrados'] === undefined).toBe(semCobranca);

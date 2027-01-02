@@ -230,7 +230,7 @@ export interface NoticeRetryResult {
   reason: StoppedNoticeReason | null;
 }
 
-export type RefundNoticeReason = "sem_valor" | "em_processamento" | "sem_resposta" | "sem_credencial" | "falha";
+export type RefundNoticeReason = "sem_valor" | "em_processamento" | "valor_maior_que_o_pago" | "sem_resposta" | "sem_credencial" | "falha";
 
 /** Estorno que o provedor avisou e ainda não foi registrado. `amountCents` nulo = estorno parcial que veio sem o valor. */
 export interface RefundNotice {
@@ -243,7 +243,7 @@ export interface RefundNotice {
   description: string;
   receivedAt: string;
   attempts: number;
-  /** Passou do prazo sem o provedor dizer o valor: quem conferiu lá pode encerrar. */
+  /** Passou do prazo sem o provedor dizer o valor: quem conferiu lá pode encerrar. Com `valor_maior_que_o_pago`, pode na hora. */
   overdue: boolean;
 }
 

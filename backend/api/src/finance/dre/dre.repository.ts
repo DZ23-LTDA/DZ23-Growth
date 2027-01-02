@@ -43,7 +43,7 @@ import type {
 export interface DreRepository<Tx = DatabaseTransaction> {
   aggregate(tx: Tx, scope: FinanceScope, query: DreAggregateQuery): Promise<{ rows: DreAggregateRow[]; ledgerResultCents: number }>;
   /** ICMS, PIS e Cofins das notas de venda (menos os das devoluções) e o crédito das compras, por mês desde `since`: a empresa inteira. `salesWithoutNote` é só de `from` em diante. */
-  salesTaxes(tx: Tx, scope: FinanceScope, period: { since: string; from: string; to: string }): Promise<DreTaxFacts>;
+  salesTaxes(tx: Tx, scope: FinanceScope, period: { since: string; from: string; to: string }, units: 'all' | readonly string[]): Promise<DreTaxFacts>;
   categories(tx: Tx, scope: FinanceScope): Promise<DreCategoryInfo[]>;
   listLayouts(tx: Tx, scope: FinanceScope): Promise<DreLayout[]>;
   findLayout(tx: Tx, scope: FinanceScope, id: string): Promise<DreLayout | null>;
@@ -199,8 +199,8 @@ export class DrizzleDreRepository implements DreRepository<DatabaseTransaction> 
     return { rows, ledgerResultCents: safeCents((result.rows[0] as { amount?: string } | undefined)?.amount) };
   }
 
-  async salesTaxes(tx: DatabaseTransaction, scope: FinanceScope, { since, from, to }: { since: string; from: string; to: string }): Promise<DreTaxFacts> {
-    const { months, salesWithoutNote } = await postgresSalesTaxes(tx, scope, { from, to });
+  async salesTaxes(tx: DatabaseTransaction, scope: FinanceScope, { since, from, to }: { since: string; from: string; to: string }, units: 'all' | readonly string[]): Promise<DreTaxFacts> {
+    const { months, salesWithoutNote } = await postgresSalesTaxes(tx, scope, { from, to }, units);
     const earlier = since < from ? (await postgresSalesTaxes(tx, scope, { from: since, to: previousDay(from) })).months : [];
     return { months: [...earlier, ...months], purchaseCredits: await postgresPurchaseCredits(tx, scope, { from: since, to }), salesWithoutNote };
   }

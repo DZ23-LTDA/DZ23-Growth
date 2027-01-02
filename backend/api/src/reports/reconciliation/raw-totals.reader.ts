@@ -606,6 +606,17 @@ async function incomeByCompetence(tx: DatabaseTransaction, query: RawTotalsQuery
   return { dre_resultado: safe(big(row.result) - await missingSaleTaxes(tx, query)), dre_receita_bruta: int(revenue.months) === 0 ? null : int(revenue.cents) };
 }
 
+/** Entre um mês e outro: o imposto que nenhuma guia cobriu e o crédito que sobrou. Um não apaga o outro: a guia devida é paga mesmo no mês só de compras. */
+export interface OpenTaxes { unpaid: bigint; credit: bigint }
+export const NO_OPEN_TAXES: OpenTaxes = { unpaid: 0n, credit: 0n };
+export const openTaxes = ({ unpaid, credit }: OpenTaxes): bigint => unpaid - credit;
+/** Conta da conferência, feita à parte da que a DRE usa (`withSaleTaxes`): se uma das duas mudar sozinha, a conferência diária acusa. */
+export function nextOpenTaxes(open: OpenTaxes, month: { notes: bigint; credits: bigint; posted: bigint }): OpenTaxes {
+  const covered = open.credit + month.credits;
+  const unpaid = open.unpaid + (month.notes > covered ? month.notes - covered : 0n);
+  return { unpaid: unpaid > month.posted ? unpaid - month.posted : 0n, credit: month.notes > covered ? 0n : covered - month.notes };
+}
+
 /**
  * O imposto das notas de venda, menos o crédito das compras, que falta nas deduções. O lançado à mão (fora as devoluções) já conta, no mês dele ou num
  * seguinte: por isso a conta anda desde um ano antes do período, e só os meses do período somam.
@@ -616,16 +627,15 @@ async function missingSaleTaxes(tx: DatabaseTransaction, query: RawTotalsQuery):
   const months = (await tx.execute(sql`SELECT day::date::text AS first, LEAST((day + interval '1 month')::date - 1, ${ruled.to}::date)::text AS last
     FROM pg_catalog.generate_series(pg_catalog.date_trunc('month', GREATEST(${ruled.from}::timestamp - interval '1 year', ${RULE_SINCE}::timestamp)), ${ruled.to}::timestamp, interval '1 month') AS day`)).rows as Row[];
   let missing = 0n;
-  let open = 0n;
+  let open = NO_OPEN_TAXES;
   for (const month of months) {
     const part = { ...ruled, from: String(month.first), to: String(month.last) };
     const { all } = await companyTaxes(tx, part, false);
     const row = await one(tx, sql`SELECT (${ledgerResult(part, 'competencia', sql`-e.amount_cents`, sql`${GROUP} = 'deducoes' AND c.id <> ${defaultCategoryId(query, 'devolucoes')}::uuid AND c.system_key IS DISTINCT FROM 'devolucoes_notas'`)}) AS posted`);
     const posted = big(row.posted) > 0n ? big(row.posted) : 0n;
-    const due = open + all - await boughtCredits(tx, part);
-    const left = due > 0n && due < posted ? 0n : due > 0n ? due - posted : due;
-    if (part.to >= ruled.from) missing += left - open;
-    open = left;
+    const next = nextOpenTaxes(open, { notes: all, credits: await boughtCredits(tx, part), posted });
+    if (part.to >= ruled.from) missing += openTaxes(next) - openTaxes(open);
+    open = next;
   }
   return missing;
 }

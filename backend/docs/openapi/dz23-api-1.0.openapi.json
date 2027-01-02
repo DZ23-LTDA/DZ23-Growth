@@ -96944,7 +96944,7 @@
         "tags": [
           "finance"
         ],
-        "description": "Só cobranças ainda em aberto, as mais antigas primeiro (até 200). Cada item: chargeId, state (parado = o prazo acabou; tentando = a rotina volta sozinha), reason (sem_resposta|sem_conta|sem_credencial|nao_confirmado|falha), amountCents, payerName, description, firstNoticeAt, attempts, nextCheckAt. refunds: estornos avisados e ainda não registrados, com id, chargeId, reason (sem_valor = estorno parcial sem o valor; em_processamento = o provedor ainda não concluiu; sem_resposta|sem_credencial|falha), amountCents (null = valor ainda não informado), chargeAmountCents, payerName, description, receivedAt, attempts, overdue (7 dias sem o valor). Exige finance_receivables: aprovar.",
+        "description": "Só cobranças ainda em aberto, as mais antigas primeiro (até 200). Cada item: chargeId, state (parado = o prazo acabou; tentando = a rotina volta sozinha), reason (sem_resposta|sem_conta|sem_credencial|nao_confirmado|falha), amountCents, payerName, description, firstNoticeAt, attempts, nextCheckAt. refunds: estornos avisados e ainda não registrados, com id, chargeId, reason (sem_valor = estorno parcial sem o valor; em_processamento = o provedor ainda não concluiu; valor_maior_que_o_pago = o total informado passa do que foi pago e uma pessoa confere; sem_resposta|sem_credencial|falha), amountCents (null = valor ainda não informado), chargeAmountCents, payerName, description, receivedAt, attempts, overdue (7 dias sem o valor). Exige finance_receivables: aprovar.",
         "security": [
           {
             "bearerAuth": []
@@ -97436,7 +97436,7 @@
         "tags": [
           "finance"
         ],
-        "description": "Corpo { checked? }. Só entra o que falta para o total já estornado no provedor; estorno parcial que veio sem valor pergunta ao provedor. Repetir é seguro. checked: true encerra o aviso sem valor de quem conferiu no provedor, só depois de 7 dias (antes, 409). O pedido fica na trilha. Devolve { state: registrado|pendente, reason }. Exige finance_receivables: aprovar.",
+        "description": "Corpo { checked? }. Só entra o que falta para o total já estornado no provedor; estorno parcial que veio sem valor pergunta ao provedor. Repetir é seguro. checked: true encerra o aviso sem valor de quem conferiu no provedor, só depois de 7 dias (antes, 409); com valor_maior_que_o_pago pode na hora e registra até o valor pago. O pedido fica na trilha. Devolve { state: registrado|pendente, reason }. Exige finance_receivables: aprovar.",
         "parameters": [
           {
             "schema": {
