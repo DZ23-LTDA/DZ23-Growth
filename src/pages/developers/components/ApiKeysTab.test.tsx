@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import { ApiKeysTab } from "./ApiKeysTab";
@@ -17,9 +17,13 @@ it("mostra quando a chave de quem não protegeu a conta para, ou desde quando pa
   });
   keys.data = [
     key("Loja", { stopsAt: "2027-01-09T15:00:00.000Z", stopped: false }), key("Site", { stopsAt: "2027-01-01T15:00:00.000Z", stopped: true }), key("Aplicativo", { stopsAt: null, stopped: false }),
+    key("Parceiro", { stopsAt: "2027-02-01T15:00:00.000Z", stopped: false, waitingNotice: true }),
   ];
   render(<QueryClientProvider client={new QueryClient()}><ApiKeysTab /></QueryClientProvider>);
   expect(screen.getByRole("row", { name: /Loja/u })).toHaveTextContent(/Para de funcionar em 09\/01\/2027/u);
+  // Sob o nome: na tela estreita, as outras colunas ficam fora da vista.
+  for (const name of [/Loja/u, /Site/u, /Parceiro/u]) expect(within(screen.getByRole("row", { name })).getAllByRole("cell")[0]).toHaveTextContent(/não protegeu a conta/u);
+  expect(screen.getByRole("row", { name: /Parceiro/u })).toHaveTextContent(/no máximo, em 01\/02\/2027.*aviso por e-mail ainda não foi entregue/u);
   expect(screen.getByRole("row", { name: /Site/u })).toHaveTextContent(/Parada desde 01\/01\/2027/u);
   expect(screen.getByRole("row", { name: /Aplicativo/u })).not.toHaveTextContent(/Para|Parada/u);
 });

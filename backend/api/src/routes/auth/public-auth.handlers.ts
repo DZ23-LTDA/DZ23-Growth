@@ -232,7 +232,10 @@ async function signInWithGoogleIdentity(
 
   // O Google confirmou o e-mail: ativa a conta pendente e derruba o que foi criado antes dessa confirmação.
   if (user.status === 'pending' || user.status === 'active') {
-    user = await accountChangesFor(app).confirmEmailOwnership(user.id);
+    user = await accountChangesFor(app).confirmEmailOwnership(user.id).catch((error: unknown) => {
+      if (!(error instanceof AccountChangeRejected)) throw error;
+      throw new PublicAuthError('AUTH_EMAIL_PROOF_REQUIRED', 'Para sua segurança, confirme o e-mail da conta: toque em Esqueci minha senha e crie uma senha pelo link que enviarmos. Depois, ative a proteção da conta.');
+    });
   }
 
   if (!user || user.status !== 'active') {
@@ -619,10 +622,15 @@ async function cancelRequestAfterProof(request: FastifyRequest, app: FastifyInst
   });
 }
 
-/** "Não fui eu": cancela a recuperação em andamento da própria conta, mesmo antes de confirmar quem é. Nada mais muda. */
-export async function handleCancelOwnSecondFactorRequest(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<{ cancelled: boolean }>> {
+/** "Não fui eu": com a prova do segundo fator, cancela a recuperação da própria conta; antes dela, só impede que conclua sozinha. */
+export async function handleCancelOwnSecondFactorRequest(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ cancelled: boolean; awaitingDecision: boolean }>> {
   assertAllowedAuthOrigin(request, app.config);
-  return successResponse({ cancelled: await accountChangesFor(app).cancelSecondFactorRequest(requireAuthentication(request).id) }, request.id);
+  const proven = await app.secondFactorPolicy.sessionProven(request.authContext?.sessionId ?? '');
+  const result = await accountChangesFor(app).stopOwnRecovery(requireAuthentication(request).id, proven);
+  return successResponse({ cancelled: result === 'cancelled', awaitingDecision: result === 'awaiting_decision' }, request.id);
 }
 
 export async function handlePublicClaimPreview(
@@ -1466,12 +1474,13 @@ export async function handlePublicAuthMe(
     );
   }
 
+  const recovery = await accountChangesFor(app).openSecondFactorRequest(actor.id);
   return successResponse(
     {
       ...(await buildPublicAuthMeResult(app, { userContext, membershipContext, session, currentSessionId: authContext.sessionId })),
       secondFactor: {
         ...(await secondFactorStateOf(app, request)),
-        recovery: await accountChangesFor(app).openSecondFactorRequest(actor.id) ?? null,
+        recovery: recovery ? { ...recovery, canCancel: await app.secondFactorPolicy.sessionProven(authContext.sessionId) } : null,
       },
     },
     request.id,

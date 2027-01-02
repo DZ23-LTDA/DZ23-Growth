@@ -8,6 +8,9 @@ import { formatInstant } from "@/lib/instante";
 import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 import { useAuthStore } from "@/stores/authStore";
 
+/** A abertura da página já perguntou: a mesma resposta não é pedida de novo. */
+const JUST_ANSWERED_MS = 15_000;
+
 /** Quem precisa proteger a conta vê por onde e, com o prazo correndo, até quando. O servidor diz quem é e qual a data. */
 export function SecondFactorNotice() {
   const zone = useCompanyZone();
@@ -15,7 +18,7 @@ export function SecondFactorNotice() {
   const recommended = secondFactor?.status === "recommended";
   const running = recommended || secondFactor?.status === "grace";
   // Quem acabou de ativar, aqui ou em outro aparelho, não continua vendo o aviso.
-  useEffect(() => { if (running) void refreshSecondFactor().catch(() => undefined); }, [running]);
+  useEffect(() => { if (running && Date.now() - useAuthStore.getState().secondFactorAt > JUST_ANSWERED_MS) void refreshSecondFactor().catch(() => undefined); }, [running]);
   if (!running || (!recommended && !secondFactor.dueAt)) return null;
 
   return (

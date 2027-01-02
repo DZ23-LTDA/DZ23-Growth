@@ -27,7 +27,7 @@ export interface ApiKey {
   lastUsedAt?: string;
   createdAt: string;
   /** Quem criou ainda não protegeu a conta: a chave para em `stopsAt`. Vazio: não para. */
-  creatorProtection?: { stopsAt: string | null; stopped: boolean };
+  creatorProtection?: { stopsAt: string | null; stopped: boolean; waitingNotice?: boolean };
 }
 
 export type WebhookEventName =

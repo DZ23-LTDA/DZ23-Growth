@@ -1,7 +1,6 @@
-import { expect, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
 import { F5_ENABLED, F5_SKIP_REASON, api, login, newCompany, openActor, openRoute, type Actor, type F5Company } from "./helpers/f5-aceite";
-import { test } from "./helpers/jornada";
 
 /**
  * SEG-13 — em navegador de verdade, com o servidor compilado e o banco: trocar a senha, o papel ou a permissão de uma pessoa encerra a

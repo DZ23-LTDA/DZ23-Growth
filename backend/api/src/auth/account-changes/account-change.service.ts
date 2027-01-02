@@ -15,6 +15,7 @@ import { publicPasskey } from '../passkeys/passkey.service.js';
 import { PostgresSecondFactorRequestRepository } from '../second-factor-requests/second-factor-request.repository.js';
 import { DrizzleAuthSessionAuditPersistenceClient } from '../session-audit/auth-session-audit.database-client.js';
 import { DrizzleAuthSessionAuditRepository } from '../session-audit/auth-session-audit.persistence.js';
+import { EMAIL_PROOF_RECORDED } from '../session-audit/email-proof-review.js';
 import { DrizzleSessionPersistenceClient } from '../sessions/session.database-client.js';
 import { DrizzleSessionRepository } from '../sessions/session.persistence.js';
 import { PostgresAccountRecoveryCodesRepository } from '../totp/account-recovery-codes.repository.js';
@@ -33,7 +34,7 @@ import { DrizzleUserPersistenceClient, DrizzleUserRepository, UsersService } fro
 
 import type { AccountFlowRepository } from '../account-flows/account-flow.types.js';
 import type { AccountFlowService } from '../account-flows/account-flow.service.js';
-import type { CredentialRepository, CredentialsService } from '../credentials/index.js';
+import type { CredentialRepository, CredentialsService, UserCredential } from '../credentials/index.js';
 import type { PublicPasskey } from '../passkeys/passkey.service.js';
 import type { PasswordHash } from '../password/index.js';
 import type {
@@ -83,6 +84,7 @@ export type AccountChangeRejection =
   | 'session_ended'
   | 'second_factor_required'
   | 'email_unproven'
+  | 'email_proof_by_link'
   | 'last_sign_in_method'
   | 'passkey_not_found'
   | 'review_unavailable'
@@ -260,13 +262,15 @@ export class AccountChangeService {
       const recovered = ready && await ports.requests.recover(userId);
       if (ready && !recovered) throw new AccountChangeRejected('second_factor_required');
       if (recovered) await removeLostMethods(ports, userId, removed);
-      // Trocar a senha por outro caminho cancela a recuperação aberta: ela valia para a senha de antes.
-      else await cancelRequest(ports, userId);
+      // Com o código, a pessoa provou quem é. Só com o link, a espera valia para a senha de antes: o pedido fica para quem decide.
+      else await endRecovery(ports, userId, input.secondFactor !== undefined);
       const passkeyReview = recovered ? undefined : await setPasskeysAside(ports, userId, credential?.emailVerified === false, removed);
       const suspendedApiKeys = await suspendApiKeys(ports, userId, removed);
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
       await recordRemoved(ports, userId, removed, recovered ? noticeFrom('second_factor_recovered', input.device) : resetNotice(passkeyReview, !credential, input.device));
       if (recovered) await notifyOwners(ports, userId, 'team_access_released');
+      // A prova que a cópia restaurada pedia foi dada: a conta sai da conferência do servidor.
+      if (awaitsEmailProof(credential)) await ports.audit.record({ action: 'session_validated', status: 'success', userId, reasonCode: EMAIL_PROOF_RECORDED, requestId: 'link do e-mail' });
       return { suspendedApiKeys, passkeyReview, revoked: await revokeSessions(ports, userId) };
     });
     await this.dependencies.sessions.completeUserRevocation({ userId, revoked: outcome.revoked, reasonCode: 'PASSWORD_RESET' });
@@ -298,7 +302,7 @@ export class AccountChangeService {
         passwordVersion: credential.passwordVersion + 1,
       });
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
-      // Quem troca a senha está na conta: a recuperação que outra pessoa possa ter pedido não conclui.
+      // Quem tem chave ou aplicativo só chega aqui depois de usá-lo (confirmação de identidade): a recuperação que outra pessoa possa ter pedido acaba.
       await cancelRequest(ports, userId);
       const suspended = keepApiKeyIds
         ? await ports.apiKeys.suspendAllCreatedBy({ userId, requestId: `password-change-${randomUUID()}`, reason: 'PASSWORD_CHANGED', keep: keepApiKeyIds }) : [];
@@ -319,10 +323,12 @@ export class AccountChangeService {
 
   /**
    * O provedor confirmou o e-mail. Conta pendente é ativada; se a senha era de antes da comprovação, ela, as
-   * sessões, as chaves de acesso e de API e os links de recuperação deixam de valer. O segundo fator continua.
+   * sessões, as chaves de acesso e de API e os links de recuperação deixam de valer. O segundo fator continua. Conta que espera a prova
+   * depois de uma cópia restaurada é recusada: só o link do e-mail a devolve.
    */
   async confirmEmailOwnership(userId: string): Promise<User | undefined> {
     const outcome = await this.run(userId, async (ports) => {
+      if (awaitsEmailProof(await ports.credentials.getByUserId(userId))) throw new AccountChangeRejected('email_proof_by_link');
       const user = await ports.users.activatePendingUser(userId);
       const credential = user ? await ports.credentials.getByUserId(userId) : undefined;
       if (credential?.emailVerified !== false) return { user, revoked: undefined };
@@ -605,9 +611,17 @@ export class AccountChangeService {
     return readyAt !== undefined && readyAt.getTime() <= Date.now();
   }
 
-  /** A pessoa usou a chave de acesso ou um código, desligou o segundo fator ou tocou em cancelar: o pedido aberto deixa de valer. */
+  /** A pessoa usou a chave de acesso ou um código: o pedido aberto deixa de valer. */
   async cancelSecondFactorRequest(userId: string): Promise<boolean> {
     return this.run(userId, (ports) => cancelRequest(ports, userId));
+  }
+
+  /**
+   * "Não fui eu", na tela. Com a prova do segundo fator, cancela. Sem ela, quem só sabe a senha não tira a pessoa da fila: o pedido deixa de
+   * concluir sozinho e espera o dono ou a administração master.
+   */
+  async stopOwnRecovery(userId: string, proven: boolean): Promise<'cancelled' | 'awaiting_decision' | 'unchanged'> {
+    return this.run(userId, (ports) => endRecovery(ports, userId, proven));
   }
 
   /** Recuperação em andamento desta pessoa, para ela ver em toda entrada. */
@@ -687,6 +701,7 @@ export class AccountChangeService {
   async retireAllAccess(userId: string): Promise<void> {
     const revoked = await this.run(userId, async (ports) => {
       await cancelRequest(ports, userId);
+      await ports.endSecondFactorGrace(userId);
       return retireAccess(ports, userId);
     });
     await this.dependencies.sessions.completeUserRevocation({ userId, revoked, reasonCode: 'SECURITY_UPDATE' });
@@ -917,12 +932,27 @@ async function cancelRequest(ports: AccountPorts, userId: string, before?: Date)
   return true;
 }
 
+/** Encerra a recuperação aberta, se houve prova do segundo fator; sem prova, tira só a conclusão automática. */
+async function endRecovery(ports: AccountPorts, userId: string, proven: boolean): Promise<'cancelled' | 'awaiting_decision' | 'unchanged'> {
+  if (proven) return await cancelRequest(ports, userId) ? 'cancelled' : 'unchanged';
+  if (!await ports.requests.contestWait(userId)) return 'unchanged';
+  await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_CONTESTED' });
+  await ports.notify(userId, { event: 'recovery_contested' });
+  await notifyOwners(ports, userId, 'team_recovery_contested');
+  return 'awaiting_decision';
+}
+
+/** Sem senha e com o e-mail por provar: só a cópia restaurada deixa a conta assim (privacy/retention/restored-access.ts). */
+const awaitsEmailProof = (credential: Pick<UserCredential, 'status' | 'emailVerified'> | undefined): boolean => credential?.status === 'revoked' && !credential.emailVerified;
+
 /** Segundo fator, senha, chaves de acesso, chaves de API, links de recuperação e sessões: tudo cai junto. */
 async function retireAccess(ports: AccountPorts, userId: string): Promise<AuthSession[]> {
   const removed: string[] = [];
   if (await ports.secondFactor.isEnabled(userId)) removed.push('SECOND_FACTOR_RELEASED');
   await ports.secondFactor.reset(userId);
-  if (await ports.credentials.getByUserId(userId)) {
+  const credential = await ports.credentials.getByUserId(userId);
+  // Quem ainda espera a prova do e-mail não tem senha para tirar, e continua esperando.
+  if (credential && !awaitsEmailProof(credential)) {
     await ports.credentials.retirePassword(userId);
     removed.push('PASSWORD_RETIRED');
   }

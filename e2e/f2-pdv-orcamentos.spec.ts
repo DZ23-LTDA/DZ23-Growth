@@ -2,9 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, type Route, type TestInfo } from "@playwright/test";
+import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
 import { openShift, payAndFinish } from "./helpers/f5-caixa";
 import { mockPosShiftAndSale } from "./helpers/f5-caixa-simulado";

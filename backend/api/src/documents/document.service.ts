@@ -57,7 +57,7 @@ export class DocumentService {
     if (!validation.allowed || !validation.normalizedFilename) throw new DocumentError(validation.code, validation.reason ?? 'Document upload was rejected.', 400);
     if (!/^[0-9a-f]{64}$/u.test(input.sha256)) throw new DocumentError('DOCUMENT_SHA256_INVALID', 'SHA-256 is invalid.', 400);
     // A chave de repetição vale para quem a enviou: a mesma chave de outra pessoa é outro envio.
-    const keyHash = digest(`${input.actorId}:${input.idempotencyKey}`);
+    const keyHash = createHash('sha256').update(`${input.actorId}:${input.idempotencyKey}`).digest('hex');
     const fingerprint = digest(JSON.stringify({ filename: validation.normalizedFilename, mimeType: input.mimeType.toLowerCase(), sizeBytes: input.sizeBytes, sha256: input.sha256 }));
     const existing = await this.repository.findUploadByIdempotency(input, keyHash);
     if (existing) {

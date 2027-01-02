@@ -112,5 +112,6 @@ export type SecondFactorState = {
   required: boolean;
   status: "not_required" | "recommended" | "protected" | "grace" | "setup" | "confirm" | "review";
   dueAt: string | null;
-  recovery?: { createdAt: string; waitUntil: string | null } | null;
+  /** `contested`: não conclui mais sozinha. `canCancel`: esta sessão já usou o segundo fator. */
+  recovery?: { createdAt: string; waitUntil: string | null; contested: boolean; canCancel: boolean } | null;
 };

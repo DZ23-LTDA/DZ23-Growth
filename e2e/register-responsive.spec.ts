@@ -1,5 +1,4 @@
-import { expect } from "@playwright/test";
-import { test } from "./helpers/jornada";
+import { expect, test } from '@playwright/test';
 
 test('registration plan cards remain inside the viewport', async ({ page }) => {
   await page.route('**/api/billing/plans', async (route) => {

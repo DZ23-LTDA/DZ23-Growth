@@ -1,6 +1,5 @@
-import { expect, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import {
   F3_ENABLED,
   F3_SKIP_REASON,

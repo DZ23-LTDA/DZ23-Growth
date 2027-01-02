@@ -10,8 +10,9 @@ import { SecondFactorNotice } from "./SecondFactorNotice";
 
 vi.mock("@/contexts/company-zone", () => ({ useCompanyZone: () => "America/Sao_Paulo" }));
 
-function show(status: SecondFactorState["status"] | null) {
+function show(status: SecondFactorState["status"] | null, answeredAt = Date.now() - 60_000) {
   useAuthStore.getState().setSession({ secondFactor: status && { required: status !== "not_required", status, dueAt: status === "not_required" || status === "recommended" ? null : "2027-01-08T15:00:00.000Z" } });
+  useAuthStore.setState({ secondFactorAt: answeredAt });
   return render(<MemoryRouter><SecondFactorNotice /></MemoryRouter>);
 }
 
@@ -22,6 +23,14 @@ describe("aviso do prazo de proteção da conta", () => {
     fakeServer({ "GET /api/auth/me": { data: { secondFactor: { required: true, status: "protected", dueAt: null } } } });
     show("grace");
     await waitFor(() => expect(screen.queryByRole("region", { name: "Proteção da conta" })).toBeNull());
+  });
+
+  it("não pergunta de novo o que a abertura da página acabou de responder", async () => {
+    const { requests } = fakeServer({ "GET /api/auth/me": { data: { secondFactor: { required: true, status: "grace", dueAt: "2027-01-08T15:00:00.000Z" } } } });
+    show("grace", Date.now());
+    await act(async () => { await Promise.resolve(); });
+    expect(requests).toEqual([]);
+    expect(screen.getByRole("region", { name: "Proteção da conta" })).toBeInTheDocument();
   });
 
   it("diz até quando e leva à segurança", () => {

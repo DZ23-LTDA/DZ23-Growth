@@ -1,6 +1,5 @@
-import { expect, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { POS_PATH, createTerminal, openPayment, openShift, scan } from "./helpers/f5-caixa";
 import { createLocation, createProduct, gtin13, manualEntry } from "./helpers/f5-cadastros";
 import {

@@ -44,6 +44,8 @@ export interface AuthSessionInput {
 }
 
 interface AuthState extends AuthSessionInput {
+  /** Quando o servidor respondeu sobre a proteção da conta pela última vez (ms). */
+  secondFactorAt: number;
   selectedTenantId: string | null;
   selectedCompanyId: string | null;
   ready: boolean;
@@ -81,7 +83,7 @@ function pickPersistedSession(source: unknown): PersistedAuthState {
   };
 }
 
-const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: null } = {
+const EMPTY: AuthSessionInput & { secondFactorAt: number; selectedTenantId: null; selectedCompanyId: null } = {
   accessToken: null,
   sessionId: null,
   expiresAt: null,
@@ -96,6 +98,7 @@ const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: nul
   onboardingRequired: false,
   nextRoute: null,
   secondFactor: null,
+  secondFactorAt: 0,
   selectedTenantId: null,
   selectedCompanyId: null,
 };
@@ -130,6 +133,7 @@ export const useAuthStore = create<AuthState>()(
           return {
             ...s,
             ...patch,
+            ...(patch.secondFactor === undefined ? {} : { secondFactorAt: Date.now() }),
             selectedTenantId: selectedCompanyStillAvailable
               ? s.selectedTenantId
               : patch.tenant?.workspace.id ?? s.selectedTenantId,

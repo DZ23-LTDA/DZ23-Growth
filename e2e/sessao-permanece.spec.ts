@@ -6,9 +6,8 @@
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 
-import { expect, type BrowserContext, type Page, type Route } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { F2_ENABLED, F2_SKIP_REASON, blockExternalNetwork, companyFor, login, openRoute, readRun, type F2User } from "./helpers/f2-aceite";
 
 test.skip(!F2_ENABLED, F2_SKIP_REASON);

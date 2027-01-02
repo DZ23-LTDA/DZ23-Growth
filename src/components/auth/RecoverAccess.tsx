@@ -37,7 +37,8 @@ export function RecoverAccess({ resetToken }: { resetToken: string }) {
         {sent.waitUntil ? (
           <p>
             Pedido registrado. A partir de {formatInstant(sent.waitUntil, zone, "completo")}, peça outro link em Esqueci minha senha e crie uma senha nova: a entrada
-            será liberada para você ativar a proteção de novo. Você tem até 7 dias depois deste pedido.
+            será liberada para você ativar a proteção de novo. Você tem até 7 dias depois deste pedido. Se a senha mudar antes, ou se alguém entrar com ela e pedir
+            para parar, o pedido não se perde: passa a esperar o dono da empresa ou a administração do DZ23.
           </p>
         ) : (
           <p>Pedido registrado. O dono da empresa ou a administração do DZ23 vai conferir se é você antes de liberar. O pedido vale 7 dias.</p>

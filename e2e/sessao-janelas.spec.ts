@@ -2,9 +2,8 @@
  * Foco das janelas ao fechar e contraste do botão principal, medidos no navegador real.
  */
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { F2_ENABLED, F2_SKIP_REASON, blockExternalNetwork, companyFor, login, openRoute } from "./helpers/f2-aceite";
 
 test.skip(!F2_ENABLED, F2_SKIP_REASON);

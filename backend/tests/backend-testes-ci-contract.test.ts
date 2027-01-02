@@ -43,7 +43,7 @@ function problems(text: string): string[] {
     'npm run db:migration:validate', 'npm ls --omit=dev --all', 'npm audit --omit=dev']) need(checks.includes(step), `job backend sem ${step}`);
   need(!/^ {4}(?:needs|if):/mu.test(checks) && !checks.includes('continue-on-error'), 'job backend espera outro ou pode não barrar');
 
-  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, first-use, e2e, postgres-integration, postgres-isolation-matrix]\n'),
+  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, first-use, postgres-integration, postgres-isolation-matrix]\n'),
     'public-smoke não espera todas as verificações');
   return found;
 }

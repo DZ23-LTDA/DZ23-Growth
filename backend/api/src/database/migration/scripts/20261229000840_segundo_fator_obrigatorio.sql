@@ -1,4 +1,4 @@
--- DEC-90: segundo fator obrigatório para dono, administrador e quem mexe com dinheiro, notas ou acessos. Migração para a frente; roda
+-- DEC-90: segundo fator obrigatório para dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade. Migração para a frente; roda
 -- na transação do motor, como dz23_migrator. Não apaga nem altera dado: ninguém é barrado por ela, o prazo começa no uso.
 --
 -- public.auth_second_factor_enforcement: uma linha só, gravada quando o primeiro e-mail de verdade sai pelo provedor. Sem ela nada é exigido:
@@ -13,8 +13,8 @@
 -- dz23_api.auth_password_reset_request_outbox.notice_due_at: a data que o aviso informa. O link pedido pelo dono leva notice_event.
 -- Funções (SECURITY DEFINER). dz23_app: second_factor_enforced_since, second_factor_required, second_factor_state, second_factor_end_grace,
 --   second_factor_key_stop, second_factor_owner_ids, second_factor_owner_covers, list_team_second_factor_requests,
---   close_team_second_factor_request e list_company_second_factor_pending. dz23_scheduler (quem entrega os e-mails):
---   second_factor_start_enforcement e second_factor_queue_key_notices.
+--   close_team_second_factor_request, second_factor_contest_request e list_company_second_factor_pending. dz23_scheduler (quem entrega os e-mails):
+--   second_factor_start_enforcement, second_factor_queue_key_notices e second_factor_unwarned_key_creators.
 --
 -- Reversão manual: scripts/down/20261229000840_segundo_fator_obrigatorio.sql.
 
@@ -100,11 +100,14 @@ COMMENT ON COLUMN public.auth_sessions.second_factor_at IS
 
 ALTER TABLE public.company_settings ADD COLUMN second_factor_for_all boolean DEFAULT false NOT NULL;
 COMMENT ON COLUMN public.company_settings.second_factor_for_all IS
-  'true: todos da empresa precisam do segundo fator. false não dispensa dono, administrador nem quem mexe com dinheiro, notas ou acessos.';
+  'true: todos da empresa precisam do segundo fator. false não dispensa dono, administrador nem quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade.';
 
 ALTER TABLE public.auth_second_factor_requests ADD COLUMN wait_until timestamp with time zone;
 ALTER TABLE public.auth_second_factor_requests ADD CONSTRAINT auth_second_factor_requests_wait_check
   CHECK (wait_until IS NULL OR (origin = 'password_reset' AND wait_until >= created_at + '72:00:00'::interval));
+ALTER TABLE public.auth_second_factor_requests ADD COLUMN contested_at timestamp with time zone;
+COMMENT ON COLUMN public.auth_second_factor_requests.contested_at IS
+  'Quando alguém sem a prova do segundo fator impediu a conclusão automática. Daí em diante o pedido não vence: só o dono, a administração master ou a prova o encerram.';
 ALTER TABLE public.auth_second_factor_requests DROP CONSTRAINT auth_second_factor_requests_status_check;
 ALTER TABLE public.auth_second_factor_requests ADD CONSTRAINT auth_second_factor_requests_status_check
   CHECK (status IN ('open', 'released', 'refused', 'cancelled', 'recovered') AND (status <> 'recovered' OR wait_until IS NOT NULL));
@@ -115,6 +118,18 @@ CREATE POLICY auth_second_factor_requests_own_cancel ON public.auth_second_facto
   USING (((user_id)::text = pg_catalog.current_setting('dz23.credential_user_id'::text, true)) AND status = 'open')
   WITH CHECK (((user_id)::text = pg_catalog.current_setting('dz23.credential_user_id'::text, true)) AND resolved_by = user_id::text
     AND (status = 'cancelled' OR (status = 'recovered' AND wait_until <= now())));
+
+-- Sem a prova do segundo fator, o pedido em espera não é cancelado: só deixa de concluir sozinho. true: deixou agora.
+CREATE FUNCTION public.second_factor_contest_request(p_user uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    AS $$
+BEGIN
+  UPDATE public.auth_second_factor_requests request SET wait_until = NULL, contested_at = now()
+   WHERE request.user_id = p_user AND request.status = 'open' AND request.wait_until IS NOT NULL AND request.created_at > now() - '7 days'::interval;
+  RETURN FOUND;
+END
+$$;
 
 -- Vazio: ainda não é exigido.
 CREATE FUNCTION public.second_factor_enforced_since() RETURNS timestamp with time zone
@@ -133,7 +148,8 @@ BEGIN
 END
 $$;
 
--- Quem precisa: por pessoa, somando todas as empresas dela. Trocar de empresa não muda a resposta.
+-- Quem precisa: por pessoa, somando todas as empresas dela. Trocar de empresa não muda a resposta. É a única lista; permissão nova se
+-- classifica em backend/tests/helpers/segundo-fator-por-permissao.ts.
 CREATE FUNCTION public.second_factor_required(p_user text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog'
@@ -157,10 +173,12 @@ CREATE FUNCTION public.second_factor_required(p_user text) RETURNS boolean
          OR EXISTS (
            SELECT 1 FROM public.access_profile_grants item
             WHERE item.profile_id = COALESCE(membership.access_profile_id, preset.id)
-              AND item.actions && ARRAY['create', 'edit', 'delete', 'approve']
-              AND item.resource IN ('finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches',
-                'finance_setup', 'commissions', 'fiscal', 'fiscal_setup', 'fiscal_received', 'users', 'settings')
-              AND NOT (item.resource = 'charges' AND item.own_only))
+              AND ((item.actions && ARRAY['create', 'edit', 'delete', 'approve']
+                  AND item.resource IN ('finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches',
+                    'finance_setup', 'commissions', 'contracts', 'fiscal', 'fiscal_setup', 'fiscal_received', 'users', 'settings')
+                  AND NOT (item.resource = 'charges' AND item.own_only))
+                -- Registrar o pedido do titular (create) não abre dado pessoal; atender, sim.
+                OR (item.resource = 'privacy_requests' AND item.actions && ARRAY['edit', 'delete', 'approve'])))
          OR EXISTS (
            SELECT 1 FROM public.company_settings settings
             WHERE settings.tenant_id = membership.tenant_id AND settings.company_id = membership.company_id
@@ -219,19 +237,21 @@ CREATE FUNCTION public.second_factor_has_method(p_user uuid) RETURNS boolean
       OR EXISTS (SELECT 1 FROM public.user_totp item WHERE item.user_id = p_user AND item.confirmed_at IS NOT NULL)
 $$;
 
--- Chave de integração: quando a de p_user para (vazio: não para) e se já parou. Para só depois do prazo e de um dia inteiro com o
--- último aviso entregue. p_use: a chave está sendo usada agora, e o prazo de quem a criou começa se ainda não começou.
+-- Chave de integração: quando a de p_user para (vazio: não para) e se já parou. Para depois do prazo e de um dia inteiro com o último aviso
+-- entregue; sem aviso entregue, 30 dias depois do prazo (waiting_notice). p_use: a chave está sendo usada agora, e o prazo de quem a criou
+-- começa se ainda não começou.
 CREATE FUNCTION public.second_factor_key_stop(p_user uuid, p_enforced boolean, p_use boolean)
-    RETURNS TABLE(stops_at timestamp with time zone, stopped boolean)
+    RETURNS TABLE(stops_at timestamp with time zone, stopped boolean, waiting_notice boolean)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog'
     AS $$
 DECLARE
   deadline timestamp with time zone;
   warned timestamp with time zone;
+  last_day timestamp with time zone;
 BEGIN
   IF NOT p_enforced OR public.second_factor_has_method(p_user) OR NOT public.second_factor_required(p_user::text) THEN
-    RETURN QUERY SELECT NULL::timestamp with time zone, false;
+    RETURN QUERY SELECT NULL::timestamp with time zone, false, false;
     RETURN;
   END IF;
   IF p_use THEN
@@ -240,9 +260,11 @@ BEGIN
   END IF;
   SELECT item.due_at INTO deadline FROM public.auth_second_factor_deadlines item WHERE item.user_id = p_user;
   SELECT min(item.sent_at) INTO warned FROM public.auth_second_factor_key_notices item WHERE item.user_id = p_user AND item.kind = 'reminder';
+  last_day := deadline + '30 days'::interval;
   RETURN QUERY SELECT
-    CASE WHEN deadline IS NOT NULL THEN GREATEST(deadline, COALESCE(warned, now()) + '1 day'::interval) END,
-    COALESCE(deadline <= now() AND warned + '1 day'::interval <= now(), false);
+    CASE WHEN warned IS NULL AND deadline <= now() THEN last_day ELSE LEAST(GREATEST(deadline, COALESCE(warned, now()) + '1 day'::interval), last_day) END,
+    COALESCE(deadline <= now() AND (warned + '1 day'::interval <= now() OR last_day <= now()), false),
+    COALESCE(deadline <= now() AND warned IS NULL, false);
 END
 $$;
 
@@ -291,8 +313,34 @@ CREATE FUNCTION public.second_factor_owner_covers(p_owner text, p_user text) RET
     )
 $$;
 
+-- Quem criou chave de integração em uso, tem prazo correndo e ainda não protegeu a conta.
+CREATE FUNCTION public.second_factor_unprotected_key_creators() RETURNS TABLE(user_id uuid, due_at timestamp with time zone)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    AS $$
+  WITH creators AS MATERIALIZED (
+    SELECT DISTINCT item.created_by::uuid AS user_id FROM public.developer_api_keys item
+     WHERE item.active AND (item.expires_at IS NULL OR item.expires_at > now()) AND pg_catalog.pg_input_is_valid(item.created_by, 'uuid')
+  )
+  SELECT deadline.user_id, deadline.due_at
+    FROM creators creator JOIN public.auth_second_factor_deadlines deadline ON deadline.user_id = creator.user_id
+   WHERE NOT public.second_factor_has_method(deadline.user_id) AND public.second_factor_required(deadline.user_id::text)
+$$;
+
+-- Quantas dessas pessoas passaram 7 dias do prazo sem que o último aviso fosse entregue a ninguém. Quem entrega os e-mails registra o erro.
+CREATE FUNCTION public.second_factor_unwarned_key_creators() RETURNS integer
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    AS $$
+  SELECT count(*)::integer FROM public.second_factor_unprotected_key_creators() creator
+   WHERE creator.due_at <= now() - '7 days'::interval
+     AND NOT EXISTS (SELECT 1 FROM public.auth_second_factor_key_notices item
+                      WHERE item.user_id = creator.user_id AND item.kind = 'reminder' AND item.sent_at IS NOT NULL)
+$$;
+
 -- Põe na fila os avisos sobre chaves de integração que vão parar: ao criador e aos donos, no começo do prazo e um dia antes. O aviso que
--- o provedor não aceitou volta à fila depois de uma hora. Quem ativou a proteção sai da lista, e um prazo futuro avisa de novo.
+-- o provedor não aceitou volta à fila depois de uma hora. Quem ativou a proteção sai da lista, e um prazo futuro avisa de novo. Roda a cada
+-- poucos segundos: parte de quem criou chave e busca cada pessoa pelo identificador, sem percorrer os usuários.
 CREATE FUNCTION public.second_factor_queue_key_notices(p_enforced boolean) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog'
@@ -314,19 +362,24 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM dz23_api.auth_password_reset_request_outbox mail
                       WHERE mail.id = item.outbox_id AND mail.state IN ('pending', 'leased') AND mail.expires_at > now());
   FOR person IN
-    SELECT deadline.user_id, notice.kind, recipient.id AS recipient_id, recipient.email,
-           CASE notice.kind WHEN 'start' THEN deadline.due_at ELSE GREATEST(deadline.due_at, now() + '1 day'::interval) END AS due_at,
-           recipient.id = deadline.user_id AS own
-      FROM public.auth_second_factor_deadlines deadline
-      CROSS JOIN (VALUES ('start'), ('reminder')) AS notice(kind)
-      JOIN dz23_api.users recipient ON recipient.status = 'active'
-       AND (recipient.id = deadline.user_id OR recipient.id::text IN (SELECT owner.user_id FROM public.second_factor_owner_ids(deadline.user_id::text) owner))
-     WHERE (notice.kind = 'reminder') = (deadline.due_at <= now() + '1 day'::interval)
-       AND EXISTS (SELECT 1 FROM public.developer_api_keys item
-                    WHERE item.created_by = deadline.user_id::text AND item.active AND (item.expires_at IS NULL OR item.expires_at > now()))
-       AND NOT EXISTS (SELECT 1 FROM public.auth_second_factor_key_notices item
-                        WHERE item.user_id = deadline.user_id AND item.kind = notice.kind AND item.recipient_id = recipient.id)
-       AND NOT public.second_factor_has_method(deadline.user_id) AND public.second_factor_required(deadline.user_id::text)
+    WITH creators AS MATERIALIZED (
+      SELECT creator.user_id, creator.due_at, CASE WHEN creator.due_at <= now() + '1 day'::interval THEN 'reminder' ELSE 'start' END AS kind
+        FROM public.second_factor_unprotected_key_creators() creator
+    )
+    SELECT creator.user_id, creator.kind, recipient.id AS recipient_id, recipient.email,
+           CASE creator.kind WHEN 'start' THEN creator.due_at
+             ELSE LEAST(GREATEST(creator.due_at, now() + '1 day'::interval), creator.due_at + '30 days'::interval) END AS due_at,
+           recipient.id = creator.user_id AS own
+      FROM creators creator
+      CROSS JOIN LATERAL (
+        SELECT creator.user_id AS id
+        UNION ALL
+        SELECT owner.user_id::uuid FROM public.second_factor_owner_ids(creator.user_id::text) owner
+         WHERE pg_catalog.pg_input_is_valid(owner.user_id, 'uuid')
+      ) target
+      JOIN dz23_api.users recipient ON recipient.id = target.id AND recipient.status = 'active'
+     WHERE NOT EXISTS (SELECT 1 FROM public.auth_second_factor_key_notices item
+                        WHERE item.user_id = creator.user_id AND item.kind = creator.kind AND item.recipient_id = recipient.id)
   LOOP
     INSERT INTO dz23_api.auth_password_reset_request_outbox (recipient_email, delivery_kind, expires_at, notice_event, notice_due_at)
       VALUES (person.email, 'security_notice', now() + '1 day'::interval,
@@ -363,7 +416,7 @@ CREATE FUNCTION public.list_team_second_factor_requests(p_owner text)
     AS $$
   SELECT request.id, request.user_id, request.origin, request.created_at, request.wait_until
     FROM public.auth_second_factor_requests request
-   WHERE request.status = 'open' AND request.created_at > now() - '7 days'::interval
+   WHERE request.status = 'open' AND (request.contested_at IS NOT NULL OR request.created_at > now() - '7 days'::interval)
      AND public.second_factor_owner_covers(p_owner, request.user_id::text)
    ORDER BY request.created_at, request.id
 $$;
@@ -379,7 +432,7 @@ BEGIN
   END IF;
   UPDATE public.auth_second_factor_requests request
      SET status = p_status, resolved_at = now(), resolved_by = p_owner, reason = p_reason, identity_check = p_identity_check, refusal = p_refusal
-   WHERE request.id = p_id AND request.status = 'open' AND request.created_at > now() - '7 days'::interval
+   WHERE request.id = p_id AND request.status = 'open' AND (request.contested_at IS NOT NULL OR request.created_at > now() - '7 days'::interval)
      AND public.second_factor_owner_covers(p_owner, request.user_id::text);
   RETURN FOUND;
 END
@@ -392,9 +445,12 @@ DECLARE
   reserved text;
 BEGIN
   -- Uso interno das outras: ninguém de fora chama.
-  ALTER FUNCTION public.second_factor_has_method(uuid) OWNER TO dz23_migrator;
-  REVOKE ALL ON FUNCTION public.second_factor_has_method(uuid) FROM PUBLIC;
-  FOREACH signature IN ARRAY ARRAY['public.second_factor_start_enforcement()', 'public.second_factor_queue_key_notices(boolean)'] LOOP
+  FOREACH signature IN ARRAY ARRAY['public.second_factor_has_method(uuid)', 'public.second_factor_unprotected_key_creators()'] LOOP
+    EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO dz23_migrator', signature);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', signature);
+  END LOOP;
+  FOREACH signature IN ARRAY ARRAY['public.second_factor_start_enforcement()', 'public.second_factor_queue_key_notices(boolean)',
+    'public.second_factor_unwarned_key_creators()'] LOOP
     EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO dz23_migrator', signature);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', signature);
     EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO dz23_scheduler', signature);
@@ -406,7 +462,7 @@ BEGIN
   END LOOP;
   FOREACH signature IN ARRAY ARRAY[
     'public.second_factor_enforced_since()', 'public.second_factor_required(text)', 'public.second_factor_state(uuid, uuid, boolean)',
-    'public.second_factor_end_grace(uuid)', 'public.second_factor_key_stop(uuid, boolean, boolean)',
+    'public.second_factor_end_grace(uuid)', 'public.second_factor_contest_request(uuid)', 'public.second_factor_key_stop(uuid, boolean, boolean)',
     'public.second_factor_owner_ids(text)', 'public.second_factor_owner_covers(text, text)', 'public.list_team_second_factor_requests(text)',
     'public.close_team_second_factor_request(text, uuid, text, text, text, text)', 'public.list_company_second_factor_pending(text, text)'] LOOP
     EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO dz23_migrator', signature);

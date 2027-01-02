@@ -9,7 +9,7 @@ import { withCopies } from '../subject-requests/party-conversations.finder.js';
 import { drizzlePrivacySubjectsStore } from '../subject-requests/subject-requests.repository.js';
 import { ANONYMIZING_REQUEST_TYPES, privacyErrors } from '../subject-requests/subject-requests.types.js';
 import { ErasureLogError, appendErasureLog, erasureKey, isAccessKind, readErasureLog } from './erasure-log.js';
-import { endRestoredEntry, restoredEntries, retireEveryPassword, suspendRestoredAccess } from './restored-access.js';
+import { askEmailProof, endRestoredEntry, restoredEntries, retireEveryPassword, suspendRestoredAccess } from './restored-access.js';
 
 import type { Client } from 'pg';
 import type { ConfigService } from '../../config/config.service.js';
@@ -255,14 +255,15 @@ export async function addKnownErasures(admin: Client, path: string, log: Erasure
  * Depois de `logRefusal` aceitar: anota que a reaplicação deste registro começou e, junto, suspende o acesso que a cópia trouxe; um não fica sem o
  * outro. `keepAccess`: quem opera confirmou por escrito que nada voltou de cópia.
  */
-export async function beginReplay(admin: Client, { hash, sequence }: ErasureLogHead, keepAccess = false, everyPassword = false): Promise<{ suspended: Record<string, number>; passwords: number | null } | null> {
+export async function beginReplay(admin: Client, { hash, sequence }: ErasureLogHead, keepAccess = false, everyPassword = false): Promise<{ suspended: Record<string, number>; passwords: number | null; proofs: number } | null> {
   await admin.query('BEGIN');
   try {
     const suspended = keepAccess ? null : await suspendRestoredAccess(admin);
     await noteReplay(admin, hash, sequence);
     const passwords = everyPassword ? await retireEveryPassword(admin) : null;
+    const proofs = everyPassword ? await askEmailProof(admin) : 0;
     await admin.query('COMMIT');
-    return suspended && { suspended, passwords };
+    return suspended && { suspended, passwords, proofs };
   } catch (error) {
     await admin.query('ROLLBACK').catch(() => undefined);
     throw error;

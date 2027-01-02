@@ -70,10 +70,11 @@ const SECOND_FACTOR_STATUSES: readonly unknown[] = ["not_required", "recommended
 
 function normalizeSecondFactor(raw: unknown): SecondFactorState | null {
   const { required, status, dueAt, recovery } = asRecord(raw);
-  const { createdAt, waitUntil } = asRecord(recovery);
+  const { createdAt, waitUntil, contested, canCancel } = asRecord(recovery);
   if (!SECOND_FACTOR_STATUSES.includes(status)) return null;
   return { required: required === true, status: status as SecondFactorState["status"], dueAt: asString(dueAt) || null,
-    recovery: asString(createdAt) ? { createdAt: asString(createdAt), waitUntil: asString(waitUntil) || null } : null };
+    recovery: asString(createdAt)
+      ? { createdAt: asString(createdAt), waitUntil: asString(waitUntil) || null, contested: contested === true, canCancel: canCancel === true } : null };
 }
 
 function normalizePlan(raw: unknown): PlanTier {

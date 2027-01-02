@@ -7,9 +7,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type CDPSession, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type CDPSession, type Page, type TestInfo } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { authenticatorCode, confirmationDialog, enrollAuthenticatorInDialog } from "./helpers/confirmacao";
 import { F2_ENABLED, F2_SKIP_REASON, blockExternalNetwork, login, openRoute, readRun, type F2User } from "./helpers/f2-aceite";
 

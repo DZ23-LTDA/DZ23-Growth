@@ -253,6 +253,8 @@ export interface PlatformSystemHealth {
   disk: { totalBytes: number; usedBytes: number; usedPercent: number; status: "available" | "unavailable" };
   process: { uptimeSeconds: number; residentMemoryBytes: number; heapUsedBytes: number; cpuPercent: number };
   containers: { status: "unavailable"; reason: string };
+  /** `error`: a verificação em duas etapas já é exigida e a API não consegue mandar e-mail. */
+  email?: { status: "ok" | "error" | "not_configured" | "unknown"; reasonCode: "EMAIL_PROVIDER_NOT_CONFIGURED" | "EMAIL_SENDER_NOT_ALLOWED" | null };
   providerEgress: {
     status: "healthy" | "degraded" | "unavailable";
     checkedAt: string;

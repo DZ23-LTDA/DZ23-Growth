@@ -87,6 +87,9 @@ const authData = (onboardingRequired: boolean) => ({
   }],
 });
 
+/** Contrato do GET /api/auth/me para quem acabou de chegar: o prazo correndo. A resposta da entrada não traz este campo. */
+const secondFactor = { required: true, status: "grace", dueAt: "2030-01-01T15:00:00.000Z", recovery: null } as const;
+
 test.describe("mandatory first-login onboarding", () => {
   test("creates the first-access password and redirects to login without checkout", async ({ page }, testInfo) => {
     const state = newApiState();
@@ -135,9 +138,13 @@ test.describe("mandatory first-login onboarding", () => {
   test("F1-F1: CNPJ com CNAE 4712 sugere Comércio · Minimercado, confirma e conclui de forma idempotente", async ({ page }, testInfo) => {
     const state = newApiState();
     await mockApi(page, state);
-    await installAuthenticatedSession(page, true);
 
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" });
+    // Como numa conta nova: entra, faz o primeiro acesso e cai no Início, sem recarregar a página.
+    await page.goto("/auth/login", { waitUntil: "domcontentloaded" });
+    await page.getByLabel("E-mail").fill("owner-e2e@example.com");
+    await page.locator("input#password").fill("FirstAccess#2026");
+    await page.getByRole("button", { name: /^entrar$/i }).click();
+    await expect(page).toHaveURL(/\/onboarding$/);
     await expect(page.getByText("Configuração obrigatória do primeiro acesso")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Sua empresa" })).toBeVisible();
     await expectNoHorizontalOverflow(page);
@@ -161,7 +168,7 @@ test.describe("mandatory first-login onboarding", () => {
 
     await expect(page).toHaveURL(/\/dashboard$/);
     await expectNoErrorBoundary(page);
-    await expect(page.getByRole("region", { name: "Proteção da conta" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Proteção da conta" })).toContainText(/Proteja a sua conta até 01\/01\/2030/);
     await attachScreenshot(page, testInfo, "f1-inicio");
     expect(state.cnpjLookups).toEqual(["11222333000181"]);
     expect(state.settingsPatches).toHaveLength(1);
@@ -339,7 +346,7 @@ async function mockApi(
       });
     }
     if (path === "/api/auth/me" && request.method() === "GET") {
-      return json(route, 200, authData(state.onboardingRequired));
+      return json(route, 200, { ...authData(state.onboardingRequired), secondFactor });
     }
     if (path === "/api/onboarding/operational/plan" && request.method() === "POST") {
       state.planCalls += 1;

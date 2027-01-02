@@ -8,7 +8,10 @@ import { refreshSecondFactor } from "@/services/auth/second-factor-state";
 import { TotpApiClient } from "@/services/auth/totp-api-client";
 import { useAuthStore } from "@/stores/authStore";
 
-/** Enquanto houver uma recuperação da conta em andamento, a pessoa a vê em toda entrada e cancela com um toque. */
+/**
+ * Enquanto houver uma recuperação da conta em andamento, a pessoa a vê em toda entrada. Depois de usar o segundo fator, cancela com um toque;
+ * antes dele, só impede que conclua sozinha, e o pedido espera quem decide.
+ */
 export function RecoveryInProgress() {
   const zone = useCompanyZone();
   const recovery = useAuthStore((state) => state.secondFactor?.recovery ?? null);
@@ -16,7 +19,7 @@ export function RecoveryInProgress() {
   const [failed, setFailed] = useState(false);
   if (!recovery) return null;
 
-  async function cancel() {
+  async function stop() {
     setBusy(true);
     setFailed(false);
     try {
@@ -37,12 +40,22 @@ export function RecoveryInProgress() {
           <p>
             <strong className="font-medium">Há um pedido para recuperar a sua conta</strong>, feito em {formatInstant(recovery.createdAt, zone, "completo")}.
             {recovery.waitUntil ? ` A partir de ${formatInstant(recovery.waitUntil, zone, "completo")}, quem pediu pode concluir pelo link do e-mail.` : ""}
-            {" "}Se não foi você, cancele e troque a senha.
+            {recovery.contested ? " Ele não conclui mais sozinho: o dono da empresa ou a administração do DZ23 decide." : ""}
           </p>
-          {failed ? <p role="alert" className="text-destructive">Não foi possível cancelar agora. Tente de novo.</p> : null}
+          {recovery.canCancel ? <p>Se não foi você, cancele e troque a senha.</p> : (
+            <>
+              <p>Se foi você: {recovery.contested ? "crie uma senha nova em Esqueci minha senha, para tirar quem entrou com a antiga, e " : ""}fale com o dono da empresa ou com a administração do DZ23.</p>
+              <p>Se não foi você: {recovery.waitUntil ? "impeça que conclua sozinha e " : ""}troque a senha. Entrar com a chave, o aplicativo ou um código de recuperação cancela o pedido.</p>
+            </>
+          )}
+          {failed ? <p role="alert" className="text-destructive">Não foi possível fazer isso agora. Tente de novo.</p> : null}
         </div>
       </div>
-      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void cancel()}>{busy ? "Cancelando..." : "Cancelar recuperação"}</Button>
+      {recovery.canCancel || recovery.waitUntil ? (
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void stop()}>
+          {busy ? "Aguarde..." : recovery.canCancel ? "Cancelar recuperação" : "Impedir que conclua sozinha"}
+        </Button>
+      ) : null}
     </section>
   );
 }

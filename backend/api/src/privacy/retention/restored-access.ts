@@ -1,3 +1,4 @@
+import { EMAIL_PROOF_REVIEW_PENDING, UNDECIDED_REVIEW_SQL } from '../../auth/session-audit/email-proof-review.js';
 import { isAccessKind } from './erasure-log.js';
 
 import type { Client } from 'pg';
@@ -11,7 +12,8 @@ import type { AccessKind, Erasure } from './erasure-log.js';
  * `endRestoredEntry` o encerra de novo. Ele só diz o que mudou e quando, nunca para quê: o papel volta ao menor, o perfil fica sem permissão e o
  * aplicativo antigo não aceita código, até quem administra decidir. Quando o registro não prova o que mudou, `retireEveryPassword` encerra todas as senhas.
  *
- * Ninguém fica sem entrar: a senha que não mudou, o Google e o aplicativo autenticador continuam valendo, a senha se redefine pelo e-mail, a chave de acesso se
+ * Ninguém fica sem entrar: a senha que não mudou, o Google e o aplicativo autenticador continuam valendo (menos para quem administra e ligou o aplicativo
+ * depois da cópia: `askEmailProof`), a senha se redefine pelo e-mail, a chave de acesso se
  * reativa na conta com o próprio aparelho, e quem perdeu o segundo fator pede a liberação à Administração Master. Por isso também fica o link da
  * contratação (billing_onboarding_requests): é o único jeito de entrar de quem ainda não criou a senha, e vence em 72 horas.
  */
@@ -51,6 +53,12 @@ export async function suspendRestoredAccess(admin: Client): Promise<Record<strin
 
 /** O que muda de ida e de volta conta pelo último dos dois. */
 const SUBJECT_OF: Record<AccessKind, string> = { senha: 'senha', vinculo_fim: 'vinculo', vinculo_volta: 'vinculo', papel: 'papel', perfil: 'perfil', aplicativo_fim: 'aplicativo', aplicativo_volta: 'aplicativo' };
+
+/** Dono, administrador e administração master, pelo identificador da pessoa. */
+const ADMINISTERS = (user: string): string => `(EXISTS (SELECT 1 FROM public.tenant_memberships AS m WHERE m.user_id = ${user}::text AND m.status = 'active'
+        AND (m.role IN ('tenant_owner', 'tenant_admin') OR pg_catalog.starts_with(m.role, 'platform_')))
+      OR EXISTS (SELECT 1 FROM public.company_memberships AS m WHERE m.user_id = ${user}::text AND m.status = 'active'
+        AND (m.role IN ('tenant_owner', 'tenant_admin', 'company_owner', 'company_admin') OR pg_catalog.starts_with(m.role, 'platform_'))))`;
 const WANTED = 'unnest($1::uuid[], $2::timestamptz[]) AS e (id, at)';
 /** O maior passo que o aplicativo aceita guardar: nenhum código de agora em diante é mais novo que ele. */
 const NO_MORE_CODES = Number.MAX_SAFE_INTEGER;
@@ -70,6 +78,14 @@ export async function restoredEntries(admin: Client, entries: readonly Erasure[]
     return wanted.filter((entry) => found.has(entry.subjectId));
   };
   return [
+    // Vem primeiro: quem administra é visto pelo papel que a cópia trouxe, antes de ele voltar ao menor.
+    // Sem o aplicativo na cópia, a conta que já pedia o código abriria sem ele: pela senha dela ou, para quem administra, também pelo Google.
+    ...await back('aplicativo_volta', `SELECT e.id::text AS id FROM ${WANTED} LEFT JOIN public.user_totp AS t ON t.user_id = e.id AND t.confirmed_at IS NOT NULL
+      WHERE t.confirmed_at < e.at OR (t.user_id IS NULL AND EXISTS (SELECT 1 FROM public.user_credentials AS c
+        WHERE c.user_id = e.id AND c.status = 'active' AND (c.password_changed_at IS NULL OR c.password_changed_at < e.at)))
+        OR (t.user_id IS NULL AND EXISTS (SELECT 1 FROM dz23_api.users AS u WHERE u.id = e.id) AND ${ADMINISTERS('e.id')}
+        AND NOT EXISTS (SELECT 1 FROM public.user_credentials AS c
+          WHERE c.user_id = e.id AND ((c.status = 'revoked' AND NOT c.email_verified) OR (c.status = 'active' AND c.password_changed_at >= e.at))))`),
     ...await back('senha', `SELECT c.user_id::text AS id FROM public.user_credentials AS c JOIN ${WANTED} ON e.id = c.user_id
       WHERE c.status = 'active' AND (c.password_changed_at IS NULL OR c.password_changed_at < e.at)`),
     ...await back('vinculo_fim', `SELECT m.id::text AS id FROM (SELECT id, status FROM public.tenant_memberships UNION ALL SELECT id, status FROM public.company_memberships) AS m
@@ -78,10 +94,6 @@ export async function restoredEntries(admin: Client, entries: readonly Erasure[]
       JOIN ${WANTED} ON e.id = m.id WHERE m.access_changed_at IS NULL OR m.access_changed_at < e.at`),
     ...await back('perfil', `SELECT p.id::text AS id FROM public.access_profiles AS p JOIN ${WANTED} ON e.id = p.id WHERE NOT p.is_system AND (p.access_changed_at IS NULL OR p.access_changed_at < e.at)`),
     ...await back('aplicativo_fim', `SELECT t.user_id::text AS id FROM public.user_totp AS t JOIN ${WANTED} ON e.id = t.user_id WHERE t.confirmed_at < e.at`),
-    // Sem o aplicativo na cópia, a senha dela sozinha abriria a conta que já pedia o código.
-    ...await back('aplicativo_volta', `SELECT e.id::text AS id FROM ${WANTED} LEFT JOIN public.user_totp AS t ON t.user_id = e.id AND t.confirmed_at IS NOT NULL
-      WHERE t.confirmed_at < e.at OR (t.user_id IS NULL AND EXISTS (SELECT 1 FROM public.user_credentials AS c
-        WHERE c.user_id = e.id AND c.status = 'active' AND (c.password_changed_at IS NULL OR c.password_changed_at < e.at)))`),
   ];
 }
 
@@ -110,7 +122,28 @@ export async function endRestoredEntry(admin: Client, { kind, subjectId, erasedA
   } else if (kind === 'aplicativo_volta') {
     const { rowCount } = await admin.query('UPDATE public.user_totp SET last_used_step = $3, confirmed_at = $2, updated_at = pg_catalog.now() WHERE user_id = $1 AND confirmed_at IS NOT NULL', [subjectId, erasedAt, NO_MORE_CODES]);
     if (rowCount === 0) await admin.query("UPDATE public.user_credentials SET status = 'revoked', updated_at = pg_catalog.now() WHERE user_id = $1 AND status = 'active'", [subjectId]);
+    if (rowCount === 0) await askEmailProof(admin, subjectId);
   }
+}
+
+/**
+ * Quem administra e não tem o aplicativo na cópia só volta depois de abrir o link do e-mail e ativar a proteção de novo: nem a senha da cópia nem o
+ * Google bastam. Sem `userId`, quando o registro não prova quem tinha o aplicativo, vale para todos. Entram na conferência do servidor
+ * (scripts/platform-owner-access-review.ts). Diz quantos.
+ */
+export async function askEmailProof(admin: Client, userId: string | null = null): Promise<number> {
+  const { rows } = await admin.query<{ id: string }>(`INSERT INTO public.user_credentials AS c (id, user_id, password_hash, password_algorithm, password_version, status, email_verified)
+    SELECT pg_catalog.gen_random_uuid(), u.id, '!', 'argon2id', 1, 'revoked', false FROM dz23_api.users AS u
+     WHERE ($1::uuid IS NULL OR u.id = $1::uuid) AND ${ADMINISTERS('u.id')}
+       AND NOT EXISTS (SELECT 1 FROM public.user_totp AS t WHERE t.user_id = u.id AND t.confirmed_at IS NOT NULL)
+    ON CONFLICT (user_id) DO UPDATE SET status = 'revoked', email_verified = false, updated_at = pg_catalog.now()
+    RETURNING c.user_id::text AS id`, [userId]);
+  const asked = [rows.map((row) => row.id)];
+  await admin.query('SELECT public.second_factor_end_grace(u.id) FROM pg_catalog.unnest($1::uuid[]) AS u (id)', asked);
+  await admin.query(`INSERT INTO public.auth_session_audit_events (id, user_id, action, status, reason_code)
+    SELECT pg_catalog.gen_random_uuid(), u.id, 'session_validated', 'success', '${EMAIL_PROOF_REVIEW_PENDING}' FROM pg_catalog.unnest($1::uuid[]) AS u (id)
+     WHERE NOT EXISTS (SELECT 1 FROM public.auth_session_audit_events AS pending WHERE pending.user_id = u.id AND ${UNDECIDED_REVIEW_SQL})`, asked);
+  return rows.length;
 }
 
 /** Nenhuma senha da cópia vale: cada pessoa cria a sua pelo e-mail. Diz quantas caíram agora. */

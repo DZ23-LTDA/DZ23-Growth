@@ -20,7 +20,7 @@ import type { DatabaseTransaction } from '../../database/index.js';
 
 /*
  * Segundo fator da equipe: a empresa pode pedir de todos, e o dono ajuda quem perdeu o aparelho. Dono, administrador e quem mexe com
- * dinheiro, notas ou acessos precisam sempre: isso não é configuração, e nenhuma rota dispensa.
+ * dinheiro, contratos, notas, acessos ou pedidos de privacidade precisam sempre: isso não é configuração, e nenhuma rota dispensa.
  */
 const personParamsSchema = z.object({ userId: z.string().uuid() }).strict();
 const policySchema = z.object({ requiredForAll: z.boolean() }).strict();

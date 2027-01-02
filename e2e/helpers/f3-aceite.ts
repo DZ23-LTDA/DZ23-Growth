@@ -2,7 +2,6 @@ import { expect, type Locator, type Page, type TestInfo } from "@playwright/test
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registrarSegredos } from "./traco-aberto";
 
 export { blockExternalNetwork, brlToCents, formatCents, login, openRoute, startTrace, stopTrace, watchScreenErrors } from "./f2-aceite";
 
@@ -29,7 +28,7 @@ type F3Run = {
 };
 
 export function readRun(): F3Run {
-  return registrarSegredos(JSON.parse(readFileSync(RUN_FILE, "utf8")) as F3Run);
+  return JSON.parse(readFileSync(RUN_FILE, "utf8")) as F3Run;
 }
 
 export function companyFor(spec: F3Spec, testInfo: TestInfo): F3Company & { key: string } {

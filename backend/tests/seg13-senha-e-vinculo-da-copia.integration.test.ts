@@ -14,6 +14,7 @@ import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { PASSWORD, passkeyScenario } from './helpers/passkey-scenario.js';
 
+import type * as AuthModule from '../api/src/auth/index.js';
 import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js';
 import type { Json, Person } from './helpers/passkey-scenario.js';
 
@@ -22,6 +23,9 @@ import type { Json, Person } from './helpers/passkey-scenario.js';
  * registro que fica fora do banco. Quem trocou a senha cria outra pelo e-mail; quem não mudou nada entra como antes. "Restaurar" aqui é pôr de volta as
  * linhas da pessoa como estavam, sem os gatilhos. O mesmo vale para o papel, as permissões de um perfil e o aplicativo autenticador. Dados SINTÉTICOS.
  */
+const google = vi.hoisted(() => ({ identity: { subject: '', email: '', name: 'Pessoa' } }));
+vi.mock('../api/src/auth/index.js', async (importOriginal) => ({ ...await importOriginal<typeof AuthModule>(), verifyGoogleIdToken: vi.fn(async () => google.identity) }));
+
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 const ROWS = { 'public.user_credentials': 'user_id', 'public.tenant_memberships': 'user_id', 'public.company_memberships': 'user_id', 'public.user_totp': 'user_id', 'dz23_private.privacy_erasures': 'subject_id' } as const;
 const NEW_PASSWORD = 'Segunda#Senha2026';
@@ -330,9 +334,7 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
     expect(await fromTheCopy()).toEqual([expect.objectContaining({ status: 401, cookie: undefined })]);
     expect((await admin.query("SELECT status FROM public.auth_second_factor_requests WHERE user_id::text = $1", [master.id])).rows).toEqual([{ status: 'cancelled' }]);
 
-    // Só quem abre o e-mail dela cria a senha; passado o prazo, com a senha sozinha só se ativa a proteção.
-    await admin.query(`INSERT INTO public.auth_second_factor_deadlines (user_id, started_at, due_at) VALUES ($1, now() - interval '8 days', now() - interval '1 day')
-      ON CONFLICT (user_id) DO UPDATE SET started_at = EXCLUDED.started_at, due_at = EXCLUDED.due_at`, [master.id]);
+    // Só quem abre o e-mail dela cria a senha; o prazo acabou junto com o acesso, e com a senha sozinha só se ativa a proteção.
     const enforced = vi.spyOn(scenario.context.app.secondFactorPolicy, 'enforced').mockResolvedValue(true);
     try {
       expect((await recoverPassword(master, NEW_PASSWORD)).status).toBe(200);
@@ -358,6 +360,88 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
     expect((await login(user)).status).toBe(401);
     expect((await recoverPassword(user, NEW_PASSWORD)).status).toBe(200);
     expect((await login(user, NEW_PASSWORD)).status).toBe(200);
+  }, 120_000);
+
+  const withGoogle = (user: Person) => {
+    google.identity = { subject: `sub-${user.id}`, email: user.email, name: 'Pessoa' };
+    return call('POST', '/api/auth/google', { credential: `google-${'x'.repeat(120)}`, acceptTerms: true });
+  };
+  const setRole = async (user: Person, role: string) => { for (const table of ['tenant_memberships', 'company_memberships']) await admin.query(`UPDATE public.${table} SET role = $2 WHERE user_id = $1`, [user.id, role]); };
+  async function review(...argv: string[]): Promise<Array<Json>> {
+    const lines: string[] = [];
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((spy) => spy.mockImplementation((line: unknown) => { lines.push(String(line)); }));
+    try { await runPlatformOwnerAccessReviewCommand(env, argv); } finally { for (const spy of spies) spy.mockRestore(); }
+    return ((JSON.parse(lines.at(-1)!) as Json).contas ?? []) as Json[];
+  }
+  /** Só o link do e-mail devolve a conta, e com a proteção por ativar. */
+  async function returnsByEmail(user: Person) {
+    expect(await withGoogle(user)).toMatchObject({ status: 403, code: 'AUTH_EMAIL_PROOF_REQUIRED', cookie: undefined });
+    expect((await review()).find((account) => account.id === user.id)).toMatchObject({ aguardaProvaDoEmail: true, pendente: true });
+    const enforced = vi.spyOn(scenario.context.app.secondFactorPolicy, 'enforced').mockResolvedValue(true);
+    try {
+      expect((await recoverPassword(user, NEW_PASSWORD)).status).toBe(200);
+      const back = await withGoogle(user);
+      expect(back.status, back.body).toBe(200);
+      expect(await call('GET', '/api/auth/sessions', undefined, scenario.asSession(back.data))).toMatchObject({ code: 'SECOND_FACTOR_SETUP_REQUIRED' });
+      const session = scenario.asSession((await login(user, NEW_PASSWORD)).data);
+      const proved = scenario.asSession(await scenario.ok('POST', '/api/auth/step-up/password', { currentPassword: NEW_PASSWORD }, session));
+      await scenario.enroll(proved);
+      expect((await call('GET', '/api/auth/sessions', undefined, proved)).status).toBe(200);
+    } finally {
+      enforced.mockRestore();
+    }
+    expect((await review()).find((account) => account.id === user.id)).toMatchObject({ aguardaProvaDoEmail: false, pendente: false });
+  }
+
+  it.each([['tenant_owner', false], ['tenant_admin', true], ['platform_owner', false]] as const)('%s que ligou o aplicativo depois da cópia prova o e-mail e ativa a proteção antes de voltar, também pelo Google', async (role, password) => {
+    const user = await person({ google: true, password });
+    await setRole(user, role);
+    const copy = await snapshot(user);
+    await scenario.enableTotp(password ? await withPassword(await signIn(user)) : scenario.asSession((await withGoogle(user)).data));
+    const stopped = await close();
+    await restore(user, copy);
+    expect((await withGoogle(user)).status).toBe(200);
+
+    expect(await command('conferir', '--arquivo', log())).toMatchObject({ code: 2, answer: { aindaGuardados: expect.arrayContaining([expect.objectContaining({ kind: 'aplicativo_volta', subjectId: user.id })]) } });
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect(answer.acessosEncerrados).toMatchObject({ aplicativo_volta: 1 });
+    expect(await command('conferir', '--arquivo', log())).toMatchObject({ answer: { aindaGuardados: [] } });
+    // Encerrar pelo servidor não troca a prova do e-mail pelo Google.
+    if (role === 'platform_owner') {
+      await review('--encerrar', user.id, '--operador', 'Quem Opera');
+      expect(await withGoogle(user)).toMatchObject({ status: 403, code: 'AUTH_EMAIL_PROOF_REQUIRED' });
+      expect((await recoverPassword(user, NEW_PASSWORD)).status).toBe(200);
+      expect((await withGoogle(user)).status).toBe(200);
+      return;
+    }
+    await returnsByEmail(user);
+  }, 120_000);
+
+  it('a prova é pedida pelo papel que a cópia trouxe, mesmo que ele volte ao menor em seguida', async () => {
+    const user = await person({ google: true, password: false });
+    await setRole(user, 'tenant_admin');
+    const copy = await snapshot(user);
+    await setRole(user, 'tenant_owner');
+    await scenario.enableTotp(await scenario.openSession(user));
+    const stopped = await close();
+    await restore(user, copy);
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect(answer.acessosEncerrados).toMatchObject({ aplicativo_volta: 1, papel: 2 });
+    expect((await admin.query('SELECT status, email_verified FROM public.user_credentials WHERE user_id = $1', [user.id])).rows).toEqual([{ status: 'revoked', email_verified: false }]);
+  }, 120_000);
+
+  it('quem não administra e ligou o aplicativo depois da cópia, e quem não mudou nada, continuam entrando pelo Google', async () => {
+    const [worker, same] = [await person({ google: true, password: false }), await person({ google: true, password: false })];
+    await setRole(worker, 'operator');
+    const copies = [await snapshot(worker), await snapshot(same)] as const;
+    await scenario.enableTotp(scenario.asSession((await withGoogle(worker)).data));
+    const stopped = await close();
+    await restore(worker, copies[0]);
+    await restore(same, copies[1]);
+    expect((await replay(stopped)).code).toBe(0);
+    for (const user of [worker, same]) expect((await withGoogle(user)).status).toBe(200);
   }, 120_000);
 
   it('o registro leva só o identificador e a hora, e a hora de cada pessoa só anda para a frente', async () => {
@@ -405,13 +489,19 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
 
   it('cópia de antes de o sistema anotar as trocas: não abre sozinha, e com a conferência todas as senhas caem', async () => {
     const user = await person();
+    const [owner, worker] = [await person({ google: true, password: false }), await person({ google: true, password: false })];
+    await setRole(worker, 'operator');
     const stopped = await close();
     await admin.query("UPDATE dz23_private.privacy_erasure_origin SET home = repeat('0', 64), access_since = access_since + interval '1 hour'");
     const first = await replay(stopped);
     expect(first).toMatchObject({ code: 2, answer: { liberado: false, janela: expect.stringContaining('antes de o sistema anotar') } });
     expect(first.answer).not.toHaveProperty('todasAsSenhas');
     const second = await replay(stopped, '--janela-conferida', 'Operadora');
-    expect(second, JSON.stringify(second.answer)).toMatchObject({ code: 0, answer: { todasAsSenhas: { encerradas: expect.any(Number) } } });
+    expect(second, JSON.stringify(second.answer)).toMatchObject({ code: 0, answer: { todasAsSenhas: { encerradas: expect.any(Number), provasDeEmailPedidas: expect.any(Number) } } });
     expect(await login(user)).toMatchObject({ status: 401 });
+    // Sem saber quem tinha o aplicativo, todo dono, administrador e administração master prova o e-mail.
+    await returnsByEmail(user);
+    await returnsByEmail(owner);
+    expect((await withGoogle(worker)).status).toBe(200);
   }, 120_000);
 });

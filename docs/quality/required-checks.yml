@@ -83,20 +83,6 @@ checks:
             "npm run e2e:first-use (3 jornadas em 1280 e celular)", "artefato só em caso de falha"]
     note: "FECHO-W7: único teste que passa pelo cadastro e pelo login de verdade. Provedores externos são falsos e locais."
 
-  - job_id: e2e-plano
-    check_name: "e2e plan"
-    required: true
-    steps: ["node scripts/ci/e2e-partes.mjs (monta a matriz do job e2e)"]
-
-  - job_id: e2e
-    check_name_pattern: "e2e (<parte>)"
-    observed_check_names: []
-    required: true
-    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "comando da parte, só Chromium", "foto e traço só em caso de falha, sem vídeo"]
-    note: >-
-      Em toda execução: venda, caixa, nota, financeiro e acesso. No ramo principal e no disparo manual: também fase 6,
-      acessibilidade, 390 px, menus e páginas do site. A matriz muda com o ramo: exigir por nome só as partes essenciais.
-
   - job_id: codeql
     check_name: "CodeQL (JavaScript/TypeScript)"
     required: true

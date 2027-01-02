@@ -49,6 +49,12 @@ const MESSAGES: Readonly<Record<'setup' | 'confirm' | 'review', string>> = {
 export async function registerSecondFactorGatePlugin(app: FastifyInstance, config: ConfigService): Promise<void> {
   app.decorate('secondFactorPolicy', new SecondFactorPolicy(app.database, config.get('NODE_ENV') === 'production', config, app.log));
   app.developerApiKeys.setCreatorCheck(async (userId) => !(await app.secondFactorPolicy.keyStopOf(userId, true)).stopped);
+  // Se já é exigido e este processo não manda e-mail, o erro sai no registro agora, e não no primeiro convidado que ficar sem o link.
+  app.addHook('onReady', async () => {
+    await app.secondFactorPolicy.enforced().catch((error: unknown) => {
+      app.log.warn({ event: 'second_factor_state_failed', err: error }, 'situação do segundo fator não foi lida ao iniciar');
+    });
+  });
   app.addHook('onRequest', async (request) => {
     if (!request.authenticated || !request.actor) return;
     const path = matchedRoutePath(request);

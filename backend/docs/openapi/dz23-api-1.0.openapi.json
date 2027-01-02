@@ -14374,7 +14374,7 @@
         "tags": [
           "auth"
         ],
-        "description": "Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias. Com o link e a senha atual, `waitUntil` diz quando a própria pessoa pode redefinir a senha por um link novo e ativar a proteção de novo; a pessoa e os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido.",
+        "description": "Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias. Com o link e a senha atual, `waitUntil` diz quando a própria pessoa pode redefinir a senha por um link novo e ativar a proteção de novo; a pessoa e os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido. Sem essa prova ninguém o cancela: trocar a senha, ou pedir para parar, só tira a conclusão automática, e um pedido novo não a devolve.",
         "requestBody": {
           "required": true,
           "content": {
@@ -14533,11 +14533,11 @@
     },
     "/api/auth/second-factor-requests/cancel": {
       "post": {
-        "summary": "Cancela a recuperação em andamento da própria conta",
+        "summary": "Cancela a recuperação em andamento da própria conta, ou impede que conclua sozinha",
         "tags": [
           "auth"
         ],
-        "description": "Vale também antes de confirmar quem é. Não muda a senha nem os métodos; a pessoa e os donos são avisados.",
+        "description": "Com a sessão provada pelo segundo fator, cancela. Antes disso, o pedido só deixa de concluir depois das 72 horas: continua aberto até o dono da empresa, a administração master ou a prova do segundo fator encerrar. Não muda a senha nem os métodos; a pessoa e os donos são avisados.",
         "security": [
           {
             "bearerAuth": []
@@ -14570,12 +14570,17 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "cancelled"
+                        "cancelled",
+                        "awaitingDecision"
                       ],
                       "properties": {
                         "cancelled": {
                           "type": "boolean",
-                          "description": "false: não havia pedido aberto."
+                          "description": "true: o pedido acabou."
+                        },
+                        "awaitingDecision": {
+                          "type": "boolean",
+                          "description": "true: o pedido não conclui mais sozinho e espera quem decide."
                         }
                       }
                     },
@@ -28528,7 +28533,7 @@
         "tags": [
           "Access"
         ],
-        "description": "Dono, administrador e quem mexe com dinheiro, notas ou acessos precisam sempre, com ou sem esta opção.",
+        "description": "Dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade precisam sempre, com ou sem esta opção.",
         "requestBody": {
           "required": true,
           "content": {

@@ -1,5 +1,4 @@
-import { expect, type Page } from "@playwright/test";
-import { test } from "./helpers/jornada";
+import { expect, test, type Page } from "@playwright/test";
 import { alvoDoE2E } from "../scripts/lib/alvo-e2e.mjs";
 import { opcoesDeContextoDaBarreira, urlDaApiDoE2E } from "./helpers/alvo-explicito";
 

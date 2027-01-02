@@ -99,21 +99,34 @@ describe("proteção da conta depois do prazo", () => {
     expect(screen.queryByRole("button", { name: "Receber o link no e-mail" })).toBeNull();
   });
 
-  it.each(["grace", "confirm"] as const)("situação %s: a recuperação em andamento aparece e é cancelada com um toque", async (status) => {
+  it.each(["grace", "confirm"] as const)("situação %s: a recuperação em andamento aparece e é parada com um toque", async (status) => {
     const server = fakeServer({
-      "POST /api/auth/second-factor-requests/cancel": [{ status: 503, code: "X" }, { data: { cancelled: true } }],
+      "POST /api/auth/second-factor-requests/cancel": [{ status: 503, code: "X" }, { data: { cancelled: false, awaitingDecision: true } }],
       "GET /api/auth/me": me(status),
     });
-    const { container } = open(status, { createdAt: "2027-01-01T12:00:00.000Z", waitUntil: "2027-01-04T12:00:00.000Z" });
+    const { container } = open(status, { createdAt: "2027-01-01T12:00:00.000Z", waitUntil: "2027-01-04T12:00:00.000Z", contested: false, canCancel: false });
     const strip = await screen.findByRole("region", { name: "Recuperação da conta em andamento" });
     expect(strip).toHaveTextContent(/A partir de 04\/01\/2027/u);
     await expectNoAxeViolations(container);
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Cancelar recuperação" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Não foi possível cancelar/u);
-    await user.click(screen.getByRole("button", { name: "Cancelar recuperação" }));
+    await user.click(screen.getByRole("button", { name: "Impedir que conclua sozinha" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Não foi possível fazer isso/u);
+    await user.click(screen.getByRole("button", { name: "Impedir que conclua sozinha" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Recuperação da conta em andamento" })).toBeNull());
     expect(server.sent("POST /api/auth/second-factor-requests/cancel")).toHaveLength(2);
+  });
+
+  it("sem a conclusão automática, diz quem decide e o que fazer; quem usou o segundo fator cancela", async () => {
+    fakeServer({});
+    const waiting = { createdAt: "2027-01-01T12:00:00.000Z", waitUntil: null, contested: true };
+    const first = open("grace", { ...waiting, canCancel: false });
+    const strip = await screen.findByRole("region", { name: "Recuperação da conta em andamento" });
+    expect(strip).toHaveTextContent(/não conclui mais sozinho: o dono da empresa ou a administração do DZ23 decide/u);
+    expect(strip).toHaveTextContent(/crie uma senha nova em Esqueci minha senha/u);
+    expect(screen.queryByRole("button", { name: /Cancelar|Impedir/u })).toBeNull();
+    first.unmount();
+    open("grace", { ...waiting, canCancel: true });
+    expect(await screen.findByRole("button", { name: "Cancelar recuperação" })).toBeInTheDocument();
   });
 
   it("quem já tem proteção só confirma, com o que tem", async () => {

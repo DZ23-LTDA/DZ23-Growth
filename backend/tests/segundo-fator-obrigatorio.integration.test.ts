@@ -1,19 +1,23 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
+import { ACCESS_ACTIONS, ACCESS_RESOURCES } from '../api/src/access-control/access.types.js';
 import { PRESET_PROFILES, presetKeyForMembershipRole } from '../api/src/access-control/presets.js';
+import { accountChangesFor } from '../api/src/auth/account-changes/account-change.runtime.js';
 import { AccountFlowRepositoryFactory } from '../api/src/auth/index.js';
 import { DrizzleAccountFlowPersistenceClient } from '../api/src/auth/account-flows/account-flow.database-client.js';
 import { OutboxPasswordResetTokenIssuer } from '../api/src/auth/account-flows/password-reset-outbox.token-issuer.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { PASSWORD, passkeyScenario } from './helpers/passkey-scenario.js';
+import { requiresSecondFactor } from './helpers/segundo-fator-por-permissao.js';
 
 import type { Json, Person, Session } from './helpers/passkey-scenario.js';
 
 /*
- * DEC-90: segundo fator obrigatório para dono, administrador e quem mexe com dinheiro, notas ou acessos. Pela rota HTTP, contra o
+ * DEC-90: segundo fator obrigatório para dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade. Pela rota HTTP, contra o
  * PostgreSQL real. Cada teste olha só para as pessoas e empresas que criou. Aqui a exigência vale e o servidor manda e-mail, menos onde o
  * teste diz o contrário; a data gravada no banco é de todos os arquivos e só é mexida em transação desfeita.
  */
@@ -56,6 +60,7 @@ describeWithDatabase('segundo fator obrigatório', () => {
   /** Passa o tempo de um pedido: ele foi feito 73 horas atrás. */
   const waited = (user: Person) => query(
     "UPDATE auth_second_factor_requests SET created_at = created_at - interval '73 hours', wait_until = wait_until - interval '73 hours' WHERE user_id = $1 AND status = 'open'", [user.id]);
+  const aged = (user: Person) => query("UPDATE auth_second_factor_requests SET created_at = created_at - interval '20 days' WHERE user_id = $1 AND status = 'open'", [user.id]);
   /** Mais uma pessoa na empresa de `boss`. */
   async function member(boss: Person, role: string, tenantRole = 'viewer'): Promise<Person> {
     const [tenant] = boss.tenants;
@@ -149,11 +154,8 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(row!.total).toBe(1);
   }, 60_000);
 
-  it('quem precisa, no banco, é quem a matriz de perfis diz: dinheiro, notas e acessos além de ver', async () => {
-    const sensitive = new Set(['finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches', 'finance_setup', 'commissions', 'fiscal', 'fiscal_setup', 'fiscal_received', 'users', 'settings']);
-    const expected = (key: keyof typeof PRESET_PROFILES) => PRESET_PROFILES[key].grants.some((grant) => (
-      sensitive.has(grant.resource) && grant.actions.some((action) => action !== 'view') && !(grant.resource === 'charges' && grant.ownOnly)
-    ));
+  it('quem precisa, no banco, é quem a matriz de perfis diz: dinheiro, contratos, notas, acessos e pedidos de privacidade além de ver', async () => {
+    const expected = (key: keyof typeof PRESET_PROFILES) => PRESET_PROFILES[key].grants.some(requiresSecondFactor);
     const boss = await person();
     const [tenant] = boss.tenants;
     for (const role of ['company_owner', 'company_admin', 'manager', 'financial', 'sales', 'operator', 'accountant', 'viewer', 'lawyer']) {
@@ -210,7 +212,7 @@ describeWithDatabase('segundo fator obrigatório', () => {
     const created = await createApiKey(owner);
     const token = (created.data.oneTimeToken ?? created.data.token) as string;
     const authenticate = () => scenario.context.app.developerApiKeys.authenticate({ token, sourceIp: '10.0.0.1', permission: 'contacts:read', requestId: randomUUID() });
-    const shown = async () => ((await ok('GET', '/api/developer/api-keys', undefined, owner) as unknown as Json[])[0]!.creatorProtection) as Json;
+    const shown = async (viewer = owner) => ((await ok('GET', '/api/developer/api-keys', undefined, viewer) as unknown as Json[])[0]!.creatorProtection) as Json;
     /** Uma rodada de avisos, desfeita em seguida: o banco é de todos os arquivos. */
     const queued = async () => {
       const client = await scenario.db.connect();
@@ -227,7 +229,7 @@ describeWithDatabase('segundo fator obrigatório', () => {
         client.release();
       }
     };
-    expect(await shown()).toEqual({ stopsAt: null, stopped: false });
+    expect(await shown()).toEqual({ stopsAt: null, stopped: false, waitingNotice: false });
     await query('DELETE FROM user_passkeys WHERE user_id = $1', [user.id]);
     await query('DELETE FROM auth_second_factor_deadlines WHERE user_id = $1', [user.id]);
     given(false);
@@ -251,6 +253,19 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(reminders.map((item) => [item.kind, item.recipient_email])).toEqual([['reminder', user.email], ['reminder', partner.email]]);
     for (const item of reminders) expect((item.notice_due_at as Date).getTime()).toBeGreaterThan(Date.now() + DAY - 60_000);
     await expect(authenticate()).resolves.toBeDefined();
+    // Sem aviso entregue a ninguém, a tela do outro dono diz o limite: 30 dias depois do prazo, a chave para de qualquer jeito.
+    const other = await signIn(partner);
+    const overdue = async (days: number) => {
+      await query("UPDATE auth_second_factor_deadlines SET started_at = now() - make_interval(days => $2 + 7), due_at = now() - make_interval(days => $2) WHERE user_id = $1", [user.id, days]);
+      const { stopsAt, ...rest } = await shown(other);
+      return { ...rest, left: Math.round((Date.parse(stopsAt as string) - Date.now()) / DAY) };
+    };
+    expect(await overdue(1)).toEqual({ stopped: false, waitingNotice: true, left: 29 });
+    expect(await overdue(29)).toEqual({ stopped: false, waitingNotice: true, left: 1 });
+    await expect(authenticate()).resolves.toBeDefined();
+    expect(await overdue(31)).toEqual({ stopped: true, waitingNotice: true, left: -1 });
+    await expect(authenticate()).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_CREATOR_UNPROTECTED' });
+    await expire(user);
     const sent = (hours: number) => query(
       `INSERT INTO auth_second_factor_key_notices (user_id, kind, recipient_id, outbox_id, sent_at) VALUES ($1, 'reminder', $1, $2, now() - make_interval(hours => $3))
          ON CONFLICT (user_id, kind, recipient_id) DO UPDATE SET sent_at = EXCLUDED.sent_at`, [user.id, randomUUID(), hours]);
@@ -386,7 +401,12 @@ describeWithDatabase('segundo fator obrigatório', () => {
     const body = { decision: 'release', ...identity };
     expect((await call('POST', `${url}/${id}/resolve`, body, holder.session)).code).toBe('AUTH_STEP_UP_REQUIRED');
     expect((await call('POST', `${url}/${id}/resolve`, { decision: 'release', reason: identity.reason }, owner)).status).toBe(400);
-    expect((await call('POST', `${url}/${(await requestOf(shared))!.id as string}/resolve`, body, owner)).status).toBe(409);
+    // Fora do alcance e inexistente respondem igual.
+    const outside = await call('POST', `${url}/${(await requestOf(shared))!.id as string}/resolve`, body, owner);
+    const missing = await call('POST', `${url}/${randomUUID()}/resolve`, body, owner);
+    expect([outside.status, outside.code]).toEqual([409, missing.code]);
+    expect(missing.status).toBe(409);
+    expect((await requestOf(shared))!.status).toBe('open');
     expect(await ok('POST', `${url}/${id}/resolve`, body, owner)).toEqual({ resolved: true });
     expect((await login(user)).status).toBe(401);
     expect((await reset(user)).status).toBe(200);
@@ -444,6 +464,7 @@ describeWithDatabase('segundo fator obrigatório', () => {
       await mailer.query('BEGIN');
       await mailer.query('SELECT public.second_factor_queue_key_notices(public.second_factor_enforced_since() IS NOT NULL)');
       await mailer.query('SELECT public.second_factor_queue_key_notices(true)');
+      await mailer.query('SELECT public.second_factor_unwarned_key_creators()');
       expect((await mailer.query('SELECT public.second_factor_start_enforcement() AS started')).rows).toHaveLength(1);
       await mailer.query('ROLLBACK');
     } finally {
@@ -452,6 +473,42 @@ describeWithDatabase('segundo fator obrigatório', () => {
     const app = scenario.context.database.getClient();
     for (const attempt of ['SELECT public.second_factor_start_enforcement()', 'DELETE FROM public.auth_second_factor_enforcement', 'SELECT public.second_factor_queue_key_notices(true)']) {
       await expect(app.execute(attempt), attempt).rejects.toThrow();
+    }
+  }, 60_000);
+
+  it('chave 7 dias além do prazo sem ninguém avisado entra na conta que vira erro no registro, e sai quando um aviso é aceito', async () => {
+    const holder = await keyHolder();
+    await createApiKey(await strong(holder));
+    await query('DELETE FROM user_passkeys WHERE user_id = $1', [holder.user.id]);
+    await expire(holder.user);
+    const client = await scenario.db.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      const total = async () => (await client.query('SELECT public.second_factor_unwarned_key_creators() AS total')).rows[0].total as number;
+      const late = (days: number) => client.query("UPDATE auth_second_factor_deadlines SET started_at = now() - make_interval(days => $2 + 7), due_at = now() - make_interval(days => $2) WHERE user_id = $1", [holder.user.id, days]);
+      const before = await total();
+      await late(6);
+      expect(await total()).toBe(before);
+      await late(8);
+      expect(await total()).toBe(before + 1);
+      await client.query("INSERT INTO auth_second_factor_key_notices (user_id, kind, recipient_id, outbox_id, sent_at) VALUES ($1, 'reminder', $1, $2, now())", [holder.user.id, randomUUID()]);
+      expect(await total()).toBe(before);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  }, 60_000);
+
+  it('com a exigência já começada, a volta da migração é recusada', async () => {
+    const down = await readFile(new URL('../api/src/database/migration/scripts/down/20261229000840_segundo_fator_obrigatorio.sql', import.meta.url), 'utf8');
+    const client = await scenario.db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT public.second_factor_start_enforcement()');
+      await expect(client.query(down)).rejects.toMatchObject({ message: 'DZ23_SEGUNDO_FATOR_EM_USO', hint: 'O segundo fator já é exigido.' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
     }
   }, 60_000);
 
@@ -497,7 +554,8 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(listed).toMatchObject({ enforced: true, canSendEmail: true, people: [{ userId: user.id, name: 'Convidada', email, emailProven: false }] });
     expect((await call('GET', people, undefined, await signIn(await member(holder.user, 'viewer')))).status).toBe(403);
     const outsider = await keyHolder();
-    expect((await call('POST', `${people}/${user.id}/email-proof`, {}, await strong(outsider))).code).toBe('TEAM_EMAIL_PROOF_NOT_PENDING');
+    const stranger = await strong(outsider);
+    for (const id of [user.id, randomUUID()]) expect(await call('POST', `${people}/${id}/email-proof`, {}, stranger)).toMatchObject({ status: 409, code: 'TEAM_EMAIL_PROOF_NOT_PENDING' });
     const sent = await call('POST', `${people}/${user.id}/email-proof`, {}, boss);
     expect(sent.data, sent.body).toEqual({ requested: true });
     expect(await query("SELECT delivery_kind, notice_event, state FROM dz23_api.auth_password_reset_request_outbox WHERE recipient_email = $1 AND delivery_kind = 'password_reset'", [email]))
@@ -530,28 +588,75 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(await use(session)).toBe(CONFIRM);
   }, 60_000);
 
-  it('a recuperação em andamento aparece em toda entrada e a pessoa cancela com um toque, mesmo antes de confirmar quem é', async () => {
+  it('a recuperação em andamento aparece em toda entrada; quem usou o segundo fator cancela, quem só tem a senha apenas impede que conclua sozinha', async () => {
     const boss = await person();
     const user = await member(boss, 'financial');
-    await enroll(await withPassword(await signIn(user)));
+    const { key } = await enroll(await withPassword(await signIn(user)));
     const session = await signIn(user);
     expect((await state(session)).recovery).toBeNull();
-    const asked = await call('POST', '/api/auth/second-factor-requests', { resetToken: await link(user), currentPassword: PASSWORD });
+    const ask = async () => call('POST', '/api/auth/second-factor-requests', { resetToken: await link(user), currentPassword: PASSWORD });
+    const asked = await ask();
+    const { id } = (await requestOf(user))!;
     for (const entry of [session, await signIn(user)]) {
-      expect(await state(entry)).toMatchObject({ status: 'confirm', recovery: { waitUntil: asked.data.waitUntil } });
+      expect(await state(entry)).toMatchObject({ status: 'confirm', recovery: { waitUntil: asked.data.waitUntil, contested: false, canCancel: false } });
     }
     const cancel = '/api/auth/second-factor-requests/cancel';
-    expect(await ok('POST', cancel, undefined, await signIn(boss))).toEqual({ cancelled: false });
-    expect(await ok('POST', cancel, undefined, session)).toEqual({ cancelled: true });
-    expect(await ok('POST', cancel, undefined, session)).toEqual({ cancelled: false });
-    expect(await requestOf(user)).toMatchObject({ status: 'cancelled' });
-    expect((await state(session)).recovery).toBeNull();
+    expect(await ok('POST', cancel, undefined, await signIn(boss))).toEqual({ cancelled: false, awaitingDecision: false });
+    expect(await ok('POST', cancel, undefined, session)).toEqual({ cancelled: false, awaitingDecision: true });
+    expect(await ok('POST', cancel, undefined, session)).toEqual({ cancelled: false, awaitingDecision: false });
+    expect(await requestOf(user)).toEqual({ id, status: 'open', wait_until: null });
+    expect((await state(session)).recovery).toMatchObject({ waitUntil: null, contested: true });
+    expect(await notices(user)).toContain('recovery_contested');
+    expect(await notices(boss)).toContain('team_recovery_contested');
+    // Vinte dias depois, continua na tela da pessoa e na do dono. Pedir de novo, com a senha e o link, não devolve a conclusão automática nem perde o lugar na fila.
+    await aged(user);
+    expect((await state(session)).recovery).toMatchObject({ contested: true });
+    expect((await query('SELECT id FROM public.list_team_second_factor_requests($1)', [boss.id]))).toEqual([{ id }]);
+    expect((await ask()).data).toEqual({ accepted: true, waitUntil: null });
+    expect(await requestOf(user)).toEqual({ id, status: 'open', wait_until: null });
+
+    await enter(user, key);
+    expect(await requestOf(user)).toMatchObject({ id, status: 'cancelled' });
+    const proven = asSession((await withPasskey(session, key)).data);
+    expect((await ask()).data.waitUntil).not.toBeNull();
+    expect((await state(proven)).recovery).toMatchObject({ canCancel: true });
+    expect(await ok('POST', cancel, undefined, proven)).toEqual({ cancelled: true, awaitingDecision: false });
+    expect((await state(proven)).recovery).toBeNull();
     expect(await notices(user)).toContain('recovery_cancelled');
-    expect(await notices(boss)).toContain('team_recovery_cancelled');
     expect((await call('POST', cancel)).status).toBe(401);
   }, 60_000);
 
-  it('trocar a senha ou ativar outro método cancela a recuperação em andamento, e o dono é avisado', async () => {
+  it('quem perdeu o aparelho continua na fila, mesmo com outra pessoa entrando com a senha: cria a senha nova e a administração master libera', async () => {
+    const holder = await keyHolder();
+    const { user } = holder;
+    const other = await signIn(user);
+    // A chave e os códigos são de um mês atrás: o pedido, que anda 20 dias para trás, continua depois deles.
+    await query("UPDATE user_passkeys SET created_at = created_at - interval '30 days' WHERE user_id = $1", [user.id]);
+    await query("UPDATE account_recovery_codes SET generated_at = generated_at - interval '30 days' WHERE user_id = $1", [user.id]);
+    await call('POST', '/api/auth/second-factor-requests', { resetToken: await link(user), currentPassword: PASSWORD });
+    const { id } = (await requestOf(user))! as { id: string };
+    await ok('POST', '/api/auth/second-factor-requests/cancel', undefined, other);
+    await aged(user);
+    // O pedido não vence, e a espera não existe mais: a senha nova não traz a conta de volta, mas tira quem entrou com a antiga.
+    expect((await reset(user)).status).toBe(200);
+    expect((await call('GET', '/api/auth/me', undefined, other)).status).toBe(401);
+    expect((await login(user)).status).toBe(401);
+    expect(await use(asSession((await login(user, NEW_PASSWORD)).data))).toBe(CONFIRM);
+    expect(await requestOf(user)).toEqual({ id, status: 'open', wait_until: null });
+
+    const accounts = accountChangesFor(scenario.context.app);
+    expect((await accounts.listSecondFactorRequests('master', { limit: 500, offset: 0 })).map((request) => request.id)).toContain(id);
+    await accounts.resolveSecondFactorRequest({ id, platformActorId: 'master', decision: 'release', reason: identity.reason, identityCheck: 'video_call' });
+    expect(await requestOf(user)).toMatchObject({ id, status: 'released' });
+    expect((await login(user, NEW_PASSWORD)).status).toBe(401);
+    expect((await reset(user)).status).toBe(200);
+    const back = asSession((await login(user, NEW_PASSWORD)).data);
+    expect(await use(back)).toBe(SETUP);
+    await enroll(asSession(await ok('POST', '/api/auth/step-up/password', { currentPassword: NEW_PASSWORD }, back)));
+    expect(await use(back)).toBe(200);
+  }, 90_000);
+
+  it('trocar a senha, que pede o segundo fator, ou ativar outro método cancela a recuperação; a senha nova só pelo link tira a conclusão automática, e o dono é avisado', async () => {
     const boss = await person();
     for (const act of ['senha', 'link', 'chave', 'aplicativo', 'reativar'] as const) {
       const user = await member(boss, 'financial');
@@ -567,9 +672,14 @@ describeWithDatabase('segundo fator obrigatório', () => {
       if (act === 'senha') {
         const entered = await login(user);
         const own = asSession(entered.data);
+        const change = { currentPassword: PASSWORD, newPassword: NEW_PASSWORD };
+        // Mesmo antes de a exigência valer, só com a senha ninguém a troca.
+        given(false);
+        expect((await call('POST', '/api/auth/password/change', change, own)).code).toBe('AUTH_STEP_UP_REQUIRED');
+        given(true);
         const proven = asSession((await withPasskey(own, key)).data);
         await ask();
-        const changed = await call('POST', '/api/auth/password/change', { currentPassword: PASSWORD, newPassword: NEW_PASSWORD }, proven, { cookie: String(entered.cookie).split(';')[0]! });
+        const changed = await call('POST', '/api/auth/password/change', change, proven, { cookie: String(entered.cookie).split(';')[0]! });
         expect(changed.status, changed.body).toBe(200);
       }
       if (act === 'link') expect((await reset(user)).status).toBe(200);
@@ -582,10 +692,17 @@ describeWithDatabase('segundo fator obrigatório', () => {
         const url = `/api/auth/passkeys/${id}/reactivation`;
         await ok('POST', `${url}/verify`, { response: key.answer(await ok('POST', `${url}/options`, undefined, back) as never) }, back);
       }
-      expect([act, (await requestOf(user))!.status]).toEqual([act, 'cancelled']);
-      expect([act, await notices(user)]).toEqual([act, expect.arrayContaining(['recovery_cancelled'])]);
+      const contested = act === 'link';
+      expect([act, await requestOf(user)]).toEqual([act, expect.objectContaining(contested ? { status: 'open', wait_until: null } : { status: 'cancelled' })]);
+      expect([act, await notices(user)]).toEqual([act, expect.arrayContaining([contested ? 'recovery_contested' : 'recovery_cancelled'])]);
     }
-    expect((await notices(boss)).filter((event) => event === 'team_recovery_cancelled').length).toBeGreaterThanOrEqual(5);
+    expect((await notices(boss)).filter((event) => event === 'team_recovery_cancelled').length).toBeGreaterThanOrEqual(4);
+    expect((await notices(boss)).filter((event) => event === 'team_recovery_contested')).toHaveLength(1);
+    // O dono ainda decide, vinte dias depois.
+    const [pending] = (await query('SELECT id, user_id FROM public.list_team_second_factor_requests($1)', [boss.id])) as Array<{ id: string; user_id: string }>;
+    await aged({ id: pending!.user_id } as Person);
+    const closed = await query("SELECT public.close_team_second_factor_request($1, $2, 'refused', 'Não foi a pessoa.', NULL, 'not_recognized') AS closed", [boss.id, pending!.id]);
+    expect(closed).toEqual([{ closed: true }]);
   }, 120_000);
 
   it('renovar a sessão mantém a prova do segundo fator', async () => {
@@ -603,20 +720,27 @@ describeWithDatabase('segundo fator obrigatório', () => {
     expect(await use(asSession(plain.data))).toBe(CONFIRM);
   }, 60_000);
 
-  it('cada permissão sensível, sozinha, já exige; só ver não exige, e vínculo que não está ativo não conta', async () => {
+  it('cada permissão do sistema, sozinha, exige ou não como foi classificada; só ver não exige, e vínculo que não está ativo não conta', async () => {
     const boss = await person();
     const [tenant] = boss.tenants;
     const user = await member(boss, 'viewer');
     const id = randomUUID();
     await query('INSERT INTO access_profiles (id, tenant_id, company_id, name) VALUES ($1, $2, $3, $4)', [id, tenant!.id, tenant!.companyId, `Uma permissão ${id}`]);
     await query('UPDATE company_memberships SET access_profile_id = $1 WHERE user_id = $2', [id, user.id]);
-    for (const resource of ['finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches', 'finance_setup', 'commissions', 'fiscal', 'fiscal_setup', 'fiscal_received', 'users', 'settings']) {
-      for (const [actions, expected] of [[['view'], false], [['view', 'edit'], true]] as const) {
-        await query('DELETE FROM access_profile_grants WHERE profile_id = $1', [id]);
-        await query('INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES ($1, $2, $3, $4, $5, false)', [id, tenant!.id, tenant!.companyId, resource, actions]);
-        expect([resource, actions, await required(user)]).toEqual([resource, actions, expected]);
+    const asked: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const resource of ACCESS_RESOURCES) {
+      for (const action of ACCESS_ACTIONS) {
+        for (const ownOnly of resource === 'charges' ? [false, true] : [false]) {
+          const actions = action === 'view' ? [action] : ['view' as const, action];
+          await query('DELETE FROM access_profile_grants WHERE profile_id = $1', [id]);
+          await query('INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES ($1, $2, $3, $4, $5, $6)', [id, tenant!.id, tenant!.companyId, resource, actions, ownOnly]);
+          asked.push([resource, action, ownOnly, await required(user)]);
+          expected.push([resource, action, ownOnly, requiresSecondFactor({ resource, actions, ownOnly })]);
+        }
       }
     }
+    expect(asked).toEqual(expected);
     const admin = await member(boss, 'company_admin');
     expect(await required(admin)).toBe(true);
     for (const status of ['suspended', 'revoked']) {

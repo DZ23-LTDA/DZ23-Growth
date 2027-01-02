@@ -31,6 +31,9 @@ import { UserRepositoryFactory, UsersService } from '../api/src/users/index.js';
  * lista mesmo que a pessoa deixe a administração master. Toda a administração master ativa também aparece: depois de restaurar uma
  * cópia, quem trocou o aplicativo autenticador e não tem outra pessoa para a liberar volta por --encerrar.
  *
+ * Depois de restaurar uma cópia entram também os donos, administradores e a administração master que precisam provar o e-mail
+ * (`aguardaProvaDoEmail`): só voltam pelo link enviado a ele, qualquer que seja a decisão aqui, e saem da lista de pendentes ao usá-lo.
+ *
  *   npm run platform:owner:access-review
  *     lista as contas, as chaves de acesso e a última decisão; não muda nada
  *
@@ -49,6 +52,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const ACCOUNTS = `
   SELECT account.id, account.name, account.email, account.status,
          (SELECT max(invitation.consumed_at) FROM public.auth_team_invitations invitation WHERE invitation.user_id::text = account.id::text) AS "ultimoConvite",
+         EXISTS (SELECT 1 FROM public.user_credentials credential WHERE credential.user_id = account.id AND credential.status = 'revoked' AND NOT credential.email_verified) AS "aguardaProvaDoEmail",
          EXISTS (SELECT 1 FROM public.user_totp totp WHERE totp.user_id::text = account.id::text AND totp.confirmed_at IS NOT NULL) AS "segundoFator",
          (SELECT coalesce(json_agg(json_build_object('nome', passkey.name, 'criadaEm', passkey.created_at, 'usadaEm', passkey.last_used_at, 'suspensaEm', passkey.suspended_at) ORDER BY passkey.created_at), '[]')
             FROM public.user_passkeys passkey WHERE passkey.user_id::text = account.id::text) AS chaves,

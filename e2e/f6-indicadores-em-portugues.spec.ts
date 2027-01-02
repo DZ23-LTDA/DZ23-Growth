@@ -1,7 +1,6 @@
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 
-import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, assignProfile, closePeople, newCompany, openPerson, openReport, pdfText, plain, raw, record, seed, setServerClock, sheetRows, shot, zipEntries, type F6Company, type Person,
 } from "./helpers/f6-aceite";

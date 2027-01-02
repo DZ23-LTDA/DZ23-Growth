@@ -6,7 +6,7 @@ import type { ConfigService } from '../../config/config.service.js';
 import type { DatabaseService } from '../../database/index.js';
 
 /*
- * Segundo fator obrigatório (DEC-90) para dono, administrador e quem mexe com dinheiro, notas ou acessos, e para todos na empresa que
+ * Segundo fator obrigatório (DEC-90) para dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade, e para todos na empresa que
  * assim pedir. Quem precisa e até quando é decidido no banco (função second_factor_state), por pessoa e não por empresa: trocar de
  * empresa, de aparelho ou de papel não recomeça o prazo.
  *
@@ -34,11 +34,13 @@ export type SecondFactorFacts = {
 };
 /** Por que a exigência ainda não vale, ou por que um e-mail não sairia agora. */
 export type EmailProblem = 'EMAIL_PROVIDER_NOT_CONFIGURED' | 'EMAIL_SENDER_NOT_ALLOWED';
-/** `stopsAt`: quando a chave de integração de quem a criou para; null: não para. */
-export type KeyStop = { stopsAt: string | null; stopped: boolean };
+/** `stopsAt`: quando a chave de integração de quem a criou para; null: não para. `waitingNotice`: o prazo venceu e nenhum aviso foi entregue; `stopsAt` é o limite. */
+export type KeyStop = { stopsAt: string | null; stopped: boolean; waitingNotice: boolean };
+/** O envio de e-mail visto deste servidor. `error`: a proteção já é exigida e ele não consegue mandar. */
+export type EmailHealth = { status: 'ok' | 'error' | 'not_configured'; reasonCode: EmailProblem | null };
 
 const NOT_REQUIRED: SecondFactorState = Object.freeze({ required: false, status: 'not_required', dueAt: null });
-const DOES_NOT_STOP: KeyStop = Object.freeze({ stopsAt: null, stopped: false });
+const DOES_NOT_STOP: KeyStop = Object.freeze({ stopsAt: null, stopped: false, waitingNotice: false });
 /** De quanto em quanto tempo se pergunta de novo enquanto não vale, e se escreve no registro o motivo. */
 const ENFORCED_RECHECK_MS = 60_000;
 const REASON_LOG_MS = 60 * 60_000;
@@ -74,7 +76,7 @@ export class SecondFactorPolicy {
   /** `production`: sem banco não há resposta, e quem chama responde 503. Fora dela, sem banco, nada é exigido: chave de acesso só existe nele. */
   constructor(
     private readonly database: DatabaseService, private readonly production: boolean,
-    private readonly config?: Pick<ConfigService, 'get'>, private readonly log?: { warn(payload: object, message: string): void },
+    private readonly config?: Pick<ConfigService, 'get'>, private readonly log?: Record<'warn' | 'error', (payload: object, message: string) => void>,
   ) {}
 
   /** Já é exigido? Uma vez sim, sempre sim. Sem conseguir ler, lança: quem chama recusa. */
@@ -84,7 +86,16 @@ export class SecondFactorPolicy {
     if (!await this.available()) return false;
     const result = await this.database.getClient().execute(sql`SELECT public.second_factor_enforced_since() AS since`);
     const since = (result.rows as Array<{ since: string | Date | null }>)[0]?.since;
-    if (since) this.enforcedSince = new Date(since);
+    if (since) {
+      this.enforcedSince = new Date(since);
+      const reasonCode = this.emailProblem();
+      if (reasonCode) {
+        this.log?.error(
+          { event: 'second_factor_api_without_email', reasonCode },
+          'o segundo fator já é exigido e a API não está configurada para mandar e-mail: confira RESEND_API_KEY e SMTP_FROM neste processo',
+        );
+      }
+    }
     this.checkedAt = Date.now();
     if (!since && Date.now() - this.reasonLoggedAt > REASON_LOG_MS) {
       this.reasonLoggedAt = Date.now();
@@ -100,6 +111,12 @@ export class SecondFactorPolicy {
   emailProblem(): EmailProblem | undefined {
     if (!this.config?.get('RESEND_API_KEY')) return 'EMAIL_PROVIDER_NOT_CONFIGURED';
     return platformSender(this.config) ? undefined : 'EMAIL_SENDER_NOT_ALLOWED';
+  }
+
+  async emailHealth(): Promise<EmailHealth> {
+    const reasonCode = this.emailProblem() ?? null;
+    if (!reasonCode) return { status: 'ok', reasonCode };
+    return { status: await this.enforced() ? 'error' : 'not_configured', reasonCode };
   }
 
   /** Também começa o prazo, na primeira vez em que a pessoa precisa. */
@@ -133,18 +150,27 @@ export class SecondFactorPolicy {
     `));
   }
 
+  /** Esta sessão já usou o segundo fator? */
+  async sessionProven(sessionId: string): Promise<boolean> {
+    if (!UUID.test(sessionId) || !await this.available()) return false;
+    const result = await this.database.withSessionScope({ sessionId }, (transaction) => transaction.execute(sql`
+      SELECT second_factor_at IS NOT NULL AS proven FROM public.auth_sessions WHERE id = ${sessionId}::uuid AND status = 'active'
+    `));
+    return (result.rows as Array<{ proven: boolean }>)[0]?.proven === true;
+  }
+
   /**
-   * Chave de integração de quem não ativou a proteção: quando para. Só para depois do prazo e de um dia inteiro com o aviso entregue ao
-   * criador ou a um dono. `use`: a chave está sendo usada agora, e o prazo do criador começa se ainda não começou.
+   * Chave de integração de quem não ativou a proteção: quando para. Para depois do prazo e de um dia inteiro com o aviso entregue ao
+   * criador ou a um dono; sem aviso entregue, 30 dias depois do prazo. `use`: a chave está sendo usada agora, e o prazo do criador começa se ainda não começou.
    */
   async keyStopOf(userId: string, use: boolean): Promise<KeyStop> {
     if (!UUID.test(userId) || !await this.available() || !await this.enforced()) return DOES_NOT_STOP;
     const result = await this.database.getClient().execute(sql`
-      SELECT stops_at, stopped FROM public.second_factor_key_stop(${userId}::uuid, true, ${use})
+      SELECT stops_at, stopped, waiting_notice FROM public.second_factor_key_stop(${userId}::uuid, true, ${use})
     `);
-    const row = (result.rows as Array<{ stops_at: string | Date | null; stopped: boolean }>)[0];
+    const row = (result.rows as Array<{ stops_at: string | Date | null; stopped: boolean; waiting_notice: boolean }>)[0];
     if (!row) throw new Error('SECOND_FACTOR_KEY_STOP_UNREADABLE');
-    return { stopsAt: row.stops_at ? new Date(row.stops_at).toISOString() : null, stopped: row.stopped };
+    return { stopsAt: row.stops_at ? new Date(row.stops_at).toISOString() : null, stopped: row.stopped, waitingNotice: row.waiting_notice };
   }
 
   private async available(): Promise<boolean> {

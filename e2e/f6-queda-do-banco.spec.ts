@@ -1,6 +1,5 @@
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, api, closePeople, control, dbNumber, dbSelect, expectTotal, newCompany, openPerson, openReport, reaisOf, reconciles, record, seed, setServerClock, shot,
 } from "./helpers/f6-aceite";

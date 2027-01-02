@@ -1,7 +1,6 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { test } from "./helpers/jornada";
 import { mainRoutes } from "./helpers/main-routes";
 import { openRoute, type OwnerBranch } from "./helpers/owner-session";
 import { routeSampleData } from "./helpers/sample-data";

@@ -91,18 +91,19 @@ export function ApiKeysTab() {
                     <TableCell>
                       <div className="font-medium">{k.name}</div>
                       {k.description && <div className="text-xs text-muted-foreground">{k.description}</div>}
+                      {k.active && k.creatorProtection?.stopsAt ? (
+                        <p className="mt-1 min-w-52 max-w-sm text-xs text-destructive">
+                          {k.creatorProtection.stopped ? "Parada desde" : k.creatorProtection.waitingNotice ? "Para de funcionar, no máximo, em" : "Para de funcionar em"}{" "}
+                          {formatInstant(k.creatorProtection.stopsAt, zone, "completo")}: quem criou esta chave ainda não protegeu a conta. Peça que ative a chave de
+                          acesso ou o aplicativo autenticador.{k.creatorProtection.waitingNotice ? " O aviso por e-mail ainda não foi entregue a ninguém da empresa." : ""}
+                        </p>
+                      ) : null}
                     </TableCell>
                     <TableCell><code className="text-xs">{k.maskedToken}</code></TableCell>
                     <TableCell><Badge variant={k.environment === "production" ? "default" : "secondary"}>{k.environment}</Badge></TableCell>
                     <TableCell className="text-xs text-muted-foreground">{k.permissions.length}</TableCell>
                     <TableCell>
                       <Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge>
-                      {k.active && k.creatorProtection?.stopsAt ? (
-                        <p className="mt-1 max-w-56 text-xs text-destructive">
-                          {k.creatorProtection.stopped ? "Parada desde" : "Para de funcionar em"} {formatInstant(k.creatorProtection.stopsAt, zone, "completo")}: quem criou
-                          esta chave ainda não protegeu a conta. Peça que ative a chave de acesso ou o aplicativo autenticador.
-                        </p>
-                      ) : null}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">

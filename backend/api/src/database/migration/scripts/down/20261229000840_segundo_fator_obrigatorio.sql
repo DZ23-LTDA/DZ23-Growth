@@ -1,8 +1,9 @@
 -- Desfaz a 20261229000840_segundo_fator_obrigatorio.sql. NÃO é aplicado pelo motor; rode à mão, numa transação, como dz23_migrator, e
 -- depois apague a linha dela de schema_migrations.
 --
--- Efeito: o segundo fator deixa de ser exigido, e os prazos, a data em que passou a valer e os avisos de chave de integração se perdem. Recusa (DZ23_SEGUNDO_FATOR_EM_USO) se houver conta recuperada pela
--- espera ou pedido em espera (o histórico não caberia na tabela antiga) ou empresa que exige de todos.
+-- Efeito: o segundo fator deixa de ser exigido, e os prazos, a data em que passou a valer e os avisos de chave de integração se perdem. Recusa (DZ23_SEGUNDO_FATOR_EM_USO) se
+-- a exigência já começou (voltar a desligaria até o próximo e-mail), se houver conta recuperada pela espera ou pedido em espera (o histórico não
+-- caberia na tabela antiga) ou empresa que exige de todos.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
@@ -22,6 +23,16 @@ BEGIN
 END
 $sf_down_role$;
 
+-- Antes das outras: quem começaria a exigência agora espera esta transação acabar.
+LOCK TABLE public.auth_second_factor_enforcement IN SHARE ROW EXCLUSIVE MODE;
+DO $sf_down_enforced$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.auth_second_factor_enforcement) THEN
+    RAISE EXCEPTION 'DZ23_SEGUNDO_FATOR_EM_USO' USING HINT = 'O segundo fator já é exigido.';
+  END IF;
+END
+$sf_down_enforced$;
+
 LOCK TABLE public.auth_second_factor_requests, public.company_settings IN ACCESS EXCLUSIVE MODE;
 DO $sf_down_check$
 BEGIN
@@ -39,6 +50,9 @@ DROP FUNCTION public.second_factor_owner_ids(text);
 DROP FUNCTION public.second_factor_end_grace(uuid);
 DROP FUNCTION public.list_company_second_factor_pending(text, text);
 DROP FUNCTION public.second_factor_queue_key_notices(boolean);
+DROP FUNCTION public.second_factor_unwarned_key_creators();
+DROP FUNCTION public.second_factor_unprotected_key_creators();
+DROP FUNCTION public.second_factor_contest_request(uuid);
 DROP FUNCTION public.second_factor_key_stop(uuid, boolean, boolean);
 DROP FUNCTION public.second_factor_has_method(uuid);
 DROP FUNCTION public.second_factor_state(uuid, uuid, boolean);
@@ -55,6 +69,7 @@ ALTER TABLE public.auth_second_factor_requests ADD CONSTRAINT auth_second_factor
   CHECK (status IN ('open', 'released', 'refused', 'cancelled'));
 ALTER TABLE public.auth_second_factor_requests DROP CONSTRAINT auth_second_factor_requests_wait_check;
 ALTER TABLE public.auth_second_factor_requests DROP COLUMN wait_until;
+ALTER TABLE public.auth_second_factor_requests DROP COLUMN contested_at;
 ALTER TABLE public.company_settings DROP COLUMN second_factor_for_all;
 ALTER TABLE public.auth_sessions DROP COLUMN second_factor_at;
 DROP TABLE public.auth_second_factor_key_notices;

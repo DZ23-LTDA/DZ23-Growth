@@ -1,7 +1,6 @@
-import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { test } from "./helpers/jornada";
 import { PRESET_PROFILES } from "../backend/api/src/access-control/presets";
 import { BUSINESS_BRANCHES } from "../backend/shared/src/business-branch";
 import { BRANCH_PROFILES, splitMenu } from "../src/app/modules/branch-profiles";

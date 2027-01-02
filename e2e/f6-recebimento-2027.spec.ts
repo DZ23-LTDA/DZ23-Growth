@@ -1,6 +1,5 @@
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { registerEstablishment } from "./helpers/f4-fiscal-setup";
 import { cnpjWithCheckDigits, createLocation, createProduct, createSupplier, gtin13 } from "./helpers/f5-cadastros";
 import { F6_ENABLED, F6_SKIP_REASON, api, closePeople, dbSelect, grid, newCompany, openPerson, openReport, openRoute, plain, record, setServerClock, shot } from "./helpers/f6-aceite";

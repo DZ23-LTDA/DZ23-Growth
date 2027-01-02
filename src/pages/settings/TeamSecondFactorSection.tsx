@@ -41,7 +41,7 @@ export function TeamSecondFactorSection({ companyId }: { companyId: string }) {
     <section aria-labelledby="protecao-equipe-titulo" className="space-y-3">
       <h2 id="protecao-equipe-titulo" className="text-base font-semibold">Proteção das contas da equipe</h2>
       <p className="text-sm text-muted-foreground">
-        Dono, administrador e quem mexe com dinheiro, notas ou acessos sempre precisam de chave de acesso ou aplicativo autenticador, além da senha. Isso não pode ser desligado.
+        Dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade sempre precisam de chave de acesso ou aplicativo autenticador, além da senha. Isso não pode ser desligado.
       </p>
       {policy.isPending ? <p role="status" className="text-sm text-muted-foreground">Carregando a proteção da equipe...</p> : null}
       {policy.isError ? (

@@ -25,7 +25,8 @@ export const secondFactorRequestSchema = {
   summary: 'Pede a revisão do segundo fator que a pessoa não reconhece',
   description: 'Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias. Com o link e a '
     + 'senha atual, `waitUntil` diz quando a própria pessoa pode redefinir a senha por um link novo e ativar a proteção de novo; a pessoa e '
-    + 'os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido.',
+    + 'os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido. Sem essa prova ninguém o '
+    + 'cancela: trocar a senha, ou pedir para parar, só tira a conclusão automática, e um pedido novo não a devolve.',
   body: {
     type: 'object',
     properties: {
@@ -140,7 +141,7 @@ export const teamSecondFactorPolicySchema = {
   },
   save: {
     tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Pede, ou deixa de pedir, a verificação em duas etapas de todos (exige users.edit)',
-    description: 'Dono, administrador e quem mexe com dinheiro, notas ou acessos precisam sempre, com ou sem esta opção.',
+    description: 'Dono, administrador e quem mexe com dinheiro, contratos, notas, acessos ou pedidos de privacidade precisam sempre, com ou sem esta opção.',
     body: policy,
     response: { 200: success(policy), ...policyFailures, 400: failure('Corpo inválido.'), 403: failure('O perfil não permite, ou falta confirmar a identidade (AUTH_STEP_UP_REQUIRED).') },
   },
@@ -149,10 +150,14 @@ export const teamSecondFactorPolicySchema = {
 export const ownSecondFactorCancelSchema = {
   tags: ['auth'],
   security: [{ bearerAuth: [] }],
-  summary: 'Cancela a recuperação em andamento da própria conta',
-  description: 'Vale também antes de confirmar quem é. Não muda a senha nem os métodos; a pessoa e os donos são avisados.',
+  summary: 'Cancela a recuperação em andamento da própria conta, ou impede que conclua sozinha',
+  description: 'Com a sessão provada pelo segundo fator, cancela. Antes disso, o pedido só deixa de concluir depois das 72 horas: continua aberto '
+    + 'até o dono da empresa, a administração master ou a prova do segundo fator encerrar. Não muda a senha nem os métodos; a pessoa e os donos são avisados.',
   response: {
-    200: success({ type: 'object', required: ['cancelled'], properties: { cancelled: { type: 'boolean', description: 'false: não havia pedido aberto.' } } }),
+    200: success({ type: 'object', required: ['cancelled', 'awaitingDecision'], properties: {
+      cancelled: { type: 'boolean', description: 'true: o pedido acabou.' },
+      awaitingDecision: { type: 'boolean', description: 'true: o pedido não conclui mais sozinho e espera quem decide.' },
+    } }),
     401: failure('Sem sessão.'),
     403: failure('Origem não permitida.'),
     429: failure('Muitos pedidos.'),

@@ -1,6 +1,5 @@
-import { expect, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import { setupSalespersonAndRule } from "./helpers/f2-aceite";
 import {
   F3_ENABLED,

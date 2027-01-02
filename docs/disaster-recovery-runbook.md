@@ -218,6 +218,7 @@ clientes disso antes de abrir ao público:
 | aplicativo autenticador desligado depois da cópia | continua desligado | a pessoa liga de novo em Segurança, se quiser |
 | aplicativo autenticador trocado depois da cópia | continua pedindo o código, e nenhum dos dois aplicativos vale | a pessoa pede a liberação na tela de entrada |
 | aplicativo autenticador ligado pela primeira vez depois da cópia | a senha da cópia não vale | a pessoa cria outra pelo e-mail e liga o aplicativo de novo |
+| o mesmo, para dono, administrador e Administração Master | nem a senha nem o Google entram | a pessoa abre o link de "Esqueci a senha", que prova o e-mail, e ativa a proteção antes de usar o sistema |
 | chave de acesso | suspensa | a pessoa entra com a senha (e o código do aplicativo, se usa) e a reativa em Segurança, com o aparelho |
 | sessão aberta | encerrada | entrar de novo |
 | códigos de recuperação | deixam de valer | gerar outros em Segurança |
@@ -237,10 +238,17 @@ Master, quem opera o servidor confere com ela, por telefone ou vídeo, e roda
 (sem argumentos, o comando lista as contas). Isso encerra tudo o que a cópia trouxe dela,
 a senha também: ela cria outra pelo e-mail e ativa a proteção de novo.
 
+Dono, administrador e Administração Master que ligaram o aplicativo depois da cópia aparecem
+nesse mesmo comando com `aguardaProvaDoEmail`. Fale com cada um antes de abrir ao público e
+registre a decisão. Nem `--manter` nem `--encerrar` dispensam o link do e-mail; quando a
+pessoa o usa, a conta sai sozinha dos pendentes.
+
 **Todas as senhas caem**, e não só as trocadas, quando o registro não prova o que mudou:
 não há registro, ele para mais de uma hora antes da parada, ou a cópia é de antes de o
 sistema anotar (migração `20261229000960`). A resposta mostra quantas e por quê em
 `todasAsSenhas`. Ninguém digita nada a mais: cada pessoa cria a sua pelo e-mail. Nesse caso
+todo dono, administrador e Administração Master sem aplicativo na cópia também prova o e-mail
+antes de entrar pelo Google (`provasDeEmailPedidas` diz quantos), e
 o papel, o perfil e o aplicativo mudados depois do registro não têm como ser achados: confira
 por outro meio, como em "Sem o encerramento".
 

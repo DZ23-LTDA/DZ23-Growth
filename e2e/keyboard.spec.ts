@@ -1,5 +1,4 @@
-import { expect, type Browser, type Page } from "@playwright/test";
-import { test } from "./helpers/jornada";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 import { opcoesDeContextoDaBarreira } from "./helpers/alvo-explicito";
 import { BRANCH_PROFILES, splitMenu } from "../src/app/modules/branch-profiles";
 import { menuEntries } from "../src/app/modules/registry";

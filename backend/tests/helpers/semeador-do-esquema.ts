@@ -311,7 +311,7 @@ export class SchemaSeeder {
     if (/^(?:smallint|integer|bigint|numeric|real|double precision)/u.test(column.type)) return Math.max(1, limit(`${name} >= (\\d+)`));
     if (column.type === 'boolean') return false;
     if (column.type === 'date') return '2027-01-15';
-    const ends = /^ends?_|_end$/u.test(column.name);
+    const ends = /^ends?_/u.test(column.name) || column.name.endsWith('_end');
     if (column.type.startsWith('timestamp')) return new Date(Date.now() + (ends ? 3_600_000 : 0)).toISOString();
     if (column.type.startsWith('time')) return ends ? '17:00' : '08:00';
     if (column.type === 'bytea') return Buffer.from('sintetico-com-folga');

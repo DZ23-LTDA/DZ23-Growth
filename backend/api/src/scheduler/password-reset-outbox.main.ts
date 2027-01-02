@@ -88,6 +88,7 @@ const worker = new PasswordResetOutboxWorker(schedulerClient, dispatcher, issuer
   maxAttempts: config.get('OUTBOX_WORKER_MAX_ATTEMPTS'),
 });
 
+const keysCheck = { at: 0 };
 let stopping = false;
 let timer: NodeJS.Timeout | undefined;
 
@@ -97,7 +98,7 @@ async function tick(): Promise<void> {
   }
 
   try {
-    const result = await runOutboxRound({ worker, database: schedulerClient, logger });
+    const result = await runOutboxRound({ worker, database: schedulerClient, logger, keysCheck });
     if (result.claimed > 0) {
       logger.info({ event: 'outbox.tick', ...result }, 'outbox tick done');
     }
@@ -166,7 +167,7 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 
 async function main(): Promise<void> {
   if (runOnce) {
-    const result = await runOutboxRound({ worker, database: schedulerClient, logger });
+    const result = await runOutboxRound({ worker, database: schedulerClient, logger, keysCheck });
     logger.info({ event: 'outbox.one_shot', ...result }, 'one shot done');
     await database.shutdown();
     process.exit(result.failed > 0 ? 1 : 0);

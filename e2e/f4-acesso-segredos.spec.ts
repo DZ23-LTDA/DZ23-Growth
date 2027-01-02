@@ -1,6 +1,5 @@
-import { expect, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import {
   F4_ENABLED,
   F4_SKIP_REASON,
@@ -57,7 +56,7 @@ async function asPerson(browser: Browser, isMobile: boolean, company: F4Company,
   const { context, page, blocked } = await personContext(browser, isMobile);
   try {
     await login(page, user(company, key));
-    await startTrace(context, title);
+    await context.tracing.start({ screenshots: true, snapshots: true, sources: false, title });
     await run(page);
     const info = test.info();
     await stopTrace(context, info, `traco-${key}`, company);

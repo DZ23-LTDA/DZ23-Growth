@@ -165,25 +165,35 @@ describe('PasswordResetOutboxWorker', () => {
   it('a exigência do segundo fator começa só depois de um e-mail aceito, e um problema nos avisos não segura a fila', async () => {
     const calls: string[] = [];
     const logger = silentLogger();
-    const round = (sent: number, failNotices = false) => runOutboxRound({
-      logger,
+    const keysCheck = { at: 0 };
+    const round = (sent: number, failNotices = false, claimed = sent) => runOutboxRound({
+      logger, keysCheck,
       worker: {
         reclaimExpiredLeases: async () => 0,
-        runOnce: async () => ({ claimed: sent, sent, retried: 0, failed: 0, skipped: 0, leaseLost: 0 }),
+        runOnce: async () => ({ claimed, sent, retried: claimed - sent, failed: 0, skipped: 0, leaseLost: 0 }),
       },
       database: {
         execute: async (query: { queryChunks: Array<{ value: string[] }> }) => {
           const text = query.queryChunks[0]!.value.join('');
-          calls.push(/start_enforcement/u.test(text) ? 'start' : 'notices');
+          calls.push(/start_enforcement/u.test(text) ? 'start' : /unwarned/u.test(text) ? 'keys' : 'notices');
+          if (/unwarned/u.test(text)) return { rows: [{ total: 2 }] };
           if (failNotices && /queue_key_notices/u.test(text)) throw new Error('falha de teste');
           return { rows: [{ started: true }] };
         },
       } as never,
     });
     await round(0);
-    expect(calls).toEqual(['notices']);
+    expect(calls.splice(0)).toEqual(['notices', 'keys']);
+    // As chaves que passaram do prazo sem aviso viram erro no registro, de hora em hora e não a cada rodada.
+    expect(logger.entries).toEqual([{ event: 'second_factor_keys_without_notice', creators: 2 }]);
+    // O provedor recusou: reservado não é enviado.
+    await round(0, false, 1);
+    expect(calls.splice(0)).toEqual(['notices']);
     expect((await round(1, true)).sent).toBe(1);
-    expect(calls).toEqual(['notices', 'notices', 'start']);
+    expect(calls.splice(0)).toEqual(['notices', 'start']);
+    keysCheck.at -= 60 * 60_000;
+    await round(0);
+    expect(calls).toEqual(['notices', 'keys']);
   });
 
   it('aviso de segurança: a falha do provedor agenda nova tentativa', async () => {

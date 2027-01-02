@@ -1,6 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, assignProfile, closePeople, control, newCompany, openPerson, openReport, openRoute, plain, raw, record, reportPath, rowWith,
   seed, setServerClock, shot, type F6UserKey, type Person,
