@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import {
   F3_ENABLED,
   F3_SKIP_REASON,

@@ -6,6 +6,8 @@ import { inflateRawSync } from "node:zlib";
 import { cardDataFindings } from "../../scripts/lib/f5-dados-de-cartao.mjs";
 import { segredosCurtos, segredosVazados } from "../../scripts/lib/f5-segredos-no-traco.mjs";
 import { blockExternalNetwork, formatCents as formatCentsF4, login, watchScreenErrors, type F4Company } from "./f4-aceite";
+import { conferirOuApagar } from "../../scripts/ci/artefato-regras.mjs";
+import { registrarSegredos, tracoAberto, tracoFechado } from "./traco-aberto";
 
 export { SCREEN_ERROR_SELECTOR, blockExternalNetwork, brlToCents, formatCents, login, maskedFill, openRoute, selectByText, watchScreenErrors } from "./f4-aceite";
 
@@ -54,7 +56,7 @@ export async function control<T = Record<string, unknown>>(page: Page, path: str
 export async function newCompany(page: Page, spec: string, testInfo: TestInfo, users: F5UserKey[]): Promise<F5Company> {
   const project = testInfo.project.name === "chromium" ? "d" : "m";
   const key = `${spec}-${project}-${Date.now().toString(36)}`.slice(0, 48);
-  return control<F5Company>(page, "/empresa", { key, users: ["dono", ...users.filter((user) => user !== "dono")] });
+  return registrarSegredos(await control<F5Company>(page, "/empresa", { key, users: ["dono", ...users.filter((user) => user !== "dono")] }));
 }
 
 export function user(company: F5Company, key: F5UserKey): F5User {
@@ -161,6 +163,7 @@ export function apiBodiesInTrace(entries: Map<string, Buffer>): Array<{ url: str
 
 export async function startTrace(context: BrowserContext, title: string) {
   await context.tracing.start({ screenshots: true, snapshots: true, sources: false, title });
+  tracoAberto(context);
 }
 
 /**
@@ -169,19 +172,23 @@ export async function startTrace(context: BrowserContext, title: string) {
  */
 export async function stopTrace(context: BrowserContext, testInfo: TestInfo, name: string, company: F5Company): Promise<{ path: string; apiResponses: number }> {
   const path = testInfo.outputPath(`${name}.zip`);
+  tracoFechado(context);
   await context.tracing.stop({ path });
-  const entries = zipEntries(path);
-  const secrets = secretsOf(company);
-  // F5-J2D (triagem T8): valor vazio ou curto "casa" com tudo e não dá para conferir. JUNCAO-O11 (TRIAGEM-J2BE T5): em vez de pular
-  // calado (falso negativo), falha alto com o NOME do segredo curto.
-  expect(segredosCurtos(secrets), `segredo curto demais para conferir no traço ${name}`).toEqual([]);
-  const leaked = segredosVazados(secrets, entries.values());
-  expect(leaked, `segredo no traço ${name}`).toEqual([]);
-  const bodies = apiBodiesInTrace(entries);
-  // F5-J2D (triagem T7): sem nenhuma resposta da API no traço a trava de cartão seria vazia (parser quebrado passaria calado).
-  expect(bodies.length, `respostas da API no traço ${name}`).toBeGreaterThan(0);
-  const cardData = bodies.flatMap(({ url, body }) => cardDataFindings(body).map((finding) => `${new URL(url).pathname}: ${finding.kind}`));
-  expect(cardData, `dado de cartão em resposta da API gravada no traço ${name}`).toEqual([]);
+  const bodies = conferirOuApagar(path, () => {
+    const entries = zipEntries(path);
+    const secrets = secretsOf(company);
+    // F5-J2D (triagem T8): valor vazio ou curto "casa" com tudo e não dá para conferir. JUNCAO-O11 (TRIAGEM-J2BE T5): em vez de pular
+    // calado (falso negativo), falha alto com o NOME do segredo curto.
+    expect(segredosCurtos(secrets), `segredo curto demais para conferir no traço ${name}`).toEqual([]);
+    const leaked = segredosVazados(secrets, entries.values());
+    expect(leaked, `segredo no traço ${name}`).toEqual([]);
+    const bodies = apiBodiesInTrace(entries);
+    // F5-J2D (triagem T7): sem nenhuma resposta da API no traço a trava de cartão seria vazia (parser quebrado passaria calado).
+    expect(bodies.length, `respostas da API no traço ${name}`).toBeGreaterThan(0);
+    const cardData = bodies.flatMap(({ url, body }) => cardDataFindings(body).map((finding) => `${new URL(url).pathname}: ${finding.kind}`));
+    expect(cardData, `dado de cartão em resposta da API gravada no traço ${name}`).toEqual([]);
+    return bodies;
+  });
   return { path, apiResponses: bodies.length };
 }
 

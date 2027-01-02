@@ -101,7 +101,7 @@ export class LotService<Tx> {
       if (next.expiresOn === null && lot.expiresOn !== null && (await repository.productTracksExpiry(tx, ctx.scope, lot.productId))) {
         throw new InventoryLotError('INVENTORY_LOT_EXPIRY_REQUIRED');
       }
-      if (next.supplierPartyId !== null && next.supplierPartyId !== lot.supplierPartyId && !(await repository.supplierExists(tx, ctx.scope, next.supplierPartyId))) {
+      if (next.supplierPartyId !== null && next.supplierPartyId !== lot.supplierPartyId && !(await repository.supplierExists(tx, ctx.scope, next.supplierPartyId, ctx.reachesParty))) {
         throw new InventoryLotError('INVENTORY_LOT_SUPPLIER_NOT_FOUND');
       }
       const changed = keys.filter((key) => next[key] !== lot[key]);

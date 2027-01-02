@@ -1,6 +1,5 @@
 import { z } from 'zod';
 
-import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import {
@@ -13,6 +12,8 @@ import { contractsAccessFirst, decideContractRecord } from '../routes/recurring-
 import { VERSION } from '../routes/recurring-contracts/contracts.schemas.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { assertRecordDecision } from '../access-control/record-access.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -152,15 +153,18 @@ async function contractsContext(request: FastifyRequest, sink: AuditSink | undef
     scope,
     actorId,
     canApproveDiscount: canApproveSales(actorId, access),
+    reachesParty: partyReach(actorId, access, scope),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
     },
     authorize: (ownerId, action) => {
-      const decision = decideContractRecord(actorId, access, ownerId, action);
-      if (decision.allowed) return;
-      if (action !== 'create' && !decideContractRecord(actorId, access, ownerId, 'view').allowed) throw contractNotFound();
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'contracts', action }));
+      assertRecordDecision({
+        decision: decideContractRecord(actorId, access, ownerId, action),
+        target: { resource: 'contracts', action },
+        visible: () => action === 'create' || decideContractRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: contractNotFound,
+      });
     },
   };
 }

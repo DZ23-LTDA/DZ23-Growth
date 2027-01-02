@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
+import { accountChangesFor } from '../api/src/auth/account-changes/account-change.runtime.js';
 import { ADD_PHRASE } from '../api/src/privacy/retention/erasure-replay.js';
+import { runPlatformOwnerAccessReviewCommand } from '../scripts/platform-owner-access-review.js';
 import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -18,10 +20,10 @@ import type { Json, Person } from './helpers/passkey-scenario.js';
 /*
  * PEND-345 no Postgres real, pela rota HTTP: depois de restaurar uma cópia, a senha trocada e o vínculo encerrado depois dela continuam sem valer, pelo
  * registro que fica fora do banco. Quem trocou a senha cria outra pelo e-mail; quem não mudou nada entra como antes. "Restaurar" aqui é pôr de volta as
- * linhas da pessoa como estavam, sem os gatilhos. Dados SINTÉTICOS.
+ * linhas da pessoa como estavam, sem os gatilhos. O mesmo vale para o papel, as permissões de um perfil e o aplicativo autenticador. Dados SINTÉTICOS.
  */
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
-const ROWS = { 'public.user_credentials': 'user_id', 'public.tenant_memberships': 'user_id', 'public.company_memberships': 'user_id', 'dz23_private.privacy_erasures': 'subject_id' } as const;
+const ROWS = { 'public.user_credentials': 'user_id', 'public.tenant_memberships': 'user_id', 'public.company_memberships': 'user_id', 'public.user_totp': 'user_id', 'dz23_private.privacy_erasures': 'subject_id' } as const;
 const NEW_PASSWORD = 'Segunda#Senha2026';
 
 describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma cópia', () => {
@@ -129,6 +131,30 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
     expect((await login(changed, third)).status).toBe(200);
   }, 120_000);
 
+  it('senha trocada antes e depois da cópia: a do meio, que a cópia traz com a data dela, também não volta; a trocada só antes continua', async () => {
+    const [twice, once] = [await person(), await person()];
+    const changedAt = async (user: Person) => (await admin.query('SELECT password_changed_at AS at FROM public.user_credentials WHERE user_id = $1', [user.id])).rows[0].at as Date | null;
+    for (const user of [twice, once]) await change(user, PASSWORD, NEW_PASSWORD);
+    const middle = await changedAt(twice);
+    expect(middle).toBeInstanceOf(Date);
+    const copies = [await snapshot(twice), await snapshot(once)] as const;
+    const last = 'Terceira#Senha2026';
+    const session = scenario.asSession((await login(twice, NEW_PASSWORD)).data);
+    const proved = scenario.asSession(await scenario.ok('POST', '/api/auth/step-up/password', { currentPassword: NEW_PASSWORD }, session));
+    expect((await call('POST', '/api/auth/password/change', { currentPassword: NEW_PASSWORD, newPassword: last }, proved)).status).toBe(200);
+    const stopped = await close();
+    await restore(twice, copies[0]);
+    await restore(once, copies[1]);
+    // A cópia voltou com a hora da primeira troca: é a comparação das duas que decide.
+    expect(await changedAt(twice)).toEqual(middle);
+    expect((await login(twice, NEW_PASSWORD)).status).toBe(200);
+
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    for (const password of [PASSWORD, NEW_PASSWORD, last]) expect((await login(twice, password)).status).toBe(401);
+    expect((await login(once, NEW_PASSWORD)).status).toBe(200);
+  }, 120_000);
+
   it('quem saiu da empresa depois da cópia não volta; quem saiu e foi chamado de novo continua', async () => {
     const [left, back] = [await person(), await person()];
     const copies = [await snapshot(left), await snapshot(back)] as const;
@@ -154,11 +180,192 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
     expect(semDono).not.toContain(back.tenants[0]!.companyId);
   }, 120_000);
 
+  const roleOf = async (user: Person) => (await admin.query(`SELECT 'empresa' AS at, role, status, access_profile_id FROM public.company_memberships WHERE user_id = $1
+      UNION ALL SELECT 'cliente', role, status, NULL FROM public.tenant_memberships WHERE user_id = $1 ORDER BY 1`, [user.id])).rows as Array<{ at: string; role: string; status: string; access_profile_id: string | null }>;
+  /** Passa de dono a atendente, no cliente e na empresa. */
+  async function demote(user: Person): Promise<void> {
+    await admin.query("UPDATE public.tenant_memberships SET role = 'operator', updated_at = now() WHERE user_id = $1", [user.id]);
+    await admin.query("UPDATE public.company_memberships SET role = 'operator', updated_at = now() WHERE user_id = $1", [user.id]);
+  }
+
+  it('quem deixou de ser dono depois da cópia não volta como dono, nem quando é reativado; quem não mudou de papel continua', async () => {
+    const [demoted, same] = [await person(), await person()];
+    const copies = [await snapshot(demoted), await snapshot(same)] as const;
+    await demote(demoted);
+    const stopped = await close();
+    await restore(demoted, copies[0]);
+    await restore(same, copies[1]);
+    expect(await reach(demoted)).toBe(200);
+
+    expect(await command('conferir', '--arquivo', log())).toMatchObject({ code: 2, answer: { aindaGuardados: expect.arrayContaining([expect.objectContaining({ kind: 'papel' })]) } });
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect(answer.acessosEncerrados).toMatchObject({ papel: 2 });
+    expect((await login(demoted)).status).toBe(401);
+    const lowered = [{ at: 'cliente', role: 'viewer', status: 'suspended', access_profile_id: null }, { at: 'empresa', role: 'viewer', status: 'suspended', access_profile_id: null }];
+    expect(await roleOf(demoted)).toEqual(lowered);
+    expect((answer.empresasSemAdministrador as Array<{ companyId: string }>).map((item) => item.companyId)).toContain(demoted.tenants[0]!.companyId);
+    expect(await reach(same)).toBe(200);
+    expect((await roleOf(same)).map((row) => row.role)).toEqual(['tenant_owner', 'company_owner']);
+
+    // Reativar com um clique devolve só a leitura, e refazer de novo não desfaz a escolha de quem administra.
+    for (const table of ['tenant_memberships', 'company_memberships']) await admin.query(`UPDATE public.${table} SET status = 'active' WHERE user_id = $1`, [demoted.id]);
+    expect((await call('POST', '/api/parties', { name: 'Cliente', kind: 'pf', roles: ['customer'] }, await signIn(demoted))).status).toBe(403);
+    await admin.query("UPDATE public.company_memberships SET role = 'manager' WHERE user_id = $1", [demoted.id]);
+    expect((await command('exportar', '--arquivo', log())).code).toBe(0);
+    const again = await close();
+    await command('restaurado');
+    expect((await replay(again)).code).toBe(0);
+    expect((await roleOf(demoted)).map((row) => [row.role, row.status])).toEqual([['viewer', 'active'], ['manager', 'active']]);
+  }, 120_000);
+
+  it('o perfil que perdeu permissões depois da cópia volta sem nenhuma, até alguém o gravar de novo; o que não mudou fica', async () => {
+    const user = await person();
+    const [tenantId, companyId] = [user.tenants[0]!.id, user.tenants[0]!.companyId];
+    const [edited, kept] = [randomUUID(), randomUUID()];
+    const grants = (id: string) => admin.query('SELECT resource FROM public.access_profile_grants WHERE profile_id = $1', [id]).then(({ rows }) => rows.map((row) => row.resource as string));
+    const give = (id: string, resource: string) => admin.query("INSERT INTO public.access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES ($1, $2, $3, $4, ARRAY['view'], false)", [id, tenantId, companyId, resource]);
+    for (const [id, name] of [[edited, 'Caixa da noite'], [kept, 'Caixa do dia']]) {
+      await admin.query('INSERT INTO public.access_profiles (id, tenant_id, company_id, name) VALUES ($1, $2, $3, $4)', [id, tenantId, companyId, name]);
+      await give(id!, 'sales');
+    }
+    await admin.query('UPDATE public.access_profiles SET updated_at = now() WHERE id = $1', [edited]);
+    await admin.query('DELETE FROM public.access_profile_grants WHERE profile_id = $1', [edited]);
+    const stopped = await close();
+    const copy = await snapshot(user);
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE public.access_profiles DISABLE TRIGGER USER');
+    await admin.query('UPDATE public.access_profiles SET access_changed_at = NULL WHERE id = $1', [edited]);
+    await admin.query('ALTER TABLE public.access_profiles ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+    await give(edited, 'sales');
+    await restore(user, copy);
+
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect(answer.acessosEncerrados).toMatchObject({ perfil: 1 });
+    expect([await grants(edited), await grants(kept)]).toEqual([[], ['sales']]);
+    await admin.query("UPDATE public.access_profiles SET name = 'Caixa da noite 2' WHERE id = $1", [edited]);
+    await give(edited, 'sales');
+    await command('restaurado');
+    await replay(stopped, '--acrescentar', ADD_PHRASE);
+    expect(await grants(edited)).toEqual(['sales']);
+  }, 120_000);
+
+  it('o aplicativo que a pessoa trocou ou desligou depois da cópia não aceita mais código; o que não mudou continua valendo', async () => {
+    const [swapped, off, same] = [await person(), await person(), await person()];
+    const turnOn = async (user: Person) => scenario.enableTotp(await withPassword(await signIn(user)));
+    const turnOff = async (user: Person, secret: Buffer) => {
+      const waiting = await login(user);
+      const session = scenario.asSession(await scenario.ok('POST', '/api/auth/login/totp', { challengeId: waiting.data.challengeId, code: scenario.nextCode(secret) }));
+      return { session, done: await call('POST', '/api/auth/totp/disable', { code: scenario.nextCode(secret) }, session) };
+    };
+    const old = { swapped: await turnOn(swapped), off: await turnOn(off), same: await turnOn(same) };
+    const copies = [await snapshot(swapped), await snapshot(off), await snapshot(same)] as const;
+    const first = await turnOff(swapped, old.swapped.secret);
+    expect(first.done.status, first.done.body).toBe(200);
+    const fresh = await scenario.enableTotp(await scenario.withCode(await signIn(swapped), old.swapped.recoveryCodes[0]!));
+    expect((await turnOff(off, old.off.secret)).done.status).toBe(200);
+    const stopped = await close();
+    for (const [index, user] of [swapped, off, same].entries()) await restore(user, copies[index]!);
+
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect(answer.acessosEncerrados).toMatchObject({ aplicativo_fim: 1, aplicativo_volta: 1 });
+    // O trocado continua pedindo o código, e nenhum dos dois aplicativos abre: o caminho é a liberação pela Administração Master.
+    for (const secret of [old.swapped.secret, fresh.secret]) {
+      const waiting = await login(swapped);
+      expect(waiting.data).not.toHaveProperty('accessToken');
+      expect(await call('POST', '/api/auth/login/totp', { challengeId: waiting.data.challengeId, code: scenario.nextCode(secret) })).toMatchObject({ code: 'TOTP_CODE_INVALID', cookie: undefined });
+    }
+    // O desligado some: a pessoa entra como estava, só com a senha.
+    expect((await login(off)).data).toHaveProperty('accessToken');
+    const asked = await login(same);
+    expect((await call('POST', '/api/auth/login/totp', { challengeId: asked.data.challengeId, code: scenario.nextCode(old.same.secret) })).status).toBe(200);
+    expect(await command('conferir', '--arquivo', log())).toMatchObject({ answer: { aindaGuardados: [] } });
+  }, 120_000);
+
+  it('a única pessoa da administração master que trocou o aplicativo volta pelo comando do servidor e pelo e-mail; com a cópia e a senha dela, ninguém entra', async () => {
+    const master = await person();
+    for (const table of ['tenant_memberships', 'company_memberships']) await admin.query(`UPDATE public.${table} SET role = 'platform_owner' WHERE user_id = $1`, [master.id]);
+    const old = await scenario.enableTotp(await withPassword(await signIn(master)));
+    const copy = await snapshot(master);
+    const waiting = await login(master);
+    const inside = scenario.asSession(await scenario.ok('POST', '/api/auth/login/totp', { challengeId: waiting.data.challengeId, code: scenario.nextCode(old.secret) }));
+    expect((await call('POST', '/api/auth/totp/disable', { code: scenario.nextCode(old.secret) }, inside)).status).toBe(200);
+    const fresh = await scenario.enableTotp(await scenario.withCode(await signIn(master), old.recoveryCodes[0]!));
+    const stopped = await close();
+    await restore(master, copy);
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+
+    /** O que a cópia e a senha dela dão: a senha, os dois aplicativos e os códigos guardados. */
+    const fromTheCopy = async () => {
+      const answers: Json[] = [await login(master)];
+      const { challengeId } = answers[0]!.data ?? {};
+      if (challengeId) for (const typed of [old.recoveryCodes[1]!, fresh.recoveryCodes[1]!, scenario.nextCode(old.secret), scenario.nextCode(fresh.secret)]) answers.push(await call('POST', '/api/auth/login/totp', { challengeId, code: typed }));
+      return answers;
+    };
+    for (const attempt of await fromTheCopy()) {
+      expect(attempt.data ?? {}).not.toHaveProperty('accessToken');
+      expect(attempt.cookie).toBeUndefined();
+    }
+    // Ela não libera a si mesma: o pedido fica aberto até alguém decidir.
+    const { challengeId } = (await login(master)).data;
+    expect((await call('POST', '/api/auth/second-factor-requests', { challengeId })).status).toBe(200);
+    const { rows: [request] } = await admin.query('SELECT id FROM public.auth_second_factor_requests WHERE user_id::text = $1', [master.id]);
+    await expect(accountChangesFor(scenario.context.app).resolveSecondFactorRequest({
+      id: request.id, platformActorId: master.id, decision: 'release', reason: 'Falei por vídeo com a pessoa', identityCheck: 'video_call',
+    })).rejects.toMatchObject({ reason: 'own_request' });
+
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')].map((spy) => spy.mockImplementation(() => undefined));
+    try {
+      const run = (...argv: string[]) => runPlatformOwnerAccessReviewCommand(env, argv);
+      expect(await run('--encerrar', (await person()).id, '--operador', 'Quem Opera')).toBe(1);
+      expect([0, 2]).toContain(await run('--encerrar', master.id, '--operador', 'Quem Opera'));
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    // Encerrada, a conta não fica só com a senha da cópia: a senha caiu junto.
+    expect(await fromTheCopy()).toEqual([expect.objectContaining({ status: 401, cookie: undefined })]);
+    expect((await admin.query("SELECT status FROM public.auth_second_factor_requests WHERE user_id::text = $1", [master.id])).rows).toEqual([{ status: 'cancelled' }]);
+
+    // Só quem abre o e-mail dela cria a senha; passado o prazo, com a senha sozinha só se ativa a proteção.
+    await admin.query(`INSERT INTO public.auth_second_factor_deadlines (user_id, started_at, due_at) VALUES ($1, now() - interval '8 days', now() - interval '1 day')
+      ON CONFLICT (user_id) DO UPDATE SET started_at = EXCLUDED.started_at, due_at = EXCLUDED.due_at`, [master.id]);
+    const enforced = vi.spyOn(scenario.context.app.secondFactorPolicy, 'enforced').mockResolvedValue(true);
+    try {
+      expect((await recoverPassword(master, NEW_PASSWORD)).status).toBe(200);
+      const session = scenario.asSession((await login(master, NEW_PASSWORD)).data);
+      expect(await call('GET', '/api/auth/sessions', undefined, session)).toMatchObject({ code: 'SECOND_FACTOR_SETUP_REQUIRED' });
+      const proved = scenario.asSession(await scenario.ok('POST', '/api/auth/step-up/password', { currentPassword: NEW_PASSWORD }, session));
+      await scenario.enroll(proved);
+      expect((await call('GET', '/api/auth/sessions', undefined, proved)).status).toBe(200);
+    } finally {
+      enforced.mockRestore();
+    }
+  }, 120_000);
+
+  it('quem ligou o aplicativo depois da cópia não entra só com a senha dela: cria outra pelo e-mail', async () => {
+    const user = await person();
+    const copy = await snapshot(user);
+    await scenario.enableTotp(await withPassword(await signIn(user)));
+    const stopped = await close();
+    await restore(user, copy);
+    expect((await login(user)).data).toHaveProperty('accessToken');
+    const { code, answer } = await replay(stopped);
+    expect(code, JSON.stringify(answer)).toBe(0);
+    expect((await login(user)).status).toBe(401);
+    expect((await recoverPassword(user, NEW_PASSWORD)).status).toBe(200);
+    expect((await login(user, NEW_PASSWORD)).status).toBe(200);
+  }, 120_000);
+
   it('o registro leva só o identificador e a hora, e a hora de cada pessoa só anda para a frente', async () => {
     const user = await person();
     const { rows: [hash] } = await admin.query('SELECT password_hash AS value FROM public.user_credentials WHERE user_id = $1', [user.id]);
     await change(user, PASSWORD, NEW_PASSWORD);
     await leave(user);
+    await demote(user);
     await admin.query("UPDATE public.user_credentials SET password_hash = password_hash || 'x' WHERE user_id = $1", [user.id]);
     await close();
     const lines = (await readFile(log(), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as Json);
@@ -166,9 +373,10 @@ describeWithDatabase('PEND-345: a senha e o vínculo depois de restaurar uma có
     expect(mine.map((line) => line.kind)).toEqual(['senha', 'senha']);
     expect(Date.parse(String(mine[1]!.erasedAt))).toBeGreaterThan(Date.parse(String(mine[0]!.erasedAt)));
     expect(lines.filter((line) => line.kind === 'vinculo_fim' && line.tenantId === user.tenants[0]!.id)).toHaveLength(1);
+    expect(lines.filter((line) => line.kind === 'papel' && line.tenantId === user.tenants[0]!.id).map((line) => line.companyId).sort()).toEqual(['-', user.tenants[0]!.companyId].sort());
     for (const line of lines) expect(Object.keys(line).sort()).toEqual(['companyId', 'digest', 'erasedAt', 'hash', 'kind', 'subjectId', 'tenantId']);
     const text = await readFile(log(), 'utf8');
-    for (const secret of [hash.value as string, 'argon2', user.email, 'Pessoa da Chave']) expect(text).not.toContain(secret);
+    for (const secret of [hash.value as string, 'argon2', user.email, 'Pessoa da Chave', 'operator', 'owner']) expect(text).not.toContain(secret);
     // Entrar não é trocar de senha, e a aplicação não escreve a hora por conta própria.
     await admin.query("UPDATE public.user_credentials SET last_verified_at = now(), password_changed_at = '2099-01-01' WHERE user_id = $1", [user.id]);
     expect((await admin.query('SELECT password_changed_at AS at FROM public.user_credentials WHERE user_id = $1', [user.id])).rows[0].at.toISOString()).toBe(mine[1]!.erasedAt);

@@ -66,6 +66,7 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
   const backend = dependencies.backend ?? (postgresPricingApiBackend(app.database) as PricingApiBackend<unknown>);
   const routeDependencies: PricingRouteDependencies = {
     service: new PricingApiService(backend),
+    ...(dependencies.backend ? {} : { database: app.database }),
     audit: dependencies.audit ?? auditSinkOf(app),
     isActiveMember: dependencies.isActiveMember ?? (async (request, userId) => {
       const scope = resolveWorkspaceRecordScope(request.membershipContext);

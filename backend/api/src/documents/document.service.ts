@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { IntegrationCredentialCrypto } from '../integration-connections/index.js';
 import { buildContentDisposition, logQuotaCleanupFailure, ObjectKeyBuilder, reportQuotaReconfirmFailure, STORAGE_RESERVATION_GRACE_SECONDS, StorageError, validateFileContent, validateUpload } from '../storage/index.js';
-import { DocumentError } from './document.types.js';
+import { DocumentError, documentNotFound, documentShareNotFound, documentUploadNotFound } from './document.types.js';
 
 import type { DocumentRepository } from './document.repository.js';
 import type { DocumentAuditAction, DocumentScope, DocumentUploadSession, TenantDocument } from './document.types.js';
@@ -56,7 +56,8 @@ export class DocumentService {
     const validation = validateUpload({ module: 'documents', filename: input.filename, mimeType: input.mimeType, sizeBytes: input.sizeBytes });
     if (!validation.allowed || !validation.normalizedFilename) throw new DocumentError(validation.code, validation.reason ?? 'Document upload was rejected.', 400);
     if (!/^[0-9a-f]{64}$/u.test(input.sha256)) throw new DocumentError('DOCUMENT_SHA256_INVALID', 'SHA-256 is invalid.', 400);
-    const keyHash = digest(input.idempotencyKey);
+    // A chave de repetição vale para quem a enviou: a mesma chave de outra pessoa é outro envio.
+    const keyHash = digest(`${input.actorId}:${input.idempotencyKey}`);
     const fingerprint = digest(JSON.stringify({ filename: validation.normalizedFilename, mimeType: input.mimeType.toLowerCase(), sizeBytes: input.sizeBytes, sha256: input.sha256 }));
     const existing = await this.repository.findUploadByIdempotency(input, keyHash);
     if (existing) {
@@ -94,7 +95,7 @@ export class DocumentService {
   async completeUpload(input: DocumentScope & { uploadSessionId: string; actorId: string; requestId: string }): Promise<TenantDocument> {
     validateScope(input);
     const session = await this.repository.findUpload(input, input.uploadSessionId);
-    if (!session) throw new DocumentError('DOCUMENT_UPLOAD_NOT_FOUND', 'Document upload session was not found.', 404);
+    if (!session) throw documentUploadNotFound();
     if (session.status === 'completed' && session.documentId) return this.requireDocument(input, session.documentId);
     if (session.status !== 'url_issued') throw new DocumentError('DOCUMENT_UPLOAD_NOT_READY', 'Document upload session is not ready.', 409);
     let stored;
@@ -135,7 +136,8 @@ export class DocumentService {
     const document: TenantDocument = {
       id: randomUUID(), tenantId: session.tenantId, companyId: session.companyId, uploadSessionId: session.id,
       objectKey: session.objectKey, filename: session.filename, mimeType: session.mimeType, sizeBytes: session.sizeBytes,
-      sha256: session.sha256, status: 'ready', createdBy: input.actorId, createdAt: now,
+      sha256: session.sha256, status: 'ready', // O dono é quem abriu o envio, mesmo que outra pessoa o conclua (a trilha guarda quem concluiu).
+      createdBy: session.createdBy, createdAt: now,
     };
     let created;
     try {
@@ -163,7 +165,7 @@ export class DocumentService {
   async uploadContent(input: DocumentScope & { uploadSessionId: string; body: Uint8Array; actorId: string; requestId: string }): Promise<TenantDocument> {
     validateScope(input);
     const session = await this.repository.findUpload(input, input.uploadSessionId);
-    if (!session) throw new DocumentError('DOCUMENT_UPLOAD_NOT_FOUND', 'Document upload session was not found.', 404);
+    if (!session) throw documentUploadNotFound();
     if (session.status === 'completed' && session.documentId) return this.requireDocument(input, session.documentId);
     if (session.status !== 'url_issued') throw new DocumentError('DOCUMENT_UPLOAD_NOT_READY', 'Document upload session is not ready.', 409);
 
@@ -200,9 +202,27 @@ export class DocumentService {
     return this.requireDocument(input, input.documentId);
   }
 
-  async listDocuments(scope: DocumentScope) {
+  /** `ownerId`: só os documentos desta pessoa (perfil "só os seus"). */
+  async listDocuments(scope: DocumentScope, ownerId?: string) {
     validateScope(scope);
-    return this.repository.listDocuments(scope);
+    return this.repository.listDocuments(scope, ownerId);
+  }
+
+  /** O envio em andamento, para conferir de quem é antes de mexer nele. */
+  async getUpload(input: DocumentScope & { uploadSessionId: string }) {
+    validateScope(input);
+    const session = await this.repository.findUpload(input, input.uploadSessionId);
+    if (!session) throw documentUploadNotFound();
+    return session;
+  }
+
+  /** O documento por trás do link; o dono do link é o dono do documento. */
+  async getSharedDocument(input: DocumentScope & { shareId: string }) {
+    validateScope(input);
+    const share = await this.repository.findShare(input, input.shareId);
+    const document = share ? await this.repository.findDocument(input, share.documentId) : undefined;
+    if (!document) throw documentShareNotFound();
+    return document;
   }
 
   async deleteDocument(input: DocumentScope & { documentId: string; actorId: string; requestId: string }) {
@@ -241,7 +261,7 @@ export class DocumentService {
   async revokeShare(input: DocumentScope & { shareId: string; actorId: string; requestId: string }) {
     validateScope(input);
     const current = await this.repository.findShare(input, input.shareId);
-    if (!current) throw new DocumentError('DOCUMENT_SHARE_NOT_FOUND', 'Document share was not found.', 404);
+    if (!current) throw documentShareNotFound();
     if (current.revokedAt) return publicShare(current);
     const now = this.now();
     const revoked = await this.repository.revokeShare({ scope: input, id: current.id, revokedAt: now, audit: audit(current, 'share', input.actorId, input.requestId, 'document.share_revoked', now) });
@@ -274,7 +294,7 @@ export class DocumentService {
     return response(updated, uploadUrl);
   }
 
-  private async requireDocument(scope: DocumentScope, id: string) { const document = await this.repository.findDocument(scope, id); if (!document) throw new DocumentError('DOCUMENT_NOT_FOUND', 'Document was not found.', 404); return document; }
+  private async requireDocument(scope: DocumentScope, id: string) { const document = await this.repository.findDocument(scope, id); if (!document) throw documentNotFound(); return document; }
 }
 
 function digest(value: string) { return createHash('sha256').update(value).digest('hex'); }

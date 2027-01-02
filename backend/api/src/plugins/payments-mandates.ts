@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
-import { decideAccess } from '../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { DrizzlePixMandatesRepository, PixMandateError, PixMandatesService } from '../payments/mandates/index.js';
@@ -9,6 +8,7 @@ import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../paymen
 import { createPaymentProviderRouter } from '../payments/payment-router.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { hiddenRecord, assertRecordAccess } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -154,16 +154,17 @@ function scopeList(value: unknown): 'all' | string[] {
 
 function authorizer(actorId: string, access: EffectiveAccess): MandateContext['authorize'] {
   return (contract, action) => {
+    // Cancelar recebe o número da autorização; ver e criar recebem o do contrato.
+    const notFound = () => new PixMandateError(action === 'delete' ? 'PIX_MANDATE_NOT_FOUND' : 'PIX_MANDATE_CONTRACT_NOT_FOUND');
     if (access.isOwner !== true) {
       const centers = scopeList(access.scopes?.costCenterIds);
       const accounts = scopeList(access.scopes?.bankAccountIds);
       const centersOk = centers === 'all' || (contract.costCenterId !== null && centers.includes(contract.costCenterId));
       const accountOk = accounts === 'all' || contract.bankAccountId === null || accounts.includes(contract.bankAccountId);
-      if (!centersOk || !accountOk) throw new PixMandateError('PIX_MANDATE_CONTRACT_NOT_FOUND');
+      if (!centersOk || !accountOk) throw hiddenRecord(notFound(), { code: 'ACCESS_SCOPE_DENIED', resource: 'contracts', action });
     }
     for (const [resource, check] of CHECKS[action]) {
-      const decision = decideAccess(actorId, access, { resource, action: check, record: { ownerId: contract.ownerId } });
-      if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource, action: check }));
+      assertRecordAccess(actorId, access, { resource, action: check, record: { ownerId: contract.ownerId } }, notFound);
     }
   };
 }

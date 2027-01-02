@@ -401,6 +401,65 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
     });
   });
 
+  it('etiqueta e resposta pronta servem à empresa: "só os seus" usa todas, muda e apaga as que criou; o dono muda e apaga qualquer uma; pedido sem nada para mudar é 400', async () => {
+    const context = await appWithMembers();
+    try {
+      const grants = [{ resource: 'inbox' as const, actions: ['view', 'create', 'edit', 'delete'] as AccessAction[], ownOnly: true }];
+      const real = context.app.access.forRequest.bind(context.app.access);
+      vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => request.actor?.id === 'dono-1' ? real(request)
+        : { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+      const answer = async (actor: Member, method: Route['method'], url: string, payload?: Record<string, unknown>) => {
+        const response = await send(context.app, actor, { method, url, ...(payload ? { payload } : {}) });
+        return { status: response.statusCode, code: errorCode(response.body), id: method === 'POST' ? (JSON.parse(response.body) as { data: { id: string } }).data.id : '' };
+      };
+      for (const [name, created, changed] of [['labels', { name: 'Etiqueta', color: '#00aa88' }, { name: 'Outro nome' }], ['macros', { title: 'Resposta', body: 'Olá' }, { title: 'Outro título' }]] as const) {
+        const make = async (actor: Member) => (await answer(actor, 'POST', `/api/inbox/${name}`, { ...created, ...('name' in created ? { name: `${created.name} ${randomUUID()}` } : {}) })).id;
+        const [company, own, other] = [await make('dono-1'), await make('vendedor-1'), await make('vendedor-1')];
+        const seen = await send(context.app, 'vendedor-1', { method: 'GET', url: `/api/inbox/${name}` });
+        expect((JSON.parse(seen.body) as { data: Array<{ id: string }> }).data.map((item) => item.id).sort(), name).toEqual([company, own, other].sort());
+        for (const target of [company, randomUUID()]) {
+          expect(await answer('vendedor-1', 'PATCH', `/api/inbox/${name}/${target}`, changed), name).toMatchObject({ status: 403, code: 'ACCESS_OWN_ONLY' });
+          expect(await answer('vendedor-1', 'DELETE', `/api/inbox/${name}/${target}`), name).toMatchObject({ status: 403, code: 'ACCESS_OWN_ONLY' });
+        }
+        expect((await answer('vendedor-1', 'PATCH', `/api/inbox/${name}/${own}`, changed)).status, name).toBe(200);
+        expect((await answer('vendedor-1', 'DELETE', `/api/inbox/${name}/${own}`)).status, name).toBeLessThan(300);
+        for (const target of [company, other]) expect((await answer('dono-1', 'DELETE', `/api/inbox/${name}/${target}`)).status, name).toBeLessThan(300);
+        expect((JSON.parse((await send(context.app, 'dono-1', { method: 'GET', url: `/api/inbox/${name}` })).body) as { data: unknown[] }).data, name).toEqual([]);
+      }
+      for (const name of ['labels', 'macros', 'holidays']) expect((await answer('dono-1', 'PATCH', `/api/inbox/${name}/${id}`, {})).status, name).toBe(400);
+    } finally {
+      await context.close();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('agente com "só os seus": o de outra pessoa responde igual ao inexistente em testar, ferramentas, limites e execução; o próprio segue', async () => {
+    const context = await appWithMembers();
+    try {
+      const grants = (['sofia', 'tasks'] as const).map((resource) => ({ resource, actions: ['view', 'create', 'edit'] as AccessAction[], ownOnly: true }));
+      vi.spyOn(context.app.access, 'forRequest').mockResolvedValue({ profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+      const [other, own, missing] = ['6b1f0a52-3c0e-4c58-9d53-0a4f5f1f7a01', '6b1f0a52-3c0e-4c58-9d53-0a4f5f1f7a02', '6b1f0a52-3c0e-4c58-9d53-0a4f5f1f7a03'];
+      vi.spyOn(context.app.workspaceRecords, 'get').mockImplementation(async (input) => input.id === missing ? undefined
+        : { id: input.id, name: 'Agente', ownerId: input.id === own ? 'vendedor-1' : 'outra-pessoa' } as never);
+      const reached = [vi.spyOn(context.app.agentExecutions, 'execute'), vi.spyOn(context.app.agentTools, 'request'), vi.spyOn(context.app.agentTools, 'listForAgent'), vi.spyOn(context.app.agentTools, 'limits')].map((spy) => spy.mockResolvedValue({} as never));
+      const routes = (agent: string): Array<Pick<Route, 'method' | 'url' | 'payload'>> => [
+        { method: 'POST', url: `/api/agents/${agent}/test`, payload: { message: 'Olá' } },
+        { method: 'POST', url: `/api/agents/${agent}/tools/tasks.create/execute`, payload: { payload: { title: 'Ligar' }, idempotencyKey: 'chave-do-agente-1' } },
+        { method: 'GET', url: `/api/agents/${agent}/tools` }, { method: 'GET', url: `/api/agent-tool-limits?agentId=${agent}` },
+      ];
+      for (const agent of [other!, missing!]) for (const route of routes(agent)) {
+        const response = await send(context.app, 'vendedor-1', route);
+        expect([response.statusCode, errorCode(response.body)], `${route.method} ${route.url}`).toEqual([404, 'AGENT_NOT_FOUND']);
+      }
+      for (const spy of reached) expect(spy).not.toHaveBeenCalled();
+      for (const route of routes(own!)) expect((await send(context.app, 'vendedor-1', route)).statusCode, `${route.method} ${route.url}`).toBe(200);
+      for (const spy of reached) expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      await context.close();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('o dono importa (chega ao serviço); emitir, cancelar, certificado (F4-L1), reconsultar e conciliar (FIX-O16) antigos → 410', async () => {
     const context = await appWithMembers();
     try {

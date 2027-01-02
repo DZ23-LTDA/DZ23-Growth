@@ -14,7 +14,7 @@ import type { RouteAccessFragment } from './index.js';
  *   - regras de venda (R-F6-73): vendas: ver; só os campos que o formulário de venda e o PDF usam.
  */
 const LISTS_READ = 'F2-C3: vendas: ver OU produtos: ver (uma das duas basta).';
-const RULES_READ = 'F2-C3: com "só os seus", só as regras do vendedor ligado ao usuário e as de todos (detalhe de colega → 403 ACCESS_OWN_ONLY).';
+const RULES_READ = 'F2-C3: com "só os seus", só as regras do vendedor ligado ao usuário e as de todos (regra de outro vendedor → 404, como a inexistente).';
 
 export const pricingRouteAccess: RouteAccessFragment = {
   name: 'f2-precos',

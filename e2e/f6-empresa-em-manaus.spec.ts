@@ -1,6 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
+import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, api, closePeople, control, dbSelect, expectTotal, newCompany, openPerson, openReport, openRoute, pdfText, plain, reconciles, record, seed,
   setServerClock, settings, shot,

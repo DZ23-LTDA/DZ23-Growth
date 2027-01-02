@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 import { CNPJ_CLIENTE_F2 } from "../stubs/cnpj-stub.mjs";
+import { conferirOuApagar, zipContains } from "../../scripts/ci/artefato-regras.mjs";
+import { registrarSegredos, tracoAberto, tracoFechado } from "./traco-aberto";
+
+export { zipContains };
 
 /**
  * F2-J2 — apoio dos specs do critério de pronto (pilha local do playwright.f2.config.ts).
@@ -30,7 +34,7 @@ export type F2Company = { name: string; tenantId: string; companyId: string; use
 type F2Run = { runTag: string; apiUrl: string; appUrl: string; controlUrl: string; companies: Record<string, F2Company> };
 
 export function readRun(): F2Run {
-  return JSON.parse(readFileSync(RUN_FILE, "utf8")) as F2Run;
+  return registrarSegredos(JSON.parse(readFileSync(RUN_FILE, "utf8")) as F2Run);
 }
 
 export function companyFor(spec: F2Spec, testInfo: TestInfo): F2Company & { key: string } {
@@ -87,40 +91,17 @@ export async function login(page: Page, user: F2User) {
 
 export async function startTrace(context: BrowserContext, title: string) {
   await context.tracing.start({ screenshots: true, snapshots: true, sources: false, title });
+  tracoAberto(context);
 }
 
 /** Encerra o traço e confere que nenhuma senha da empresa foi parar nele (texto digitado ou corpo de pedido). */
 export async function stopTrace(context: BrowserContext, testInfo: TestInfo, name: string, company: F2Company): Promise<string> {
   const path = testInfo.outputPath(`${name}.zip`);
+  tracoFechado(context);
   await context.tracing.stop({ path });
   const leaked = Object.entries(company.users).filter(([, user]) => zipContains(path, user.password)).map(([key]) => key);
-  expect(leaked, `senha no traço ${name}`).toEqual([]);
+  conferirOuApagar(path, () => expect(leaked, `senha no traço ${name}`).toEqual([]));
   return path;
-}
-
-/** Lê todas as entradas de um .zip (formato do traço do Playwright) e diz se alguma contém `needle`. */
-export function zipContains(path: string, needle: string): boolean {
-  const zip = readFileSync(path);
-  const target = Buffer.from(needle, "utf8");
-  let eocd = zip.length - 22;
-  while (eocd >= 0 && zip.readUInt32LE(eocd) !== 0x06054b50) eocd -= 1;
-  if (eocd < 0) throw new Error(`zip inválido: ${path}`);
-  const count = zip.readUInt16LE(eocd + 10);
-  let offset = zip.readUInt32LE(eocd + 16);
-  for (let index = 0; index < count; index += 1) {
-    const method = zip.readUInt16LE(offset + 10);
-    const compressedSize = zip.readUInt32LE(offset + 20);
-    const nameLength = zip.readUInt16LE(offset + 28);
-    const extraLength = zip.readUInt16LE(offset + 30);
-    const commentLength = zip.readUInt16LE(offset + 32);
-    const localOffset = zip.readUInt32LE(offset + 42);
-    const dataStart = localOffset + 30 + zip.readUInt16LE(localOffset + 26) + zip.readUInt16LE(localOffset + 28);
-    const raw = zip.subarray(dataStart, dataStart + compressedSize);
-    const data = method === 8 ? inflateRawSync(raw) : raw;
-    if (data.includes(target)) return true;
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return false;
 }
 
 /** Vai para uma rota pelo endereço (como um link salvo ou recarregar a página). */

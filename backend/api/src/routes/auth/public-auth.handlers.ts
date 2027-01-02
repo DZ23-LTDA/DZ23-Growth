@@ -76,6 +76,8 @@ import {
 
 import { effectiveMembershipRole } from '../../membership/context/effective-role.js';
 import { rolesFromMembership } from '../../access-control/access.service.js';
+import { provesSecondFactor } from '../../auth/second-factor-policy/second-factor-policy.service.js';
+import { secondFactorStateOf } from '../../plugins/second-factor-gate.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
@@ -86,10 +88,12 @@ import type {
   CompanySwitchPorts,
   LoginResult,
   SecondFactorGate,
+  OwnSecondFactorRequest,
   SecondFactorRequestOrigin,
   SecurityNoticeEvent,
   TokenPair,
 } from '../../auth/index.js';
+import type { SecondFactorState } from '../../auth/second-factor-policy/second-factor-policy.service.js';
 import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
 import type { IdentityOptions, IdentityReauthentication } from './identity-confirmation.js';
 import type { AuditActorKind } from '../../audit-trail/index.js';
@@ -568,13 +572,14 @@ export async function handlePublicPasswordResetConfirm(
 export async function handlePublicSecondFactorRequest(
   request: FastifyRequest,
   app: FastifyInstance,
-): Promise<SuccessResponse<{ accepted: true }>> {
+): Promise<SuccessResponse<{ accepted: true; waitUntil: string | null }>> {
   assertAllowedAuthOrigin(request, app.config);
   const body = publicSecondFactorRequestSchema.parse(request.body);
+  let waitUntil: Date | undefined;
   try {
     const proof = await secondFactorRequestProof(app, body);
     if (!proof) throw new AccountChangeRejected('request_unavailable');
-    await accountChangesFor(app).requestSecondFactorReview(proof);
+    waitUntil = await accountChangesFor(app).requestSecondFactorReview(proof);
   } catch (error) {
     if (!(error instanceof AccountChangeRejected)) throw publicTotpError(error);
     if (error.reason === 'request_recently_refused') {
@@ -586,26 +591,38 @@ export async function handlePublicSecondFactorRequest(
     throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_INVALID', 'Este pedido não vale mais. Entre de novo ou abra um link de recuperação novo.');
   }
   request.log.info({ event: 'auth_second_factor_request_opened' }, 'pedido de revisão do segundo fator registrado');
-  return successResponse({ accepted: true }, request.id);
+  return successResponse({ accepted: true, waitUntil: waitUntil?.toISOString() ?? null }, request.id);
 }
 
+/** A senha atual, quando vem, é conferida com o mesmo limite de erros do login; errada, nenhum pedido nasce. */
 async function secondFactorRequestProof(
   app: FastifyInstance,
   body: z.infer<typeof publicSecondFactorRequestSchema>,
-): Promise<{ userId: string; origin: SecondFactorRequestOrigin } | undefined> {
+): Promise<{ userId: string; origin: SecondFactorRequestOrigin; wait?: boolean } | undefined> {
   if ('challengeId' in body) {
     const challenge = await totpServiceFor(app).challengeOwner(body.challengeId);
     return challenge && { userId: challenge.userId, origin: challenge.method === 'google' ? 'google' : 'login' };
   }
   const userId = await app.accountFlows.passwordResetOwner(body.resetToken);
-  return userId ? { userId, origin: 'password_reset' } : undefined;
+  if (!userId) return undefined;
+  if (body.currentPassword === undefined) return { userId, origin: 'password_reset' };
+  const user = await app.users.getUserById(userId);
+  if (!user) return undefined;
+  await assertPasswordWithinLimit(app, user, body.currentPassword);
+  return { userId, origin: 'password_reset', wait: true };
 }
 
-/** O código já valeu e a resposta segue. Se o cancelamento falhar agora, a hora do código já impede a liberação do pedido. */
-async function cancelRequestAfterCode(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
+/** A prova já valeu e a resposta segue. Se o cancelamento falhar agora, a hora do código já impede a liberação do pedido. */
+async function cancelRequestAfterProof(request: FastifyRequest, app: FastifyInstance, userId: string): Promise<void> {
   await accountChangesFor(app).cancelSecondFactorRequest(userId).catch((error: unknown) => {
     request.log.error({ event: 'auth_second_factor_request_cancel_failed', userId, err: error }, 'pedido de segundo fator continuou aberto');
   });
+}
+
+/** "Não fui eu": cancela a recuperação em andamento da própria conta, mesmo antes de confirmar quem é. Nada mais muda. */
+export async function handleCancelOwnSecondFactorRequest(request: FastifyRequest, app: FastifyInstance): Promise<SuccessResponse<{ cancelled: boolean }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  return successResponse({ cancelled: await accountChangesFor(app).cancelSecondFactorRequest(requireAuthentication(request).id) }, request.id);
 }
 
 export async function handlePublicClaimPreview(
@@ -886,6 +903,7 @@ export async function finishLogin(
   const onboarding = await finishLoginOrRevoke(app, session.sessionId, async () => {
     await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
     if (context.passkey) await assertPasskeyKept(request, app, context, session.sessionId);
+    if (provesSecondFactor(proof.authenticationMethods)) await app.secondFactorPolicy.markSession(session.sessionId);
     await auditLoginOrRevoke(request, app, {
       ...loginAuditInput(result, session.sessionId, context.method),
       ...(proof.secondFactor ? { secondFactor: proof.secondFactor } : {}),
@@ -896,6 +914,7 @@ export async function finishLogin(
       effectiveRole: context.effectiveRole,
     });
   });
+  if (context.passkey) await cancelRequestAfterProof(request, app, context.user.userId);
   setAuthRefreshCookie(reply, app.config, session.refreshToken);
   return successResponse(toPublicLoginResult(result, session, onboarding), request.id);
 }
@@ -939,7 +958,7 @@ export async function handlePublicAuthLoginTotp(
     throw publicTotpError(error);
   }
   const context = completed.context;
-  await cancelRequestAfterCode(request, app, context.user.userId);
+  await cancelRequestAfterProof(request, app, context.user.userId);
   const response = await finishLogin(request, app, reply, context, {
     authenticationMethods: [FIRST_STEP_MARK[context.method], completed.method === 'totp' ? 'otp' : 'recovery'],
     secondFactor: completed.method,
@@ -981,7 +1000,6 @@ export async function handleStepUpCode(request: FastifyRequest, app: FastifyInst
     }
     throw publicTotpError(error);
   }
-  await cancelRequestAfterCode(request, app, actor.id);
   return successResponse(await confirmIdentity(request, app, method === 'totp' ? 'otp' : 'recovery'), request.id);
 }
 
@@ -1000,10 +1018,24 @@ const CONFIRMATION_LABELS = {
   webauthn: 'com chave de acesso', otp: 'com o código do aplicativo autenticador', recovery: 'com um código de recuperação', pwd: 'com a senha',
 } as const;
 
-/** Trilha primeiro: sem o registro, a confirmação não sai. */
+/** Trilha primeiro: sem o registro, a confirmação não sai. Com chave ou código, a sessão fica provada até acabar. */
 export async function confirmIdentity(request: FastifyRequest, app: FastifyInstance, mark: keyof typeof CONFIRMATION_LABELS) {
   await totpAuditWriter(request, app, 'auth.step_up', `Confirmou a identidade ${CONFIRMATION_LABELS[mark]}`)();
-  return issueStepUpAccess(app, request, [mark]);
+  const access = await issueStepUpAccess(app, request, [mark]);
+  if (provesSecondFactor([mark])) {
+    await app.secondFactorPolicy.markSession(access.sessionId);
+    await cancelRequestAfterProof(request, app, requireAuthentication(request).id);
+  }
+  return access;
+}
+
+/** Ativar a chave ou o aplicativo nesta sessão já prova os dois. Se a marca falhar, a pessoa só confirma de novo. */
+export async function markEnrolledSession(request: FastifyRequest, app: FastifyInstance): Promise<void> {
+  const sessionId = request.authContext?.sessionId;
+  if (!sessionId) return;
+  await app.secondFactorPolicy.markSession(sessionId).catch((error: unknown) => {
+    request.log.error({ event: 'second_factor_session_mark_failed', err: error }, 'sessão não ficou marcada com o segundo fator');
+  });
 }
 
 /** `GET /api/auth/recovery-codes`: quantos valem; os códigos nunca voltam. */
@@ -1088,13 +1120,11 @@ export async function handlePublicAuthTotpConfirm(
   try {
     // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga. O código errado volta
     // como valor: lançar aqui dentro desfaria também a contagem de erros.
-    const confirmed = await enrollCredential(request, app, 'second_factor_enabled', async (database, cancelOpenRequest) => {
+    const confirmed = await enrollCredential(request, app, 'second_factor_enabled', async (database) => {
       try {
-        const result = await totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
+        return await totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
           enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
         });
-        await cancelOpenRequest();
-        return result;
       } catch (error) {
         if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
         throw error;
@@ -1102,6 +1132,7 @@ export async function handlePublicAuthTotpConfirm(
     });
     if (confirmed instanceof TotpError) throw confirmed;
     const { recoveryCodes } = confirmed;
+    await markEnrolledSession(request, app);
     request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
     return successResponse({ enabled: true, recoveryCodes }, request.id);
   } catch (error) {
@@ -1126,13 +1157,12 @@ export async function handlePublicAuthTotpDisable(
   try {
     // F1-D3: auth.totp.disable na mesma transação que desliga (e recovery_used se o código for de recuperação). O código
     // errado volta como valor: lançar aqui dentro desfaria também a contagem de erros.
-    const refused = await accountChangesFor(app).disableSecondFactor({ userId: actor.id, ...requestDevice(request) }, async (database, cancelOpenRequest) => {
+    const refused = await accountChangesFor(app).disableSecondFactor({ userId: actor.id, ...requestDevice(request) }, async (database) => {
       try {
         await totpServiceWithin(app, database).disable(actor.id, body.code, {
           disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
           recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
         });
-        await cancelOpenRequest();
         return undefined;
       } catch (error) {
         if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
@@ -1179,7 +1209,7 @@ export async function enrollCredential<T>(
   request: FastifyRequest,
   app: FastifyInstance,
   event: SecurityNoticeEvent,
-  work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
+  work: (database: DatabaseService | undefined) => Promise<T>,
 ): Promise<T> {
   const actor = requireAuthentication(request);
   try {
@@ -1417,7 +1447,7 @@ export async function handlePublicAuthLogout(
 export async function handlePublicAuthMe(
   request: FastifyRequest,
   app: FastifyInstance,
-): Promise<SuccessResponse<PublicAuthMeResult>> {
+): Promise<SuccessResponse<PublicAuthMeResult & { secondFactor: SecondFactorState & { recovery: OwnSecondFactorRequest | null } }>> {
   requireAuthentication(request);
   const actor = request.actor;
   const authContext = request.authContext;
@@ -1437,7 +1467,13 @@ export async function handlePublicAuthMe(
   }
 
   return successResponse(
-    await buildPublicAuthMeResult(app, { userContext, membershipContext, session, currentSessionId: authContext.sessionId }),
+    {
+      ...(await buildPublicAuthMeResult(app, { userContext, membershipContext, session, currentSessionId: authContext.sessionId })),
+      secondFactor: {
+        ...(await secondFactorStateOf(app, request)),
+        recovery: await accountChangesFor(app).openSecondFactorRequest(actor.id) ?? null,
+      },
+    },
     request.id,
   );
 }

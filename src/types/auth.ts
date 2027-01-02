@@ -103,3 +103,14 @@ export interface Session {
   accessToken?: string;
   sessionId?: string | null;
 }
+
+/**
+ * Proteção da conta (chave de acesso ou aplicativo autenticador), como o servidor calculou: em `recommended` ele só convida; `grace` é o
+ * prazo correndo; em `setup`, `confirm` e `review` ele só deixa ativar, confirmar ou reativar. `recovery` é a recuperação em andamento.
+ */
+export type SecondFactorState = {
+  required: boolean;
+  status: "not_required" | "recommended" | "protected" | "grace" | "setup" | "confirm" | "review";
+  dueAt: string | null;
+  recovery?: { createdAt: string; waitUntil: string | null } | null;
+};

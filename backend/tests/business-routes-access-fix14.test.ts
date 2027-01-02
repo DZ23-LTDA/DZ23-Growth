@@ -199,6 +199,9 @@ describe('F1-FIX14: automações, agentes, Sofia, arquivos e achados do inventá
             if (response.statusCode >= 500 || (response.statusCode === 403 && String(code).startsWith('ACCESS_'))) {
               problems.push(`${label} (esperado passar pelo perfil)`);
             }
+          } else if (route.url === `/api/assets/${attachmentAsset}/download-url` && !presetAllows(member, 'inbox', 'view')) {
+            // Quem não vê as conversas recebe, para o anexo, a resposta do arquivo inexistente.
+            if (response.statusCode !== 404 || code !== 'ASSET_NOT_FOUND') problems.push(`${label} (esperado 404 ASSET_NOT_FOUND)`);
           } else if (response.statusCode !== 403 || code !== 'ACCESS_ACTION_DENIED') {
             problems.push(`${label} (esperado 403 ACCESS_ACTION_DENIED)`);
           }
@@ -290,8 +293,8 @@ describe('F1-FIX14: automações, agentes, Sofia, arquivos e achados do inventá
       expect(logo.statusCode, logo.body).toBe(409);
       expect(errorCode(logo.body)).toBe('TEST_REACHED_SERVICE');
       const attachment = await sendAs(context.app, 'contador-1', { method: 'GET', url: `/api/assets/${attachmentAsset}/download-url` });
-      expect(attachment.statusCode).toBe(403);
-      expect(errorCode(attachment.body)).toBe('ACCESS_ACTION_DENIED');
+      expect(attachment.statusCode).toBe(404);
+      expect(errorCode(attachment.body)).toBe('ASSET_NOT_FOUND');
     } finally {
       await context.close();
     }

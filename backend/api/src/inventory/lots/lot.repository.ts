@@ -16,6 +16,8 @@ import { DEFAULT_EXPIRY_ALERT_DAYS, InventoryLotError } from './lot.types.js';
 import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { LedgerSqlClient } from '../ledger/stock-ledger.repository.js';
 import type { ExpiringLotRow, InventoryLot, InventoryScope, LotExpiryAlertRow } from './lot.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
+import type { PartyRole } from '../../parties/parties.types.js';
 
 /** Lote × depósito com saldo, como o banco devolve (o serviço calcula disponível e vencido). */
 export interface LotBalanceRow extends InventoryLot {
@@ -73,7 +75,8 @@ export interface LotRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   hasMovements(tx: Tx, scope: InventoryScope, lotId: string): Promise<boolean>;
   /** O produto do lote exige validade (`catalog_items.tracks_expiry`, do item ou do item da variação)? */
   productTracksExpiry(tx: Tx, scope: InventoryScope, productId: string): Promise<boolean>;
-  supplierExists(tx: Tx, scope: InventoryScope, partyId: string): Promise<boolean>;
+  /** `reaches`: alcance de quem escolhe; fora dele é como se a pessoa não existisse. */
+  supplierExists(tx: Tx, scope: InventoryScope, partyId: string, reaches?: PartyReach): Promise<boolean>;
   updateLot(tx: Tx, scope: InventoryScope, actorId: string, lotId: string, update: LotUpdate): Promise<void>;
   /** `inventory_settings.expiry_alert_days` da empresa (sem linha: o padrão). */
   expiryAlertDays(tx: Tx, scope: InventoryScope): Promise<number>;
@@ -198,12 +201,13 @@ export class PostgresLotRepository implements LotRepository<LedgerSqlClient> {
     return rowsOf(result)[0]?.tracks_expiry === true;
   }
 
-  async supplierExists(tx: LedgerSqlClient, scope: InventoryScope, partyId: string): Promise<boolean> {
+  async supplierExists(tx: LedgerSqlClient, scope: InventoryScope, partyId: string, reaches?: PartyReach): Promise<boolean> {
     if (!isUuid(partyId)) return false;
     const result = await tx.execute(sql`
-      SELECT EXISTS (SELECT 1 FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid) AS found
+      SELECT id::text AS id, roles, owner_id FROM public.parties WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid
     `);
-    return rowsOf(result)[0]?.found === true;
+    const party = rowsOf(result)[0];
+    return party !== undefined && reaches?.({ id: String(party.id), roles: party.roles as PartyRole[], ownerId: String(party.owner_id ?? '') }) !== false;
   }
 
   async updateLot(tx: LedgerSqlClient, scope: InventoryScope, actorId: string, lotId: string, update: LotUpdate): Promise<void> {

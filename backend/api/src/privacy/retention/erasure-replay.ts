@@ -8,7 +8,7 @@ import { ERASED_CONTACT_NAME, ERASED_MESSAGE_BODY, eraseConversations, eraseSofi
 import { withCopies } from '../subject-requests/party-conversations.finder.js';
 import { drizzlePrivacySubjectsStore } from '../subject-requests/subject-requests.repository.js';
 import { ANONYMIZING_REQUEST_TYPES, privacyErrors } from '../subject-requests/subject-requests.types.js';
-import { ErasureLogError, appendErasureLog, erasureKey, readErasureLog } from './erasure-log.js';
+import { ErasureLogError, appendErasureLog, erasureKey, isAccessKind, readErasureLog } from './erasure-log.js';
 import { endRestoredEntry, restoredEntries, retireEveryPassword, suspendRestoredAccess } from './restored-access.js';
 
 import type { Client } from 'pg';
@@ -30,7 +30,8 @@ import type { AccessKind, Erasure, ErasureKind, ErasureLog, ErasureLogHead } fro
 export const ERASURE_REPLAY_ACTOR = 'sistema:restauracao-de-copia';
 
 export interface PendingErasure { kind: ErasureKind; tenantId: string; companyId: string; subjectId: string; reason?: string }
-export interface ErasureReplayReport { total: number; restored: number; redone: number; pending: PendingErasure[]; unfinishedJobs: number }
+/** `access`: quantos de cada mudança de acesso a cópia tinha trazido de volta. */
+export interface ErasureReplayReport { total: number; restored: number; redone: number; access: Partial<Record<AccessKind, number>>; pending: PendingErasure[]; unfinishedJobs: number }
 
 const SCOPE = "SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)";
 /** A conexão é a do comando, e o contexto vale por comando: ao terminar, com ou sem erro, ela não fica em nenhuma empresa. */
@@ -173,12 +174,12 @@ export function uncoveredReason(head: ErasureLogHead, stoppedAt: Date, now: Date
 }
 
 /**
- * PEND-345: a cópia e o registro sabem, juntos, das senhas trocadas e dos vínculos encerrados depois dela? null: sabem. A cópia de antes de o sistema
+ * PEND-345: a cópia e o registro sabem, juntos, do que mudou no acesso de cada pessoa depois dela? null: sabem. A cópia de antes de o sistema
  * começar a anotar traz outra hora: a da migração aplicada nela agora.
  */
 export async function accessGap(admin: Client, { accessSince }: Pick<ErasureLogHead, 'accessSince'>): Promise<string | null> {
   if (accessSince !== undefined && accessSince === (await databaseOrigin(admin)).accessSince) return null;
-  return 'A cópia, ou o registro, é de antes de o sistema anotar as senhas trocadas e quem saiu de cada empresa: não dá para saber o que mudou nesse intervalo.';
+  return 'A cópia, ou o registro, é de antes de o sistema anotar as senhas trocadas, quem saiu de cada empresa, quem mudou de papel e quem trocou o aplicativo autenticador: não dá para saber o que mudou nesse intervalo.';
 }
 
 /** Por que nenhuma senha da cópia pode valer, mesmo com a janela conferida por alguém: o registro para longe da parada, ou não cobre a cópia. null: pode. */
@@ -353,13 +354,17 @@ export function defaultReplayTools(database: DatabaseService, config: ConfigServ
 }
 
 /** Do que não depende de nada ao que procura pelo resto: a conversa sai pelo identificador antes de a pessoa sair. */
-const ORDER: readonly ErasureKind[] = ['senha', 'vinculo_fim', 'registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular'];
+const ORDER: readonly ErasureKind[] = ['senha', 'vinculo_fim', 'papel', 'perfil', 'aplicativo_fim', 'aplicativo_volta', 'registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular'];
 
 async function redo(admin: Client, database: DatabaseService, tools: ReplayTools, jobs: PrivacyEraseJobs, scope: SubjectScope, entry: Erasure): Promise<void> {
   switch (entry.kind) {
     case 'senha':
     case 'vinculo_fim':
-    case 'vinculo_volta': return endRestoredEntry(admin, entry);
+    case 'vinculo_volta':
+    case 'papel':
+    case 'perfil':
+    case 'aplicativo_fim':
+    case 'aplicativo_volta': return endRestoredEntry(admin, entry);
     case 'registro':
       await admin.query('UPDATE public.workspace_records SET deleted_at = $4, updated_by = $5, updated_at = now() WHERE tenant_id = $1 AND company_id = $2 AND id = $3 AND deleted_at IS NULL',
         [scope.tenantId, scope.companyId, entry.subjectId, entry.erasedAt, ERASURE_REPLAY_ACTOR]);
@@ -451,5 +456,7 @@ export const replayErasures = (admin: Client, database: DatabaseService, tools: 
   });
   let unfinishedJobs = 0;
   for (const { scope } of byScope(entries)) unfinishedJobs += await finishJobs(admin, tools, scope);
-  return { total: entries.length, restored: back.length, redone: back.length - pending.length, pending, unfinishedJobs };
+  const access: ErasureReplayReport['access'] = {};
+  for (const { kind } of back) if (isAccessKind(kind)) access[kind] = (access[kind] ?? 0) + 1;
+  return { total: entries.length, restored: back.length, access, redone: back.length - pending.length, pending, unfinishedJobs };
 });

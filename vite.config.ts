@@ -81,7 +81,8 @@ export default defineConfig(({ mode }) => ({
     },
   },
   server: {
-    host: "0.0.0.0",
+    // Só a própria máquina. Para abrir em outro aparelho da rede, é escolha de quem roda: `npm run dev -- --host`.
+    host: "127.0.0.1",
     port: 8080,
   },
   preview: {

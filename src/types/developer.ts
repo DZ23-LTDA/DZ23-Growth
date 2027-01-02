@@ -26,6 +26,8 @@ export interface ApiKey {
   expiresAt?: string;
   lastUsedAt?: string;
   createdAt: string;
+  /** Quem criou ainda não protegeu a conta: a chave para em `stopsAt`. Vazio: não para. */
+  creatorProtection?: { stopsAt: string | null; stopped: boolean };
 }
 
 export type WebhookEventName =

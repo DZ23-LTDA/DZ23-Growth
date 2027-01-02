@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import type { WorkerResult } from "./helpers/f5-aceite";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, api, closePeople, control, dbSelect, expectOnlyPanelNotice, newCompany, openPerson, openRoute, plain, record, seed, setServerClock, shot, type Person,

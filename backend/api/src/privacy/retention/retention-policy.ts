@@ -29,6 +29,8 @@ export const RETENTION_POLICY_CLASSES = [
   'exportacao_relatorio',
   // SEG-13: classe 21, semeada pela 20261229000610_seg_guarda_registro_excluido.sql.
   'registro_excluido',
+  // Classe 22, semeada pela 20261229000760_seg_origem_do_aceite.sql.
+  'aceite_termos',
 ] as const;
 export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
 
@@ -174,6 +176,15 @@ export const RETENTION_POLICIES: readonly RetentionPolicy[] = Object.freeze([
     referenceFact: 'data_da_exclusao',
     rule: 'dias', amount: 90, followsLinked: false, extendedHold: true,
     legalBasis: 'LGPD arts. 15, I, e 16 — registro excluído sem obrigação própria de guarda: 90 dias depois da exclusão (proposta técnica, a validar); nota, financeiro, contrato, compra, estoque, venda e trilha seguem as suas classes; processo aberto suspende o prazo',
+    afterPeriod: 'eliminar', valueOrigin: 'proposta_tecnica', aValidar: true,
+  },
+  {
+    // `billing_consent_origins`: a limpeza roda no banco (billing_consent_origins_purge), a cada contratação nova.
+    policyClass: 'aceite_termos', classNumber: 22, version: 1,
+    title: 'Origem do aceite dos Termos de Uso e da Política de Privacidade (contratação do DZ23)',
+    referenceFact: 'fim_da_assinatura',
+    rule: 'fim_do_ano', amount: 5, followsLinked: false, extendedHold: false,
+    legalBasis: 'LGPD arts. 7º, V e VI, 8º, §2º, e 16, I; CC art. 206, §5º, I — origem do aceite (endereço só em HMAC, navegador resumido): enquanto a assinatura existir e até 31/12 do 5º ano depois do fim; contratação não concluída: 90 dias (proposta técnica, a validar)',
     afterPeriod: 'eliminar', valueOrigin: 'proposta_tecnica', aValidar: true,
   },
 ].map((policy) => Object.freeze(policy as RetentionPolicy)));

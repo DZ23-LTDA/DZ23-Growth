@@ -283,7 +283,8 @@ export class OfflineSyncService<Tx = unknown> {
       const maxDiscountBp = await repository.maxDiscountBp(tx, ctx.scope);
       // FIX-O13C (H-01): o cliente é o id de uma pessoa desta empresa (sem cliente = consumidor final).
       const client = normalizedClientId(input.clientId);
-      const clientKnown = client === null || (isUuid(client) && await repository.partyExists(tx, ctx.scope, client));
+      const party = isUuid(client) ? await repository.findParty(tx, ctx.scope, client) : null;
+      const clientKnown = client === null || (party !== null && ctx.reachesParty?.(party) !== false);
       const habits = await offline.habits(tx, ctx.scope, rawEnvelope.deviceId, new Date(this.now().getTime() - OFFLINE_QUEUE_MAX_AGE_MS).toISOString());
       return { existing: null, settings, device, terminal, shift, window, prior, catalog, maxDiscountBp, clientKnown, habits };
     });

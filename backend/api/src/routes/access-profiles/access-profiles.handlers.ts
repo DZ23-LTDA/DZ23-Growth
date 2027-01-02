@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-import { requireAccess } from '../../access-control/require-access.js';
-import { ACCESS_ACTIONS, ACCESS_RESOURCES } from '../../access-control/access.types.js';
+import { accessResourceLabel, requireAccess } from '../../access-control/require-access.js';
+import { ACCESS_ACTIONS, ACCESS_RESOURCES, supportsOwnOnly } from '../../access-control/access.types.js';
 import { presetKeyForMembershipRole, TENANT_ROLE_PRESETS } from '../../access-control/presets.js';
 import { successResponse } from '../../core/responses.js';
 
@@ -82,6 +82,17 @@ function normalizeInput(body: z.infer<typeof profileBodySchema>): AccessProfileI
       costCenterIds: body.scopes.costCenterIds === 'all' ? 'all' : [...new Set(body.scopes.costCenterIds)],
     },
   };
+}
+
+/** "Só os próprios" não existe nas áreas da empresa inteira: nada ali é de uma pessoa. Recusa com os nomes das áreas. */
+function assertOwnOnlySupported(input: Pick<AccessProfileInput, 'grants'>): void {
+  const refused = input.grants.filter((grant) => grant.ownOnly && !supportsOwnOnly(grant.resource)).map((grant) => accessResourceLabel(grant.resource));
+  if (refused.length === 0) return;
+  throw new AccessProfileRouteError(
+    'ACCESS_OWN_ONLY_UNSUPPORTED',
+    `"Só os próprios registros" não vale para ${refused.join(', ')}: são áreas da empresa inteira. Escolha liberar a área toda ou tirar o acesso.`,
+    400,
+  );
 }
 
 async function authorize(request: FastifyRequest) {
@@ -175,6 +186,7 @@ export async function handleListAccessProfiles(request: FastifyRequest, dependen
 export async function handleCreateAccessProfile(request: FastifyRequest, reply: FastifyReply, dependencies: AccessProfileRouteDependencies) {
   const { access, scope } = await authorize(request);
   const input = normalizeInput(profileBodySchema.parse(request.body));
+  assertOwnOnlySupported(input);
   if (profileExceedsOwnAccess(access, input)) throw grantExceedsOwn();
   await assertScopeIdsOfCompany(dependencies, scope, input);
   const created = await dependencies.store.createProfile(scope, input, (profile, transaction) => auditInTransaction(request, dependencies.audit, {
@@ -191,6 +203,7 @@ export async function handleUpdateAccessProfile(request: FastifyRequest, depende
   const before = await dependencies.store.getProfile(scope, id);
   if (!before) throw profileNotFound();
   if (before.isSystem) throw systemImmutable();
+  assertOwnOnlySupported(input);
   if (profileExceedsOwnAccess(access, input)) throw grantExceedsOwn();
   await assertScopeIdsOfCompany(dependencies, scope, input);
   const holders = async (store: AccessProfileStore) => profileHolders(await store.listMembers(scope), id);

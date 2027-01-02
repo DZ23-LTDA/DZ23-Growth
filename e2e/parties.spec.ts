@@ -1,5 +1,6 @@
-import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+import { expect, type Page, type Route, type TestInfo } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
 import { openRoute, prepareOwnerSession } from "./helpers/owner-session";
 

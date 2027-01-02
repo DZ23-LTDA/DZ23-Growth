@@ -63,7 +63,7 @@ import { formatBRL } from "@/lib/credit-calculations";
 import { downloadFinancialDocumentPdf } from "@/services/financial-document-pdf.service";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field as LabeledField } from "@/components/ds/Field";
-import { useBusinessDay, type BusinessDay } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDay, type BusinessDay } from "@/hooks/useBusinessDay";
 
 const TYPES: FinancialDocumentType[] = [
   "recibo",
@@ -306,6 +306,7 @@ export function FinancialDocumentsPage() {
         doc={editing}
         setDoc={setEditing}
         onSave={handleSave}
+        waitingDay={!editing?.id && awaitingDay(day, editing?.issueDate ?? "")}
         day={day}
       />
       <DocViewer
@@ -324,6 +325,7 @@ function DocFormDialog({
   doc,
   setDoc,
   onSave,
+  waitingDay,
   day,
 }: {
   open: boolean;
@@ -331,6 +333,7 @@ function DocFormDialog({
   doc: Partial<FinancialDocument> | null;
   setDoc: (d: Partial<FinancialDocument> | null) => void;
   onSave: () => void;
+  waitingDay: boolean;
   day: BusinessDay;
 }) {
   if (!doc) return null;
@@ -522,7 +525,7 @@ function DocFormDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
-          <Button onClick={onSave}>Salvar</Button>
+          <Button onClick={onSave} disabled={waitingDay}>Salvar</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

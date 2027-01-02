@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 
 import { inventoryErrorInfo, type BillOfMaterials, type BomBody } from "./api";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
-import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { awaitingDay, useBusinessDayField } from "@/hooks/useBusinessDay";
 import { useCreateBom, useProductNames, useProductUnits } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { factorText, machineFactor } from "./indicators-format";
@@ -83,7 +83,7 @@ export function BomEditor({ open, onOpenChange, base }: BomEditorProps) {
       footer={(
         <>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button type="submit" form={formId} disabled={create.isPending} aria-busy={create.isPending}>{create.isPending ? "Salvando…" : "Salvar versão"}</Button>
+          <Button type="submit" form={formId} disabled={create.isPending || awaitingDay(day, validFrom)} aria-busy={create.isPending}>{create.isPending ? "Salvando…" : "Salvar versão"}</Button>
         </>
       )}
     >

@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbSelect, newCompany, openPerson, openReport, pdfText, record, rowWith, runReportsWorker, seed,
   setServerClock, sheetRows, shot, zipEntries,

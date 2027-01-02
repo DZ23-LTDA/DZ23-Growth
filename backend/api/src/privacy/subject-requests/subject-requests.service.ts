@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { localTimeOf } from '../../../../shared/src/business-date.js';
+import { sameAsMissing } from '../../access-control/record-access.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
 import { eraseMustWait, holdSummary, holdsInForce, waitingFor } from './legal-holds.js';
 import { anonymizationResponseText, planPartyAnonymization } from './party-anonymizer.js';
@@ -445,7 +446,8 @@ export class PrivacySubjectsService<Tx = unknown> {
       if (!current) throw privacyErrors.legalHoldNotFound();
       if (current.partyId !== null) {
         const party = await this.store.getParty(tx, scope, current.partyId);
-        if (party) context.authorizeParty(party);
+        // Processo de pessoa que ele não vê: o mesmo 404 do processo inexistente.
+        if (party) sameAsMissing(() => context.authorizeParty(party), privacyErrors.legalHoldNotFound);
       }
       if (current.releasedAt !== null) throw privacyErrors.legalHoldReleased();
       const released = await this.store.releaseLegalHold(tx, scope, id, actorId);

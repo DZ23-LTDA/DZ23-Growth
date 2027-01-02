@@ -134,7 +134,7 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     while (contexts.length) await contexts.pop()!.close();
   });
 
-  it('orçamento: nasce com o dono; vendedor não altera o de outro vendedor (403 ACCESS_OWN_ONLY) e não o vê na lista', async () => {
+  it('orçamento: nasce com o dono; vendedor não altera o de outro vendedor (404, como inexistente) e não o vê na lista', async () => {
     // F2-F2: o orçamento é documento de venda (origem pdv); o dono é o do domínio; nada vai para pos-quotes.
     const context = await appWithRecords();
     contexts.push(context);
@@ -149,8 +149,8 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     const other = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1-b'))).json().data.id as string;
 
     const foreign = await send(context.app, 'vendedor-2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
-    expect(foreign.statusCode, foreign.body).toBe(403);
-    expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.statusCode, foreign.body).toBe(404);
+    expect(foreign.json().error.code).toMatch(/_NOT_FOUND$/u);
     expect(context.spies.update).not.toHaveBeenCalled();
     expect((await context.quoteDoc(quoteId))?.status).toBe('enviado');
 
@@ -180,15 +180,15 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
       audit: async () => undefined, authorize: () => undefined,
     }, { ...quotePayload('orcamento-migrado'), discount: 0 });
     const denied = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${legacy.quote.id}`, { status: 'cancelado' });
-    expect(denied.statusCode, denied.body).toBe(403);
-    expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(denied.statusCode, denied.body).toBe(404);
+    expect(denied.json().error.code).toMatch(/_NOT_FOUND$/u);
     expect((await context.quoteDoc(legacy.quote.id))?.status).toBe('enviado');
     const allowed = await send(context.app, 'admin-1', 'PATCH', `/api/pos/advanced/quotes/${legacy.quote.id}`, { status: 'cancelado' });
     expect(allowed.statusCode, allowed.body).toBe(200);
   });
 
   // F2-I3: pagar comissão e excluir regra antigas saíram (410 para qualquer perfil, legacy-resources-moved.test.ts).
-  it('PDV "só os seus": retomar e excluir registro de outro operador → 403 ACCESS_OWN_ONLY, nada muda', async () => {
+  it('PDV "só os seus": retomar e excluir registro de outro operador → 404, como inexistente, nada muda', async () => {
     const context = await appWithRecords();
     contexts.push(context);
     const suspended = context.seed('pos-suspended-sales', { status: 'suspended', operator: 'Caixa 2', ownerId: 'caixa-2' });
@@ -201,8 +201,8 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     ];
     for (const [method, url] of attempts) {
       const response = await send(context.app, 'caixa-1', method, url);
-      expect(response.statusCode, `${method} ${url}: ${response.body}`).toBe(403);
-      expect(response.json().error.code, `${method} ${url}`).toBe('ACCESS_OWN_ONLY');
+      expect(response.statusCode, `${method} ${url}: ${response.body}`).toBe(404);
+      expect(response.json().error.code, `${method} ${url}`).toMatch(/_NOT_FOUND$/u);
     }
     expect(context.spies.update).not.toHaveBeenCalled();
     expect(context.spies.delete).not.toHaveBeenCalled();
@@ -236,8 +236,8 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     expect(theirs.json().data.suspended).toEqual([]);
 
     const foreign = await send(context.app, 'caixa-2', 'POST', `/api/pos/advanced/suspended/${id}/resume`);
-    expect(foreign.statusCode, foreign.body).toBe(403);
-    expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.statusCode, foreign.body).toBe(404);
+    expect(foreign.json().error.code).toMatch(/_NOT_FOUND$/u);
     const resumed = await send(context.app, 'caixa-1', 'POST', `/api/pos/advanced/suspended/${id}/resume`);
     expect(resumed.statusCode, resumed.body).toBe(200);
   });

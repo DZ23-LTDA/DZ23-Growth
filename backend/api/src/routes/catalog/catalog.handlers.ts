@@ -1,4 +1,4 @@
-import { AccessDeniedError, accessDeniedMessage, canViewAllOf, requireAccess } from '../../access-control/require-access.js';
+import { canViewAllOf, requireAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../../audit-trail/audit-writer.js';
 import { CatalogError } from '../../catalog/catalog.errors.js';
 import { canViewCatalogCost, withoutCatalogCost } from '../../inventory/ledger/cost-visibility.js';
@@ -15,6 +15,7 @@ import {
   updateCatalogItemBodySchema,
 } from './catalog.schemas.js';
 import { parsePriceAdjustmentRequest } from './price-adjustment.js';
+import { requireRecordAccess } from '../../access-control/record-access.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -65,9 +66,11 @@ function contextOf(request: FastifyRequest, dependencies: CatalogRouteDependenci
   };
 }
 
+const itemNotFound = () => new CatalogHttpError('CATALOG_ITEM_NOT_FOUND', new CatalogError('CATALOG_ITEM_NOT_FOUND').message, 404);
+
 /** Confere o perfil contra o dono do item (perfil com "só os seus" em produtos). */
 async function requireItemAccess(request: FastifyRequest, item: CatalogItem, action: AccessAction): Promise<void> {
-  await requireAccess(request, { resource: 'products', action, record: { ownerId: item.ownerId, bankAccountId: null, costCenterId: null } });
+  await requireRecordAccess(request, { resource: 'products', action, record: { ownerId: item.ownerId, bankAccountId: null, costCenterId: null } }, itemNotFound);
 }
 
 /**
@@ -97,8 +100,7 @@ export async function authorizeCatalogItemHistory(request: FastifyRequest, depen
   const session = sessionOf(request, 'workspace:data:read');
   await requireAccess(request, { resource: 'products', action: 'view' });
   const id = rawId.trim().toLowerCase();
-  const notFound = () => new CatalogHttpError('CATALOG_ITEM_NOT_FOUND', new CatalogError('CATALOG_ITEM_NOT_FOUND').message, 404);
-  if (!UUID_PATTERN.test(id)) throw notFound();
+  if (!UUID_PATTERN.test(id)) throw itemNotFound();
   let item: CatalogItem | undefined;
   try {
     item = await dependencies.service.get(session.scope, id);
@@ -108,7 +110,7 @@ export async function authorizeCatalogItemHistory(request: FastifyRequest, depen
   if (item) {
     await requireItemAccess(request, item, 'view');
   } else if (!(await canViewAllOf(request, 'products'))) {
-    throw notFound();
+    throw itemNotFound();
   }
   return { ...session.scope, resource: 'catalog_items', id };
 }
@@ -155,7 +157,7 @@ export async function handleUpdateCatalogItem(request: FastifyRequest, dependenc
   const current = await run(() => dependencies.service.get(session.scope, id));
   await requireItemAccess(request, current, 'edit');
   const patch = updateCatalogItemBodySchema.parse(request.body ?? {});
-  // F2-FIX2: o dono é reconferido com o item travado, dentro da transação (dono trocado no meio → 403).
+  // F2-FIX2: o dono é reconferido com o item travado, dentro da transação (dono trocado no meio → 404).
   const result = await run(() => dependencies.service.update(contextOf(request, dependencies, session), id, patch as CatalogItemPatch, (locked) => requireItemAccess(request, locked, 'edit')), 'item');
   // JUNCAO-O11 (TRIAGEM-J2BE T1): o mesmo corte de custo das outras respostas do item (defesa em profundidade: hoje quem edita vê
   // custo, mas a resposta não pode depender de as duas regras ficarem iguais para sempre).
@@ -198,6 +200,7 @@ export async function handleCreateCatalogCategory(request: FastifyRequest, reply
 
 export async function handleUpdateCatalogCategory(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
+  await requireCompanyWideAccess(request, { resource: 'products', action: 'edit' }); // categoria é da empresa, sem dono
   const body = catalogCategoryPatchSchema.parse(request.body ?? {});
   const patch = { ...(body.name === undefined ? {} : { name: body.name }), ...(body.parentId === undefined ? {} : { parentId: body.parentId }) };
   const category = await run(() => dependencies.service.updateCategory(contextOf(request, dependencies, session), idParam(request), patch), 'category');
@@ -206,30 +209,21 @@ export async function handleUpdateCatalogCategory(request: FastifyRequest, depen
 
 export async function handleDeleteCatalogCategory(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
+  await requireCompanyWideAccess(request, { resource: 'products', action: 'delete' });
   await run(() => dependencies.service.deleteCategory(contextOf(request, dependencies, session), idParam(request)), 'category');
   return reply.status(204).send();
 }
 
-/** Reajuste em lote mexe em itens de todo mundo: perfil com "só os seus" em produtos não reajusta. */
-async function requireEditAll(request: FastifyRequest): Promise<void> {
-  const access = await request.server.access.forRequest(request);
-  if (access.isOwner) return;
-  const grants = access.grants.filter((grant) => grant.resource === 'products' && grant.actions.includes('edit'));
-  if (grants.length > 0 && grants.every((grant) => grant.ownOnly)) {
-    throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'products', action: 'edit' }));
-  }
-}
-
 export async function handlePreviewPriceAdjustment(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
-  await requireEditAll(request);
+  await requireCompanyWideAccess(request, { resource: 'products', action: 'edit' }); // mexe em itens de todo mundo
   const body = parsePriceAdjustmentRequest(request.body ?? {});
   return successResponse(await run(() => dependencies.service.previewPriceAdjustment(session, body)), request.id);
 }
 
 export async function handleApplyPriceAdjustment(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
-  await requireEditAll(request);
+  await requireCompanyWideAccess(request, { resource: 'products', action: 'edit' });
   const body = applyPriceAdjustmentBodySchema.parse(request.body ?? {});
   return successResponse(await run(() => dependencies.service.applyPriceAdjustment(contextOf(request, dependencies, session), body)), request.id);
 }

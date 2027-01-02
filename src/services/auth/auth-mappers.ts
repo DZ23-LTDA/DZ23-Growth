@@ -1,6 +1,6 @@
 import type { EffectiveAccess } from "../../../backend/shared/src/access-control";
 import { EffectiveAccessSchema } from "@/lib/contracts";
-import type { AppRole, PlatformPermission, User } from "@/types/auth";
+import type { AppRole, PlatformPermission, SecondFactorState, User } from "@/types/auth";
 import { isPlatformPermission, normalizeAppRole } from "@/types/auth";
 import type { Company, Membership, MembershipRole, PlanTier, Tenant } from "@/types/tenant";
 
@@ -23,6 +23,8 @@ export interface NormalizedAuthSession {
   accessCompanyId: string | null;
   onboardingRequired: boolean;
   nextRoute: string | null;
+  /** Só o `/me` informa; null: não se sabe, e a tela não afirma nada. */
+  secondFactor: SecondFactorState | null;
 }
 
 function asRecord(value: unknown): UnknownRecord {
@@ -62,6 +64,16 @@ function normalizePlatformPermissions(raw: unknown): PlatformPermission[] {
 function normalizeEffectiveAccess(raw: unknown): EffectiveAccess | null {
   const parsed = EffectiveAccessSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
+}
+
+const SECOND_FACTOR_STATUSES: readonly unknown[] = ["not_required", "recommended", "protected", "grace", "setup", "confirm", "review"] satisfies SecondFactorState["status"][];
+
+function normalizeSecondFactor(raw: unknown): SecondFactorState | null {
+  const { required, status, dueAt, recovery } = asRecord(raw);
+  const { createdAt, waitUntil } = asRecord(recovery);
+  if (!SECOND_FACTOR_STATUSES.includes(status)) return null;
+  return { required: required === true, status: status as SecondFactorState["status"], dueAt: asString(dueAt) || null,
+    recovery: asString(createdAt) ? { createdAt: asString(createdAt), waitUntil: asString(waitUntil) || null } : null };
 }
 
 function normalizePlan(raw: unknown): PlanTier {
@@ -182,6 +194,7 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
     accessCompanyId: access ? activeCompany.id : null,
     onboardingRequired: root.onboardingRequired === true,
     nextRoute: normalizeNextRoute(root.nextRoute),
+    secondFactor: normalizeSecondFactor(root.secondFactor),
   };
 }
 

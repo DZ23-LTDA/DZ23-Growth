@@ -18,6 +18,8 @@ import {
   salesDocumentIdParamsSchema,
   updateSalesDocumentBodySchema,
 } from './sales.schemas.js';
+import { assertRecordDecision } from '../../access-control/record-access.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
@@ -80,16 +82,18 @@ function context(request: FastifyRequest, dependencies: SalesRouteDependencies, 
     actorId,
     canApprove: canApproveSales(actorId, access),
     financeScopes: salesFinanceScopes(access),
+    reachesParty: partyReach(actorId, access, scope),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
     },
     authorize: (ownerId, action) => {
-      const decision = decideSalesRecord(actorId, access, ownerId, action);
-      if (decision.allowed) return;
-      // Quem não vê o documento não fica sabendo que ele existe.
-      if (action !== 'create' && !decideSalesRecord(actorId, access, ownerId, 'view').allowed) throw salesDocumentNotFound();
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+      assertRecordDecision({
+        decision: decideSalesRecord(actorId, access, ownerId, action),
+        target: { resource: 'sales', action },
+        visible: () => action === 'create' || decideSalesRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: salesDocumentNotFound,
+      });
     },
   };
 }

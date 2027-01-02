@@ -5,7 +5,8 @@ import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesApiError, SalesService, idempotentSalesId, postgresSalesLookups, postgresSalesStore, salesTimeZoneOf } from '../sales/sales.service.js';
 import { DrizzlePosCatalogPort, catalogRepositoryPosCatalog, posProductNotFound } from './pos-catalog.port.js';
 import { readPosQuoteMarker, writePosQuoteMarker } from './pos-quote-marker.js';
-import { DrizzlePosConsumerParties, posConsumerPartyId } from './pos-sales.bridge.js';
+import { posConsumerPartyId } from './pos-consumer.js';
+import { DrizzlePosConsumerParties } from './pos-sales.bridge.js';
 import { PosError } from './pos.errors.js';
 
 import type { SalesDocument, SalesDocumentStatus } from '../../../shared/src/sales.js';
@@ -336,7 +337,7 @@ export class PosQuotesFacade<Tx = unknown> {
     const wanted = trimmed(clientId);
     if (wanted) {
       const party = await this.options.lookups.parties.get(scope, wanted).catch(() => null);
-      if (party && party.active && party.roles.includes('customer')) return { id: party.id, consumer: false };
+      if (party && party.active && party.roles.includes('customer') && context.reachesParty?.(party) !== false) return { id: party.id, consumer: false };
     }
     const consumerId = posConsumerPartyId(scope);
     await this.options.consumers.ensure(scope, consumerId, context.actorId, context.audit);

@@ -37,8 +37,9 @@ import type { CredentialRepository, CredentialsService } from '../credentials/in
 import type { PublicPasskey } from '../passkeys/passkey.service.js';
 import type { PasswordHash } from '../password/index.js';
 import type {
+  NewSecondFactorRequest,
+  OwnSecondFactorRequest,
   SecondFactorRequest,
-  SecondFactorRequestOrigin,
   SecondFactorRequestRepository,
   SecondFactorRequestResolution,
 } from '../second-factor-requests/second-factor-request.repository.js';
@@ -61,9 +62,10 @@ import type { SecurityNotice } from './security-notice.js';
  *   antes disso caem;
  * - recuperação de conta com o e-mail já comprovado: as chaves de acesso ficam suspensas. A pessoa reativa cada uma
  *   provando que está com o aparelho e remove as outras. Suspensa não entra, não confirma e não conta como entrada;
- * - o segundo fator nunca cai por aqui: ou a pessoa informa o código, ou a administração master libera o pedido
- *   de quem não o reconhece, e então a senha e as chaves caem junto. Ligar segundo fator ou chave de acesso exige
- *   o e-mail comprovado;
+ * - o segundo fator só cai de três jeitos: a pessoa informa o código; o dono da empresa ou a administração master libera o pedido
+ *   de quem o perdeu, e então a senha e as chaves caem junto; ou a pessoa provou o e-mail e a senha, esperou 72 horas com todos os
+ *   donos avisados e redefine a senha por um link novo. Nos dois últimos o prazo acaba: ela entra só para ativar de novo. Usar o
+ *   segundo fator durante a espera cancela o pedido. Ligar segundo fator ou chave de acesso exige o e-mail comprovado;
  * - ninguém fica sem entrada: a última entre senha ativa, Google vinculado e chave de acesso não sai. O segundo fator e
  *   os códigos de recuperação não contam, porque só completam outra;
  * - toda credencial que nasce, volta ou cai deixa auditoria e aviso para a pessoa, na mesma transação. O e-mail sai depois,
@@ -135,6 +137,8 @@ export type AccountChangeDependencies = {
   /** Verificação em duas etapas e pedidos guardados fora do banco (testes e desenvolvimento). */
   secondFactor: SecondFactorPort;
   secondFactorRequests: SecondFactorRequestRepository;
+  /** O segundo fator já é exigido neste ambiente? Ausente: não. */
+  secondFactorEnforced?(): Promise<boolean>;
 };
 
 type SecondFactorPort = {
@@ -170,6 +174,14 @@ type AccountPorts = {
   removeSuspendedPasskeys(userId: string): Promise<number>;
   isReviewOpen(userId: string, ticketId: string): Promise<boolean>;
   hasGoogleIdentity(userId: string): Promise<boolean>;
+  /** Esta pessoa está entre as que precisam do segundo fator? */
+  needsSecondFactor(userId: string): Promise<boolean>;
+  /** O prazo acaba agora: a pessoa entra só para ativar. */
+  endSecondFactorGrace(userId: string): Promise<void>;
+  /** Donos das empresas da pessoa, menos ela. */
+  ownersOf(userId: string): Promise<string[]>;
+  /** Encerra o bilhete da revisão sem mexer nas chaves. */
+  closeReview(userId: string): Promise<void>;
   /** Põe na fila o e-mail que avisa a pessoa da mudança. */
   notify(userId: string, notice?: SecurityNotice): Promise<void>;
   /** Põe mais uma pessoa na fila desta mudança. */
@@ -228,12 +240,13 @@ export class AccountChangeService {
   }): Promise<{ suspendedApiKeys: SuspendedApiKey[]; passkeyReview?: PasskeyReview }> {
     const { userId, passwordHash } = input;
     const outcome = await this.run(userId, async (ports) => {
-      if (!input.secondFactor && await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('second_factor_required');
+      const readyAt = input.secondFactor ? undefined : await ports.requests.waitingUntil(userId);
+      const ready = readyAt !== undefined && readyAt.getTime() <= Date.now();
+      if (!input.secondFactor && !ready && await ports.secondFactor.isEnabled(userId)) throw new AccountChangeRejected('second_factor_required');
       const credential = await ports.credentials.getByUserId(userId);
       if (!credential && (await ports.users.getUserById(userId))?.status !== 'active') throw new AccountChangeRejected('link_unavailable');
       const consumed = await ports.links.consumePasswordResetToken(hashSecret(input.token));
       if (consumed?.userId !== userId) throw new AccountChangeRejected('link_unavailable');
-      if (input.secondFactor) await cancelRequest(ports, userId);
       const removed: string[] = input.secondFactor === 'recovery_code' ? ['RECOVERY_CODE_USED'] : [];
       if (credential) {
         await ports.credentials.rotatePasswordHash({
@@ -243,10 +256,17 @@ export class AccountChangeService {
       } else if (!await ports.credentials.createPasswordHash({
         userId, passwordHash, passwordAlgorithm: 'argon2id', passwordVersion: 1, status: 'active', emailVerified: true,
       })) throw new AccountChangeRejected('link_unavailable');
-      const passkeyReview = await setPasskeysAside(ports, userId, credential?.emailVerified === false, removed);
+      // A espera passou e o pedido não foi recusado nem cancelado: os métodos perdidos saem em vez de ficarem suspensos.
+      const recovered = ready && await ports.requests.recover(userId);
+      if (ready && !recovered) throw new AccountChangeRejected('second_factor_required');
+      if (recovered) await removeLostMethods(ports, userId, removed);
+      // Trocar a senha por outro caminho cancela a recuperação aberta: ela valia para a senha de antes.
+      else await cancelRequest(ports, userId);
+      const passkeyReview = recovered ? undefined : await setPasskeysAside(ports, userId, credential?.emailVerified === false, removed);
       const suspendedApiKeys = await suspendApiKeys(ports, userId, removed);
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
-      await recordRemoved(ports, userId, removed, resetNotice(passkeyReview, !credential, input.device));
+      await recordRemoved(ports, userId, removed, recovered ? noticeFrom('second_factor_recovered', input.device) : resetNotice(passkeyReview, !credential, input.device));
+      if (recovered) await notifyOwners(ports, userId, 'team_access_released');
       return { suspendedApiKeys, passkeyReview, revoked: await revokeSessions(ports, userId) };
     });
     await this.dependencies.sessions.completeUserRevocation({ userId, revoked: outcome.revoked, reasonCode: 'PASSWORD_RESET' });
@@ -278,6 +298,8 @@ export class AccountChangeService {
         passwordVersion: credential.passwordVersion + 1,
       });
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
+      // Quem troca a senha está na conta: a recuperação que outra pessoa possa ter pedido não conclui.
+      await cancelRequest(ports, userId);
       const suspended = keepApiKeyIds
         ? await ports.apiKeys.suspendAllCreatedBy({ userId, requestId: `password-change-${randomUUID()}`, reason: 'PASSWORD_CHANGED', keep: keepApiKeyIds }) : [];
       await recordRemoved(ports, userId, ['PASSWORD_REPLACED', ...(suspended.length > 0 ? ['API_KEYS_SUSPENDED'] : [])]);
@@ -412,16 +434,18 @@ export class AccountChangeService {
 
   /**
    * Ligar segundo fator ou chave de acesso: na fila da pessoa, com o e-mail comprovado e a sessão do pedido ainda
-   * ativa. `notice` sai junto com a credencial; se `work` devolver um erro como valor, não há o que avisar. `work` recebe o banco preso à transação (em memória, undefined) e, para o segundo fator, o cancelamento do
-   * pedido aberto: vale junto com a credencial ou nada vale.
+   * ativa. `notice` sai junto com a credencial; se `work` devolver um erro como valor, não há o que avisar. `work` recebe o banco preso à transação
+   * (em memória, undefined). O método novo cancela a recuperação aberta: vale junto com a credencial ou nada vale.
    */
   async enrollCredential<T>(
     input: { userId: string; sessionId: string; notice: SecurityNotice },
-    work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
+    work: (database: DatabaseService | undefined) => Promise<T>,
   ): Promise<T> {
     return this.run(input.userId, async (ports) => {
       await assertMayEnroll(ports, input);
-      return notified(ports, input.userId, input.notice, await work(ports.database, () => cancelRequest(ports, input.userId)));
+      const result = await work(ports.database);
+      if (!(result instanceof Error)) await cancelRequest(ports, input.userId);
+      return notified(ports, input.userId, input.notice, result);
     });
   }
 
@@ -463,6 +487,7 @@ export class AccountChangeService {
       if ('sessionId' in input) await assertSessionActive(ports, input);
       else if (!await ports.isReviewOpen(userId, input.ticketId)) throw new AccountChangeRejected('review_unavailable');
       const saved = await save(ports.database);
+      await cancelRequest(ports, userId);
       await ports.audit.record({ action: 'passkey_registered', status: 'success', userId, reasonCode: 'PASSKEY_REACTIVATED', ...('sessionId' in input ? { sessionId: input.sessionId } : {}) });
       await ports.notify(userId, noticeFrom('passkey_reactivated', input.device));
       return saved;
@@ -479,14 +504,24 @@ export class AccountChangeService {
     return row && user?.status === 'active' ? { user, ticketId: row.id } : undefined;
   }
 
-  /** Fim da revisão: as que a pessoa não reativou são removidas e o bilhete deixa de valer. */
-  async finishPasskeyReview(input: { userId: string; ticketId: string; device?: string }): Promise<{ removed: number }> {
+  /**
+   * Fim da revisão: as que a pessoa não reativou são removidas e o bilhete deixa de valer. De quem precisa do segundo fator, as
+   * últimas ficam suspensas: o link do e-mail sozinho não apaga a prova que falta (`kept`).
+   */
+  async finishPasskeyReview(input: { userId: string; ticketId: string; device?: string }): Promise<{ removed: number; kept: number }> {
     const { userId } = input;
+    const enforced = await this.dependencies.secondFactorEnforced?.() === true;
     return this.run(userId, async (ports) => {
       if (!await ports.isReviewOpen(userId, input.ticketId)) throw new AccountChangeRejected('review_unavailable');
+      const passkeys = await ports.listPasskeys(userId);
+      const kept = enforced && active(passkeys).length === 0 && !await ports.secondFactor.isEnabled(userId) && await ports.needsSecondFactor(userId) ? passkeys.length : 0;
+      if (kept > 0) {
+        await ports.closeReview(userId);
+        return { removed: 0, kept };
+      }
       const removed = await ports.removeSuspendedPasskeys(userId);
       if (removed > 0) await recordRemoved(ports, userId, ['PASSKEY_REMOVED'], noticeFrom('passkey_removed', input.device));
-      return { removed };
+      return { removed, kept };
     });
   }
 
@@ -501,13 +536,15 @@ export class AccountChangeService {
    */
   async disableSecondFactor<T>(
     { userId, device }: { userId: string; device?: string },
-    work: (database: DatabaseService | undefined, cancelOpenRequest: () => Promise<void>) => Promise<T>,
+    work: (database: DatabaseService | undefined) => Promise<T>,
   ): Promise<T> {
     return this.run(userId, async (ports) => {
       if (active(await ports.listPasskeys(userId)).length > 0 && !await this.entersWithoutPasskey(ports, userId)) {
         throw new AccountChangeRejected('last_sign_in_method');
       }
-      return notified(ports, userId, noticeFrom('second_factor_disabled', device), await work(ports.database, () => cancelRequest(ports, userId)));
+      const result = await work(ports.database);
+      if (!(result instanceof Error)) await cancelRequest(ports, userId);
+      return notified(ports, userId, noticeFrom('second_factor_disabled', device), result);
     });
   }
 
@@ -539,31 +576,56 @@ export class AccountChangeService {
 
   /**
    * Quem não reconhece ou perdeu o segundo fator, os códigos ou a chave de acesso: registra o pedido (um aberto por
-   * pessoa) e avisa. Não libera nada. Depois de uma recusa há um intervalo até o próximo.
+   * pessoa) e avisa a pessoa e todos os donos. Não libera nada. Depois de uma recusa há um intervalo até o próximo. Com `wait` (quem chama
+   * já conferiu o link do e-mail e a senha atual), a própria pessoa conclui depois da espera; a resposta é a hora em que ela acaba. Com
+   * todas as chaves suspensas, a senha nasceu de um link do mesmo e-mail e não prova mais nada: o pedido fica para quem decide.
    */
-  async requestSecondFactorReview(input: { userId: string; origin: SecondFactorRequestOrigin }): Promise<void> {
+  async requestSecondFactorReview(input: NewSecondFactorRequest): Promise<Date | undefined> {
     const { userId } = input;
-    await this.run(userId, async (ports) => {
+    return this.run(userId, async (ports) => {
       if (!await newestMethodAt(ports, userId)) throw new AccountChangeRejected('request_unavailable');
       // Um pedido que a pessoa já respondeu com o código não segura o novo.
       const lastUsedAt = await ports.secondFactor.lastUsedAt(userId);
       if (lastUsedAt) await cancelRequest(ports, userId, lastUsedAt);
-      const opening = await ports.requests.open(input);
+      const wait = input.wait === true && (await ports.secondFactor.isEnabled(userId) || active(await ports.listPasskeys(userId)).length > 0);
+      const opening = await ports.requests.open({ ...input, wait });
       if (opening === 'recently_refused') throw new AccountChangeRejected('request_recently_refused');
-      if (opening === 'already_open') return;
+      const waitUntil = await ports.requests.waitingUntil(userId);
+      if (opening === 'already_open') return waitUntil;
       await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_OPENED' });
-      await ports.notify(userId);
+      await ports.notify(userId, waitUntil ? { event: 'recovery_wait_started' } : undefined);
+      await notifyOwners(ports, userId, 'team_recovery_requested');
+      return waitUntil;
     });
   }
 
-  /** A pessoa usou o código ou desligou o segundo fator: o pedido aberto deixa de valer. */
-  async cancelSecondFactorRequest(userId: string): Promise<void> {
-    await this.run(userId, (ports) => cancelRequest(ports, userId));
+  /** A espera do pedido aberto já passou? Então o link novo do e-mail redefine a senha sem o código. */
+  async recoveryIsReady(userId: string): Promise<boolean> {
+    const readyAt = await (await this.requests()).waitingUntil(userId);
+    return readyAt !== undefined && readyAt.getTime() <= Date.now();
+  }
+
+  /** A pessoa usou a chave de acesso ou um código, desligou o segundo fator ou tocou em cancelar: o pedido aberto deixa de valer. */
+  async cancelSecondFactorRequest(userId: string): Promise<boolean> {
+    return this.run(userId, (ports) => cancelRequest(ports, userId));
+  }
+
+  /** Recuperação em andamento desta pessoa, para ela ver em toda entrada. */
+  async openSecondFactorRequest(userId: string): Promise<OwnSecondFactorRequest | undefined> {
+    return (await this.requests()).openOf(userId);
   }
 
   async listSecondFactorRequests(platformActorId: string, page = { limit: 50, offset: 0 }): Promise<OpenSecondFactorRequest[]> {
+    return this.withContacts(await (await this.requests()).listOpen(platformActorId, page));
+  }
+
+  /** Pedidos das pessoas que estão inteiramente nas empresas deste dono; para quem não é dono, nenhum. */
+  async listTeamSecondFactorRequests(ownerId: string): Promise<OpenSecondFactorRequest[]> {
+    return this.withContacts(await (await this.requests()).listTeamOpen(ownerId));
+  }
+
+  private async withContacts(requests: SecondFactorRequest[]): Promise<OpenSecondFactorRequest[]> {
     const { users, credentials } = this.dependencies;
-    const requests = await (await this.requests()).listOpen(platformActorId, page);
     return Promise.all(requests.map(async (request) => {
       const [user, credential] = await Promise.all([users.getUserById(request.userId), credentials.getByUserId(request.userId)]);
       return {
@@ -577,16 +639,19 @@ export class AccountChangeService {
   }
 
   /**
-   * Decisão da administração master, nunca sobre o próprio pedido. Liberar desliga o segundo fator e aposenta também
+   * Decisão da administração master ou do dono da empresa (`ownerId`), nunca sobre o próprio pedido. Liberar desliga o segundo fator e aposenta também
    * a senha, as chaves de acesso e de API e as sessões: a pessoa volta pela recuperação do e-mail ou pelo Google. Se
    * algum desses métodos nasceu depois do pedido, o pedido não vale para ele. Se a pessoa usou um código depois do pedido,
    * ela controla o segundo fator: o pedido é cancelado aqui, mesmo que o cancelamento na entrada não tenha sido gravado.
    */
-  async resolveSecondFactorRequest(input: { id: string; platformActorId: string } & SecondFactorRequestResolution): Promise<void> {
-    const request = await (await this.requests()).findOpen(input.platformActorId, input.id);
+  async resolveSecondFactorRequest(input: { id: string } & ({ platformActorId: string } | { ownerId: string }) & SecondFactorRequestResolution): Promise<void> {
+    const requests = await this.requests();
+    const request = 'ownerId' in input
+      ? (await requests.listTeamOpen(input.ownerId)).find((item) => item.id === input.id)
+      : await requests.findOpen(input.platformActorId, input.id);
     if (!request) throw new AccountChangeRejected('request_unavailable');
     const { userId } = request;
-    if (userId === input.platformActorId) throw new AccountChangeRejected('own_request');
+    if (userId === ('ownerId' in input ? input.ownerId : input.platformActorId)) throw new AccountChangeRejected('own_request');
     const release = input.decision === 'release';
     const outcome = await this.run(userId, async (ports) => {
       if (release) {
@@ -598,7 +663,7 @@ export class AccountChangeService {
           return 'answered' as const;
         }
       }
-      if (!await ports.requests.close(input)) throw new AccountChangeRejected('request_unavailable');
+      if (!await ('ownerId' in input ? ports.requests.closeAsOwner(input) : ports.requests.close(input))) throw new AccountChangeRejected('request_unavailable');
       await ports.audit.record({
         action: 'second_factor_request', status: release ? 'success' : 'denied', userId,
         reasonCode: release ? 'SECOND_FACTOR_REQUEST_RELEASED' : 'SECOND_FACTOR_REQUEST_REFUSED',
@@ -607,6 +672,8 @@ export class AccountChangeService {
         await ports.notify(userId);
         return undefined;
       }
+      await ports.endSecondFactorGrace(userId);
+      await notifyOwners(ports, userId, 'team_access_released');
       return retireAccess(ports, userId);
     });
     if (outcome === 'answered') throw new AccountChangeRejected('request_answered');
@@ -724,6 +791,20 @@ export class AccountChangeService {
           await transaction.select({ id: passkeyChallenges.id }).from(passkeyChallenges)
             .where(and(eq(passkeyChallenges.id, ticketId), eq(passkeyChallenges.userId, id), ...openReview())).limit(1)
         ).length > 0,
+        closeReview: async (id) => {
+          await transaction.delete(passkeyChallenges).where(eq(passkeyChallenges.userId, id));
+        },
+        needsSecondFactor: async (id) => {
+          const result = await transaction.execute(sql`SELECT public.second_factor_required(${id}) AS required`);
+          return (result.rows as Array<{ required: boolean }>)[0]?.required === true;
+        },
+        endSecondFactorGrace: async (id) => {
+          await transaction.execute(sql`SELECT public.second_factor_end_grace(${id}::uuid)`);
+        },
+        ownersOf: async (id) => {
+          const result = await transaction.execute(sql`SELECT user_id FROM public.second_factor_owner_ids(${id})`);
+          return (result.rows as Array<{ user_id: string }>).map((row) => row.user_id);
+        },
         hasGoogleIdentity: (id) => bound.withCredentialUserId(id, async (scoped) => (
           await scoped.select({ id: googleAuthIdentities.id }).from(googleAuthIdentities).where(eq(googleAuthIdentities.userId, id)).limit(1)
         ).length > 0),
@@ -749,7 +830,9 @@ export class AccountChangeService {
       requests: secondFactorRequests, notify: async () => undefined, lock: async () => undefined,
       // Chave de acesso e identidade Google só existem no banco.
       removePasskeys: async () => false, removePasskey: async () => undefined, listPasskeys: async () => [],
-      suspendPasskeys: async () => undefined, removeSuspendedPasskeys: async () => 0, isReviewOpen: async () => false, hasGoogleIdentity: async () => false,
+      suspendPasskeys: async () => undefined, removeSuspendedPasskeys: async () => 0, isReviewOpen: async () => false, closeReview: async () => undefined, hasGoogleIdentity: async () => false,
+      // O prazo e quem é dono de quem também.
+      needsSecondFactor: async () => false, endSecondFactorGrace: async () => undefined, ownersOf: async () => [],
     });
     if (userId === undefined) return work(await ports());
     const queue = queues.get(credentials) ?? new Map<string, Promise<unknown>>();
@@ -826,9 +909,12 @@ async function newestMethodAt(ports: AccountPorts, userId: string): Promise<Date
 }
 
 /** `before`: só o pedido feito antes dessa hora. */
-async function cancelRequest(ports: AccountPorts, userId: string, before?: Date): Promise<void> {
-  if (!await ports.requests.cancelOpen(userId, before)) return;
+async function cancelRequest(ports: AccountPorts, userId: string, before?: Date): Promise<boolean> {
+  if (!await ports.requests.cancelOpen(userId, before)) return false;
   await ports.audit.record({ action: 'second_factor_request', status: 'success', userId, reasonCode: 'SECOND_FACTOR_REQUEST_CANCELLED' });
+  await ports.notify(userId, { event: 'recovery_cancelled' });
+  await notifyOwners(ports, userId, 'team_recovery_cancelled');
+  return true;
 }
 
 /** Segundo fator, senha, chaves de acesso, chaves de API, links de recuperação e sessões: tudo cai junto. */
@@ -845,6 +931,18 @@ async function retireAccess(ports: AccountPorts, userId: string): Promise<AuthSe
   await ports.links.revokePendingPasswordResetTokensForUser(userId);
   await recordRemoved(ports, userId, removed);
   return revokeSessions(ports, userId);
+}
+
+/** Conta recuperada depois da espera: aplicativo, códigos e chaves de acesso saem, e o prazo acaba. */
+async function removeLostMethods(ports: AccountPorts, userId: string, removed: string[]): Promise<void> {
+  await ports.secondFactor.reset(userId);
+  removed.push('SECOND_FACTOR_RELEASED');
+  if (await ports.removePasskeys(userId)) removed.push('PASSKEYS_RETIRED');
+  await ports.endSecondFactorGrace(userId);
+}
+
+async function notifyOwners(ports: AccountPorts, userId: string, event: SecurityNotice['event']): Promise<void> {
+  for (const ownerId of await ports.ownersOf(userId)) await ports.notify(ownerId, { event });
 }
 
 async function suspendApiKeys(ports: AccountPorts, userId: string, removed: string[]): Promise<SuspendedApiKey[]> {

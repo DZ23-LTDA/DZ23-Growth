@@ -40,6 +40,10 @@ export class InMemoryInboxRepository implements InboxRepository {
     const value = this.conversations.find((item) => scoped(item, scope) && item.id === id);
     return value ? copy(value) : undefined;
   }
+  async listAttachmentAssignees(scope: InboxScope, mediaAssetId: string) {
+    const ids = new Set(this.messages.filter((item) => scoped(item, scope) && item.mediaAssetId === mediaAssetId).map((item) => item.conversationId));
+    return this.conversations.filter((item) => scoped(item, scope) && ids.has(item.id)).map((item) => item.assigneeActorId ?? null);
+  }
   async createConversation(value: InboxConversation, audit: InboxAuditEvent) {
     this.conversations.push(copy(value));
     this.audit.push(copy(audit));

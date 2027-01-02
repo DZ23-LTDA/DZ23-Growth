@@ -13,8 +13,9 @@
  */
 
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
-import { posConsumerPartyId, posMirrorSaleId } from '../../pos/pos-sales.bridge.js';
-import { ORIGIN_UUID, assertConfirmedSale, originNotFound, payloadFromSale } from './sale-origin.reader.js';
+import { posConsumerPartyId } from '../../pos/pos-consumer.js';
+import { posMirrorSaleId } from '../../pos/pos-sales.bridge.js';
+import { ORIGIN_UUID, assertConfirmedSale, originNotFound, payloadFromSale, assertOriginReach } from './sale-origin.reader.js';
 import { FiscalOriginError } from './origin.types.js';
 
 import type { FiscalOriginReader, FiscalOriginSnapshot } from '../issuance/fiscal-document.types.js';
@@ -22,12 +23,13 @@ import type { FiscalOriginSources } from './origin-sources.js';
 
 export function createPosOriginReader<Tx>(sources: FiscalOriginSources<Tx>): FiscalOriginReader {
   return {
-    async read(tx, scope, origin): Promise<FiscalOriginSnapshot> {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
       if (origin.kind !== 'pdv') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: origin.kind });
       if (!ORIGIN_UUID.test(origin.id)) throw originNotFound('A venda do PDV');
       const posSaleId = origin.id.toLowerCase();
       const sale = await sources.sale(tx as Tx, scope, posMirrorSaleId(scope, posSaleId));
       if (!sale) throw new FiscalOriginError('FISCAL_ORIGIN_NOT_SYNCED');
+      assertOriginReach(actor, sale.ownerId, () => new FiscalOriginError('FISCAL_ORIGIN_NOT_SYNCED'));
       if (sale.origin !== 'pdv') throw originNotFound('A venda do PDV');
       assertConfirmedSale(sale);
       if ((await sources.posSaleStatus(tx as Tx, scope, posSaleId)) === 'cancelada') {

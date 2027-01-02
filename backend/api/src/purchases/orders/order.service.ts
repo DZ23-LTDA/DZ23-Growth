@@ -10,6 +10,7 @@ import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { nextPurchaseOrderStatus } from './order-state.js';
 import { computeOrderTotals, normalizePaymentTerms } from './order-totals.js';
 import { PurchaseRepositoryConflict } from './order.types.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { PurchaseBackend } from '../purchases.backend.js';
@@ -228,11 +229,15 @@ export class PurchaseOrderService<Tx = unknown> {
 
   /* ------------------------------------------- preparo ---------------------------------------- */
 
-  /** Confere os cadastros na transação (RLS: só a empresa da transação) e calcula os totais. */
-  private async prepare(tx: Tx, ctx: PurchaseReadContext, shape: OrderShape): Promise<PreparedOrder> {
+  /**
+   * Confere os cadastros na transação (RLS: só a empresa da transação) e calcula os totais. O fornecedor escolhido agora segue o alcance
+   * de quem escolhe; `keptSupplierId` é o que já estava gravado no pedido ou na cotação e continua valendo.
+   */
+  private async prepare(tx: Tx, ctx: PurchaseReadContext, shape: OrderShape, keptSupplierId?: string): Promise<PreparedOrder> {
     const suppliers = await this.backend.references.suppliers(tx, ctx.scope, [shape.supplierPartyId]);
     const supplier = suppliers.get(shape.supplierPartyId);
-    if (!supplier || !supplier.isSupplier || !supplier.active) throw new PurchaseError('PURCHASE_SUPPLIER_INVALID');
+    if (!supplier || !supplier.isSupplier || !supplier.active
+      || (supplier.id !== keptSupplierId && !partyReach(ctx.actorId, ctx.access, ctx.scope)(supplier))) throw new PurchaseError('PURCHASE_SUPPLIER_INVALID');
     const location = await this.backend.references.location(tx, ctx.scope, shape.locationId);
     // Depósito de unidade fora do alcance: a MESMA resposta do inexistente, antes de qualquer outra conferência que dependa
     // dele (nada revela que ele existe; FIX-F5-O1).
@@ -370,7 +375,7 @@ export class PurchaseOrderService<Tx = unknown> {
     this.assertAction(ctx, 'create');
     const shape = shapeOrder(input);
     const fingerprint = purchaseFingerprint({ kind: 'purchase-order-create:v1', ...shape, businessUnitId: shape.businessUnitId ?? null, quotationId });
-    const prepared = await this.prepare(tx, ctx, shape);
+    const prepared = await this.prepare(tx, ctx, shape, shape.supplierPartyId);
     const result = await this.insertNew(tx, ctx, prepared, requireKey(key), fingerprint, quotationId, false);
     if (result instanceof PurchaseRepositoryConflict) throw new PurchaseError('PURCHASE_CONCURRENT_UPDATE');
     return toView(result);
@@ -402,7 +407,7 @@ export class PurchaseOrderService<Tx = unknown> {
           icmsStCents: line.icmsStCents,
         })),
       };
-      const prepared = await this.prepare(tx, ctx, shapeOrder(merged));
+      const prepared = await this.prepare(tx, ctx, shapeOrder(merged), before.supplierPartyId);
       const at = this.now().toISOString();
       const after: PurchaseOrderRecord = {
         ...before,

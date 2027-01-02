@@ -89,7 +89,8 @@ export async function handleCreatePublicCheckoutSession(
   validateReturnUrl(body.cancelUrl, allowedBillingReturnOrigins(app));
   // O aceite gravado é o que o cliente enviou (A03): versões em vigor e o
   // momento do aceite. Segue para o Stripe e para o registro de onboarding,
-  // que é único por sessão de checkout. Nenhum IP é guardado.
+  // que é único por sessão de checkout. A origem (endereço em HMAC e navegador
+  // resumido) fica só no nosso banco: ver billing/consents/consent-origin.ts.
   const consent = {
     termsAcceptedAt: body.consents.acceptedAt,
     termsVersion: body.consents.termsVersion,
@@ -98,16 +99,22 @@ export async function handleCreatePublicCheckoutSession(
     // D6b: carimbo do servidor junto do aceite do cliente.
     consentReceivedAt: new Date().toISOString(),
   };
+  const recordOrigin = (checkoutSessionId: string) => app.billingProvisioning.recordConsentOrigin({
+    checkoutSessionId, termsVersion: consent.termsVersion, privacyVersion: consent.privacyVersion,
+    acceptedAt: consent.termsAcceptedAt, receivedAt: consent.consentReceivedAt, ip: request.ip, userAgent: request.headers['user-agent'],
+  });
   // `provider` só aceita 'stripe' (D10); não muda o gateway.
   const { provider: _provider, consents: _consents, trial, document, trialVerification, ...checkoutBody } = body;
   const start = trial === false ? undefined : app.billingProvisioning.trialClaims.begin({
     ownerEmail: body.ownerEmail, document, verification: trialVerification, ip: request.ip,
   });
   const input = app.billingProvisioning.preparePublicCheckout({ ...checkoutBody, ...consent, ...(start ? { trialClaimId: start.id } : {}) });
-  return successResponse(await app.billing.createPublicCheckoutSession(input, {
+  const session = await app.billing.createPublicCheckoutSession(input, {
     assertAllowed: () => app.billingProvisioning.ensurePublicCheckoutAllowed(input),
     ...(start ? { trial: start } : {}),
-  }), request.id);
+  });
+  await recordOrigin(session.checkoutSessionId);
+  return successResponse(session, request.id);
 }
 
 /** Manda o código que confirma o e-mail. A resposta não diz se a pessoa já é cliente. */

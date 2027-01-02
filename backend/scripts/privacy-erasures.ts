@@ -41,7 +41,8 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  * `--parou-em` não pode ser anterior a um apagamento que o registro ou o banco conhece. `--acrescentar` mostra número, tipo e data do que entrou; a
  * recusa que o pede mostra antes.
  * `--janela-conferida`: sem isso, quem opera declara que conferiu, por fora, os pedidos feitos entre a última exportação e a parada.
- * Junto dos apagamentos vão as senhas trocadas e os vínculos encerrados: `reaplicar` os encerra de novo. Sem registro, com um parado mais de uma hora
+ * Junto dos apagamentos vai o que mudou no acesso de cada pessoa (senha, vínculo, papel, perfil e aplicativo): `reaplicar` o encerra de novo, e
+ * `acessosEncerrados` diz quantos de cada. Sem registro, com um parado mais de uma hora
  * antes da parada, ou com uma cópia de antes de o sistema anotar isso, todas as senhas caem, e cada pessoa cria a sua pelo e-mail.
  *
  * PRIVACY_ERASURE_LOG_KEY (32 caracteres ou mais) assina o registro; em produção é obrigatória. A chave não vai para o arquivo.
@@ -93,7 +94,7 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
     let log = await readErasureLog(command.path, key);
     // Sem registro só há a palavra de quem conferiu por fora: as três confirmações juntas.
     const without = log.head === null && command.adding !== undefined && command.lastExport === 'nunca';
-    if (log.head === null && !without) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Procure nas cópias de fora do servidor. Se ele não existe mais, ou nunca existiu, confira por fora, desde a cópia, os apagamentos pedidos, as senhas trocadas e quem saiu de alguma empresa, e siga "Sem registro nenhum" em docs/disaster-recovery-runbook.md.');
+    if (log.head === null && !without) return failure('ERASURE_LOG_MISSING', 'Não há registro de apagamentos neste caminho. Procure nas cópias de fora do servidor. Se ele não existe mais, ou nunca existiu, confira por fora, desde a cópia, os apagamentos pedidos, as senhas trocadas, quem saiu de alguma empresa, quem mudou de papel e quem trocou o aplicativo autenticador, e siga "Sem registro nenhum" em docs/disaster-recovery-runbook.md.');
     const now = await databaseClock(admin);
     // Antes de juntar, quem opera vê o que só o banco sabe; não se aplica a registro que não é deste sistema.
     const why = async (motivo: string) => ({ motivo, ...(motivo.includes('--acrescentar') ? { soNoBanco: await describeOnlyInDatabase(admin, log.entries) } : {}) });
@@ -124,9 +125,9 @@ export async function runPrivacyErasuresCommand(env: NodeJS.ProcessEnv = process
     const released = proven && await releaseDatabase(admin, head);
     const orphans = command.inUse === undefined ? await companiesWithoutAdmin(admin, entries) : [];
     return answer(released ? 0 : 2, {
-      liberado: released, estado: await recoveryState(admin), total: report.total, ...(added ? { acrescentados: added } : {}), vieramDeVolta: report.restored, refeitos: report.redone, pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs, ...(access ? { acessoSuspenso: access.suspended } : {}), ...(doubt === null ? {} : { todasAsSenhas: { encerradas: access?.passwords ?? 0, motivo: doubt } }),
+      liberado: released, estado: await recoveryState(admin), total: report.total, ...(added ? { acrescentados: added } : {}), vieramDeVolta: report.restored, refeitos: report.redone, ...(Object.keys(report.access).length > 0 ? { acessosEncerrados: report.access } : {}), pendentes: report.pending, tarefasPorTerminar: report.unfinishedJobs, ...(access ? { acessoSuspenso: access.suspended } : {}), ...(doubt === null ? {} : { todasAsSenhas: { encerradas: access?.passwords ?? 0, motivo: doubt } }),
       ...(orphans.length > 0 ? { empresasSemAdministrador: orphans } : {}),
-      ...(uncovered === null ? {} : { janela: `${uncovered} Confira por fora os apagamentos feitos, as senhas trocadas e quem saiu de alguma empresa até a parada (${command.stoppedAt!.toISOString()}) e repita com --janela-conferida "<seu nome>".` }),
+      ...(uncovered === null ? {} : { janela: `${uncovered} Confira por fora os apagamentos feitos, as senhas trocadas, quem saiu de alguma empresa, quem mudou de papel e quem trocou o aplicativo autenticador até a parada (${command.stoppedAt!.toISOString()}) e repita com --janela-conferida "<seu nome>".` }),
       ...(command.windowCheckedBy ? { janelaConferidaPor: command.windowCheckedBy } : {}),
     });
   } catch (error) {

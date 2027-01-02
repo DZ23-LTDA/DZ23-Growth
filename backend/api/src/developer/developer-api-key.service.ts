@@ -20,7 +20,11 @@ export class DeveloperApiKeyError extends Error {
 
 export class DeveloperApiKeyService {
   private repository: DeveloperApiKeyRepository | undefined;
+  private creatorCheck: ((userId: string) => Promise<boolean>) | undefined;
   constructor(private readonly factory: { create(): Promise<DeveloperApiKeyRepository> }) {}
+
+  /** A chave age por quem a criou: enquanto essa pessoa não puder usar o sistema, a chave também não pode. */
+  setCreatorCheck(check: (userId: string) => Promise<boolean>): void { this.creatorCheck = check; }
 
   async list(scope: DeveloperApiKeyScope): Promise<DeveloperApiKeyRecord[]> { return (await this.repo()).list(scope); }
 
@@ -114,6 +118,12 @@ export class DeveloperApiKeyService {
     if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) return this.deny(record, input, sourceIpHash, 'DEVELOPER_API_KEY_EXPIRED');
     if (!record.permissions.includes(input.permission)) return this.deny(record, input, sourceIpHash, 'DEVELOPER_API_KEY_PERMISSION_DENIED');
     if (!ipAllowed(input.sourceIp, record.ipAllowlist)) return this.deny(record, input, sourceIpHash, 'DEVELOPER_API_KEY_IP_DENIED');
+    if (this.creatorCheck) {
+      const allowed = await this.creatorCheck(record.createdBy).catch(() => {
+        throw new DeveloperApiKeyError('DEVELOPER_API_KEY_CHECK_UNAVAILABLE', 'API key could not be checked right now. Try again shortly.', 503);
+      });
+      if (!allowed) return this.deny(record, input, sourceIpHash, 'DEVELOPER_API_KEY_CREATOR_UNPROTECTED');
+    }
     const usedAt = new Date();
     await (await this.repo()).recordAuthentication({ record, usedAt, audit: { ...auditFor(record, input.requestId, 'key.authenticated', 'success'), permission: input.permission, sourceIpHash } });
     return { apiKeyId: record.id, tenantId: record.tenantId, companyId: record.companyId, environment: record.environment, permissions: [...record.permissions] };

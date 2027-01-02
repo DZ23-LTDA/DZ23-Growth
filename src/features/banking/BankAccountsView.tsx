@@ -262,13 +262,14 @@ export function BankAccountsView() {
       {balances.data?.accounts[0]?.asOf ? null : <BusinessDayNotice day={businessDay} />}
       {content}
 
-      <BankAccountForm open={formOpen} onOpenChange={setFormOpen} account={formAccount} today={today} />
+      <BankAccountForm open={formOpen} onOpenChange={setFormOpen} account={formAccount} today={today} day={today ? undefined : businessDay} />
       <TransferDialog
         open={transfer.open}
         onOpenChange={(open) => setTransfer((current) => ({ ...current, open }))}
         accounts={active}
         balances={balances.data?.accounts ?? []}
         today={today}
+        day={today ? undefined : businessDay}
         {...(transfer.from ? { fromAccountId: transfer.from } : {})}
       />
       {perms.approve ? <TransfersPanel open={undoOpen} onOpenChange={setUndoOpen} accounts={all} /> : null}

@@ -9,10 +9,11 @@ import {
   handlePublicAuthTotpDisable,
   handlePublicAuthTotpSetup,
   handlePublicAuthTotpStatus,
+  handleCancelOwnSecondFactorRequest,
   handlePublicSecondFactorRequest,
 } from '../routes/auth/index.js';
 import { identityConfirmationSchemas } from './identity-confirmation.schemas.js';
-import { secondFactorRequestSchema } from './second-factor-request.schemas.js';
+import { ownSecondFactorCancelSchema, secondFactorRequestSchema } from './second-factor-request.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -55,4 +56,5 @@ export async function registerPublicAuthTotpRoutes(
   app.get('/api/auth/recovery-codes', { schema: identityConfirmationSchemas.codesStatus }, async (request) => handleRecoveryCodesStatus(request, app));
   app.post('/api/auth/recovery-codes', { ...strict, schema: identityConfirmationSchemas.codesGenerate }, async (request) => handleRecoveryCodesGenerate(request, app));
   app.post('/api/auth/second-factor-requests', { ...strict, schema: secondFactorRequestSchema }, async (request) => handlePublicSecondFactorRequest(request, app));
+  app.post('/api/auth/second-factor-requests/cancel', { ...strict, schema: ownSecondFactorCancelSchema }, async (request) => handleCancelOwnSecondFactorRequest(request, app));
 }

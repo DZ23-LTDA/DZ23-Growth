@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { buildContentDisposition, logQuotaCleanupFailure, ObjectKeyBuilder, reportQuotaReconfirmFailure, STORAGE_RESERVATION_GRACE_SECONDS, StorageError, validateFileContent, validateUpload } from '../storage/index.js';
-import { AssetError } from './asset.types.js';
+import { AssetError, assetNotFound } from './asset.types.js';
 import { ERASED_ASSET_FILENAME } from './asset.repository.js';
 import type { AssetRepository } from './asset.repository.js';
 import type { AssetPurpose, AssetScope, TenantAsset } from './asset.types.js';
@@ -130,7 +130,7 @@ export class AssetService {
     if (asset.status !== 'deleted') await this.storage.deleteObject(asset.objectKey);
     else if (!input.forgetName || asset.filename === ERASED_ASSET_FILENAME) { await release(); return asset; }
     const deletedAt = this.now(); const updated = await this.repository.markDeleted({ scope: input, id: asset.id, deletedAt, ...(input.forgetName ? { forgetName: true } : {}), audit: audit(asset, input.actorId, input.requestId, 'asset.deleted', deletedAt) }); if (!updated) throw new AssetError('ASSET_STATE_CONFLICT', 'Asset state changed before deletion.', 409); await release(); return updated; }
-  private async requireAsset(scope: AssetScope, id: string) { const asset = await this.repository.findById(scope, id); if (!asset) throw new AssetError('ASSET_NOT_FOUND', 'Asset was not found.', 404); return asset; }
+  private async requireAsset(scope: AssetScope, id: string) { const asset = await this.repository.findById(scope, id); if (!asset) throw assetNotFound(); return asset; }
 }
 function validateScope(scope: AssetScope) { if (!scope.tenantId.trim() || !scope.companyId.trim()) throw new AssetError('ASSET_SCOPE_INVALID', 'Tenant and company are required.', 400); }
 function audit(asset: TenantAsset, actorId: string, requestId: string, action: Parameters<AssetRepository['create']>[1]['action'], occurredAt: Date) { return { id: randomUUID(), tenantId: asset.tenantId, companyId: asset.companyId, assetId: asset.id, actorId, action, requestId, occurredAt }; }

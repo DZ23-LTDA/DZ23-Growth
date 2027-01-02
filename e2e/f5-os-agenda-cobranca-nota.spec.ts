@@ -1,5 +1,6 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import {
   F5_ENABLED,
   F5_SKIP_REASON,

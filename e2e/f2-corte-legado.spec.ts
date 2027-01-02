@@ -2,8 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+import { expect, type Page, type Route, type TestInfo } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import { F2_MOVED_WORKSPACE_RESOURCES } from "../backend/api/src/workspace-records/moved-resources";
 import type { BalancesPage } from "../src/features/inventory/api";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";

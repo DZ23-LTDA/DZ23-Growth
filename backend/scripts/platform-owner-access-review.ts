@@ -28,7 +28,8 @@ import { UserRepositoryFactory, UsersService } from '../api/src/users/index.js';
  * Conferência das contas da administração master que um dia aceitaram convite. A atualização de segurança do acesso
  * retira as chaves de acesso das outras contas com convite, mas não destas: o painel só abre com chave de acesso. A
  * migração anota cada uma no histórico; quem opera o servidor confere com a pessoa e decide aqui. A conta continua na
- * lista mesmo que a pessoa deixe a administração master.
+ * lista mesmo que a pessoa deixe a administração master. Toda a administração master ativa também aparece: depois de restaurar uma
+ * cópia, quem trocou o aplicativo autenticador e não tem outra pessoa para a liberar volta por --encerrar.
  *
  *   npm run platform:owner:access-review
  *     lista as contas, as chaves de acesso e a última decisão; não muda nada
@@ -60,6 +61,7 @@ const ACCOUNTS = `
            OR EXISTS (SELECT 1 FROM public.company_memberships master WHERE master.user_id::text = account.id::text AND master.role = 'platform_owner' AND master.status = 'active')) AS master
     FROM users account
    WHERE EXISTS (SELECT 1 FROM public.auth_session_audit_events noted WHERE noted.user_id = account.id AND noted.reason_code = '${EMAIL_PROOF_REVIEW_PENDING}')
+      OR EXISTS (SELECT 1 FROM public.tenant_memberships owner WHERE owner.user_id::text = account.id::text AND owner.role = 'platform_owner' AND owner.status = 'active')
    ORDER BY account.created_at`;
 
 type Decision = { action: 'manter' | 'encerrar'; userId: string; operator: string };

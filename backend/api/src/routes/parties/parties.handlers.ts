@@ -28,12 +28,13 @@ import {
   partyListScope,
   shouldMaskPartyDocument,
 } from './party-access.js';
+import { assertPartyDecision } from './party-access.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditSink } from '../../audit-trail/index.js';
 import type { PartiesService, Party, PartyRole, PartyScope, PartyWriteContext } from '../../parties/index.js';
-import type { PartyAccessDecision } from './party-access.js';
+import type { PartyAccessDecision, PartyAccessSubject } from './party-access.js';
 
 /**
  * F2-B3: tratadores das rotas de pessoas. Ordem (padrão de rota F2): sessão → empresa da sessão →
@@ -85,6 +86,11 @@ function enforce(decision: PartyAccessDecision): void {
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, decision.target));
 }
 
+/** Decisão sobre uma pessoa já lida: quem não a vê recebe o 404 de sempre (`record-access.ts`). */
+function enforceRecord(actorId: string, access: EffectiveAccess, party: PartyAccessSubject, decision: PartyAccessDecision): void {
+  assertPartyDecision(actorId, access, party, decision, partyNotFound);
+}
+
 function actorIdOf(request: FastifyRequest): string {
   return requireAuthentication(request).id;
 }
@@ -109,11 +115,11 @@ function writeContext(request: FastifyRequest, dependencies: PartiesRouteDepende
   };
 }
 
-/** A pessoa gravada, que quem pede pode ver; senão 404 (inexistente) ou 403 (sem view). */
+/** A pessoa gravada, que quem pede pode ver; senão 404 (inexistente e fora do alcance respondem igual). */
 async function visibleParty(dependencies: PartiesRouteDependencies, scope: PartyScope, id: string, actorId: string, access: EffectiveAccess): Promise<Party> {
   const party = await dependencies.service.get(scope, id);
   if (!party) throw partyNotFound();
-  enforce(decidePartyView(actorId, access, party));
+  enforceRecord(actorId, access, party, decidePartyView(actorId, access, party));
   return party;
 }
 
@@ -191,7 +197,7 @@ export async function handleUpdateParty(request: FastifyRequest, dependencies: P
   const access = await effectiveAccess(request);
   const current = await visibleParty(dependencies, scope, id, actorId, access);
   const roles = command.roles === undefined ? undefined : canonicalRoles(command.roles);
-  const authorize = (state: Party) => enforce(decidePartyEdit(actorId, access, state, gained(state.roles, roles)));
+  const authorize = (state: Party) => enforceRecord(actorId, access, state, decidePartyEdit(actorId, access, state, gained(state.roles, roles)));
   authorize(current);
   const updated = await dependencies.service.update(
     writeContext(request, dependencies, scope, actorId, access),
@@ -212,8 +218,8 @@ export async function handleChangePartyRoles(request: FastifyRequest, dependenci
   const access = await effectiveAccess(request);
   const current = await visibleParty(dependencies, scope, id, actorId, access);
   const target = nextRoles(current.roles, command);
-  const authorize = (state: Party) => enforce(decidePartyEdit(actorId, access, state, gained(state.roles, nextRoles(state.roles, command))));
-  enforce(decidePartyEdit(actorId, access, current, gained(current.roles, target)));
+  const authorize = (state: Party) => enforceRecord(actorId, access, state, decidePartyEdit(actorId, access, state, gained(state.roles, nextRoles(state.roles, command))));
+  enforceRecord(actorId, access, current, decidePartyEdit(actorId, access, current, gained(current.roles, target)));
   const updated = await dependencies.service.changeRoles(writeContext(request, dependencies, scope, actorId, access), id, current, command, authorize);
   return successResponse(present(actorId, access, updated), request.id);
 }
@@ -225,7 +231,7 @@ export async function handleDeleteParty(request: FastifyRequest, reply: FastifyR
   const { id } = partyIdParamsSchema.parse(request.params);
   const access = await effectiveAccess(request);
   const current = await visibleParty(dependencies, scope, id, actorId, access);
-  const authorize = (state: Party) => enforce(decidePartyDelete(actorId, access, state));
+  const authorize = (state: Party) => enforceRecord(actorId, access, state, decidePartyDelete(actorId, access, state));
   authorize(current);
   await dependencies.service.remove(writeContext(request, dependencies, scope, actorId, access), current, authorize);
   return reply.status(204).send();
@@ -250,7 +256,7 @@ export async function authorizePartyHistory(request: FastifyRequest, dependencie
   if (!UUID_PATTERN.test(id)) throw partyNotFound();
   const party = await dependencies.service.get(scope, id);
   if (party) {
-    enforce(decidePartyView(actorId, access, party));
+    enforceRecord(actorId, access, party, decidePartyView(actorId, access, party));
     return { ...scope, resource: 'parties', id };
   }
   const seesEveryone = (['customer', 'supplier'] as const).every((role) => partyListScope(actorId, access, role).mode === 'all');

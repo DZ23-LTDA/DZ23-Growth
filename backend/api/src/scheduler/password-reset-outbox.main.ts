@@ -29,6 +29,7 @@ import { DatabaseService } from '../database/index.js';
 import { DrizzleUserPersistenceClient } from '../users/repositories/user.database-client.js';
 import { DrizzleAccountFlowPersistenceClient } from '../auth/account-flows/account-flow.database-client.js';
 import { OutboxPasswordResetTokenIssuer } from '../auth/account-flows/password-reset-outbox.token-issuer.js';
+import { runOutboxRound } from '../auth/account-flows/outbox-round.js';
 import { PasswordResetOutboxWorker } from '../auth/account-flows/password-reset-outbox.worker.js';
 
 import type { OutboxLogger } from '../auth/account-flows/password-reset-outbox.worker.js';
@@ -96,8 +97,7 @@ async function tick(): Promise<void> {
   }
 
   try {
-    await worker.reclaimExpiredLeases();
-    const result = await worker.runOnce();
+    const result = await runOutboxRound({ worker, database: schedulerClient, logger });
     if (result.claimed > 0) {
       logger.info({ event: 'outbox.tick', ...result }, 'outbox tick done');
     }
@@ -166,7 +166,7 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 
 async function main(): Promise<void> {
   if (runOnce) {
-    const result = await worker.runOnce();
+    const result = await runOutboxRound({ worker, database: schedulerClient, logger });
     logger.info({ event: 'outbox.one_shot', ...result }, 'one shot done');
     await database.shutdown();
     process.exit(result.failed > 0 ? 1 : 0);

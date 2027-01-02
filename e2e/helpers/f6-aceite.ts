@@ -8,6 +8,7 @@ import { login } from "./f4-aceite";
 import {
   api, blockExternalNetwork, brl, grid, startTrace, stopTrace, watchCardDataInApi, watchScreenErrors, watchSession, type F5Company, type WorkerResult,
 } from "./f5-aceite";
+import { registrarSegredos } from "./traco-aberto";
 
 export { api, brl, grid, openRoute, zipEntries } from "./f5-aceite";
 
@@ -96,6 +97,7 @@ export async function openPerson(browser: Browser, testInfo: TestInfo, company: 
   page.on("pageerror", (error) => person.consoleErrors.push(`exceção: ${error.message.slice(0, 240)}`));
   page.on("response", (response) => { if (response.status() >= 400) person.badResponses.push(`${response.status()} ${new URL(response.url()).pathname}`); });
   watchSession(page);
+  registrarSegredos(company);
   await login(page, company.users[key]!);
   await startTrace(context, `${testInfo.title} — ${key} (${testInfo.project.name})`);
   return person;

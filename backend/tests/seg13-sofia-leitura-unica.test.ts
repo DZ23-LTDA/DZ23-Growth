@@ -28,12 +28,12 @@ const isWatched = (path: string): boolean => WATCHED.some((place) => path.starts
 /** Módulos de fora que não entregam conversa, mensagem, contato nem cadastro. Um novo entra depois de alguém conferir isso. */
 const NEUTRAL = new Set([
   '../../shared/src/money',
-  'access-control/access-policy', 'access-control/access.types', 'access-control/require-access', 'assets/index',
+  'access-control/access-policy', 'access-control/access.types', 'access-control/record-access', 'access-control/require-access', 'assets/index',
   'audit-trail/audit-trail.service', 'audit-trail/audit-writer', 'audit-trail/index', 'audit-trail/workspace-record-audit',
   'billing/index', 'billing/licenses/license.service', 'billing/usage/plan-limit.service', 'composition/audit/index', 'composition/tenant/index',
   'config/config.service', 'config/env', 'core/sensitive-text', 'dashboard/dashboard-commercial.source', 'dashboard/dashboard.types', 'database/index',
   'integration-connections/index', 'integration-connections/integration-connection.errors', 'integration-connections/integration-connection.types',
-  'integration-connections/integration-credential.crypto', 'integration-connections/ollama-integration.consumer',
+  'integration-connections/integration-credential.crypto', 'integration-connections/ollama-integration.consumer', 'parties/party-reach',
   'security/index', 'security/public-network-fetch', 'storage/index', 'tenant/index', 'whatsapp/index',
 ]);
 /** Só o formato do dado, que não lê nada. */

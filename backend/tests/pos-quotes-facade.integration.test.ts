@@ -7,7 +7,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { readPosQuoteMarker } from '../api/src/pos/pos-quote-marker.js';
 import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.js';
-import { posConsumerPartyId } from '../api/src/pos/pos-sales.bridge.js';
+import { posConsumerPartyId } from '../api/src/pos/pos-consumer.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';

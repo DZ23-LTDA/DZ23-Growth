@@ -29,7 +29,10 @@ import {
   workspaceRecordParamsSchema,
   workspaceRecordWriteQuerySchema,
 } from './workspace-records.schemas.js';
+import { hiddenRecord, requireWorkspaceRecordAccess } from '../../access-control/record-access.js';
+import { accessResourceFor } from '../../access-control/workspace-resource-map.js';
 
+import type { AccessAction } from '../../access-control/access.types.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -158,14 +161,9 @@ export async function handleGetWorkspaceRecord(
     id,
   });
 
-  if (!record) {
-    throw new WorkspaceRecordRouteError(
-      'WORKSPACE_RECORD_NOT_FOUND',
-      'Workspace record was not found.',
-    );
-  }
-  assertUnitScopedRecordAccess(request, resource, record, 'workspace:data:read');
-  await requireWorkspaceAccess(request, resource, 'view', record);
+  if (!record) throw recordNotFound();
+  assertRecordUnitAccess(request, resource, record, 'view', recordNotFound);
+  await requireWorkspaceRecordAccess(request, resource, 'view', record, recordNotFound);
 
   return successResponse(resource === 'products' ? await projectProductStock(app, scope, request, record) : record, request.id);
 }
@@ -195,14 +193,14 @@ export async function authorizeWorkspaceRecordHistory(
   requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
   await assertResourceModule(app, scope, resource);
 
+  const notFound = () => new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Registro não encontrado.', 404);
   const record = await app.workspaceRecords.get({ ...scope, resource, id });
   if (record) {
-    assertUnitScopedRecordAccess(request, resource, record, 'workspace:data:read');
-    await requireWorkspaceAccess(request, resource, 'view', record);
+    assertRecordUnitAccess(request, resource, record, 'view', notFound);
+    await requireWorkspaceRecordAccess(request, resource, 'view', record, notFound);
     return { ...scope, resource, id };
   }
 
-  const notFound = () => new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Registro não encontrado.', 404);
   if (UNIT_SCOPED_RESOURCES.has(resource) && effectiveBusinessUnitIds(request).length > 0) throw notFound();
   // `all` = vê todo o recurso: sem "só os seus", sem escopo de conta/centro e as duas direções do financeiro.
   if ((await workspaceListAccess(request, resource)).mode !== 'all') throw notFound();
@@ -330,9 +328,9 @@ export async function handleUpdateWorkspaceRecord(
     id,
   });
   if (!previous) throw await missingRecord(app, scope, resource, id);
-  assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
+  assertRecordUnitAccess(request, resource, previous, 'edit', recordNotFound);
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
-  await requireWorkspaceAccess(request, resource, 'edit', previous);
+  await requireWorkspaceRecordAccess(request, resource, 'edit', previous, recordNotFound);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
@@ -425,8 +423,8 @@ export async function handleDeleteWorkspaceRecord(
   await assertResourceModule(app, scope, resource);
   const previous = await app.workspaceRecords.get({ ...scope, resource, id });
   if (!previous) throw await missingRecord(app, scope, resource, id);
-  assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
-  await requireWorkspaceAccess(request, resource, 'delete', previous);
+  assertRecordUnitAccess(request, resource, previous, 'delete', recordNotFound);
+  await requireWorkspaceRecordAccess(request, resource, 'delete', previous, recordNotFound);
 
   const audit = recordAudit(request, app);
   let memoryQueued = false;
@@ -464,7 +462,7 @@ async function missingRecord(app: FastifyInstance, scope: { tenantId: string; co
   if (resource === 'whatsapp' && await erasedByRequest(app, scope, id)) {
     return new WorkspaceRecordRouteError('PRIVACY_RECORD_ERASED', 'Esta conversa já foi apagada a pedido da pessoa. Atualize a lista: não há mais nada a fazer.', 409);
   }
-  return new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
+  return recordNotFound();
 }
 
 const isLockConflict = (error: unknown): boolean => ['40P01', '40001', '55P03'].some((code) => isPostgresCode(error, code));
@@ -513,10 +511,11 @@ export async function handleBulkTaskMutation(
 
   const selected = await Promise.all(body.ids.map((id) => app.workspaceRecords.get({ ...scope, resource: 'tasks', id })));
   if (selected.some((record) => !record)) {
-    throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
+    throw recordNotFound();
   }
-  for (const record of selected) assertUnitScopedRecordAccess(request, 'tasks', record!, 'workspace:data:write');
-  for (const record of selected) await requireWorkspaceAccess(request, 'tasks', body.operation === 'delete' ? 'delete' : 'edit', record!);
+  const action = body.operation === 'delete' ? 'delete' : 'edit';
+  for (const record of selected) assertRecordUnitAccess(request, 'tasks', record!, action, recordNotFound);
+  for (const record of selected) await requireWorkspaceRecordAccess(request, 'tasks', action, record!, recordNotFound);
   const businessUnitIds = effectiveBusinessUnitIds(request);
   // F1-D3: um evento por tarefa afetada, na mesma transação do lote.
   const audit = recordAudit(request, app);
@@ -642,6 +641,19 @@ async function assertUnitScopedProductOpeningStock(
       'Cadastre o produto sem saldo e registre a entrada na unidade correta.',
       409,
     );
+  }
+}
+
+/** O 404 das rotas de registro genérico: igual para o inexistente e para o que está fora do alcance. */
+const recordNotFound = () => new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
+
+/** Unidade de um registro LIDO do banco: fora do alcance, responde como inexistente. Registro com unidade inválida segue 422. */
+function assertRecordUnitAccess(request: FastifyRequest, resource: WorkspaceRecordResource, record: WorkspaceRecordData, action: AccessAction, notFound: () => Error): void {
+  try {
+    assertUnitScopedRecordAccess(request, resource, record, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode !== 403) throw error;
+    throw hiddenRecord(notFound(), { code: 'BUSINESS_UNIT_DENIED', resource: accessResourceFor(resource), action });
   }
 }
 

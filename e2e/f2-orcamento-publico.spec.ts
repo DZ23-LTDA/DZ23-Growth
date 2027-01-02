@@ -2,8 +2,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Request, type Route, type TestInfo } from "@playwright/test";
+import { expect, type Page, type Request, type Route, type TestInfo } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
 /**

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { InMemoryAccountFlowRepository } from './in-memory-account-flow.repository.js';
-import { authPasswordResetRequestOutbox } from './password-reset-outbox.schema.js';
+import { authPasswordResetRequestOutbox, EMAIL_PROOF_EVENT } from './password-reset-outbox.schema.js';
 import { AccountChangeRejected } from '../account-changes/account-change.service.js';
 import { checkNewPassword } from '../password/breached-password.js';
 
@@ -154,6 +154,13 @@ export class AccountFlowService {
     return genericPasswordResetAccepted();
   }
 
+  /** O dono da empresa pede, e a própria pessoa comprova: o link vai só para o e-mail dela. Falha ao gravar sobe para quem chama. */
+  async requestEmailProof(email: string, database: Pick<DatabaseService, 'getClient'>): Promise<void> {
+    await database.getClient().insert(authPasswordResetRequestOutbox).values({
+      id: randomUUID(), recipientEmail: email, deliveryKind: 'password_reset', noticeEvent: EMAIL_PROOF_EVENT, expiresAt: new Date(Date.now() + this.resetTtlMs),
+    }).execute();
+  }
+
   /** Dono de um link de recuperação que ainda vale; não gasta o link. */
   async passwordResetOwner(token: string): Promise<string | undefined> {
     const record = await (await this.repository()).getPasswordResetTokenByHash(hashSecret(token));
@@ -177,7 +184,7 @@ export class AccountFlowService {
     }
 
     const secondFactorEnabled = await services.secondFactor.isEnabled(user.id);
-    if (secondFactorEnabled && !input.code) {
+    if (secondFactorEnabled && !input.code && !await services.accounts.recoveryIsReady(user.id)) {
       return secondFactorRequired();
     }
 

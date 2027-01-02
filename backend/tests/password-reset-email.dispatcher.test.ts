@@ -84,4 +84,16 @@ describe('ResendPasswordResetEmailDispatcher', () => {
       reasonCode: 'EMAIL_PROVIDER_TIMEOUT_OR_NETWORK',
     });
   });
+
+  it('o aviso da chave de integração traz a data; o link de comprovação diz o que fazer', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const dispatcher = new ResendPasswordResetEmailDispatcher(config({ apiKey: 'test-resend-key', from: 'DZ23 <qa@dz23.com.br>', publicUrl: 'https://www.dz23.com.br' }));
+    await dispatcher.dispatchSecurityNotice({ to: 'qa@example.com', at: new Date('2027-01-02T15:00:00.000Z'), event: 'integration_key_stops', dueAt: new Date('2027-01-09T15:00:00.000Z') });
+    await dispatcher.dispatch({ to: 'qa@example.com', token: 'opaco', emailProof: true });
+    const bodies = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>).map(([, init]) => String(init.body));
+    expect(bodies[0]).toMatch(/09\/01\/2027.*12:00/u);
+    expect(bodies[1]).toMatch(/Comprove o seu e-mail/u);
+    expect(bodies[1]).toContain('/auth/reset?token=opaco');
+  });
 });

@@ -69,6 +69,20 @@ export class DrizzleInboxRepository implements InboxRepository {
       return rows[0] ? conversation(rows[0]) : undefined;
     });
   }
+  async listAttachmentAssignees(scope: InboxScope, mediaAssetId: string) {
+    return this.database.withTenantScope(scope, async (tx) => {
+      const rows = await tx
+        .selectDistinct({ id: inboxConversations.id, assignee: inboxConversations.assigneeActorId })
+        .from(inboxMessages)
+        .innerJoin(inboxConversations, and(
+          eq(inboxConversations.tenantId, inboxMessages.tenantId),
+          eq(inboxConversations.companyId, inboxMessages.companyId),
+          eq(inboxConversations.id, inboxMessages.conversationId),
+        ))
+        .where(and(scopeWhere(scope, inboxMessages), eq(inboxMessages.mediaAssetId, mediaAssetId)));
+      return rows.map((row) => row.assignee);
+    });
+  }
   async createConversation(value: InboxConversation, audit: InboxAuditEvent) {
     return this.database.withTenantScope(value, async (tx) => {
       const rows = await tx

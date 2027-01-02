@@ -71,8 +71,14 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
       currentPeriodStart: now, currentPeriodEnd: new Date(Date.now() + 25 * DAY).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
     });
   });
+  /** Empresas do simulador: o tempo pago delas acaba com a suíte, para o banco servir de novo. */
+  const simuladas: Array<{ tenantId: string; companyId: string }> = [];
   afterAll(async () => {
     await encerrarAssinaturas();
+    for (const { tenantId, companyId } of simuladas) {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [tenantId, companyId]);
+      await admin.query('UPDATE public.subscriptions SET paid_until = NULL WHERE tenant_id = $1 AND company_id = $2 AND paid_until IS NOT NULL', [tenantId, companyId]);
+    }
     await context?.close();
     await admin.end();
   });
@@ -388,7 +394,7 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     const id = `sub_pen_${run}`;
     const s = await servidor(id);
     const pendentes = async () => (await listPendingBillingNotices(context.database, 'master')).filter((item) => item.id.endsWith(run));
-    const aviso = avisoDeEstorno({ id: `evt_pen_${run}`, intent: 'pi_sem_ligacao' });
+    const aviso = avisoDeEstorno({ id: `evt_pen_${run}`, charge: `ch_pen_${run}`, intent: 'pi_sem_ligacao' });
     try {
       expect((await avisar(s.app, aviso)).json()).toMatchObject({ data: { processed: false, reasonCode: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' } });
       expect(await pendentes()).toMatchObject([{ id: aviso.id, type: 'charge.refunded', reason: 'STRIPE_PAYMENT_WITHOUT_SUBSCRIPTION' }]);
@@ -856,7 +862,7 @@ describeWithDatabase('movimentos e teste grátis no Postgres real', () => {
     const contratar = (billing: ReturnType<typeof cobranca>, scope: { tenantId: string; companyId: string }) => billing.createCheckoutSession({
       ...scope, planCode: 'business', interval: 'monthly', successUrl: 'http://localhost:5173/ok', cancelUrl: 'http://localhost:5173/nao',
     });
-    const nova = () => ({ tenantId: `sim-t-${randomUUID()}`, companyId: `sim-c-${randomUUID()}` });
+    const nova = () => { const empresa = { tenantId: `sim-t-${randomUUID()}`, companyId: `sim-c-${randomUUID()}` }; simuladas.push(empresa); return empresa; };
 
     beforeAll(async () => {
       await ensureBillingPlansAsMigrator(migrationUrl!, ['starter', 'business']);

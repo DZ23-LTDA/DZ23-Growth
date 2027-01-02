@@ -8,7 +8,7 @@ export type InboxTeamMember = InboxScope & { id: string; teamId: string; queueId
 export type InboxTeam = InboxScope & { id: string; queueId: string; name: string; active: boolean };
 export type InboxBusinessHour = InboxScope & { id: string; queueId: string; weekday: number; opensAt: string; closesAt: string };
 export type InboxHoliday = InboxScope & { id: string; queueId: string; holidayDate: string; name: string };
-export type InboxLabel = InboxScope & { id: string; name: string; color: string };
+export type InboxLabel = InboxScope & { id: string; name: string; color: string; /** Nulo: etiqueta anterior à coluna; é da empresa. */ createdBy: string | null };
 export type InboxMacro = InboxScope & { id: string; title: string; body: string; active: boolean; createdBy: string };
 export type InboxMention = { actorId: string; offset: number; length: number };
 export type InboxConversationRecipient = {
@@ -24,4 +24,9 @@ export type BusinessWindow = { weekday: number; opensAt: string; closesAt: strin
 
 export class InboxError extends Error {
   constructor(public readonly code: string, message: string, public readonly statusCode: number) { super(message); }
+}
+
+/** Conversa inexistente, de outra empresa ou fora do alcance de quem pede: a mesma resposta. */
+export function conversationNotFound(): InboxError {
+  return new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversation was not found.', 404);
 }

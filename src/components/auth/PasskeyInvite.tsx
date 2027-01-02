@@ -3,6 +3,7 @@ import { Fingerprint } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmailProofNotice } from "@/components/auth/EmailProofNotice";
+import { RecoveryCodesList } from "@/components/auth/RecoveryCodesList";
 import { Button } from "@/components/ui/button";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import { passkeyErrorMessage, serverCodeOf } from "@/services/auth/passkey-errors";
@@ -18,6 +19,7 @@ export function PasskeyInvite({ onDone, email = "", needsEmailProof = false }: {
   const [names, setNames] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const created = names.length;
   const device = deviceWord();
@@ -29,7 +31,8 @@ export function PasskeyInvite({ onDone, email = "", needsEmailProof = false }: {
     setError(null);
     try {
       let chosen = "";
-      await PasskeyApiClient.register((saved) => (chosen = suggestPasskeyName(saved, names)));
+      const { recoveryCodes } = await PasskeyApiClient.register((saved) => (chosen = suggestPasskeyName(saved, names)));
+      if (recoveryCodes?.length) setCodes(recoveryCodes);
       toast.success("Chave de acesso criada.");
       setNames((current) => [...current, chosen]);
     } catch (failure) {
@@ -38,6 +41,14 @@ export function PasskeyInvite({ onDone, email = "", needsEmailProof = false }: {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (codes) {
+    return (
+      <section aria-label="Códigos de recuperação" className="mx-auto max-w-md space-y-4 rounded-lg border bg-card p-6">
+        <RecoveryCodesList codes={codes} onDone={() => setCodes(null)} />
+      </section>
+    );
   }
 
   const leave = created > 0 ? "Concluir" : "Agora não";

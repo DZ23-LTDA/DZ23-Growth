@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BillingProvisioningService,
   BillingService,
+  ConsentOriginRecorder,
   InMemoryBillingProvisioningRepository,
   InMemoryBillingRepository,
   InMemoryTrialClaimRepository,
@@ -37,6 +38,7 @@ async function abrir() {
   const reservas = new InMemoryTrialClaimRepository();
   const provisioning = new BillingProvisioningService({
     repository: contas, billingRepository: repository, passwordVerifier: {} as never, emailSender: new NullProvisioningEmailSender(), appPublicUrl: ORIGEM,
+    consentOrigins: new ConsentOriginRecorder({ save: async () => undefined }, 'chave-de-teste-com-mais-de-32-caracteres'),
     trialClaims: new TrialClaimService({
       repository: reservas, hasher: new TrialHasher('chave-de-teste-com-mais-de-32-caracteres'),
       sender: { sendTrialCode: async (carta) => { codigo = carta.code; return { status: 'sent' }; } },

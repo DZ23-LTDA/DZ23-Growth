@@ -1,5 +1,6 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import {
   F5_ENABLED,
   F5_SKIP_REASON,

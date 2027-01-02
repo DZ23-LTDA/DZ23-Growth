@@ -330,7 +330,7 @@ describeWithDatabase('F5-D4: transações de cartão do PDV (Postgres real)', ()
       [randomUUID(), tenantId, companies.a, ids.terminalA2, ids.shiftA, `chave-terminal-${suffix}-x`, OWNER])));
     expect([mismatch.code, mismatch.hint]).toEqual(['23514', 'DZ23_POS_TEF_TERMINAL_MISMATCH']);
     // "Só os seus": operador que não abriu o turno.
-    expect((await errorOf(service.start(ctx({ actorId: 'outro-operador', ownOnly: true }), charge(1_000), key()))).code).toBe('ACCESS_OWN_ONLY');
+    expect((await errorOf(service.start(ctx({ actorId: 'outro-operador', ownOnly: true }), charge(1_000), key()))).code).toMatch(/_NOT_FOUND$/u);
     expect(await asApp(companies.a, () => count(app, "created_by = 'outro-operador'"))).toBe(0);
   });
 

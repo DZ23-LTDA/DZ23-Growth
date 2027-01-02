@@ -99,7 +99,7 @@ describe('inventory Business Unit authorization', () => {
     const denied = await context.app.inject({ method: 'GET', url: `/api/inventory/${inventoryBId}`, headers: unitHeaders });
     const legacy = await context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: auth(await token('legacy-manager')) });
 
-    expect(denied.statusCode, denied.body).toBe(403);
+    expect(denied.statusCode, denied.body).toBe(404);
     expect(legacy.statusCode, legacy.body).toBe(200);
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ includeLegacy: true }));
   });

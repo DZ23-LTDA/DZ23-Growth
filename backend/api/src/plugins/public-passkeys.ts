@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { AccountChangeRejected, accountChangesFor, PasskeyError, PasskeyService, resolvePasskeyConfig } from '../auth/index.js';
+import { totpServiceWithin } from '../auth/totp/index.js';
 import { successResponse } from '../core/responses.js';
 import {
   PublicAuthError,
@@ -15,9 +16,11 @@ import {
   handlePasskeyPasswordFirst,
   isEmailProven,
   lastSignInMethod,
+  markEnrolledSession,
   passkeyOriginOf,
   passkeyRefused,
   passkeyVerificationRequired,
+  publicTotpError,
   requestAuditMetadata,
   requestDevice,
   requireMethodChangeConfirmation,
@@ -60,9 +63,19 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
     const requester = await currentPerson(app, request);
     const body = registrationVerifySchema.parse(request.body);
     await assertEmailProven(app, requester.user.id);
-    const passkey = await app.passkeys.verifyRegistration(requester, body.response as RegistrationResponseJSON, body.name, (save) => enrollCredential(request, app, 'passkey_added', (database) => save(database ?? app.database)));
+    // Quem ainda não tem códigos de recuperação recebe os seus junto com a chave, uma vez, na mesma transação.
+    let recoveryCodes: string[] | undefined;
+    const passkey = await app.passkeys.verifyRegistration(requester, body.response as RegistrationResponseJSON, body.name, (save) => enrollCredential(request, app, 'passkey_added', async (database) => {
+      const saved = await save(database ?? app.database);
+      const codes = totpServiceWithin(app, database);
+      if ((await codes.recoveryCodes(requester.user.id)).remaining === 0) {
+        ({ recoveryCodes } = await codes.generateAccountCodes(requester.user.id));
+      }
+      return saved;
+    })).catch((error: unknown) => { throw publicTotpError(error); });
+    await markEnrolledSession(request, app);
     await recordPasskeyEvent(app, request, { action: 'passkey_registered', status: 'success' });
-    return successResponse(passkey, request.id);
+    return successResponse({ ...passkey, ...(recoveryCodes ? { recoveryCodes } : {}) }, request.id);
   });
 
   app.post('/api/auth/passkeys/authentication/options', { ...limited, schema: passkeySchemas.loginOptions }, async (request) => {
@@ -102,7 +115,7 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
     const actor = requireAuthentication(request);
     // `emailProven` só explica a tela; quem protege é a recusa no cadastro.
     const [passkeys, emailProven] = await Promise.all([app.passkeys.list(actor.id), isEmailProven(app, actor.id)]);
-    return successResponse({ passkeys, emailProven }, request.id);
+    return successResponse({ passkeys, emailProven, canSendEmail: app.secondFactorPolicy.emailProblem() === undefined }, request.id);
   });
   app.delete('/api/auth/passkeys/:id', { ...limited, schema: passkeySchemas.remove }, async (request) => {
     assertAllowedAuthOrigin(request, config);
@@ -127,7 +140,8 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
     assertAllowedAuthOrigin(request, config);
     const requester = await currentPerson(app, request);
     const { id } = idSchema.parse(request.params);
-    await requireMethodChangeConfirmation(app, request);
+    // A própria chave vai provar o aparelho: antes dela basta a senha, ou o código de quem tem o aplicativo.
+    await requireSuspendedPasskeyConfirmation(app, request);
     return successResponse(await app.passkeys.reactivationOptions(requester, id), request.id);
   });
   app.post('/api/auth/passkeys/:id/reactivation/verify', { ...limited, schema: passkeySchemas.reactivationVerify }, async (request) => {

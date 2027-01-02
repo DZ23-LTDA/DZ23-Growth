@@ -35,7 +35,10 @@ import { DrizzleFinanceLedgerRepository } from './ledger.repository.js';
 import { applyChargesCredit, chargesCredit, chargesCreditShare, ownCharges } from './settlement-imputation.js';
 import { FinanceLedgerError, NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES, isLedgerUuid, isNoCashSource, openCentsOf } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
+import { partyReach } from '../../parties/party-reach.js';
 
+import type { PartyRole } from '../../parties/parties.types.js';
+import type { ReachableParty } from '../../parties/party-reach.js';
 import type { AmountDue, FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
 import type { AccountingEventDraft, AccountingEventPayload, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
 import type { FinanceSystemCategoryKey } from '../setup/system-categories.js';
@@ -171,7 +174,9 @@ export type TransferView = { transfer: TransferRow; entries: LedgerEntryRow[]; r
 /** Grava o evento na trilha na transação da mudança (falha → a mudança é desfeita junto). */
 export type FinanceLedgerAuditWriter<Tx> = (event: AuditEvent, tx: Tx, actor: FinanceActor) => Promise<void>;
 
-export type FinanceParty = { id: string; kind: 'pf' | 'pj' | 'estrangeiro'; documentKind: 'cpf' | 'cnpj' | null };
+export type FinanceParty = { id: string; kind: 'pf' | 'pj' | 'estrangeiro'; documentKind: 'cpf' | 'cnpj' | null } & Pick<ReachableParty, 'ownerId' | 'roles'>;
+
+const CHOSEN_PARTY_ORIGINS: ReadonlySet<FinanceOrigin> = new Set(['manual', 'importacao', 'agente']);
 
 /** Pessoa do título (para o teto da multa de pessoa física). `null` = não é desta empresa. */
 export interface FinancePartyReader<Tx> {
@@ -512,6 +517,8 @@ export class FinanceLedgerService<Tx = unknown> {
     if (input.settleNow) this.usableAccount(accounts, input.settleNow.bankAccountId);
 
     const party = input.partyId ? await this.party(tx, scope, input.partyId) : null;
+    // Título lançado à mão, por arquivo ou pela Sofia: a pessoa é escolhida aqui. Nas outras origens ela vem de um documento já aceito.
+    if (party && CHOSEN_PARTY_ORIGINS.has(input.origin) && !(actor.access === 'system' || partyReach(actor.actorId, actor.access, scope)(party))) throw new FinanceLedgerError('FINANCE_REF_NOT_FOUND');
     const consumer = direction === 'receber' && party !== null && isConsumer(party);
     if (input.fineBp !== undefined && consumer && input.fineBp > MAX_CONSUMER_FINE_BP) throw new FinanceServiceError('FINANCE_CONSUMER_FINE_LIMIT');
     const settings = await this.deps.setup.getSettings(tx, scope);
@@ -1315,15 +1322,15 @@ export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTr
   async find(tx: DatabaseTransaction, scope: FinanceScope, partyId: string): Promise<FinanceParty | null> {
     if (!isLedgerUuid(partyId)) return null;
     const result = await tx.execute(sql`
-      SELECT party.id::text AS id, party.kind, party.document_kind
+      SELECT party.id::text AS id, party.kind, party.document_kind, party.owner_id, party.roles
         FROM public.parties AS party
        WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.id = ${partyId}::uuid AND party.deleted_at IS NULL
          AND party.anonymized_at IS NULL
        LIMIT 1
        FOR SHARE
     `);
-    const row = result.rows[0] as { id: string; kind: FinanceParty['kind']; document_kind: FinanceParty['documentKind'] } | undefined;
-    return row ? { id: row.id, kind: row.kind, documentKind: row.document_kind } : null;
+    const row = result.rows[0] as { id: string; kind: FinanceParty['kind']; document_kind: FinanceParty['documentKind']; owner_id: string; roles: PartyRole[] } | undefined;
+    return row ? { id: row.id, kind: row.kind, documentKind: row.document_kind, ownerId: row.owner_id, roles: row.roles } : null;
   }
 
   async names(tx: DatabaseTransaction, scope: FinanceScope, partyIds: readonly string[]): Promise<ReadonlyMap<string, string>> {

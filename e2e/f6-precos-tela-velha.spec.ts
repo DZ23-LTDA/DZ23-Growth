@@ -1,6 +1,7 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
+import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, api, closePeople, dbSelect, expectOnlyPanelNotice, newCompany, openPerson, openRoute, plain, record, seed, setServerClock, shot,
 } from "./helpers/f6-aceite";

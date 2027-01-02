@@ -1,4 +1,4 @@
-import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
+import { requireAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
 import { isF3MovedWorkspaceResource, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
@@ -39,6 +39,7 @@ import {
 } from '../routes/workspace-records/index.js';
 
 import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
+import { requireWorkspaceRecordAccess } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -242,10 +243,9 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
   await app.workspaceModuleAccess.assertEnabled(scope, 'knowledge-base');
 
   const article = await app.workspaceRecords.get({ ...scope, resource: 'knowledge', id });
-  if (!article) {
-    throw knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
-  }
-  await requireWorkspaceAccess(request, 'knowledge', 'edit', article);
+  const notFound = () => knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
+  if (!article) throw notFound();
+  await requireWorkspaceRecordAccess(request, 'knowledge', 'edit', article, notFound);
 
   const title = requiredKnowledgeText(article.title, 'título', 240);
   requiredKnowledgeText(article.content, 'conteúdo', 100_000);

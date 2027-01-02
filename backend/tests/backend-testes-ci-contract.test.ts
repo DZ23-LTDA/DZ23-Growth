@@ -43,7 +43,7 @@ function problems(text: string): string[] {
     'npm run db:migration:validate', 'npm ls --omit=dev --all', 'npm audit --omit=dev']) need(checks.includes(step), `job backend sem ${step}`);
   need(!/^ {4}(?:needs|if):/mu.test(checks) && !checks.includes('continue-on-error'), 'job backend espera outro ou pode não barrar');
 
-  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, first-use, postgres-integration, postgres-isolation-matrix]\n'),
+  need(job(text, 'public-smoke').includes('needs: [frontend, backend, backend-testes, backend-cobertura, first-use, e2e, postgres-integration, postgres-isolation-matrix]\n'),
     'public-smoke não espera todas as verificações');
   return found;
 }
@@ -72,5 +72,24 @@ describe('testes sem banco do backend em partes no CI (PEND-183)', () => {
     const changed = workflow.replace(from, to);
     expect(changed).not.toBe(workflow);
     expect(problems(changed)).not.toEqual([]);
+  });
+});
+
+describe('aviso semanal de dependências', () => {
+  const notice = read('../../.github/workflows/aviso-dependencias.yml');
+
+  it('olha as duas árvores inteiras, só lê o repositório e reprova a própria execução', () => {
+    expect(notice).toContain('          - { nome: raiz, pasta: . }\n          - { nome: backend, pasta: backend }\n');
+    expect(notice).toContain('audit_output="$(npm audit --package-lock-only --audit-level=high 2>&1)"');
+    expect(notice).not.toMatch(/--omit|continue-on-error|npm (?:ci|install)|secrets\.|: write/u);
+    expect(notice).toContain('\npermissions:\n  contents: read\n');
+  });
+
+  it('não barra publicação: só roda por horário ou a pedido, com as mesmas ações presas do ci.yml', () => {
+    const triggers = /\non:\n([\s\S]*?)\n\n/u.exec(notice)?.[1] ?? '';
+    expect([...triggers.matchAll(/^ {2}(\w+):/gmu)].map((match) => match[1])).toEqual(['schedule', 'workflow_dispatch']);
+    const actions = [...notice.matchAll(/uses: (\S+)/gu)].map((match) => match[1] ?? '');
+    expect(actions).toHaveLength(2);
+    for (const action of actions) expect(workflow).toContain(`uses: ${action} `);
   });
 });

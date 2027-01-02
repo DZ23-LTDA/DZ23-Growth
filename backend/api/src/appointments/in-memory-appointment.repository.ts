@@ -9,6 +9,7 @@
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../shared/src/business-date.js';
 import { APPOINTMENT_OVERLAP_CONSTRAINT, APPOINTMENT_REQUEST_KEY_CONSTRAINT, isBlockingStatus } from './appointment.types.js';
 
+import type { ReachableParty } from '../parties/party-reach.js';
 import type {
   AppointmentBackend,
   AppointmentListFilter,
@@ -155,8 +156,8 @@ export class InMemoryAppointmentRepository implements AppointmentRepository<InMe
     return this.members.has(`${keyOf(scope)}\u0000${memberId}`);
   }
 
-  async customerExists(_tx: InMemoryAppointmentTx, scope: AppointmentScope, partyId: string): Promise<boolean> {
-    return this.parties.has(`${keyOf(scope)}\u0000${partyId}`);
+  async findCustomer(_tx: InMemoryAppointmentTx, scope: AppointmentScope, partyId: string): Promise<ReachableParty | null> {
+    return this.parties.has(`${keyOf(scope)}\u0000${partyId}`) ? { id: partyId } : null;
   }
 
   async businessUnitExists(_tx: InMemoryAppointmentTx, scope: AppointmentScope, unitId: string): Promise<boolean> {

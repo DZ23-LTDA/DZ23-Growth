@@ -1,6 +1,7 @@
-import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
+import { test } from "./helpers/jornada";
 import { blockExternalNetwork } from "./helpers/f5-aceite";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, api, brl, closePeople, dbSelect, expectOnlyPanelNotice, newCompany, openPerson, openRoute, plain, record, seed, setServerClock, shot, type Person,

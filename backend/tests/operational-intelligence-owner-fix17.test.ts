@@ -117,3 +117,13 @@ describe('F1-FIX17 item 3: inteligência operacional filtra conversas, documento
     expect(captured.some((entry) => entry.table === sofiaConversationLog)).toBe(false);
   });
 });
+
+describe('linha do tempo e próximas ações seguem a unidade do registro', () => {
+  it('tarefa de outra unidade fica de fora; a da própria unidade e a da empresa toda entram; o dono vê tudo', () => {
+    const grants = access([['tasks', false], ['customers', false]]);
+    const seen = (visibility: ReturnType<typeof operationalVisibilityFor>, resource = 'tasks') => [{ businessUnitId: 'u1' }, { businessUnitId: 'u2' }, {}].map((data) => visibility.record(resource, data));
+    expect(seen(operationalVisibilityFor(me, grants, ['u1']))).toEqual([true, false, true]);
+    expect(seen(operationalVisibilityFor(me, grants, []))).toEqual([false, false, true]);
+    expect(seen(operationalVisibilityFor(me, { ...grants, isOwner: true }, []))).toEqual([true, true, true]);
+  });
+});

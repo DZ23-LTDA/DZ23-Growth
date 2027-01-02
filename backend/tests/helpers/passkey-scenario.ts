@@ -56,7 +56,7 @@ export function passkeyScenario(env: NodeJS.ProcessEnv = {}) {
     await context?.close();
   }
 
-  async function call(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Json, session?: Session, headers: Record<string, string> = {}) {
+  async function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: Json, session?: Session, headers: Record<string, string> = {}) {
     address += 1;
     const response = await context.app.inject({
       method, url, remoteAddress: `10.11.${Math.floor(address / 250)}.${(address % 250) + 1}`,
@@ -158,11 +158,14 @@ export function passkeyScenario(env: NodeJS.ProcessEnv = {}) {
     return { user, session, ...(await enroll(await withPassword(session), answer)) };
   }
 
+  /** Conta de antes: tem a chave de acesso e nunca teve códigos de recuperação. */
+  const withoutCodes = (user: Pick<Person, 'id'>) => db.query('DELETE FROM account_recovery_codes WHERE user_id = $1', [user.id]);
+
   return {
     start, stop,
     /** Adianta o relógio do segundo fator. */
     advanceClock: (ms: number) => { clock += ms; },
-    call, ok, person, asSession, signIn, openSession, withPassword, withCode, enroll, loginOptions, enter, passwordFirst, afterPassword, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder,
+    call, ok, person, asSession, signIn, openSession, withPassword, withCode, enroll, loginOptions, enter, passwordFirst, afterPassword, withPasskey, sessions, nextCode, enableTotp, createApiKey, keyHolder, withoutCodes,
     get context() { return context; }, get db() { return db; }, get site() { return site; },
   };
 }

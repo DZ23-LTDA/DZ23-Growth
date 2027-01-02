@@ -97,5 +97,6 @@ export type { PaymentCheckResult } from './payments/payment-check.service.js';
 export { workerGenerationGate } from './generation-gate/postgres-generation-gate.js';
 export { TrialHasher } from './trial-claims/trial-identity.js';
 export { DrizzleTrialClaimRepository, InMemoryTrialClaimRepository, type TrialClaimRepository } from './trial-claims/trial-claim.repository.js';
+export { browserSummary, ConsentOriginRecorder, DrizzleConsentOriginRepository, type ConsentOrigin } from './consents/consent-origin.js';
 export { TrialClaimError, TrialClaimService, trialHmacKey, type TrialCodeSender } from './trial-claims/trial-claim.service.js';
 export type { CancelSubscriptionResult } from './subscriptions/subscription.service.js';

@@ -56,8 +56,8 @@ export class DrizzleDocumentRepository implements DocumentRepository {
     return rows[0] ? documentFromRow(rows[0]) : undefined;
   }
 
-  async listDocuments(scope: DocumentScope) {
-    const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(tenantDocuments).where(and(eq(tenantDocuments.tenantId, scope.tenantId), eq(tenantDocuments.companyId, scope.companyId))).orderBy(desc(tenantDocuments.createdAt)));
+  async listDocuments(scope: DocumentScope, ownerId?: string) {
+    const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(tenantDocuments).where(and(eq(tenantDocuments.tenantId, scope.tenantId), eq(tenantDocuments.companyId, scope.companyId), ...(ownerId === undefined ? [] : [eq(tenantDocuments.createdBy, ownerId)]))).orderBy(desc(tenantDocuments.createdAt)));
     return rows.filter((row) => row.status !== 'deleted').map(documentFromRow);
   }
 

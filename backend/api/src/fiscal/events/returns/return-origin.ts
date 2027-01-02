@@ -16,6 +16,7 @@
 import { generatesFinancialEffect } from '../../issuance/financial-effects.js';
 import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
 import { identificationFor } from '../../origins/origin-identification.js';
+import { assertOriginReach } from '../../origins/sale-origin.reader.js';
 import { assertWithinInvoiced, buildComplementaryDraft, buildReturnDraft, directionOfCfop } from './return-rules.js';
 
 import type { FiscalDocumentComposer, FiscalOriginReader, FiscalOriginSnapshot, FiscalReturnEffectsPort } from '../../issuance/fiscal-document.types.js';
@@ -52,6 +53,7 @@ export function fiscalReturnOriginReader(backend: FiscalReturnBackend<unknown>, 
       if (!isReturnOriginKind(origin.kind)) return base.read(tx, scope, origin, actor);
       const request = await backend.requests.findById(tx, scope, origin.id);
       if (!request || request.kind !== origin.kind) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+      assertOriginReach(actor, request.ownerUserId, () => new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND'));
       const original = { documentId: request.originalDocumentId, receivedId: request.originalReceivedId };
       let prior: ReturnRequestRow['lines'] = [];
       if (request.kind === 'devolucao') {

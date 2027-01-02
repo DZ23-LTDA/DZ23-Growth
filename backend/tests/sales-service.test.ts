@@ -71,7 +71,7 @@ async function buildFixture() {
     today: () => TODAY,
   });
   return {
-    service, store, salesRepository, receivables, commissions, inventory,
+    service, store, salesRepository, catalog, receivables, commissions, inventory,
     cliente, comLimite, bloqueado, fornecedor, inativo, lista, vendedor, semUsuario, item, camiseta, parado,
   };
 }
@@ -306,6 +306,85 @@ describe('F2-C4: alçada de desconto', () => {
     expect(raised.code).toBe('SALES_DISCOUNT_APPROVAL_REQUIRED');
     const lowered = await f.service.update(context(), created.id, { discount: { type: 'percentual', value: 500 }, version: created.version });
     expect(lowered.approvedDiscountBy).toBeUndefined();
+  });
+
+  describe('a aprovação vale para o cliente, os itens, as quantidades e os preços aprovados', () => {
+    const REFUSED = { statusCode: 403, code: 'SALES_DISCOUNT_APPROVAL_REQUIRED' };
+    const manager = () => context({ actorId: 'user-gerente', canApprove: true });
+    const approvedPrice = (kind: 'orcamento' | 'pedido', key: string) => f.service.create(manager(), {
+      kind, idempotencyKey: key, ...quote({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 1000 }] }),
+    });
+    const stored = async (id: string) => (await f.service.get(scope, id))!;
+
+    it.each(['orcamento', 'pedido'] as const)('duplicar %s com preço aprovado pede a aprovação de quem duplica', async (kind) => {
+      const source = await approvedPrice(kind, 'apr-dup');
+      const refused = await errorOf(f.service.duplicate(context(), source.id, { idempotencyKey: 'dup-vendedor' }));
+      expect(refused).toMatchObject(REFUSED);
+      expect(refused.message).toContain('cópia');
+      expect((await f.service.list(scope, {})).total).toBe(1);
+      const copy = await f.service.duplicate(context({ actorId: 'user-dono', canApprove: true }), source.id, { idempotencyKey: 'dup-dono' });
+      expect(copy.approvedDiscountBy).toBe('user-dono');
+    });
+
+    it('duplicar a venda que herdou a aprovação também pede aprovação', async () => {
+      const source = await approvedPrice('orcamento', 'apr-venda');
+      const sale = await f.service.convert(context(), source.id, { to: 'venda', idempotencyKey: 'apr-venda-conv' });
+      expect(sale.approvedDiscountBy).toBe('user-gerente');
+      expect(await errorOf(f.service.duplicate(context(), sale.id, {}))).toMatchObject(REFUSED);
+    });
+
+    it.each(['orcamento', 'pedido'] as const)('trocar o cliente de %s aprovado pede nova aprovação; quem aprova troca e assina', async (kind) => {
+      const source = await approvedPrice(kind, 'apr-cliente');
+      expect(await errorOf(f.service.update(context(), source.id, { partyId: f.comLimite.id, version: source.version }))).toMatchObject(REFUSED);
+      expect(await stored(source.id)).toMatchObject({ partyId: f.cliente.id, approvedDiscountBy: 'user-gerente' });
+      const changed = await f.service.update(context({ actorId: 'user-dono', canApprove: true }), source.id, { partyId: f.comLimite.id, version: source.version });
+      expect(changed).toMatchObject({ partyId: f.comLimite.id, approvedDiscountBy: 'user-dono' });
+    });
+
+    it('trocar só a tabela de preço também mede de novo; o mesmo cliente e as observações mantêm a aprovação', async () => {
+      const source = await approvedPrice('orcamento', 'apr-tabela');
+      expect(await errorOf(f.service.update(context(), source.id, { priceListId: f.lista.id, version: source.version }))).toMatchObject(REFUSED);
+      const same = await f.service.update(context(), source.id, { partyId: f.cliente.id, notes: 'Entregar cedo', version: source.version });
+      expect(same.approvedDiscountBy).toBe('user-gerente');
+    });
+
+    it.each([
+      ['item', () => ({ itemId: f.camiseta.id, variantId: f.camiseta.variants[0]!.id, quantity: '1', unitPriceCents: 1000 })],
+      ['quantidade', () => ({ itemId: f.item.id, quantity: '50', unitPriceCents: 1000 })],
+      ['preço', () => ({ itemId: f.item.id, quantity: '1', unitPriceCents: 500 })],
+    ])('mudar %s depois de aprovado pede nova aprovação', async (_name, line) => {
+      const source = await approvedPrice('orcamento', 'apr-linha');
+      await f.service.setQuoteStatus(context(), source.id, 'aprovado');
+      const current = await stored(source.id);
+      expect(await errorOf(f.service.update(context(), source.id, { items: [line()], version: current.version }))).toMatchObject(REFUSED);
+      expect((await stored(source.id)).items).toEqual(current.items);
+    });
+
+    it('item que saiu do catálogo não deixa o preço aprovado seguir para outro cliente nem para outro desconto', async () => {
+      const source = await approvedPrice('orcamento', 'apr-inativo');
+      await f.catalog.transaction((tx) => f.catalog.update(tx, scope, f.item.id, { active: false }, 'user-dono'));
+      expect(await errorOf(f.service.update(context(), source.id, { partyId: f.comLimite.id, version: source.version }))).toMatchObject(REFUSED);
+      expect(await errorOf(f.service.update(context(), source.id, { discount: { type: 'percentual', value: 100 }, version: source.version }))).toMatchObject(REFUSED);
+    });
+
+    it('a venda e o pedido saem do documento como ele está: sem aprovação vigente não há conversão com o preço antigo', async () => {
+      const source = await approvedPrice('orcamento', 'apr-conv');
+      const raised = await f.service.update(context(), source.id, { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 10000 }], version: source.version });
+      expect(raised.approvedDiscountBy).toBeUndefined();
+      const order = await f.service.convert(context(), source.id, { to: 'pedido', idempotencyKey: 'apr-conv-pedido' });
+      expect(order.approvedDiscountBy).toBeUndefined();
+      expect(await errorOf(f.service.update(context(), order.id, { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 1000 }], version: order.version }))).toMatchObject(REFUSED);
+      const sale = await f.service.invoiceOrder(context(), order.id, { idempotencyKey: 'apr-conv-venda' });
+      expect(sale).toMatchObject({ partyId: f.cliente.id, totals: { totalCents: 10000 } });
+    });
+
+    it('dentro do limite o vendedor duplica e troca o cliente sem pedir nada', async () => {
+      const source = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'apr-livre', ...quote({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 9500 }] }) });
+      const copy = await f.service.duplicate(context(), source.id, {});
+      const changed = await f.service.update(context(), copy.id, { partyId: f.comLimite.id, version: copy.version });
+      expect(changed.partyId).toBe(f.comLimite.id);
+      expect(changed.approvedDiscountBy).toBeUndefined();
+    });
   });
 });
 

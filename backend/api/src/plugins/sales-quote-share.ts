@@ -2,7 +2,6 @@ import { hkdfSync } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { versionSchema } from '../database/row-version.js';
@@ -19,6 +18,7 @@ import { decideSalesRecord } from '../sales/sales-access.js';
 import { postgresSalesStore, salesDocumentNotFound } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { assertRecordDecision } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -186,11 +186,12 @@ async function quoteContext(request: FastifyRequest, sink: AuditSink | undefined
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
     },
     authorize: (ownerId, action) => {
-      const decision = decideSalesRecord(actorId, access, ownerId, action);
-      if (decision.allowed) return;
-      // Quem não vê o orçamento não fica sabendo que ele existe.
-      if (!decideSalesRecord(actorId, access, ownerId, 'view').allowed) throw salesDocumentNotFound();
-      throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+      assertRecordDecision({
+        decision: decideSalesRecord(actorId, access, ownerId, action),
+        target: { resource: 'sales', action },
+        visible: () => decideSalesRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: salesDocumentNotFound,
+      });
     },
   };
 }

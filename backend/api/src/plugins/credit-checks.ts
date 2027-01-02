@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { decideAccess } from '../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import {
@@ -10,9 +10,10 @@ import {
   creditPartyNotFound,
   drizzleCreditChecksStore,
 } from '../credit/index.js';
-import { decidePartyView } from '../routes/parties/party-access.js';
+import { decidePartyView, assertPartyDecision } from '../routes/parties/party-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { assertRecordDecision } from '../access-control/record-access.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -81,13 +82,13 @@ async function effectiveAccess(request: FastifyRequest): Promise<EffectiveAccess
   return service.forRequest(request);
 }
 
-/** Vê a pessoa E tem `credit_checks.<ação>` valendo para o dono dela; senão 403. */
+/** Vê a pessoa E tem `credit_checks.<ação>` valendo para o dono dela; quem não a vê recebe o 404 da pessoa inexistente. */
 function enforceCreditAccess(actorId: string, access: EffectiveAccess, party: CreditParty, action: 'view' | 'create'): void {
-  const view = decidePartyView(actorId, access, { roles: party.roles, ownerId: party.ownerId });
-  if (!view.allowed) throw new AccessDeniedError(view.code, accessDeniedMessage(view.code, view.target));
+  const subject = { roles: party.roles, ownerId: party.ownerId };
+  assertPartyDecision(actorId, access, subject, decidePartyView(actorId, access, subject), creditPartyNotFound);
   const target = { resource: 'credit_checks' as const, action, record: { ownerId: party.ownerId } };
-  const decision = decideAccess(actorId, access, target);
-  if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
+  // A pessoa já é vista: daqui em diante a recusa diz o motivo.
+  assertRecordDecision({ decision: decideAccess(actorId, access, target), target: { resource: 'credit_checks', action }, visible: () => true, notFound: creditPartyNotFound });
 }
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {

@@ -75,21 +75,21 @@ describe('F3-E7: rotas da régua de cobrança', () => {
     expect((await call('vendedor', 'PUT', '/api/finance/dunning-policy', { active: false })).status).toBe(403);
   });
 
-  it('parcela: vendedor vê e pausa a PRÓPRIA; a do colega → 403 ACCESS_OWN_ONLY; centro B → 404; paga → 409; pausada não envia', async () => {
+  it('parcela: vendedor vê e pausa a PRÓPRIA; a do colega → 404, como inexistente; centro B → 404; paga → 409; pausada não envia', async () => {
     const { call, cycle, channels } = await fixture();
     const own = await call('vendedor', 'GET', `/api/finance/installments/${PARCELA_1}/dunning`);
     expect(own.status).toBe(200);
     expect(own.body.data).toMatchObject({ installmentId: PARCELA_1, paused: false, messages: [] });
     const other = await call('vendedor', 'GET', `/api/finance/installments/${PARCELA_2}/dunning`);
-    expect(other.status).toBe(403);
-    expect(other.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(other.status).toBe(404);
+    expect(other.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect((await call('centroB', 'GET', `/api/finance/installments/${PARCELA_1}/dunning`)).body.error?.code).toBe('DUNNING_INSTALLMENT_NOT_FOUND');
     expect((await call('dono', 'POST', `/api/finance/installments/${PARCELA_3}/dunning/pause`)).status).toBe(409);
     expect((await call('dono', 'GET', '/api/finance/installments/nao-e-uuid/dunning')).status).toBe(404);
     const paused = await call('vendedor', 'POST', `/api/finance/installments/${PARCELA_1}/dunning/pause`);
     expect(paused.status).toBe(200);
     expect(paused.body.data.paused).toBe(true);
-    expect((await call('vendedor', 'POST', `/api/finance/installments/${PARCELA_2}/dunning/pause`)).status).toBe(403);
+    expect((await call('vendedor', 'POST', `/api/finance/installments/${PARCELA_2}/dunning/pause`)).status).toBe(404);
     await cycle();
     expect(channels.email.sent.map((message) => message.to)).toEqual(['joao@cliente.test']);
     expect((await call('vendedor', 'POST', `/api/finance/installments/${PARCELA_1}/dunning/resume`)).body.data.paused).toBe(false);
@@ -102,7 +102,7 @@ describe('F3-E7: rotas da régua de cobrança', () => {
     expect(saved.body.data.prefs).toMatchObject({ optedOut: true, optedOutVia: 'usuario', channels: null });
     await cycle();
     expect(repository.messages(DUNNING_SCOPE).find((row) => row.installmentId === PARCELA_1)).toMatchObject({ status: 'pulada', skipReason: 'cliente_optou_por_nao_receber' });
-    expect((await call('vendedor', 'PUT', `/api/parties/${PARTY_JOAO}/dunning-prefs`, { optedOut: true })).body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect((await call('vendedor', 'PUT', `/api/parties/${PARTY_JOAO}/dunning-prefs`, { optedOut: true })).body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect((await call('dono', 'PUT', `/api/parties/${PARTY_FORNECEDOR}/dunning-prefs`, { optedOut: true })).status).toBe(404);
     expect((await call('dono', 'PUT', `/api/parties/${PARTY_MARIA}/dunning-prefs`, { optedOut: false, channels: ['fax'] })).status).toBe(400);
   });

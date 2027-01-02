@@ -13,13 +13,13 @@
  * ou a matriz. Nenhuma emissão automática aqui (H2).
  */
 
-import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
 import { allowedOriginTypes, buildOriginDraft, originPayloadOf } from './origin-composer.js';
 import { linkFromPayload } from './origin-links.repository.js';
 import { FiscalOriginError, ORIGIN_DOCUMENT_TYPES, groupOfType } from './origin.types.js';
+import { hiddenRecord } from '../../access-control/record-access.js';
 
 import type { FiscalIssuanceBackend } from '../issuance/fiscal-document.repository.js';
 import type {
@@ -127,7 +127,7 @@ export class OriginFiscalService<Tx = unknown> {
 
   private assertOwner(ctx: FiscalActorContext, origin: FiscalOriginSnapshot): void {
     if (ctx.ownOnly && origin.ownerUserId !== ctx.actorId) {
-      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action: 'create' }));
+      throw hiddenRecord(new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND'), { code: 'ACCESS_OWN_ONLY', resource: 'fiscal', action: 'create' });
     }
   }
 
@@ -135,7 +135,7 @@ export class OriginFiscalService<Tx = unknown> {
     this.assertType(input.type);
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const establishmentId = await this.establishmentFor(scope, input.establishmentId);
-    const snapshot = await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId }));
+    const snapshot = await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId, ownOnly: ctx.ownOnly, reachesParty: ctx.reachesParty }));
     this.assertOwner(ctx, snapshot);
     const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
     const preview = await this.deps.preview.preview(scope, {
@@ -183,10 +183,10 @@ export class OriginFiscalService<Tx = unknown> {
    * F4-SRV-TELAS (E): a nota viva do MESMO grupo de itens (outro modelo) desta origem — NFS-e municipal × NFS-e Nacional,
    * NFC-e × NF-e. O índice do banco (20261210001250) garante o mesmo numa corrida.
    */
-  private async assertGroupFree(scope: FiscalScope, origin: SalesOriginRef, type: OriginDocumentType): Promise<void> {
+  private async assertGroupFree(ctx: FiscalActorContext, scope: FiscalScope, origin: SalesOriginRef, type: OriginDocumentType): Promise<void> {
     const group = groupOfType(type);
     const live = await this.deps.backend.transaction(scope, async (tx) => {
-      const found = await this.deps.backend.repository.list(tx, scope, { search: origin.id, limit: 100 });
+      const found = await this.deps.backend.repository.list(tx, scope, { search: origin.id, limit: 100 }, ctx.ownOnly ? ctx.actorId : undefined);
       return found.rows.find((row) => row.origin.kind === origin.kind && row.origin.id === origin.id && row.purpose === 'normal'
         && isLiveFiscalStatus(row.status) && (ORIGIN_DOCUMENT_TYPES as readonly string[]).includes(row.type) && groupOfType(row.type as OriginDocumentType) === group);
     });
@@ -201,7 +201,7 @@ export class OriginFiscalService<Tx = unknown> {
     this.assertType(input.type);
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const establishmentId = await this.establishmentFor(scope, input.establishmentId);
-    await this.assertGroupFree(scope, origin, input.type as OriginDocumentType);
+    await this.assertGroupFree(ctx, scope, origin, input.type as OriginDocumentType);
     const result = await this.deps.issuance.issue(ctx, {
       origin: { kind: origin.kind, id: origin.id }, type: input.type, establishmentId, previewHash: input.previewHash, idempotencyKey: input.idempotencyKey,
     });
@@ -247,7 +247,7 @@ export class OriginFiscalService<Tx = unknown> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     let payload: OriginFiscalPayload;
     try {
-      payload = originPayloadOf(await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId })));
+      payload = originPayloadOf(await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId, ownOnly: ctx.ownOnly, reachesParty: ctx.reachesParty })));
     } catch (error) {
       if (error instanceof FiscalOriginError || error instanceof FiscalIssuanceError) return [];
       throw error;

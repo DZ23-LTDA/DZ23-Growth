@@ -109,7 +109,7 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
     lookups: dependencies.lookups ?? postgresCrmLookups(app.database),
     quotes,
   });
-  const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app) };
+  const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app), ...(dependencies.store ? {} : { database: app.database }) };
 
   app.get('/api/crm/pipelines', { schema: listPipelinesRouteSchema, preValidation: crmAccessFirst('sales', 'view') },
     async (request) => handleListPipelines(request, routeDependencies));

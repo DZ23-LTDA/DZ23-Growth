@@ -8,6 +8,7 @@ import { assertPrivateFile } from "../../scripts/lib/f4-pilha-guardas.mjs";
 import { zipContains } from "./f2-aceite";
 
 import { login as loginF2 } from "./f2-aceite";
+import { registrarSegredos, tracoAberto, tracoFechado } from "./traco-aberto";
 
 export { SCREEN_ERROR_SELECTOR, blockExternalNetwork, brlToCents, formatCents, watchScreenErrors } from "./f2-aceite";
 
@@ -61,7 +62,7 @@ type F4Run = { runTag: string; apiUrl: string; appUrl: string; controlUrl: strin
 export function readRun(): F4Run {
   // Um ponto de verdade só: a mesma conferência da pilha (`scripts/lib/f4-pilha-guardas.mjs`).
   assertPrivateFile(RUN_FILE);
-  return JSON.parse(readFileSync(RUN_FILE, "utf8")) as F4Run;
+  return registrarSegredos(JSON.parse(readFileSync(RUN_FILE, "utf8")) as F4Run);
 }
 
 export function companyFor(spec: F4Spec | string, testInfo: TestInfo): F4Company {
@@ -138,14 +139,16 @@ export async function forceProviderRule(page: Page, company: F4Company, input: {
 
 export async function startTrace(context: BrowserContext, title: string) {
   await context.tracing.start({ screenshots: true, snapshots: true, sources: false, title });
+  tracoAberto(context);
 }
 
 /** Encerra o traço e confere que nenhum segredo (senhas, chave do emissor, senha do certificado, CSC, token) foi parar nele. */
 export async function stopTrace(context: BrowserContext, testInfo: TestInfo, name: string, company: F4Company): Promise<string> {
   const path = testInfo.outputPath(`${name}.zip`);
+  tracoFechado(context);
   await context.tracing.stop({ path });
   const leaked = Object.entries(secretsOf(company)).filter(([, value]) => zipContains(path, value)).map(([key]) => key);
-  expect(leaked, `segredo no traço ${name}`).toEqual([]);
+  conferirOuApagar(path, () => expect(leaked, `segredo no traço ${name}`).toEqual([]));
   return path;
 }
 

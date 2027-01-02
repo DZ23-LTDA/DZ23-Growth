@@ -111,11 +111,11 @@ describe('F4-H1: prévia e emissão a partir da venda', () => {
   it('vendedor emite só se tiver fiscal.create e a venda for dele ("só os seus" pelo dono da venda)', async () => {
     const sale = await twoProducts();
     const denied = await failure(h.service.preview(h.actor('user-outro-vendedor', true), { kind: 'venda', id: sale.id }, { type: 'nfe' }));
-    expect(denied).toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    expect(denied).toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u), statusCode: 404 });
     const { previewHash } = await h.service.preview(h.actor(sale.ownerId, true), { kind: 'venda', id: sale.id }, { type: 'nfe' });
     const deniedIssue = await failure(h.service.issue(h.actor('user-outro-vendedor', true), { kind: 'venda', id: sale.id },
       { type: 'nfe', previewHash, idempotencyKey: KEY('own') }));
-    expect(deniedIssue).toMatchObject({ code: 'ACCESS_OWN_ONLY' });
+    expect(deniedIssue).toMatchObject({ code: expect.stringMatching(/_NOT_FOUND$/u) });
     await expect(h.service.issue(h.actor(sale.ownerId, true), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash, idempotencyKey: KEY('own') }))
       .resolves.toMatchObject({ document: { status: 'autorizada' } });
     expect((await h.service.list(h.actor('user-outro-vendedor', true), { kind: 'venda', id: sale.id })).documents).toEqual([]);

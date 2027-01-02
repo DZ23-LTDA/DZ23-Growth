@@ -67,11 +67,11 @@ describe('checkout público exige o aceite explícito', () => {
     const createPublicCheckoutSession = vi.fn(async () => ({ checkoutSessionId: 'cs_1', url: 'https://checkout.stripe.test/x', provider: 'stripe' }));
     const app = {
       config: { get: (key: string) => (key === 'APP_PUBLIC_URL' ? 'https://app.dz23.com.br' : key === 'BILLING_RETURN_URL_ORIGINS' ? [] : '') },
-      billingProvisioning: { ensurePublicCheckoutAllowed: vi.fn(async () => undefined), preparePublicCheckout: prepare },
+      billingProvisioning: { ensurePublicCheckoutAllowed: vi.fn(async () => undefined), preparePublicCheckout: prepare, recordConsentOrigin: vi.fn(async () => undefined) },
       billing: { createPublicCheckoutSession },
     } as unknown as FastifyInstance;
 
-    await handleCreatePublicCheckoutSession({ id: 'req', body: { ...corpo, consents, trial: false } } as unknown as FastifyRequest, app);
+    await handleCreatePublicCheckoutSession({ id: 'req', ip: '203.0.113.9', headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0' }, body: { ...corpo, consents, trial: false } } as unknown as FastifyRequest, app);
 
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining({
       termsVersion: consents.termsVersion,
@@ -81,6 +81,8 @@ describe('checkout público exige o aceite explícito', () => {
       planCode: 'business',
       interval: 'yearly',
     }));
+    expect(app.billingProvisioning.recordConsentOrigin).toHaveBeenCalledWith(expect.objectContaining({ checkoutSessionId: 'cs_1', termsVersion: consents.termsVersion, acceptedAt: consents.acceptedAt, ip: '203.0.113.9' }));
+    expect(JSON.stringify(createPublicCheckoutSession.mock.calls)).not.toContain('203.0.113.9');
   });
 });
 

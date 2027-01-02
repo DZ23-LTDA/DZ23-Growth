@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./helpers/jornada";
 import { opcoesDeContextoDaBarreira } from "./helpers/alvo-explicito";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";

@@ -1,6 +1,7 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
+import { test } from "./helpers/jornada";
 import {
   F4_ENABLED,
   F4_SKIP_REASON,

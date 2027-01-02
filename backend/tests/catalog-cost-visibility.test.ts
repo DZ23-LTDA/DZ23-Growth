@@ -204,7 +204,7 @@ describe('F5-J2D (I2): o catálogo devolve o custo cadastrado só a quem pode ve
     expect(shown.body.data.item.costPriceCents).toBe(1234);
   });
 
-  it('o corte não muda o escopo: "só os seus" vê o próprio item com custo (edita) e o de outro dono continua 403', async () => {
+  it('o corte não muda o escopo: "só os seus" vê o próprio item com custo (edita) e o de outro dono continua 404', async () => {
     const f = await buildFixture();
     const list = await call(f.app, 'proprio', 'GET', '/api/catalog/items');
     expect((list.body.data.items as ItemBody[]).map((item) => item.id)).toEqual([f.ownItem.id]);
@@ -212,8 +212,8 @@ describe('F5-J2D (I2): o catálogo devolve o custo cadastrado só a quem pode ve
     const own = await call(f.app, 'proprio', 'GET', `/api/catalog/items/${f.ownItem.id}`);
     expect(own.body.data.item.costPriceCents).toBe(400);
     const foreign = await call(f.app, 'proprio', 'GET', `/api/catalog/items/${f.item.id}`);
-    expect(foreign.status).toBe(403);
-    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
   });
 
@@ -278,7 +278,7 @@ describe('F5-J2D (I2): histórico do item do catálogo sem custo para quem não 
     expect(response.body.data.items[0].changes.costPriceCents).toEqual([1000, 1234]);
   });
 
-  it('JUNCAO-O11 (TRIAGEM-J2BE T6): "só os seus" lê o histórico do item DELE com custo; o de outro dono → 403 sem custo', async () => {
+  it('JUNCAO-O11 (TRIAGEM-J2BE T6): "só os seus" lê o histórico do item DELE com custo; o de outro dono → 404 sem custo', async () => {
     const f = await buildFixture();
     await f.store.insert(event(f.ownItem.id));
     await f.store.insert(event(f.item.id));
@@ -286,8 +286,8 @@ describe('F5-J2D (I2): histórico do item do catálogo sem custo para quem não 
     expect(own.status, own.raw).toBe(200);
     expect(own.body.data.items[0].changes.costPriceCents).toEqual([1000, 1234]);
     const foreign = await call(f.app, 'proprio', 'GET', `/api/audit/records/catalog_items/${f.item.id}`);
-    expect(foreign.status, foreign.raw).toBe(403);
-    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.status, foreign.raw).toBe(404);
+    expect(foreign.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
   });
 });
@@ -301,13 +301,13 @@ describe('JUNCAO-O11 (TRIAGEM-J2BE T1): o PATCH do catálogo passa pelo mesmo co
     expect(patched.body.data.item.variants[0].costPriceCents).toBe(1300);
   });
 
-  it('"proprio" edita o item dele e recebe o custo; o de outro dono → 403 sem custo no corpo', async () => {
+  it('"proprio" edita o item dele e recebe o custo; o de outro dono → 404 sem custo no corpo', async () => {
     const f = await buildFixture();
     const own = await call(f.app, 'proprio', 'PATCH', `/api/catalog/items/${f.ownItem.id}`, { name: 'Cabo SINTETICO editado' });
     expect(own.status, own.raw).toBe(200);
     expect(own.body.data.item.costPriceCents).toBe(400);
     const foreign = await call(f.app, 'proprio', 'PATCH', `/api/catalog/items/${f.item.id}`, { name: 'x' });
-    expect(foreign.status).toBe(403);
+    expect(foreign.status).toBe(404);
     expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
   });
 

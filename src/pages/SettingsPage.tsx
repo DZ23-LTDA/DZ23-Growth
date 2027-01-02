@@ -1620,6 +1620,9 @@ function WhatsappSection() {
 
 function SegurancaSection() {
   const backendRequired = runtime.USE_REST_API;
+  // Ativar a chave ou o aplicativo cria os códigos: a seção deles recomeça e lê de novo.
+  const [codesVersion, setCodesVersion] = useState(0);
+  const codesChanged = () => setCodesVersion((value) => value + 1);
   const [tfa, setTfa] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
@@ -1633,7 +1636,7 @@ function SegurancaSection() {
     { at: "Ontem 18:40", what: "Permissões alteradas em Equipe" },
     { at: "Sex 14:22", what: "Tentativa de login falhou" },
   ];
-  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard /><PasskeysSection /><RecoveryCodesSection /><SessionsSection /><SecurityActivitySection /></div>;
+  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard onEnabled={codesChanged} /><PasskeysSection onCodesCreated={codesChanged} /><RecoveryCodesSection key={codesVersion} /><SessionsSection /><SecurityActivitySection /></div>;
   return (
     <SettingsSection title="Segurança" description="Senha, sessões ativas e autenticação.">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-4">

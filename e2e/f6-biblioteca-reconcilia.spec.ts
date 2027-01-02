@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
+import { test } from "./helpers/jornada";
 import {
   F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, dbSelect, expectOnlyPanelNotice, expectTotal, grid, newCompany, openPerson, openReport, openRoute, pdfText, plain, raw, reaisOf, reconciles, record,
   rowWith, runReportsWorker, seed, setServerClock, shot, totalCard,

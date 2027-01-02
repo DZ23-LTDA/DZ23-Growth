@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { isBusinessBranch } from '../../../shared/src/business-branch.js';
-import { posConsumerPartyId } from '../pos/pos-sales.bridge.js';
+import { posConsumerPartyId } from '../pos/pos-consumer.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type { MissionId } from '../../../shared/src/onboarding-missions.js';

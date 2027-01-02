@@ -141,7 +141,7 @@ const PARTY_CHUNK = 500;
 const ACCENTED = 'ÁÀÂÃÄáàâãäÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñ';
 const PLAIN = 'AAAAAaaaaaEEEEeeeeIIIIiiiiOOOOOoooooUUUUuuuuCcNn';
 
-type PartyRow = { id: string; name: string; trade_name: string | null; kind: PartyHit['kind']; document_value: string | null };
+type PartyRow = { id: string; name: string; trade_name: string | null; kind: PartyHit['kind']; document_value: string | null; owner_id: string; roles: PartyRole[] };
 
 /** Pessoas da empresa pelo documento ou pelo nome/nome fantasia (RLS da empresa na transação de leitura). */
 export function postgresFinanceImportParties(database: DatabaseService): FinanceImportPartyDirectory {
@@ -159,12 +159,12 @@ export function postgresFinanceImportParties(database: DatabaseService): Finance
           ? sql`(${normalized('name')} IN (${sql.join(nameList.map((value) => sql`${value}`), sql`, `)}) OR ${normalized('trade_name')} IN (${sql.join(nameList.map((value) => sql`${value}`), sql`, `)}))`
           : sql`false`;
         const result = await database.withTenantScope(scope, (tx) => tx.execute(sql`
-          SELECT id::text AS id, name, trade_name, kind, document_value
+          SELECT id::text AS id, name, trade_name, kind, document_value, owner_id, roles
             FROM public.parties
            WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND deleted_at IS NULL AND (${byDocument} OR ${byName})
         `));
         for (const row of result.rows as PartyRow[]) {
-          hits.set(row.id, { id: row.id, name: row.name, tradeName: row.trade_name, kind: row.kind, documentValue: row.document_value });
+          hits.set(row.id, { id: row.id, name: row.name, tradeName: row.trade_name, kind: row.kind, documentValue: row.document_value, ownerId: row.owner_id, roles: row.roles });
         }
       }
       return [...hits.values()];
@@ -219,11 +219,11 @@ export function repositoryFinanceImportParties(repository: InMemoryPartiesReposi
       const names = new Set(query.names.map(plainName));
       return (await all(scope))
         .filter((party) => (party.document && documents.has(party.document.value)) || names.has(plainName(party.name)) || (party.tradeName !== undefined && names.has(plainName(party.tradeName))))
-        .map((party) => ({ id: party.id, name: party.name, tradeName: party.tradeName ?? null, kind: party.kind, documentValue: party.document?.value ?? null }));
+        .map((party) => ({ id: party.id, name: party.name, tradeName: party.tradeName ?? null, kind: party.kind, documentValue: party.document?.value ?? null, ownerId: party.ownerId, roles: party.roles }));
     },
     async find(_tx, scope, partyId): Promise<FinanceParty | null> {
       const party = await repository.get(scope, partyId);
-      return party ? { id: party.id.toLowerCase(), kind: party.kind, documentKind: party.document?.kind ?? null } : null;
+      return party ? { id: party.id.toLowerCase(), kind: party.kind, documentKind: party.document?.kind ?? null, ownerId: party.ownerId, roles: party.roles } : null;
     },
   };
 }

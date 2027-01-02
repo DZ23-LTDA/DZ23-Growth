@@ -1,7 +1,7 @@
 import argon2 from 'argon2';
 import { z } from 'zod';
 
-import { AccessDeniedError, accessDeniedMessage, filterByAccess, requireAccess, requireWorkspaceAccess } from '../../access-control/require-access.js';
+import { filterByAccess, requireAccess, requireWorkspaceAccess } from '../../access-control/require-access.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved } from '../../workspace-records/moved-resources.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { auditedRecordWritesFor } from '../../audit-trail/workspace-record-audit.js';
@@ -12,6 +12,9 @@ import { listAllWorkspaceRecordItems, resolveWorkspaceRecordScope } from '../../
 import { WorkspaceRecordRouteError } from '../workspace-records/index.js';
 import { requirePosModule } from './pos-module.js';
 import { posAdvancedMoneySchema, posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
+import { assertRecordDecision, requireWorkspaceRecordAccess } from '../../access-control/record-access.js';
+import { posQuoteNotFound } from '../../pos/pos-quotes.facade.js';
+import { partyReach } from '../../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../workspace-records/index.js';
@@ -110,7 +113,7 @@ export async function handleDeleteAdvanced(request: FastifyRequest, app: Fastify
  * transições, a trilha (`sales.*`, na transação do documento) e a idempotência do domínio. Nenhuma
  * gravação em `workspace_records` `pos-quotes`; o registro do caixa (`pos-audit`) continua.
  * Ordem: sessão → RBAC → perfil (orçamento → vendas) antes do corpo → módulo PDV → zod → domínio;
- * lido o documento, o dono decide ("só os seus": 403 ACCESS_OWN_ONLY, como antes).
+ * lido o documento, o dono decide ("só os seus": o de outra pessoa responde como inexistente).
  */
 export async function handleCreateQuote(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'create' }); await requirePosModule(app, scope); const body = quoteSchema.parse(request.body);
@@ -152,17 +155,22 @@ async function quoteContext(request: FastifyRequest, app: FastifyInstance, scope
     actorId,
     canApprove: canApproveSales(actorId, access),
     financeScopes: salesFinanceScopes(access),
+    reachesParty: partyReach(actorId, access, scope),
     audit: salesAuditWriter(request, app),
     authorize: (ownerId, action) => {
-      const decision = decideSalesRecord(actorId, access, ownerId, action);
-      if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+      assertRecordDecision({
+        decision: decideSalesRecord(actorId, access, ownerId, action),
+        target: { resource: 'sales', action },
+        visible: () => action === 'create' || decideSalesRecord(actorId, access, ownerId, 'view').allowed,
+        notFound: posQuoteNotFound,
+      });
     },
   };
 }
 
 async function assertQuoteEditable(app: FastifyInstance, context: SalesContext, id: string) {
   const doc = await app.posQuotes.get(context.scope, id);
-  if (!doc) throw notFound();
+  if (!doc) throw posQuoteNotFound();
   context.authorize(doc.ownerId, 'edit');
 }
 
@@ -302,13 +310,13 @@ async function findIdempotent(app: FastifyInstance, scope: { tenantId: string; c
 }
 /**
  * F1-FIX15 item 1: lido o registro, decide com ele (dono, como nas outras rotas de registro):
- * perfil "só os seus" mexe só no que criou (`ownerId`); registro antigo sem dono, para ele, nega
- * (ACCESS_OWN_ONLY, falha fechada). A ação em si já foi conferida antes do corpo.
+ * perfil "só os seus" mexe só no que criou (`ownerId`); registro alheio ou antigo sem dono, para ele,
+ * responde como inexistente (falha fechada). A ação em si já foi conferida antes do corpo.
  */
 async function requireRecord(app: FastifyInstance, scope: { tenantId: string; companyId: string; businessUnitIds?: string[] }, resource: WorkspaceRecordResource, id: string, request: FastifyRequest, action: 'edit' | 'delete') {
   const record = await app.workspaceRecords.get({ ...scope, resource, id }); if (!record) throw notFound();
   assertRecordBusinessUnitAccess(request, resource, record);
-  await requireWorkspaceAccess(request, resource, action, record);
+  await requireWorkspaceRecordAccess(request, resource, action, record, notFound);
   return record;
 }
 // F1-FIX5 item 2.7: toda escrita do PDV em workspace_records grava a trilha na mesma transação.

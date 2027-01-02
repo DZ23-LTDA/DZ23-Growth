@@ -15,7 +15,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { EffectiveAccess } from "../../backend/shared/src/access-control";
 import { clearDrafts, keepDraftsOf, lockDrafts } from "@/features/drafts/draft-storage";
-import type { AppRole, PlatformPermission, User } from "@/types/auth";
+import type { AppRole, PlatformPermission, SecondFactorState, User } from "@/types/auth";
 import type { Company, Membership, Tenant } from "@/types/tenant";
 
 export interface AuthSessionInput {
@@ -39,6 +39,8 @@ export interface AuthSessionInput {
   accessCompanyId?: string | null;
   onboardingRequired: boolean;
   nextRoute: string | null;
+  /** Proteção da conta, como o servidor respondeu por último; null: ainda não se sabe. */
+  secondFactor?: SecondFactorState | null;
 }
 
 interface AuthState extends AuthSessionInput {
@@ -93,6 +95,7 @@ const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: nul
   accessCompanyId: null,
   onboardingRequired: false,
   nextRoute: null,
+  secondFactor: null,
   selectedTenantId: null,
   selectedCompanyId: null,
 };

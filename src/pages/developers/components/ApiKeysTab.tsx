@@ -16,9 +16,12 @@ import { useApiKeys, useCreateApiKey, useRevokeApiKey, useToggleApiKey } from "@
 import type { ApiKeyPermission, DeveloperEnvironment } from "@/types/developer";
 import { CopyButton, Labeled } from "../_shared";
 import { ALL_PERMISSIONS } from "../_shared-constants";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { friendlyMessage, toastFromApiError } from "@/lib/http/errorMapper";
 
 export function ApiKeysTab() {
+  const zone = useCompanyZone();
   const keysQuery = useApiKeys();
   const keys = keysQuery.data ?? [];
   const create = useCreateApiKey();
@@ -92,7 +95,15 @@ export function ApiKeysTab() {
                     <TableCell><code className="text-xs">{k.maskedToken}</code></TableCell>
                     <TableCell><Badge variant={k.environment === "production" ? "default" : "secondary"}>{k.environment}</Badge></TableCell>
                     <TableCell className="text-xs text-muted-foreground">{k.permissions.length}</TableCell>
-                    <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge></TableCell>
+                    <TableCell>
+                      <Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge>
+                      {k.active && k.creatorProtection?.stopsAt ? (
+                        <p className="mt-1 max-w-56 text-xs text-destructive">
+                          {k.creatorProtection.stopped ? "Parada desde" : "Para de funcionar em"} {formatInstant(k.creatorProtection.stopsAt, zone, "completo")}: quem criou
+                          esta chave ainda não protegeu a conta. Peça que ative a chave de acesso ou o aplicativo autenticador.
+                        </p>
+                      ) : null}
+                    </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                         <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate({ id: k.id, active: !k.active }, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Fingerprint, Smartphone } from "lucide-react";
 
+import { RecoveryCodesList } from "@/components/auth/RecoveryCodesList";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import { suggestPasskeyName } from "@/services/auth/passkey-names";
 import { PASSKEY_UNSUPPORTED, passkeyErrorMessage, passkeySupported, serverCodeOf } from "@/services/auth/passkey-errors";
 import { TotpApiClient, secretFromOtpauthUrl, totpErrorMessage, totpServerCode } from "@/services/auth/totp-api-client";
 
-type Step = "confirm" | "password" | "choose" | "passkey-confirm" | "totp-setup" | "totp-codes" | "totp-next";
+type Step = "confirm" | "password" | "choose" | "passkey-codes" | "passkey-confirm" | "totp-setup" | "totp-codes" | "totp-next";
 
 function firstStep(challenge: StepUpChallenge): Step {
   if (challenge.methods.length > 0) return "confirm";
@@ -145,8 +146,9 @@ export function StepUpDialog() {
 
   const createPasskey = () => run(async () => {
     if (!passkeySupported()) return setError(PASSKEY_UNSUPPORTED);
-    await PasskeyApiClient.register(name.trim() || ((saved) => suggestPasskeyName(saved, [])), { skipStepUp: true });
-    setStep("passkey-confirm");
+    const { recoveryCodes } = await PasskeyApiClient.register(name.trim() || ((saved) => suggestPasskeyName(saved, [])), { skipStepUp: true });
+    setCodes(recoveryCodes ?? []);
+    setStep(recoveryCodes?.length ? "passkey-codes" : "passkey-confirm");
   });
 
   const startTotp = () => run(async () => {
@@ -258,14 +260,8 @@ export function StepUpDialog() {
           </div>
         ) : null}
 
-        {step === "totp-codes" ? (
-          <div className="space-y-3 text-sm">
-            <p className="font-medium">Guarde estes códigos de recuperação em lugar seguro. Eles aparecem só agora.</p>
-            <ul aria-label="Códigos de recuperação" className="grid grid-cols-1 gap-1 font-mono sm:grid-cols-2">
-              {codes.map((item) => <li key={item}>{item}</li>)}
-            </ul>
-            <Button type="button" autoFocus className="w-full" onClick={() => { setError(null); setStep("totp-next"); }}>Já guardei os códigos</Button>
-          </div>
+        {step === "totp-codes" || step === "passkey-codes" ? (
+          <RecoveryCodesList codes={codes} onDone={() => { setError(null); setStep(step === "totp-codes" ? "totp-next" : "passkey-confirm"); }} />
         ) : null}
 
         {step === "totp-next" ? (

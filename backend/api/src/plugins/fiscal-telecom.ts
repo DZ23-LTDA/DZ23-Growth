@@ -5,7 +5,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
-import { FiscalIssuanceError } from '../fiscal/issuance/fiscal-document.types.js';
+import { assertOriginReach, originNotFound } from '../fiscal/origins/sale-origin.reader.js';
 import {
   NFCOM_SERVICE_TYPES,
   NFCOM_SUBSCRIBER_TYPES,
@@ -254,8 +254,9 @@ export async function registerFiscalTelecomRoutes(app: FastifyInstance, dependen
   app.post('/api/fiscal/v2/telecom/nfcom/preview', { schema: schemas.preview, preValidation: createFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const body = previewBody.parse(request.body);
-    const { origin, composition } = await preview.preview(session.scope, session.actorId, body);
-    if (await fiscalCreateOwnOnly(request) && origin.ownerUserId !== session.actorId) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+    const ownOnly = await fiscalCreateOwnOnly(request);
+    const { origin, composition } = await preview.preview(session.scope, session.actorId, body, ownOnly);
+    assertOriginReach({ actorId: session.actorId, ownOnly }, origin.ownerUserId, () => originNotFound('O contrato'));
     return successResponse(utilityPreviewView(origin, composition), request.id);
   });
 }

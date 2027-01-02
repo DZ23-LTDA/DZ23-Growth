@@ -34,6 +34,11 @@ export const authPasswordResetRequestOutbox = dz23Api.table('auth_password_reset
   /** Só no aviso de segurança: o que mudou e em que aparelho. A hora é a de `created_at`. */
   noticeEvent: text('notice_event'),
   noticeDevice: text('notice_device'),
+  /** A data que o aviso informa, quando há uma. */
+  noticeDueAt: timestamp('notice_due_at', { withTimezone: true }),
 });
+
+/** No link de redefinição (`password_reset`), o único `notice_event`: o dono pediu para a pessoa comprovar o e-mail. */
+export const EMAIL_PROOF_EVENT = 'email_proof';
 
 export type AuthPasswordResetRequestOutboxRow = typeof authPasswordResetRequestOutbox.$inferSelect;

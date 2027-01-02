@@ -34,6 +34,7 @@ import type {
   ManifestScope,
   ManifestUnloading,
 } from './manifest.types.js';
+import type { PartyReach } from '../../parties/party-reach.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const IBGE = /^[0-9]{7}$/u;
@@ -298,6 +299,8 @@ export interface ManifestActorContext extends ManifestScope {
   actorId: string;
   /** "Só os seus" em `fiscal` (a rota decide; o serviço falha fechado). */
   ownOnly: boolean;
+  /** Alcance sobre a pessoa escolhida agora (`partyReach`). Sem ele: chamada interna, com a pessoa de um documento já aceito. */
+  reachesParty?: PartyReach | undefined;
   audit(event: ManifestAuditEvent, tx: unknown): Promise<void>;
 }
 
@@ -355,7 +358,7 @@ export class ManifestService<Tx = unknown> {
   }
 
   /** Estabelecimento, frota ativa (tração do mesmo estabelecimento, reboques), condutores ativos e contratantes. */
-  private async assertReferences(tx: Tx, scope: ManifestScope, manifest: NormalizedManifest): Promise<void> {
+  private async assertReferences(tx: Tx, scope: ManifestScope, manifest: NormalizedManifest, reaches?: PartyReach): Promise<void> {
     if (!(await this.repository.establishmentExists(tx, scope, manifest.establishmentId))) throw new ManifestError('MDFE_ESTABLISHMENT_NOT_FOUND');
     const fleet = this.deps.backend.fleet;
     const vehicles = await fleet.vehiclesByIds(tx, scope, [manifest.vehicleId, ...manifest.trailerIds]);
@@ -376,7 +379,7 @@ export class ManifestService<Tx = unknown> {
     if (new Set(cpfs).size !== cpfs.length) {
       throw new ManifestError('MDFE_INVALID', undefined, { problems: [{ field: 'driverIds', problem: 'CPF de condutor repetido', source: SRC.drivers }] });
     }
-    const missingParties = await this.repository.missingParties(tx, scope, manifest.contractorPartyIds);
+    const missingParties = await this.repository.missingParties(tx, scope, manifest.contractorPartyIds, reaches);
     if (missingParties.length > 0) throw new ManifestError('MDFE_PARTY_NOT_FOUND', undefined, { partyIds: missingParties });
   }
 
@@ -395,7 +398,7 @@ export class ManifestService<Tx = unknown> {
         if (ctx.ownOnly && existing.ownerId !== ctx.actorId) throw new ManifestError('MDFE_MANIFEST_NOT_FOUND');
         return { manifest: await this.view(tx, scope, existing), replayed: true };
       }
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, ctx.reachesParty);
       const at = this.deps.clock.now().toISOString();
       const row: ManifestRow = {
         ...normalized, id: manifestId(scope.companyId, keyHash), tenantId: scope.tenantId, companyId: scope.companyId, status: 'pronto', ownerId: ctx.actorId,
@@ -438,7 +441,7 @@ export class ManifestService<Tx = unknown> {
       if (expectedRowVersion !== current.rowVersion) throw new ManifestError('MDFE_CONCURRENT_UPDATE');
       assertValidManifest(merged);
       const normalized = normalizeManifestInput(merged);
-      await this.assertReferences(tx, scope, normalized);
+      await this.assertReferences(tx, scope, normalized, (party) => current.contractorPartyIds.includes(party.id) || ctx.reachesParty?.(party) !== false);
       const next: ManifestRow = {
         ...current, ...normalized, rowVersion: current.rowVersion + 1, updatedAt: this.deps.clock.now().toISOString(), lastUpdateKeyHash: keyHash, lastUpdateRequestHash: requestHash,
       };

@@ -8,6 +8,7 @@ import { blindScopeFor, postgresBlindCounts, withoutFields } from './inventory-b
 import {
   inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed, isInventoryOwnerRequest,
 } from './inventory-route-access.js';
+import { partyReach } from '../parties/party-reach.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -237,6 +238,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     const visible = isInventoryOwnerRequest(request) ? null : await visibleLocationIds(request, session);
     const lot = await service.update({
       scope: session.scope, actorId: session.actorId, visibleLocationIds: visible,
+      reachesParty: partyReach(session.actorId, await request.server.access.forRequest(request), session.scope),
       audit: async (event, transaction) => {
         if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
         await auditHook(request, sink)([event], transaction);

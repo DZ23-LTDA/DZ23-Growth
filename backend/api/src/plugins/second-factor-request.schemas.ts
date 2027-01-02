@@ -23,18 +23,25 @@ const reason = { type: 'string', minLength: 10, maxLength: 500, description: 'Mo
 export const secondFactorRequestSchema = {
   tags: ['auth'],
   summary: 'Pede a revisão do segundo fator que a pessoa não reconhece',
-  description: 'Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias.',
+  description: 'Aceita a verificação de login em andamento ou o link de recuperação. Não libera a entrada. O pedido vale 7 dias. Com o link e a '
+    + 'senha atual, `waitUntil` diz quando a própria pessoa pode redefinir a senha por um link novo e ativar a proteção de novo; a pessoa e '
+    + 'os donos são avisados, e usar a chave, o aplicativo ou um código cancela o pedido.',
   body: {
     type: 'object',
     properties: {
       challengeId: { type: 'string', minLength: 1, maxLength: 160 },
       resetToken: { type: 'string', minLength: 24, maxLength: 512 },
+      currentPassword: { type: 'string', minLength: 1, maxLength: 256, description: 'Só com `resetToken`.' },
     },
     oneOf: [{ required: ['challengeId'] }, { required: ['resetToken'] }],
   },
   response: {
-    200: success({ type: 'object', required: ['accepted'], properties: { accepted: { type: 'boolean', enum: [true] } } }),
-    400: failure('Corpo inválido, ou a verificação ou o link não vale mais.'),
+    200: success({
+      type: 'object',
+      required: ['accepted', 'waitUntil'],
+      properties: { accepted: { type: 'boolean', enum: [true] }, waitUntil: { type: 'string', format: 'date-time', nullable: true } },
+    }),
+    400: failure('Corpo ou senha inválidos, ou a verificação ou o link não vale mais.'),
     429: failure('Muitos pedidos, ou o último foi recusado há menos de 24 horas.'),
     503: failure('Indisponível no momento.'),
   },
@@ -63,6 +70,7 @@ export const secondFactorRequestListSchema = {
           userId: { type: 'string' },
           origin: { type: 'string', enum: ['login', 'google', 'password_reset'], description: 'login: só a senha. google: conta Google. password_reset: link do e-mail.' },
           createdAt: { type: 'string', format: 'date-time' },
+          waitUntil: { type: 'string', format: 'date-time', description: 'Presente quando a própria pessoa pode concluir depois desta hora.' },
           email: { type: 'string' },
           phone: { type: 'string' },
           name: { type: 'string' },
@@ -120,5 +128,72 @@ export const secondFactorResolveSchema = {
     409: failure('Pedido já resolvido, cancelado, vencido, ou anterior à verificação atual.'),
     429: failure('Muitos pedidos.'),
     503: failure('Indisponível no momento.'),
+  },
+};
+
+const policy = { type: 'object', required: ['requiredForAll'], properties: { requiredForAll: { type: 'boolean' } } };
+const policyFailures = { 401: failure('Sem sessão.'), 503: failure('Indisponível no momento.') };
+export const teamSecondFactorPolicySchema = {
+  read: {
+    tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Diz se a empresa pede a verificação em duas etapas de todos (exige users.edit)',
+    response: { 200: success(policy), ...policyFailures, 403: failure('O perfil não permite.') },
+  },
+  save: {
+    tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Pede, ou deixa de pedir, a verificação em duas etapas de todos (exige users.edit)',
+    description: 'Dono, administrador e quem mexe com dinheiro, notas ou acessos precisam sempre, com ou sem esta opção.',
+    body: policy,
+    response: { 200: success(policy), ...policyFailures, 400: failure('Corpo inválido.'), 403: failure('O perfil não permite, ou falta confirmar a identidade (AUTH_STEP_UP_REQUIRED).') },
+  },
+};
+
+export const ownSecondFactorCancelSchema = {
+  tags: ['auth'],
+  security: [{ bearerAuth: [] }],
+  summary: 'Cancela a recuperação em andamento da própria conta',
+  description: 'Vale também antes de confirmar quem é. Não muda a senha nem os métodos; a pessoa e os donos são avisados.',
+  response: {
+    200: success({ type: 'object', required: ['cancelled'], properties: { cancelled: { type: 'boolean', description: 'false: não havia pedido aberto.' } } }),
+    401: failure('Sem sessão.'),
+    403: failure('Origem não permitida.'),
+    429: failure('Muitos pedidos.'),
+    503: failure('Indisponível no momento.'),
+  },
+};
+
+export const teamSecondFactorPeopleSchema = {
+  list: {
+    tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Lista quem da empresa precisa da verificação em duas etapas e ainda não ativou (exige users.edit)',
+    response: {
+      200: success({
+        type: 'object',
+        required: ['enforced', 'canSendEmail', 'people'],
+        properties: {
+          enforced: { type: 'boolean', description: 'false: por enquanto é só recomendado; ninguém é bloqueado.' },
+          canSendEmail: { type: 'boolean' },
+          people: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['userId', 'name', 'email', 'emailProven', 'dueAt'],
+              properties: {
+                userId: { type: 'string' }, name: { type: 'string' }, email: { type: 'string' },
+                emailProven: { type: 'boolean', description: 'false: antes de ativar, a própria pessoa precisa abrir o link enviado ao e-mail dela.' },
+                dueAt: { type: 'string', format: 'date-time', nullable: true },
+              },
+            },
+          },
+        },
+      }),
+      ...policyFailures, 403: failure('O perfil não permite.'),
+    },
+  },
+  emailProof: {
+    tags: ['Access'], security: [{ bearerAuth: [] }], summary: 'Manda de novo à pessoa o link que comprova o e-mail dela (exige users.edit)',
+    description: 'O link vai só para o e-mail da própria pessoa. Quem pede não o vê e não cadastra nada por ela.',
+    params: { type: 'object', required: ['userId'], properties: { userId: { type: 'string', format: 'uuid' } } },
+    response: {
+      200: success({ type: 'object', required: ['requested'], properties: { requested: { type: 'boolean', enum: [true] } } }),
+      ...policyFailures, 403: failure('O perfil não permite.'), 409: failure('A pessoa não está esperando a comprovação.'), 429: failure('Muitos pedidos.'),
+    },
   },
 };

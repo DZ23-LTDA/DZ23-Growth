@@ -64,12 +64,12 @@ describe('/api/projects business-unit authorization', () => {
 
     expect((await context.app.inject({ method: 'GET', url: `/api/projects/${allowedProjectId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/projects/${legacyProjectId}`, headers })).statusCode).toBe(200);
-    expect((await context.app.inject({ method: 'GET', url: `/api/projects/${deniedProjectId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'GET', url: `/api/projects/${deniedProjectId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'PATCH', url: `/api/projects/${allowedProjectId}`, headers, payload: { progress: 25 } })).statusCode).toBe(200);
     const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/projects/${allowedProjectId}`, headers, payload: { businessUnitId: deniedUnitId } });
     expect(reassigned.statusCode).toBe(409);
     expect(reassigned.json().error.code).toBe('PROJECT_BUSINESS_UNIT_IMMUTABLE');
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/projects/${deniedProjectId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/projects/${deniedProjectId}`, headers })).statusCode).toBe(404);
     expect((await context.app.inject({ method: 'DELETE', url: `/api/projects/${legacyProjectId}`, headers })).statusCode).toBe(200);
     expect(update).toHaveBeenCalledTimes(1);
     expect(remove).toHaveBeenCalledTimes(1);

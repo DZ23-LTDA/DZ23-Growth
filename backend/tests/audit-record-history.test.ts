@@ -163,14 +163,14 @@ describe('F1-D3: GET /api/audit/records/:resource/:recordId (histórico de um re
     expect(response.body.data.items[0]).toMatchObject({ actorId: 'user-vendedor', actorName: 'Bruno Vendas', resource: 'contacts', recordId: id });
   });
 
-  it('sem `view` no recurso → 403; registro fora do alcance do perfil (de outro dono) → 403 ACCESS_OWN_ONLY', async () => {
+  it('sem `view` no recurso → 404; registro fora do alcance do perfil (de outro dono) → 404, como inexistente', async () => {
     const { app, records, store } = await buildFixture();
     const entry = records.seed('purchases', { title: 'Compra de papel', ownerId: 'user-dono' });
     await store.insert(event({ resource: 'purchases', recordId: entry }));
-    expect((await get(app, 'vendedor', `/api/audit/records/purchases/${entry}`)).status).toBe(403);
+    expect((await get(app, 'vendedor', `/api/audit/records/purchases/${entry}`)).status).toBe(404);
     const scoped = await get(app, 'comprasProprias', `/api/audit/records/purchases/${entry}`);
-    expect(scoped.status).toBe(403);
-    expect(scoped.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(scoped.status).toBe(404);
+    expect(scoped.body.error?.code).toMatch(/_NOT_FOUND$/u);
     expect(JSON.stringify(scoped.body)).not.toContain('Editou');
     expect((await get(app, 'dono', `/api/audit/records/purchases/${entry}`)).status).toBe(200);
   });

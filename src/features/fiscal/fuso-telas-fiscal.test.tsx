@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import type { FakeAccessOptions } from "@/test/access";
 import { apiMock, routeApi, setViewport } from "@/test/parties";
 
+import { ReadingDialog } from "./gas/ReadingDialog";
 import { IbsCbsByDocument } from "./reforma/IbsCbsByDocument";
 import { ItemSimulator } from "./reforma/ItemSimulator";
 import { reformaRoutes, withReforma, type FakeReforma } from "./reforma/reforma-test-support";
@@ -254,4 +255,16 @@ describe("Simulador de item: a data do fato gerador começa no dia da EMPRESA", 
       expect(screen.getByLabelText("Data do fato gerador")).toHaveValue("2026-12-10");
     });
   }
+});
+
+describe("internet lenta: a leitura de gás espera o dia", () => {
+  it('"Registrar leitura" espera o fuso, e a data digitada libera', async () => {
+    mockedApi.get.mockImplementation(async () => new Promise(() => undefined));
+    renderIn(<ReadingDialog open onOpenChange={vi.fn()} unit={{ id: "uc-sintetica", code: "UC-0", meter: { serial: "MED-0" } } as never} last={null} />, null);
+    await assentar();
+    const registrar = screen.getByRole("button", { name: "Registrar leitura" });
+    expect(registrar).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Data da leitura"), { target: { value: "2026-12-09" } });
+    expect(registrar).toBeEnabled();
+  });
 });
