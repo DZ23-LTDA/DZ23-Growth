@@ -23,6 +23,7 @@ import { businessToday } from '../shared/src/business-date.js';
 import { PendingSaleOutputsService, postgresPendingSaleOutputsBackend } from '../api/src/inventory/pending-sale-outputs.service.js';
 import { PendingSaleReturnsService, postgresPendingSaleReturnsBackend } from '../api/src/inventory/pending-sale-returns.service.js';
 import { createSalesInventoryWithReservations } from '../api/src/inventory/sales-inventory.wiring.js';
+import { postgresPurchaseReturnFinance } from '../api/src/purchases/returns/return.finance.js';
 import { VENDAS_ITENS_DATASET } from '../api/src/reports/builder/datasets/vendas-itens.dataset.js';
 import { runDefinition } from '../api/src/reports/builder/run-definition.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
@@ -99,7 +100,11 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let cancelOnlyNote: (documentId: string) => Promise<string>;
   let routine: CancelledReturnsService<DatabaseTransaction>;
   /** Um lançamento feito à mão no financeiro; devolve o id. */
-  let post: (direction: 'pagar' | 'receber', category: string, cents: number, on: string) => Promise<string>;
+  let post: (direction: 'pagar' | 'receber', category: string, cents: number, on: string, split?: readonly [string, number]) => Promise<string>;
+  /** Uma compra de 1.000,00 confirmada, com a conta lançada no dia; devolve o recebimento, a conta, o custo e o cobrado. */
+  let buy: (day: string, kind: 'por_fora' | 'sem_credito' | 'dentro_do_preco') => Promise<Purchase>;
+  /** Devolução de parte da compra: abate a conta em aberto ou, com ela paga, vira crédito do fornecedor. */
+  let returnPurchase: (bought: Purchase, half: boolean, day: string, how: 'abatimento' | 'credito_fornecedor') => Promise<void>;
   let olderReturn = '';
   /** Venda, nota e devolução avulsas, para os casos de um dia só. */
   let lab: { venda: (id: string, number: number, day: string, cents: number, owner: string) => VendaVendas; caixa: (day: string, cents: number) => VendaCaixa; note: (link: { kind: 'venda'; sale: string }) => Promise<string>; giveBack: (original: string, on: string) => Promise<string> };
@@ -320,8 +325,48 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       await untriggered('fiscal_tax_calculations', `UPDATE public.fiscal_tax_calculations SET result = result || '{"items":[{"itemId":"1","allocated":{"freightCents":1500,"insuranceCents":0,"otherCents":500,"discountCents":0},"taxes":[]}]}'::jsonb
         WHERE id = (SELECT calculation_id FROM public.fiscal_documents WHERE id = $1)`, [back]);
     };
-    post = async (direction, category, cents, on) => (await database.withTenantScope(A, (tx) => ledger.createDocument(tx, { actorId: 'dono-1', access: OWNER, via: 'api' }, A, { direction, description: 'Lancamento SINTETICO', competenceDate: on,
-      origin: 'manual', ownerId: 'dono-1', allocations: [{ categoryId: defaultCategoryId(A, category as never), amountCents: cents }], installments: [{ dueDate: on, amountCents: cents }], idempotencyKey: `lancamento-${randomUUID()}` }))).document.id;
+    post = async (direction, category, cents, on, split) => (await database.withTenantScope(A, (tx) => ledger.createDocument(tx, { actorId: 'dono-1', access: OWNER, via: 'api' }, A, { direction, description: 'Lancamento SINTETICO', competenceDate: on,
+      origin: 'manual', ownerId: 'dono-1', allocations: [{ categoryId: defaultCategoryId(A, category as never), amountCents: cents - (split?.[1] ?? 0) }, ...(split ? [{ categoryId: defaultCategoryId(A, split[0] as never), amountCents: split[1] }] : [])],
+      installments: [{ dueDate: on, amountCents: cents }], idempotencyKey: `lancamento-${randomUUID()}` }))).document.id;
+    // por_fora: ICMS 180,00 no preço, mais CBS 85,24 e IBS 0,86 por fora; o fornecedor cobra 1.086,10 e a empresa toma o crédito.
+    // sem_credito: a mesma nota, de quem não toma o crédito. dentro_do_preco: fornecedor do Simples, com 30,00 de CBS e IBS dentro dos 1.000,00.
+    buy = async (day, kind) => {
+      const good = await createCatalogProduct(admin, A, { name: 'Estante com CBS' });
+      const [cost, charged, external, treatment, added, credits, status] = ({
+        por_fora: [82_000, 108_610, [8_524, 86], 'credito_a_confirmar', 0, [8_524, 86], 'a_confirmar'],
+        sem_credito: [108_610, 108_610, [8_524, 86], 'soma_ao_custo', 8_610, [0, 0], 'sem_credito'],
+        dentro_do_preco: [100_000, 100_000, [0, 0], 'credito_a_confirmar', 0, [2_970, 30], 'a_confirmar'],
+      } as const)[kind];
+      const account = await post('pagar', 'custo_mercadorias', charged, day, ['fornecedores_insumos', 33_335]);
+      const [receipt, line] = [randomUUID(), randomUUID()];
+      await untriggered('purchase_receipts', `INSERT INTO public.purchase_receipts (id, tenant_id, company_id, supplier_party_id, location_id, business_unit_id, status, goods_cents, total_cost_cents, payable_document_id, idempotency_key, request_fingerprint,
+          confirm_idempotency_key, confirm_fingerprint, confirmed_at, confirmed_by, created_by)
+        SELECT $1, $2, $3, $4, l.id, l.business_unit_id, 'confirmado', 100000, $9, $6, $7, $8, $7, $8, now(), 'teste', 'teste' FROM public.inventory_locations AS l WHERE l.id = $5`,
+        [receipt, A.tenantId, A.companyId, party.ana, location, account, `compra-cbs-${receipt}`, 'a'.repeat(64), cost]);
+      await untriggered('purchase_receipt_lines', `INSERT INTO public.purchase_receipt_lines (id, tenant_id, company_id, receipt_id, line_no, product_id, qty, purchase_unit, conversion_factor, stock_qty, unit_price_cents, product_cents, cost_cents,
+          xml_item_number, created_by) VALUES ($1, $2, $3, $4, 1, $5, 1, 'UN', 1, 1, 100000, 100000, $6, 1, 'teste')`, [line, A.tenantId, A.companyId, receipt, good, cost]);
+      await untriggered('purchase_receipt_line_reform_taxes', `INSERT INTO public.purchase_receipt_line_reform_taxes (tenant_id, company_id, receipt_id, receipt_line_id, issued_on, treatment, cbs_cents, ibs_cents, mono_cbs_cents, mono_ibs_cents, selective_cents,
+          added_to_cost_cents, cbs_credit_cents, ibs_credit_cents, credit_status, payable_cents, amount_due_source, created_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, $9, $10, $11, $12, $13, 'vnftot', 'teste')`,
+        [A.tenantId, A.companyId, receipt, line, day, treatment, ...external, added, ...credits, status, charged]);
+      return { receipt, account, cost, charged };
+    };
+    returnPurchase = async (bought, half, day, how) => {
+      const id = randomUUID();
+      const [cost, charged] = [bought.cost, bought.charged].map((cents) => (half ? cents / 2 : cents)) as [number, number];
+      if (how === 'credito_fornecedor') {
+        const { rows } = await admin.query<{ id: string }>('SELECT id::text AS id FROM public.fin_installments WHERE document_id = $1', [bought.account]);
+        await database.withTenantScope(A, (tx) => ledger.settle(tx, { actorId: 'dono-1', access: OWNER, via: 'api' }, A, { installmentId: rows[0]!.id, paidOn: day, bankAccountId: defaultBankAccountId(A), method: 'pix', principalCents: bought.charged,
+          fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `paga-compra-${id}` }));
+      }
+      const finance = postgresPurchaseReturnFinance({ now: () => new Date(`${day}T15:00:00Z`) });
+      const done = await database.withTenantScope(A, (tx) => finance.record(tx, { scope: A, actorId: 'dono-1', access: OWNER, businessUnitIds: [], audit: async () => undefined }, { returnId: id, receiptId: bought.receipt, payableDocumentId: bought.account,
+        supplierPartyId: party.ana, amountCents: charged }));
+      expect(done.outcome).toBe(how);
+      await untriggered('purchase_returns', `INSERT INTO public.purchase_returns (id, tenant_id, company_id, receipt_id, supplier_party_id, location_id, status, value_cents, payable_value_cents, payable_document_id, finance_outcome, abated_cents, supplier_credit_cents, credit_document_id,
+          idempotency_key, request_fingerprint, confirmed_at, created_by) SELECT $1, $2, $3, r.id, r.supplier_party_id, r.location_id, 'confirmada', $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), 'teste' FROM public.purchase_receipts AS r WHERE r.id = $4`,
+        [id, A.tenantId, A.companyId, bought.receipt, cost, charged, bought.account, done.outcome, done.abatedCents, done.supplierCreditCents, done.creditDocumentId, `devolve-compra-${id}`, 'b'.repeat(64)]);
+    };
     taxedDay = async (on) => {
       const line = (item: string, cents: number) => ({ id: randomUUID(), item_id: item, description: 'Item SINTETICO', line_cents: cents, allocated_cents: 0 });
       const chair = await createCatalogProduct(admin, A, { name: 'Banco' });
@@ -375,7 +420,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   afterAll(async () => {
     vi.restoreAllMocks();
     if (tenantId) {
-      const tables = ['purchase_receipt_lines', 'purchase_receipts', 'fiscal_price_composition_lines', 'fiscal_price_compositions', 'fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events', 'service_order_part_movements', 'service_order_items'];
+      const tables = ['purchase_returns', 'purchase_receipt_line_reform_taxes', 'purchase_receipt_lines', 'purchase_receipts', 'fiscal_price_composition_lines', 'fiscal_price_compositions', 'fin_late_facts', 'accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_document_origins', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events', 'service_order_part_movements', 'service_order_items'];
       await admin.query('BEGIN');
       for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]);
@@ -1102,6 +1147,41 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(await results(), 'guia de janeiro paga em fevereiro').toEqual(expected);
   }, 120_000);
 
+  it('CBS e IBS a recuperar na compra saem da despesa de quem toma o crédito, voltam na devolução e ficam para quem não toma: a DRE é o custo do estoque', async () => {
+    const now = new Date('2030-06-10T15:00:00Z');
+    const bought = await buy('2030-03-05', 'por_fora');
+    await returnPurchase(bought, true, '2030-04-08', 'credito_fornecedor');
+    await buy('2030-05-06', 'sem_credito');
+    const shown = [];
+    for (const period of [{ from: '2030-03-01', to: '2030-03-31' }, { from: '2030-04-01', to: '2030-04-30' }, { from: '2030-05-01', to: '2030-05-31' }, { from: '2030-03-01', to: '2030-05-31' }]) {
+      const report = await open(dreReport, period, { basis: 'competencia' }, { now });
+      expect(report.reconciliation.every((item) => item.differenceCents === 0)).toBe(true);
+      expect(await raw('dre_gerencial', period)).toMatchObject({ dre_resultado: report.totals.dre_resultado });
+      shown.push(report.totals.dre_resultado);
+    }
+    expect(shown).toEqual([-82_000, 41_000, -108_610, -149_610]);
+    const screen = await new DreService(postgresDreBackend(database)).report(A, { costCenterIds: 'all', bankAccountIds: 'all', businessUnitIds: 'all' }, { from: '2030-03', to: '2030-05', basis: 'competencia' });
+    expect([screen.saleTaxes?.reformCreditCents, screen.ledgerCheck.differenceCents]).toEqual([4_305, 0]);
+  }, 120_000);
+
+  it('compra de fornecedor do Simples: o crédito dentro do preço não mexe na despesa, e a devolução total zera a DRE, com a conta aberta ou paga', async () => {
+    const now = new Date('2031-10-10T15:00:00Z');
+    const open1 = await buy('2031-03-05', 'dentro_do_preco');
+    await returnPurchase(open1, true, '2031-04-08', 'abatimento');
+    await returnPurchase(open1, true, '2031-05-08', 'abatimento');
+    await returnPurchase(await buy('2031-06-05', 'por_fora'), true, '2031-07-08', 'abatimento');
+    await returnPurchase(await buy('2031-08-05', 'dentro_do_preco'), false, '2031-09-08', 'credito_fornecedor');
+    const shown = [];
+    const checked = [];
+    const months = (from: number, to: number) => ({ from: `2031-0${from}-01`, to: new Date(Date.UTC(2031, to, 0)).toISOString().slice(0, 10) });
+    for (const period of [months(3, 3), months(4, 4), months(5, 5), months(3, 5), months(6, 6), months(7, 7), months(8, 8), months(9, 9), months(8, 9)]) {
+      const { totals } = await open(dreReport, period, { basis: 'competencia' }, { now });
+      shown.push(totals.dre_resultado);
+      checked.push((await raw('dre_gerencial', period)).dre_resultado);
+    }
+    expect({ shown, checked }).toEqual({ shown: [-100_000, 50_000, 50_000, 0, -82_000, 41_000, -100_000, 100_000, 0], checked: [-100_000, 50_000, 50_000, 0, -82_000, 41_000, -100_000, 100_000, 0] });
+  }, 120_000);
+
   it('receita líquida: o ICMS, o PIS e a Cofins das notas saem da margem e da DRE uma vez só, e a conferência diária refaz os mesmos números', async () => {
     const [day, february] = [{ from: '2027-02-10', to: '2027-02-10' }, { from: '2027-02-01', to: '2027-02-28' }];
     const now = new Date('2027-03-10T15:00:00Z');
@@ -1147,3 +1227,5 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   });
 
 });
+
+interface Purchase { receipt: string; account: string; cost: number; charged: number }

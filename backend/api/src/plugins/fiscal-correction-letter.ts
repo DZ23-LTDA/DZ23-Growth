@@ -45,7 +45,7 @@ export type FiscalCorrectionLetterPluginDependencies = {
   providers?: FiscalProviderResolver;
   clock?: { now(): Date };
   /** G1: `FiscalArchiveService` (usa `store`) — guarda o XML do evento depois de `registrada`. Padrão: nenhum. */
-  archive?: CorrectionLetterArchivePort<unknown>;
+  archive?: CorrectionLetterArchivePort;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
 };

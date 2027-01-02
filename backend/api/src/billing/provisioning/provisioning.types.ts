@@ -38,7 +38,6 @@ export type BillingOnboardingStatus =
   | 'email_sent'
   | 'email_skipped'
   /** The workspace exists but the first-access link never reached the customer. */
-  | 'email_failed'
   | 'completed'
   | 'failed';
 
@@ -125,6 +124,10 @@ export interface ProvisioningEmailSender {
   }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
 }
 
+type FirstAccessKey = { id: string; tenantId: string; companyId: string; setupTokenHash: string; now: Date };
+export type FirstAccessClaim = FirstAccessKey & { setupTokenExpiresAt: Date; staleBefore: Date };
+export type FirstAccessOutcome = FirstAccessKey & { emailStatus: 'sent' | 'skipped' | 'failed'; errorCode?: string };
+
 export interface BillingProvisioningRepository {
   /** O mesmo repositório, gravando na transação já aberta em database. */
   inDatabase(database: DatabaseService): BillingProvisioningRepository;
@@ -146,6 +149,13 @@ export interface BillingProvisioningRepository {
   getOpenOnboardingByOwnerEmail(ownerEmail: string): Promise<BillingOnboardingRecord | undefined>;
   getOnboardingBySetupTokenHash(setupTokenHash: string): Promise<BillingOnboardingRecord | undefined>;
   saveOnboardingRequest(record: BillingOnboardingRecord): Promise<BillingOnboardingRecord>;
+  /**
+   * Reserva o envio do primeiro acesso e troca o link, numa instrução só. undefined = não há o que enviar agora: já saiu, a pessoa já entrou,
+   * ou outro envio começou depois de `staleBefore`.
+   */
+  claimFirstAccessEmail(input: FirstAccessClaim): Promise<BillingOnboardingRecord | undefined>;
+  /** Grava o resultado do envio só se o link ainda é o dele. Quem já entrou continua com o cadastro concluído. */
+  finishFirstAccessEmail(input: FirstAccessOutcome): Promise<void>;
   markOnboardingCompleted(input: {
     id: string;
     tenantId: string;

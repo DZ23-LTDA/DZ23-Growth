@@ -127,11 +127,11 @@ describe("RestPlatformAdminRepository fail-closed behavior", () => {
   it("does not fabricate mutation success when the backend returns an empty response", async () => {
     vi.mocked(api.post).mockResolvedValueOnce({ data: null });
 
-    await expect(new RestPlatformAdminRepository().retryWebhook("webhook-1")).rejects.toThrow(
+    await expect(new RestPlatformAdminRepository().retryStoppedWork("avisos_da_stripe", "evt_1")).rejects.toThrow(
       "PLATFORM_ADMIN_EMPTY_RESPONSE",
     );
     expect(api.post).toHaveBeenCalledWith(
-      "/api/platform/webhooks/webhook-1/retry",
+      "/api/platform/stopped/avisos_da_stripe/evt_1/retry",
       {},
       { skipGlobalErrorHandler: true },
     );

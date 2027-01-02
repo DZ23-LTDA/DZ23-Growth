@@ -55,7 +55,7 @@ function setup(options: { archive?: boolean } = {}) {
   const stored: Array<{ documentId?: string; kind: string; eventId?: string; source: string; bytes: number }> = [];
   const archive = {
     failNext: false,
-    async store(_tx: unknown, _ctx: unknown, input: { documentId?: string; kind: string; eventId?: string; body: Uint8Array; source: string }) {
+    async storeNow(_ctx: unknown, input: { documentId?: string; kind: string; eventId?: string; body: Uint8Array; source: string }) {
       if (archive.failNext) throw Object.assign(new Error('armazenamento fora (SINTETICO)'), { code: 'STORAGE_UNAVAILABLE' });
       stored.push({ ...(input.documentId ? { documentId: input.documentId } : {}), kind: input.kind, ...(input.eventId ? { eventId: input.eventId } : {}), source: input.source, bytes: input.body.byteLength });
       return { fileId: `arquivo-${stored.length}`, sha256: 'a'.repeat(64), replay: false };

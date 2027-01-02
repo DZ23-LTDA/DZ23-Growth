@@ -282,7 +282,7 @@ export function inMemorySalesStore(repository = new InMemorySalesRepository(), o
 
 /** Leituras de outros domínios que a venda confere (pessoa, item, tabela de preço, vendedor). */
 export interface SalesLookups {
-  parties: Pick<PartiesRepository<unknown>, 'get'>;
+  parties: Pick<PartiesRepository<unknown>, 'get'> & Partial<Pick<PartiesRepository<unknown>, 'namesOf'>>;
   catalog: Pick<CatalogRepository<unknown>, 'get'>;
   /** F3-H3: `findSalespersonByUserId` confere o novo dono da venda confirmada. */
   pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson' | 'findSalespersonByUserId'>;
@@ -520,6 +520,10 @@ export class SalesService<Tx = unknown> {
 
   get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
     return this.store.repository.get(scope, id);
+  }
+
+  getMany(scope: SalesScope, ids: readonly string[]): Promise<Map<string, SalesDocument>> {
+    return this.store.repository.getMany(scope, ids);
   }
 
   list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> {

@@ -191,11 +191,9 @@ export class ReconciliationService<Tx = unknown> {
       const ids = [...new Set(transactionIds.filter(isReconciliationUuid).map(lower))].slice(0, 500);
       const lines = (await this.deps.store.lockTransactions(tx, scope, ids, { lock: false })).filter((line) => accountVisibleTo(visibility, line.bankAccountId));
       const rules = await this.deps.store.listRules(tx, scope, { active: true });
-      const result: SuggestionMap = new Map();
-      for (const line of lines) {
-        result.set(line.id, line.status === 'pendente' ? suggest(line, await this.candidates(tx, scope, visibility, line), rules) : []);
-      }
-      return result;
+      const pending = lines.filter((line) => line.status === 'pendente');
+      const candidates = await this.candidatesOf(tx, scope, visibility, pending);
+      return new Map(lines.map((line) => [line.id, line.status === 'pendente' ? suggest(line, candidates.get(line.id)!, rules) : []]));
     });
   }
 
@@ -634,19 +632,23 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   private async candidates(tx: Tx, scope: FinanceScope, visibility: ReconciliationVisibility, line: BankTransactionView): Promise<Candidates> {
-    const direction = directionOfAmount(line.amountCents);
-    const amount = Math.abs(line.amountCents);
-    const window = existingSettlementWindow(line.postedOn);
-    const settlements = (await this.deps.store.settlementLookup(tx, scope, { bankAccountId: line.bankAccountId, totalCents: amount, from: window.from, to: window.to }))
-      .filter((row) => row.kind === 'baixa' && !row.reversed && !row.linked && titleVisibleTo(visibility, row.direction, row));
-    const installments = (await this.deps.store.installmentCandidates(tx, scope, { direction, maxOpenCents: amount, dueFrom: shiftDays(line.postedOn, -120),
-      dueTo: shiftDays(line.postedOn, 60), around: line.postedOn, partyDocument: line.counterpartyDocument }))
-      .filter((row) => titleVisibleTo(visibility, row.direction, row));
-    const transfers = (await this.deps.store.transferCandidates(tx, scope, { excludeBankAccountId: line.bankAccountId, postedOn: line.postedOn, amountCents: -line.amountCents }))
-      .filter((row) => accountVisibleTo(visibility, row.bankAccountId));
-    const candidates: Candidates = { settlements, installments, transfers };
-    if (line.twinId) candidates.twin = { id: line.twinId, reconciled: await this.deps.store.hasActiveMoneyReconciliation(tx, scope, line.twinId) };
-    return candidates;
+    return (await this.candidatesOf(tx, scope, visibility, [line])).get(line.id)!;
+  }
+
+  /** Os candidatos de várias linhas do extrato, com as mesmas consultas de uma só. */
+  private async candidatesOf(tx: Tx, scope: FinanceScope, visibility: ReconciliationVisibility, lines: readonly BankTransactionView[]): Promise<Map<string, Candidates>> {
+    const { store } = this.deps;
+    const settlements = await store.settlementLookups(tx, scope, lines.map((line) => ({ bankAccountId: line.bankAccountId, totalCents: Math.abs(line.amountCents), ...existingSettlementWindow(line.postedOn) })));
+    const installments = await store.installmentLookups(tx, scope, lines.map((line) => ({ direction: directionOfAmount(line.amountCents), maxOpenCents: Math.abs(line.amountCents),
+      dueFrom: shiftDays(line.postedOn, -120), dueTo: shiftDays(line.postedOn, 60), around: line.postedOn, partyDocument: line.counterpartyDocument })));
+    const transfers = await store.transferLookups(tx, scope, lines.map((line) => ({ excludeBankAccountId: line.bankAccountId, postedOn: line.postedOn, amountCents: -line.amountCents })));
+    const reconciledTwins = await store.withActiveMoneyReconciliation(tx, scope, lines.flatMap((line) => (line.twinId ? [line.twinId] : [])));
+    return new Map(lines.map((line, index) => [line.id, {
+      settlements: settlements[index]!.filter((row) => row.kind === 'baixa' && !row.reversed && !row.linked && titleVisibleTo(visibility, row.direction, row)),
+      installments: installments[index]!.filter((row) => titleVisibleTo(visibility, row.direction, row)),
+      transfers: transfers[index]!.filter((row) => accountVisibleTo(visibility, row.bankAccountId)),
+      ...(line.twinId ? { twin: { id: line.twinId, reconciled: reconciledTwins.has(line.twinId) } } : {}),
+    }]));
   }
 
   /** FIX-F6-RISCO: a linha e a irmã dela travadas juntas (ordem do id). Uma depois da outra, as duas irmãs ao mesmo tempo se cruzavam. */

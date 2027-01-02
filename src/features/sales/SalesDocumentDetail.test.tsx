@@ -56,6 +56,17 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     expect(within(panel).getByText("Válido até 17/12/2026")).toBeInTheDocument();
   });
 
+  it.each([["doc-venda-1", "Venda nº 40", "confirmada", "Cliente paga"], ["doc-venda-1", "Venda nº 40", "cancelada", "Total"]] as const)(
+    "R27-D1: %s (%s) %s mostra o valor com o rótulo \"%s\"", async (id, title, status, label) => {
+      server = newServer({ docs: [makeSale({ status })] });
+      routeApi(mockedApi, salesRoutes(server));
+      renderDetail(id);
+      const panel = await screen.findByRole("dialog", { name: title });
+      const items = within(panel).getByRole("region", { name: "Itens" });
+      expect(items).toHaveTextContent(new RegExp(`${label}R\\$\\s90,00$`, "u"));
+      if (status === "cancelada") expect(items).not.toHaveTextContent("Cliente paga");
+    });
+
   it("orçamento convertido: só duplicar, com explicação", async () => {
     renderDetail("orc-convertido");
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 9" });
@@ -124,7 +135,7 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
     await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
     const alert = await within(panel).findByRole("alert");
-    expect(alert).toHaveTextContent("Preço combinadoR$ 1.000,00Impostos por foraR$ 86,10Total a cobrarR$ 1.086,10");
+    expect(alert).toHaveTextContent("Preço combinadoR$ 1.000,00Impostos por foraR$ 86,10Cliente pagaR$ 1.086,10");
     await user.click(within(alert).getByRole("button", { name: "Confirmar por R$ 1.086,10" }));
     await waitFor(() => expect(props.onOpenDocument).toHaveBeenCalled());
     const [first, second] = callsTo(server, "POST", /\/convert$/u);
@@ -167,7 +178,7 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
     await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
     const alert = await within(panel).findByRole("alert");
-    expect(alert).toHaveTextContent(/Preço combinadoR\$\s32,00Ajuste de centavo da nota-R\$\s0,01Total a cobrarR\$\s31,99/u);
+    expect(alert).toHaveTextContent(/Preço combinadoR\$\s32,00Ajuste de centavo da nota-R\$\s0,01Cliente pagaR\$\s31,99/u);
     expect(alert).not.toHaveTextContent("Impostos por fora");
     unmount();
     server = newServer({ docs: [makeDoc({ id: "orc-centavo", number: 22, totals: { itemsCents: 3_200, discountCents: 0, freightCents: 0, otherCostsCents: 0, taxesOnTopCents: -1, totalCents: 3_199 } })] });

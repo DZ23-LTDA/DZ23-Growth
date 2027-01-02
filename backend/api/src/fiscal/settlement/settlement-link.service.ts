@@ -10,9 +10,9 @@ import {
   eventScopeKey,
   fiscalModelHasAccountingEvent,
   fiscalTaxLinesFromSnapshot,
-  isTransientDatabaseError,
   safeEventCursorBound,
 } from '../../accounting-events/index.js';
+import { isTransientDatabaseError } from '../../database/transient-error.js';
 import { generatesFinancialEffect } from '../issuance/financial-effects.js';
 
 import type {

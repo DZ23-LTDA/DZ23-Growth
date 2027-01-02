@@ -66,14 +66,14 @@ export interface FiscalReceivedLogger {
 }
 
 /** O pedaço do arquivo fiscal (G1) que a captura usa. */
-export interface ReceivedArchiveWriter<Tx = unknown> {
-  store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
+export interface ReceivedArchiveWriter {
+  storeNow(ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
 }
 
 export interface FiscalReceivedServiceDeps<Tx = unknown> {
   backend: FiscalReceivedBackend<Tx>;
   source: ReceivedSource;
-  archive: ReceivedArchiveWriter<Tx>;
+  archive: ReceivedArchiveWriter;
   clock: { now(): Date };
   /** F4-F2: armazenamento (S3/MinIO) para o link curto do XML guardado. Sem ele, o download responde 503. */
   storage?: Pick<FiscalArchiveStorage, 'createSignedDownloadUrl'>;
@@ -407,13 +407,14 @@ export class FiscalReceivedService<Tx = unknown> {
     for (const row of rows) {
       try {
         const body = await resolved.client.downloadReceivedXml(resolved.context, { accessKey: row.accessKey });
+        const archiveCtx: FiscalArchiveContext = {
+          ...scope, actorId: ctx.actorId, actorKind: ctx.actorKind, ownOnly: false,
+          ...(ctx.requestId ? { requestId: ctx.requestId } : {}),
+          audit: (event, auditTx) => ctx.audit({ ...event, resource: 'fiscal_received' }, auditTx),
+        };
+        // O arquivo primeiro: se o resto não gravar, a nota continua sem XML baixado, e a próxima rodada acha o mesmo arquivo guardado.
+        await this.deps.archive.storeNow(archiveCtx, { receivedId: row.id, kind: 'xml_recebido', body, source: resolved.providerId });
         await this.deps.backend.transaction(scope, async (tx) => {
-          const archiveCtx: FiscalArchiveContext = {
-            ...scope, actorId: ctx.actorId, actorKind: ctx.actorKind, ownOnly: false,
-            ...(ctx.requestId ? { requestId: ctx.requestId } : {}),
-            audit: (event, auditTx) => ctx.audit({ ...event, resource: 'fiscal_received' }, auditTx),
-          };
-          await this.deps.archive.store(tx, archiveCtx, { receivedId: row.id, kind: 'xml_recebido', body, source: resolved.providerId });
           await this.repository.markXmlDownloaded(tx, scope, row.id, this.now().toISOString());
           // F4-SRV-TELAS (F): IBS/CBS destacados, lidos UMA vez do XML guardado (leiaute IBSCBSTot da NF-e).
           if (row.model === 'nfe') await this.repository.recordReformTaxes(tx, scope, row.id, readReceivedReformTaxes(body), this.now().toISOString());

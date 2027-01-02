@@ -44,6 +44,8 @@ export class StripePlanFake {
   sessoes = new Map<string, Record<string, unknown>>();
   contestacoes = new Map<string, { id: string; charge: string; status: string; created: number; amount: number }>();
   chamadas: Chamada[] = [];
+  /** O cliente das próximas assinaturas. Com banco, cada empresa precisa do seu. */
+  cliente = 'cus_1';
   cartaoRecusado = false;
   /** Cupom criado no painel: a parte (0 a 1) que o cliente não paga. As linhas da fatura continuam com o preço cheio. */
   cupom = 0;
@@ -63,7 +65,7 @@ export class StripePlanFake {
   criar(input: { id: string; price: string; inicio: number; teste?: number; status?: string }): Assinatura {
     const fim = input.teste ?? somarMeses(input.inicio, PRECOS[input.price]!.meses);
     const sub: Assinatura = {
-      id: input.id, object: 'subscription', created: input.inicio, status: input.status ?? (input.teste ? 'trialing' : 'active'), customer: 'cus_1', collection_method: 'charge_automatically', default_payment_method: 'pm_1',
+      id: input.id, object: 'subscription', created: input.inicio, status: input.status ?? (input.teste ? 'trialing' : 'active'), customer: this.cliente, collection_method: 'charge_automatically', default_payment_method: 'pm_1',
       items: { data: [{ id: `si_${input.id}`, price: { id: input.price }, quantity: 1, current_period_start: input.inicio, current_period_end: fim }] },
       schedule: null, latest_invoice: null, pending_update: null, trial_end: input.teste ?? null, cancel_at_period_end: false, cancel_at: null, canceled_at: null, ended_at: null, cancellation_details: { reason: null }, metadata: {},
     };
@@ -205,8 +207,8 @@ export class StripePlanFake {
     const sessao = this.sessoes.get(sessionId) as { status: string; price: string; metadata: Record<string, string> };
     if (sessao.status !== 'open') throw erro('This Checkout Session is not open');
     const sub = this.criar({ id: `sub_${sessionId}`, price: sessao.price, inicio: agora() });
-    Object.assign(sessao, { status: 'complete', payment_status: 'paid', subscription: sub.id, invoice: sub.latest_invoice, customer: 'cus_1' });
-    return this.evento('checkout.session.completed', { ...sessao, id: sessionId, object: 'checkout.session', customer: 'cus_1' });
+    Object.assign(sessao, { status: 'complete', payment_status: 'paid', subscription: sub.id, invoice: sub.latest_invoice, customer: this.cliente });
+    return this.evento('checkout.session.completed', { ...sessao, id: sessionId, object: 'checkout.session', customer: this.cliente });
   }
 
   private async fazer<T>(metodo: string, params: Record<string, unknown>, options: Opcoes | undefined, corpo: () => T): Promise<T> {
@@ -393,7 +395,12 @@ export class StripePlanFake {
         data: [...this.faturas.values()].filter((f) => f.amount_paid > 0 && this.assinaturas.get(f.assinatura)?.customer === params.customer).reverse().slice(0, params.limit).map((f) => this.cobranca(f)),
       })),
     },
-    refunds: { list: (params: { charge: string }, options?: Opcoes) => this.fazer('refunds.list', params, options, () => {
+    refunds: { create: (params: { payment_intent: string }, options?: Opcoes) => this.fazer('refunds.create', params, options, () => {
+      const id = params.payment_intent.replace(/^pi_/u, '');
+      if (this.faturas.get(id)!.estornada) throw Object.assign(erro('Charge has already been refunded.'), { code: 'charge_already_refunded' });
+      this.devolver(id);
+      return { id: `re_ch_${id}`, status: 'succeeded' };
+    }), list: (params: { charge: string }, options?: Opcoes) => this.fazer('refunds.list', params, options, () => {
       const devolucao = this.faturas.get(params.charge.replace(/^ch_/u, ''))?.devolucao;
       return { data: devolucao ? [{ id: `re_${params.charge}`, amount: devolucao.cents, created: devolucao.created }] : [] };
     }) },

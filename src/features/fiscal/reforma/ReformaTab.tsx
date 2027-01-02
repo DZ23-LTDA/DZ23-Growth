@@ -1,5 +1,6 @@
 import { IbsCbsByDocument } from "./IbsCbsByDocument";
 import { ItemSimulator } from "./ItemSimulator";
+import { ReformHelp } from "./ReformHelp";
 import { SupplierCredit } from "./SupplierCredit";
 
 /**
@@ -14,6 +15,7 @@ export function ReformaTab() {
         Acompanhe a Reforma Tributária (IBS, CBS e Imposto Seletivo): simule um item, veja as notas do período e o que entrou das compras. Cada alíquota mostra de
         onde vem; onde o ato oficial ainda não saiu, o DZ23 diz que está aguardando e não inventa número.
       </p>
+      <ReformHelp />
       <ItemSimulator />
       <IbsCbsByDocument />
       <SupplierCredit />

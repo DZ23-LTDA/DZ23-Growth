@@ -24,6 +24,7 @@ import { fiscalKeys } from "./keys";
 import { fiscalSetupLink } from "./paths";
 import { listReceivedAlerts } from "./received/api";
 import { receivedKeys } from "./received/keys";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { listAutoIssuePendings } from "./settings/api";
 import { BUYERS_SUMMARY, useBuyersToIdentify } from "./buyers/api";
 import { YEAR_END_SUMMARY, useYearEndPending } from "./year-end/hooks";
@@ -239,6 +240,7 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
   const canReceived = options.enabled && can("fiscal_received", "view");
   const canSetup = options.enabled && can("fiscal_setup", "view");
   const companyId = useFiscalCompanyId();
+  const zone = useCompanyZone();
   const notes = useFiscalDocuments(COUNTERS_ONLY, { enabled: canNotes });
   const received = useReceivedCounters(canReceived);
   const deadlines = useReceivedDeadlineAlertCount(canReceived);
@@ -270,6 +272,8 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
     autoIssuePending: autoIssue.data && !autoIssue.data.restricted && autoIssue.data.items.length > 0
       ? { establishmentId: commonEstablishment(autoIssue.data.items), count: autoIssue.data.count }
       : null,
+    autoIssueDelayedSince: autoIssue.data?.delayedSince ?? null,
+    zone,
     salesWithoutDocument: sales.data ?? null,
     yearEnd: yearEnd.data ?? null,
     buyers: buyers.data ?? null,

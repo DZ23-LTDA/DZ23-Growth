@@ -345,6 +345,10 @@ export interface TitleFilter {
   /** `AAAA-MM` da data de competência do documento. */
   competence?: string;
   partyId?: string;
+  /** Qualquer uma destas pessoas (lista vazia = nenhuma). */
+  partyIds?: readonly string[];
+  /** Valor em aberto igual a um destes (centavos). */
+  openCents?: readonly number[];
   categoryId?: string;
   costCenterId?: string;
   /** Conta esperada da parcela ou conta de alguma baixa dela. */
@@ -818,6 +822,8 @@ export function normalizeTitleFilter(filter: TitleFilter): { page: number; pageS
     [filter.bankAccountId, 'Conta'], [filter.documentId, 'Título']] as const) {
     if (value !== undefined) uuid(value, label);
   }
+  for (const value of filter.partyIds ?? []) uuid(value, 'Pessoa');
+  if (filter.openCents?.some((value) => !Number.isSafeInteger(value))) throw invalid('Valor em aberto: em centavos inteiros.');
   if (filter.origin !== undefined) oneOf(filter.origin, FINANCE_ORIGINS, 'Origem');
   if (filter.q !== undefined && (typeof filter.q !== 'string' || filter.q.length > 200)) throw invalid('Busca: até 200 caracteres.');
   if (filter.today !== undefined) date(filter.today, 'Hoje');

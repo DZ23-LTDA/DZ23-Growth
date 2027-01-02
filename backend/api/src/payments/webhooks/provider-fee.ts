@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { FinanceActor, FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import type { DocumentAggregate } from '../../finance/ledger/ledger.types.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 
@@ -126,8 +127,10 @@ type Deps<Tx> = { service: FinanceLedgerService<Tx>; ledger: FinanceLedgerReposi
 
 async function findRecord<Tx>(deps: Pick<Deps<Tx>, 'ledger'>, tx: Tx, scope: FinanceScope, documentKey: string): Promise<ProviderFeeRecord | null> {
   const id = await deps.ledger.findByIdempotencyKey(tx, scope, 'document', documentKey);
-  if (!id) return null;
-  const aggregate = await deps.ledger.findDocument(tx, scope, id);
+  return id ? recordOf(await deps.ledger.findDocument(tx, scope, id)) : null;
+}
+
+function recordOf(aggregate: DocumentAggregate | null | undefined): ProviderFeeRecord | null {
   const installment = aggregate?.installments[0];
   const settlement = aggregate?.settlements.find((row) => row.kind === 'baixa');
   if (!aggregate || !installment || !settlement || settlement.bankAccountId === null) return null;
@@ -215,12 +218,17 @@ export function ledgerProviderFeePort<Tx>(deps: Deps<Tx>): ProviderFeePort<Tx> {
  * A mesma chave do registro (`providerFeeKeys`); devolvida = a baixa da tarifa foi estornada.
  */
 export function ledgerProviderFeeReader<Tx>(ledger: FinanceLedgerRepository<Tx>): {
-  find(tx: Tx, scope: FinanceScope, provider: string, providerChargeId: string): Promise<{ feeCents: number; refunded: boolean } | null>;
+  find(tx: Tx, scope: FinanceScope, charges: ReadonlyArray<{ provider: string; providerChargeId: string }>): Promise<Array<{ feeCents: number; refunded: boolean } | null>>;
 } {
   return {
-    async find(tx, scope, provider, providerChargeId) {
-      const fee = await findRecord({ ledger }, tx, scope, providerFeeKeys(provider, providerChargeId).document);
-      return fee ? { feeCents: fee.feeCents, refunded: fee.refundSettlementId !== null } : null;
+    async find(tx, scope, charges) {
+      const keys = charges.map(({ provider, providerChargeId }) => providerFeeKeys(provider, providerChargeId).document);
+      const ids = await ledger.findDocumentsByIdempotencyKey(tx, scope, keys);
+      const documents = await ledger.findDocuments(tx, scope, [...ids.values()]);
+      return keys.map((key) => {
+        const fee = recordOf(documents.get((ids.get(key) ?? '').toLowerCase()));
+        return fee ? { feeCents: fee.feeCents, refunded: fee.refundSettlementId !== null } : null;
+      });
     },
   };
 }

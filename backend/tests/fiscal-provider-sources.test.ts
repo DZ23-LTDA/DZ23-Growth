@@ -7,6 +7,7 @@ import {
   certificateProvidersFrom,
   connectionsFromIntegrationService,
   establishmentsFromBackend,
+  focusReserveEnabled,
   profilesFromService,
   webhookConnectionsFromIntegrationService,
 } from '../api/src/fiscal/providers/routing-sources.js';
@@ -225,6 +226,27 @@ describe('F4-D5: fontes do roteador', () => {
     // F4-FOCUS-PONTE: sem lista de modelos no perfil = a Focus para todos (null).
     expect(await profiles.current(SCOPE, rows[0]!.id)).toEqual({ fiscalProviderOverride: 'focus_nfe', fiscalProviderModels: null, emissionEnvironment: 'producao' });
     expect(asked[0]).toEqual({ factDate: '2026-12-10', knownAt: late });
+  });
+
+  it('reserva ligada: os perfis dos estabelecimentos ativos saem de uma leitura só, cada um no dia do seu fuso', async () => {
+    const late = new Date('2026-12-11T03:30:00.000Z');
+    const rows = Array.from({ length: 30 }, (_, i) => ({ id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`, cnpj: CNPJ, active: i !== 7, isHeadOffice: i === 0, timeZone: i % 2 ? 'America/Manaus' : 'America/Sao_Paulo' }));
+    const readings: Array<ReadonlyArray<{ establishmentId: string; factDate: string }>> = [];
+    let chosen = rows[7]!.id;
+    const establishments = { find: async () => null, list: async () => rows };
+    const profiles = profilesFromService({
+      findAt: async () => { throw new Error('leitura de um em um'); },
+      async findManyAt(_scope, wanted) {
+        readings.push(wanted);
+        return new Map(wanted.filter((item) => item.establishmentId === chosen).map((item) => [item.establishmentId, { fiscalProviderOverride: 'focus_nfe' as const, emissionEnvironment: 'producao' as const }]));
+      },
+    }, establishments, { now: () => late });
+    expect(await focusReserveEnabled(SCOPE, establishments, profiles)).toBe(false); // o inativo não conta
+    chosen = rows[29]!.id;
+    expect(await focusReserveEnabled(SCOPE, establishments, profiles)).toBe(true);
+    expect(readings.map((reading) => reading.length)).toEqual([29, 29]);
+    expect(readings[0]!.find((item) => item.establishmentId === rows[1]!.id)?.factDate).toBe('2026-12-10');
+    expect(readings[0]!.find((item) => item.establishmentId === rows[2]!.id)?.factDate).toBe('2026-12-11');
   });
 });
 

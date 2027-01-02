@@ -102,9 +102,8 @@ async function buildFixture() {
   app.decorate('inventoryStock', { hasBusinessUnits: async () => units.companyHasUnits } as unknown as FastifyInstance['inventoryStock']);
   app.decorate('config', config);
   app.decorate('users', {
-    getUserById: async (id: string) => (names[id]
-      ? { id, email: `${id}@exemplo.com.br`, status: 'active', profile: { displayName: names[id] } }
-      : undefined),
+    getUsersByIds: async (ids: string[]) => new Map(ids.filter((id) => names[id])
+      .map((id) => [id, { id, email: `${id}@exemplo.com.br`, status: 'active', profile: { displayName: names[id] } }])),
   } as unknown as FastifyInstance['users']);
   app.addHook('onRequest', async (request) => {
     const name = request.headers['x-test-actor'];

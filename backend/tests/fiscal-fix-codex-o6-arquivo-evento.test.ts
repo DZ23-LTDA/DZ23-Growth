@@ -21,7 +21,7 @@ describe('FIX-CODEX-O6 C8: XML do evento do MDF-e guardado na primeira leitura',
     });
     harness.setNow(new Date('2026-12-11T13:00:00.000Z'));
     const stored: Array<{ ctx: FiscalArchiveContext; input: FiscalFileStoreInput }> = [];
-    const archive = { store: async (_tx: unknown, ctx: FiscalArchiveContext, input: FiscalFileStoreInput) => { stored.push({ ctx, input }); return { fileId: 'arquivo-SINTETICO', sha256: 'a'.repeat(64), replay: false }; } };
+    const archive = { storeNow: async (ctx: FiscalArchiveContext, input: FiscalFileStoreInput) => { stored.push({ ctx, input }); return { fileId: 'arquivo-SINTETICO', sha256: 'a'.repeat(64), replay: false }; } };
     const events = new MdfeEventsService({ backend: harness.backend, manifests: harness.manifests, providers: harness.providers, clock: harness.clock, archive });
     return { harness, fleet, document, events, stored };
   }

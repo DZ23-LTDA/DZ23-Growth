@@ -134,6 +134,12 @@ describe("DRE gerencial — o que o dono vê", () => {
     expect(within(await rowOf(/Despesas operacionais/)).queryAllByRole("link")).toHaveLength(0);
   });
 
+  it("CBS e IBS a recuperar das compras: a tela diz quanto saiu da despesa e para onde foi", async () => {
+    calls = serve(api, { dre: () => dre("competencia", { saleTaxes: { included: true, addedCents: 0, months: {}, notesCents: 0, purchaseCreditCents: 0, reformCreditCents: 8_610, postedCents: 0, salesWithoutNote: 0 } }) });
+    renderWithClient(<DreView />);
+    expect(await screen.findByText(/CBS e IBS a recuperar das compras: R\$\s86,10 saíram da despesa e abatem os impostos cobrados do cliente, fora do resultado\./u)).toBeInTheDocument();
+  });
+
   it("receita líquida: a tela diz quanto das deduções veio das notas de venda e quantas vendas estão sem nota", async () => {
     const saleTaxes = (salesWithoutNote: number, addedCents = 12_793, postedCents = 0) => ({ saleTaxes: { included: true, addedCents, months: {}, notesCents: 38_378, purchaseCreditCents: 25_585, postedCents, salesWithoutNote } });
     calls = serve(api, { dre: () => dre("competencia", saleTaxes(2)) });

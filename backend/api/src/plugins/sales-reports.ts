@@ -39,7 +39,7 @@ export type SalesReportsPluginDependencies = {
   /** Documentos de venda. Sem ele: Postgres (`DrizzleSalesRepository`). App de teste: o repositório do `inMemorySalesStore()` das vendas. */
   sales?: SalesReportReaders['sales'];
   /** Pessoas (rótulo do cliente e acesso ao resumo). Sem ele: Postgres. App de teste: o das pessoas em memória. */
-  parties?: { get(scope: SalesScope, id: string): Promise<Party | null> };
+  parties?: { get(scope: SalesScope, id: string): Promise<Party | null>} & Pick<SalesReportReaders['parties'], 'namesOf'>;
   /** Vendedores (rótulo do agrupamento por vendedor). Sem ele: Postgres. */
   salespeople?: SalesReportReaders['salespeople'];
   /**

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, isTransientDatabaseError } from '../api/src/accounting-events/event-cursor.js';
+import { EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState } from '../api/src/accounting-events/event-cursor.js';
+import { isTransientDatabaseError } from '../api/src/database/transient-error.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { createFiscalAutoIssueJob } from '../api/src/fiscal/origins/auto-issue.job.js';

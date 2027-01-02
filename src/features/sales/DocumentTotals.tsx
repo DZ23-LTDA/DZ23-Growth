@@ -13,7 +13,8 @@ export interface DocumentTotalsProps {
 
 /**
  * F2-G3 — resumo dos valores, ao centavo e com as mesmas contas do servidor: itens − desconto +
- * frete + outros = total. Na venda recorrente, o valor de cada cobrança.
+ * frete + outros = total. Na venda recorrente, o valor de cada cobrança. R27-D1: o destaque diz o que o cliente paga; enquanto os
+ * impostos por fora não entraram na conta, o rótulo diz que o valor está sem eles.
  */
 export function DocumentTotals({ totals, recurring = false, beforeTaxes = false }: DocumentTotalsProps) {
   const rows: Array<[string, string]> = [
@@ -34,7 +35,7 @@ export function DocumentTotals({ totals, recurring = false, beforeTaxes = false 
           </div>
         ))}
         <div className="contents">
-          <dt className="border-t border-border pt-2 font-semibold">{recurring ? (beforeTaxes ? "Valor de cada cobrança, sem os impostos por fora" : "Valor de cada cobrança") : beforeTaxes ? "Total sem os impostos por fora" : "Total"}</dt>
+          <dt className="border-t border-border pt-2 font-semibold">{recurring ? (beforeTaxes ? "Valor de cada cobrança, sem os impostos por fora" : "Cliente paga em cada cobrança") : beforeTaxes ? "Total sem os impostos por fora" : "Cliente paga"}</dt>
           <dd data-testid="total-documento" className="border-t border-border pt-2 text-right text-lg font-semibold tabular-nums">
             {brl(totals.totalCents)}
           </dd>

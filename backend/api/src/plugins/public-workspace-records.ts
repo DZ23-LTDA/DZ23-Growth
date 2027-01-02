@@ -558,11 +558,11 @@ async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
     tenantId: tenantContext.identity.tenantId,
     companyId,
   });
-  const users = await Promise.all(memberships.map(async (membership) => ({
-    membership,
-    user: await app.users.getUserById(membership.actorId),
-  })));
-  const visibleUsers = users.filter((entry): entry is { membership: CompanyMembership; user: User } => !!entry.user);
+  const users = await app.users.getUsersByIds(memberships.map((membership) => membership.actorId));
+  const visibleUsers = memberships.flatMap((membership) => {
+    const user = users.get(membership.actorId);
+    return user ? [{ membership, user }] : [];
+  });
 
   return successResponse({
     items: visibleUsers.map(({ membership, user }) => toFrontendUser(user, membership)),

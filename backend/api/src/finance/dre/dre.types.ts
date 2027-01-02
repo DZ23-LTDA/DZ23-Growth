@@ -122,6 +122,8 @@ export interface DreSaleTaxes {
   /** De onde saiu: o imposto das notas de venda, o crédito das compras e o que a empresa lançou nas deduções (fora as devoluções), no período. */
   notesCents: number;
   purchaseCreditCents: number;
+  /** CBS e IBS a recuperar das compras, que saíram da despesa para a linha dos tributos. Ausente: nenhum. */
+  reformCreditCents?: number;
   postedCents: number;
   /** Vendas do período sem nota autorizada, nas unidades que a pessoa vê. */
   salesWithoutNote: number;
@@ -133,6 +135,8 @@ export interface DreSaleTaxes {
 export interface DreTaxFacts {
   months: ReadonlyArray<{ month: string; cents: number }>;
   purchaseCredits: ReadonlyArray<{ month: string; cents: number }>;
+  /** CBS e IBS a recuperar que estão dentro da conta do fornecedor, na categoria dela (negativo: a devolução da compra). Ausente: nenhum. */
+  reformCredits?: ReadonlyArray<{ month: string; cents: number; categoryId: string; dreGroup: DreGroup }>;
   salesWithoutNote: number;
 }
 

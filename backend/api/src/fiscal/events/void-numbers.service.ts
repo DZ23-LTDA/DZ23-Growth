@@ -344,9 +344,9 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
     const free = await this.deps.backend.transaction(scope, async (tx) => {
       const active = await this.repository.listActive(tx, scope, slot);
       const result: number[] = [];
-      for (const run of collapseToRanges(reported)) {
-        const live = await this.repository.findLiveDocuments(tx, scope, slot, { from: run.from, to: run.to });
-        const liveNumbers = new Set(live.map((hit) => hit.number));
+      const runs = collapseToRanges(reported);
+      const liveNumbers = await this.repository.findLiveNumbers(tx, scope, slot, runs);
+      for (const run of runs) {
         for (let value = run.from; value <= run.to; value += 1) {
           if (!liveNumbers.has(value) && !active.some((item) => item.from <= value && item.to >= value)) result.push(value);
         }

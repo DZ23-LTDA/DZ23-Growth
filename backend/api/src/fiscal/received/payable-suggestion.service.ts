@@ -9,6 +9,7 @@ import { generatesFinancialEffect } from '../issuance/financial-effects.js';
 import { isOpenManualReceiptDbError } from '../../purchases/payables/open-manual-receipts.js';
 import { readNoteAmountDue } from './reform-xml.js';
 import { reformCharges } from '../tax-rules/index.js';
+import { readBefore } from './read-before.js';
 
 import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
@@ -72,7 +73,8 @@ export interface ReceivedPayableBackend<Tx = unknown> {
     /** Liga a nota à conta; `false` se ela já estava ligada (outra gravação chegou antes). */
     setPayable(tx: Tx, scope: PayableScope, id: string, financeDocumentId: string, actorId: string): Promise<boolean>;
   };
-  xml: { read(tx: Tx, scope: PayableScope, receivedId: string): Promise<Uint8Array | null> };
+  /** Lido ANTES da transação: o arquivo vem do armazenamento, um terceiro. */
+  xml: { read(scope: PayableScope, receivedId: string): Promise<Uint8Array | null> };
   suppliers: {
     findByDocument(tx: Tx, scope: PayableScope, document: string): Promise<{ id: string; name: string } | null>;
     create(tx: Tx, scope: PayableScope, input: { document: string; name: string }, actorId: string): Promise<{ id: string }>;
@@ -270,9 +272,10 @@ export class ReceivedPayableService<Tx = unknown> {
 
   async suggestPayable(ctx: ReceivedPayableContext, receivedId: string): Promise<PayableSuggestion> {
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const xml = await readBefore(() => this.deps.backend.xml.read(scope, receivedId));
     return this.deps.backend.transaction(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, false);
-      return (await this.suggestion(tx, scope, received)).suggestion;
+      return (await this.suggestion(tx, scope, received, xml())).suggestion;
     });
   }
 
@@ -280,6 +283,7 @@ export class ReceivedPayableService<Tx = unknown> {
     const input = checkedInput(raw);
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const { backend } = this.deps;
+    const xml = await readBefore(() => backend.xml.read(scope, receivedId));
     return backend.transaction<CreatedPayable>(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, true);
       if (received.providerStatus !== 'autorizada' || BLOCKED_MANIFESTATIONS.has(received.manifestationStatus) || received.totalCents === null || received.totalCents <= 0) {
@@ -296,7 +300,7 @@ export class ReceivedPayableService<Tx = unknown> {
       if (received.payableDocumentId && received.payableDocumentId !== expectedId) {
         throw new ReceivedPayableError('PAYABLE_ALREADY_CREATED', { payableDocumentId: received.payableDocumentId });
       }
-      const { suggestion, noteTotal } = await this.suggestion(tx, scope, received);
+      const { suggestion, noteTotal } = await this.suggestion(tx, scope, received, xml());
       const noteTotalCents = noteTotal.cents;
       if (noteTotalCents === null || noteTotalCents <= 0) throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE', { receivedId: received.id });
       const installments = input.installments ?? suggestion.installments.map((row) => ({ dueDate: row.dueDate, amountCents: row.amountCents }));
@@ -352,10 +356,9 @@ export class ReceivedPayableService<Tx = unknown> {
     return row;
   }
 
-  private async suggestion(tx: Tx, scope: PayableScope, received: ReceivedPayableSource): Promise<{ suggestion: PayableSuggestion; noteTotal: NoteTotal }> {
+  private async suggestion(tx: Tx, scope: PayableScope, received: ReceivedPayableSource, xml: Uint8Array | null): Promise<{ suggestion: PayableSuggestion; noteTotal: NoteTotal }> {
     const warnings: string[] = [];
     const competenceDate = issueDate(received) ?? businessDateOf(this.deps.now?.() ?? new Date(), receivedTimeZone(received));
-    const xml = await this.deps.backend.xml.read(tx, scope, received.id);
     const parsed = xml ? readPayableInstallments(xml) : { installments: [], valid: true };
     const noteTotal = noteTotalOf(received, xml, competenceDate);
     if (noteTotal.cents === null && received.totalCents !== null) {

@@ -202,3 +202,33 @@ describe("Configurações › Fiscal (F4-I5)", () => {
     await expectNoAxeViolations(document.body);
   });
 });
+
+describe("a pergunta de CBS e IBS por fora na página inteira (REQ-R27-013)", () => {
+  const QUESTION = "Sua empresa optou por pagar CBS e IBS fora da guia do Simples?";
+  const abrir = async (regime: string) => {
+    renderPage();
+    const secao = await screen.findByRole("region", { name: "Regime tributário" });
+    await within(secao).findByText(/Regime em vigor:/u);
+    // Espera as outras seções acabarem de carregar: a pergunta não pode aparecer depois, em lugar nenhum da página.
+    await waitFor(() => expect(screen.queryAllByText(/Carregando/u), regime).toHaveLength(0));
+  };
+
+  it.each([
+    ["MEI", { regime: "mei", crt: "4" }],
+    ["Lucro presumido", { regime: "lucro_presumido", crt: "3", pisCofinsRegime: "cumulativo", ibsCbsRegime: "regular" }],
+    ["Lucro real", { regime: "lucro_real", crt: "3", pisCofinsRegime: "nao_cumulativo", ibsCbsRegime: "regular" }],
+    ["Imune ou isenta", { regime: "imune_isenta", crt: "3", pisCofinsRegime: "cumulativo", ibsCbsRegime: "regular" }],
+  ] as const)("%s: nenhuma seção mostra a pergunta nem o registro da opção", async (regime, overrides) => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile(overrides as Parameters<typeof makeProfile>[0])]);
+    await abrir(regime);
+    expect(screen.queryByRole("group", { name: QUESTION })).toBeNull();
+    expect(screen.queryByText(/fora da guia/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar opção" })).toBeNull();
+  });
+
+  it("Simples: a pergunta aparece uma vez, com a data desde quando vale", async () => {
+    fake.profiles.set(ESTAB_MATRIZ, [makeProfile({ regime: "simples_nacional", crt: "1" })]);
+    await abrir("Simples");
+    expect(screen.getAllByRole("group", { name: QUESTION })).toHaveLength(1);
+  });
+});

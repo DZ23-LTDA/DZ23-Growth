@@ -21,10 +21,14 @@ export type WorkspaceModuleScope = {
 export type WorkspaceModuleAccessOptions = { requireExternalReadiness?: boolean };
 export interface WorkspaceModuleAccess {
   assertEnabled(scope: WorkspaceModuleScope, moduleId: string, options?: WorkspaceModuleAccessOptions): Promise<void>;
+  /** Confere vários módulos no mesmo pedido, com uma leitura só dos registros e do plano. Nunca guardar entre pedidos. */
+  forRequest?(scope: WorkspaceModuleScope, options?: WorkspaceModuleAccessOptions): (moduleId: string) => Promise<void>;
 }
 
 type WorkspaceModuleFeaturePolicy = {
   requireFeature(input: WorkspaceModuleScope & { featureKey: string }): Promise<unknown>;
+  /** O plano lido uma vez para vários recursos do mesmo pedido. Sem ele, cada recurso pergunta por si. */
+  forRequest?(scope: WorkspaceModuleScope): (featureKey: string) => Promise<unknown>;
 };
 
 type WorkspaceModuleConnection = { providerId: string; status: string; lastTestedAt?: string | Date };
@@ -45,10 +49,19 @@ export class WorkspaceModuleAccessService implements WorkspaceModuleAccess {
   private readonly now: () => Date = () => new Date()) {}
 
   async assertEnabled(scope: WorkspaceModuleScope, moduleId: string, options: WorkspaceModuleAccessOptions = {}): Promise<void> {
-    let records: WorkspaceRecordData[] | undefined;
+    await this.checker(scope, options, (featureKey) => this.features?.requireFeature({ ...scope, featureKey }))(moduleId);
+  }
+
+  forRequest(scope: WorkspaceModuleScope, options: WorkspaceModuleAccessOptions = {}): (moduleId: string) => Promise<void> {
+    return this.checker(scope, options, this.features?.forRequest?.(scope) ?? ((featureKey) => this.features?.requireFeature({ ...scope, featureKey })));
+  }
+
+  private checker(
+    scope: WorkspaceModuleScope, options: WorkspaceModuleAccessOptions, requireFeature: (featureKey: string) => Promise<unknown> | undefined,
+  ): (moduleId: string) => Promise<void> {
+    let records: Promise<WorkspaceRecordData[]> | undefined;
     const active = new Set<string>();
-    const resolving = new Set<string>();
-    const requireModule = async (candidate: string): Promise<void> => {
+    const requireModule = async (candidate: string, resolving: Set<string>): Promise<void> => {
       if (active.has(candidate)) return;
       if (resolving.has(candidate)) throw new WorkspaceModuleAccessError('WORKSPACE_MODULE_DEPENDENCY_CYCLE', 'O catálogo de módulos possui uma dependência circular.', 500);
       resolving.add(candidate);
@@ -61,15 +74,15 @@ export class WorkspaceModuleAccessService implements WorkspaceModuleAccess {
         }
         // Só inquilino e empresa: o estado do módulo é da empresa inteira. Quem chama pode mandar um escopo maior (o dos relatórios traz
         // `businessUnitIds: 'all'`), e o repositório de registros leria esse campo como filtro de unidade (JUNCAO-W6: 500 para o dono).
-        records ??= await listAllWorkspaceRecordItems(this.records, { tenantId: scope.tenantId, companyId: scope.companyId, resource: 'modules' });
-        const state = records.find((item) => isModuleState(item, candidate));
+        records ??= listAllWorkspaceRecordItems(this.records, { tenantId: scope.tenantId, companyId: scope.companyId, resource: 'modules' });
+        const state = (await records).find((item) => isModuleState(item, candidate));
         if (state && !isCapabilityInstalled(capabilityStatusFromRecord(state))) {
           throw new WorkspaceModuleAccessError('WORKSPACE_MODULE_NOT_INSTALLED', `O módulo ${candidate} não está instalado para esta empresa.`, 409);
         }
       }
       const featureKey = workspaceModuleFeatureKeys[candidate];
-      if (featureKey && this.features) await this.features.requireFeature({ ...scope, featureKey });
-      for (const dependency of workspaceModuleDependencies[candidate] ?? []) await requireModule(dependency);
+      if (featureKey) await requireFeature(featureKey);
+      for (const dependency of workspaceModuleDependencies[candidate] ?? []) await requireModule(dependency, resolving);
       if (options.requireExternalReadiness !== false) {
         const readiness = await this.resolveReadiness(scope, candidate);
         if (readiness.activationStatus === 'configuration_required') {
@@ -84,7 +97,7 @@ export class WorkspaceModuleAccessService implements WorkspaceModuleAccess {
       resolving.delete(candidate);
       active.add(candidate);
     };
-    await requireModule(moduleId);
+    return (moduleId) => requireModule(moduleId, new Set());
   }
 
   async resolveReadiness(scope: WorkspaceModuleScope, moduleId: string): Promise<WorkspaceModuleReadiness> {

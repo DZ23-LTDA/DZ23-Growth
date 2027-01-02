@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
-import { DatabaseService } from '../api/src/database/index.js';
+import { DatabaseService, withoutLock } from '../api/src/database/index.js';
 import { FinanceJobDegradedError } from '../api/src/scheduler/finance-job-degraded.js';
 import {
   MEDIA_RETENTION_JOB, MEDIA_RETENTION_MAX_PER_ROUND, MEDIA_RETENTION_SYSTEM_ACTOR, createMediaRetentionJob, purgeExpiredMedia,
@@ -19,8 +19,8 @@ import type { DueMedia, MediaRetentionRuntime } from '../api/src/service-orders/
  * operações. O traço da assinatura e as fotos da OS ficam guardados 5 anos depois do fechamento da OS e são apagados DE VERDADE no fim
  * do prazo: o objeto no armazenamento e a referência no banco. QUAIS vencem é do banco (função f6_service_order_media_due, no fuso da
  * empresa; prova no Postgres real em f6-expurgo-midia-os.integration.test.ts); aqui, a ordem das coisas com um banco de mentira:
- *   - trilha de intenção ANTES; depois, na MESMA transação: confere de novo e apaga a referência → apaga o objeto → trilha de feito;
- *   - armazenamento falhou → a referência volta (transação desfeita), a rodada degrada, os outros seguem;
+ *   - trilha de intenção ANTES; depois confere de novo → apaga o objeto, sem transação aberta → apaga a referência com a trilha de feito;
+ *   - armazenamento falhou → a referência fica, a rodada degrada, os outros seguem;
  *   - o banco diz que não venceu mais (trava aberta no meio) → o objeto NÃO é apagado;
  *   - caminho de outra empresa → nunca apagado;
  *   - nada de caminho do arquivo, nome ou conteúdo na trilha ou no log.
@@ -58,6 +58,7 @@ function fakeRuntime(storage: MemoryServiceOrderStorage, due: DueMedia[], option
       purged.push(...tx.marks);
       return result;
     },
+    whileDue: async (_scope, _today, attachmentId, _actor, act) => (options.stillDue && !options.stillDue(attachmentId) ? null : act(withoutLock)),
     markPurged: async (tx, _scope, _today, attachmentId, actor) => {
       expect(actor).toBe(MEDIA_RETENTION_SYSTEM_ACTOR);
       if (options.stillDue && !options.stillDue(attachmentId)) return false;
@@ -103,7 +104,7 @@ describe('FIX-PEND-88: rotina expurgo-midia-os (traço e fotos da OS ao fim da g
     expect(JSON.stringify(audits)).not.toMatch(/service-orders\//u);
   });
 
-  it('armazenamento falhou: a referência não é apagada (transação desfeita), a rodada continua e termina degradada', async () => {
+  it('armazenamento falhou: a referência não é apagada, a rodada continua e termina degradada', async () => {
     const storage = new MemoryServiceOrderStorage();
     const items = [media(1), media(2)];
     seed(storage, items);

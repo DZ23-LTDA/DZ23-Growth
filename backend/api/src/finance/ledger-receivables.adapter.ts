@@ -146,6 +146,8 @@ export interface LedgerReceivablesStore<Tx> {
   /** Quem atualizou a venda por último (confirmou, cancelou, trocou o dono). */
   saleActor(tx: Tx, scope: SalesScope, saleId: string): Promise<string | undefined>;
   links(tx: Tx, scope: SalesScope, saleId: string): Promise<LedgerSaleLink[]>;
+  /** Os vínculos de várias vendas numa leitura só; a venda sem vínculo fica de fora. */
+  linksOfSales(tx: Tx, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>>;
   insertLinks(tx: Tx, scope: SalesScope, input: { saleId: string; effectKey: string; actorId: string; links: Array<{ installment: number; finInstallmentId: string }> }): Promise<void>;
   /** Tipo de cada item do catálogo (os que não acharem ficam de fora). */
   itemKinds(tx: Tx, scope: SalesScope, itemIds: readonly string[]): Promise<Map<string, CatalogItemKind>>;
@@ -340,38 +342,53 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     if (!isLedgerUuid(saleId)) return [];
     return this.read(scope, tx, async (work) => {
       const links = await this.deps.store.links(work, scope, saleId);
-      if (links.length === 0) return [];
-      const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
-      const rows = await this.installmentRows(work, scope, links.map(linkTarget));
-      // FIX-O21A (T-O20-01): a parcela renegociada segue a cadeia (título novo renegociado de novo) até as folhas.
-      const renegotiated = await resolveRenegotiationChains([...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id),
-        this.chainReads(work, scope), today);
-      return links.map((link) => {
-        const id = linkTarget(link);
-        const row = rows.get(id.toLowerCase());
-        if (!row) return { installment: link.installment, receivableId: id, status: 'cancelada' as const, amountCents: 0, paidCents: 0, dueDate: '' };
-        if (row.status === 'renegociada') {
-          // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
-          // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
-          // FIX-O22A (T-O21-04): a mesma função do embrulho do PDV (`renegotiatedPaidCents`), seja qual for o status.
-          const chain = renegotiated.get(row.id);
-          return {
-            installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
-            paidCents: renegotiatedPaidCents({ amountCents: row.amountCents, paidBeforeCents: row.paidCents, receivedCents: chain?.receivedCents ?? 0 }),
-            dueDate: row.dueDate,
-          };
-        }
-        const status = installmentStatus(row, today);
+      return links.length === 0 ? [] : (await this.statusesOf(work, scope, new Map([[saleId, links]]))).get(saleId)!;
+    });
+  }
+
+  async statusForSales(scope: SalesScope, saleIds: readonly string[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
+    return this.read(scope, tx, async (work) => {
+      const bySale = new Map(saleIds.map((saleId): [string, SaleReceivableStatus[]] => [saleId, []]));
+      const links = await this.deps.store.linksOfSales(work, scope, saleIds.filter(isLedgerUuid));
+      for (const [saleId, statuses] of await this.statusesOf(work, scope, links)) bySale.set(saleId, statuses);
+      return bySale;
+    });
+  }
+
+  /** As parcelas vinculadas a cada venda, lidas juntas: o número de consultas não depende de quantas vendas são. */
+  private async statusesOf(work: Tx, scope: SalesScope, linksOf: ReadonlyMap<string, readonly LedgerSaleLink[]>): Promise<Map<string, SaleReceivableStatus[]>> {
+    if (linksOf.size === 0) return new Map();
+    const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
+    const rows = await this.installmentRows(work, scope, [...linksOf.values()].flat().map(linkTarget));
+    // FIX-O21A (T-O20-01): a parcela renegociada segue a cadeia (título novo renegociado de novo) até as folhas.
+    const renegotiated = await resolveRenegotiationChains([...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id),
+      this.chainReads(work, scope), today);
+    const statusOf = (link: LedgerSaleLink): SaleReceivableStatus => {
+      const id = linkTarget(link);
+      const row = rows.get(id.toLowerCase());
+      if (!row) return { installment: link.installment, receivableId: id, status: 'cancelada' as const, amountCents: 0, paidCents: 0, dueDate: '' };
+      if (row.status === 'renegociada') {
+        // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
+        // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
+        // FIX-O22A (T-O21-04): a mesma função do embrulho do PDV (`renegotiatedPaidCents`), seja qual for o status.
+        const chain = renegotiated.get(row.id);
         return {
-          installment: link.installment,
-          receivableId: id,
-          status,
-          amountCents: row.amountCents,
-          paidCents: status === 'paga' ? Math.max(row.paidCents, row.amountCents) : row.paidCents,
+          installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
+          paidCents: renegotiatedPaidCents({ amountCents: row.amountCents, paidBeforeCents: row.paidCents, receivedCents: chain?.receivedCents ?? 0 }),
           dueDate: row.dueDate,
         };
-      });
-    });
+      }
+      const status = installmentStatus(row, today);
+      return {
+        installment: link.installment,
+        receivableId: id,
+        status,
+        amountCents: row.amountCents,
+        paidCents: status === 'paga' ? Math.max(row.paidCents, row.amountCents) : row.paidCents,
+        dueDate: row.dueDate,
+      };
+    };
+    return new Map([...linksOf].map(([saleId, links]) => [saleId, links.map(statusOf)]));
   }
 
   async openAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
@@ -501,16 +518,9 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return aggregate;
   }
 
-  /** Parcelas do razão pelo id (sem travar), lidas pelos documentos delas. */
+  /** Parcelas do razão pelo id, sem travar. */
   private async installmentRows(tx: Tx, scope: SalesScope, ids: readonly string[]): Promise<Map<string, InstallmentRow>> {
-    const documents = new Set((await this.deps.store.installmentDocuments(tx, scope, ids)).values());
-    const rows = new Map<string, InstallmentRow>();
-    const wanted = new Set(ids.map((id) => id.toLowerCase()));
-    for (const documentId of documents) {
-      const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
-      for (const row of aggregate?.installments ?? []) if (wanted.has(row.id)) rows.set(row.id, row);
-    }
-    return rows;
+    return new Map((await this.deps.ledger.readInstallments(tx, scope, [...ids])).map((row) => [row.id, row]));
   }
 
   /**
@@ -901,16 +911,24 @@ export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<Da
   }
 
   async links(tx: DatabaseTransaction, scope: SalesScope, saleId: string): Promise<LedgerSaleLink[]> {
+    return (await this.linksOfSales(tx, scope, [saleId])).get(saleId.toLowerCase()) ?? [];
+  }
+
+  async linksOfSales(tx: DatabaseTransaction, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>> {
+    const found = new Map<string, LedgerSaleLink[]>();
+    if (!saleIds.some(isLedgerUuid)) return found;
     const result = await tx.execute(sql`
-      SELECT installment, fin_installment_id::text AS fin_installment_id, workspace_record_id::text AS workspace_record_id, effect_key
+      SELECT sale_id::text AS sale_id, installment, fin_installment_id::text AS fin_installment_id, workspace_record_id::text AS workspace_record_id, effect_key
         FROM public.sales_receivable_links
-       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ${saleId}::uuid
-       ORDER BY installment
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND sale_id = ANY (${uuidArray(saleIds)})
+       ORDER BY sale_id, installment
     `);
-    return result.rows.map((raw) => {
-      const row = raw as { installment: number | string; fin_installment_id: string | null; workspace_record_id: string | null; effect_key: string };
-      return { installment: Number(row.installment), finInstallmentId: row.fin_installment_id, workspaceRecordId: row.workspace_record_id, effectKey: row.effect_key };
-    });
+    for (const raw of result.rows) {
+      const row = raw as { sale_id: string; installment: number | string; fin_installment_id: string | null; workspace_record_id: string | null; effect_key: string };
+      found.set(row.sale_id, [...(found.get(row.sale_id) ?? []),
+        { installment: Number(row.installment), finInstallmentId: row.fin_installment_id, workspaceRecordId: row.workspace_record_id, effectKey: row.effect_key }]);
+    }
+    return found;
   }
 
   async insertLinks(tx: DatabaseTransaction, scope: SalesScope, input: {
@@ -1177,6 +1195,15 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
     return (this.linkRows.get(companyKey(scope)) ?? []).filter((link) => link.saleId === saleId)
       .sort((a, b) => a.installment - b.installment)
       .map(({ installment, finInstallmentId, workspaceRecordId, effectKey }) => ({ installment, finInstallmentId, workspaceRecordId, effectKey }));
+  }
+
+  async linksOfSales(tx: unknown, scope: SalesScope, saleIds: readonly string[]): Promise<Map<string, LedgerSaleLink[]>> {
+    const found = new Map<string, LedgerSaleLink[]>();
+    for (const saleId of saleIds) {
+      const links = await this.links(tx, scope, saleId);
+      if (links.length > 0) found.set(saleId, links);
+    }
+    return found;
   }
 
   async insertLinks(_tx: unknown, scope: SalesScope, input: { saleId: string; effectKey: string; actorId: string; links: Array<{ installment: number; finInstallmentId: string }> }): Promise<void> {

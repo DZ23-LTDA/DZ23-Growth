@@ -109,9 +109,9 @@ describe('FIX-O22A (T-O21-02): a cadeia de renegociação do adaptador lê as pa
     expect(countEight.calls.get('renegotiatedInto')).toHaveLength(8);
     expect(countEight.calls.get('renegotiationItems')).toHaveLength(8);
     expect(countOne.calls.get('renegotiationInstallments')).toEqual([1]);
-    // O adaptador não lê mais título por título: o findDocument direto é o mesmo com 1 ou 8 títulos (só a parcela da venda).
-    expect(countEight.direct()).toBe(countOne.direct());
-    expect(countOne.direct()).toBe(1);
+    // O adaptador não lê título nenhum um a um, nem o da parcela da venda: todas as parcelas vêm em lote.
+    expect(countEight.direct()).toBe(0);
+    expect(countOne.direct()).toBe(0);
   });
 
   it('o resultado não muda: quitado o 8º título, a parcela da venda fica paga com 4000', async () => {
@@ -182,10 +182,10 @@ async function viaPos(graph: Graph, prefix: string) {
   const execute = async (query: SQL) => {
     const { sql: text, params } = new PgDialect().sqlToQuery(query);
     const asked = params.filter((param): param is string => typeof param === 'string').flatMap((param) => param.split(','));
-    if (text.includes('public.sales_documents')) return { rows: [{ internal_notes: posMirrorMarker(randomUUID()) }] };
+    if (text.includes('public.sales_documents')) return { rows: [{ id: params[2], internal_notes: posMirrorMarker(randomUUID()) }] };
     if (text.includes('public.pos_finance_ledger_entries')) {
       return { rows: [{
-        payment_index: 0, record_id: null, amount_cents: String(graph.oldAmount), installment_id: data.root, installment_status: 'renegociada',
+        sale_id: params[2], payment_index: 0, record_id: null, amount_cents: String(graph.oldAmount), installment_id: data.root, installment_status: 'renegociada',
         installment_amount_cents: String(graph.oldAmount), installment_paid_cents: String(graph.oldPaid), installment_due_date: '2026-12-10',
       }] };
     }
@@ -225,6 +225,7 @@ async function viaAdapter(graph: Graph, prefix: string) {
   const ledger = {
     findDocument: async (_tx: unknown, _scope: unknown, documentId: string) => (documentId === data.rootDocument ? { installments: [rootRow] }
       : data.installments.has(documentId) ? { installments: data.installments.get(documentId) } : null),
+    readInstallments: async () => [rootRow],
   };
   const adapter = new LedgerReceivablesAdapter<unknown>({
     store, ledger, setup: {}, service: {}, transaction: (_scope: unknown, work: (inner: unknown) => Promise<unknown>) => work({}),

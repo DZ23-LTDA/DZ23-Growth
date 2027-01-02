@@ -25,6 +25,7 @@ import type { FISCAL_FINANCE_CONTRACT_VERSION, SettlementConsumerBackend, Settle
 export interface SettlementFiscalDocument {
   id: string;
   status: string;
+  /** O que o cliente paga: com CBS e IBS por fora quando a nota os cobra (`payable_cents`). */
   totalCents: number;
   factDate: string;
   environment: FiscalEnvironment;
@@ -138,7 +139,7 @@ export class PostgresSettlementFiscalReader implements SettlementFiscalReader<Da
     // F4-J2: a nota da venda/PDV autorizada no próprio pedido passa por aqui ANTES de o vínculo nota ↔ origem ser gravado (ele
     // vem depois, de quem pediu a emissão); a própria nota guarda a origem (`origin_kind`/`origin_id`). O ciclo do contrato
     // (id composto) continua só pelo vínculo.
-    const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status, d.document_cents, d.fact_date::text AS fact_date, d.environment, d.purpose,
+    const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status, COALESCE(d.payable_cents, d.document_cents) AS document_cents, d.fact_date::text AS fact_date, d.environment, d.purpose,
         d.calculation_id::text AS calculation_id,
         COALESCE(o.sales_document_id::text, CASE WHEN d.origin_kind = 'venda' THEN lower(d.origin_id) END) AS sales_document_id,
         COALESCE(o.pos_sale_id::text, CASE WHEN d.origin_kind = 'pdv' THEN lower(d.origin_id) END) AS pos_sale_id
@@ -181,7 +182,7 @@ export class PostgresSettlementFiscalReader implements SettlementFiscalReader<Da
             AND NOT EXISTS (SELECT 1 FROM public.fiscal_document_origins AS v WHERE v.tenant_id = n.tenant_id AND v.company_id = n.company_id AND v.fiscal_document_id = n.id
               AND v.pos_sale_id IS NOT NULL)`);
     }
-    const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status, d.document_cents
+    const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status, COALESCE(d.payable_cents, d.document_cents) AS document_cents
       FROM public.fiscal_documents AS d
       WHERE d.tenant_id = ${tenant} AND d.company_id = ${companyId}
         AND d.id IN (${sql.join(branches, sql` UNION `)})

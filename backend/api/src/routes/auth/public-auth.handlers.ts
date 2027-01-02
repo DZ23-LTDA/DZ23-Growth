@@ -1989,10 +1989,7 @@ export async function handlePublicAuthSecurityEvents(
   if (!tenantId) {
     throw new PublicAuthError('AUTH_SESSION_FORBIDDEN', 'Authenticated tenant context is invalid.');
   }
-  const events = (await app.authSessionAudit.listByUser(actor.id))
-    .filter((event) => (!event.tenantId || event.tenantId === tenantId) && isUserVisibleSecurityAction(event.action))
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-    .slice(0, 50)
+  const events = (await app.authSessionAudit.listByUser(actor.id, { tenantId, actions: USER_VISIBLE_SECURITY_ACTIONS, limit: 50 }))
     .map((event): PublicAuthSecurityEventSummary => ({
       id: event.id,
       action: event.action,
@@ -2005,20 +2002,20 @@ export async function handlePublicAuthSecurityEvents(
   return successResponse({ events }, request.id);
 }
 
-function isUserVisibleSecurityAction(action: AuthSessionAuditAction): boolean {
-  return action === 'session_created'
-    || action === 'session_revoked'
-    || action === 'session_device_renamed'
-    || action === 'session_revoke_all_requested'
-    || action === 'refresh_reused'
-    || action === 'refresh_failed'
-    || action === 'passkey_registered'
-    || action === 'passkey_authenticated'
-    || action === 'passkey_authentication_failed'
-    || action === 'passkey_removed'
-    || action === 'credential_removed'
-    || action === 'second_factor_request';
-}
+const USER_VISIBLE_SECURITY_ACTIONS: readonly AuthSessionAuditAction[] = [
+  'session_created',
+  'session_revoked',
+  'session_device_renamed',
+  'session_revoke_all_requested',
+  'refresh_reused',
+  'refresh_failed',
+  'passkey_registered',
+  'passkey_authenticated',
+  'passkey_authentication_failed',
+  'passkey_removed',
+  'credential_removed',
+  'second_factor_request',
+];
 
 export async function handlePublicAuthOtherSessionsRevoke(
   request: FastifyRequest,

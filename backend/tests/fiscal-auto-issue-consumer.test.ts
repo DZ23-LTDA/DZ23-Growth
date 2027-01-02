@@ -8,6 +8,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { FiscalAutoIssueConsumer } from '../api/src/fiscal/origins/auto-issue.consumer.js';
 import { createAutoIssueIssuer } from '../api/src/fiscal/origins/auto-issue.issuer.js';
 import { createFiscalAutoIssueJob, FISCAL_AUTO_ISSUE_JOB } from '../api/src/fiscal/origins/auto-issue.job.js';
+import { AutoIssuePendingsService } from '../api/src/fiscal/origins/auto-issue.pendings.js';
 import { inMemoryAutoIssueBackend } from '../api/src/fiscal/origins/auto-issue.repository.js';
 import { postgresFiscalAutoIssueRuntime } from '../api/src/fiscal/origins/auto-issue.runtime.js';
 import { AUTO_ISSUE_ACTOR, AUTO_ISSUE_PENDING_PREFIX, autoIssueKey } from '../api/src/fiscal/origins/auto-issue.types.js';
@@ -118,6 +119,22 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     const after = await run();
     expect(after).toMatchObject({ processed: 1, issued: 0, pendings: 0 });
     expect(h.provider.issued).toHaveLength(0);
+  });
+
+  it('atraso: só com a emissão ligada, só do que foi gravado depois de ligar, e some quando a rotina lê', async () => {
+    const pendings = new AutoIssuePendingsService(auto);
+    const at = (iso: string) => pendings.delayedSince(SCOPE, new Date(iso));
+    const sale = await twoProducts();
+    settle(sale.id, { at: '2026-12-20T11:30:00.000Z' });
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
+    await turnOn();
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
+    settle(sale.id, { at: '2026-12-20T12:30:00.000Z' });
+    expect(await at('2026-12-20T12:59:00.000Z')).toBeNull();
+    expect(await at('2026-12-20T13:01:00.000Z')).toBe('2026-12-20T12:30:00.000Z');
+    expect(await pendings.delayedSince({ tenantId: randomUUID(), companyId: SCOPE.companyId }, new Date('2026-12-20T13:01:00.000Z'))).toBeNull();
+    await run();
+    expect(await at('2026-12-20T20:00:00.000Z')).toBeNull();
   });
 
   it('cada nota automática grava o standingApprovalId e sai pela trilha do sistema', async () => {

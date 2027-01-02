@@ -92,7 +92,7 @@ describeWithDatabase('SEG-13: arquivo que o cliente manda à Sofia, no PostgreSQ
     store = new SofiaStorageMediaStore(storage, new DrizzleSofiaMediaRegistry(database));
     const assets = new AssetService(new DrizzleAssetRepository(database), storage);
     jobs = new PrivacyEraseJobs(database, { memoryEnabled: () => false, forgetMemory: async () => false,
-      removeFile: async ({ scope, assetId, actorId, requestId }) => { await assets.remove({ ...scope, id: assetId, actorId, requestId, forgetName: true }); } });
+      removeFile: async ({ scope, assetId, actorId, requestId, whileLocked }) => { await assets.remove({ ...scope, id: assetId, actorId, requestId, forgetName: true, whileLocked }); } });
   }, 60_000);
   beforeEach(async () => {
     await cleanup();

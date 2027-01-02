@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { companies, companyMemberships, tenantMemberships } from '../../membership/index.js';
 import { billingOnboardingRequests, workspaces } from './provisioning.schema.js';
@@ -11,6 +11,8 @@ import type { MembershipRole } from '../../membership/index.js';
 import type {
   BillingOnboardingRecord,
   BillingProvisioningRepository,
+  FirstAccessClaim,
+  FirstAccessOutcome,
   ProvisioningRecordRef,
 } from './provisioning.types.js';
 import type { BillingOnboardingRequestRow } from './provisioning.schema.js';
@@ -252,6 +254,38 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
     return onboardingFromRow(required(row, 'ONBOARDING_SAVE_FAILED'));
   }
 
+  async claimFirstAccessEmail(input: FirstAccessClaim): Promise<BillingOnboardingRecord | undefined> {
+    const { emailStatus, updatedAt } = billingOnboardingRequests;
+    const [row] = await this.withTenantScope(input.tenantId, input.companyId, (client) => client.update(billingOnboardingRequests).set({
+      setupTokenHash: input.setupTokenHash,
+      setupTokenExpiresAt: input.setupTokenExpiresAt,
+      emailStatus: 'sending',
+      updatedAt: input.now,
+    }).where(and(
+      eq(billingOnboardingRequests.id, input.id),
+      eq(billingOnboardingRequests.tenantId, input.tenantId),
+      eq(billingOnboardingRequests.companyId, input.companyId),
+      inArray(billingOnboardingRequests.status, openOnboardingStatuses),
+      isNull(billingOnboardingRequests.setupTokenConsumedAt),
+      or(isNull(emailStatus), eq(emailStatus, 'failed'), and(eq(emailStatus, 'sending'), lt(updatedAt, input.staleBefore))),
+    )).returning());
+    return row ? onboardingFromRow(row) : undefined;
+  }
+
+  async finishFirstAccessEmail(input: FirstAccessOutcome): Promise<void> {
+    await this.withTenantScope(input.tenantId, input.companyId, (client) => client.update(billingOnboardingRequests).set({
+      status: sql`CASE WHEN ${billingOnboardingRequests.status} = 'completed' THEN 'completed' ELSE ${onboardingStatusOf[input.emailStatus]} END`,
+      emailStatus: input.emailStatus,
+      errorCode: input.errorCode ?? null,
+      updatedAt: input.now,
+    }).where(and(
+      eq(billingOnboardingRequests.id, input.id),
+      eq(billingOnboardingRequests.tenantId, input.tenantId),
+      eq(billingOnboardingRequests.companyId, input.companyId),
+      eq(billingOnboardingRequests.setupTokenHash, input.setupTokenHash),
+    )));
+  }
+
   async markOnboardingCompleted(input: { id: string; tenantId: string; companyId: string; consumedAt: Date }): Promise<void> {
     const [updated] = await this.withTenantScope(input.tenantId, input.companyId, (client) => client.update(billingOnboardingRequests).set({
       status: 'completed',
@@ -468,6 +502,28 @@ export class InMemoryBillingProvisioningRepository implements BillingProvisionin
     this.onboarding.set(record.checkoutSessionId, record);
     return record;
   }
+  async claimFirstAccessEmail(input: FirstAccessClaim) {
+    const [key, record] = [...this.onboarding.entries()].find(([, item]) => item.id === input.id) ?? [];
+    const due = record && openOnboardingStatuses.includes(record.status) && !record.setupTokenConsumedAt
+      && (!record.emailStatus || record.emailStatus === 'failed' || (record.emailStatus === 'sending' && new Date(record.updatedAt) < input.staleBefore));
+    if (!key || !due) return undefined;
+    const claimed: BillingOnboardingRecord = {
+      ...record, setupTokenHash: input.setupTokenHash, setupTokenExpiresAt: input.setupTokenExpiresAt.toISOString(), emailStatus: 'sending', updatedAt: input.now.toISOString(),
+    };
+    this.onboarding.set(key, claimed);
+    return claimed;
+  }
+
+  async finishFirstAccessEmail(input: FirstAccessOutcome) {
+    for (const [key, { errorCode: _previous, ...record }] of this.onboarding.entries()) {
+      if (record.id !== input.id || record.setupTokenHash !== input.setupTokenHash) continue;
+      this.onboarding.set(key, {
+        ...record, status: record.status === 'completed' ? 'completed' : onboardingStatusOf[input.emailStatus], emailStatus: input.emailStatus,
+        ...(input.errorCode ? { errorCode: input.errorCode } : {}), updatedAt: input.now.toISOString(),
+      });
+    }
+  }
+
   async markOnboardingCompleted(input: { id: string; tenantId: string; companyId: string; consumedAt: Date }) {
     for (const [key, record] of this.onboarding.entries()) {
       if (record.id === input.id && record.tenantId === input.tenantId && record.companyId === input.companyId && openOnboardingStatuses.includes(record.status) && !record.setupTokenConsumedAt) {
@@ -507,9 +563,10 @@ const openOnboardingStatuses: BillingOnboardingRecord['status'][] = [
   'provisioned',
   'email_sent',
   'email_skipped',
-  // Open, not finished: the account exists and nobody can get into it.
-  'email_failed',
 ];
+
+/** O banco só aceita estes estados; o e-mail que falhou aparece em `email_status` e `error_code`, e o cadastro segue aberto para novo envio. */
+const onboardingStatusOf = { sent: 'email_sent', skipped: 'email_skipped', failed: 'provisioned' } as const;
 
 function provisioningLockKey(ownerEmail: string): string {
   return `billing-provisioning:${ownerEmail.trim().toLowerCase()}`;

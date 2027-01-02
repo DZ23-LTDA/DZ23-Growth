@@ -4,7 +4,9 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
-import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf } from '../reports/engine/index.js';
+import {
+  ReportEngineError, buildReportScope, companyModuleGate, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf,
+} from '../reports/engine/index.js';
 import { postgresExportCompanyName, postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { ReportExportService, ReportExportServiceError } from '../reports/export/export.service.js';
 import { reportDeniedMessage } from '../reports/library/denied-message.js';
@@ -178,16 +180,7 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
   const reports = [...(dependencies.reports ?? REPORTS_LIBRARY)];
   const now = dependencies.now ?? (() => new Date());
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
   const storage = dependencies.storage ?? (app.hasDecorator('storage') ? app.storage : unavailableStorage);
   const companyName = dependencies.companyName ?? (dependencies.executor ? undefined : postgresExportCompanyName);
   const service = new ReportExportService<unknown>({

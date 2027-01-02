@@ -427,34 +427,32 @@ export class ReportExportService<Tx> {
     const limit = job.limit ?? 200;
     for (let index = 0; index < limit; index += 1) {
       if (index > 0 && index % 50 === 0 && job.checkpoint) await job.checkpoint();
-      let done: boolean;
       try {
-        done = await this.deps.backend.transaction(scope, async (tx) => {
-          const row = await repository.nextExpired(tx, scope, job.now);
-          if (!row) return true;
-          // Apaga o objeto ANTES de marcar: se o apagar falha, a linha continua pronta (vencida) e a próxima rodada tenta.
-          if (row.storageKey !== null) {
-            try {
-              await this.deps.storage.deleteObject(row.storageKey);
-            } catch {
-              throw new ReportExportServiceError('REPORT_EXPORT_STORAGE_UNAVAILABLE');
-            }
+        const row = await this.deps.backend.transaction(scope, (tx) => repository.nextExpired(tx, scope, job.now));
+        if (!row) break;
+        // Apaga o objeto ANTES de marcar e fora da transação: se o apagar falha, a linha continua pronta (vencida) e a próxima rodada tenta.
+        // Duas rotinas ao mesmo tempo: apagar de novo não faz mal, e só uma marca.
+        if (row.storageKey !== null) {
+          try {
+            await this.deps.storage.deleteObject(row.storageKey);
+          } catch {
+            throw new ReportExportServiceError('REPORT_EXPORT_STORAGE_UNAVAILABLE');
           }
-          if (!(await repository.markExpired(tx, scope, row.id, { at: job.now.toISOString(), actor: EXPORT_CLEANUP_SYSTEM_ACTOR }))) return false;
+        }
+        await this.deps.backend.transaction(scope, async (tx) => {
+          if (!(await repository.markExpired(tx, scope, row.id, { at: job.now.toISOString(), actor: EXPORT_CLEANUP_SYSTEM_ACTOR }))) return;
           await this.audit(job.audit, {
             action: 'reports.export.expired', resource: 'report_exports', recordId: row.id, scope, actorKind: 'system', actorId: EXPORT_CLEANUP_SYSTEM_ACTOR,
             summary: 'Arquivo de exportação vencido (7 dias) apagado do armazenamento.',
             after: { ...this.sourceFields(row), sha256: row.sha256, expiresAt: row.expiresAt },
           }, tx);
           report.expired += 1;
-          return false;
         });
       } catch (error) {
         report.failed += 1;
         report.codes.push(codeOf(error));
         break;
       }
-      if (done) break;
     }
     return report;
   }

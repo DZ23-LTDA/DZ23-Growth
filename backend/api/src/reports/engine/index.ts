@@ -13,6 +13,7 @@ export {
   postgresReportReadExecutor, sqlStateOf,
 } from './read-transaction.js';
 export type { ReadOnlyTx, ReportReadExecutor, ReportReadInput, ReportReadSnapshot } from './read-transaction.js';
+export { companyModuleGate } from './module-gate.js';
 export { ReportEngineError, assertReportResult, buildReportResult, metricLookupOf, withComparison } from './report-envelope.js';
 export type { MetricLookup, ReportEngineErrorCode, ReportResultInput } from './report-envelope.js';
 export { assertLibrary, comparisonPeriodOf, reportFiltersSchema, resolveBaseFilters, runReport } from './report-runner.js';

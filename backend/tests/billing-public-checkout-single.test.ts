@@ -162,11 +162,11 @@ describe('teste grátis: toda sessão que alguém recebeu e ainda aceita conclus
   /** Sem conta e sem cobrança; ou uma conta e uma assinatura. */
   const emDia = async (t: Bancada) => expect([0, 1].includes(stripe.cobrando().length) && Boolean(await t.conta(EMAIL)) === (stripe.cobrando().length === 1)).toBe(true);
 
-  const PASSOS = ['checkout.sessions.retrieve', 'checkout.sessions.expire', 'checkout.sessions.create', 'confirm', 'reserve', 'recordBillingEvent', 'bindCheckout'] as const;
+  const PASSOS = ['checkout.sessions.retrieve', 'checkout.sessions.expire', 'checkout.sessions.create', 'confirm', 'reserve', 'recordCurrentCheckout', 'bindCheckout'] as const;
   /** O passo não responde: antes de acontecer, ou depois de já ter acontecido. */
   const semResposta = (t: Bancada, passo: (typeof PASSOS)[number], quando: 'antes' | 'depois') => {
     if (passo.startsWith('checkout.')) { stripe.falha = { metodo: passo, quando }; return; }
-    const alvo = (passo === 'recordBillingEvent' ? t.repository : t.reservas) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const alvo = (passo === 'recordCurrentCheckout' ? t.repository : t.reservas) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const real = alvo[passo]!.bind(alvo);
     vi.spyOn(alvo, passo).mockImplementationOnce(async (...args) => {
       if (quando === 'depois') await real(...args);
@@ -193,7 +193,7 @@ describe('teste grátis: toda sessão que alguém recebeu e ainda aceita conclus
     const pedido = await t.pedirCodigo(EMAIL);
     let aviso: Record<string, unknown> | undefined;
     const tentar = () => { try { aviso ??= stripe.pagarCheckout(primeira.id); } catch { /* já encerrado: ninguém conclui */ } };
-    const [alvo, nome] = passo.startsWith('checkout.') ? [stripe.client.checkout.sessions, passo.split('.')[2]!] : [passo === 'recordBillingEvent' ? t.repository : t.reservas, passo];
+    const [alvo, nome] = passo.startsWith('checkout.') ? [stripe.client.checkout.sessions, passo.split('.')[2]!] : [passo === 'recordCurrentCheckout' ? t.repository : t.reservas, passo];
     const metodos = alvo as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const real = metodos[nome]!.bind(metodos);
     vi.spyOn(metodos, nome).mockImplementationOnce(async (...args) => { tentar(); return real(...args); });

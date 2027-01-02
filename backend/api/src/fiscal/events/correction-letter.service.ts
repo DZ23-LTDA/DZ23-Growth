@@ -200,8 +200,8 @@ export interface CorrectLetterResult {
 }
 
 /** Porta do arquivo fiscal da G1 (`FiscalArchiveService.store`). */
-export interface CorrectionLetterArchivePort<Tx = unknown> {
-  store(tx: Tx, ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
+export interface CorrectionLetterArchivePort {
+  storeNow(ctx: FiscalArchiveContext, input: FiscalFileStoreInput): Promise<FiscalFileStoreResult>;
 }
 
 export interface FiscalCorrectionLetterLogger {
@@ -214,7 +214,7 @@ export interface FiscalCorrectionLetterServiceDeps<Tx = unknown> {
   providers: FiscalProviderResolver;
   clock: { now(): Date };
   /** G1: guarda o XML do evento depois de `registrada` (fora da transação do pedido; nunca lança). */
-  archive?: CorrectionLetterArchivePort<Tx>;
+  archive?: CorrectionLetterArchivePort;
   logger?: FiscalCorrectionLetterLogger;
 }
 
@@ -652,7 +652,7 @@ export class FiscalCorrectionLetterService<Tx = unknown> implements FiscalCorrec
       const body = firstRead ?? await resolved.client.downloadXml(resolved.context, {
         type: row.type, reference: row.reference, event: { kind: 'carta_correcao', sequence: letter.providerSequence ?? letter.sequence },
       });
-      await this.deps.backend.transaction(scope, (tx) => archive.store(tx, ctx, { documentId: row.id, kind: 'xml_evento', eventId: letter.eventId as string, body, source: resolved.providerId }));
+      await archive.storeNow(ctx, { documentId: row.id, kind: 'xml_evento', eventId: letter.eventId, body, source: resolved.providerId });
       return true;
     } catch (error) {
       this.deps.logger?.error({ event: 'fiscal.cce.archive_failed', documentId: row.id, sequence: letter.sequence, code: (error as { code?: string }).code ?? null },

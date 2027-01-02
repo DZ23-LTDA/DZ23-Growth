@@ -19,6 +19,10 @@ export class UsersService {
     return (await this.repository()).getUserById({ userId });
   }
 
+  async getUsersByIds(userIds: readonly string[]): Promise<Map<string, User>> {
+    return (await this.repository()).getUsersByIds(userIds);
+  }
+
   async getUserByEmail(email: string): Promise<User | undefined> {
     return (await this.repository()).getUserByEmail({ email: normalizeUserEmail(email) });
   }

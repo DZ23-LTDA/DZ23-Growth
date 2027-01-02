@@ -26,6 +26,7 @@ export type UserPersistenceRow = {
 
 export interface UserPersistenceClient {
   findUserById(userId: string): Promise<UserPersistenceRow | undefined>;
+  findUsersByIds(userIds: readonly string[]): Promise<UserPersistenceRow[]>;
   findUserByEmail(email: string): Promise<UserPersistenceRow | undefined>;
   insertUser(input: CreateUserInput): Promise<UserPersistenceRow>;
   updateUserStatus(input: UpdateUserStatusInput): Promise<UserPersistenceRow | undefined>;
@@ -49,6 +50,16 @@ export class DrizzleUserRepository implements UserRepository {
       const row = await this.client.findUserById(input.userId);
 
       return row ? toUser(row) : undefined;
+    } catch (error) {
+      throw normalizeUsersError(error);
+    }
+  }
+
+  async getUsersByIds(userIds: readonly string[]): Promise<Map<string, User>> {
+    const wanted = [...new Set(userIds)].filter((userId) => userId !== '');
+    if (wanted.length === 0) return new Map();
+    try {
+      return new Map((await this.client.findUsersByIds(wanted)).map((row) => [row.id, toUser(row)]));
     } catch (error) {
       throw normalizeUsersError(error);
     }

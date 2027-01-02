@@ -6,7 +6,9 @@ import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
 import { ReportDefinitionsService, assertReportsShare, definitionCapabilities, reportListCapabilities } from '../reports/builder/definitions.service.js';
 import { CONSTRUTOR_METRICS } from '../reports/catalog/metrics/construtor.metrics.js';
 import { METRIC_CATALOG } from '../reports/catalog/index.js';
-import { buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor } from '../reports/engine/index.js';
+import {
+  buildReportScope, companyModuleGate, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor,
+} from '../reports/engine/index.js';
 import { postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { postgresRequesterAccess } from '../reports/export/requester-access.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
@@ -196,17 +198,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   const sink = dependencies.audit ?? auditSinkOf(app);
   const metricLookup = metricLookupOf([...(dependencies.metricCatalog ?? METRIC_CATALOG), ...CONSTRUTOR_METRICS]);
   const timeout = dependencies.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: dependencies.statementTimeoutMs };
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      // Módulo desligado, fora da licença ou do plano (4xx): o conjunto/relatório some. Falha do banco (5xx) sobe.
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
   const datasetEnabled = async (scope: ReportScope, dataset: Dataset): Promise<boolean> => {
     const moduleId = DATASET_WORKSPACE_MODULE[dataset.module];
     return moduleId !== undefined && moduleEnabled(scope, moduleId);

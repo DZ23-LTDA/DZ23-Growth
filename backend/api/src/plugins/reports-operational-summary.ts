@@ -2,7 +2,7 @@ import { assertPeriodLimit, PERIOD_PRESETS, resolvePeriod } from '../../../share
 import { requireAnyAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import {
-  DEFAULT_STATEMENT_TIMEOUT_MS, ReportEngineError, buildReportScope, postgresCompanyTimeZone, postgresReportReadExecutor, reportRunContextOf, reportSessionOf,
+  DEFAULT_STATEMENT_TIMEOUT_MS, ReportEngineError, buildReportScope, companyModuleGate, postgresCompanyTimeZone, postgresReportReadExecutor, reportRunContextOf, reportSessionOf,
 } from '../reports/engine/index.js';
 import { postgresOperationalSummaryReader } from '../reports/indicators/operational-summary.reader.js';
 import { OPERATIONAL_BLOCKS, OPERATIONAL_BLOCK_SOURCES, OPERATIONAL_SOURCE_TARGETS, summarizeOperational } from '../reports/indicators/operational-summary.service.js';
@@ -124,17 +124,7 @@ export async function registerOperationalSummaryRoutes(app: FastifyInstance, dep
   const executor = dependencies.executor ?? postgresReportReadExecutor(app.database);
   const reader = dependencies.reader ?? postgresOperationalSummaryReader;
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
-    try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
-      return true;
-    } catch (error) {
-      // Módulo desligado, fora da licença ou do plano (4xx): o bloco some. Falha do banco (5xx) sobe.
-      const status = (error as { statusCode?: unknown })?.statusCode;
-      if (typeof status === 'number' && status >= 400 && status < 500) return false;
-      throw error;
-    }
-  });
+  const moduleEnabled = dependencies.moduleEnabled ?? companyModuleGate(app);
 
   const accessFirst = async (request: FastifyRequest) => {
     reportSessionOf(request);

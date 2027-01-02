@@ -6,7 +6,7 @@ import { archivedNumbers, isArchivedAddress, previousOwnersSql } from '../../omn
 import { openLegalHoldsOf } from './subject-requests.repository.js';
 
 import type { SQL } from 'drizzle-orm';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseTransaction, HoldLock } from '../../database/index.js';
 import type { SubjectScope } from './subject-requests.types.js';
 
 /*
@@ -168,6 +168,14 @@ export async function holdReached(tx: DatabaseTransaction, scope: SubjectScope, 
 /** Quem registra processo na empresa espera esta transação acabar (o gatilho de privacy_legal_holds pede a mesma trava). */
 export async function lockLegalHolds(tx: DatabaseTransaction, scope: SubjectScope): Promise<void> {
   await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${`dz23:legal_holds:${scope.tenantId}:${scope.companyId}`}, 0))`);
+}
+
+/**
+ * A mesma trava, mantida depois do COMMIT até a ação externa acabar (`withTenantScopeThen`). Pedir por último, já com `lockLegalHolds` na
+ * transação: a conexão que tem a trava a recebe de novo sem entrar na fila.
+ */
+export async function keepLegalHolds(hold: HoldLock, scope: SubjectScope): Promise<void> {
+  await hold(`dz23:legal_holds:${scope.tenantId}:${scope.companyId}`, 'shared');
 }
 
 /** As pessoas e depois a empresa: a mesma ordem de quem registra o processo, para um não travar o outro. */

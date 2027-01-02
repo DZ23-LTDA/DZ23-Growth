@@ -5,6 +5,8 @@ import { isArchivedAddress } from '../omnichannel/previous-owner.js';
 import type { InboxScope } from '../inbox/index.js';
 import type { InboxQualitySample, OmnichannelOutboxLeaseStore } from '../omnichannel/index.js';
 import { errorResponse } from '../core/responses.js';
+import { listPageQuerySchema, pageOf, rowWindow } from '../core/list-page.js';
+import type { RowWindow } from '../core/list-page.js';
 import { requireInternalNetwork } from '../security/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isWhatsAppSendNotStarted, sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
@@ -269,11 +271,10 @@ export async function registerPublicInboxRoutes(
   };
   // Listas respeitam `view`: perfil com "só as suas" em conversas vê só as atribuídas a ele (e a
   // trilha e a qualidade só dessas). Os perfis prontos não usam "só as suas" no atendimento.
-  const visibleConversations = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }) => {
-    const conversations = await app.inbox.list(scope);
-    if (await canViewAllOf(request, 'inbox')) return { conversations, all: true };
-    const actorId = request.actor?.id ?? '';
-    return { conversations: conversations.filter((item) => item.assigneeActorId === actorId), all: false };
+  const visibleConversations = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }, window?: RowWindow) => {
+    const all = await canViewAllOf(request, 'inbox');
+    const conversations = await app.inbox.list(scope, { ...(all ? {} : { assigneeActorId: request.actor?.id ?? '' }), ...(window ? { window } : {}) });
+    return { conversations, all };
   };
   // A ação vale para a conversa: com "só as suas", só a atribuída a quem pede; as outras respondem como inexistentes.
   const conversationFor = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }, id: string, action: AccessAction) => {
@@ -588,7 +589,9 @@ export async function registerPublicInboxRoutes(
   });
   app.get('/api/inbox/conversations', async (request) => {
     const scope = await readable(request);
-    return successResponse((await visibleConversations(request, scope)).conversations.map(viewConversation), request.id);
+    const page = listPageQuerySchema.parse(request.query);
+    const { items, meta } = pageOf((await visibleConversations(request, scope, rowWindow(page))).conversations, page);
+    return successResponse(items.map(viewConversation), request.id, meta);
   });
   app.post('/api/inbox/conversations/:id/intelligence', mutation, async (request) => {
     const actor = requireAuthentication(request);

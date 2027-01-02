@@ -7,7 +7,7 @@
  */
 import Stripe from 'stripe';
 
-import { STRIPE_API_VERSION } from '../api/src/billing/stripe-node.gateway.js';
+import { STRIPE_API_VERSION } from '../api/src/billing/stripe-api-version.js';
 import { PORTAL_PLAN_CHANGE_WARNING, checkStripeWebhookEndpoints, type StripeWebhookEndpoint } from '../api/src/billing/webhooks/webhook-endpoint-check.js';
 
 const url = process.argv.find((item) => item.startsWith('--url='))?.slice('--url='.length).trim();

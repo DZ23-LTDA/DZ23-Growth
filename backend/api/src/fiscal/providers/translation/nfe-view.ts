@@ -146,7 +146,7 @@ export interface NfeItemView {
   cest: string | null;
   cfop: string;
   cBenef: string | null;
-  /** `cAtivSN` (NT 2026.005, 2.2): '01' = revenda, a única atividade que o motor calcula para quem paga CBS e IBS por fora. `null` = não informa. */
+  /** `cAtivSN` (NT 2026.005, 2.2): '01' = revenda e venda de produção própria (Anexo I); ver `simplesActivityOf`. `null` = não informa. */
   simplesActivity: '01' | null;
   unit: string;
   quantityDec: string;
@@ -168,7 +168,7 @@ export interface NfeItemView {
   ibsCbs: NfeIbsCbsView | null;
   /** `null` = sem IPI na regra de operação (nem linha, nem CST 51-55). */
   ipi: NfeIpiView | null;
-  /** R27: vItem (NT 2025.002 v1.61, VB01-10), com CBS e IBS. `null` = nota sem CBS nem IBS cobrados. */
+  /** R27: vItem (NT 2025.002 v1.62, VB01-10), com CBS e IBS. `null` = nota que não leva os totais da reforma. */
   totalCents: number | null;
 }
 
@@ -535,6 +535,28 @@ function ipiView(doc: Dz23FiscalDocument, item: Dz23Item, index: number): NfeIpi
   return { group: 'IPITrib', cEnq, cst, baseCents: line.baseCents, ratePpm: line.aliquotaPpm, valueCents: line.valorCents };
 }
 
+/** Dia local da emissão (`dhEmi`), que é o que as vigências das notas técnicas olham. */
+const emissionDay = (doc: Dz23FiscalDocument): string => identificationOf(doc).dhEmi.slice(0, 10);
+
+/** O Simples informa a atividade nas notas emitidas desde este dia: as de 2026 saem como sempre saíram. */
+const SIMPLES_ACTIVITY_SINCE = '2027-01-01';
+/** CFOP de venda de mercadoria, no estado ou para outro: produção própria e revenda. */
+const OWN_PRODUCTION_SALE = /^[56](101|103|105|401|402)$/u;
+const RESALE = /^(5(102|104|106|403|405)|6(102|104|106|403|404))$/u;
+
+/**
+ * `cAtivSN` (NT 2026.005 v1.01, 2.2 e 2.3): a empresa do Simples (CRT 1 e 2) diz a atividade de cada item; MEI e regime normal não.
+ * Quem paga por fora só tem revenda calculada pelo motor: '01'. Na guia única, só a venda de mercadoria tem resposta certa ('01'). O
+ * resto vai sem o código, que nenhuma regra de validação exige: produção própria no Amazonas (pode ser incentivada, Anexo II),
+ * operação sem incidência, devolução e CFOP que não é de venda.
+ */
+function simplesActivityOf(doc: Dz23FiscalDocument, item: Dz23Item, cfop: string): '01' | null {
+  const { crt, uf, tpRegimeIbsCbs } = doc.estabelecimento;
+  if (tpRegimeIbsCbs) return '01';
+  if ((crt !== '1' && crt !== '2') || doc.finalidade !== 'normal' || emissionDay(doc) < SIMPLES_ACTIVITY_SINCE || item.reforma?.cst === '410') return null;
+  return RESALE.test(cfop) || (uf !== 'AM' && OWN_PRODUCTION_SALE.test(cfop)) ? '01' : null;
+}
+
 function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identity: { codigo: string; unidade: string; gtin: string | null },
   omitPisCofins: boolean): NfeItemView {
   const ipi = ipiView(doc, item, index);
@@ -578,7 +600,7 @@ function itemView(doc: Dz23FiscalDocument, item: Dz23Item, index: number, identi
     ibsCbs: doc.estabelecimento.crt === '4' && doc.motorCalculo ? null : ibsCbsView(item, index),
     ipi,
     totalCents: null,
-    simplesActivity: doc.estabelecimento.tpRegimeIbsCbs ? '01' : null,
+    simplesActivity: simplesActivityOf(doc, item, cfop),
   };
 }
 
@@ -743,21 +765,43 @@ export function nfeViewOf(doc: Dz23FiscalDocument, model: 'nfe' | 'nfce', suppor
   };
 }
 
+/** Nota com o grupo IBSCBS exige vNFTot, e item com valores exige vItem (VB01-05 e W60-05): homologação neste dia, produção em 26/04/2027. */
+const ITEM_TOTAL_REQUIRED_SINCE = '2027-03-29';
+
 /**
- * R27: vItem de cada item (VB01-10: produto − desconto + frete + seguro + outras + ST + IPI + CBS + IBS) e vNFTot (W60-10: soma dos
- * vItem). Só na nota que cobra CBS e IBS por fora; Simples na guia única, MEI e 2026 ficam sem os dois. Confere com os totais do motor.
+ * A nota que não cobra CBS nem IBS leva os dois totais? Simples na guia única e operação sem valores: iguais ao preço. Devolução de nota
+ * que só destacava: a VB01-10 soma o destacado (a exceção é só para emissão em 2025 e 2026). Os outros casos seguem sem os dois.
+ */
+function needsItemTotal(doc: Dz23FiscalDocument, items: readonly NfeItemView[]): boolean {
+  return emissionDay(doc) >= ITEM_TOTAL_REQUIRED_SINCE && items.some((item) => item.ibsCbs !== null)
+    && (doc.finalidade === 'devolucao' || items.every((item) => !item.ibsCbs?.values));
+}
+
+/** VB01-10: produto − desconto + frete + seguro + outras + ST + IPI + CBS + IBS. */
+function itemTotalOf(item: NfeItemView, reformCents: number): number {
+  return item.grossCents - item.discountCents + item.freightCents + item.insuranceCents + item.otherCents + (item.icms.st?.valueCents ?? 0)
+    + (item.ipi?.group === 'IPITrib' ? item.ipi.valueCents : 0) + reformCents;
+}
+
+/**
+ * R27: vItem de cada item (VB01-10) e vNFTot (W60-10: soma dos vItem). Na nota que cobra CBS e IBS por fora, confere com os totais do
+ * motor; na que não cobra, só quando o leiaute exige (`needsItemTotal`). MEI e 2026 ficam sem os dois.
  */
 function payableOf(doc: Dz23FiscalDocument, items: NfeItemView[], documentCents: number): number | null {
   const expected = doc.totais.aPagarCents;
   if (!doc.itens.some((item) => chargedLines(item).length > 0)) {
     if (expected !== undefined && expected !== documentCents) throw totalsMismatch('totais.aPagarCents', documentCents, expected);
-    return null;
+    if (!needsItemTotal(doc, items)) return null;
+    for (const item of items) {
+      const values = item.ibsCbs?.values;
+      item.totalCents = itemTotalOf(item, values ? values.cbs.valueCents + values.ibsUf.valueCents + values.ibsMun.valueCents : 0);
+    }
+    return items.reduce((total, item) => total + item.totalCents!, 0);
   }
   let payable = 0;
   for (const [index, item] of items.entries()) {
     const source = doc.itens[index]!;
-    item.totalCents = item.grossCents - item.discountCents + item.freightCents + item.insuranceCents + item.otherCents + (item.icms.st?.valueCents ?? 0)
-      + (item.ipi?.group === 'IPITrib' ? item.ipi.valueCents : 0) + chargedLines(source).reduce((acc, line) => acc + line.valorCents, 0);
+    item.totalCents = itemTotalOf(item, chargedLines(source).reduce((acc, line) => acc + line.valorCents, 0));
     if (source.totalItemCents !== undefined && source.totalItemCents !== item.totalCents) throw totalsMismatch(`itens[${index}].totalItemCents`, item.totalCents, source.totalItemCents);
     payable += item.totalCents;
   }

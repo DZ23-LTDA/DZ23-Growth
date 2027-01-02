@@ -8,7 +8,7 @@ import { brl } from "./sales-form.schema";
 /** R27: antes de confirmar, a pessoa vê o preço, o que muda nele e o total (e por que a nota não sai, quando não sai). */
 export function SaleConfirmation({ sale, busy = false, onConfirm }: { sale: SaleToConfirm; busy?: boolean; onConfirm: (approval: SaleApproval) => void }) {
   const difference: Array<[string, number]> = sale.taxesOnTopCents === 0 ? [] : [[totalDifferenceLabel(sale.taxesOnTopCents), sale.taxesOnTopCents]];
-  const rows: Array<[string, number]> = [["Preço combinado", sale.agreedCents], ...difference, ["Total a cobrar", sale.totalCents]];
+  const rows: Array<[string, number]> = [["Preço combinado", sale.agreedCents], ...difference, ["Cliente paga", sale.totalCents]];
   return (
     <div className="space-y-2 text-foreground">
       <dl className="grid max-w-xs grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums">

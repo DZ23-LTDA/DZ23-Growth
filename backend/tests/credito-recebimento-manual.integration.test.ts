@@ -141,7 +141,8 @@ describeWithDatabase('crédito de imposto no recebimento feito à mão (PostgreS
     expect(await sql('SELECT amount_due_source AS s, payable_cents::int AS p, issued_on::text AS d FROM public.purchase_receipt_line_reform_taxes WHERE receipt_id = $1 ORDER BY payable_cents DESC', [id]))
       .toEqual([{ s: 'digitado', p: 100_000, d: '2027-01-10' }, { s: 'digitado', p: 50_000, d: '2027-01-10' }]);
     // A DRE abate o crédito no mês da conta, e a devolução o desfaz; a conferência diária chega ao mesmo valor por outro caminho.
-    expect(await creditos()).toEqual([[{ month: '2027-01', cents: 25_585 }], 25_585n, []]);
+    const nenhum = { purchaseCredits: [], reformCredits: [] };
+    expect(await creditos()).toEqual([{ purchaseCredits: [{ month: '2027-01', cents: 25_585 }], reformCredits: [] }, { credits: 25_585n, reform: 0n }, nenhum]);
     const back: number[] = [];
     for (const qtyMilli of [3_333, 6_667]) {
       const lines = receipt.lines.map((line) => ({ receiptLineId: line.id, qtyMilli }));
@@ -149,7 +150,7 @@ describeWithDatabase('crédito de imposto no recebimento feito à mão (PostgreS
       const done = await devolucoes().confirm(ctx(), { receiptId: id, lines, previewHash: dev.previewHash, idempotencyKey: `dev-${randomUUID()}` });
       back.push(done.purchaseReturn.payableValueCents!);
       const rest = back.length === 1 ? 25_585 - (back[0]! - done.purchaseReturn.valueCents) : 0;
-      expect(await creditos()).toEqual([rest === 0 ? [] : [{ month: '2027-01', cents: rest }], BigInt(rest), []]);
+      expect(await creditos()).toEqual([{ purchaseCredits: rest === 0 ? [] : [{ month: '2027-01', cents: rest }], reformCredits: [] }, { credits: BigInt(rest), reform: 0n }, nenhum]);
     }
     expect(back.reduce((sum, value) => sum + value, 0)).toBe(150_000);
     expect(await sql('SELECT (i.amount_cents - i.paid_cents)::int AS aberto FROM public.fin_installments AS i WHERE i.document_id = $1', [receipt.payableDocumentId])).toEqual([{ aberto: 0 }]);

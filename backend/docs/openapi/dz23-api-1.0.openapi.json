@@ -21380,6 +21380,496 @@
         }
       }
     },
+    "/api/platform/stopped": {
+      "get": {
+        "summary": "Lista o que parou em cada fila do sistema",
+        "tags": [
+          "platform"
+        ],
+        "description": "Só códigos, datas e a empresa; nenhum dado de cliente. Do mais antigo para o mais novo. `total` é da fila inteira.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "avisos_da_stripe",
+                "notas_em_duvida",
+                "arquivos_fiscais",
+                "devolucoes_de_cota",
+                "relatorios",
+                "apagamentos",
+                "assinaturas_desconhecidas",
+                "avisos_de_pagamento",
+                "pacotes_fiscais",
+                "vendas_do_caixa",
+                "mensagens",
+                "cobrancas",
+                "emails",
+                "redefinicoes_de_senha"
+              ]
+            },
+            "in": "query",
+            "name": "queue",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 1
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "queue",
+                          "retryable",
+                          "total",
+                          "items"
+                        ],
+                        "properties": {
+                          "queue": {
+                            "type": "string",
+                            "enum": [
+                              "avisos_da_stripe",
+                              "notas_em_duvida",
+                              "arquivos_fiscais",
+                              "devolucoes_de_cota",
+                              "relatorios",
+                              "apagamentos",
+                              "assinaturas_desconhecidas",
+                              "avisos_de_pagamento",
+                              "pacotes_fiscais",
+                              "vendas_do_caixa",
+                              "mensagens",
+                              "cobrancas",
+                              "emails",
+                              "redefinicoes_de_senha"
+                            ]
+                          },
+                          "retryable": {
+                            "type": "boolean",
+                            "description": "Repetir nesta fila é seguro."
+                          },
+                          "total": {
+                            "type": "integer"
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "queue",
+                                "id",
+                                "companyId",
+                                "reason",
+                                "attempts",
+                                "stoppedAt",
+                                "waiting",
+                                "lastRetry"
+                              ],
+                              "properties": {
+                                "queue": {
+                                  "type": "string",
+                                  "enum": [
+                                    "avisos_da_stripe",
+                                    "notas_em_duvida",
+                                    "arquivos_fiscais",
+                                    "devolucoes_de_cota",
+                                    "relatorios",
+                                    "apagamentos",
+                                    "assinaturas_desconhecidas",
+                                    "avisos_de_pagamento",
+                                    "pacotes_fiscais",
+                                    "vendas_do_caixa",
+                                    "mensagens",
+                                    "cobrancas",
+                                    "emails",
+                                    "redefinicoes_de_senha"
+                                  ]
+                                },
+                                "id": {
+                                  "type": "string"
+                                },
+                                "companyId": {
+                                  "type": "string",
+                                  "nullable": true
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "nullable": true
+                                },
+                                "attempts": {
+                                  "type": "integer",
+                                  "nullable": true
+                                },
+                                "stoppedAt": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                },
+                                "waiting": {
+                                  "type": "boolean",
+                                  "description": "Já está na vez de tentar de novo."
+                                },
+                                "lastRetry": {
+                                  "type": "object",
+                                  "nullable": true,
+                                  "required": [
+                                    "at",
+                                    "outcome"
+                                  ],
+                                  "properties": {
+                                    "at": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "outcome": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Fila ou página inválida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Fila ou página inválida.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/platform/stopped/{queue}/{id}/retry": {
+      "post": {
+        "summary": "Repete um item parado, uma vez, com a mesma chave",
+        "tags": [
+          "platform"
+        ],
+        "description": "Devolve o mesmo item à fila dele, ou lê o mesmo aviso no provedor. Fica registrado quem pediu e o que deu.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "avisos_da_stripe",
+                "notas_em_duvida",
+                "arquivos_fiscais",
+                "devolucoes_de_cota",
+                "relatorios",
+                "apagamentos",
+                "assinaturas_desconhecidas",
+                "avisos_de_pagamento",
+                "pacotes_fiscais",
+                "vendas_do_caixa",
+                "mensagens",
+                "cobrancas",
+                "emails",
+                "redefinicoes_de_senha"
+              ]
+            },
+            "in": "path",
+            "name": "queue",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedido atendido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido atendido.",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "ok",
+                        "retried",
+                        "status",
+                        "reason"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "retried": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "requeued",
+                            "processed",
+                            "kept"
+                          ],
+                          "description": "requeued: voltou à fila. processed: terminou agora. kept: tentou e continua parado."
+                        },
+                        "reason": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Só a administração master.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Só a administração master.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "O item não está mais parado, não existe ou a fila não repete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O item não está mais parado, não existe ou a fila não repete.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Já está sendo processado, ou o provedor não tem mais o aviso.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Já está sendo processado, ou o provedor não tem mais o aviso.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Indisponível no momento.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Indisponível no momento.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/platform/services": {
       "get": {
         "summary": "Read /api/platform/services",
@@ -61481,7 +61971,7 @@
         "tags": [
           "sales"
         ],
-        "description": "Query: status (rascunho | ativo | suspenso | encerrado), partyId, q (número, pessoa ou observações). Exige contracts.view; \"só os seus\" filtra pelo dono.",
+        "description": "Query: status (rascunho | ativo | suspenso | encerrado), partyId, q (número, pessoa ou observações), page e pageSize (200 por padrão e no máximo). Exige contracts.view; \"só os seus\" filtra pelo dono.",
         "security": [
           {
             "bearerAuth": []
@@ -61489,11 +61979,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items }: resumo de cada contrato (sem itens), do maior número para o menor",
+            "description": "{ items }: resumo de cada contrato (sem itens), do maior número para o menor; meta: page, pageSize e hasMore",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items }: resumo de cada contrato (sem itens), do maior número para o menor",
+                  "description": "{ items }: resumo de cada contrato (sem itens), do maior número para o menor; meta: page, pageSize e hasMore",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -67493,11 +67983,11 @@
             }
           },
           "503": {
-            "description": "Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado (HTTP 503).",
+            "description": "Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado. CREDIT_CHECK_NOT_RECORDED: consultada e cobrada, sem gravar; não repetir (HTTP 503).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado (HTTP 503).",
+                  "description": "Consulta pronta aguardando a credencial do provedor, provedor fora do ar ou auditoria que não gravou; nada foi gravado. CREDIT_CHECK_NOT_RECORDED: consultada e cobrada, sem gravar; não repetir (HTTP 503).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -67524,7 +68014,8 @@
                             "CREDIT_PROVIDER_NOT_CONFIGURED",
                             "CREDIT_PROVIDER_UNAVAILABLE",
                             "CREDIT_PROVIDER_RATE_LIMITED",
-                            "AUDIT_WRITE_FAILED"
+                            "AUDIT_WRITE_FAILED",
+                            "CREDIT_CHECK_NOT_RECORDED"
                           ]
                         },
                         "message": {
@@ -169735,7 +170226,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Query status? (aberta | resolvida), establishmentId?, limit? (1–200, padrão 50). Mais nova primeiro. Perfil com notas fiscais só dos seus: lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). Exige notas fiscais: ver.",
+        "description": "Query status? (aberta | resolvida), establishmentId?, limit? (1–200, padrão 50). Mais nova primeiro. Perfil com notas fiscais só dos seus: lista vazia com count 0 e restricted: true. count = total com os mesmos filtros (além do limit). delayedSince = desde quando a emissão ligada está parada há mais de 30 minutos, ou null. Exige notas fiscais: ver.",
         "security": [
           {
             "bearerAuth": []
@@ -169743,11 +170234,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items, count, restricted }",
+            "description": "{ items, count, restricted, delayedSince }",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items, count, restricted }",
+                  "description": "{ items, count, restricted, delayedSince }",
                   "type": "object",
                   "additionalProperties": true
                 }

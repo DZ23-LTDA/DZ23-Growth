@@ -3,7 +3,7 @@ import { assertSafeCents } from '../../../../shared/src/money.js';
 
 import { NET_REVENUE_SINCE, netRevenuePeriod } from '../../reports/library/sales-taxes.reader.js';
 import { DEFAULT_DRE_LINES, defaultDreLayoutId } from './default-layout.js';
-import { buildDreReport, validateLayout, withSaleTaxes } from './dre-layout.js';
+import { buildDreReport, validateLayout, withReformCredits, withSaleTaxes } from './dre-layout.js';
 import { DrizzleDreRepository, InMemoryDreRepository, isDreUuid, translateDreError } from './dre.repository.js';
 import { DreError, MAX_DRE_LAYOUT_NAME, dreDateRange, dreMonths } from './dre.types.js';
 
@@ -103,13 +103,14 @@ export class DreService<Tx = unknown> {
       });
       const categories = await this.backend.repository.categories(tx, scope);
       const facts = applies && whole ? await this.backend.repository.salesTaxes(tx, scope, { since, from: fromDate, to: toDate }, units) : null;
-      const { rows, added, notesCents, purchaseCreditCents, postedCents } = facts ? withSaleTaxes(scope, input.from, [...earlier, ...aggregate.rows], facts, categories) : { rows: aggregate.rows, added: {}, ...NO_SALE_TAXES };
+      const { rows: taxed, added, notesCents, purchaseCreditCents, postedCents } = facts ? withSaleTaxes(scope, input.from, [...earlier, ...aggregate.rows], facts, categories) : { rows: aggregate.rows, added: {}, ...NO_SALE_TAXES };
+      const { rows, reformCreditCents } = withReformCredits(scope, input.from, taxed, facts?.reformCredits);
       const addedCents = Object.values(added).reduce((sum, cents) => assertSafeCents(sum + cents), 0);
       const report = buildDreReport({
         basis: input.basis, from: input.from, to: input.to, layoutId: layout.id, lines: layout.lines, closed, rows, categories,
-        ledgerResultCents: assertSafeCents(aggregate.ledgerResultCents - addedCents), partial,
+        ledgerResultCents: assertSafeCents(aggregate.ledgerResultCents - addedCents + reformCreditCents), partial,
       });
-      return applies ? { ...report, saleTaxes: { included: whole, addedCents, months: added, notesCents, purchaseCreditCents, postedCents, salesWithoutNote: facts?.salesWithoutNote ?? 0, ...(whole && units !== 'all' ? { salesWithoutNoteByUnit: true as const } : {}) } } : report;
+      return applies ? { ...report, saleTaxes: { included: whole, addedCents, months: added, notesCents, purchaseCreditCents, ...(reformCreditCents === 0 ? {} : { reformCreditCents }), postedCents, salesWithoutNote: facts?.salesWithoutNote ?? 0, ...(whole && units !== 'all' ? { salesWithoutNoteByUnit: true as const } : {}) } } : report;
     });
   }
 

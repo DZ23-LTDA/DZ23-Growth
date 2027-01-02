@@ -69,7 +69,7 @@ describe("ContractsList (F2-G5)", () => {
     const user = userEvent.setup();
     renderList("contrato-1");
     const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
-    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · R\$\s250,00/u)).toBeInTheDocument();
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · Cliente paga R\$\s250,00/u)).toBeInTheDocument();
     const preview = await within(panel).findByRole("table", { name: "Próximas 12 cobranças" });
     expect(within(preview).getAllByRole("row")).toHaveLength(13);
     expect(within(preview).getAllByText("com reajuste previsto")).toHaveLength(1);
@@ -86,7 +86,7 @@ describe("ContractsList (F2-G5)", () => {
     server.contracts = [{ ...makeContract(), nextCharge: { competence: "2027-01", agreedCents: 25_000, taxesOnTopCents: 2_153, totalCents: 27_153, fiscalBlock: null } }];
     renderList("contrato-1");
     const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
-    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · R\$\s271,53/u)).toBeInTheDocument();
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · Cliente paga R\$\s271,53/u)).toBeInTheDocument();
     expect(within(panel).getByText(/Preço combinado R\$\s250,00 \+ impostos por fora R\$\s21,53/u)).toBeInTheDocument();
     expect(await within(panel).findByText("Valores sem os impostos por fora, que entram em cada cobrança.")).toBeInTheDocument();
   });
@@ -103,10 +103,18 @@ describe("ContractsList (F2-G5)", () => {
     server.contracts = [{ ...makeContract(), nextCharge: { competence: "2027-01", agreedCents: 3_200, taxesOnTopCents: -1, totalCents: 3_199, fiscalBlock: null } }];
     renderList("contrato-1");
     const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
-    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · R\$\s31,99/u)).toBeInTheDocument();
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · Cliente paga R\$\s31,99/u)).toBeInTheDocument();
     expect(within(panel).getByText(/Preço combinado R\$\s32,00 − ajuste de centavo da nota R\$\s0,01/u)).toBeInTheDocument();
     expect(await within(panel).findByText("Valores sem o ajuste de centavo da nota, que entra em cada cobrança.")).toBeInTheDocument();
     expect(panel).not.toHaveTextContent("impostos por fora");
+  });
+
+  it("contrato suspenso não promete quanto o cliente paga: o imposto por fora só vem para contrato ativo (R27-D1)", async () => {
+    server.contracts = [{ ...makeContract(), status: "suspenso" }];
+    renderList("contrato-1");
+    const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+    expect(await within(panel).findByText(/Próxima cobrança: 10\/01\/2027 · R\$\s250,00/u)).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent("Cliente paga");
   });
 
   it("sem dado para calcular o imposto, a próxima cobrança diz o que falta e não promete total (R27-D1)", async () => {

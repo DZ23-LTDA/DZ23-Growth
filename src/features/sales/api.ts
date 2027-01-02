@@ -8,6 +8,7 @@
  * com ponto ("0.5"). As telas não chamam `api` direto: usam os hooks de `hooks.ts`.
  */
 import { listCatalogItems, type CatalogItem } from "@/features/catalog/api";
+import { readAllPages } from "@/lib/all-pages";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
@@ -346,9 +347,12 @@ export interface AdjustmentVersions {
 const contractPath = (id: string, action = "") => `/api/sales/contracts/${encodeURIComponent(id)}${action}`;
 
 export async function listContracts(params: { status?: ContractStatus; partyId?: string; q?: string } = {}): Promise<ContractSummary[]> {
-  return itemsOf<ContractSummary>(unwrap<unknown>(await api.get("/api/sales/contracts", {
-    query: { status: params.status, partyId: blank(params.partyId), q: blank(params.q) },
-  })));
+  return readAllPages(async (page) => {
+    const response = await api.get<unknown>("/api/sales/contracts", {
+      query: { status: params.status, partyId: blank(params.partyId), q: blank(params.q), page: page === 1 ? undefined : page },
+    });
+    return { data: itemsOf<ContractSummary>(unwrap<unknown>(response)), meta: { hasMore: (response as { meta?: { hasMore?: boolean } } | null)?.meta?.hasMore === true } };
+  });
 }
 
 export async function getContract(id: string): Promise<ContractDetail> {

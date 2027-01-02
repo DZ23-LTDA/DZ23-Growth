@@ -5,15 +5,19 @@ import { observabilityAuditEvents, observabilityIncidents, observabilityIntegrat
 import type { DatabaseService } from '../database/index.js';
 import type { ObservabilityRepository } from './observability.repository.js';
 import type { ObservabilityAuditEvent, ObservabilityIncident, ObservabilityIntegration, ObservabilityIntegrationAuditEvent, ObservabilityMetricsSnapshot, ObservabilityScope } from './observability.types.js';
+import type { RowWindow } from '../core/list-page.js';
 
 export class DrizzleObservabilityRepository implements ObservabilityRepository {
   constructor(private readonly database: DatabaseService) {}
 
-  async listIncidents(scope: ObservabilityScope): Promise<ObservabilityIncident[]> {
-    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(observabilityIncidents).where(and(
-      eq(observabilityIncidents.tenantId, scope.tenantId),
-      eq(observabilityIncidents.companyId, scope.companyId),
-    )).orderBy(desc(observabilityIncidents.openedAt)));
+  async listIncidents(scope: ObservabilityScope, window?: RowWindow): Promise<ObservabilityIncident[]> {
+    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => {
+      const incidents = tx.select().from(observabilityIncidents).where(and(
+        eq(observabilityIncidents.tenantId, scope.tenantId),
+        eq(observabilityIncidents.companyId, scope.companyId),
+      )).orderBy(desc(observabilityIncidents.openedAt), desc(observabilityIncidents.id));
+      return window ? incidents.limit(window.limit).offset(window.offset) : incidents;
+    });
     return rows.map(fromIncidentRow);
   }
 

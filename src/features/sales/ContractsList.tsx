@@ -135,12 +135,14 @@ function ContractPanel({ contractId, onClose }: { contractId: string | null; onC
 }
 
 /** R27-D1: com imposto por fora, a próxima cobrança é o total que o cliente paga, com o preço e o imposto ao lado. */
-function NextCharge({ next, charge }: { next: NonNullable<ContractDetail["next"]>; charge: ContractDetail["nextCharge"] }) {
+function NextCharge({ next, charge, active }: { next: NonNullable<ContractDetail["next"]>; charge: ContractDetail["nextCharge"]; active: boolean }) {
+  // Só no contrato ativo o servidor manda o que soma por fora; nos outros o valor aparece sem dizer quanto o cliente paga.
+  const label = active || charge ? "Cliente paga " : "";
   const unknown = charge !== undefined && charge.totalCents === null;
   return (
     <>
       <p className="font-medium tabular-nums">
-        {unknown ? `Próxima cobrança: ${dateBr(next.dueDate)}. O total ainda não pode ser calculado.` : `Próxima cobrança: ${dateBr(next.dueDate)} · ${brl(charge?.totalCents ?? next.amountCents)}`}
+        {unknown ? `Próxima cobrança: ${dateBr(next.dueDate)}. O total ainda não pode ser calculado.` : `Próxima cobrança: ${dateBr(next.dueDate)} · ${label}${brl(charge?.totalCents ?? next.amountCents)}`}
       </p>
       {charge?.taxesOnTopCents ? <p className="text-muted-foreground tabular-nums">{`Preço combinado ${brl(charge.agreedCents)} ${charge.taxesOnTopCents > 0 ? "+ impostos por fora" : "− ajuste de centavo da nota"} ${brl(Math.abs(charge.taxesOnTopCents))}`}</p> : null}
       {(charge?.fiscalBlock?.reasons ?? []).map((reason) => <p key={`${reason.code}-${reason.message}`} className="text-muted-foreground">{reason.message}</p>)}
@@ -174,7 +176,7 @@ function ContractBody({ contractId }: { contractId: string }) {
         </p>
         <p>Valor de cada cobrança: <span className="font-medium tabular-nums">{brl(contract.amountCents)}</span></p>
         {contract.next ? (
-          <NextCharge next={contract.next} charge={contract.nextCharge} />
+          <NextCharge next={contract.next} charge={contract.nextCharge} active={contract.status === "ativo"} />
         ) : contract.status === "ativo" ? null : (
           <p className="text-muted-foreground">Sem próxima cobrança: o contrato está {CONTRACT_STATUS_LABELS[contract.status].toLowerCase()}.</p>
         )}

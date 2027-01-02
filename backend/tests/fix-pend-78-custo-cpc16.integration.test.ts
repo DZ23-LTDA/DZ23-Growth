@@ -269,16 +269,16 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     const period = { from: '2027-01-01', to: '2027-01-31' };
     const credits = async () => [await database.withTenantScope(A, (tx: DatabaseTransaction) => postgresPurchaseCredits(tx, A, period)),
       await database.withTenantScope(A, (tx: DatabaseTransaction) => boughtCredits(tx, { ...A, timeZone: 'America/Sao_Paulo', today: '2027-01-15', ...period }))];
-    expect(await credits()).toEqual([[], 0n]);
+    expect(await credits()).toEqual([{ purchaseCredits: [], reformCredits: [] }, { credits: 0n, reform: 0n }]);
     await database.withTenantScope(A, (tx: DatabaseTransaction) => provisionFinanceDefaults(tx, A));
     await enter(est.simples, '2027-01-11T12:00:00Z', true);
-    expect(await credits()).toEqual([[], 0n]);
+    expect(await credits()).toEqual([{ purchaseCredits: [], reformCredits: [] }, { credits: 0n, reform: 0n }]);
     const { preview } = await enter(est.real, '2027-01-11T12:00:00Z', true);
     // Compra sem conta a pagar não tem despesa na DRE, e por isso também não tem crédito.
     await enter(est.real, '2027-01-12T12:00:00Z');
     const cents = preview.totals!.recoverableCreditCents!;
     expect(cents).toBeGreaterThan(18_000);
-    expect(await credits()).toEqual([[{ month: '2027-01', cents }], BigInt(cents)]);
+    expect(await credits()).toEqual([{ purchaseCredits: [{ month: '2027-01', cents }], reformCredits: [] }, { credits: BigInt(cents), reform: 0n }]);
   });
 
   it('versão corrigida (fechada) não vale: o estabelecimento corrigido de Presumido para Real abate como Real', async () => {

@@ -12,6 +12,8 @@
  *   DATABASE_SSL                      "true" liga TLS com verificação (padrão false)
  *   DATABASE_CONNECTION_TIMEOUT       ms para conectar (padrão 5000)
  *   DATABASE_STATEMENT_TIMEOUT        ms por comando (padrão 15000)
+ *   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT  ms de transação parada até o banco encerrar (padrão 60000)
+ *   DATABASE_LOCK_TIMEOUT             ms de espera por trava (padrão 15000)
  *   OMNICHANNEL_WORKER_HEALTH_PORT    porta do health (padrão 3341)
  *   OMNICHANNEL_WORKER_HEALTH_HOST    interface do health (padrão 127.0.0.1)
  *   OMNICHANNEL_WORKER_INTERVAL_MS    intervalo entre rodadas (padrão 5000)
@@ -76,6 +78,8 @@ export type OmnichannelWorkerSettings = {
   databaseSsl: boolean;
   connectionTimeoutMs: number;
   statementTimeoutMs: number;
+  idleInTransactionTimeoutMs: number;
+  lockTimeoutMs: number;
   healthPort: number;
   healthHost: string;
   intervalMs: number;
@@ -119,6 +123,8 @@ const settingsSchema = z.object({
   DATABASE_SSL: flag,
   DATABASE_CONNECTION_TIMEOUT: integer(5_000, 100, 120_000),
   DATABASE_STATEMENT_TIMEOUT: integer(15_000, 100, 600_000),
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT: integer(60_000, 1_000, 600_000),
+  DATABASE_LOCK_TIMEOUT: integer(15_000, 100, 600_000),
   OMNICHANNEL_WORKER_HEALTH_PORT: integer(3341, 0, 65_535),
   // F0-B7: só a interface interna do contêiner por padrão (o healthcheck roda lá dentro).
   OMNICHANNEL_WORKER_HEALTH_HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -173,6 +179,8 @@ export function readOmnichannelWorkerSettings(source: NodeJS.ProcessEnv): Omnich
     databaseSsl: env.DATABASE_SSL,
     connectionTimeoutMs: env.DATABASE_CONNECTION_TIMEOUT,
     statementTimeoutMs: env.DATABASE_STATEMENT_TIMEOUT,
+    idleInTransactionTimeoutMs: env.DATABASE_IDLE_IN_TRANSACTION_TIMEOUT,
+    lockTimeoutMs: env.DATABASE_LOCK_TIMEOUT,
     healthPort: env.OMNICHANNEL_WORKER_HEALTH_PORT,
     healthHost: env.OMNICHANNEL_WORKER_HEALTH_HOST,
     intervalMs: env.OMNICHANNEL_WORKER_INTERVAL_MS,
@@ -413,6 +421,8 @@ export async function runOmnichannelOutboxWorkerFromProcess(): Promise<void> {
       min: 0,
       connectionTimeoutMillis: settings.connectionTimeoutMs,
       statement_timeout: settings.statementTimeoutMs,
+      idle_in_transaction_session_timeout: settings.idleInTransactionTimeoutMs,
+      lock_timeout: settings.lockTimeoutMs,
       application_name: 'dz23-worker-omnichannel',
       ssl: settings.databaseSsl ? { rejectUnauthorized: true } : false,
     }), (error) => logger.error({ event: 'database.pool_error', code: connectionLossCode(error) }, 'database client failed'));

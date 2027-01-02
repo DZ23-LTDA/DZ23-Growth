@@ -1,6 +1,6 @@
 # ADR-0012 — Preço e tributos por fora: CBS e IBS na venda, na nota e na cobrança a partir de 2027
 
-- **Status:** proposto (R27-K1, 22/12/2026). Vira "aceito" depois da auditoria da junção em que a C1 entrar e do CI verde do retrato.
+- **Status:** aceito em 02/01/2027, com a parte principal da R27 publicada (tag `reforma-2027`). Proposto em 22/12/2026 (R27-K1).
   A implementação é das tarefas A1 a A5, B1 a B8, C1 a C6 e D1 a D7 da linha R27.
 - **Base:** cópia `dz23-ia-r27`, HEAD `ee2212503`.
 - **Normas de referência:** GOAL V3.2 §10; Plano Mestre V3.1 §18.9 e §18.12; ADR-0001 (dinheiro), ADR-0002 (datas), ADR-0004 (motor),
@@ -129,7 +129,8 @@ Valores exatos (ICMS 18 %, ISS 5 %, DIFAL 13,5 % e FCP 2 % SINTÉTICOS). A tabel
 
 - **Corrige o plano.** Esses campos estão em produção desde **14/12/2026**. "Implementação futura" é só do **evento** 412140, gerado pelo fisco.
 - PIS e COFINS com CST 49 e valor zero no Simples e no MEI até o emissor aceitar a ausência (R-27-07). A nota técnica dispensa os grupos; não achei regra que os proíba.
-- O DZ23 envia os campos do Simples quando o emissor declarar que os aceita (L-02).
+- O DZ23 envia `cAtivSN` em todo item da nota do Simples (CRT 1 e 2), sem perguntar ao emissor; MEI e regime normal não o levam. Por isso o emissor que
+  conhece o campo é atualizado **antes** do DZ23: o antigo recusa a nota. `gTribSN` ainda não vai: falta o cálculo oficial da alíquota efetiva (L-02).
 
 ### 2.10 Casos com aviso, sem inventar regra (R-27-14)
 

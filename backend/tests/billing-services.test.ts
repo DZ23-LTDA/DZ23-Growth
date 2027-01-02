@@ -118,6 +118,7 @@ function repository(
     getWebhookEvent: vi.fn(),
     recordWebhookEvent: vi.fn(),
     getLatestCheckoutEvent: vi.fn(async () => undefined),
+    recordCurrentCheckout: vi.fn(async (event: BillingEventRecord) => { events.push(event); return true; }),
     withUsageLock: vi.fn(async (_key: unknown, fn: () => Promise<unknown>) => fn()),
   } as unknown as BillingRepository & {
     events: BillingEventRecord[];
@@ -274,6 +275,54 @@ describe('FeatureFlagService', () => {
       'feature_checked',
       'feature_denied',
     ]);
+  });
+});
+
+describe('recursos conferidos no mesmo pedido', () => {
+  const scope = { tenantId: 'tenant_1', companyId: 'company_1' };
+  const KEY = 'crm.enabled';
+  const at = '2026-07-07T00:00:00.000Z';
+  const flag = (enabled: boolean, companyId?: string) => ({ id: `flag-${companyId ?? 'grupo'}`, tenantId: 'tenant_1', ...(companyId ? { companyId } : {}), featureKey: KEY, enabled, source: 'override' as const, createdAt: at, updatedAt: at });
+  const LIGADO = [undefined, true, false] as const;
+
+  function cenario(licensed: boolean, own?: boolean, group?: boolean, inPlan?: boolean) {
+    const repo = repository(undefined);
+    repo.getActiveSubscription = vi.fn(async () => (licensed ? subscription() : undefined));
+    repo.listSubscribedCompanyIds = vi.fn(async () => []);
+    repo.getPlanById = vi.fn(async () => plan());
+    repo.getPlanByCode = vi.fn(async () => plan());
+    repo.listFeatures = vi.fn(async () => [...(group === undefined ? [] : [flag(group)]), ...(own === undefined ? [] : [flag(own, 'company_1')])]);
+    repo.listPlanFeatures = vi.fn(async () => (inPlan === undefined ? [] : [{ id: 'pf', planId: 'plan_professional', featureKey: KEY, enabled: inPlan, createdAt: at, updatedAt: at }]));
+    return { repo, service: new FeatureFlagService(repo) };
+  }
+
+  it('em toda combinação de licença, liberação e plano, a resposta é a da regra; a repetição não lê nem registra de novo', async () => {
+    let casos = 0;
+    for (const licensed of [true, false]) for (const own of LIGADO) for (const group of LIGADO) for (const inPlan of LIGADO) {
+      const { repo, service } = cenario(licensed, own, group, inPlan);
+      const override = own ?? group;
+      const esperado = licensed
+        ? override === undefined
+          ? inPlan === undefined ? 'BILLING_FEATURE_NOT_CONFIGURED' : inPlan ? undefined : 'BILLING_FEATURE_DISABLED'
+          : override ? undefined : 'BILLING_FEATURE_OVERRIDE_DISABLED'
+        : override === false ? 'BILLING_FEATURE_OVERRIDE_DISABLED' : undefined;
+      const resposta = (work: Promise<void>) => work.then(() => undefined, (error: { code: string; statusCode: number }) => { expect(error.statusCode).toBe(403); return error.code; });
+      const nome = JSON.stringify({ licensed, own, group, inPlan });
+      const conferir = service.moduleFeatures(scope);
+      expect(await Promise.all([resposta(conferir(KEY)), resposta(conferir(` ${KEY.toUpperCase()} `)), resposta(conferir(KEY))]), nome).toEqual([esperado, esperado, esperado]);
+      expect(repo.listFeatures, nome).toHaveBeenCalledTimes(1);
+      expect(repo.events.map((event) => event.eventType), nome).toEqual([licensed ? (esperado ? 'feature_denied' : 'feature_checked') : 'license_denied']);
+      expect(await resposta(service.requireModuleFeature({ ...scope, featureKey: KEY })), nome).toBe(esperado);
+      casos += 1;
+    }
+    expect(casos).toBe(54);
+  });
+
+  it('o pedido seguinte lê de novo: a licença que acabou vale na hora', async () => {
+    const { repo, service } = cenario(true, undefined, undefined, false);
+    await expect(service.moduleFeatures(scope)(KEY)).rejects.toMatchObject({ code: 'BILLING_FEATURE_DISABLED' });
+    repo.listPlanFeatures = vi.fn(async () => [{ id: 'pf', planId: 'plan_professional', featureKey: KEY, enabled: true, createdAt: at, updatedAt: at }]);
+    await expect(service.moduleFeatures(scope)(KEY)).resolves.toBeUndefined();
   });
 });
 

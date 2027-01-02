@@ -94,9 +94,9 @@ export async function undoneTaxes(tx: DatabaseTransaction, query: RawTotalsQuery
 
 /**
  * O crédito de ICMS, PIS e Cofins das compras do período, compra a compra: parte do recebimento e procura a conta dele (o relatório parte do razão).
- * O que foi cobrado menos o que entrou no estoque, sem CBS e IBS; a devolução ao fornecedor tira a parte do que voltou.
+ * O que foi cobrado menos o que entrou no estoque; a devolução ao fornecedor tira a parte do que voltou. CBS e IBS por fora a recuperar somam à parte (`reform`).
  */
-export async function boughtCredits(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+export async function boughtCredits(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<{ credits: bigint; reform: bigint }> {
   const rows = (await tx.execute(sql`
     SELECT r.total_cost_cents::text AS cost, d.total_cents::text AS account, n.total_cents::text AS note, x.*,
            (SELECT COALESCE(SUM(-e.amount_cents), 0)::text FROM public.fin_ledger_entries AS e JOIN public.fin_categories AS c ON c.id = e.category_id AND ${mine('c', query)}
@@ -110,19 +110,24 @@ export async function boughtCredits(tx: DatabaseTransaction, query: RawTotalsQue
       FROM public.purchase_receipts AS r JOIN public.fin_documents AS d ON d.id = r.payable_document_id AND ${mine('d', query)}
       LEFT JOIN public.fiscal_received_documents AS n ON n.id = r.received_fiscal_document_id AND ${noteOf('n', query)}
      CROSS JOIN LATERAL (SELECT COUNT(*)::text AS lines, COUNT(l.xml_item_number)::text AS from_note, COALESCE(SUM(l.credit_icms_cents + l.credit_pis_cents + l.credit_cofins_cents), 0)::text AS typed,
-           COUNT(w.id)::text AS priced, COALESCE(SUM(w.payable_cents), 0)::text AS payable, COALESCE(SUM(w.cbs_credit_cents + w.ibs_credit_cents), 0)::text AS reform
+           COUNT(w.id)::text AS priced, COALESCE(SUM(w.payable_cents), 0)::text AS payable, COALESCE(SUM(CASE w.credit_status WHEN 'a_confirmar' THEN w.cbs_cents + w.ibs_cents END), 0)::text AS reform
          FROM public.purchase_receipt_lines AS l LEFT JOIN public.purchase_receipt_line_reform_taxes AS w ON w.receipt_line_id = l.id AND ${mine('w', query)} WHERE ${mine('l', query)} AND l.receipt_id = r.id) AS x
      WHERE ${mine('r', query)} AND r.status = 'confirmado'`)).rows as Row[];
-  return rows.reduce((sum, row) => {
+  const all = { credits: 0n, reform: 0n };
+  for (const row of rows) {
     const [cost, typed] = [big(row.cost), big(row.typed)];
     const fromNote = big(row.from_note) > 0n;
     const charged = big(row.priced) === big(row.lines) ? big(row.payable) : fromNote && row.note !== null ? big(row.note) : cost + typed;
-    const credit = fromNote ? charged - cost - big(row.reform) : typed;
-    if (credit <= 0n) return sum;
-    const undone = (row.returned as Array<[string, string]>).reduce((total, [value, back]) => {
-      const part = big(value) > big(back) && charged > cost ? divideRoundHalfEven((big(value) - big(back)) * credit, charged - cost) : 0n;
-      return total + (part > credit ? credit : part);
-    }, 0n);
-    return sum + divideRoundHalfEven(credit * big(row.posted), big(row.account)) - undone;
-  }, 0n);
+    const inPeriod = (credit: bigint): bigint => {
+      if (credit <= 0n) return 0n;
+      const undone = (row.returned as Array<[string, string]>).reduce((total, [value, back]) => {
+        const part = big(value) > big(back) && charged > cost ? divideRoundHalfEven((big(value) - big(back)) * credit, charged - cost) : 0n;
+        return total + (part > credit ? credit : part);
+      }, 0n);
+      return divideRoundHalfEven(credit * big(row.posted), big(row.account)) - undone;
+    };
+    all.credits += inPeriod(fromNote ? charged - cost - big(row.reform) : typed);
+    all.reform += inPeriod(big(row.reform));
+  }
+  return all;
 }

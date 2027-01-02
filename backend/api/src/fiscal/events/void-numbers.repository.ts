@@ -110,6 +110,8 @@ export interface NumberVoidRepository<Tx = unknown> {
   listActive(tx: Tx, scope: FiscalScope, slot: VoidSlot): Promise<NumberVoidRow[]>;
   /** Notas do DZ23 (v2 e do caminho antigo, FIX-DS-B B-08) com número DENTRO da faixa que consumiram o número (até 21). */
   findLiveDocuments(tx: Tx, scope: FiscalScope, slot: VoidSlot, range: { from: number; to: number }): Promise<LiveDocumentHit[]>;
+  /** De várias faixas, os números que já têm nota viva: todos, numa consulta só. */
+  findLiveNumbers(tx: Tx, scope: FiscalScope, slot: VoidSlot, ranges: ReadonlyArray<{ from: number; to: number }>): Promise<Set<number>>;
   /** Notas do lugar ainda sem número definido (em envio ou em dúvida): aviso na prévia, nunca bloqueio. */
   countUnresolvedDocuments(tx: Tx, scope: FiscalScope, slot: Pick<VoidSlot, 'establishmentId' | 'type' | 'environment'>): Promise<number>;
   /** `null` = conflito de unicidade (chave) ou de faixa: quem chama relê e decide. */
@@ -188,6 +190,14 @@ export class InMemoryNumberVoidRepository implements NumberVoidRepository<unknow
   }
 
   async findLiveDocuments(_tx: unknown, scope: FiscalScope, slot: VoidSlot, range: { from: number; to: number }): Promise<LiveDocumentHit[]> {
+    return this.liveDocuments(scope, slot, range).slice(0, 21);
+  }
+
+  async findLiveNumbers(_tx: unknown, scope: FiscalScope, slot: VoidSlot, ranges: ReadonlyArray<{ from: number; to: number }>): Promise<Set<number>> {
+    return new Set(ranges.flatMap((range) => this.liveDocuments(scope, slot, range).map((hit) => hit.number)));
+  }
+
+  private liveDocuments(scope: FiscalScope, slot: VoidSlot, range: { from: number; to: number }): LiveDocumentHit[] {
     const hits: LiveDocumentHit[] = [];
     for (const doc of this.documents?.memory.documents() ?? []) {
       if (!sameScope(doc, scope) || doc.establishmentId !== slot.establishmentId || doc.type !== slot.type || doc.environment !== slot.environment) continue;
@@ -197,7 +207,7 @@ export class InMemoryNumberVoidRepository implements NumberVoidRepository<unknow
       if (number === null || series === null || String(series) !== slot.series) continue;
       if (number >= range.from && number <= range.to) hits.push({ id: doc.id, number, status: doc.status });
     }
-    return hits.sort((a, b) => a.number - b.number).slice(0, 21);
+    return hits.sort((a, b) => a.number - b.number);
   }
 
   async countUnresolvedDocuments(_tx: unknown, scope: FiscalScope, slot: Pick<VoidSlot, 'establishmentId' | 'type' | 'environment'>): Promise<number> {
@@ -381,6 +391,19 @@ export class PostgresNumberVoidRepository implements NumberVoidRepository<Databa
         AND ${number} BETWEEN ${range.from} AND ${range.to}
       ORDER BY ${number}, d.id LIMIT 21`);
     return (result.rows as Array<{ id: string; number: number; status: string }>).map((row) => ({ id: row.id, number: Number(row.number), status: row.status }));
+  }
+
+  async findLiveNumbers(tx: DatabaseTransaction, scope: FiscalScope, slot: VoidSlot, ranges: ReadonlyArray<{ from: number; to: number }>): Promise<Set<number>> {
+    if (!UUID.test(slot.establishmentId) || ranges.length === 0) return new Set();
+    const statuses = sql.join(NUMBER_CONSUMING_STATUSES.map((status) => sql`${status}`), sql`, `);
+    const number = NUMBER_COLUMN('d.number');
+    const result = await (tx as unknown as Executor).execute(sql`SELECT DISTINCT ${number} AS number
+      FROM public.fiscal_documents AS d
+      JOIN pg_catalog.jsonb_to_recordset(${JSON.stringify(ranges.map(({ from, to }) => ({ from, to })))}::jsonb) AS r("from" bigint, "to" bigint) ON ${number} BETWEEN r."from" AND r."to"
+      WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid
+        AND d.establishment_id = ${slot.establishmentId}::uuid AND d.type = ${slot.type} AND d.environment = ${slot.environment}
+        AND d.canonical_status IN (${statuses}) AND ${NUMBER_COLUMN('d.series')} = ${Number(slot.series)}`);
+    return new Set((result.rows as Array<{ number: number | string }>).map((row) => Number(row.number)));
   }
 
   async countUnresolvedDocuments(tx: DatabaseTransaction, scope: FiscalScope, slot: Pick<VoidSlot, 'establishmentId' | 'type' | 'environment'>): Promise<number> {

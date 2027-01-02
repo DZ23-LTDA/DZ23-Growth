@@ -214,6 +214,14 @@ const allows = (list: ScopeList, id: string | null) => list === 'all' || (id !==
  * Serviço
  * ---------------------------------------------------------------------------------------------- */
 
+/** Quantas pessoas aprovaram a revisão atual do lote (recusa zera; quem montou o lote não conta). */
+function validApprovals(batch: BatchRow, all: readonly ApprovalRow[]): number {
+  const approvals = all.filter((row) => row.batchId === batch.id && row.revision === batch.revision);
+  if (approvals.some((row) => row.decision === 'recusado')) return 0;
+  return new Set(approvals.filter((row) => row.itemsHash === batch.itemsHash && row.decision === 'aprovado'
+    && row.approverId !== batch.createdBy && row.approverId !== batch.itemsUpdatedBy).map((row) => row.approverId)).size;
+}
+
 type Payable = { installment: InstallmentRow; aggregate: DocumentAggregate };
 
 export class PaymentBatchesService<Tx = unknown> {
@@ -264,9 +272,8 @@ export class PaymentBatchesService<Tx = unknown> {
       const bankAccountIds = accounts === 'all' ? 'all' as const : [...accounts];
       // F3-FIX11: `approvalsCount` (aprovações válidas da revisão atual) em cada linha, como no detalhe.
       const counted = async (rows: readonly BatchRow[]): Promise<BatchListRow[]> => {
-        const out: BatchListRow[] = [];
-        for (const row of rows) out.push({ ...row, approvalsCount: await this.validApprovals(tx, context.scope, row) });
-        return out;
+        const approvals = await this.repo.listApprovalsOf(tx, context.scope, rows.map((row) => row.id));
+        return rows.map((row) => ({ ...row, approvalsCount: validApprovals(row, approvals) }));
       };
       if (centers === 'all') {
         const list = await this.repo.listBatches(tx, context.scope, { ...filter, bankAccountIds });
@@ -284,7 +291,8 @@ export class PaymentBatchesService<Tx = unknown> {
           break;
         }
         const chunk = await this.repo.listBatches(tx, context.scope, { ...(filter.status ? { status: filter.status } : {}), page, pageSize: SCOPED_SCAN_PAGE, bankAccountIds });
-        for (const batch of chunk.items) if (await this.centersVisible(tx, context, batch)) visible.push(batch);
+        const shown = await this.centersVisible(tx, context, chunk.items);
+        visible.push(...chunk.items.filter((batch) => shown.has(batch.id)));
         if (chunk.items.length < SCOPED_SCAN_PAGE || page * SCOPED_SCAN_PAGE >= chunk.total) break;
       }
       return { items: await counted(visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize)), total: visible.length, page: filter.page,
@@ -424,7 +432,7 @@ export class PaymentBatchesService<Tx = unknown> {
         updated = await this.repo.updateBatch(tx, context.scope, batch.id, { status: 'recusado', updatedBy: context.actorId });
         await this.releaseItems(tx, context.scope, batch.id, context.actorId);
       } else {
-        const valid = await this.validApprovals(tx, context.scope, batch);
+        const valid = validApprovals(batch, await this.repo.listApprovals(tx, context.scope, batch.id));
         if (valid >= batch.requiredApprovals) {
           updated = await this.repo.updateBatch(tx, context.scope, batch.id, { status: 'aprovado', approvedAt: this.now().toISOString(), updatedBy: context.actorId });
         }
@@ -465,7 +473,7 @@ export class PaymentBatchesService<Tx = unknown> {
       const items = await this.repo.listItems(tx, context.scope, batch.id);
       const pending = items.filter((item) => item.status === 'pendente');
       if (batch.status === 'aprovado') {
-        if ((await this.validApprovals(tx, context.scope, batch)) < batch.requiredApprovals) throw fail('PAYMENT_BATCH_NOT_APPROVED');
+        if (validApprovals(batch, await this.repo.listApprovals(tx, context.scope, batch.id)) < batch.requiredApprovals) throw fail('PAYMENT_BATCH_NOT_APPROVED');
         const overdue = pending.filter((item) => item.method === 'boleto' && isBoletoOverdue(item.target, payOn));
         if (overdue.length > 0) throw fail('PAYMENT_BATCH_BOLETO_OVERDUE', { lines: overdue.map((item) => item.line) });
       }
@@ -883,10 +891,9 @@ export class PaymentBatchesService<Tx = unknown> {
     const installments = options.lock
       ? await this.backend.ledger.lockInstallments(tx, scope, [...ids])
       : await this.backend.ledger.readInstallments(tx, scope, [...ids]);
-    const documents = new Map<string, DocumentAggregate | null>();
+    const documents = await this.backend.ledger.findDocuments(tx, scope, installments.map((installment) => installment.documentId));
     for (const installment of installments) {
-      if (!documents.has(installment.documentId)) documents.set(installment.documentId, await this.backend.ledger.findDocument(tx, scope, installment.documentId));
-      const aggregate = documents.get(installment.documentId);
+      const aggregate = documents.get(lower(installment.documentId));
       if (aggregate) result.set(lower(installment.id), { installment, aggregate });
     }
     return result;
@@ -905,28 +912,26 @@ export class PaymentBatchesService<Tx = unknown> {
     if (!batch) throw fail('PAYMENT_BATCH_NOT_FOUND');
     const { accounts, centers } = scopesOf(context.access);
     if (!allows(accounts, batch.bankAccountId)) throw fail('PAYMENT_BATCH_NOT_FOUND');
-    if (centers !== 'all' && !(await this.centersVisible(tx, context, batch))) throw fail('PAYMENT_BATCH_NOT_FOUND');
+    if (centers !== 'all' && !(await this.centersVisible(tx, context, [batch])).has(batch.id)) throw fail('PAYMENT_BATCH_NOT_FOUND');
     return batch;
   }
 
-  private async centersVisible(tx: Tx, context: BatchesContext, batch: BatchRow): Promise<boolean> {
+  /** Os lotes em que todo item tem o rateio no escopo de centro (os ids dos que a pessoa vê). */
+  private async centersVisible(tx: Tx, context: BatchesContext, batches: readonly BatchRow[]): Promise<Set<string>> {
+    const visible = new Set(batches.map((batch) => batch.id));
     const { centers } = scopesOf(context.access);
-    if (centers === 'all') return true;
-    const items = await this.repo.listItems(tx, context.scope, batch.id);
-    const documents = new Set<string>();
-    for (const installment of await this.backend.ledger.readInstallments(tx, context.scope, items.map((item) => item.installmentId))) documents.add(installment.documentId);
-    for (const documentId of documents) {
-      const aggregate = await this.backend.ledger.findDocument(tx, context.scope, documentId);
-      if (!aggregate || !aggregate.allocations.every((allocation) => allows(centers, allocation.costCenterId))) return false;
+    if (centers === 'all' || batches.length === 0) return visible;
+    const items = await this.repo.listItemsOf(tx, context.scope, [...visible]);
+    const installments = new Map((await this.backend.ledger.readInstallments(tx, context.scope, items.map((item) => item.installmentId)))
+      .map((installment) => [lower(installment.id), installment] as const));
+    const documents = await this.backend.ledger.findDocuments(tx, context.scope, [...installments.values()].map((installment) => installment.documentId));
+    for (const item of items) {
+      const installment = installments.get(lower(item.installmentId));
+      if (!installment) continue;
+      const aggregate = documents.get(lower(installment.documentId));
+      if (!aggregate || !aggregate.allocations.every((allocation) => allows(centers, allocation.costCenterId))) visible.delete(item.batchId);
     }
-    return true;
-  }
-
-  private async validApprovals(tx: Tx, scope: FinanceScope, batch: BatchRow): Promise<number> {
-    const approvals = await this.repo.listApprovals(tx, scope, batch.id);
-    if (approvals.some((row) => row.revision === batch.revision && row.decision === 'recusado')) return 0;
-    return new Set(approvals.filter((row) => row.revision === batch.revision && row.itemsHash === batch.itemsHash && row.decision === 'aprovado'
-      && row.approverId !== batch.createdBy && row.approverId !== batch.itemsUpdatedBy).map((row) => row.approverId)).size;
+    return visible;
   }
 
   private async releaseItems(tx: Tx, scope: FinanceScope, batchId: string, actorId: string): Promise<void> {
@@ -1028,7 +1033,7 @@ export class PaymentBatchesService<Tx = unknown> {
           partyName: partyId === null ? null : names.get(partyId.toLowerCase()) ?? null };
       }),
       approvals: current,
-      approvalsCount: await this.validApprovals(tx, scope, batch),
+      approvalsCount: validApprovals(batch, approvals),
       previousApprovals: approvals.filter((row) => row.revision !== batch.revision),
     };
   }
