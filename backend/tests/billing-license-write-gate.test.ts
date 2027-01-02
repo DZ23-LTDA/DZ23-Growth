@@ -117,6 +117,7 @@ const ABERTAS = [
   'POST /api/finance/payment-batches/:id/items/:line/cancel-scheduled',
   'POST /api/finance/payment-batches/:id/items/:line/resolve',
   'POST /api/finance/payment-batches/:id/reject',
+  'POST /api/finance/payment-notices/:chargeId/retry',
   'POST /api/finance/pix-mandates/:id/cancel',
   'POST /api/finance/recurrences/:id/end',
   'POST /api/finance/recurrences/:id/pause',
@@ -128,6 +129,7 @@ const ABERTAS = [
   'POST /api/fiscal/documents/reconcile',
   'POST /api/fiscal/v2/auto-issue/:establishmentId/disable',
   'POST /api/fiscal/v2/auto-issue/pendings/:id/resolve',
+  'POST /api/fiscal/v2/documents/:id/authority-divergences/review',
   'POST /api/fiscal/v2/documents/:id/cancel',
   'POST /api/fiscal/v2/documents/:id/correction-letters',
   'POST /api/fiscal/v2/documents/:id/correction-letters/preview',
@@ -304,7 +306,7 @@ describe('a assinatura é conferida no servidor em toda rota que grava', () => {
   it('o que cria operação nova não entra na lista de obrigação já assumida', () => {
     for (const route of [
       'POST /api/pos/v2/sales', 'POST /api/pos/v2/devices', 'POST /api/pos/v2/devices/:id/sales', 'POST /api/pos/v2/shifts', 'POST /api/pos/v2/shifts/:id/cash-movements', 'POST /api/pos/v2/tef/transactions', 'POST /api/sales/documents',
-      'POST /api/finance/documents', 'POST /api/finance/installments/:id/charges', 'POST /api/finance/charges/:id/reissue', 'POST /api/finance/payment-batches/:id/send',
+      'POST /api/finance/documents', 'POST /api/finance/installments/:id/charges', 'POST /api/sales/contracts/:id/hand-charge', 'POST /api/finance/charges/:id/reissue', 'POST /api/finance/payment-batches/:id/send',
       'POST /api/fiscal/documents', 'POST /api/fiscal/v2/documents', 'POST /api/fiscal/v2/documents/:id/complementary', 'POST /api/fiscal/v2/received/:id/payable',
       'POST /api/fiscal/v2/manifests', 'POST /api/developer/api-keys', 'POST /api/finance/reconciliation/batch', 'POST /api/finance/reconciliations/:id/undo', 'POST /api/card-reconciliation/confirm',
     ]) {

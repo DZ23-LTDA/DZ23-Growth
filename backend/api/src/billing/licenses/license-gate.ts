@@ -142,6 +142,8 @@ export const LICENSE_GATE_EXEMPTIONS: Readonly<Record<string, string>> = {
   'POST /api/finance/cancelled-returns/fix': OBRIGACAO,
   'POST /api/finance/late-facts/:id/resolve': OBRIGACAO,
   'POST /api/fiscal/v2/sale-note-marks': OBRIGACAO, // registra que a nota saiu por outro sistema ou é dispensada
+  'POST /api/fiscal/v2/documents/:id/authority-divergences/review': OBRIGACAO, // a nota já está autorizada; só registra que alguém conferiu a diferença
+  'POST /api/finance/payment-notices/:chargeId/retry': OBRIGACAO, // o cliente já pagou; pergunta de novo ao provedor e dá a baixa
   'POST /api/pos/advanced/returns': OBRIGACAO,
   'POST /api/purchases/returns': OBRIGACAO,
   'POST /api/purchases/returns/preview': OBRIGACAO,

@@ -6,17 +6,20 @@ import { InMemoryFinancePeriodRepository } from '../api/src/finance/period-lock/
 import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/in-memory-ledger.repository.js';
 import { FinanceLedgerService } from '../api/src/finance/ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
-import { FiscalIssuanceService } from '../api/src/fiscal/issuance/index.js';
+import { FiscalIssuanceService, inMemoryFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { CancelledReturnsService } from '../api/src/fiscal/settlement/index.js';
 import { InMemoryStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { PendingSaleOutputsService } from '../api/src/inventory/pending-sale-outputs.service.js';
 import { createInMemorySalesInventoryAdapter } from '../api/src/inventory/sales-inventory.adapter.js';
 import { ChargesService } from '../api/src/payments/charges/charges.service.js';
+import { PaymentWebhookService } from '../api/src/payments/webhooks/payment-webhook.service.js';
 import { SaleV2Service } from '../api/src/pos/sales-v2/sale-v2.service.js';
 import { SalesService } from '../api/src/sales/sales.service.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { segBilling } from './helpers/billing-stripe-events.js';
+import { FakeFiscalProvider, SINTETICO_EST, calculations, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
+import { buildWebhookHarness } from './helpers/payment-webhooks-fixtures.js';
 import { RecordingCommissionsPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { SaleNoteMark } from '../api/src/fiscal/alerts/sale-note-marks.js';
@@ -25,8 +28,8 @@ import type { SalesDocument } from '../shared/src/sales.js';
 
 /*
  * Sem assinatura, a empresa conclui o que já existe e não cria operação nova. Aqui, pelas rotas e com a conferência de assinatura de
- * verdade: completar a baixa de uma venda, acertar a devolução cancelada, resolver a pendência de mês fechado e marcar a venda sem nota
- * concluem e não chamam nenhum serviço que cria venda, nota, título ou cobrança; a venda nova segue barrada. A contagem no Postgres está
+ * verdade: completar a baixa de uma venda, acertar a devolução cancelada, resolver a pendência de mês fechado, marcar a venda sem nota,
+ * conferir a diferença do valor da autoridade e tentar de novo o aviso de pagamento parado concluem e não chamam nenhum serviço que cria venda, nota, título ou cobrança; a venda nova segue barrada. A contagem no Postgres está
  * em vendas-sem-baixa, f6-vendas-devolucoes, r27-din1-trava-do-mes e r27-aviso-vendas-sem-nota (integration). Dados SINTETICOS.
  */
 type Options = NonNullable<Parameters<typeof buildTestApp>[1]>;
@@ -35,7 +38,7 @@ const SALE = '00000000-0000-4000-8000-000000000a01';
 const audit = { record: async () => undefined };
 const transaction = <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined);
 
-let criadores: Array<{ nome: string; spy: { mock: { calls: unknown[][] } } }> = [];
+let criadores: Array<{ nome: string; spy: { mock: { calls: unknown[][] }; mockClear(): unknown } }> = [];
 beforeEach(() => {
   const vigiar = (nome: string, alvo: object, metodos: string[]) => metodos.map((metodo) => ({ nome: `${nome}.${metodo}`, spy: vi.spyOn(alvo as Record<string, () => unknown>, metodo) }));
   criadores = [
@@ -46,6 +49,8 @@ beforeEach(() => {
     ...vigiar('cobrança', ChargesService.prototype, ['create', 'reissue']),
   ];
 });
+/** O preparo do teste usa os mesmos serviços: a contagem começa depois dele. */
+const esquecerPreparo = () => criadores.forEach(({ spy }) => spy.mockClear());
 const criados = () => criadores.filter(({ spy }) => spy.mock.calls.length > 0).map(({ nome }) => nome);
 
 const closers: Array<() => Promise<void>> = [];
@@ -149,11 +154,52 @@ describe('sem assinatura: conclui o que já existe, não cria operação nova', 
     expect([undo.statusCode, errorCode(undo.body)]).toEqual([402, 'BILLING_LICENSE_REQUIRED']);
   });
 
+  it('confere a diferença do valor da autoridade numa nota que já está autorizada', async () => {
+    const backend = inMemoryFiscalIssuanceBackend();
+    const composer = fakeComposer();
+    const clock = { now: () => new Date('2027-01-04T15:00:00.000Z') };
+    const fiscalDocuments = { backend, composer, calculations: calculations(), providers: fakeResolver(new FakeFiscalProvider()), quota: fakeQuota(), clock, audit };
+    const ctx = { ...SCOPE, actorId: 'dono-1', actorKind: 'pessoa' as const, ownOnly: false, audit: async () => undefined };
+    const origem = randomUUID();
+    const { document } = await new FiscalIssuanceService({ ...fiscalDocuments, clock: { now: () => new Date('2026-12-10T15:00:00.000Z') }, origins: fakeOrigins({ [origem]: 'dono-1' }) }).issue(ctx, { origin: { kind: 'manual', id: origem }, type: 'nfe', establishmentId: SINTETICO_EST,
+      previewHash: composer.previewHash(), idempotencyKey: `nota-${randomUUID()}` });
+    await backend.repository.recordAuthorityDivergences(undefined, SCOPE, document.id, [{ field: 'vTotNF', dz23Cents: 10_000, authorityCents: 10_001 }], clock.now());
+    const { post } = await semAssinatura({ fiscalDocuments } as unknown as Options);
+    esquecerPreparo();
+
+    const response = await post(`/api/fiscal/v2/documents/${document.id}/authority-divergences/review`, {});
+    expect(response.statusCode, response.body).toBe(200);
+    expect(data(response).authorityDivergences).toMatchObject([{ field: 'vTotNF', dz23Cents: 10_000, authorityCents: 10_001, reviewedBy: 'dono-1', reviewedAt: '2027-01-04T15:00:00.000Z' }]);
+    expect(criados()).toEqual([]);
+  });
+
+  it('tenta de novo o aviso de pagamento parado e dá a baixa do que o cliente já pagou', async () => {
+    const h = await buildWebhookHarness();
+    const [parcela] = await h.receivable(h.scopes.a, [{ dueDate: '2026-12-10', amountCents: 40_003 }]);
+    const { id, provider, providerChargeId } = h.charge(h.scopes.a, parcela!, { amountCents: 40_003 });
+    h.provider.remote.set(providerChargeId, { providerChargeId, status: 'paga', paidCents: 40_003, paidAt: '2026-12-03T14:00:00.000Z' });
+    await h.repository.scheduleRecheck(undefined, h.scopes.a, { chargeId: id, provider, providerChargeId, at: '2026-11-01T12:00:00.000Z', nextCheckAt: '2026-11-01T12:05:00.000Z', actorId: 'sistema:cobranca' });
+    await h.repository.updateRecheck(undefined, h.scopes.a, id, { resolvedAt: '2026-12-02T12:00:00.000Z', resolution: 'prazo_esgotado', lastProviderStatus: 'sem_resposta', actorId: 'sistema:cobranca' });
+    // A rota monta o serviço da empresa da sessão; aqui ele atende sobre a cobrança preparada acima.
+    const retry = PaymentWebhookService.prototype.retryStoppedNotice;
+    vi.spyOn(PaymentWebhookService.prototype, 'retryStoppedNotice').mockImplementation((actor, _scope, chargeId) =>
+      retry.call(h.service, { actorId: actor.actorId, audit: async () => undefined }, h.scopes.a, chargeId));
+    const { post } = await semAssinatura();
+    esquecerPreparo();
+
+    const response = await post(`/api/finance/payment-notices/${id}/retry`, {});
+    expect(response.statusCode, response.body).toBe(200);
+    expect(data(response)).toEqual({ state: 'pago', reason: null });
+    expect(await h.settlements(h.scopes.a, parcela!)).toHaveLength(1);
+    expect(criados()).toEqual([]);
+  });
+
   it('venda nova, nota nova e cobrança nova seguem barradas, e nenhum serviço é chamado', async () => {
     const { post } = await semAssinatura();
     for (const url of ['/api/sales/documents', `/api/sales/documents/${SALE}/convert`, `/api/sales/documents/${SALE}/invoice`, `/api/sales/documents/${SALE}/duplicate`,
       '/api/pos/v2/sales', `/api/pos/v2/devices/${SALE}/sales`, '/api/pos/sales/finalize', `/api/sales/${SALE}/fiscal-documents`, '/api/fiscal/v2/documents', '/api/finance/documents',
-      `/api/finance/installments/${SALE}/charges`, '/api/sales/uncollected-taxes/charge', `/api/sales/contracts/${SALE}/waiting-charge/due-date`]) {
+      `/api/finance/installments/${SALE}/charges`, '/api/sales/uncollected-taxes/charge', `/api/sales/contracts/${SALE}/waiting-charge/due-date`,
+      `/api/sales/contracts/${SALE}/hand-charge`]) {
       const response = await post(url, { kind: 'venda', idempotencyKey: `nova-${randomUUID()}`, items: [] });
       expect([url, response.statusCode, errorCode(response.body)]).toEqual([url, 402, 'BILLING_LICENSE_REQUIRED']);
     }

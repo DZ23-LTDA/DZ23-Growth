@@ -13,6 +13,7 @@ import { createPosOriginReader } from '../api/src/fiscal/origins/pos-origin.read
 import { PostgresPriceCompositionRepository } from '../api/src/fiscal/price-composition/index.js';
 import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
 import { FiscalPreviewService } from '../api/src/fiscal/tax-engine/preview.service.js';
+import { REFORM_CHARGE_SINCE } from '../api/src/fiscal/tax-rules/index.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { OfflineSyncService, postgresOfflineSyncBackend } from '../api/src/pos/offline-sync/index.js';
 import { createPostgresPosSalesBridge } from '../api/src/pos/pos-sales.bridge.js';
@@ -137,6 +138,13 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
   const corpo = (deviceId: string = randomUUID()) => ({ deviceId, clientSaleId: randomUUID(), terminalId: terminal, shiftId, discountCents: 0,
     items: [{ productId: caneca, qtyMilli: 1_000, unitPriceCents: 8_995, discountCents: 0 }, { productId: vaso, qtyMilli: 1_000, unitPriceCents: 19_990, discountCents: 0 }],
     payments: [{ method: 'dinheiro' as const, amountCents: 15_000 }, { method: 'pix' as const, amountCents: 15_000 }], changeCents: 1_015 });
+  /** Conclui a venda e leva a hora do registro para o relógio do teste: o banco grava a real, e é ela que dá o dia da venda. */
+  const concluir = async (corpoDaVenda: Parameters<typeof vendas.finalize>[1]) => {
+    const venda = await vendas.finalize(ctx(), corpoDaVenda);
+    await adminCompanyScope(admin, A);
+    expect((await admin.query('UPDATE public.pos_sales SET created_at = $2 WHERE id = $1', [venda.id, agora()])).rowCount).toBe(1);
+    return venda;
+  };
   /** A venda como a rotina a lê, com o dia de 2027 (o banco grava o dia real em que o teste roda). */
   const de2027 = (sale: PosSale): PosSale => ({ ...sale, businessDate: '2027-03-04' });
   const espelhar = (sale: PosSale) => bridge.recordSale({ scope: scope(), sale, actorId: 'caixa-1', audit });
@@ -156,7 +164,7 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
   const INTEIRO = { 'caixa vendas_produtos': 28_985, 'competencia vendas_produtos': 28_985 };
 
   it('a venda paga 289,85, os títulos nascem separados e a composição fica no nome da venda do caixa', async () => {
-    const venda = await vendas.finalize(ctx(), corpo());
+    const venda = await concluir(corpo());
     expect(venda).toMatchObject({ totalCents: 28_985, changeCents: 1_015 });
     expect(await razao(venda.id)).toEqual(SEPARADO);
     expect(await espelhar(de2027(legacyPosSaleOf(venda)))).toMatchObject({ created: true });
@@ -177,7 +185,7 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
 
   it('conta que caiu na hora: a venda conclui, e duas sincronizações juntas acertam os títulos já pagos uma vez só; o cancelamento zera', async () => {
     falhas = 1;
-    const venda = await vendas.finalize(ctx(), corpo());
+    const venda = await concluir(corpo());
     expect(await razao(venda.id)).toEqual(INTEIRO);
     const sale = de2027(legacyPosSaleOf(venda));
     const tentativas = await Promise.allSettled([espelhar(sale), espelhar(sale)]);
@@ -196,7 +204,7 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
       await pricing.createCommissionRule(tx, A, { salespersonId: pessoa.id, scope: 'geral', percentBp: 500, base: 'faturamento', active: true }, 'dono-1');
       await postgresSalesStore(database).repository.saveSettings(tx, A, { commissionTaxBase: 'sem_cbs_ibs' }, 'dono-1');
     });
-    const venda = await vendas.finalize(ctx(), { ...corpo(), vendor: 'Vendedora SINTETICO' });
+    const venda = await concluir({ ...corpo(), vendor: 'Vendedora SINTETICO' });
     const { salesDocumentId } = await espelhar(de2027(legacyPosSaleOf(venda)));
     await adminCompanyScope(admin, A);
     const { rows } = await admin.query('SELECT (base * 100)::int AS base, (amount * 100)::int AS valor, tax_base FROM public.commission_entries WHERE sale_id = $1 ORDER BY base', [salesDocumentId]);
@@ -243,6 +251,9 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
       ['Noronha, 23h30 de 31/12', 'America/Noronha', '11222333000424', '2026-12-31T12:00:00Z', '2027-01-01T01:30:00.000Z', '2026-12-31'],
       ['Noronha, 00h30 de 01/01 (ainda 31/12 na matriz)', 'America/Noronha', '11222333000505', '2026-12-31T12:00:00Z', '2027-01-01T02:30:00.000Z', '2027-01-01'],
       ['turno aberto em 01/01: a hora do aparelho não leva a venda para 2026', 'America/Sao_Paulo', '11222333000696', '2027-01-01T03:02:00Z', '2027-01-01T02:59:00.000Z', '2027-01-01'],
+      ['Manaus, 23h30 de 28/02', 'America/Manaus', '11222333000777', '2027-02-28T12:00:00Z', '2027-03-01T03:30:00.000Z', '2027-02-28'],
+      ['Noronha, 00h30 de 01/03 (ainda 28/02 na matriz)', 'America/Noronha', '11222333000858', '2027-02-28T12:00:00Z', '2027-03-01T02:30:00.000Z', '2027-03-01'],
+      ['turno aberto em 01/03: a hora do aparelho não leva a venda para fevereiro', 'America/Sao_Paulo', '11222333000939', '2027-03-01T03:02:00Z', '2027-03-01T02:59:00.000Z', '2027-03-01'],
     ])('%s, sem internet, recebida em 2027', async (_case, timeZone, cnpj, openedAt, soldAt, day) => {
       const caixa = await loja(timeZone, cnpj, openedAt);
       const deviceId = randomUUID();
@@ -251,12 +262,12 @@ describeWithDatabase('R27-B6: o caixa em 2027 no PostgreSQL', () => {
       const resposta = await offline.submit(ctx(), deviceId, { ...envio, items: envio.items.map((item) => ({ ...item, name: 'Item SINTETICO' })), payments: [{ method: 'dinheiro', amountCents: 30_000 }],
         offline: { soldAt } } as never);
       const sale = await vendas.get(ctx(), resposta.saleId!);
-      const de2026 = day < '2027-01-01';
-      // Preço: o tributo sai de dentro só na venda de 2027, já na hora e também depois de espelhar.
-      expect((await razao(sale.id))['competencia cbs_ibs_cobrados'] === undefined).toBe(de2026);
+      const cobra = day >= REFORM_CHARGE_SINCE;
+      // Preço: o tributo sai de dentro só na venda de desde o início da cobrança, já na hora e também depois de espelhar.
+      expect((await razao(sale.id))['competencia cbs_ibs_cobrados'] === undefined).toBe(!cobra);
       await espelhar(de2027(legacyPosSaleOf(sale)));
-      expect((await razao(sale.id))['competencia cbs_ibs_cobrados'] === undefined).toBe(de2026);
-      expect((await contas(sale.id)).length > 0).toBe(!de2026);
+      expect((await razao(sale.id))['competencia cbs_ibs_cobrados'] === undefined).toBe(!cobra);
+      expect((await contas(sale.id)).length > 0).toBe(cobra);
       // Nota: o mesmo dia; outra empresa não lê a venda.
       const sources = postgresFiscalOriginSources(database);
       const nota = await database.withTenantScope(A, (tx) => createPosOriginReader(sources).read(tx, A, { kind: 'pdv', id: sale.id }, { actorId: 'dono-1' }));

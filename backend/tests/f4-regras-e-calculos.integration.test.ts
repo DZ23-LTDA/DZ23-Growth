@@ -423,12 +423,15 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     for (let vez = 0; vez < 300 && await naFila() < 2; vez += 1) await new Promise((done) => { setTimeout(done, 100); });
     expect(await naFila()).toBe(2);
     // Nenhuma abriu a transação antes de chegar a vez: a hora da segunda versão é sempre depois da primeira.
-    const abertas = await admin.query("SELECT pid FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND wait_event_type = 'Lock' AND xact_start < query_start");
-    expect(abertas.rows).toEqual([]);
+    // `recorded_at` é a hora em que a transação começou, no relógio do banco: as duas têm de ser de depois de a fila abrir.
+    const filaAberta = (await admin.query<{ hora: string }>('SELECT pg_catalog.clock_timestamp()::text AS hora')).rows[0]!.hora;
     await admin.query("SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
     for (const { code, saida } of await duas) expect(code, saida).toBe(0);
     const { rows } = await admin.query('SELECT version, superseded_at IS NULL AS aberta FROM fiscal_tax_rules WHERE rule_id = $1 ORDER BY version', [ruleId]);
     expect(rows).toEqual([{ version: 1, aberta: false }, { version: 2, aberta: true }]);
+    const horas = await admin.query(`SELECT bool_and(recorded_at > $2::timestamptz) AS depois_da_fila, max(recorded_at) FILTER (WHERE version = 2) > max(recorded_at) FILTER (WHERE version = 1) AS em_ordem
+      FROM fiscal_tax_rules WHERE rule_id = $1`, [ruleId, filaAberta]);
+    expect(horas.rows).toEqual([{ depois_da_fila: true, em_ordem: true }]);
     // Presa além do limite: para com aviso próprio, sem mudar nada.
     await admin.query("SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
     const presa = await carga(await arquivo(3000), '--espera', '1');
