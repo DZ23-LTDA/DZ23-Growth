@@ -305,8 +305,6 @@ const NOT_PROFILE_ROUTES: Record<string, RouteAccessDecision> = {
   'POST /api/auth/refresh': reason('public', PUBLIC_AUTH),
   'POST /api/auth/google': reason('public', PUBLIC_AUTH),
   'GET /api/auth/google/config': reason('public', PUBLIC_AUTH),
-  'POST /api/auth/otp/request': reason('public', PUBLIC_AUTH),
-  'POST /api/auth/otp/verify': reason('public', PUBLIC_AUTH),
   'POST /api/auth/password/reset/request': reason('public', PUBLIC_AUTH),
   'POST /api/auth/password/reset/confirm': reason('public', PUBLIC_AUTH),
   'GET /api/auth/invitations/:token/preview': reason('public', PUBLIC_AUTH),

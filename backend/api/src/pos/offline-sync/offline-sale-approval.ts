@@ -22,5 +22,8 @@ export function requiredApproval(
   }
   const unknown = maxDiscountBp < 10_000 && lines.some((line) => line.missing);
   if (!unknown && below * 10_000n <= BigInt(maxDiscountBp) * full) return null;
-  return { state: 'pendente', diffCents: Number(below), decidedAt: null, decidedBy: null, reason: null };
+  return waiting(Number(below));
 }
+
+/** A conferir: a venda entrou e espera a decisão de outra pessoa com a permissão (`diffCents` zero: nada abaixo do catálogo). */
+export const waiting = (diffCents: number): OfflineSaleApproval => ({ state: 'pendente', diffCents, decidedAt: null, decidedBy: null, reason: null });

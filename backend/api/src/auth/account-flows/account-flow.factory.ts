@@ -136,26 +136,6 @@ class UnavailableAccountFlowRepository implements AccountFlowRepository {
     throw new AccountFlowsUnavailableError();
   }
 
-  async createOtpChallenge(): Promise<never> {
-    throw new AccountFlowsUnavailableError();
-  }
-
-  async getLatestOtpChallenge(): Promise<never> {
-    throw new AccountFlowsUnavailableError();
-  }
-
-  async incrementOtpAttempts(): Promise<never> {
-    throw new AccountFlowsUnavailableError();
-  }
-
-  async consumeOtpChallenge(): Promise<never> {
-    throw new AccountFlowsUnavailableError();
-  }
-
-  async revokeOtpChallenge(): Promise<never> {
-    throw new AccountFlowsUnavailableError();
-  }
-
   async createClaimToken(): Promise<never> {
     throw new AccountFlowsUnavailableError();
   }

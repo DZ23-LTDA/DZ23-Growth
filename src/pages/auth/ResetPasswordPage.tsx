@@ -52,7 +52,7 @@ export function ResetPasswordPage() {
               <li key={key.maskedToken}>{key.name} <span className="break-all text-muted-foreground">({key.maskedToken})</span></li>
             ))}
           </ul>
-          <p className="text-sm text-muted-foreground">Confira cada uma e religue só as que você reconhece, em Configurações, na área de chaves de API.</p>
+          <p className="text-sm text-muted-foreground">Elas ficam desligadas até o dono da empresa confirmar cada uma em Configurações, na área de chaves de integração.</p>
           <Button asChild className="w-full"><Link to="/auth/login" state={{ passwordReset: true }}>Entrar</Link></Button>
         </div>
       ) : (

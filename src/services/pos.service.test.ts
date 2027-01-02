@@ -340,6 +340,25 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
       await expect(posService.offline.enqueue(queuedSale())).resolves.toMatchObject({ state: "na_fila" });
     });
 
+    it("SEG-13: sem assinatura em dia no sinal, o aparelho para de vender sem internet e só volta com a resposta nova do servidor", async () => {
+      await prepareOfflineCashier();
+      answers(true);
+      const beat = (extra: Record<string, unknown>) => {
+        vi.mocked(api.post).mockResolvedValue({ data: { offlineSalesEnabled: true, serverTime: new Date().toISOString(), ...extra } });
+        return posService.offline.heartbeat();
+      };
+      await beat({ queueMaxCents: 1_000_000, sellUntil: null });
+      await expect(posService.offline.enqueue(queuedSale())).resolves.toMatchObject({ state: "na_fila" });
+      await beat({ queueMaxCents: 1_000_000, sellUntil: new Date(Date.now() - 1_000).toISOString() });
+      await expect(posService.offline.enqueue(queuedSale())).rejects.toMatchObject({ code: "POS_OFFLINE_ACCESS_ENDED" });
+      // Cobrança fora do ar: a resposta vem sem o prazo, e vale o que o aparelho já sabia.
+      await beat({ queueMaxCents: 1_000_000 });
+      await expect(posService.offline.enqueue(queuedSale())).rejects.toMatchObject({ code: "POS_OFFLINE_ACCESS_ENDED" });
+      await beat({ queueMaxCents: 1_000_000, sellUntil: null });
+      await expect(posService.offline.enqueue(queuedSale())).resolves.toMatchObject({ state: "na_fila" });
+      expect(await posService.offline.summary()).toMatchObject({ pending: 2 });
+    });
+
     it("FIX-F6-FINAL (ponto 2): o servidor recusa o registro (aparelho desativado) — o motivo chega a quem chamou e a venda offline não é liberada", async () => {
       await rememberOpenShift();
       answers(true);

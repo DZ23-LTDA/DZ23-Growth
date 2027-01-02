@@ -21,6 +21,7 @@ O lugar único dos prazos é `backend/api/src/privacy/retention/retention-policy
 | Trilha de auditoria | o maior prazo dos documentos auditados | não apaga |
 | Arquivo de relatório exportado | 7 dias | apaga |
 | Tarefa, projeto, agenda, conversa, artigo, automação, assistente e relatório que a pessoa excluiu | 90 dias depois da exclusão (proposta) | hoje só conta; apaga de vez, em lotes, quando o prazo for confirmado na configuração |
+| Texto antigo de conversa da equipe com a Sofia, já retirado das listas | 90 dias depois de retirado (proposta) | igual à linha de cima |
 
 Título em aberto, cobrança viva, parcelamento, contrato vivo ou processo suspendem o prazo: nada vence enquanto durarem.
 
@@ -36,6 +37,16 @@ contador, quem administra o banco grava as duas marcas, com o próprio nome e a 
 UPDATE dz23_private.privacy_purge_confirmation
    SET real_mode = true, matrix_ratified = true, confirmed_by = '<nome de quem confirmou>', confirmed_at = now();
 ```
+
+Antes de ligar, veja quanto há do texto antigo da equipe e desde quando (no banco, com o papel da migração). A rotina diária também registra, por
+empresa, quantos já venceram e quantos um processo segura:
+
+```sql
+SELECT source, count(*), min(moved_at) FROM dz23_private.seg_team_chat_texts GROUP BY source;
+```
+
+O texto eliminado não volta: a volta da migração que o guardou devolve só o que ainda estiver lá. Para recuperar algum, só pela cópia de segurança
+daquele período.
 
 Para desligar, o mesmo comando com `false` nas duas. Ligado, sai só o que venceu, um lote por vez, e fica a prova de cada item: identificador, prazo e data, sem nome nem conteúdo.
 
@@ -167,12 +178,15 @@ anota cada apagamento num registro que fica fora do banco, e uma cópia restaura
 nome, telefone, e-mail ou texto. Como o identificador ainda aponta para uma pessoa enquanto existir uma cópia com ela, o registro é **dado
 pseudonimizado**, não anônimo, e tem acesso e prazo próprios. Entram: registro excluído no dia a dia, documento, arquivo, conversa, linha da Sofia e cadastro anonimizado.
 
+Pelo mesmo motivo, o registro anota também a **troca de senha** e o **vínculo que acabou ou voltou** a valer com uma empresa: só o identificador da
+pessoa ou do vínculo e a hora, nunca a senha, um resumo dela, o papel ou o nome. Sem isso, a cópia devolveria a senha antiga e quem já saiu.
+
 **Onde fica.** No banco e num arquivo à parte, que a rotina `dz23-registro-apagamentos` leva a cada 5 minutos para fora do servidor. As
 linhas são encadeadas e o registro é assinado com uma chave que fica só no servidor: linha tirada, trocada ou cortada aparece na conferência,
 mesmo para quem refizer o resumo do arquivo. Quem tem acesso total ao servidor tem a chave; contra isso valem as cópias de fora.
 
 **Quem acessa.** No banco, só o papel da migração: o sistema em uso não lê nem grava a tabela. No servidor, só o root (pasta 0700, arquivos
-0600). A cópia de fora fica com quem cuida das cópias de segurança, na mesma conta restrita. Serve só para refazer apagamentos.
+0600). A cópia de fora fica com quem cuida das cópias de segurança, na mesma conta restrita. Serve só para refazer, numa cópia restaurada, o que mudou depois dela.
 
 **Por quanto tempo.** Enquanto existir alguma cópia de segurança que possa trazer o dado de volta. Vencida a última cópia anterior a um
 apagamento, a linha dele não serve mais. A eliminação das linhas vencidas entra quando o prazo das cópias for confirmado (item 3 de "A confirmar").

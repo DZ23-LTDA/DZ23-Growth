@@ -3,15 +3,19 @@ import { open, readFile, rename, truncate, writeFile } from 'node:fs/promises';
 
 /*
  * SEG-13: o registro dos apagamentos fora do banco (docs/security/politica-de-retencao.md, "Cópias de segurança"). Um arquivo com uma linha por
- * apagamento: o que foi, a empresa, o identificador, um resumo irreversível e a hora. Nenhum nome, telefone, e-mail ou texto, mas identificador é dado
+ * apagamento, por senha trocada e por vínculo que acabou ou voltou: o que foi, a empresa, o identificador, um resumo irreversível e a hora. Nenhum nome, telefone, e-mail ou texto, mas identificador é dado
  * pseudonimizado: quem acessa e por quanto tempo está na política. Cada linha leva o resumo da anterior, e a
  * cabeça (arquivo ao lado) diz quantas linhas há e o resumo da última: linha tirada, trocada ou cortada aparece na leitura.
  *
  * O encadeamento mostra perda e estrago. Contra quem reescreve os dois arquivos, a cabeça é assinada (HMAC) com a chave do sistema
  * (PRIVACY_ERASURE_LOG_KEY), que nunca vai para os arquivos: com a chave, cabeça sem assinatura ou com outra não é aceita.
  */
-export const ERASURE_KINDS = ['registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular'] as const;
+export const ERASURE_KINDS = ['registro', 'documento', 'arquivo', 'arquivo_nome', 'conversa', 'conversa_registro', 'registro_sofia', 'titular', 'senha', 'vinculo_fim', 'vinculo_volta'] as const;
 export type ErasureKind = (typeof ERASURE_KINDS)[number];
+/** PEND-345: a troca de senha e o vínculo, que podem mudar mais de uma vez; o apagamento acontece uma vez só. */
+export const ACCESS_KINDS = ['senha', 'vinculo_fim', 'vinculo_volta'] as const satisfies readonly ErasureKind[];
+export type AccessKind = (typeof ACCESS_KINDS)[number];
+export const isAccessKind = (kind: ErasureKind): kind is AccessKind => (ACCESS_KINDS as readonly ErasureKind[]).includes(kind);
 
 export interface Erasure { kind: ErasureKind; tenantId: string; companyId: string; subjectId: string; digest: string; erasedAt: string }
 /** `origin`: de que sistema é o registro (dz23_private.privacy_erasure_origin). */
@@ -26,10 +30,12 @@ export interface ErasureLogHead {
   closed?: true;
   /** Hora do banco em que este arquivo foi começado: o que foi apagado antes só está nele se o banco daquela hora ainda sabia. */
   startedAt?: string;
+  /** PEND-345: hora do banco desde quando ele anota as trocas de senha e os vínculos. */
+  accessSince?: string;
   signature?: string;
 }
 /** O que a exportação sabe do banco na hora dela. */
-export interface ErasureExport { at: Date; origin?: string; sequence?: number | undefined; closed?: boolean; startedAt?: string | undefined }
+export interface ErasureExport { at: Date; origin?: string; sequence?: number | undefined; closed?: boolean; startedAt?: string | undefined; accessSince?: string | undefined }
 export interface ErasureLog { entries: Erasure[]; head: ErasureLogHead | null; /** Bytes até a última linha inteira. */ size: number; lastHash: string }
 
 export class ErasureLogError extends Error {
@@ -41,7 +47,7 @@ export class ErasureLogError extends Error {
 
 const FIRST_HASH = '0'.repeat(64);
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
-export const erasureKey = (entry: Pick<Erasure, 'kind' | 'subjectId'>): string => `${entry.kind}:${entry.subjectId}`;
+export const erasureKey = (entry: Pick<Erasure, 'kind' | 'subjectId' | 'erasedAt'>): string => `${entry.kind}:${entry.subjectId}${isAccessKind(entry.kind) ? `:${entry.erasedAt}` : ''}`;
 export const erasureDigest = (entry: Omit<Erasure, 'digest' | 'erasedAt'>): string => sha256(`${entry.kind}:${entry.tenantId}:${entry.companyId}:${entry.subjectId}`);
 export const erasureHeadPath = (path: string): string => `${path}.cabeca.json`;
 
@@ -52,7 +58,7 @@ const lineOf = (entry: Erasure, previous: string): { line: string; hash: string 
 };
 
 const signatureOf = (head: ErasureLogHead, key: string): string =>
-  createHmac('sha256', key).update(JSON.stringify(['dz23-registro-de-apagamentos', head.count, head.hash, head.exportedAt, head.origin ?? null, head.sequence ?? null, head.closed === true, ...(head.startedAt === undefined ? [] : [head.startedAt])]), 'utf8').digest('hex');
+  createHmac('sha256', key).update(JSON.stringify(['dz23-registro-de-apagamentos', head.count, head.hash, head.exportedAt, head.origin ?? null, head.sequence ?? null, head.closed === true, ...(head.startedAt === undefined ? [] : [head.startedAt]), ...(head.accessSince === undefined ? [] : [{ accessSince: head.accessSince }])]), 'utf8').digest('hex');
 
 function checkSignature(head: ErasureLogHead, key: string | undefined): void {
   const refused = (detail: string): ErasureLogError => new ErasureLogError('ERASURE_LOG_SIGNATURE', `${detail} Use a cópia do registro que fica fora do servidor, com a chave PRIVACY_ERASURE_LOG_KEY deste sistema.`);
@@ -90,7 +96,7 @@ export async function readErasureLog(path: string, key?: string): Promise<Erasur
     throw broken('a cabeça não dá para ler');
   }
   if (!Number.isSafeInteger(head.count) || head.count < 0 || !isInstant(head.exportedAt) || (head.origin !== undefined && !/^[0-9a-f]{64}$/u.test(String(head.origin)))
-    || (head.sequence !== undefined && (!Number.isSafeInteger(head.sequence) || head.sequence < 0)) || (head.closed !== undefined && head.closed !== true) || (head.startedAt !== undefined && !isInstant(head.startedAt))) throw broken('a cabeça não dá para ler');
+    || (head.sequence !== undefined && (!Number.isSafeInteger(head.sequence) || head.sequence < 0)) || (head.closed !== undefined && head.closed !== true) || (head.startedAt !== undefined && !isInstant(head.startedAt)) || (head.accessSince !== undefined && !isInstant(head.accessSince))) throw broken('a cabeça não dá para ler');
   checkSignature(head, key);
 
   const entries: Erasure[] = [];
@@ -119,7 +125,7 @@ export async function readErasureLog(path: string, key?: string): Promise<Erasur
 }
 
 /** Acrescenta o que falta e grava a cabeça, nesta ordem: uma queda no meio deixa linhas a mais, nunca a menos. */
-export async function appendErasureLog(path: string, log: ErasureLog, added: readonly Erasure[], { at, origin, sequence, closed, startedAt }: ErasureExport, key?: string): Promise<ErasureLogHead> {
+export async function appendErasureLog(path: string, log: ErasureLog, added: readonly Erasure[], { at, origin, sequence, closed, startedAt, accessSince }: ErasureExport, key?: string): Promise<ErasureLogHead> {
   let hash = log.lastHash;
   const lines = added.map((entry) => {
     const next = lineOf(entry, hash);
@@ -134,7 +140,7 @@ export async function appendErasureLog(path: string, log: ErasureLog, added: rea
   } finally {
     await file.close();
   }
-  const unsigned: ErasureLogHead = { count: log.entries.length + added.length, hash, exportedAt: at.toISOString(), ...(origin ? { origin } : {}), ...(sequence === undefined ? {} : { sequence }), ...(closed ? { closed } : {}), ...(startedAt === undefined ? {} : { startedAt }) };
+  const unsigned: ErasureLogHead = { count: log.entries.length + added.length, hash, exportedAt: at.toISOString(), ...(origin ? { origin } : {}), ...(sequence === undefined ? {} : { sequence }), ...(closed ? { closed } : {}), ...(startedAt === undefined ? {} : { startedAt }), ...(accessSince === undefined ? {} : { accessSince }) };
   const head: ErasureLogHead = key === undefined ? unsigned : { ...unsigned, signature: signatureOf(unsigned, key) };
   const partial = `${erasureHeadPath(path)}.parcial`;
   await writeFile(partial, `${JSON.stringify(head)}\n`, { encoding: 'utf8', mode: 0o600 });

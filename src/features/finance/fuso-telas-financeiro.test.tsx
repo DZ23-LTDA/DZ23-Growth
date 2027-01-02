@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PayoutDialog } from "@/features/commissions/PayoutDialog";
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
 import type { UseAccessResult } from "@/features/access/useAccess";
+import { loadDraft, saveDraft } from "@/features/drafts/draft-storage";
 import { api } from "@/lib/api";
 import { CompanySettingsApiClient, type CompanySettingsDto } from "@/services/company-settings.service";
 import { fakeAccess } from "@/test/access";
@@ -200,6 +201,7 @@ describe("TitleForm: a competência e o vencimento nascem com o dia da empresa",
       return { user, view };
     }
     const pergunta = () => screen.findByRole("group", { name: "Data do rascunho" });
+    const DRAFT_SCOPE = { tenantId: "empresa-a-workspace", companyId: "empresa-a", userId: "u1" };
 
     it("pergunta entre a data do rascunho e hoje, diz os campos, e não salva enquanto a pessoa não escolhe", async () => {
       const { user } = await rascunhoDeOntem();
@@ -243,14 +245,15 @@ describe("TitleForm: a competência e o vencimento nascem com o dia da empresa",
       expect(await pergunta()).toHaveTextContent("Este rascunho é de 09/12/2026 e hoje é 11/12/2026.");
     });
 
-    it("data que a pessoa escolheu não é da pergunta; rascunho gravado antes desta versão usa o dia em que foi salvo", async () => {
+    it("data que a pessoa escolheu não é da pergunta; rascunho sem o dia das datas usa o dia em que foi salvo", async () => {
       const { view } = await rascunhoDeOntem(() => fireEvent.change(screen.getByLabelText("Competência"), { target: { value: "2026-11-30" } }));
       expect(await pergunta()).toHaveTextContent("primeiro vencimento");
       expect(await pergunta()).not.toHaveTextContent("Competência");
       view.unmount();
-      const key = Object.keys(window.localStorage).find((name) => name.includes("financeiro:novo:pagar"))!;
-      const { day: _day, ...old } = JSON.parse(window.localStorage.getItem(key)!) as Record<string, unknown>;
-      window.localStorage.setItem(key, JSON.stringify({ ...old, savedAt: Date.parse("2026-12-10T03:30:00Z") }));
+      // Gravado quando a tela ainda não sabia o fuso da empresa. O que uma versão antiga deixou em texto claro não volta: é apagado (draft-cifrado).
+      vi.setSystemTime(new Date("2026-12-10T03:30:00Z"));
+      saveDraft(DRAFT_SCOPE, "financeiro:novo:pagar", loadDraft(DRAFT_SCOPE, "financeiro:novo:pagar")!.values);
+      vi.setSystemTime(new Date("2026-12-10T13:00:00Z"));
       renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
       expect(await pergunta()).toHaveTextContent("Este rascunho é de 09/12/2026");
     });

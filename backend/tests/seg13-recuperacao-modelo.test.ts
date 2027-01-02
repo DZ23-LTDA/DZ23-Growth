@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { erasureDigest } from '../api/src/privacy/retention/erasure-log.js';
+import { erasureDigest, isAccessKind } from '../api/src/privacy/retention/erasure-log.js';
 import { ADD_PHRASE, recoveryState } from '../api/src/privacy/retention/erasure-replay.js';
+import { RESTORED_ACCESS } from '../api/src/privacy/retention/restored-access.js';
 import { FIRST_TIME_PHRASE, runPrivacyErasuresCommand } from '../scripts/privacy-erasures.js';
 import { validEnv } from './helpers/env.js';
 
@@ -17,7 +18,8 @@ import type { ReplayTools } from '../api/src/privacy/retention/erasure-replay.js
  *
  * Quem opera segue o guia: avisa depois de restaurar, só apaga com o banco liberado e diz a hora verdadeira da parada, a da última gravação. As frases de
  * confirmação, ele escreve até quando não devia. Só `--janela-conferida`, a palavra de quem conferiu por fora, fica para a segunda pergunta.
- * As mesmas regras no Postgres: seg13-apagamentos-reaplicados.integration.test.ts.
+ * PEND-345: um item sim, outro não, o que se apaga é a senha antiga de uma pessoa: a mesma pergunta, com outro caminho.
+ * As mesmas regras no Postgres: seg13-apagamentos-reaplicados.integration.test.ts e seg13-senha-e-vinculo-da-copia.integration.test.ts.
  */
 const world = vi.hoisted(() => ({ query: async (_text: string, _values?: unknown[]): Promise<unknown> => undefined, files: new Map<string, string>() }));
 vi.mock('pg', () => { class Client { connect = async () => undefined; end = async () => undefined; query = (text: string, values?: unknown[]) => world.query(text, values); } return { Client, default: { Client } }; });
@@ -40,6 +42,8 @@ const HEAD = `${LOG}.cabeca.json`;
 const ITEMS = 7;
 const id = (item: number) => `00000000-0000-4000-8000-00000000000${item}`;
 const scope = { tenantId: 't', companyId: 'c' };
+const kindOf = (subject: string) => (Number(subject.at(-1)) % 2 === 0 ? 'registro' as const : 'senha' as const);
+const SINCE = new Date('2026-12-01T00:00:00Z');
 
 interface Row { subjectId: string; erasedAt: string; sequence: number }
 interface Bank { deleted: boolean[]; erasures: Row[]; last: number; recovery: string; home: number; replayHash: string | null }
@@ -78,9 +82,10 @@ function connect(state: State): void {
   world.query = async (text, values = []) => {
     const rows = (...found: unknown[]) => ({ rows: found, rowCount: found.length });
     if (/^(?:BEGIN|COMMIT|ROLLBACK|SET LOCAL|LOCK TABLE)/u.test(text) || text.includes('set_config')) return rows();
+    if (RESTORED_ACCESS.some(({ statement }) => statement === text)) return rows();
     if (text.includes('clock_timestamp')) return rows({ now: new Date(state.now) });
     if (text.startsWith('SELECT dz23_private.privacy_recovery_state()')) return rows({ state: stateOf() });
-    if (text.startsWith('SELECT origin')) return rows({ origin: 'a'.repeat(64), replayHash: bank.replayHash });
+    if (text.startsWith('SELECT origin')) return rows({ origin: 'a'.repeat(64), replayHash: bank.replayHash, accessSince: SINCE });
     if (text.includes("recovery = 'restaurado'")) { Object.assign(bank, { replayHash: null, recovery: 'restaurado', home: -1 }); return { rows: [], rowCount: 1 }; }
     if (text.includes("recovery = 'conferindo'")) { Object.assign(bank, { replayHash: values[0], recovery: 'conferindo', home: state.place }); return { rows: [], rowCount: 1 }; }
     if (text.includes("recovery = 'liberado'")) {
@@ -91,10 +96,18 @@ function connect(state: State): void {
     if (text.includes('SET replay_log_hash = NULL WHERE')) { bank.replayHash = null; return rows(); }
     if (text.includes('setval')) { bank.last = Math.max(bank.last, Number(values[0])); return rows(); }
     if (text.includes('max(sequence)')) return rows({ last: String(Math.max(0, ...bank.erasures.map((row) => row.sequence))) });
-    if (text.startsWith('SELECT kind')) return rows(...bank.erasures.map(({ subjectId, erasedAt, sequence }) => ({ sequence: String(sequence), kind: 'registro', ...scope, subjectId, digest: erasureDigest({ kind: 'registro', ...scope, subjectId }), erasedAt: new Date(erasedAt) })));
+    if (text.startsWith('SELECT kind')) return rows(...bank.erasures.map(({ subjectId, erasedAt, sequence }) => ({ sequence: String(sequence), kind: kindOf(subjectId), ...scope, subjectId, digest: erasureDigest({ kind: kindOf(subjectId), ...scope, subjectId }), erasedAt: new Date(erasedAt) })));
     if (text.startsWith('INSERT INTO dz23_private.privacy_erasures')) { (values[3] as string[]).forEach((subject, index) => note(subject, (values[5] as string[])[index]!)); return rows(); }
     if (text.startsWith('UPDATE public.workspace_records')) { bank.deleted[Number(String(values[2]).at(-1))] = true; note(String(values[2]), String(values[3])); return rows(); }
     if (text.includes('FROM public.workspace_records')) return rows(...(values[2] as string[]).filter((subject) => !bank.deleted[Number(subject.at(-1))]).map((subject) => ({ id: subject })));
+    // A senha trocada uma vez só por pessoa: a do banco é a antiga enquanto o item não saiu.
+    if (text.startsWith('UPDATE public.user_credentials') && text.includes('user_id = $1')) { bank.deleted[Number(String(values[0]).at(-1))] = true; note(String(values[0]), String(values[1])); return rows(); }
+    if (text.startsWith('UPDATE public.user_credentials')) {
+      const old = bank.deleted.flatMap((gone, item) => (!gone && isAccessKind(kindOf(id(item))) ? [item] : []));
+      for (const item of old) { bank.deleted[item] = true; note(id(item), new Date(state.now).toISOString()); }
+      return { rows: [], rowCount: old.length };
+    }
+    if (text.includes('FROM public.user_credentials')) return rows(...(values[0] as string[]).filter((subject) => !bank.deleted[Number(subject.at(-1))]).map((subject) => ({ id: subject })));
     if (text.includes('privacy_erase_jobs')) return rows({ n: 0 });
     throw new Error(`o mundo pequeno não conhece: ${text}`);
   };
@@ -126,7 +139,8 @@ async function step(before: State, command: string, { minutes, noticed }: Option
   if (name === 'apagar') {
     const item = state.bank.deleted.indexOf(false);
     if (await serves() && item >= 0) {
-      await world.query('UPDATE public.workspace_records', [null, null, id(item), new Date(state.now).toISOString()]);
+      const at = new Date(state.now).toISOString();
+      await (kindOf(id(item)) === 'registro' ? world.query('UPDATE public.workspace_records', [null, null, id(item), at]) : world.query('UPDATE public.user_credentials user_id = $1', [id(item), at]));
       if (!state.erased.includes(item)) state.erased.push(item);
       state.lastWrite = state.now;
     }
@@ -306,10 +320,10 @@ describe('SEG-13: só é liberado o banco em que todo apagamento conhecido até 
     expect(said.at(-1)).toContain(known);
     // O que a resposta diz que vai entrar: número, tipo e data, sem o identificador de ninguém.
     expect(await told.go(`reaplicar ${early}`)).toMatchObject({ code: 2, ...REFUSED });
-    expect(JSON.parse(said.at(-1)!)).toMatchObject({ soNoBanco: { total: 1, registros: [{ numero: 2, tipo: 'registro', em: known }] } });
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ soNoBanco: { total: 1, registros: [{ numero: 2, tipo: 'senha', em: known }] } });
     expect(said.at(-1)).not.toContain(id(1));
     expect(await told.go(`acrescentar ${early}`)).toMatchObject({ code: 2, ...REFUSED });
-    expect(JSON.parse(said.at(-1)!)).toMatchObject({ estado: 'conferindo', acrescentados: { total: 1, registros: [{ numero: 2, tipo: 'registro', em: known }] } });
+    expect(JSON.parse(said.at(-1)!)).toMatchObject({ estado: 'conferindo', acrescentados: { total: 1, registros: [{ numero: 2, tipo: 'senha', em: known }] } });
     // Com os dois já juntos no arquivo, a hora errada continua recusada.
     expect(await told.go(`antes ${told.registry()}`)).toMatchObject({ code: 2, ...REFUSED });
   });

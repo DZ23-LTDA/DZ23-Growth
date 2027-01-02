@@ -196,6 +196,17 @@ export class PostgresOfflineSyncRepository implements OfflineSyncRepository<Data
     return result.rows.length > 0;
   }
 
+  async holdUnusualDay(tx: DatabaseTransaction, scope: SaleV2Scope, deviceId: string, since: string, actorId: string): Promise<string[]> {
+    const day = (alias: string) => sql`${sql.raw(alias)}.tenant_id = ${scope.tenantId} AND ${sql.raw(alias)}.company_id = ${scope.companyId} AND ${sql.raw(alias)}.device_id = ${deviceId.toLowerCase()}::uuid
+      AND ${sql.raw(alias)}.received_at > ${since}::timestamptz`;
+    const result = await tx.execute(sql`UPDATE public.pos_offline_sales AS o SET approval_state = 'pendente', updated_at = pg_catalog.now(), updated_by = ${actorId}
+      WHERE ${day('o')} AND o.sale_id IS NOT NULL AND o.approval_state IS NULL AND NOT (o.payload @> '{"vendidaPeloDono":true}'::jsonb)
+        AND EXISTS (SELECT 1 FROM public.pos_offline_sales AS w WHERE ${day('w')}
+          AND (w.conflicts @> '[{"kind":"fora_do_normal","reasons":["soma_do_dia"]}]'::jsonb OR w.conflicts @> '[{"kind":"fora_do_normal","reasons":["muitas_vendas"]}]'::jsonb))
+      RETURNING o.id::text AS id`);
+    return (result.rows as Array<{ id: string }>).map((row) => row.id);
+  }
+
   async listOfflineSales(tx: DatabaseTransaction, scope: SaleV2Scope, query: OfflineSaleListQuery): Promise<OfflineSaleRow[]> {
     const conditions = [sql`o.tenant_id = ${scope.tenantId}`, sql`o.company_id = ${scope.companyId}`, unitFilter(sql.raw('o.business_unit_id'), scope)];
     if (query.state) conditions.push(sql`o.state = ${query.state}`);

@@ -1653,7 +1653,8 @@ describe('Billing Backend Enterprise', () => {
   });
 
   it('keeps billing readiness internal without leaking Stripe secrets', async () => {
-    const app = await buildApp(ConfigService.fromEnv(validEnv()));
+    // Armazenamento em porta local que ninguém atende: a prontidão o consulta, e nada sai da máquina.
+    const app = await buildApp(ConfigService.fromEnv(validEnv({ MINIO_ENDPOINT: 'http://127.0.0.1:1', MINIO_INTERNAL_ENDPOINT: 'http://127.0.0.1:1' })));
 
     const ready = await app.inject({ method: 'GET', url: '/api/ready' });
     expect(ready.statusCode).toBe(200);

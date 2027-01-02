@@ -3,7 +3,7 @@ import { useMemo, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
-import { buildDraftKey } from "@/features/drafts/draft-storage";
+import { loadDraft } from "@/features/drafts/draft-storage";
 import type { Tenant } from "@/types/tenant";
 
 import { useAuthStore } from "@/stores/authStore";
@@ -89,13 +89,13 @@ describe("TaskFormDialog — rascunho por empresa (migrado do formulário de cli
   afterEach(() => vi.useRealTimers());
 
   it("o rascunho volta na mesma empresa e não aparece na outra; salvar limpa a chave", () => {
-    const chaveA = buildDraftKey({ tenantId: "ws-a", companyId: "a", userId: "usuario-1" }, "tarefas:novo");
+    const chaveA = () => JSON.stringify(loadDraft({ tenantId: "ws-a", companyId: "a", userId: "usuario-1" }, "tarefas:novo"));
     const primeiro = render(<ComEmpresa companyId="a"><TaskFormDialog open onOpenChange={vi.fn()} /></ComEmpresa>);
     fireEvent.change(campo("Título *"), { target: { value: "Ligar para a Padaria Sol" } });
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(localStorage.getItem(chaveA)).toContain("Ligar para a Padaria Sol");
+    expect(chaveA()).toContain("Ligar para a Padaria Sol");
     primeiro.unmount();
 
     const naB = render(<ComEmpresa companyId="b"><TaskFormDialog open onOpenChange={vi.fn()} /></ComEmpresa>);
@@ -113,7 +113,7 @@ describe("TaskFormDialog — rascunho por empresa (migrado do formulário de cli
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(localStorage.getItem(chaveA)).toBeNull();
+    expect(chaveA()).toBe("null");
   });
 });
 

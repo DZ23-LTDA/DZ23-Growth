@@ -6,6 +6,8 @@ import { ApiError } from "@/lib/http/ApiError";
 import { expectNoAxeViolations } from "@/test/axe";
 import { fakeAccess } from "@/test/access";
 import { preencher } from "@/test/preencher";
+import { lockDrafts, pendingDraftWrites } from "@/features/drafts/draft-storage";
+import { storedDrafts } from "@/features/drafts/draft-test-utils";
 import type { UseAccessResult } from "@/features/access/useAccess";
 
 import { SalesDocumentForm } from "./SalesDocumentForm";
@@ -48,6 +50,7 @@ vi.mock("./api", async (original) => ({
 }));
 vi.mock("@/features/access/useAccess", () => ({ useAccess: () => mocks.access.current }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
+vi.mock("@/features/drafts/draft-key-client", async () => ({ fetchDraftKey: (await import("@/features/drafts/draft-test-utils")).serverDraftKey }));
 
 const CLIENTE = { id: "cliente-1", name: "Maria Silva Comércio", defaultPriceListId: "lista-atacado", defaultSalespersonId: "vend-1" };
 const ARROZ = { id: "item-arroz", name: "Arroz 5 kg", sku: "ARZ-5", unit: "UN", salePriceCents: 2990, costPriceCents: 500, variants: [], type: "produto" };
@@ -328,12 +331,16 @@ describe("SalesDocumentForm (F2-G3)", () => {
     const form = screen.getByRole("form", { name: "Nova venda" });
     await escolherCliente(user, form);
     await preencher(user, within(form).getByLabelText("Observações"), "Entregar na loja 2");
-    await waitFor(() => expect(Object.keys(window.localStorage).some((key) => key.includes("vendas:novo"))).toBe(true), { timeout: 3000 });
     first.unmount();
+    // No navegador, só cifrado; recarregar a página tira da memória o que estava aberto.
+    await vi.waitFor(() => expect(pendingDraftWrites()).toBe(0));
+    expect(storedDrafts().map(([key]) => key.includes("vendas:novo"))).toEqual([true]);
+    expect(storedDrafts()[0]![1]).not.toMatch(/Entregar na loja 2|Maria/u);
+    lockDrafts();
 
     renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
     const again = screen.getByRole("form", { name: "Nova venda" });
-    expect(within(again).getByText(/Recuperamos o que você estava preenchendo/u)).toBeInTheDocument();
+    expect(await within(again).findByText(/Recuperamos o que você estava preenchendo/u)).toBeInTheDocument();
     expect(within(again).getByLabelText("Observações")).toHaveValue("Entregar na loja 2");
     expect(within(again).getByText("Maria Silva Comércio")).toBeInTheDocument();
   });

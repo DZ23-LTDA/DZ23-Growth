@@ -3,6 +3,7 @@ import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../../acc
 import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { successResponse } from '../../core/responses.js';
 import { contractNotFound } from '../../recurring-contracts/contracts.service.js';
+import { canApproveSales } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
@@ -97,6 +98,7 @@ function context(request: FastifyRequest, dependencies: ContractsRouteDependenci
   return {
     scope,
     actorId,
+    canApproveDiscount: canApproveSales(actorId, access),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);

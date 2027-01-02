@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, formatBRL } from '../../../shared/src/money.js';
+import { DEFAULT_SALES_SETTINGS } from '../../../shared/src/sales.js';
 import { RecurrenceError, adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../companies/business-time-zone.js';
@@ -10,8 +11,11 @@ import { TenantIndexRatesReader } from '../integrations/index-rates/index-rates.
 import { accumulatePercents, lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
+import { resolveUnitPrice } from '../pricing/resolve-price.js';
 import { SalesError } from '../sales/sales.errors.js';
-import { computeTotals } from '../sales/sales-totals.js';
+import { DrizzleSalesRepository } from '../sales/sales.repository.js';
+import { pricingItem } from '../sales/sales.service.js';
+import { computeTotals, exceedsDiscountLimit, netUnitCents } from '../sales/sales-totals.js';
 import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
 import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
 import { applyAccumulatedPercent } from './adjustment.js';
@@ -24,7 +28,7 @@ import type { ContractAdjustment, ContractEnd } from '../../../shared/src/recurr
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
-import type { PartiesRepository } from '../parties/parties.types.js';
+import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { ContractQuery, ContractsRepository, ContractsScope } from './contracts.repository.js';
 import type {
@@ -70,6 +74,7 @@ export type ContractApiErrorCode =
   | 'CONTRACT_ITEMS_REQUIRED'
   | 'CONTRACT_DAY_REQUIRED'
   | 'CONTRACT_AMOUNT_INVALID'
+  | 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED'
   | 'CONTRACT_END_INVALID'
   | 'CONTRACT_END_BEFORE_START'
   | 'CONTRACT_END_BEFORE_BILLED'
@@ -114,6 +119,7 @@ const MESSAGES = {
   CONTRACT_ITEMS_REQUIRED: 'Para ativar, o contrato precisa de ao menos um item. Inclua os itens cobrados e ative de novo.',
   CONTRACT_DAY_REQUIRED: 'Informe o dia de vencimento (1 a 31) da cobrança e tente de novo.',
   CONTRACT_AMOUNT_INVALID: 'Valor do contrato inválido: confira quantidades, preços e descontos (o total da cobrança precisa ser maior que zero e nenhuma linha pode ficar negativa).',
+  CONTRACT_DISCOUNT_APPROVAL_REQUIRED: 'O desconto passa do limite que você pode dar. Peça a quem aprova descontos.',
   CONTRACT_END_INVALID: 'Com esse início, vencimento e fim, o contrato não teria nenhuma cobrança. Ajuste a data de início ou o fim.',
   CONTRACT_END_BEFORE_START: 'A data de encerramento não pode ser antes do início do contrato. Escolha uma data a partir do início.',
   CONTRACT_END_BEFORE_BILLED: 'Já existe cobrança gerada com vencimento depois dessa data. Cancele a venda dessa cobrança ou escolha uma data a partir do último vencimento gerado.',
@@ -155,6 +161,10 @@ export function contractNotFound(): ContractApiError {
   return new ContractApiError(404, 'CONTRACT_NOT_FOUND', new ContractError('CONTRACT_NOT_FOUND').message);
 }
 
+export function discountApprovalRequired(maxDiscountBp: number): ContractApiError {
+  return apiError(403, 'CONTRACT_DISCOUNT_APPROVAL_REQUIRED', { maxDiscountBp });
+}
+
 function invalidTransition(): ContractApiError {
   return new ContractApiError(409, 'CONTRACT_TRANSITION_INVALID', new ContractError('CONTRACT_TRANSITION_INVALID').message);
 }
@@ -185,6 +195,8 @@ export interface ContractsStore<Tx = unknown> {
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** FUSO-3: fuso da empresa. Sem ela (memória), o padrão do produto. */
   businessTimeZone?(scope: ContractsScope): Promise<string>;
+  /** Maior desconto sem aprovação (o mesmo limite das vendas da empresa), em pontos-base. */
+  maxDiscountBp(scope: ContractsScope): Promise<number>;
 }
 
 /** FUSO-3: o fuso que decide o "hoje" dos contratos da empresa. */
@@ -194,19 +206,21 @@ export async function contractsTimeZoneOf(store: Pick<ContractsStore<never>, 'bu
 
 export function postgresContractsStore(database: DatabaseService, repository: ContractsRepository<DatabaseTransaction> = new DrizzleContractsRepository(database)): ContractsStore<DatabaseTransaction> {
   const sequences = new DocumentSequenceService(new DrizzleDocumentSequenceRepository());
+  const sales = new DrizzleSalesRepository(database);
   return {
     repository,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     nextNumber: (tx, scope) => sequences.next(tx, scope, 'contrato'),
     auditTransaction: (tx) => tx,
     businessTimeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
+    maxDiscountBp: async (scope) => (await sales.getSettings(scope)).maxDiscountBp,
   };
 }
 
 export type InMemoryContractsStore = ContractsStore<InMemoryContractsTransaction> & { readonly repository: InMemoryContractsRepository };
 
 /** App de teste e desenvolvimento sem banco: transações em série; a que falha desfaz contrato e número. */
-export function inMemoryContractsStore(repository = new InMemoryContractsRepository()): InMemoryContractsStore {
+export function inMemoryContractsStore(repository = new InMemoryContractsRepository(), maxDiscountBp = DEFAULT_SALES_SETTINGS.maxDiscountBp): InMemoryContractsStore {
   const counters = new Map<string, number>();
   return {
     repository,
@@ -227,6 +241,7 @@ export function inMemoryContractsStore(repository = new InMemoryContractsReposit
       return issued;
     },
     auditTransaction: () => undefined,
+    maxDiscountBp: async () => maxDiscountBp,
   };
 }
 
@@ -234,7 +249,7 @@ export function inMemoryContractsStore(repository = new InMemoryContractsReposit
 export interface ContractLookups {
   parties: Pick<PartiesRepository<unknown>, 'get'>;
   catalog: Pick<CatalogRepository<unknown>, 'get'>;
-  pricing: Pick<PricingRepository<unknown>, 'getSalesperson'>;
+  pricing: Pick<PricingRepository<unknown>, 'getSalesperson' | 'getPriceList'>;
 }
 
 export function postgresContractLookups(database: DatabaseService): ContractLookups {
@@ -342,6 +357,8 @@ export interface ContractsContext {
   audit: ContractAuditWriter;
   /** Perfil sobre o dono do contrato ("só os seus"); lança (403/404) quando não pode. */
   authorize: (ownerId: string, action: ContractRecordAction) => void;
+  /** Pode aprovar desconto acima do limite da empresa (`sales.approve`). Sem dizer: não pode. */
+  canApproveDiscount?: boolean;
 }
 
 export type ContractWithAmount = RecurringContract & { amountCents: number };
@@ -451,11 +468,13 @@ export class ContractsService<Tx = unknown> {
     const replay = await this.store.repository.get(scope, id);
     if (replay) return this.visibleReplay(context, replay);
     try {
-      await this.customer(scope, command.partyId);
+      const party = await this.customer(scope, command.partyId);
       const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
       const items = await this.lines(scope, command.items);
       const ownerId = salesperson?.userId ?? actorId;
       context.authorize(ownerId, 'create');
+      const discount = command.discount ?? { type: 'valor' as const, value: 0 };
+      const { items: priced, ...approvedDiscountBy } = await this.discountApproval(context, party, { items, discount });
       return await this.store.transaction(scope, async (tx) => {
         const number = await this.store.nextNumber(tx, scope);
         const created = await this.store.repository.create(tx, scope, withoutUndefined({
@@ -464,8 +483,8 @@ export class ContractsService<Tx = unknown> {
           partyId: command.partyId.toLowerCase(),
           salespersonId: salesperson?.id,
           status: 'rascunho' as const,
-          items,
-          discount: command.discount ?? { type: 'valor' as const, value: 0 },
+          items: priced,
+          discount,
           billing: billingFrom(command.billing),
           adjustment: command.adjustment ?? null,
           financeCategoryId: command.financeCategoryId,
@@ -481,7 +500,7 @@ export class ContractsService<Tx = unknown> {
           resource: 'sales_contracts',
           recordId: created.id,
           summary: `Contrato nº ${created.number} criado (rascunho)`,
-          after: snapshot(result),
+          after: { ...snapshot(result), ...approvedDiscountBy },
           scope,
         }, this.store.auditTransaction(tx));
         return result;
@@ -506,6 +525,11 @@ export class ContractsService<Tx = unknown> {
       assertVersion(seen, command.version, actorId);
       assertEditable(seen, command);
       const patch = await this.preparePatch(scope, seen, command);
+      // Outro cliente, outra tabela de preço: as linhas entram de novo, medidas pela tabela dele.
+      const newParty = patch.partyId !== undefined && patch.partyId !== seen.partyId;
+      const { items: priced, ...approvedDiscountBy } = patch.items === undefined && patch.discount === undefined && !newParty ? { items: undefined, approvedDiscountBy: undefined } : await this.discountApproval(context,
+        await this.lookups.parties.get(scope, patch.partyId ?? seen.partyId), { items: patch.items ?? seen.items, discount: patch.discount ?? seen.discount }, newParty ? undefined : seen);
+      if (priced && (patch.items !== undefined || newParty || approvedDiscountBy.approvedDiscountBy !== undefined)) patch.items = priced;
       return await this.store.transaction(scope, async (tx) => {
         const { before, after } = await this.store.repository.update(tx, scope, seen.id, patch, actorId);
         // FIX-F6-RISCO e FIX-REV-C: a edição foi montada sobre o contrato lido fora da trava. Se ele andou desde então (reajuste ou
@@ -528,7 +552,7 @@ export class ContractsService<Tx = unknown> {
             ? `Contrato nº ${after.number} alterado (valor vale a partir de ${effective.effectiveFromCompetence})`
             : `Contrato nº ${after.number} alterado`,
           before: snapshot(previous),
-          after: { ...snapshot(result), ...effective },
+          after: { ...snapshot(result), ...effective, ...approvedDiscountBy },
           scope,
         }, this.store.auditTransaction(tx));
         return result;
@@ -761,10 +785,39 @@ export class ContractsService<Tx = unknown> {
     return patch;
   }
 
-  private async customer(scope: ContractsScope, partyId: string): Promise<void> {
+  /**
+   * Desconto do contrato contra o limite da empresa, somado desde o preço de origem de cada linha (`originUnitCents`): não importa em quantas
+   * edições, nem se veio no preço, na linha ou no total. Linha nova nasce com o preço de tabela (do cliente, da variação ou do item; sem nenhum,
+   * o digitado). Acima do limite só quem aprova descontos grava: o preço aceito vira a origem e quem aprovou vai para a trilha.
+   */
+  private async discountApproval(context: ContractsContext, party: Party | null, next: Priced, current?: Priced): Promise<{ approvedDiscountBy?: string; items: ContractItemInput[] }> {
+    if (next.items.length === 0) return { items: [] };
+    const { scope } = context;
+    const [maxDiscountBp, on] = [await this.store.maxDiscountBp(scope), await this.today(scope)];
+    const listId = party?.defaultPriceListId;
+    const priceList = listId && isUuid(listId) ? await this.lookups.pricing.getPriceList(scope, listId) : null;
+    const known = pairLines(next.items, current?.items ?? []);
+    const items: ContractItemInput[] = [];
+    for (const [index, line] of next.items.entries()) {
+      const before = known[index];
+      const item = before ? null : await this.lookups.catalog.get(scope, line.itemId);
+      const listed = item ? resolveUnitPrice({ item: pricingItem(item), ...(line.variantId ? { variantId: line.variantId } : {}), priceList, on }).unitPriceCents : null;
+      items.push({ ...line, originUnitCents: before ? originOf(before) : listed ?? originOf(line) });
+    }
+    if (!discountSinceOrigin({ items, discount: next.discount }, current, maxDiscountBp)) return { items };
+    if (context.canApproveDiscount !== true) throw discountApprovalRequired(maxDiscountBp);
+    const { items: computed } = totalsOf({ items, discount: next.discount });
+    return {
+      approvedDiscountBy: context.actorId,
+      items: items.map((line, index) => ({ ...line, originUnitCents: Math.min(line.originUnitCents!, netUnitCents(computed[index]!, line.quantity)) })),
+    };
+  }
+
+  private async customer(scope: ContractsScope, partyId: string): Promise<Party> {
     const party = isUuid(partyId) ? await this.lookups.parties.get(scope, partyId.toLowerCase()) : null;
     if (!party) throw new ContractError('CONTRACT_PARTY_NOT_FOUND');
     if (!party.active || !party.roles.includes('customer')) throw apiError(422, 'CONTRACT_PARTY_NOT_CUSTOMER');
+    return party;
   }
 
   private async salesperson(scope: ContractsScope, id: string) {
@@ -799,6 +852,48 @@ export class ContractsService<Tx = unknown> {
     }
     return lines;
   }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Desconto desde a origem
+ * ---------------------------------------------------------------------------------------------- */
+
+interface Priced { items: readonly ContractItemInput[]; discount: ContractDiscount }
+
+const originOf = (line: ContractItemInput) => line.originUnitCents ?? line.unitPriceCents;
+const totalsOf = ({ items, discount }: Priced) => computeTotals({ items: items.map((line) => ({ ...line })), ...(discount.value > 0 ? { discount } : {}) });
+
+/** A linha de antes de cada linha de agora: mesmo item e variação, cada uma usada uma vez, na ordem. */
+function pairLines(next: readonly ContractItemInput[], current: readonly ContractItemInput[]): Array<ContractItemInput | undefined> {
+  const free = [...current];
+  return next.map((line) => {
+    const at = free.findIndex((row) => row.itemId === line.itemId && row.variantId === line.variantId);
+    return at === -1 ? undefined : free.splice(at, 1)[0];
+  });
+}
+
+/**
+ * O desconto somado desde o preço de origem passa do limite? Quem não baixou nada por unidade (só mudou a quantidade, tirou linha ou subiu o
+ * preço) não deu desconto novo: o que já estava aprovado continua valendo.
+ */
+export function discountSinceOrigin(next: Priced, current: Priced | undefined, maxDiscountBp: number): boolean {
+  const computed = totalsOf(next);
+  const reference = next.items.map((line) => ({ quantity: line.quantity, referenceUnitCents: originOf(line) }));
+  const accepted = current && current.items.length > 0 ? totalsOf(current) : undefined;
+  if (!exceedsDiscountLimit(computed, maxDiscountBp, reference, accepted)) return false;
+  if (!current || !accepted) return true;
+  const before = accepted.items;
+  return pairLines(next.items, current.items).some((row, index) => {
+    if (!row) return true;
+    const was = before[current.items.indexOf(row)]!;
+    const now = computed.items[index]!;
+    return BigInt(now.lineTotalCents - now.allocatedDiscountCents) * tenThousandths(row.quantity) < BigInt(was.lineTotalCents - was.allocatedDiscountCents) * tenThousandths(next.items[index]!.quantity);
+  });
+}
+
+function tenThousandths(quantity: string): bigint {
+  const [whole = '0', decimals = ''] = quantity.split('.');
+  return BigInt(whole + decimals.padEnd(4, '0'));
 }
 
 /* ------------------------------------------------------------------------------------------------

@@ -88,6 +88,8 @@ const ROTAS = [
   '/api/license/status',
   '/api/branding',
   '/api/auth/sessions',
+  '/api/auth/draft-key',
+  '/api/auth/own-api-keys',
   '/api/auth/security-events',
   '/api/automation/rules?companyId=company-1',
   '/api/automation/templates?companyId=company-1',

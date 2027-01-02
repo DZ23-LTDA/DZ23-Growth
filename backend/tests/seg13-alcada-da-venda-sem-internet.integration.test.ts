@@ -185,4 +185,22 @@ describeWithDatabase('SEG-13: aprovação da venda sem internet no PostgreSQL', 
     expect([await count(A, true), await count(A, false), await count(B, true)]).toEqual([before! + 2, undefined, 0]);
     await expect(sync.listOfflineSales(ctx('caixa-1'), { unusual: true })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
   });
+
+  it('no dia que foge do costume o banco deixa a conferir as vendas que já tinham entrado, menos a do dono no próprio turno', async () => {
+    const own = await sync.submit(ctx('caixa-1', A, { isOwner: true }), deviceId, {
+      deviceId, clientSaleId: randomUUID(), terminalId, shiftId, items: [{ productId, qtyMilli: 1000, unitPriceCents: 10_000, discountCents: 0 }], discountCents: 0,
+      payments: [{ method: 'dinheiro', amountCents: 10_000 }], changeCents: 0, offline: { soldAt: new Date().toISOString() },
+    });
+    const sent: string[] = [];
+    for (let n = 0; n < 6; n += 1) sent.push((await send(499_900)).offlineSaleId);
+    await adminCompanyScope(admin, A);
+    const { rows } = await admin.query<{ id: string; approval_state: string | null; approval_diff_cents: string | null }>(
+      'SELECT id::text, approval_state, approval_diff_cents::text FROM public.pos_offline_sales WHERE device_id = $1 AND sale_id IS NOT NULL', [deviceId]);
+    expect(rows.filter((row) => row.approval_state === null).map((row) => row.id)).toEqual([own.offlineSaleId]);
+    for (const id of sent) expect(rows.find((row) => row.id === id)).toMatchObject({ approval_state: 'pendente', approval_diff_cents: '0' });
+    // Direto na tabela: só a passagem para a conferência, sem decisão junto e sem voltar atrás.
+    await expect(write(own.offlineSaleId, "approval_state = 'aprovada', approval_decided_at = now(), approval_decided_by = 'dono-9'")).rejects.toMatchObject({ cause: { message: expect.stringContaining('POS_OFFLINE_APPROVAL_TRANSITION_INVALID') } });
+    await expect(write(sent[0]!, 'approval_state = NULL')).rejects.toMatchObject({ cause: { message: expect.stringContaining('POS_OFFLINE_APPROVAL_TRANSITION_INVALID') } });
+    await sync.decideApproval(approver('dono-1'), sent[0]!, { kind: 'aprovar' });
+  });
 });

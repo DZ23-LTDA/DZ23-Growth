@@ -8,7 +8,7 @@ import { SalesError } from '../sales/sales.errors.js';
 import { addDays } from '../sales/sales-totals.js';
 import { adjustmentDeferReason } from './adjustment-defer-reason.js';
 import { isUuid } from './contracts-validation.js';
-import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, requireVersions } from './contracts.service.js';
+import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, discountApprovalRequired, discountSinceOrigin, requireVersions } from './contracts.service.js';
 import { RECURRING_BILLING_ACTOR } from './contracts.types.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
@@ -97,6 +97,9 @@ export function repriceContract(contract: Pick<RecurringContract, 'items' | 'dis
     ...item,
     unitPriceCents: applyPercentDecimal(item.unitPriceCents, percent),
     discountCents: applyPercentDecimal(item.discountCents, percent),
+    // A alta do reajuste sobe a origem junto; a queda não, e continua contando no limite de desconto.
+    ...(percent.startsWith('-') ? { originUnitCents: item.originUnitCents ?? item.unitPriceCents }
+      : item.originUnitCents === undefined ? {} : { originUnitCents: applyPercentDecimal(item.originUnitCents, percent) }),
   }));
   const discount: ContractDiscount = contract.discount.type === 'valor'
     ? { type: 'valor', value: applyPercentDecimal(contract.discount.value, percent) }
@@ -299,13 +302,18 @@ export class ContractAdjustmentService<Tx = unknown> {
   }
 
   /** O percentual é o preço das próximas cobranças: exige as duas versões. */
-  edit(context: ContractsContext, contractId: string, adjustmentId: string, input: AdjustmentVersions & { percentBp: number }): Promise<ContractAdjustmentRecord> {
+  async edit(context: ContractsContext, contractId: string, adjustmentId: string, input: AdjustmentVersions & { percentBp: number }): Promise<ContractAdjustmentRecord> {
+    await this.contract(context, contractId, 'edit');
+    // Percentual negativo baixa o preço das próximas cobranças: é desconto, e soma com o que o contrato já tem desde o preço de origem.
+    const limitBp = input.percentBp < 0 && context.canApproveDiscount !== true ? await this.store.maxDiscountBp(context.scope) : null;
     return this.decide(context, contractId, adjustmentId, input, 'contract.adjustment.edit', (contract) => {
       requireVersions({ version: input.version, adjustmentVersion: input.adjustmentVersion });
       const percent = bpToPercentText(input.percentBp);
       let afterCents: number;
       try {
-        afterCents = repriceContract(contract, percent).amountCents;
+        const repriced = repriceContract(contract, percent);
+        if (limitBp !== null && (-input.percentBp > limitBp || discountSinceOrigin(repriced, contract, limitBp))) throw discountApprovalRequired(limitBp);
+        afterCents = repriced.amountCents;
       } catch (error) {
         if (error instanceof MoneyError || error instanceof SalesError) throw new ContractAdjustmentApiError(422, 'CONTRACT_AMOUNT_INVALID');
         throw error;

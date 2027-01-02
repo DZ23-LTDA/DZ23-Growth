@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -417,5 +418,26 @@ describeWithDatabase('F2-D1: contratos recorrentes no PostgreSQL', () => {
       { table_name: 'sales_contract_items', column_name: 'item_id' },
       { table_name: 'sales_contracts', column_name: 'party_id' },
     ]);
+  });
+
+  it('o preço de origem da linha volta do banco, a edição o mantém, e a volta da migração recusa enquanto houver algum', async () => {
+    const { items: [first, second], ...rest } = input(a);
+    const created = await inA((tx) => repository.create(tx, scopeA, { ...rest, number: 90, items: [{ ...first!, originUnitCents: 25_001 }, second!] }, actor));
+    expect((await repository.get(scopeA, created.id))!.items.map((item) => item.originUnitCents)).toEqual([25_001, undefined]);
+    const { after } = await inA((tx) => repository.update(tx, scopeA, created.id, { items: created.items.slice(0, 1) }, actor));
+    expect(after.items.map((item) => item.originUnitCents)).toEqual([25_001]);
+
+    const down = readFileSync(new URL('../api/src/database/migration/scripts/down/20261229000920_seg_preco_de_origem_do_contrato.sql', import.meta.url), 'utf8');
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SAVEPOINT cheio');
+      await expect(admin.query(down)).rejects.toThrow('DZ23_SEG_PRECO_ORIGEM_DOWN_DATA');
+      await admin.query('ROLLBACK TO SAVEPOINT cheio');
+      await admin.query('UPDATE public.sales_contract_items SET origin_unit_price = NULL WHERE origin_unit_price IS NOT NULL');
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      await admin.query(down);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 });

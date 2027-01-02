@@ -26,7 +26,8 @@ async function platformToken(companyId = 'company-1'): Promise<string> {
 describe('observability incident routes', () => {
   afterEach(() => vi.unstubAllGlobals());
   it('requires authentication and write permission', async () => {
-    const context = await buildTestApp();
+    // Memória vetorial em porta local que ninguém atende: a leitura da Sofia a consulta, e nada sai da máquina.
+    const context = await buildTestApp({ QDRANT_URL: 'http://127.0.0.1:1', QDRANT_INTERNAL_URL: 'http://127.0.0.1:1' });
     // F1-FIX9 item 7: o app de teste não tem banco. A leitura da Sofia consulta o banco por
     // `withTenantScope`; um banco falso que devolve listas vazias deixa a resposta ser a de uma
     // empresa sem dados (200), em vez de um 500 que "não 403" aceitava.

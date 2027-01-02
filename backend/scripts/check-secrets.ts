@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -13,7 +13,9 @@ import { CREDENTIAL_PATTERNS } from '../api/src/core/sensitive-text.js';
  * ou versionaria) e recusa arquivo de chave, certificado, `.env` real e cópia de banco. O achado traz
  * arquivo, linha e regra, nunca o valor.
  *
- * `--historico`: as linhas acrescentadas em todos os commits do ramo atual.
+ * `--historico [trecho]`: a mensagem e as linhas acrescentadas em cada commit do trecho (`HEAD`; `--all` = todos os ramos;
+ * `a..b` = só o que vai subir), mais a mensagem das etiquetas. Cópia rasa é recusada: faltaria história para olhar. Usado no CI e em
+ * `.githooks/pre-push`. O aviso antigo já tratado sai pela lista `check-secrets-aceitos.txt`, pelo identificador que a varredura mostra.
  */
 
 type Finding = {
@@ -21,6 +23,8 @@ type Finding = {
   line: number;
   rule: string;
   message: string;
+  /** Só no histórico: identifica o lugar (commit, arquivo e regra), nunca o valor. */
+  id?: string;
 };
 
 const ignoredPathParts = new Set([
@@ -74,6 +78,8 @@ const exampleUrlPasswords = new Set(['p', 'pass', 'password', 'senha', 'naoimpri
 const acceptedFixtures = new Set([
   '5f9ae612130bcfde', '6fb7794a1db8f0bb', '0c644cdf7255c3de', '27972ba1e698c22c', '549c9390539efcfa', '5caae34c9a603420', '955ba83e7aca7a4c', 'dc8551e6c93b0216', 'e1866736ade16766',
   'e7ca59aa5568b23d', '2f5a6c9aa82cf562', 'c78dad257686de7a',
+  // Só no histórico: senha inventada de um teste e a chave publicável do serviço de logotipos.
+  'a36cac71d1a44a15', '716f279b06400308',
 ]);
 /** Peneira barata antes das regras: quase nenhuma linha tem um trecho corrido deste tamanho ou o nome de um campo de segredo. */
 const longRunPattern = /[\w$:=./+~-]{16}/;
@@ -226,6 +232,16 @@ export function inspectLine(file: string, line: string, index: number): Finding[
   return findings;
 }
 
+/** Texto de um arquivo qualquer, em linhas. Sem os bytes nulos, o UTF-16 vira texto comum e o binário só perde o que não é letra. */
+function textLines(contents: string): string[] {
+  return contents.replaceAll('\0', '').replace(/^[\uFEFF\uFFFD]+/u, '').split(/\r?\n|\r/u);
+}
+
+function inspectContents(file: string, contents: string): Finding[] {
+  if (contents.startsWith('PGDMP')) return [{ file, line: 0, rule: 'forbidden-file', message: 'Database dumps must never be versioned.' }];
+  return textLines(contents).flatMap((line, index) => inspectLine(file, line, index));
+}
+
 function inspectFileName(file: string): Finding[] {
   return forbiddenFilePattern.test(file) && !exampleFilePattern.test(file)
     ? [{ file, line: 0, rule: 'forbidden-file', message: 'Keys, certificates, real .env files and database dumps must never be versioned.' }]
@@ -242,8 +258,7 @@ async function scanFile(root: string, file: string): Promise<Finding[]> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  if (contents.includes('\0')) return [];
-  return contents.split(/\r?\n/u).flatMap((line, index) => inspectLine(file, line, index));
+  return inspectContents(file, contents);
 }
 
 export async function scanForSecrets(root = resolve(process.cwd(), '..')): Promise<Finding[]> {
@@ -257,24 +272,103 @@ export async function scanForSecrets(root = resolve(process.cwd(), '..')): Promi
   return findings;
 }
 
-/** Credencial em qualquer commit do ramo: quem clona o repositório recebe o histórico junto. */
-export async function scanHistory(root = resolve(process.cwd(), '..')): Promise<Finding[]> {
-  const git = spawn('git', ['log', '-p', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--format=commit %h', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
-  const finished = new Promise<number | null>((done, fail) => { git.once('close', done); git.once('error', fail); });
+const git = async (root: string, ...args: string[]) => (await promisify(execFile)('git', args, { cwd: root, maxBuffer: 256 * 1024 * 1024 })).stdout;
+
+/** As linhas da saída do git. Só `\n` separa: o conteúdo de um arquivo pode ter qualquer outro caractere. */
+async function* gitLines(root: string, args: string[]): AsyncGenerator<string> {
+  const child = spawn('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+  const finished = new Promise<number | null>((done, fail) => { child.once('close', done); child.once('error', fail); });
+  finished.catch(() => undefined);
+  let rest = '';
+  for await (const chunk of child.stdout.setEncoding('utf8') as AsyncIterable<string>) {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop()!;
+    yield* lines;
+  }
+  if (rest !== '') yield rest;
+  if (await finished !== 0) throw new Error('git log failed; history was not scanned.');
+}
+
+/** Identificadores de avisos antigos já tratados: um por linha, com o motivo depois. */
+function acceptedFindings(): Set<string> {
+  const list = readFileSync(new URL('./check-secrets-aceitos.txt', import.meta.url), 'utf8');
+  return new Set(list.split(/\r?\n/u).map((line) => /^[0-9a-f]{20}\b/u.exec(line)?.[0]).filter((id) => id !== undefined));
+}
+
+/** `diff --git a/x b/x`: sem renomear, os dois lados têm o mesmo nome e o mesmo tamanho. Nome com caractere de controle vem entre aspas. */
+function diffFile(line: string): string {
+  const sides = line.slice('diff --git '.length);
+  return sides.slice(0, (sides.length - 1) / 2).replace(/^"?a\//u, '').replace(/"$/u, '');
+}
+
+/** Credencial em qualquer commit do trecho: quem clona o repositório recebe o histórico junto. */
+export async function scanHistory(root = process.cwd(), range = 'HEAD', accepted = acceptedFindings()): Promise<Finding[]> {
+  const shallow = await git(root, 'rev-parse', '--is-shallow-repository');
+  if (shallow.trim() !== 'false') throw new Error('Shallow clone: fetch the full history before scanning it.');
   const findings = new Map<string, Finding>();
+  const binaries: Array<{ commit: string; file: string; blob: string }> = [];
   let commit = '';
   let file = '';
-  for await (const line of createInterface({ input: git.stdout, crlfDelay: Number.POSITIVE_INFINITY })) {
-    if (line.startsWith('commit ')) commit = line.slice(7);
-    else if (line.startsWith('+++ ')) {
-      file = line.slice(6);
-      for (const finding of line.startsWith('+++ b/') ? inspectFileName(file) : []) findings.set(`${file}:${finding.rule}`, { ...finding, file: `${commit}:${file}` });
-    } else if (line.startsWith('+') && shouldScanFile(file)) {
-      for (const finding of inspectLine(file, line.slice(1), -1)) findings.set(`${file}:${finding.rule}`, { ...finding, file: `${commit}:${file}` });
+  let blob = '';
+  let deleted = false;
+  /** Linhas que faltam no trecho aberto: dentro dele nada é cabeçalho, pareça o que parecer. */
+  let removed = 0;
+  let added = 0;
+  const keep = (found: Finding[], where = file, origin = commit) => {
+    for (const finding of found) {
+      const id = createHash('sha256').update(`${origin}:${where}:${finding.rule}`).digest('hex').slice(0, 20);
+      if (!accepted.has(id)) findings.set(id, { ...finding, file: `${origin.slice(0, 9)}:${where}`, line: 0, id });
+    }
+  };
+  const closeHeader = () => { if (file !== '' && !deleted) keep(inspectFileName(file)); deleted = true; };
+  // A junção é comparada com o primeiro pai; a mensagem vem recuada, e nenhum cabeçalho começa com espaço.
+  const log = gitLines(root, ['-c', 'core.quotePath=false', 'log', '-p', '-U0', '--diff-merges=first-parent', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--full-index',
+    '--src-prefix=a/', '--dst-prefix=b/', '--format=commit %H%n%w(0,4,4)%B', range, '--']);
+  for await (const line of log) {
+    if (removed + added > 0) {
+      if (line.startsWith(' ')) [removed, added] = [removed - 1, added - 1];
+      else if (line.startsWith('-')) removed -= 1;
+      else if (line.startsWith('+')) {
+        added -= 1;
+        if (shouldScanFile(file)) keep(line.slice(1).split('\r').flatMap((part) => inspectLine(file, part, -1)));
+      }
+    } else if (line.startsWith('commit ')) {
+      closeHeader();
+      [commit, file] = [line.slice(7), ''];
+    } else if (line.startsWith('    ')) keep(inspectLine('mensagem', line.trim(), -1), '(mensagem)');
+    else if (line.startsWith('diff --git ')) {
+      closeHeader();
+      [file, blob, deleted] = [diffFile(line), '', false];
+    } else if (line.startsWith('deleted file mode ')) deleted = true;
+    else if (line.startsWith('index ')) blob = /\.\.([0-9a-f]+)/u.exec(line)?.[1] ?? '';
+    else if (line.startsWith('Binary files ') && !deleted && shouldScanFile(file)) binaries.push({ commit, file, blob });
+    else if (line.startsWith('@@ ')) {
+      const counts = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+      if (!counts) throw new Error('Unexpected git log output; history was not scanned.');
+      [removed, added] = [Number(counts[1] ?? 1), Number(counts[2] ?? 1)];
+      closeHeader();
     }
   }
-  if (await finished !== 0) throw new Error('git log failed; history was not scanned.');
+  closeHeader();
+  // O que o git trata como binário não aparece em linhas: lido inteiro.
+  for (const binary of binaries) keep(inspectContents(binary.file, await git(root, 'cat-file', 'blob', binary.blob)), binary.file, binary.commit);
+  for (const { id, message } of await tagMessages(root, range)) keep(textLines(message).flatMap((line) => inspectLine('mensagem', line.trim(), -1)), '(etiqueta)', id);
   return [...findings.values()];
+}
+
+/** Mensagem das etiquetas do trecho: elas sobem com o repositório e não aparecem no log. */
+async function tagMessages(root: string, range: string): Promise<Array<{ id: string; message: string }>> {
+  const starts = range === '--all' ? (await git(root, 'for-each-ref', '--format=%(objectname)', 'refs/tags')).split('\n') : [range.split('..').at(-1)!];
+  const messages: Array<{ id: string; message: string }> = [];
+  for (const start of starts.filter((name) => name !== '')) {
+    let id = (await git(root, 'rev-parse', '--verify', '--end-of-options', start)).trim();
+    while ((await git(root, 'cat-file', '-t', id)).trim() === 'tag') {
+      const message = await git(root, 'cat-file', 'tag', id);
+      messages.push({ id, message });
+      id = /^object ([0-9a-f]+)/u.exec(message)![1]!;
+    }
+  }
+  return messages;
 }
 
 const isDirectExecution = process.argv[1]
@@ -282,11 +376,11 @@ const isDirectExecution = process.argv[1]
   : false;
 
 if (isDirectExecution) {
-  const findings = process.argv.includes('--historico') ? await scanHistory() : await scanForSecrets();
+  const findings = process.argv[2] === '--historico' ? await scanHistory(process.cwd(), process.argv[3]) : await scanForSecrets();
 
   if (findings.length > 0) {
     for (const finding of findings) {
-      console.error(`${finding.file}:${finding.line} [${finding.rule}] ${finding.message}`);
+      console.error(`${finding.file}:${finding.line} [${finding.rule}] ${finding.message}${finding.id ? ` (aviso ${finding.id})` : ''}`);
     }
 
     process.exit(1);

@@ -72,24 +72,6 @@ describe('DrizzleAccountFlowPersistenceClient', () => {
     ]));
   });
 
-  it('executes the complete OTP lifecycle and selects the latest challenge', async () => {
-    const fake = new FakeDrizzleClient();
-    const client = persistence(fake);
-    const older = {
-      id: 'otp-old', emailHash: 'email-hash', purpose: 'login', otpHash: 'old-hash', status: 'pending',
-      attempts: 0, maxAttempts: 5, expiresAt, createdAt, updatedAt, consumedAt: null, revokedAt: null,
-    };
-    const latest = { ...older, id: 'otp-new', otpHash: 'new-hash', createdAt: new Date(createdAt.getTime() + 1_000) };
-    fake.rows = [older];
-    await expect(client.createOtpChallenge({ emailHash: 'email-hash', purpose: 'login', otpHash: 'new-hash', maxAttempts: 5, expiresAt })).resolves.toMatchObject(older);
-    fake.rows = [older, latest];
-    await expect(client.findLatestOtpChallenge({ emailHash: 'email-hash', purpose: 'login' })).resolves.toMatchObject({ id: 'otp-new' });
-    fake.rows = [latest];
-    await expect(client.incrementOtpAttempts('otp-new')).resolves.toMatchObject(latest);
-    await expect(client.consumeOtpChallenge('otp-new', updatedAt)).resolves.toMatchObject(latest);
-    await expect(client.revokeOtpChallenge('otp-new', updatedAt)).resolves.toMatchObject(latest);
-  });
-
   it('executes claim and invitation upserts and terminal transitions', async () => {
     const fake = new FakeDrizzleClient();
     const client = persistence(fake);
@@ -122,10 +104,6 @@ describe('DrizzleAccountFlowPersistenceClient', () => {
     await expect(client.incrementPasswordResetAttempts('missing')).resolves.toBeUndefined();
     await expect(client.consumePasswordResetToken('missing', updatedAt)).resolves.toBeUndefined();
     await expect(client.revokePasswordResetToken('missing', updatedAt)).resolves.toBeUndefined();
-    await expect(client.findLatestOtpChallenge({ emailHash: 'missing', purpose: 'login' })).resolves.toBeUndefined();
-    await expect(client.incrementOtpAttempts('missing')).resolves.toBeUndefined();
-    await expect(client.consumeOtpChallenge('missing', updatedAt)).resolves.toBeUndefined();
-    await expect(client.revokeOtpChallenge('missing', updatedAt)).resolves.toBeUndefined();
     await expect(client.findClaimTokenByHash('missing')).resolves.toBeUndefined();
     await expect(client.acceptClaimToken('missing', 'email-hash', updatedAt)).resolves.toBeUndefined();
     await expect(client.revokeClaimToken('missing', updatedAt)).resolves.toBeUndefined();

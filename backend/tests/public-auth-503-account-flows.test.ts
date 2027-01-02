@@ -11,7 +11,7 @@ import type { AuthAttemptRepository, SavePasswordHashInput, UserCredential } fro
 
 /*
  * F0-B7 (Ruling da D7): os fluxos de conta que gravam no mesmo registro de tentativas do login
- * (pedido de redefinição de senha e pedido de código OTP) seguem a mesma regra: sem o registro,
+ * (pedido de redefinição de senha) seguem a mesma regra: sem o registro,
  * 503 AUTH_TEMPORARILY_UNAVAILABLE com Retry-After, em vez de 500 genérico.
  * F0-B8: o cadastro (register) entra na mesma regra e, sem o registro, não grava credencial.
  * Os controles afirmam a resposta exata do caminho feliz, não só "não é 503".
@@ -34,7 +34,6 @@ const registerPayload = { email: 'nova-pessoa@dz23.com.br', password: 'senha-de-
 
 const flows = [
   { name: 'pedido de redefinição de senha', url: '/api/auth/password/reset/request', payload: { email: 'alguem@dz23.com.br' } },
-  { name: 'pedido de código OTP', url: '/api/auth/otp/request', payload: { email: 'alguem@dz23.com.br', purpose: 'login' } },
   { name: 'cadastro', url: '/api/auth/register', payload: registerPayload },
 ] as const;
 
@@ -64,22 +63,11 @@ describe('503 nos fluxos de conta com o registro de tentativas fora do ar (F0-B7
     }
   });
 
-  it('controle: pedido de código OTP com o registro no ar responde 200 aceito', async () => {
-    const context = await buildTestApp({}, { authAttemptRepository: new InMemoryAuthAttemptRepository() });
-    try {
-      const response = await context.app.inject({ method: 'POST', url: flows[1].url, payload: flows[1].payload });
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toMatchObject({ success: true, error: null, data: { accepted: true } });
-    } finally {
-      await context.close();
-    }
-  });
-
   it('controle: cadastro com o registro no ar responde 200, usuário pendente e uma credencial gravada', async () => {
     const credentials = new SpyCredentialRepository();
     const context = await buildTestApp({}, { authAttemptRepository: new InMemoryAuthAttemptRepository(), credentialRepository: credentials });
     try {
-      const response = await context.app.inject({ method: 'POST', url: flows[2].url, payload: flows[2].payload });
+      const response = await context.app.inject({ method: 'POST', url: flows[1].url, payload: flows[1].payload });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({
         success: true,

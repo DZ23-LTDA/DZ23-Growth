@@ -22,7 +22,9 @@ import {
   keepSessionIf,
   accountChangesFor,
   AccountChangeRejected,
+  type SuspendedApiKey,
 } from '../../auth/index.js';
+import { draftKeyOf } from '../../auth/sessions/draft-key.js';
 import { TotpError, totpServiceFor, totpServiceWithin } from '../../auth/totp/index.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -56,8 +58,6 @@ import {
   publicAuthTotpSetupSchema,
   publicGoogleAuthSchema,
   publicAuthLogoutSchema,
-  publicAuthOtpRequestSchema,
-  publicAuthOtpVerifySchema,
   publicAuthPasswordResetConfirmSchema,
   publicAuthPasswordChangeSchema,
   publicAuthPasswordResetRequestSchema,
@@ -397,7 +397,21 @@ export type PublicAuthPasswordChangeResult = {
   passwordChanged: true;
   revokedOtherSessions: number;
   preservedSessionId: string;
+  suspendedApiKeys: SuspendedApiKey[];
 };
+
+/** SEG-13: as chaves de API ligadas que a própria pessoa criou, para ela escolher quais desligam com a troca da senha. Nunca o segredo. */
+export async function handlePublicAuthOwnApiKeys(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<Array<{ id: string; name: string; maskedToken: string; lastUsedAt?: string }>>> {
+  const actor = requireAuthentication(request);
+  if (!request.authContext?.sessionId) throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  const keys = await app.developerApiKeys.listActiveCreatedBy(actor.id);
+  return successResponse(keys.map(({ id, name, maskedToken, lastUsedAt }) => ({
+    id, name, maskedToken, ...(lastUsedAt ? { lastUsedAt: lastUsedAt.toISOString() } : {}),
+  })), request.id);
+}
 
 export async function handlePublicPasswordChange(
   request: FastifyRequest,
@@ -464,6 +478,7 @@ export async function handlePublicPasswordChange(
       passwordHash,
       verifiedPasswordVersion: verification.credential.passwordVersion,
       session: { id: session.id, refreshTokenHash: hashSessionToken(renewed.tokens.refreshToken) },
+      keepApiKeyIds: body.keepApiKeyIds,
     });
   } catch (error) {
     if (!(error instanceof AccountChangeRejected)) throw error;
@@ -478,6 +493,7 @@ export async function handlePublicPasswordChange(
     passwordChanged: true,
     revokedOtherSessions: revoked.revokedCount,
     preservedSessionId: session.id,
+    suspendedApiKeys: revoked.suspendedApiKeys,
   }, request.id);
 }
 
@@ -590,30 +606,6 @@ async function cancelRequestAfterCode(request: FastifyRequest, app: FastifyInsta
   await accountChangesFor(app).cancelSecondFactorRequest(userId).catch((error: unknown) => {
     request.log.error({ event: 'auth_second_factor_request_cancel_failed', userId, err: error }, 'pedido de segundo fator continuou aberto');
   });
-}
-
-export async function handlePublicOtpRequest(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PublicAccountFlowAcceptedResult>> {
-  const body = publicAuthOtpRequestSchema.parse(request.body);
-  const result = await withAttemptsAvailable(() => app.accountFlows.requestOtp(body, accountFlowServices(app)));
-
-  return successResponse(result, request.id);
-}
-
-export async function handlePublicOtpVerify(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PublicAccountFlowOkResult>> {
-  const body = publicAuthOtpVerifySchema.parse(request.body);
-  const result = await app.accountFlows.verifyOtp(body);
-
-  if (!result.ok) {
-    throwPublicAccountFlowError(result.code, result.message);
-  }
-
-  return successResponse(result, request.id);
 }
 
 export async function handlePublicClaimPreview(
@@ -1921,6 +1913,26 @@ export async function handlePublicAuthSessions(
     },
     request.id,
   );
+}
+
+/** SEG-13: só a sessão aberta da própria pessoa recebe a chave, da empresa em que ela está. Chave de API não tem sessão nem rascunho. */
+export async function handlePublicAuthDraftKey(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  reply: FastifyReply,
+): Promise<SuccessResponse<{ companyId: string; userId: string; key: string }>> {
+  const actor = requireAuthentication(request);
+  const tenantId = request.membershipContext?.tenantId;
+  const companyId = request.membershipContext?.companyId;
+  if (!request.authContext?.sessionId || !tenantId || !companyId) {
+    throw new PublicAuthError('AUTH_SESSION_FORBIDDEN', 'Authenticated company context is invalid.');
+  }
+  reply.header('cache-control', 'no-store');
+  return successResponse({
+    companyId,
+    userId: actor.id,
+    key: draftKeyOf(app.config.get('JWT_SECRET'), { tenantId, companyId, userId: actor.id }),
+  }, request.id);
 }
 
 export async function handlePublicAuthSecurityEvents(

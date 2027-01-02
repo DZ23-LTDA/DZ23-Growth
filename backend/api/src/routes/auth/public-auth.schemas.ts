@@ -2,8 +2,6 @@ import {
   claimAcceptSchema,
   claimTokenParamsSchema,
   loginInputSchema,
-  otpRequestSchema,
-  otpVerifySchema,
   passwordResetConfirmSchema,
   passwordResetRequestSchema,
   registerAccountSchema,
@@ -25,6 +23,8 @@ export const publicAuthPasswordChangeSchema = z
   .object({
     currentPassword: z.string().min(1).max(256),
     newPassword: z.string().min(12).max(256),
+    /** As chaves de API que a pessoa marcou para continuar ligadas; as outras que ela criou desligam junto com a troca. */
+    keepApiKeyIds: z.array(z.uuid()).max(500).optional(),
   })
   .strict();
 /** F1-E1: só a empresa; o inquilino é descoberto no servidor pelo vínculo do usuário. */
@@ -88,8 +88,6 @@ export const publicSecondFactorRequestSchema = z.union([
   z.object({ challengeId: z.string().trim().min(1).max(160) }).strict(),
   z.object({ resetToken: z.string().trim().min(24).max(512) }).strict(),
 ]);
-export const publicAuthOtpRequestSchema = otpRequestSchema;
-export const publicAuthOtpVerifySchema = otpVerifySchema;
 export const publicClaimTokenParamsSchema = claimTokenParamsSchema;
 export const publicClaimAcceptSchema = claimAcceptSchema;
 export const publicTeamInvitationTokenParamsSchema = z
@@ -155,8 +153,6 @@ export type PublicAuthPasswordResetConfirmBody = z.infer<
   typeof publicAuthPasswordResetConfirmSchema
 >;
 export type PublicAuthPasswordChangeBody = z.infer<typeof publicAuthPasswordChangeSchema>;
-export type PublicAuthOtpRequestBody = z.infer<typeof publicAuthOtpRequestSchema>;
-export type PublicAuthOtpVerifyBody = z.infer<typeof publicAuthOtpVerifySchema>;
 export type PublicClaimTokenParams = z.infer<typeof publicClaimTokenParamsSchema>;
 export type PublicClaimAcceptBody = z.infer<typeof publicClaimAcceptSchema>;
 export type PublicTeamInvitationTokenParams = z.infer<typeof publicTeamInvitationTokenParamsSchema>;

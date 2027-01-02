@@ -49,8 +49,8 @@ export function sanitizeLogErrorMessage(message: string): string {
 /** SEG-13: o mesmo filtro, sem corte: serve também ao texto que vai na resposta. */
 export function sanitizeErrorText(message: string): string {
   let text = message;
-  // DrizzleQueryError: "Failed query: <sql>\nparams: <valores>" — nada disso vai ao log.
-  if (/^Failed query:/u.test(text)) text = 'Failed query';
+  // DrizzleQueryError: "Failed query: <sql>\nparams: <valores>" — nada disso vai ao log, nem dentro da mensagem de outro erro.
+  text = text.replace(/\bFailed query:[\s\S]*$/u, 'Failed query');
   text = text.replace(/\bparams:[\s\S]*$/u, 'params: [redacted]');
   // Postgres cita valores em detail e às vezes na mensagem: Key (email)=(x), ... "valor".
   text = text.replace(/=\([^)]*\)/gu, '=([redacted])');

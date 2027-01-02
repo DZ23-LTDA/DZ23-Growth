@@ -9,6 +9,7 @@ import type { FakeAccessOptions } from "@/test/access";
 
 import { PartyForm } from "./PartyForm";
 import { TenantContext } from "@/contexts/tenant-context";
+import { loadDraft } from "@/features/drafts/draft-storage";
 import type { Tenant } from "@/types/tenant";
 import { apiError, apiMock, makeParty, ok, renderWithProviders, routeApi } from "@/test/parties";
 
@@ -256,12 +257,11 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     await preencher(user, screen.getByLabelText("E-mail"), "maria@exemplo.test");
     await preencher(user, screen.getByLabelText("Prazo de pagamento (dias)"), "30");
     view.unmount();
-    const keys = Object.keys(localStorage).filter((key) => key.startsWith("dz23:draft:"));
-    expect(keys).toHaveLength(1);
-    const stored = localStorage.getItem(keys[0]!) ?? "";
-    expect(JSON.parse(stored).values).toMatchObject({ paymentTermsDays: "30" });
+    const draft = loadDraft<Record<string, unknown>>({ tenantId: "ws-1", companyId: "empresa-1", userId: "usuario-1" }, "parties:novo:customer");
+    const stored = JSON.stringify(draft);
+    expect(draft?.values).toMatchObject({ paymentTermsDays: "30" });
     expect(stored).not.toMatch(/Maria|exemplo|@/u);
-    expect(Object.keys(JSON.parse(stored).values).sort()).toEqual(
+    expect(Object.keys(draft!.values).sort()).toEqual(
       ["active", "defaultPriceListId", "defaultSalespersonId", "kind", "paymentTermsDays", "roles", "stateRegistrationUf", "taxpayerIndicator"],
     );
     localStorage.clear();

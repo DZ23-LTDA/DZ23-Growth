@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InMemoryBillingRepository } from '../api/src/billing/index.js';
-import { StripeNodeBillingGateway } from '../api/src/billing/stripe-node.gateway.js';
 import { accessTestMemberData, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { DIA, HORA, avisar, estorno, faturaPaga, segBilling } from './helpers/billing-stripe-events.js';
@@ -11,6 +10,9 @@ type Fake = { status: string; cancel_at_period_end: boolean; cancel_at: number |
 type Change = { cancel_at_period_end?: boolean; metadata?: Record<string, string> };
 const stripe = vi.hoisted(() => ({ retrieve: vi.fn(), update: vi.fn() }));
 vi.mock('stripe', () => ({ default: vi.fn(function StripeMock() { return { subscriptions: stripe }; }) }));
+// O gateway é carregado aqui, depois do simulador: vale também quando os arquivos de teste dividem o mesmo processo.
+vi.resetModules();
+const { StripeNodeBillingGateway } = await import('../api/src/billing/stripe-node.gateway.js');
 
 let sub: Fake;
 /** Segundos que o cliente deixou passar; o relógio da Stripe é o mesmo do servidor. */

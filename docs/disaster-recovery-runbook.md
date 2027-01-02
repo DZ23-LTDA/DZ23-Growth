@@ -80,8 +80,12 @@ release. A new migration requires a fresh backup or a documented launch risk.
 
 ## Refazer os apagamentos antes de abrir
 
-Uma cópia de segurança traz de volta o que foi apagado depois dela. Nenhum banco
-restaurado atende ninguém antes de os apagamentos serem refeitos e conferidos.
+Uma cópia de segurança traz de volta o que foi apagado depois dela, a senha que alguém
+trocou e a pessoa que saiu de uma empresa. Nenhum banco restaurado atende ninguém antes
+de tudo isso ser refeito e conferido.
+
+O registro que fica fora do servidor anota as três coisas, sempre só com o identificador
+e a hora: nenhuma senha, nome ou contato. Um só arquivo, um só comando.
 
 O próprio banco guarda em que ponto está, e só `reaplicar` muda isso:
 
@@ -159,6 +163,10 @@ node dist/scripts/privacy-erasures.js reaplicar --arquivo /registro/apagamentos.
 ```
 
    `conferir` sai com `2` até o banco ser liberado: ele mostra o que voltou.
+
+   `reaplicar` também suspende o acesso que a cópia trouxe, porque o banco não sabe o que
+   foi removido depois dela. A resposta mostra quanto de cada um em `acessoSuspenso`, e a
+   tabela "O acesso depois da cópia" diz como cada pessoa refaz o seu.
 4. `reaplicar` saiu com `0`: o banco está liberado. Copie os dois arquivos de `<pasta>`
    para a pasta da rotina, por cima dos de lá: é o registro que liberou este banco, e só
    com ele a rotina continua, por mais que a recuperação tenha demorado.
@@ -168,7 +176,10 @@ install -m 0600 -o root -g root <pasta>/apagamentos.jsonl <pasta>/apagamentos.js
 ```
 
    Se o banco mudou de endereço ou nome, corrija antes os mesmos quatro endereços na
-   configuração da API de verdade e de todo serviço que usa o banco, e recrie os
+   configuração da API de verdade e de todo serviço que usa o banco, e um quinto,
+   `ROTATION_VERIFIER_DATABASE_URL`, no ambiente de quem confere a troca de segredos
+   (`secret-rotation-provider-receipt` e os `rotation-verifier-*`): com o endereço velho,
+   a conferência olha o banco errado. Recrie os
    contêineres: ligar de novo o antigo mantém o endereço velho. Confira com
    `docker inspect` que é o do banco restaurado.
 
@@ -185,6 +196,8 @@ install -m 0600 -o root -g root <pasta>/apagamentos.jsonl <pasta>/apagamentos.js
 | a parada informada é anterior ao último apagamento conhecido | a hora está errada: descubra a certa. Se o apagamento é desta recuperação (um registro mais antigo foi usado antes), use a hora que a resposta mostra e junte `--janela-conferida "<seu nome>"`, depois de conferir que nada foi apagado por fora |
 | o registro é de outro sistema, ou não diz de qual é | traga o arquivo certo |
 | não há registro neste caminho | procure nas cópias de fora; se ele não existe, veja "Sem registro nenhum" |
+| a cópia, ou o registro, é de antes de o sistema anotar as senhas e os vínculos | veja "Sem o encerramento": com o nome de quem conferiu, abre, e todas as senhas caem |
+| `empresasSemAdministrador`: quem administrava saiu, e quem entrou no lugar não está na cópia | não impede a liberação. Antes de abrir ao público, a Administração Master chama de novo quem administra cada uma |
 | processo aberto segura um dado (`pendentes`) | suba só a API, encerre o processo no cadastro do cliente, pare a API e repita |
 
 **Só a API** quer dizer: sem acesso do público, sem rotinas e sem timer, usada por quem
@@ -192,9 +205,47 @@ está cuidando da recuperação. É o único caso em que ela sobe antes de `libe
 Antes, corrija o endereço do banco nela, como no passo 4: senão o que for refeito vai
 para o banco antigo.
 
+**O acesso depois da cópia.** Quem não mudou nada depois da cópia entra com a mesma senha,
+Google ou aplicativo autenticador. O resto volta suspenso ou encerrado, e avise os
+clientes disso antes de abrir ao público:
+
+| O que a cópia trouxe | Como fica | Como volta |
+| --- | --- | --- |
+| senha trocada depois da cópia | nem a antiga nem a nova valem | a pessoa cria outra em "Esqueci a senha", pelo e-mail |
+| pessoa que saiu de uma empresa depois da cópia | suspensa: não entra nela | quem administra a empresa decide: remover ou reativar |
+| chave de acesso | suspensa | a pessoa entra com a senha (e o código do aplicativo, se usa) e a reativa em Segurança, com o aparelho |
+| sessão aberta | encerrada | entrar de novo |
+| códigos de recuperação | deixam de valer | gerar outros em Segurança |
+| chave de API, também a das conexões de IA | desligada | o dono liga, uma a uma, as que reconhece |
+| convite e link de redefinir senha | cancelados | enviar outro |
+| link de documento e de orçamento | cancelados | enviar outro |
+| avisos no navegador | desligados | ligar de novo |
+
+Ninguém fica sem entrar. Sem senha, a pessoa cria uma pelo link "Esqueci a senha". Sem o
+aplicativo autenticador, inclusive quem trocou de aparelho depois da cópia, pede a
+liberação na tela de entrada, e a Administração Master confere quem é.
+
+**Todas as senhas caem**, e não só as trocadas, quando o registro não prova o que mudou:
+não há registro, ele para mais de uma hora antes da parada, ou a cópia é de antes de o
+sistema anotar (migração `20261229000910`). A resposta mostra quantas e por quê em
+`todasAsSenhas`. Ninguém digita nada a mais: cada pessoa cria a sua pelo e-mail.
+
+**Conferência antes de abrir ao público:**
+
+1. Rode `conferir` com o mesmo registro. Com código `0`, nada do que ele conhece voltou:
+   nem dado apagado, nem senha antiga, nem quem saiu.
+2. Com só a API no ar, peça um link em "Esqueci a senha" para um e-mail seu e veja se ele
+   chega: sem o envio de e-mail, quem teve a senha encerrada não entra.
+3. Resolva cada empresa de `empresasSemAdministrador`.
+4. Três coisas o registro não anota e voltam como estavam na cópia. Confira pelos e-mails e
+   atendimentos feitos desde ela: o papel e o perfil de acesso de quem continua na empresa,
+   o certificado trocado e a integração desligada.
+
 **Sem o encerramento.** Rode o `reaplicar` do passo 3: ele refaz o que o registro tem e
-para em `conferindo`. Confira por outro meio (e-mails, atendimentos) os pedidos feitos
-depois da última exportação. Se houver algum, suba só a API, refaça cada um e pare a API.
+para em `conferindo`. Confira por outro meio (e-mails, atendimentos) o que mudou depois da
+última exportação: pedidos de apagamento, senhas trocadas e pessoas que saíram de uma
+empresa. Se houver algum, suba só a API, refaça cada um e pare a API (para a senha, a
+pessoa pede um link em "Esqueci a senha").
 Repita com `--janela-conferida "<nome de quem conferiu>"`. Se a última exportação for de
 mais de uma hora antes da parada, o comando pede também
 `--ultima-exportacao "<hora do registro>"`: procure antes um registro mais novo. A hora
@@ -205,15 +256,17 @@ que vale é a do banco; quem decide é o número do último apagamento, não a d
 comando resolve, com o último registro exportado e a hora de agora. Rode primeiro sem
 `--acrescentar`: se o banco souber mais, ele mostra o que vai entrar; aí repita com ele.
 Se o comando pedir, junte `--ultima-exportacao "<hora do registro>"`. Depois, passo 4.
+`--banco-em-uso` mantém o acesso de todos como está. Ele vale só aqui: se o banco, ou
+parte dele, voltou de uma cópia, não o use.
 
 ```bash
-node dist/scripts/privacy-erasures.js reaplicar --arquivo /registro/apagamentos.jsonl --parou-em <hora de agora> --janela-conferida "<seu nome>" --acrescentar "não existe registro mais novo"
+node dist/scripts/privacy-erasures.js reaplicar --arquivo /registro/apagamentos.jsonl --parou-em <hora de agora> --janela-conferida "<seu nome>" --acrescentar "não existe registro mais novo" --banco-em-uso "este banco está em uso e nenhuma cópia restaurada nele ficou sem refazer"
 ```
 
-**Sem registro nenhum.** O mesmo comando, com `--ultima-exportacao "nunca"`, começa um
+**Sem registro nenhum.** O mesmo comando, sem `--banco-em-uso` e com `--ultima-exportacao "nunca"`, começa um
 registro com o que o banco sabe. Num banco que voltou de cópia, faça antes a conferência
-de "Sem o encerramento", desde a data da cópia: o que foi apagado depois dela só existe
-nesses pedidos.
+de "Sem o encerramento", desde a data da cópia: o que foi apagado, e quem saiu de uma
+empresa depois dela, só existe nesses pedidos. As senhas caem todas, sem conferência.
 
 Cópia que não conhece nenhum apagamento (tirada antes do primeiro): de dentro dela não
 dá para saber que faltou algo, e `conferir` com um registro daquele dia não mostra nada
@@ -233,9 +286,9 @@ trocar a chave, guarde o arquivo atual e comece outro com
 nunca sobre uma cópia que ainda não foi refeita. Ao ligar a chave pela
 primeira vez, faça o mesmo: registro sem assinatura não é aceito com ela.
 
-O registro é dado pessoal pseudonimizado: identificadores, sem nome nem contato.
+O registro é dado pessoal pseudonimizado: identificadores, sem nome, contato ou senha.
 Só o root no servidor (pasta 0700, arquivos 0600) e quem cuida das cópias podem
-lê-lo, só para refazer apagamentos, enquanto existir uma cópia que possa trazer o
+lê-lo, só para refazer o que mudou depois de uma cópia, enquanto existir uma cópia que possa trazer o
 dado de volta.
 
 Instalação: `ops/backup/dz23-registro-apagamentos` vai para `/usr/local/sbin/`, as
@@ -249,6 +302,9 @@ acima, e depois ligue o timer. Uma rodada que falhou aparece em `systemctl --fai
 inteira nova e confira que ela restaura. As anteriores não se reconhecem sozinhas:
 separe-as com o aviso "começa por `restaurado`" e aposente cada uma no prazo de guarda
 das cópias. Até a última vencer, não use uma delas se houver mais nova.
+
+**Na publicação da migração `20261229000910`:** faça o mesmo. Uma cópia de antes dela
+continua servindo, mas com ela todas as senhas caem.
 
 ## Volume and Object Restore Evidence
 

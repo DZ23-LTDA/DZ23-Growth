@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import type { AppRole, Session, User } from "@/types/auth";
 import { isPlatformPermission, normalizeAppRole } from "@/types/auth";
 import { runtime } from "@/config/runtime";
@@ -176,6 +177,16 @@ function isSessionInvalidationError(error: unknown): boolean {
   return error.code === "unauthorized" || error.code === "forbidden";
 }
 
+/** O servidor encerrou a sessão (senha, papel ou permissão que mudou, ou prazo). O que a pessoa preenchia fica, e ela é avisada. */
+function endSessionRefusedByServer(): void {
+  if (useAuthStore.getState().endedByServer() === 0) return;
+  toast.info("Guardamos o que você estava preenchendo", {
+    id: "rascunho-guardado",
+    description: "Está protegido neste navegador por até 7 dias e só abre quando você entrar de novo, na mesma empresa. Se outra pessoa entrar aqui antes, é apagado. Senhas não ficam guardadas.",
+    duration: 30_000,
+  });
+}
+
 function currentUserAfterSupersededOperation(): User {
   const currentUser = useAuthStore.getState().user;
   if (currentUser) return currentUser;
@@ -251,7 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (!cancelled && bootstrapOperation === authOperationRef.current) {
           if (isSessionInvalidationError(error)) {
-            useAuthStore.getState().clear();
+            endSessionRefusedByServer();
             setUser(null);
             setSession(null);
           } else {
@@ -446,7 +457,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (operation !== authOperationRef.current) return null;
       // Só a recusa de verdade (401 ou 403) encerra a sessão. Limite (429), servidor ou rede fora: o erro vai para a tela e a pessoa continua dentro.
       if (!isSessionInvalidationError(error)) throw error;
-      useAuthStore.getState().clear();
+      endSessionRefusedByServer();
       setUser(null);
       setSession(null);
       throw error;

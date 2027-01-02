@@ -92,7 +92,7 @@ export function ApiKeysTab() {
                     <TableCell><code className="text-xs">{k.maskedToken}</code></TableCell>
                     <TableCell><Badge variant={k.environment === "production" ? "default" : "secondary"}>{k.environment}</Badge></TableCell>
                     <TableCell className="text-xs text-muted-foreground">{k.permissions.length}</TableCell>
-                    <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : "Inativa"}</Badge></TableCell>
+                    <TableCell><Badge variant={k.active ? "default" : "outline"}>{k.active ? "Ativa" : k.waitingOwner ? "Espera o dono confirmar" : "Inativa"}</Badge></TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                         <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate({ id: k.id, active: !k.active }, { onError: (error) => toastFromApiError(error) })}>{k.active ? "Desativar" : "Ativar"}</Button>

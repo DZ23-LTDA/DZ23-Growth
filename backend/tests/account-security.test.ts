@@ -6,6 +6,7 @@ import pino from 'pino';
 import { Argon2PasswordVerifier, InMemoryCredentialRepository } from '../api/src/auth/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { confirmedToken } from './helpers/identity-confirmation.js';
 
 /*
  * Senha, tentativas de entrada, sessões depois de mudança de acesso e o que a lista de pessoas devolve.
@@ -242,6 +243,55 @@ describe('mudança de papel ou de vínculo', () => {
     const [other, current] = [await signedIn(context, 'gestora'), await signedIn(context, 'gestora')];
     expect((await call(context, 'POST', '/api/auth/password/change', current, { currentPassword: PASSWORD, newPassword: 'Outra#Senha2026' })).statusCode).toBe(200);
     await expectSessionHistory(context, 'gestora', other.sessionId, 'PASSWORD_CHANGED', current.sessionId);
+  });
+
+  it('na troca da própria senha, a pessoa vê só as chaves que criou e desligam as que ela não mantém; sem escolha, nenhuma muda', async () => {
+    const context = await build();
+    const session = await signedIn(context, 'gestora');
+    const [kept, dropped, other] = [await withKey(context, 'gestora'), await withKey(context, 'gestora'), await withKey(context, 'dona')];
+    expect((await call(context, 'GET', '/api/auth/own-api-keys')).statusCode).toBe(401);
+    const listed = await call(context, 'GET', '/api/auth/own-api-keys', session);
+    expect(listed.statusCode, listed.body).toBe(200);
+    expect((listed.json().data as Array<{ id: string }>).map(({ id }) => id).sort()).toEqual([kept.record.id, dropped.record.id].sort());
+    for (const secret of [kept.oneTimeToken, dropped.record.tokenDigest, other.record.id]) expect(listed.body).not.toContain(secret);
+
+    const unchosen = await call(context, 'POST', '/api/auth/password/change', session, { currentPassword: PASSWORD, newPassword: 'Outra#Senha2026' });
+    expect(unchosen.json().data.suspendedApiKeys).toEqual([]);
+    const again = await signedIn(context, 'gestora', 'Outra#Senha2026');
+    const changed = await call(context, 'POST', '/api/auth/password/change', again, {
+      currentPassword: 'Outra#Senha2026', newPassword: 'Terceira#Senha2026', keepApiKeyIds: [kept.record.id, other.record.id],
+    });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json().data.suspendedApiKeys).toEqual([{ name: dropped.record.name, maskedToken: dropped.record.maskedToken }]);
+    await expect(useKey(context, dropped.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
+    for (const key of [kept, other]) await useKey(context, key.oneTimeToken);
+    // Foi escolha dela, não recuperação: religar segue a regra comum.
+    await context.app.developerApiKeys.toggle({ tenantId: 'tenant_1', companyId: 'company-1', id: dropped.record.id, actorId: 'gestora', requestId: 'teste', byOwner: false });
+    await useKey(context, dropped.oneTimeToken);
+  });
+
+  it('a chave suspensa na recuperação da conta só é religada pelo dono da empresa, na tela e na renovação', async () => {
+    const context = await build();
+    const key = await withKey(context, 'gestora');
+    const token = 'redefinir'.padEnd(64, 'k');
+    await context.app.accountFlows.seedPasswordResetForTest({ token, userId: 'gestora' });
+    expect((await call(context, 'POST', '/api/auth/password/reset/confirm', undefined, { token, password: 'Outra#Senha2026' })).statusCode).toBe(200);
+    const asPerson = async (id: string, password?: string) => {
+      const session = await signedIn(context, id, password);
+      return { ...session, accessToken: await confirmedToken(context.app, session.accessToken) };
+    };
+    const [admin, owner] = [await asPerson('gestora', 'Outra#Senha2026'), await asPerson('dona')];
+    const url = `/api/developer/api-keys/${key.record.id}`;
+    const list = async () => (await call(context, 'GET', '/api/developer/api-keys', owner)).json().data as unknown[];
+    expect(await list()).toEqual([expect.objectContaining({ active: false, waitingOwner: true })]);
+    for (const action of ['toggle', 'rotate']) {
+      const refused = await call(context, 'POST', `${url}/${action}`, admin, {});
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(refused.body).toContain('DEVELOPER_API_KEY_OWNER_REQUIRED');
+    }
+    expect((await call(context, 'POST', `${url}/toggle`, owner, { active: true })).statusCode).toBe(200);
+    expect(await list()).toEqual([expect.objectContaining({ active: true, waitingOwner: false })]);
+    await useKey(context, key.oneTimeToken);
   });
 
   it('a chave renovada pertence a quem renovou', async () => {

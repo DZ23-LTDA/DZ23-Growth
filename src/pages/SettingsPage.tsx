@@ -34,6 +34,7 @@ import { PrivacySection } from "@/components/settings/PrivacySection";
 import { PwaSection } from "@/components/settings/PwaSection";
 import { PushSection } from "@/components/settings/PushSection";
 import { ApiKeysSection } from "@/components/settings/ApiKeysSection";
+import { ChangePasswordDialog } from "@/components/settings/ChangePasswordDialog";
 import { WebhooksSection } from "@/components/settings/WebhooksSection";
 import { BillingSection } from "@/components/settings/BillingSection";
 import { toast } from "sonner";
@@ -72,7 +73,6 @@ import { useTenant } from "@/hooks/useTenant";
 import { runtime } from "@/config/runtime";
 import { useProfileStore, type UserProfile } from "@/stores/profileStore";
 import { ProfileApiClient } from "@/services/profile.service";
-import { AuthApiClient } from "@/services/auth/auth-api-client";
 import { useCompanyStore, type CompanyInfo } from "@/stores/companyStore";
 import { useAuthStore } from "@/stores/authStore";
 import { useTeamStore, type TeamMember, type TeamRole } from "@/stores/teamStore";
@@ -490,56 +490,6 @@ function PerfilSection() {
 
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
     </SettingsSection>
-  );
-}
-
-function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
-  const [data, setData] = useState({ current: "", next: "", confirm: "" });
-  const [saving, setSaving] = useState(false);
-  const submit = async () => {
-    if (data.next.length < 12) return toast.error("A nova senha deve ter ao menos 12 caracteres");
-    if (data.next !== data.confirm) return toast.error("Confirmação não confere");
-    if (!runtime.USE_REST_API) return toast.error("A alteração segura de senha exige conexão com o servidor.");
-    setSaving(true);
-    try {
-      const result = await AuthApiClient.changePassword({ currentPassword: data.current, newPassword: data.next });
-      toast.success("Senha alterada com segurança", {
-        description: result.revokedOtherSessions > 0
-          ? `${result.revokedOtherSessions} outra(s) sessão(ões) foram encerradas.`
-          : "Esta sessão foi mantida; não havia outras sessões abertas.",
-      });
-      setData({ current: "", next: "", confirm: "" });
-      onOpenChange(false);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Não foi possível alterar a senha.");
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Alterar senha</DialogTitle>
-          <DialogDescription>A alteração de senha é processada pelo serviço oficial de autenticação.</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <Field label="Senha atual"><Input autoComplete="current-password" disabled={saving} type="password" value={data.current} onChange={(e) => setData({ ...data, current: e.target.value })} /></Field>
-          <Field label="Nova senha"><Input autoComplete="new-password" disabled={saving} type="password" value={data.next} onChange={(e) => setData({ ...data, next: e.target.value })} /></Field>
-          <Field label="Confirmar nova senha"><Input autoComplete="new-password" disabled={saving} type="password" value={data.confirm} onChange={(e) => setData({ ...data, confirm: e.target.value })} /></Field>
-          <p className="text-xs text-muted-foreground">Use pelo menos 12 caracteres. Ao confirmar, outros dispositivos conectados serão desconectados automaticamente.</p>
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button
-            disabled={saving || !data.current || !data.next || !data.confirm}
-            onClick={() => void submit()}
-          >
-            {saving ? "Alterando..." : "Confirmar"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 

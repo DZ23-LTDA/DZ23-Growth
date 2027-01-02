@@ -51,17 +51,19 @@ export class DeveloperApiKeyService {
   }
 
   /** `active` = o estado pedido; sem ele, inverte (clientes antigos). */
-  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; active?: boolean | undefined }): Promise<DeveloperApiKeyRecord | undefined> {
+  async toggle(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; active?: boolean | undefined; byOwner?: boolean }): Promise<DeveloperApiKeyRecord | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
-    return (await this.repo()).update({ scope: input, id: input.id, patch: { active: input.active ?? !current.active, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
+    const active = input.active ?? !current.active;
+    return (await this.repo()).update({ scope: input, id: input.id, patch: { active, ...(active ? releasedBy(current, input.byOwner) : {}), updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.toggled', 'success', input.actorId) });
   }
 
-  async rotate(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string }): Promise<{ record: DeveloperApiKeyRecord; oneTimeToken: string } | undefined> {
+  async rotate(input: DeveloperApiKeyScope & { id: string; actorId: string; requestId: string; byOwner?: boolean }): Promise<{ record: DeveloperApiKeyRecord; oneTimeToken: string } | undefined> {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
+    const released = releasedBy(current, input.byOwner);
     const token = makeToken(current.environment);
-    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, createdBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
+    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, ...released, createdBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
     return record ? { record, oneTimeToken: token.full } : undefined;
   }
 
@@ -79,16 +81,24 @@ export class DeveloperApiKeyService {
     return keys.length;
   }
 
-  /** Recuperação da conta: suspende as chaves ativas da pessoa em todas as empresas; ela religa pelo painel. */
-  async suspendAllCreatedBy(input: { userId: string; requestId: string }): Promise<Array<{ name: string; maskedToken: string }>> {
+  /** As chaves ativas que a pessoa criou, ou renovou por último, em todas as empresas dela. */
+  async listActiveCreatedBy(userId: string): Promise<DeveloperApiKeyRecord[]> { return (await this.repo()).listActiveCreatedBy(userId); }
+
+  /**
+   * Desliga as chaves ativas da pessoa em todas as empresas. Na recuperação da conta, cada uma espera o dono da empresa confirmar; na troca da
+   * própria senha, ficam ligadas as que ela escolheu manter.
+   */
+  async suspendAllCreatedBy(input: { userId: string; requestId: string; reason: 'ACCOUNT_RECOVERY' } | { userId: string; requestId: string; reason: 'PASSWORD_CHANGED'; keep: readonly string[] }): Promise<Array<{ name: string; maskedToken: string }>> {
     const repository = await this.repo();
-    const keys = await repository.listActiveCreatedBy(input.userId);
+    const keep = new Set(input.reason === 'PASSWORD_CHANGED' ? input.keep : []);
+    const keys = (await repository.listActiveCreatedBy(input.userId)).filter((key) => !keep.has(key.id));
+    const now = new Date();
     for (const key of keys) {
       await repository.update({
         scope: { tenantId: key.tenantId, companyId: key.companyId },
         id: key.id,
-        patch: { active: false, updatedBy: input.userId, updatedAt: new Date() },
-        audit: { ...auditFor(key, input.requestId, 'key.revoked', 'success', input.userId), reasonCode: 'ACCOUNT_RECOVERY' },
+        patch: { active: false, ...(input.reason === 'ACCOUNT_RECOVERY' ? { recoverySuspendedAt: now } : {}), updatedBy: input.userId, updatedAt: now },
+        audit: { ...auditFor(key, input.requestId, 'key.revoked', 'success', input.userId), reasonCode: input.reason },
       });
     }
     return keys.map(({ name, maskedToken }) => ({ name, maskedToken }));
@@ -127,6 +137,14 @@ export class DeveloperApiKeyService {
   }
 
   private async repo(): Promise<DeveloperApiKeyRepository> { return this.repository ??= await this.factory.create(); }
+}
+
+/** A chave suspensa pela recuperação da conta só volta a valer pela mão do dono; religada, a marca sai. */
+function releasedBy(record: DeveloperApiKeyRecord, byOwner: boolean | undefined): Pick<DeveloperApiKeyRecord, 'recoverySuspendedAt'> {
+  if (record.recoverySuspendedAt && byOwner !== true) {
+    throw new DeveloperApiKeyError('DEVELOPER_API_KEY_OWNER_REQUIRED', 'Esta chave foi suspensa quando a conta de quem a criou foi recuperada. Só o dono da empresa pode religá-la.', 403);
+  }
+  return { recoverySuspendedAt: undefined };
 }
 
 function auditFor(record: DeveloperApiKeyRecord, requestId: string, action: DeveloperApiKeyAuditEvent['action'], outcome: DeveloperApiKeyAuditEvent['outcome'], actorId?: string): DeveloperApiKeyAuditEvent {

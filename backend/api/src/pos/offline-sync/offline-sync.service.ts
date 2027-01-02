@@ -26,8 +26,8 @@ import {
   OfflineSyncError,
   isOfflineSaleWithinTolerance,
 } from './offline-sync.types.js';
-import { requiredApproval } from './offline-sale-approval.js';
-import { unusualReasons, visibleConflicts } from './offline-sale-unusual.js';
+import { requiredApproval, waiting } from './offline-sale-approval.js';
+import { offlineQueueMaxCents, unusualReasons, visibleConflicts } from './offline-sale-unusual.js';
 
 import type { RoundedToZeroComponent, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { SaleV2ActorContext, SaleV2CatalogProduct, SaleV2Scope, SaleV2ShiftRow, SaleV2Terminal } from '../sales-v2/index.js';
@@ -217,7 +217,7 @@ export class OfflineSyncService<Tx = unknown> {
 
   /** Heartbeat (pos.create): a cada 60 s, ao reconectar e ao fim da rodada. Telemetria: sem trilha. */
   async heartbeat(ctx: SaleV2ActorContext, deviceId: string, input: { terminalId: string; pendingCount: number; oldestSoldAt: string | null }): Promise<{
-    device: PosDeviceRow; offlineSalesEnabled: boolean; serverTime: string;
+    device: PosDeviceRow; offlineSalesEnabled: boolean; serverTime: string; queueMaxCents: number;
   }> {
     if (!Number.isSafeInteger(input.pendingCount) || input.pendingCount < 0 || input.pendingCount > 100_000) {
       throw new OfflineSyncError('POS_OFFLINE_INVALID', 'Pendências do aparelho: use um número inteiro de 0 a 100000.');
@@ -237,7 +237,8 @@ export class OfflineSyncService<Tx = unknown> {
       });
       if (!updated) throw new OfflineSyncError('POS_DEVICE_NOT_REGISTERED');
       const { offlineSalesEnabled } = await this.backend.repository.settings(tx, ctx.scope);
-      return { device: updated, offlineSalesEnabled, serverTime: at };
+      const habits = await this.backend.repository.habits(tx, ctx.scope, deviceId, new Date(Date.parse(at) - OFFLINE_QUEUE_MAX_AGE_MS).toISOString());
+      return { device: updated, offlineSalesEnabled, serverTime: at, queueMaxCents: offlineQueueMaxCents(habits) };
     });
   }
 
@@ -295,7 +296,8 @@ export class OfflineSyncService<Tx = unknown> {
     const declaredClient = normalizedClientId(input.clientId);
     const clientDropped = declaredClient !== null && !clientKnown;
     const reasons = unusualReasons({ sale: input, soldAt: rawEnvelope.soldAt, now: this.now(), device, window, habits, withoutLicense: options.accessLostAt !== undefined });
-    const envelope: Envelope = { ...rawEnvelope, unusual: reasons.length > 0 ? [{ kind: 'fora_do_normal', reasons }] : [], payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null } };
+    const envelope: Envelope = { ...rawEnvelope, unusual: reasons.length > 0 ? [{ kind: 'fora_do_normal', reasons }] : [], payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null,
+      ...(ctx.isOwner === true && shift?.createdBy === ctx.actorId ? { vendidaPeloDono: true } : {}) } };
     const unitOf = device?.businessUnitId ?? null;
     const refuse = (code: string, message?: string, where: { terminalId?: string | null; shift?: SaleV2ShiftRow | null } = {}) =>
       this.refuse(ctx, envelope, code, message ?? OFFLINE_REFUSAL_MESSAGES[code] ?? 'A venda offline foi recusada pelo servidor.', {
@@ -345,8 +347,10 @@ export class OfflineSyncService<Tx = unknown> {
     if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
     conflicts.push(...envelope.unusual);
     // Quem pode aprovar e vendeu no próprio turno não espera, como na venda com internet. Quem só envia a fila de outra pessoa não a dispensa.
-    const approver = ctx.canApproveDiscount === true && shift.createdBy === ctx.actorId;
-    const approval = approver ? null : requiredApproval(catalog.lines, maxDiscountBp);
+    const ownShift = shift.createdBy === ctx.actorId;
+    const belowLimit = ctx.canApproveDiscount === true && ownShift ? null : requiredApproval(catalog.lines, maxDiscountBp);
+    // SEG-13: a venda fora do normal entra e fica a conferir, mesmo no preço certo. O dono que vendeu no próprio turno já é quem confere.
+    const approval = belowLimit ?? (reasons.length > 0 && !(ctx.isOwner === true && ownShift) ? waiting(0) : null);
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {
@@ -494,12 +498,29 @@ export class OfflineSyncService<Tx = unknown> {
     if (prepared.approval) {
       await this.audit(ctx, tx, {
         action: 'pos.offline_sale.approval_requested', resource: 'pos_offline_sales', recordId: row.id,
-        summary: `Venda sem internet abaixo da alçada de desconto: precisa de aprovação do gerente (${prepared.approval.diffCents} centavos abaixo do catálogo)`,
+        summary: prepared.approval.diffCents > 0
+          ? `Venda sem internet abaixo da alçada de desconto: precisa de aprovação do gerente (${prepared.approval.diffCents} centavos abaixo do catálogo)`
+          : 'Venda sem internet a conferir: a venda entrou e espera a decisão de outra pessoa com a permissão',
         after: { saleId: prepared.saleId, diferencaCents: prepared.approval.diffCents, operador: shift.operator, operadorDoTurno: shift.createdBy, aparelho: envelope.deviceId },
       });
     }
     await this.auditUnusual(ctx, tx, row, envelope);
-    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts: visibleConflicts(conflicts, false), approval: prepared.approval };
+    const held = await this.holdUnusualDay(ctx, tx, row);
+    return { offlineSaleId: row.id, state, saleId: prepared.saleId, replayed: false, lateSync, conflicts: visibleConflicts(conflicts, false), approval: prepared.approval ?? (held ? waiting(0) : null) };
+  }
+
+  /** SEG-13: no dia que fugiu do costume, todas as vendas do aparelho ficam a conferir, as de antes e as de depois do aviso. Diz se esta ficou. */
+  private async holdUnusualDay(ctx: SaleV2ActorContext, tx: Tx, row: OfflineSaleRow): Promise<boolean> {
+    const since = new Date(this.now().getTime() - OFFLINE_QUEUE_MAX_AGE_MS).toISOString();
+    const held = await this.backend.repository.holdUnusualDay(tx, ctx.scope, row.deviceId, since, ctx.actorId);
+    if (held.length > 0) {
+      await this.audit(ctx, tx, {
+        action: 'pos.offline_sale.approval_requested', resource: 'pos_offline_sales', recordId: row.id,
+        summary: `Dia fora do normal neste aparelho: ${held.length} venda(s) sem internet a conferir; as vendas não mudaram`,
+        after: { vendas: held, aparelho: row.deviceId },
+      });
+    }
+    return held.includes(row.id);
   }
 
   /** SEG-13: a venda fora do normal fica na trilha, sem dado de cliente. */
@@ -544,6 +565,7 @@ export class OfflineSyncService<Tx = unknown> {
       await this.audit(ctx, tx, { action: 'pos.offline_sale.rejected', resource: 'pos_offline_sales', recordId: row.id,
         summary: `Venda offline recusada e guardada no servidor (${code})`, after: { aparelho: envelope.deviceId, venda: envelope.clientSaleId, motivo: code, vendidaEm: envelope.soldAt } });
       await this.auditUnusual(ctx, tx, row, envelope);
+      await this.holdUnusualDay(ctx, tx, row);
       return this.resultOf(row);
     });
   }
@@ -663,7 +685,7 @@ export class OfflineSyncService<Tx = unknown> {
       }
       await this.audit(ctx, tx, {
         action: decision.kind === 'aprovar' ? 'pos.offline_sale.approval_approved' : 'pos.offline_sale.approval_contested', resource: 'pos_offline_sales', recordId: row.id,
-        summary: decision.kind === 'aprovar' ? 'Venda sem internet abaixo da alçada aprovada' : 'Venda sem internet abaixo da alçada contestada; o motivo está na venda',
+        summary: decision.kind === 'aprovar' ? 'Venda sem internet conferida e aprovada' : 'Venda sem internet conferida e contestada; o motivo está na venda',
         before: { aprovacao: 'pendente' },
         after: { aprovacao: state, diferencaCents: row.approval.diffCents, operador: row.operatorName, operadorDoTurno: row.shiftOwnerId, aparelho: row.deviceId, saleId: row.saleId },
       });

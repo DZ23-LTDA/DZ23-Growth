@@ -69,10 +69,6 @@ describe('tenant mutation scope contracts', () => {
     expect(contents).toContain('attempts: sql`${authPasswordResetTokens.attempts} + 1`');
     expect(contents).toContain('lt(authPasswordResetTokens.attempts, authPasswordResetTokens.maxAttempts)');
     expect(contents).toContain('gt(authPasswordResetTokens.expiresAt, consumedAt)');
-    expect(contents).toContain("eq(authOtpChallenges.status, 'pending')");
-    expect(contents).toContain('attempts: sql`${authOtpChallenges.attempts} + 1`');
-    expect(contents).toContain('lt(authOtpChallenges.attempts, authOtpChallenges.maxAttempts)');
-    expect(contents).toContain('gt(authOtpChallenges.expiresAt, consumedAt)');
     expect(contents).toContain("eq(authClaimTokens.status, 'pending')");
     expect(contents).toContain('gt(authClaimTokens.expiresAt, acceptedAt)');
     expect(contents).toContain("eq(authTeamInvitations.status, 'pending')");

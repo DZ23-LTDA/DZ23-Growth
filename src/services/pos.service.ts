@@ -17,6 +17,7 @@ import {
   ensureDeviceId,
   logoutCleanup,
   readOfflineEnabled,
+  readOfflineRules,
   readRegisteredTerminal,
   readShiftContext,
   saveOfflineEnabled,
@@ -212,11 +213,16 @@ const offline = {
       }
     }
     const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
-    const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
+    const response = unwrap<{ offlineSalesEnabled: boolean; serverTime?: string; queueMaxCents?: number; sellUntil?: string | null }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
       terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,
     }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, ...options }));
     connection.markUp();
-    await saveOfflineEnabled(db, scope, response.offlineSalesEnabled === true);
+    // SEG-13: o que o servidor não respondeu desta vez (cobrança fora do ar) continua como este aparelho já sabia.
+    const { queueMaxCents, sellUntil } = { ...await readOfflineRules(db, scope), ...response };
+    await saveOfflineEnabled(db, scope, response.offlineSalesEnabled === true, {
+      ...(queueMaxCents === undefined ? {} : { queueMaxCents }), ...(sellUntil === undefined ? {} : { sellUntil }),
+      ...(response.serverTime ? { serverAt: response.serverTime, deviceAt: new Date().toISOString() } : {}),
+    });
     return response;
   },
   /** Registra o aparelho no terminal do turno guardado (idempotente; só com a venda offline ligada). */

@@ -14,7 +14,7 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { EffectiveAccess } from "../../backend/shared/src/access-control";
-import { clearDrafts } from "@/features/drafts/draft-storage";
+import { clearDrafts, keepDraftsOf, lockDrafts } from "@/features/drafts/draft-storage";
 import type { AppRole, PlatformPermission, User } from "@/types/auth";
 import type { Company, Membership, Tenant } from "@/types/tenant";
 
@@ -53,6 +53,8 @@ interface AuthState extends AuthSessionInput {
   setSelectedCompany: (companyId: string | null) => void;
   markReady: () => void;
   clear: () => void;
+  /** A sessão que o servidor recusou: tudo sai, menos os rascunhos da própria pessoa. Devolve quantos ficaram. */
+  endedByServer: () => number;
 
   /** Selectors — kept as methods so consumers avoid re-render churn. */
   isAuthenticated: () => boolean;
@@ -94,6 +96,17 @@ const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: nul
   selectedTenantId: null,
   selectedCompanyId: null,
 };
+
+/** Muda e some: só o aviso do navegador às outras abas interessa (`session-cache-guard`). */
+export const SIGNED_OUT_KEY = "dz23.saida";
+function announceSignOut(): void {
+  try {
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+    localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Storage bloqueado: também não há rascunho gravado.
+  }
+}
 
 export const useAuthStore = create<AuthState>()(
   persist(
@@ -143,9 +156,20 @@ export const useAuthStore = create<AuthState>()(
         set({ ...EMPTY, ready: true });
         // F02-FIX4 item 2: sem sessão, nada de autenticação fica no navegador (nem a chave vazia).
         useAuthStore.persist.clearStorage();
-        // F1-FIX3 item 11: logout, sessão expirada ou revogada passam por aqui; rascunhos de
-        // formulário não ficam no navegador depois que a sessão sai.
+        // F1-FIX3 item 11: quem sai por conta própria não deixa rascunho de formulário no navegador.
         clearDrafts();
+        lockDrafts();
+        announceSignOut();
+      },
+
+      endedByServer: () => {
+        const userId = get().user?.id;
+        // Sem saber de quem é a sessão (aberta já recusada), os rascunhos esperam: quem entrar apaga os que não forem dela.
+        const kept = userId ? keepDraftsOf(userId) : 0;
+        lockDrafts();
+        set({ ...EMPTY, ready: true });
+        useAuthStore.persist.clearStorage();
+        return kept;
       },
 
       isAuthenticated: () => !!get().accessToken && !get().isExpired(),

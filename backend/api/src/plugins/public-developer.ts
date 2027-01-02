@@ -126,7 +126,7 @@ class DeveloperRouteError extends Error {
 }
 
 /** Toda mudança de chave de API espera a sua vez na fila da pessoa e confere, lá dentro, a sessão e a permissão. */
-async function changeApiKeys<T>(request: FastifyRequest, scope: { tenantId: string; companyId: string }, work: (apiKeys: DeveloperApiKeyService) => Promise<T>): Promise<T> {
+async function changeApiKeys<T>(request: FastifyRequest, scope: { tenantId: string; companyId: string }, work: (apiKeys: DeveloperApiKeyService, byOwner: boolean) => Promise<T>): Promise<T> {
   const { id: actorId } = requireAuthentication(request);
   try {
     return await accountChangesFor(request.server).changeApiKeys({ ...scope, actorId, sessionId: request.authContext?.sessionId }, work);
@@ -242,7 +242,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const { active } = toggleSchema.parse(request.body ?? {});
-    const updated = await changeApiKeys(request, scope, (apiKeys) => apiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id, active }));
+    const updated = await changeApiKeys(request, scope, (apiKeys, byOwner) => apiKeys.toggle({ ...scope, id, actorId: actor.id, requestId: request.id, active, byOwner }));
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse(serializeApiKey(updated), request.id);
@@ -252,7 +252,7 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    const updated = await changeApiKeys(request, scope, (apiKeys) => apiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id }));
+    const updated = await changeApiKeys(request, scope, (apiKeys, byOwner) => apiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id, byOwner }));
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse({
@@ -583,6 +583,7 @@ function serializeApiKey(record: DeveloperApiKeyRecord) {
     permissions: [...record.permissions],
     ipAllowlist: [...record.ipAllowlist],
     active: record.active,
+    waitingOwner: record.recoverySuspendedAt !== undefined,
     ...(record.expiresAt ? { expiresAt: record.expiresAt.toISOString() } : {}),
     ...(record.lastUsedAt ? { lastUsedAt: record.lastUsedAt.toISOString() } : {}),
     createdAt: record.createdAt.toISOString(),

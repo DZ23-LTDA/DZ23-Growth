@@ -156,7 +156,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
   const dirtyRef = useRef(form.isDirty);
   dirtyRef.current = form.isDirty;
-  const { clearOnSave: rebaseDraft } = form;
+  const { rebase: rebaseDraft } = form;
   const seedValues = useCallback<Dispatch<SetStateAction<SalesFormValues>>>((action) => {
     const clean = !dirtyRef.current;
     setValues(action);

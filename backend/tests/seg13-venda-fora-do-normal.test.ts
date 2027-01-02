@@ -97,6 +97,41 @@ describe('a venda fora do normal', () => {
     expect(env.sales.size).toBe(79);
   });
 
+  it('no dia que foge do costume todas as vendas do aparelho ficam a conferir, as de antes e as de depois do aviso; o dono no próprio turno não espera', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    const mine = await env.service.submit(env.ctx({ isOwner: true }), env.deviceId, env.sale(pay(49_900)));
+    const events: Array<{ action: string; after?: Record<string, unknown> }> = [];
+    const audit: SaleV2ActorContext['audit'] = async (event) => { events.push(event as { action: string }); };
+    const answers: Array<string | undefined> = [];
+    for (let n = 0; n < 60; n += 1) answers.push((await env.service.submit(env.ctx({ audit }), env.deviceId, env.sale(pay(49_900)))).approval?.state);
+    expect(answers.indexOf('pendente')).toBe(39);
+    expect(new Set(answers.slice(39))).toEqual(new Set(['pendente']));
+    const waiting = [...env.offline.values()].filter((row) => row.approval?.state === 'pendente');
+    expect(waiting).toHaveLength(60);
+    expect(env.offline.get(mine.offlineSaleId!)!.approval).toBeNull();
+    expect(events.filter((event) => event.action === 'pos.offline_sale.unusual')).toHaveLength(1);
+    // A que cruzou o costume já entrou a conferir; as outras 59 estão na trilha.
+    expect(new Set(events.flatMap((event) => (event.after?.vendas as string[] | undefined) ?? [])).size).toBe(59);
+    // Decidida uma, as próximas vendas não a fazem esperar de novo.
+    await env.service.decideApproval(env.ctx(owner), waiting[0]!.id, { kind: 'aprovar' });
+    await env.service.submit(env.ctx(), env.deviceId, env.sale(pay(49_900)));
+    expect(env.offline.get(waiting[0]!.id)!.approval?.state).toBe('aprovada');
+  });
+
+  it('o dono que envia a fila feita no turno de outra pessoa não a dispensa; só quem diz ser o dono é tratado como dono', async () => {
+    const other = fakeOfflineSync({ shiftOwner: 'caixa-9' });
+    await other.register();
+    expect(await other.service.submit(other.ctx({ actorId: 'dono-1', canApproveDiscount: true, isOwner: true }), other.deviceId, other.sale(pay(900_000)))).toMatchObject({ approval: { state: 'pendente' } });
+    const day = fakeOfflineSync({ shiftOwner: 'caixa-9' });
+    await day.register();
+    for (let n = 0; n < 41; n += 1) await day.service.submit(day.ctx({ actorId: 'dono-1', canApproveDiscount: true, isOwner: true }), day.deviceId, day.sale(pay(49_900)));
+    expect([...day.offline.values()].filter((row) => row.approval?.state === 'pendente')).toHaveLength(41);
+    const env = fakeOfflineSync();
+    await env.register();
+    expect(await env.service.submit(env.ctx({ isOwner: false }), env.deviceId, env.sale(pay(900_000)))).toMatchObject({ approval: { state: 'pendente' } });
+  });
+
   it('a venda comum não gera aviso nem linha na trilha', async () => {
     const env = fakeOfflineSync();
     await env.register();
@@ -131,5 +166,31 @@ describe('a venda fora do normal', () => {
     await env.service.submit(env.ctx(), env.deviceId, env.sale(), { accessLostAt: '2026-12-14T12:00:00.000Z' });
     const [row] = (await env.service.listOfflineSales(env.ctx(owner), { unusual: true })).items;
     expect(row!.conflicts).toContainEqual({ kind: 'fora_do_normal', reasons: ['sem_assinatura'] });
+  });
+
+  it('entra no preço certo e mesmo assim fica a conferir por outra pessoa; quem aprova descontos também espera, o dono no próprio turno não', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    const pending = { state: 'pendente', diffCents: 0, decidedBy: null };
+    const sent = await env.service.submit(env.ctx(), env.deviceId, env.sale(pay(600_000)));
+    expect(sent).toMatchObject({ approval: pending });
+    expect(sent.saleId).not.toBeNull();
+    expect(await env.service.submit(env.ctx({ canApproveDiscount: true }), env.deviceId, env.sale(pay(600_000)))).toMatchObject({ approval: pending });
+    expect(await env.service.submit(env.ctx({ canApproveDiscount: true, isOwner: true }), env.deviceId, env.sale(pay(600_000)))).toMatchObject({ approval: null });
+    expect(await env.service.submit(env.ctx(), env.deviceId, env.sale())).toMatchObject({ approval: null });
+    await expect(env.service.decideApproval(env.ctx({ canApproveCompanySales: true }), sent.offlineSaleId!, { kind: 'aprovar' })).rejects.toMatchObject({ code: 'POS_OFFLINE_APPROVAL_OTHER_PERSON' });
+    expect(await env.service.decideApproval(env.ctx(owner), sent.offlineSaleId!, { kind: 'aprovar' })).toMatchObject({ approval: { state: 'aprovada', decidedBy: 'dono-1' } });
+    expect(env.sales.size).toBe(4);
+  });
+
+  it('o sinal diz ao aparelho quanto a fila pode somar: as 500 vendas que cabem nela, no preço de costume da empresa', async () => {
+    const env = fakeOfflineSync();
+    await env.register();
+    const beat = async () => (await env.service.heartbeat(env.ctx(), env.deviceId, { terminalId: env.sale().terminalId, pendingCount: 0, oldestSoldAt: null })).queueMaxCents;
+    expect(await beat()).toBe(10_000_000);
+    Object.assign(env.usual, { recentSales: 200, averageCents: 6_000 });
+    expect(await beat()).toBe(3_000_000);
+    Object.assign(env.usual, { averageCents: 100 });
+    expect(await beat()).toBe(2_500_000);
   });
 });

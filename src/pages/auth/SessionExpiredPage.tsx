@@ -23,7 +23,7 @@ export function SessionExpiredPage() {
   };
 
   const goLogin = () => {
-    useAuthStore.getState().clear();
+    useAuthStore.getState().endedByServer();
     navigate("/auth/login", { replace: true });
   };
 

@@ -650,7 +650,7 @@ describe('credencial que deixa de valer', () => {
     expect((await confirmReset(context, token)).statusCode).toBe(200);
   });
 
-  it('as chaves de API da pessoa são suspensas na recuperação e ela pode religar', async () => {
+  it('as chaves de API da pessoa são suspensas na recuperação e só o dono da empresa religa', async () => {
     const context = await build(true);
     const create = (actorId: string, target = company) => context.app.developerApiKeys.create({
       ...target, actorId, requestId: 'teste', name: `Chave de ${actorId} em ${target.companyId}`, environment: 'sandbox', permissions: ['modules:read'], ipAllowlist: [],
@@ -669,7 +669,16 @@ describe('credencial que deixa de valer', () => {
       await expect(use(oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
     }
     await use(other.oneTimeToken);
-    await context.app.developerApiKeys.toggle({ ...company, id: hers[0]!.record.id, actorId: 'pessoa', requestId: 'teste' });
+    const back = { ...company, id: hers[0]!.record.id, requestId: 'teste' };
+    for (const again of [() => context.app.developerApiKeys.toggle({ ...back, actorId: 'pessoa' }), () => context.app.developerApiKeys.rotate({ ...back, actorId: 'pessoa', byOwner: false })]) {
+      await expect(again()).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_OWNER_REQUIRED', statusCode: 403 });
+    }
+    await expect(use(hers[0]!.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
+    await context.app.developerApiKeys.toggle({ ...back, actorId: 'dona', byOwner: true });
+    await use(hers[0]!.oneTimeToken);
+    // Confirmada uma vez, volta a ser uma chave comum.
+    await context.app.developerApiKeys.toggle({ ...back, actorId: 'pessoa', active: false });
+    await context.app.developerApiKeys.toggle({ ...back, actorId: 'pessoa', active: true });
     await use(hers[0]!.oneTimeToken);
   });
 

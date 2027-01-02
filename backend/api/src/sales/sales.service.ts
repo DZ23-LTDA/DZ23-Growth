@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
-import { MoneyError, formatBRL, multiplyQuantity } from '../../../shared/src/money.js';
+import { formatBRL } from '../../../shared/src/money.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
@@ -25,7 +25,7 @@ import { SalesError } from './sales.errors.js';
 import { isUuid } from './sales-prepare.js';
 import { DrizzleSalesRepository } from './sales.repository.js';
 import { postgresSaleFiscalView } from './sales-fiscal-view.js';
-import { addDays, canonicalQuantity, computeTotals, defaultInstallments } from './sales-totals.js';
+import { addDays, canonicalQuantity, computeTotals, defaultInstallments, exceedsDiscountLimit } from './sales-totals.js';
 
 import type {
   SalesDiscount,
@@ -1272,20 +1272,10 @@ export class SalesService<Tx = unknown> {
     inherited: string | undefined,
     reference?: { items: readonly SalesDraftItem[]; referenceUnitCents: ReadonlyArray<number | null> },
   ): string | undefined {
-    const maxBp = BigInt(settings.maxDiscountBp);
-    const gross = computed.items.reduce((total, line) => total + BigInt(line.grossCents), 0n);
-    const discount = computed.items.reduce((total, line) => total + BigInt(line.discountCents), 0n) + BigInt(computed.totals.discountCents);
-    const typedExceeded = discount !== 0n && discount * 10000n > maxBp * gross;
-    const effectiveExceeded = reference !== undefined && computed.items.some((line, index) => {
-      const unit = reference.referenceUnitCents[index];
-      const item = reference.items[index];
-      if (unit === null || unit === undefined || !item) return false;
-      const referenceGross = BigInt(referenceLineCents(unit, item.quantity));
-      if (referenceGross <= 0n) return false;
-      const net = BigInt(line.lineTotalCents - line.allocatedDiscountCents);
-      return (referenceGross - net) * 10000n > maxBp * referenceGross;
-    });
-    if (!typedExceeded && !effectiveExceeded) return undefined;
+    const exceeded = exceedsDiscountLimit(computed, settings.maxDiscountBp, reference && reference.items.map((item, index) => ({
+      quantity: item.quantity, referenceUnitCents: reference.referenceUnitCents[index] ?? null,
+    })));
+    if (!exceeded) return undefined;
     if (inherited) return inherited;
     if (!context.canApprove) {
       throw new SalesApiError(403, 'SALES_DISCOUNT_APPROVAL_REQUIRED', 'O desconto passa do limite que você pode dar. Peça a quem aprova descontos.', {
@@ -1432,16 +1422,6 @@ export class SalesService<Tx = unknown> {
 
 type PricedLines = { items: SalesDraftItem[]; referenceUnitCents: Array<number | null> };
 
-/** Preço de referência × quantidade, ao centavo (o mesmo arredondamento da linha). Quantidade estranha: 0 (sem referência). */
-function referenceLineCents(unitCents: number, quantity: string): number {
-  try {
-    return multiplyQuantity(unitCents, quantity);
-  } catch (error) {
-    if (error instanceof MoneyError) return 0;
-    throw error;
-  }
-}
-
 function sameId(a: string | undefined, b: string | undefined): boolean {
   return (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
 }
@@ -1584,7 +1564,7 @@ function saleHasPayments(): SalesApiError {
   return new SalesApiError(409, 'SALE_HAS_PAYMENTS', 'Há parcela recebida. Estorne o recebimento no Financeiro primeiro.');
 }
 
-function pricingItem(item: CatalogItem): PricingCatalogItem {
+export function pricingItem(item: CatalogItem): PricingCatalogItem {
   return {
     id: item.id,
     type: item.type,

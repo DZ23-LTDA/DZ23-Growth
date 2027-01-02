@@ -5,7 +5,6 @@ import {
   DrizzleAccountFlowRepository,
   type AccountFlowPersistenceClient,
   type ClaimTokenPersistenceRow,
-  type OtpChallengePersistenceRow,
   type PasswordResetTokenPersistenceRow,
   type TeamInvitationPersistenceRow,
 } from '../api/src/auth/account-flows/account-flow.persistence.js';
@@ -19,10 +18,6 @@ const revokedAt = new Date('2026-07-29T10:06:00.000Z');
 const passwordRow: PasswordResetTokenPersistenceRow = {
   id: 'password-reset-id', userId: 'user-id', tokenHash: 'reset-hash', status: 'consumed',
   attempts: 1, maxAttempts: 5, expiresAt, createdAt, updatedAt, consumedAt, revokedAt,
-};
-const otpRow: OtpChallengePersistenceRow = {
-  id: 'otp-id', emailHash: 'email-hash', purpose: 'login', otpHash: 'otp-hash', status: 'pending',
-  attempts: 2, maxAttempts: 5, expiresAt, createdAt, updatedAt, consumedAt, revokedAt,
 };
 const claimRow: ClaimTokenPersistenceRow = {
   id: 'claim-id', tokenHash: 'claim-hash', tenantId: 'tenant-id', companyId: 'company-id',
@@ -42,11 +37,6 @@ function client(overrides: Partial<AccountFlowPersistenceClient> = {}): AccountF
     incrementPasswordResetAttempts: vi.fn(async () => passwordRow),
     consumePasswordResetToken: vi.fn(async () => passwordRow),
     revokePasswordResetToken: vi.fn(async () => passwordRow),
-    createOtpChallenge: vi.fn(async () => otpRow),
-    findLatestOtpChallenge: vi.fn(async () => otpRow),
-    incrementOtpAttempts: vi.fn(async () => otpRow),
-    consumeOtpChallenge: vi.fn(async () => otpRow),
-    revokeOtpChallenge: vi.fn(async () => otpRow),
     createClaimToken: vi.fn(async () => claimRow),
     findClaimTokenByHash: vi.fn(async () => claimRow),
     acceptClaimToken: vi.fn(async () => claimRow),
@@ -77,20 +67,6 @@ describe('DrizzleAccountFlowRepository', () => {
     expect(persistence.revokePasswordResetToken).toHaveBeenCalledWith('reset-hash', expect.any(Date));
   });
 
-  it('maps OTP lifecycle methods', async () => {
-    const persistence = client();
-    const repository = new DrizzleAccountFlowRepository(persistence);
-    const input = { emailHash: 'email-hash', purpose: 'login', otpHash: 'otp-hash', maxAttempts: 5, expiresAt };
-
-    await expect(repository.createOtpChallenge(input)).resolves.toMatchObject({ id: 'otp-id', purpose: 'login' });
-    await expect(repository.getLatestOtpChallenge({ emailHash: 'email-hash', purpose: 'login' })).resolves.toMatchObject({ attempts: 2 });
-    await expect(repository.incrementOtpAttempts('otp-id')).resolves.toMatchObject({ otpHash: 'otp-hash' });
-    await expect(repository.consumeOtpChallenge('otp-id')).resolves.toMatchObject({ consumedAt: consumedAt.toISOString() });
-    await expect(repository.revokeOtpChallenge('otp-id')).resolves.toMatchObject({ revokedAt: revokedAt.toISOString() });
-    expect(persistence.consumeOtpChallenge).toHaveBeenCalledWith('otp-id', expect.any(Date));
-    expect(persistence.revokeOtpChallenge).toHaveBeenCalledWith('otp-id', expect.any(Date));
-  });
-
   it('maps claim and invitation lifecycle methods', async () => {
     const persistence = client();
     const repository = new DrizzleAccountFlowRepository(persistence);
@@ -116,10 +92,6 @@ describe('DrizzleAccountFlowRepository', () => {
       incrementPasswordResetAttempts: missing,
       consumePasswordResetToken: missing,
       revokePasswordResetToken: missing,
-      findLatestOtpChallenge: missing,
-      incrementOtpAttempts: missing,
-      consumeOtpChallenge: missing,
-      revokeOtpChallenge: missing,
       findClaimTokenByHash: missing,
       acceptClaimToken: missing,
       revokeClaimToken: missing,
@@ -131,13 +103,12 @@ describe('DrizzleAccountFlowRepository', () => {
     const results = await Promise.all([
       repository.getPasswordResetTokenByHash('missing'), repository.incrementPasswordResetAttempts('missing'),
       repository.consumePasswordResetToken('missing'), repository.revokePasswordResetToken('missing'),
-      repository.getLatestOtpChallenge({ emailHash: 'missing', purpose: 'login' }), repository.incrementOtpAttempts('missing'),
-      repository.consumeOtpChallenge('missing'), repository.revokeOtpChallenge('missing'), repository.getClaimTokenByHash('missing'),
+      repository.getClaimTokenByHash('missing'),
       repository.acceptClaimToken('missing', 'email'), repository.revokeClaimToken('missing'),
       repository.getTeamInvitationByHash('missing'), repository.acceptTeamInvitation('missing'), repository.revokeTeamInvitation('missing'),
     ]);
 
-    expect(results).toEqual(Array.from({ length: 14 }, () => undefined));
+    expect(results).toEqual(Array.from({ length: 10 }, () => undefined));
   });
 
   it('normalizes invalid statuses and database errors without leaking causes', async () => {

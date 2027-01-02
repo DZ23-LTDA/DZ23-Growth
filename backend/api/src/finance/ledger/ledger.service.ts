@@ -692,6 +692,8 @@ export class FinanceLedgerService<Tx = unknown> {
     // F3-ARRED: principal 0 só quando o pagamento a menor foi imputado em multa ou juros (CC art. 354).
     if (principalCents === 0 && fineCents + interestCents <= 0) throw invalid('Principal: valor maior que zero.');
     const discountCents = explicit.discountCents ?? computed.discountCents;
+    // Multa, juros ou desconto digitados diferentes da conta do servidor: vale o digitado, e a trilha guarda os dois.
+    const typedCharges = fineCents !== computed.fineCents || interestCents !== computed.interestCents || discountCents !== computed.discountCents;
     const totalCents = sumCents([principalCents, fineCents, interestCents, -discountCents]);
     if (totalCents < 0) throw invalid('Desconto: não pode passar do valor pago.');
 
@@ -721,7 +723,7 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.audit(tx, actor, scope, { action: 'finance.settlement.create', resource: 'fin_settlements', recordId: settlementId,
       summary: `Baixa da parcela ${installment.number}: ${aggregate.document.description}`.slice(0, 500),
       after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn, bankAccountId: row.bankAccountId, method, source, principalCents, fineCents,
-        interestCents, discountCents, totalCents } });
+        interestCents, discountCents, totalCents, ...(typedCharges ? { computedFineCents: computed.fineCents, computedInterestCents: computed.interestCents, computedDiscountCents: computed.discountCents } : {}) } });
     await this.emit(tx, actor, scope, 'finance.settlement.create', {
       type: 'finance.settlement.created', occurredOn: paidOn, competence: competenceOf(paidOn),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: settlementId, eventId: settlementId }, direction: aggregate.document.direction,

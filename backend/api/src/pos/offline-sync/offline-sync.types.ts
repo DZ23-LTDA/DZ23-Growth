@@ -153,6 +153,11 @@ export interface OfflineSyncRepository<Tx> {
   resolveOfflineSale(tx: Tx, scope: SaleV2Scope, id: string, input: { state: OfflineSaleState; resolution: OfflineResolution; actorId: string }): Promise<boolean>;
   /** SEG-13: grava a decisão só se ainda estiver pendente (false = outra pessoa decidiu antes). */
   decideApproval(tx: Tx, scope: SaleV2Scope, id: string, input: { state: Exclude<OfflineApprovalState, 'pendente'>; reason: string | null; actorId: string }): Promise<boolean>;
+  /**
+   * SEG-13: se o dia deste aparelho (o que chegou depois de `since`) já foi marcado como fora do costume, deixa a conferir toda venda dele no
+   * dia que entrou sem aprovação, menos a que o dono fez no próprio turno. Devolve as que passaram a esperar.
+   */
+  holdUnusualDay(tx: Tx, scope: SaleV2Scope, deviceId: string, since: string, actorId: string): Promise<string[]>;
   listOfflineSales(tx: Tx, scope: SaleV2Scope, query: OfflineSaleListQuery): Promise<OfflineSaleRow[]>;
   /** Abertura e fechamento do turno (relógio do aparelho), sem trava. */
   shiftWindow(tx: Tx, scope: SaleV2Scope, shiftId: string): Promise<{ openedAt: string; closedAt: string | null } | null>;

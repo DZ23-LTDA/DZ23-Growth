@@ -13,6 +13,7 @@ export const developerApiKeys = pgTable('developer_api_keys', {
   permissions: jsonb('permissions').notNull(),
   ipAllowlist: jsonb('ip_allowlist').notNull(),
   active: boolean('active').notNull(),
+  recoverySuspendedAt: timestamp('recovery_suspended_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   createdBy: text('created_by').notNull(),

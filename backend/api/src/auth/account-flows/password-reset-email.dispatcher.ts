@@ -34,7 +34,7 @@ export class ResendPasswordResetEmailDispatcher implements OutboxEmailDispatcher
       `Foi você? Não precisa fazer nada. Os detalhes estão em Configurações > Segurança: ${this.publicUrl()}/dashboard/configuracoes?section=seguranca`,
       '',
       `Não fui eu: crie uma senha nova agora em ${this.publicUrl()}/auth/forgot`,
-      'Isso encerra todas as sessões, suspende as chaves de acesso e desliga as chaves de API até você revisar cada uma.',
+      'Isso encerra todas as sessões, suspende as chaves de acesso até você revisar cada uma e desliga as chaves de API até o dono da empresa confirmar.',
     ]);
   }
 

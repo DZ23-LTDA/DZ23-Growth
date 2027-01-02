@@ -1,3 +1,6 @@
+import { formatCents } from "../format";
+
+import { latestSeen, readOfflineRules, type OfflineRules } from "./device";
 import { scopeKeyOf, type PosDb } from "./idb";
 
 /**
@@ -6,7 +9,8 @@ import { scopeKeyOf, type PosDb } from "./idb";
  * `soldAt` (relógio do aparelho), itens e pagamentos em centavos e milésimos inteiros, troco e a impressão digital calculada no
  * aparelho (o servidor recalcula; a daqui só detecta adulteração local). Estados: na_fila → enviando → aceita |
  * pendencia_estoque | recusada. Limites: 500 vendas ou 24 h da mais antiga não enviada (aviso em 400 / 20 h). Offline só dinheiro e
- * Pix, sem desconto manual. Nada é calculado aqui além do que o caixa já mostrou (o servidor confere tudo).
+ * Pix, sem desconto manual. SEG-13: também para quando a fila soma mais do que o servidor deixou, quando a assinatura vence ou quando o
+ * relógio do aparelho volta; conectar e enviar a fila libera de novo. Nada é calculado aqui além do que o caixa já mostrou (o servidor confere tudo).
  */
 export type QueueState = "na_fila" | "enviando" | "aceita" | "pendencia_estoque" | "recusada";
 export type OfflinePaymentMethod = "dinheiro" | "pix" | "debito" | "credito" | "vale" | "voucher" | "fiado" | "crediario" | "link";
@@ -165,6 +169,35 @@ export function assertOfflineAllowed(sale: Pick<QueuedSaleInput, "payments" | "d
   }
 }
 
+/** Folga para o acerto automático do relógio. */
+const CLOCK_TOLERANCE_MS = 5 * 60_000;
+/** O dinheiro que a venda deixou (pagamentos menos troco). */
+const receivedCents = (sale: Pick<QueuedSaleInput, "payments" | "changeCents">) => sale.payments.reduce((sum, payment) => sum + payment.amountCents, 0) - sale.changeCents;
+const blocked = (code: string, message: string) => ({ level: "bloqueado", code, message }) as const;
+
+/**
+ * SEG-13: o que o servidor disse no último sinal (assinatura, soma da fila) e o relógio do aparelho. `next` = a venda que quer entrar. A hora
+ * que vale é a mais adiantada entre o relógio, a última que o aparelho mostrou (`seen`) e a venda mais nova da fila: o prazo que passou não
+ * volta com o relógio.
+ */
+function rulesBlock(unsent: readonly QueuedSale[], rules: OfflineRules, now: Date, seen: number, next?: Pick<QueuedSaleInput, "payments" | "changeCents">) {
+  const latest = unsent.reduce((max, sale) => Math.max(max, Date.parse(sale.soldAt)), Math.max(seen, now.getTime()));
+  const sinceSignal = rules.deviceAt === undefined ? null : latest - Date.parse(rules.deviceAt);
+  const reference = Math.max(latest, rules.deviceAt === undefined ? latest : Date.parse(rules.deviceAt));
+  if (now.getTime() < reference - CLOCK_TOLERANCE_MS) {
+    return blocked("POS_OFFLINE_CLOCK_CHANGED", "O relógio deste aparelho voltou no tempo. Acerte a data e a hora e conecte para vender sem internet de novo.");
+  }
+  const serverNow = rules.serverAt === undefined || sinceSignal === null ? latest : Date.parse(rules.serverAt) + sinceSignal;
+  if (rules.sellUntil && serverNow >= Date.parse(rules.sellUntil)) {
+    return blocked("POS_OFFLINE_ACCESS_ENDED", "A assinatura do DZ23 venceu: este aparelho não vende sem internet até ela ser regularizada e ele conectar de novo. As vendas da fila continuam guardadas.");
+  }
+  const total = unsent.reduce((sum, sale) => sum + receivedCents(sale), next ? receivedCents(next) : 0);
+  if (rules.queueMaxCents !== undefined && (next ? total > rules.queueMaxCents : total >= rules.queueMaxCents)) {
+    return blocked("POS_OFFLINE_QUEUE_FULL", `Limite da venda sem internet atingido (a fila deste aparelho soma até ${formatCents(rules.queueMaxCents)}). Conecte e envie as vendas da fila para vender de novo.`);
+  }
+  return null;
+}
+
 function limitsOf(unsent: readonly QueuedSale[], now: Date): QueueLimits {
   const oldest = unsent.reduce<string | null>((min, item) => (min === null || item.soldAt < min ? item.soldAt : min), null);
   const age = oldest === null ? 0 : now.getTime() - Date.parse(oldest);
@@ -192,8 +225,11 @@ export function createOfflineQueue(db: PosDb, scope: { tenantId: string; company
       assertOfflineAllowed(sale);
       const existing = await db.get<QueuedSale>("fila", `${scopeKey}:${sale.clientSaleId}`);
       if (existing) return existing;
-      const limits = limitsOf((await mine()).filter((item) => UNSENT.has(item.state)), now());
+      const unsent = (await mine()).filter((item) => UNSENT.has(item.state));
+      const limits = limitsOf(unsent, now());
       if (limits.level === "bloqueado") throw new OfflineBlockedError("POS_OFFLINE_QUEUE_FULL", limits.message!);
+      const stop = rulesBlock(unsent, await readOfflineRules(db, scope), now(), await latestSeen(db, scope, now()), sale);
+      if (stop) throw new OfflineBlockedError(stop.code, stop.message);
       const record = queuedRecord(scope, sale, await saleFingerprint(sale), now());
       await db.put("fila", record);
       return record;
@@ -221,7 +257,9 @@ export function createOfflineQueue(db: PosDb, scope: { tenantId: string; company
       return { pending: unsent.length, oldestSoldAt, problems: all.filter((item) => PROBLEMS.has(item.state)).length };
     },
     async limits() {
-      return limitsOf((await mine()).filter((item) => UNSENT.has(item.state)), now());
+      const unsent = (await mine()).filter((item) => UNSENT.has(item.state));
+      const stop = rulesBlock(unsent, await readOfflineRules(db, scope), now(), await latestSeen(db, scope, now()));
+      return stop ? { level: stop.level, message: stop.message } : limitsOf(unsent, now());
     },
     async resetSending() {
       const sending = (await mine()).filter((item) => item.state === "enviando");

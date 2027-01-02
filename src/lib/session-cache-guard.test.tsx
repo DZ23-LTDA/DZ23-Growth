@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Toaster } from "sonner";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { useAuth } from "@/hooks/useAuth";
 import { useAuthStore } from "@/stores/authStore";
@@ -7,6 +8,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { apiRequest } from "@/lib/api";
 import { setRefreshHandler } from "@/lib/http/authBridge";
 import { loadDraft, saveDraft } from "@/features/drafts/draft-storage";
+import { enterDrafts } from "@/features/drafts/draft-test-utils";
 import { queryClient } from "@/lib/query-client";
 // F02-FIX4 item 1: o guarda é ligado pelo AppProviders, como no app de verdade.
 import "@/providers/AppProviders";
@@ -170,6 +172,7 @@ describe("F02-FIX4 item 1 — fim de sessão esvazia o cache do React Query", ()
     useAuthStore.getState().setSession({ accessToken: "token-a", sessionId: "session-a", user: userA, tenant: null, companies: [], permissions: [], effectiveRole: "admin" });
     await loadListAsUserA();
     const draftScope = { tenantId: "ws-1", companyId: "company-1", userId: "user-a" };
+    await enterDrafts(draftScope);
     saveDraft(draftScope, "cliente-novo", { nome: "rascunho do A" });
     expect(loadDraft(draftScope, "cliente-novo")).not.toBeNull();
 
@@ -190,5 +193,47 @@ describe("F02-FIX4 item 1 — fim de sessão esvazia o cache do React Query", ()
     useAuthStore.getState().setSession({ user: { ...userA, name: "Pessoa A (nome novo)" } });
 
     expect(queryClient.getQueryData(LIST_KEY)).toEqual([{ id: "cliente-do-a" }]);
+  });
+
+  const draftOfA = { tenantId: "tenant-1", companyId: "company-1", userId: "user-a" };
+
+  async function endSessionOfA() {
+    render(
+      <AuthProvider>
+        <Harness />
+        <Toaster />
+      </AuthProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "entrar-a" }));
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("a@empresa.test"));
+    await enterDrafts(draftOfA);
+    saveDraft(draftOfA, "conta:nova", { description: "Conta em digitação" });
+    refreshMock.mockRejectedValueOnce(new ApiError({ code: "unauthorized", message: "encerrada", httpStatus: 401 }));
+    fireEvent.click(screen.getByRole("button", { name: "renovar" }));
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("none"));
+  }
+
+  it("SEG-13: sessão encerrada pelo servidor avisa que o preenchimento ficou guardado, e a mesma pessoa o encontra ao voltar", async () => {
+    await endSessionOfA();
+    expect(await screen.findByText("Guardamos o que você estava preenchendo")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "entrar-a" }));
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("a@empresa.test"));
+    await enterDrafts(draftOfA);
+    expect(loadDraft(draftOfA, "conta:nova")?.values).toEqual({ description: "Conta em digitação" });
+  });
+
+  it("SEG-13: outra pessoa que entra no mesmo navegador não encontra o preenchimento da anterior", async () => {
+    await endSessionOfA();
+    fireEvent.click(screen.getByRole("button", { name: "entrar-b" }));
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("b@empresa.test"));
+    expect(Object.keys(localStorage).filter((key) => key.startsWith("dz23:draft:"))).toEqual([]);
+  });
+
+  it("SEG-13: quem sai em outra aba não deixa rascunho nesta", async () => {
+    await enterDrafts(draftOfA);
+    saveDraft(draftOfA, "conta:nova", { description: "Conta em digitação" });
+    window.dispatchEvent(new StorageEvent("storage", { key: "dz23.saida", newValue: "1" }));
+    expect(loadDraft(draftOfA, "conta:nova")).toBeNull();
   });
 });

@@ -158,7 +158,7 @@ describe("AuthApiClient", () => {
     await expect(AuthApiClient.changePassword({
       currentPassword: "SenhaAtual!Segura2026",
       newPassword: "NovaSenha!Segura2026",
-    })).resolves.toEqual({ revokedOtherSessions: 2 });
+    })).resolves.toEqual({ revokedOtherSessions: 2, suspendedApiKeys: [] });
 
     const [url, init] = fetchSpy.mock.calls[0] ?? [];
     expect(String(url)).toContain("/api/auth/password/change");

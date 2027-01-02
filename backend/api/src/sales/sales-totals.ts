@@ -76,6 +76,51 @@ export function computeTotals(input: SalesTotalsInput): ComputedSalesTotals {
 }
 
 /**
+ * O desconto passa do limite da empresa? Mede o desconto digitado sobre o total e, linha a linha, o preço final contra o de
+ * referência (preço digitado abaixo da referência conta como desconto). Linha sem referência: só o desconto digitado.
+ * `accepted`: o que já valia antes; a mesma parte digitada sobre o total (a menos de um centavo) não é desconto novo.
+ */
+export function exceedsDiscountLimit(computed: ComputedSalesTotals, maxDiscountBp: number,
+  reference?: ReadonlyArray<{ quantity: string; referenceUnitCents: number | null }>, accepted?: ComputedSalesTotals): boolean {
+  const maxBp = BigInt(maxDiscountBp);
+  const { gross, discount } = typedDiscount(computed);
+  const before = accepted && typedDiscount(accepted);
+  const kept = before !== undefined && (discount - 1n) * before.gross <= before.discount * gross;
+  if (discount !== 0n && discount * 10000n > maxBp * gross && !kept) return true;
+  return reference !== undefined && computed.items.some((line, index) => {
+    const item = reference[index];
+    if (!item || item.referenceUnitCents === null) return false;
+    const referenceGross = BigInt(referenceLineCents(item.referenceUnitCents, item.quantity));
+    if (referenceGross <= 0n) return false;
+    const net = BigInt(line.lineTotalCents - line.allocatedDiscountCents);
+    return (referenceGross - net) * 10000n > maxBp * referenceGross;
+  });
+}
+
+function typedDiscount(computed: ComputedSalesTotals): { gross: bigint; discount: bigint } {
+  return {
+    gross: computed.items.reduce((total, line) => total + BigInt(line.grossCents), 0n),
+    discount: computed.items.reduce((total, line) => total + BigInt(line.discountCents), 0n) + BigInt(computed.totals.discountCents),
+  };
+}
+
+/** Preço por unidade que a linha de fato cobra, já com os descontos, em centavos (arredondado para baixo). */
+export function netUnitCents(line: ComputedSalesLine, quantity: string): number {
+  const [whole = '0', decimals = ''] = assertQuantity(quantity).split('.');
+  return Number(BigInt(line.lineTotalCents - line.allocatedDiscountCents) * 10000n / BigInt(whole + decimals.padEnd(4, '0')));
+}
+
+/** Preço de referência × quantidade, ao centavo (o mesmo arredondamento da linha). Quantidade estranha: 0 (sem referência). */
+function referenceLineCents(unitCents: number, quantity: string): number {
+  try {
+    return multiplyQuantity(unitCents, quantity);
+  } catch (error) {
+    if (error instanceof MoneyError) return 0;
+    throw error;
+  }
+}
+
+/**
  * Parcelas iguais (a sobra de centavos vai para a 1ª) com vencimento a cada `intervalDays` a partir
  * de `firstDue`.
  */

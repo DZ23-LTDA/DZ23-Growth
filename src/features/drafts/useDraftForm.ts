@@ -7,11 +7,16 @@ import { businessDateOf } from "../../../backend/shared/src/business-date";
 
 import {
   DRAFTS_CLEARED_EVENT,
+  DRAFTS_FLUSH_EVENT,
+  DRAFTS_OPENED_EVENT,
   loadDraft,
+  openDrafts,
   removeDraft,
+  removeUnchangedDraft,
   saveDraft,
   type DraftScope,
 } from "./draft-storage";
+import { fetchDraftKey } from "./draft-key-client";
 
 export const DRAFT_AUTOSAVE_MS = 1000;
 
@@ -57,6 +62,8 @@ export interface DraftForm<T> {
   discardDraft: () => void;
   /** Chame depois de salvar com sucesso: apaga o rascunho e marca o formulário como limpo. */
   clearOnSave: () => void;
+  /** A tela se preencheu sozinha (o dia de hoje, o padrão da empresa): isto passa a ser o ponto de partida. O rascunho guardado não é tocado. */
+  rebase: () => void;
   /** Fecha direto se não houver mudança; se houver, abre o "Descartar edições?". */
   requestClose: (onClose: () => void, onCancel?: () => void) => void;
   /** Estado do "Descartar edições?" — renderizado por `DraftFormGuard`. */
@@ -187,6 +194,23 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     pendingRef.current = null;
   }, []);
 
+  // SEG-13: a chave vem do servidor. Se o formulário abriu antes dela e ninguém mexeu, ele recarrega com o que havia. Sem rascunho, fica como está:
+  // recarregar tiraria o que a tela já preencheu sozinha.
+  const dirtyRef = useRef(isDirty);
+  const filterRef = useRef({ savedFields: saved, sensitiveFields: sensitive });
+  filterRef.current = { savedFields: saved, sensitiveFields: sensitive };
+  dirtyRef.current = isDirty;
+  useEffect(() => {
+    if (!canPersist || !scope) return;
+    const onOpened = (event: Event) => {
+      if (!matchesScope((event as CustomEvent<DraftScope>).detail, scope) || dirtyRef.current) return;
+      if (loadDraft(scope, formKey, filterRef.current)) setClearTick((tick) => tick + 1);
+    };
+    window.addEventListener(DRAFTS_OPENED_EVENT, onOpened);
+    void openDrafts(scope, fetchDraftKey);
+    return () => window.removeEventListener(DRAFTS_OPENED_EVENT, onOpened);
+  }, [canPersist, scope, formKey]);
+
   useEffect(() => {
     if (!canPersist || !scope) {
       pendingRef.current = null;
@@ -194,7 +218,8 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     }
     if (!isDirty || forgottenRef.current?.values === values) {
       pendingRef.current = null;
-      removeDraft(scope, formKey);
+      if (forgottenRef.current?.values === values) removeDraft(scope, formKey);
+      else removeUnchangedDraft(scope, formKey);
       return;
     }
     const payload = { scope, formKey, values, sensitive, saved, day: markedDay };
@@ -207,9 +232,23 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     return () => window.clearTimeout(timer);
   }, [canPersist, scope, formKey, values, isDirty, sensitive, saved, markedDay]);
 
-  useEffect(() => () => {
-    const pending = pendingRef.current;
-    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
+  useEffect(() => {
+    const flush = () => {
+      const pending = pendingRef.current;
+      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
+    };
+    // A sessão que o servidor encerrou grava o que falta antes de a tela perder a empresa e a pessoa.
+    window.addEventListener(DRAFTS_FLUSH_EVENT, flush);
+    // Cifrar leva um instante, e a página que já está fechando não espera: grava assim que a aba sai da frente. No celular é o último aviso que chega.
+    const onHidden = () => { if (document.visibilityState === "hidden") flush(); };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener(DRAFTS_FLUSH_EVENT, flush);
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
   }, []);
 
   // `clearDrafts()` (troca de empresa, logout) zera os formulários abertos do escopo apagado.
@@ -256,6 +295,10 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false, origin: null }));
   }, [scope, formKey, forgetPending]);
 
+  const rebase = useCallback(() => {
+    setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false, origin: null }));
+  }, []);
+
   const settleDraftDay = useCallback(() => setState((prev) => ({ ...prev, origin: null })), []);
 
   const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
@@ -291,6 +334,7 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     settleDraftDay,
     discardDraft,
     clearOnSave,
+    rebase,
     requestClose,
     confirmation,
     active,

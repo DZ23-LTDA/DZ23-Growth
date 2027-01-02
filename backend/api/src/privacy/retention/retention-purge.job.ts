@@ -8,6 +8,7 @@
  *     SHA-256; o nome (pode identificar alguém) vira um rótulo e o hash fica;
  *   - aviso do provedor (classe 4, 180 dias técnico): o corpo bruto NUNCA é gravado (só `payload_sha256`): só contado;
  *   - registro excluído no dia a dia (classe 21, 90 dias a validar) → eliminado, em lotes, pela função própria (deleted-records.ts);
+ *   - texto antigo de conversa da equipe com a Sofia, retirado das listas (mesma classe e prazo) → eliminado do mesmo jeito;
  *   - arquivo recebido pela Sofia (prazo na linha dele, a validar) → só conta;
  *   - razão (classe 2) e trilha de auditoria: NUNCA apagados — o razão vencido é só contado (eliminação por período
  *     inteiro e por empresa fica para a decisão da dona + contador).
@@ -29,7 +30,7 @@ import { sql } from 'drizzle-orm';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { countExpiredSofiaMedia } from '../subject-requests/sofia-media.js';
-import { purgeDeletedRecords } from './deleted-records.js';
+import { purgeDeletedRecords, purgeTeamChatTexts } from './deleted-records.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AuditEvent } from '../../audit-trail/index.js';
@@ -91,6 +92,8 @@ export interface PrivacyPurgeRuntime<Tx = unknown> {
   purgeBatch(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<PrivacyPurgeCounts>;
   /** Um lote dos excluídos no dia a dia que passaram do prazo: simular só conta. */
   purgeDeletedRecords(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<DeletedRecordsBatch>;
+  /** Um lote do texto antigo de conversa da equipe com a Sofia, com as mesmas regras. */
+  purgeTeamChatTexts?(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<DeletedRecordsBatch>;
   /** Arquivos recebidos pela Sofia que passaram do prazo. Só conta, em qualquer modo. */
   countExpiredSofiaMedia?(tx: Tx, scope: PrivacyPurgeScope): Promise<ExpiredSofiaMedia>;
   /** Trilha como sistema, na transação do lote (falha desfaz o lote). */
@@ -108,6 +111,8 @@ export interface PrivacyPurgeReport {
   ledgerPendingDecision: number;
   /** Registros excluídos no dia a dia que passaram do prazo; `eliminated` só no modo real. */
   deletedRecords: DeletedRecordCounts;
+  /** Texto antigo de conversa da equipe com a Sofia que passou do prazo. */
+  teamChatTexts: DeletedRecordCounts;
   sofiaMedia: ExpiredSofiaMedia;
 }
 
@@ -127,7 +132,7 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
   const limit = options.limit ?? PRIVACY_PURGE_BATCH;
   const maxBatches = mode === 'simular' ? 1 : options.maxBatches ?? PRIVACY_PURGE_MAX_BATCHES;
   const report: PrivacyPurgeReport = { mode, batches: 0, eliminated: 0, wouldEliminate: 0, held: 0, remaining: 0, ledgerPendingDecision: 0,
-    deletedRecords: { expired: 0, held: 0, eliminated: 0 }, sofiaMedia: { expired: 0, held: 0 } };
+    deletedRecords: { expired: 0, held: 0, eliminated: 0 }, teamChatTexts: { expired: 0, held: 0, eliminated: 0 }, sofiaMedia: { expired: 0, held: 0 } };
   while (report.batches < maxBatches) {
     await checkpoint();
     const counts = await runtime.transaction(scope, async (tx) => {
@@ -153,24 +158,28 @@ export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scop
     report.ledgerPendingDecision = counts.ledgerPendingDecision;
     if (mode === 'simular' || counts.remaining <= 0 || eliminatedOf(counts) === 0) break;
   }
-  await purgeDeleted(runtime, scope, mode, checkpoint, { limit, maxBatches }, report);
+  report.deletedRecords = await purgeDeleted(runtime, scope, checkpoint, maxBatches, 'registro(s) excluído(s)', (tx) => runtime.purgeDeletedRecords(tx, scope, mode, limit));
+  if (runtime.purgeTeamChatTexts) {
+    report.teamChatTexts = await purgeDeleted(runtime, scope, checkpoint, maxBatches, 'texto(s) antigo(s) de conversa da equipe', (tx) => runtime.purgeTeamChatTexts!(tx, scope, mode, limit));
+  }
   if (runtime.countExpiredSofiaMedia) report.sofiaMedia = await runtime.transaction(scope, (tx) => runtime.countExpiredSofiaMedia!(tx, scope));
   return report;
 }
 
-/** Os excluídos no dia a dia, em lotes próprios: cada um na sua transação, com a trilha (só contagens). */
-async function purgeDeleted<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, checkpoint: () => Promise<void>,
-  { limit, maxBatches }: { limit: number; maxBatches: number }, report: PrivacyPurgeReport): Promise<void> {
+/** O que a pessoa excluiu, em lotes próprios: cada um na sua transação, com a trilha (só contagens). */
+async function purgeDeleted<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scope: PrivacyPurgeScope, checkpoint: () => Promise<void>,
+  maxBatches: number, what: string, purge: (tx: Tx) => Promise<DeletedRecordsBatch>): Promise<DeletedRecordCounts> {
+  let counts: DeletedRecordCounts = { expired: 0, held: 0, eliminated: 0 };
   for (let batches = 0; batches < maxBatches; batches += 1) {
     await checkpoint();
     const batch = await runtime.transaction(scope, async (tx) => {
-      const result = await runtime.purgeDeletedRecords(tx, scope, mode, limit);
+      const result = await purge(tx);
       if (result.eliminated > 0) {
         await runtime.audit(scope, {
           action: 'privacy.retention.purge',
           resource: 'privacy_requests',
           recordId: result.runId,
-          summary: `Eliminação definitiva: ${result.eliminated} registro(s) excluído(s) que passaram do prazo de guarda; ${result.remaining} para o próximo lote.`,
+          summary: `Eliminação definitiva: ${result.eliminated} ${what} que passaram do prazo de guarda; ${result.remaining} para o próximo lote.`,
           after: { ...result },
           actorKind: 'system',
           actorId: PRIVACY_PURGE_ACTOR,
@@ -178,9 +187,10 @@ async function purgeDeleted<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scope: Privacy
       }
       return result;
     });
-    report.deletedRecords = { expired: batch.expired - batch.eliminated, held: batch.held, eliminated: report.deletedRecords.eliminated + batch.eliminated };
+    counts = { expired: batch.expired - batch.eliminated, held: batch.held, eliminated: counts.eliminated + batch.eliminated };
     if (batch.eliminated === 0 || batch.remaining === 0) break;
   }
+  return counts;
 }
 
 function countsOf(raw: unknown): PrivacyPurgeCounts {
@@ -197,6 +207,7 @@ export function postgresPrivacyPurgeRuntime(database: DatabaseService,
       return countsOf((result.rows[0] as { counts: unknown }).counts);
     },
     purgeDeletedRecords,
+    purgeTeamChatTexts,
     countExpiredSofiaMedia,
     audit,
   };
@@ -233,9 +244,9 @@ export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { r
       ctx.logger.info({
         job: PRIVACY_PURGE_JOB, mode: report.mode, batches: report.batches, eliminated: report.eliminated, wouldEliminate: report.wouldEliminate,
         held: report.held, remaining: report.remaining, ledgerPendingDecision: report.ledgerPendingDecision,
-        deletedRecords: report.deletedRecords, sofiaMedia: report.sofiaMedia,
+        deletedRecords: report.deletedRecords, teamChatTexts: report.teamChatTexts, sofiaMedia: report.sofiaMedia,
       }, mode === 'real' ? 'expurgo ao fim da guarda' : 'expurgo ao fim da guarda (simulação)');
-      return { processed: report.eliminated + report.deletedRecords.eliminated, failed: 0 };
+      return { processed: report.eliminated + report.deletedRecords.eliminated + report.teamChatTexts.eliminated, failed: 0 };
     },
   };
 }

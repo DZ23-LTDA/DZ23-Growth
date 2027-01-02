@@ -4,30 +4,25 @@ import type {
   AccountFlowRepository,
   ClaimToken,
   CreateClaimTokenInput,
-  CreateOtpChallengeInput,
   CreatePasswordResetTokenInput,
   CreateTeamInvitationInput,
-  OtpChallenge,
   PasswordResetToken,
   TeamInvitation,
 } from './account-flow.types.js';
 
 export type InMemoryAccountFlowRepositoryData = {
   passwordResetTokens?: PasswordResetToken[];
-  otpChallenges?: OtpChallenge[];
   claimTokens?: ClaimToken[];
   teamInvitations?: TeamInvitation[];
 };
 
 export class InMemoryAccountFlowRepository implements AccountFlowRepository {
   private readonly passwordResetTokens: PasswordResetToken[];
-  private readonly otpChallenges: OtpChallenge[];
   private readonly claimTokens: ClaimToken[];
   private readonly teamInvitations: TeamInvitation[];
 
   constructor(data: InMemoryAccountFlowRepositoryData = {}) {
     this.passwordResetTokens = [...(data.passwordResetTokens ?? [])];
-    this.otpChallenges = [...(data.otpChallenges ?? [])];
     this.claimTokens = [...(data.claimTokens ?? [])];
     this.teamInvitations = [...(data.teamInvitations ?? [])];
   }
@@ -91,61 +86,6 @@ export class InMemoryAccountFlowRepository implements AccountFlowRepository {
   async revokePasswordResetToken(tokenHash: string, revokedAt = new Date()): Promise<PasswordResetToken | undefined> {
     return this.updatePasswordResetToken(tokenHash, (token) => ({
       ...token,
-      status: 'revoked',
-      revokedAt: revokedAt.toISOString(),
-      updatedAt: revokedAt.toISOString(),
-    }));
-  }
-
-  async createOtpChallenge(input: CreateOtpChallengeInput): Promise<OtpChallenge> {
-    const now = new Date().toISOString();
-    const challenge: OtpChallenge = {
-      id: randomUUID(),
-      emailHash: input.emailHash,
-      purpose: input.purpose,
-      otpHash: input.otpHash,
-      status: 'pending',
-      attempts: 0,
-      maxAttempts: input.maxAttempts,
-      expiresAt: input.expiresAt.toISOString(),
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.otpChallenges.push(challenge);
-
-    return challenge;
-  }
-
-  async getLatestOtpChallenge(input: { emailHash: string; purpose: string }): Promise<OtpChallenge | undefined> {
-    return this.otpChallenges
-      .map((challenge, insertionOrder) => ({ challenge, insertionOrder }))
-      .filter(({ challenge }) => challenge.emailHash === input.emailHash && challenge.purpose === input.purpose)
-      .sort((a, b) => (
-        new Date(b.challenge.createdAt).getTime() - new Date(a.challenge.createdAt).getTime()
-        || b.insertionOrder - a.insertionOrder
-      ))[0]?.challenge;
-  }
-
-  async incrementOtpAttempts(challengeId: string): Promise<OtpChallenge | undefined> {
-    return this.updateOtpChallenge(challengeId, (challenge) => ({
-      ...challenge,
-      attempts: challenge.attempts + 1,
-      updatedAt: new Date().toISOString(),
-    }));
-  }
-
-  async consumeOtpChallenge(challengeId: string, consumedAt = new Date()): Promise<OtpChallenge | undefined> {
-    return this.updateOtpChallenge(challengeId, (challenge) => ({
-      ...challenge,
-      status: 'consumed',
-      consumedAt: consumedAt.toISOString(),
-      updatedAt: consumedAt.toISOString(),
-    }), (challenge) => challenge.status === 'pending' && new Date(challenge.expiresAt).getTime() > consumedAt.getTime());
-  }
-
-  async revokeOtpChallenge(challengeId: string, revokedAt = new Date()): Promise<OtpChallenge | undefined> {
-    return this.updateOtpChallenge(challengeId, (challenge) => ({
-      ...challenge,
       status: 'revoked',
       revokedAt: revokedAt.toISOString(),
       updatedAt: revokedAt.toISOString(),
@@ -268,27 +208,6 @@ export class InMemoryAccountFlowRepository implements AccountFlowRepository {
 
     const updated = update(current);
     this.passwordResetTokens[index] = updated;
-
-    return updated;
-  }
-
-  private updateOtpChallenge(
-    challengeId: string,
-    update: (challenge: OtpChallenge) => OtpChallenge,
-    predicate: (challenge: OtpChallenge) => boolean = () => true,
-  ): OtpChallenge | undefined {
-    const index = this.otpChallenges.findIndex((challenge) => challenge.id === challengeId);
-    if (index < 0) {
-      return undefined;
-    }
-
-    const current = this.otpChallenges[index];
-    if (!current || !predicate(current)) {
-      return undefined;
-    }
-
-    const updated = update(current);
-    this.otpChallenges[index] = updated;
 
     return updated;
   }

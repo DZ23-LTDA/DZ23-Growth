@@ -408,6 +408,15 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     expect(done.json().data.suspendedApiKeys).toHaveLength(2);
     for (const key of keys) await expect(useKey(key.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
     await useKey(other.oneTimeToken);
+    // A chave espera o dono da empresa: nem a própria pessoa religa. Confirmada, a marca sai.
+    const again = { ...target, id: keys[0]!.record.id, requestId: 'teste', active: true };
+    await expect(context.app.developerApiKeys.toggle({ ...again, actorId: user.id })).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_OWNER_REQUIRED' });
+    const waiting = async () => (await db.query('SELECT recovery_suspended_at IS NOT NULL AS waiting, active FROM developer_api_keys WHERE id = $1', [keys[0]!.record.id])).rows;
+    expect(await waiting()).toEqual([{ waiting: true, active: false }]);
+    await context.app.developerApiKeys.toggle({ ...again, actorId: colleague.id, byOwner: true });
+    expect(await waiting()).toEqual([{ waiting: false, active: true }]);
+    await useKey(keys[0]!.oneTimeToken);
+    expect((await context.app.developerApiKeys.listActiveCreatedBy(user.id)).map(({ id }) => id)).toEqual([keys[0]!.record.id]);
     expect(await secondFactor(user.id)).toBe(1);
     expect((await login(user.email, SECOND_PASSWORD)).json().data).toMatchObject({ status: 'totp_required' });
     expect(await audited(user.id)).toEqual(['API_KEYS_SUSPENDED', 'PASSWORD_REPLACED', 'RECOVERY_CODE_USED']);

@@ -11,6 +11,7 @@ import { NOW, fakeOfflineSync } from './helpers/pos-offline-sync-fake.js';
 import { PRODUTO, companyId, shiftId, tenantId, terminalId } from './helpers/pos-sale-v2-fake.js';
 
 import type { AuditSink } from '../api/src/audit-trail/index.js';
+import type { PosSyncPluginDependencies } from '../api/src/plugins/pos-sync.js';
 import type { EffectiveAccess, PresetProfileKey } from '../shared/src/access-control.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
@@ -43,7 +44,7 @@ const onlyOwn = (person: Person, resource: Grant['resource']): EffectiveAccess =
   return { ...access, isOwner: false, grants: access.grants.map((grant) => (grant.resource === resource ? { ...grant, ownOnly: true } : grant)) };
 };
 
-async function pos(options: { maxDiscountBp?: number; seller?: Person; shiftOwner?: Person; access?: Partial<Record<Person, EffectiveAccess>> } = {}) {
+async function pos(options: { maxDiscountBp?: number; seller?: Person; shiftOwner?: Person; access?: Partial<Record<Person, EffectiveAccess>>; accessUntil?: PosSyncPluginDependencies['accessUntil'] } = {}) {
   const ids = Object.keys(people) as Person[];
   const seller = options.seller ?? 'caixa-1';
   const env = fakeOfflineSync({ shiftOwner: options.shiftOwner ?? seller, ...(options.maxDiscountBp === undefined ? {} : { maxDiscountBp: options.maxDiscountBp }) });
@@ -52,7 +53,7 @@ async function pos(options: { maxDiscountBp?: number; seller?: Person; shiftOwne
     trail.push({ action: event.action, after: event.after ?? {} });
   } } as unknown as AuditSink;
   const context = await buildTestApp({}, {
-    posSync: { backend: env.backend, audit, requireModule: async () => undefined, ownerBusinessUnitIds: async () => [], now: () => new Date(NOW), salesSync: async () => true },
+    posSync: { backend: env.backend, audit, requireModule: async () => undefined, ownerBusinessUnitIds: async () => [], now: () => new Date(NOW), salesSync: async () => true, ...(options.accessUntil ? { accessUntil: options.accessUntil } : {}) },
     posOverview: { requireModule: async () => undefined, ownerBusinessUnitIds: async () => [], now: () => new Date(NOW), reader: { read: async (_scope, query) => ({
       openCount: 0, longOpenCount: 0, longOpen: [], offlinePendingCount: 0,
       ...(query.approvals ? { offlineApprovalCount: [...env.offline.values()].filter((row) => row.approval?.state === 'pendente').length } : {}),
@@ -239,5 +240,21 @@ describe('SEG-13: função refeita por migração parte da definição que valia
 
   it('a guarda continua reconhecendo a anonimização do titular', () => {
     for (const [file, name] of cases.slice(0, 2)) expect(bodyOf(read(file), name)).toContain("current_setting('dz23.f5_lgpd_pos', true)");
+  });
+
+  it('o sinal diz ao aparelho até quando ele vende sem internet, pela assinatura que o servidor lê', async () => {
+    const answers: Array<() => Promise<{ allowed: boolean; endsAt?: string }>> = [
+      async () => ({ allowed: true }), async () => ({ allowed: true, endsAt: '2026-12-14T18:00:00.000Z' }), async () => ({ allowed: false }), async () => { throw new Error('cobrança fora do ar SINTETICO'); },
+    ];
+    const { call, deviceId } = await pos({ accessUntil: () => answers.shift()!() });
+    const beat = async () => {
+      const { status, body } = await call('caixa-1', 'POST', `/api/pos/v2/devices/${deviceId}/heartbeat`, { terminalId, pendingCount: 0, oldestSoldAt: null });
+      expect(status).toBe(200);
+      return body.data as { sellUntil?: string | null; serverTime: string; queueMaxCents: number };
+    };
+    expect(await beat()).toMatchObject({ sellUntil: null, queueMaxCents: 10_000_000 });
+    expect(await beat()).toMatchObject({ sellUntil: '2026-12-14T18:00:00.000Z' });
+    expect(await beat()).toMatchObject({ sellUntil: NOW, serverTime: NOW });
+    expect(await beat()).not.toHaveProperty('sellUntil');
   });
 });

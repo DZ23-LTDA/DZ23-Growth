@@ -22,8 +22,12 @@ const GLOBAL_FISCAL_REFERENCE_SUITES = [
   'tests/f4-subtipos-de-ramo.integration.test.ts',
   // Exporta e refaz o registro de apagamentos, que é um só para o banco inteiro (dz23_private.privacy_erasures).
   'tests/seg13-apagamentos-reaplicados.integration.test.ts',
+  // Refazem uma cópia restaurada: todas as sessões, chaves e links do banco caem, e às vezes todas as senhas.
+  'tests/seg13-acesso-da-copia.integration.test.ts',
+  'tests/seg13-senha-e-vinculo-da-copia.integration.test.ts',
   // Ligam a confirmação da eliminação definitiva ou aplicam as voltas do fecho: valem para o banco inteiro.
   'tests/seg13-excluido-nao-relido.integration.test.ts',
+  'tests/seg13-texto-da-equipe-guarda.integration.test.ts',
   'tests/seg13-voltas-do-fecho.integration.test.ts',
   'tests/f3-guarda.integration.test.ts',
 ];
@@ -41,6 +45,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: false,
+    // Nenhum teste fala com serviço externo: a barreira recusa a saída e reprova quem tentar.
+    setupFiles: ['./tests/helpers/barreira-rede.setup.ts'],
     // Sem `include` aqui: o `extends: true` dos projetos juntaria as listas (cada projeto diz o seu).
     testTimeout: 20000,
     projects: [

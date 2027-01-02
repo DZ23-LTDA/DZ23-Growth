@@ -215,7 +215,7 @@ export class AccountChangeService {
 
   /**
    * Recuperação por link do e-mail: usa o link, grava a senha e encerra todas as sessões. Quem só entrava com o
-   * Google cria aqui a primeira senha. As chaves de API da pessoa ficam suspensas até ela religar; as de acesso, até ela
+   * Google cria aqui a primeira senha. As chaves de API da pessoa ficam suspensas até o dono da empresa religar; as de acesso, até ela
    * reativar com o aparelho (`passkeyReview`).
    */
   async resetPassword(input: {
@@ -253,16 +253,18 @@ export class AccountChangeService {
     return { suspendedApiKeys: outcome.suspendedApiKeys, ...(outcome.passkeyReview ? { passkeyReview: outcome.passkeyReview } : {}) };
   }
 
-  /** Troca com a senha atual: encerra as outras sessões e renova o refresh da atual. */
+  /** Troca com a senha atual: encerra as outras sessões, renova o refresh da atual e desliga as chaves de API que a pessoa não quis manter. */
   async changePassword(input: {
     userId: string;
     passwordHash: PasswordHash;
     /** Versão da senha que foi conferida: se outra mudança entrou antes, esta não vale. */
     verifiedPasswordVersion: number;
     session: { id: string; refreshTokenHash: string };
-  }): Promise<{ revokedCount: number }> {
-    const { userId, session } = input;
-    const revoked = await this.run(userId, async (ports) => {
+    /** As chaves de API que continuam ligadas; ausente: quem chamou não escolheu, nenhuma muda. */
+    keepApiKeyIds?: readonly string[] | undefined;
+  }): Promise<{ revokedCount: number; suspendedApiKeys: SuspendedApiKey[] }> {
+    const { userId, session, keepApiKeyIds } = input;
+    const { revoked, suspendedApiKeys } = await this.run(userId, async (ports) => {
       const credential = await ports.credentials.getByUserId(userId);
       if (credential?.status !== 'active' || credential.passwordVersion !== input.verifiedPasswordVersion) {
         throw new AccountChangeRejected('password_changed');
@@ -276,18 +278,21 @@ export class AccountChangeService {
         passwordVersion: credential.passwordVersion + 1,
       });
       await ports.links.revokePendingPasswordResetTokensForUser(userId);
-      await recordRemoved(ports, userId, ['PASSWORD_REPLACED']);
+      const suspended = keepApiKeyIds
+        ? await ports.apiKeys.suspendAllCreatedBy({ userId, requestId: `password-change-${randomUUID()}`, reason: 'PASSWORD_CHANGED', keep: keepApiKeyIds }) : [];
+      await recordRemoved(ports, userId, ['PASSWORD_REPLACED', ...(suspended.length > 0 ? ['API_KEYS_SUSPENDED'] : [])]);
       await ports.sessions.markRefreshRotated({
         sessionId: session.id,
         refreshTokenHash: session.refreshTokenHash,
         refreshTokenVersion: current.refreshTokenVersion + 1,
         rotatedAt: new Date().toISOString(),
       });
-      return revokeSessions(ports, userId, { keepSessionId: session.id });
+      return { suspendedApiKeys: suspended, revoked: await revokeSessions(ports, userId, { keepSessionId: session.id }) };
     });
-    return this.dependencies.sessions.completeUserRevocation({
-      userId, revoked, keepSessionId: session.id, reasonCode: 'PASSWORD_CHANGED',
-    });
+    return {
+      ...await this.dependencies.sessions.completeUserRevocation({ userId, revoked, keepSessionId: session.id, reasonCode: 'PASSWORD_CHANGED' }),
+      suspendedApiKeys,
+    };
   }
 
   /**
@@ -515,11 +520,11 @@ export class AccountChangeService {
 
   /**
    * Criar, mudar, renovar ou religar chave de API: na fila da pessoa, a mesma de quem muda o acesso dela, com a sessão do pedido ainda
-   * ativa e a permissão lida de novo ali dentro. A chave só nasce para quem administra naquele instante.
+   * ativa e a permissão lida de novo ali dentro. A chave só nasce para quem administra naquele instante. `byOwner` diz se é o dono da empresa.
    */
   async changeApiKeys<T>(
     input: { actorId: string; sessionId?: string | undefined; tenantId: string; companyId: string },
-    work: (apiKeys: DeveloperApiKeyService) => Promise<T>,
+    work: (apiKeys: DeveloperApiKeyService, byOwner: boolean) => Promise<T>,
   ): Promise<T> {
     const { actorId, sessionId, tenantId, companyId } = input;
     return this.run(actorId, async (ports) => {
@@ -528,7 +533,7 @@ export class AccountChangeService {
       const access = await currentAccess(ports, this.dependencies.access, { actorId, tenantId, companyId });
       const decision = access ? decideAccess(actorId, access, target) : { allowed: false as const, code: 'ACCESS_ACTION_DENIED' as const };
       if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
-      return work(ports.apiKeys);
+      return work(ports.apiKeys, access?.isOwner === true);
     });
   }
 
@@ -843,7 +848,7 @@ async function retireAccess(ports: AccountPorts, userId: string): Promise<AuthSe
 }
 
 async function suspendApiKeys(ports: AccountPorts, userId: string, removed: string[]): Promise<SuspendedApiKey[]> {
-  const suspended = await ports.apiKeys.suspendAllCreatedBy({ userId, requestId: `account-recovery-${randomUUID()}` });
+  const suspended = await ports.apiKeys.suspendAllCreatedBy({ userId, requestId: `account-recovery-${randomUUID()}`, reason: 'ACCOUNT_RECOVERY' });
   if (suspended.length > 0) removed.push('API_KEYS_SUSPENDED');
   return suspended;
 }

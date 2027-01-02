@@ -1,5 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it } from "vitest";
+import { saveOfflineEnabled } from "./device";
 import { openPosDb, type PosDb } from "./idb";
 import { createOfflineQueue, OfflineBlockedError, QUEUE_LIMITS, queuedRecord, type QueuedSaleInput } from "./offline-queue";
 
@@ -115,5 +116,72 @@ describe("F5-D6: fila offline (IndexedDB)", () => {
     expect(await mine.list()).toHaveLength(1);
     expect(await mine.foreignCount()).toBe(2);
     expect(await other.list()).toHaveLength(2);
+  });
+
+  describe("SEG-13: o aparelho para de vender sem internet até reconectar", () => {
+    const signal = { serverAt: T0.toISOString(), deviceAt: T0.toISOString() };
+
+    it("quando a fila somaria mais do que o servidor deixou; a venda que cabe entra, e esvaziar a fila libera", async () => {
+      await saveOfflineEnabled(db, scope, true, { ...signal, queueMaxCents: 10_000, sellUntil: null });
+      const queue = createOfflineQueue(db, scope, now);
+      const first = await queue.enqueue(sale());
+      await queue.enqueue(sale());
+      expect(await queue.limits()).toMatchObject({ level: "bloqueado", message: expect.stringContaining("100,00") });
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_QUEUE_FULL" });
+      // Repetir a venda que já está na fila devolve a mesma: nada se perde.
+      await expect(queue.enqueue(first)).resolves.toMatchObject({ clientSaleId: first.clientSaleId });
+      expect((await queue.count()).pending).toBe(2);
+      await queue.mark(first.clientSaleId, "aceita");
+      await expect(queue.enqueue(sale())).resolves.toMatchObject({ state: "na_fila" });
+    });
+
+    it("quando a assinatura vence, pela hora do servidor mesmo com o relógio do aparelho atrasado; o que está na fila fica", async () => {
+      // O relógio do aparelho está duas horas atrás do servidor.
+      await saveOfflineEnabled(db, scope, true, { serverAt: new Date(clock + 2 * 3_600_000).toISOString(), deviceAt: T0.toISOString(), sellUntil: new Date(clock + 3 * 3_600_000).toISOString() });
+      const queue = createOfflineQueue(db, scope, now);
+      await queue.enqueue(sale());
+      clock += 3_600_000;
+      expect(await queue.limits()).toMatchObject({ level: "bloqueado", message: expect.stringContaining("assinatura") });
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_ACCESS_ENDED" });
+      expect((await queue.count()).pending).toBe(1);
+      await saveOfflineEnabled(db, scope, true, { ...signal, sellUntil: null });
+      await expect(queue.enqueue(sale())).resolves.toMatchObject({ state: "na_fila" });
+    });
+
+    it("quando o relógio volta para antes do último sinal (o acerto de poucos minutos não conta)", async () => {
+      await saveOfflineEnabled(db, scope, true, { ...signal, sellUntil: null });
+      const queue = createOfflineQueue(db, scope, now);
+      clock -= 4 * 60_000;
+      await expect(queue.enqueue(sale())).resolves.toMatchObject({ state: "na_fila" });
+      clock -= 2 * 60_000;
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_CLOCK_CHANGED" });
+    });
+
+    it("com a assinatura vencida, voltar o relógio não reabre, nem aos poucos; só o sinal novo libera", async () => {
+      const ended = { ...signal, sellUntil: new Date(clock + 3_600_000).toISOString() };
+      await saveOfflineEnabled(db, scope, true, ended);
+      const queue = createOfflineQueue(db, scope, now);
+      await queue.enqueue(sale());
+      clock += 3_600_000;
+      expect(await queue.limits()).toMatchObject({ level: "bloqueado", message: expect.stringContaining("assinatura") });
+      // Poucos minutos antes do fim, dentro da folga do relógio: o prazo já passou neste aparelho.
+      clock -= 3 * 60_000;
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_ACCESS_ENDED" });
+      clock = T0.getTime() + 60_000;
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_CLOCK_CHANGED" });
+      // Reabrir a tela não esquece o que o aparelho já viu.
+      await expect(createOfflineQueue(db, scope, now).enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_CLOCK_CHANGED" });
+      expect((await queue.count()).pending).toBe(1);
+      await saveOfflineEnabled(db, scope, true, { serverAt: now().toISOString(), deviceAt: now().toISOString(), sellUntil: null });
+      await expect(queue.enqueue(sale())).resolves.toMatchObject({ state: "na_fila" });
+    });
+
+    it("a venda mais nova da fila também marca a hora: o relógio não pode ficar antes dela", async () => {
+      await saveOfflineEnabled(db, scope, true, { ...signal, sellUntil: new Date(clock + 3_600_000).toISOString() });
+      await db.put("fila", queuedRecord(scope, sale({ soldAt: new Date(clock + 2 * 3_600_000).toISOString() }), null, now()));
+      const queue = createOfflineQueue(db, scope, now);
+      expect(await queue.limits()).toMatchObject({ level: "bloqueado", message: expect.stringContaining("relógio") });
+      await expect(queue.enqueue(sale())).rejects.toMatchObject({ code: "POS_OFFLINE_CLOCK_CHANGED" });
+    });
   });
 });
